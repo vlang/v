@@ -12,6 +12,8 @@ $if !native && !no_segfault_handler ?&& !freestanding && !vinix {
 
 fn C.v_install_segfault_handler(fallback voidptr, main_argv voidptr)
 
+fn C.v_segfault_set_printing_backtrace(active i32)
+
 @[markused]
 fn C.v_thread_signal_stack_enter(stack_top voidptr, stack_size uint) voidptr
 

@@ -2,7 +2,7 @@ import os
 import v.cmdexec
 
 fn test_parser_map_type() ! {
-	path := os.join_path(os.vtmp_dir(), 'v3_invalid_map_type_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_invalid_map_type_${os.getpid()}.v')
 	os.write_file(path, 'a := map[*Node]bool')!
 	defer {
 		os.rm(path) or {}

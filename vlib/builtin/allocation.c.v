@@ -45,11 +45,17 @@ __global total_m = i64(0)
 // them to observe live allocations at runtime. The `@[if track_heap ?]` attribute
 // compiles the hooks to no-ops (zero cost) when the flag is off.
 //
-// track_heap models *manual* memory management (`-gc none`): the free hook only
-// fires on the manual-free path, so under a GC the collector reclaims blocks with
-// no matching hook and they would be reported as permanently live. Reject that
-// combination at C compile time rather than emit misleading stats. The guard is
-// emitted as C preprocessor code so `-cross` can still preserve conditional C.
+// With -prealloc the hooks are reported at *block* granularity instead:
+// vheap_alloc fires when an arena block is mapped (or taken from the recycle
+// pool) and vheap_free when it is returned or recycled. Individual bump
+// allocations inside the block are not reported, so trackers should treat a
+// block as one live allocation.
+//
+// The free hook only fires on the manual-free path, so under a GC the
+// collector reclaims blocks with no matching hook and they would be reported
+// as permanently live. Reject that combination at C compile time rather than
+// emit misleading stats. The guard is emitted as C preprocessor code so
+// `-cross` can still preserve conditional C.
 #if defined(CUSTOM_DEFINE_track_heap) && (defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm))
 #error "-d track_heap requires manual memory management; rebuild with -gc none"
 #endif
@@ -58,12 +64,12 @@ __global total_m = i64(0)
 #error "-d track_heap requires manual memory management; rebuild with -gc none"
 #endif
 
-#if defined(CUSTOM_DEFINE_track_heap) && (defined(_VPREALLOC) || defined(CUSTOM_DEFINE_prealloc))
-#error "-d track_heap requires manual memory management; rebuild with -gc none (not -prealloc)"
-#endif
-
 fn C.vheap_alloc(p voidptr, n u64)
 fn C.vheap_free(p voidptr)
+
+$if android {
+	fn C.posix_memalign(memptr &voidptr, alignment uint, size uint) i32
+}
 
 @[if track_heap ?]
 fn _ht_alloc(p &u8, n int) {
@@ -101,6 +107,9 @@ pub fn malloc(n int) &u8 {
 				return res
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
 	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
@@ -159,6 +168,9 @@ pub fn malloc_noscan(n int) &u8 {
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
+	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
 	} $else $if vgc ? {
@@ -209,6 +221,22 @@ fn malloc_string_buffer(n int) &u8 {
 			_memory_panic('malloc_noscan', n)
 		}
 		return unsafe { vmemory_block_malloc_aligned(n, 1) }
+	}
+	$if vgc && !trace_malloc ? {
+		// Callers overwrite the bytes they use, as with malloc_noscan under the
+		// other collectors, so skip vgc's zero fill on the noscan span. An active
+		// scoped arena keeps its malloc_noscan path.
+		$if !no_builtin_arena ? {
+			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
+				return unsafe { malloc_noscan(n) }
+			}
+		}
+		if n < 0 {
+			_memory_panic('malloc_noscan', n)
+		} else if n == 0 {
+			return &u8(unsafe { nil })
+		}
+		return unsafe { &u8(vgc_malloc_noscan_opts(uint(n), false)) }
 	}
 	return unsafe { malloc_noscan(n) }
 }
@@ -272,6 +300,9 @@ pub fn malloc_uncollectable(n int) &u8 {
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
+	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
 	} $else $if vgc ? {
@@ -326,13 +357,36 @@ pub fn v_realloc(b &u8, n int) &u8 {
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_realloc(b, n)
+	}
 	$if prealloc {
-		unsafe {
-			new_ptr = malloc(n)
-			C.memcpy(new_ptr, b, n)
+		if !prealloc_heap_active() {
+			if b == unsafe { nil } {
+				return unsafe { malloc(n) }
+			}
+			// The old size is unknown here (unlike realloc_data). Copy at most the
+			// bytes up to the end of the prealloc block that holds `b`, so growing
+			// never reads past mapped memory; they include the whole old buffer.
+			mut copy_len := n
+			available := unsafe { prealloc_block_available(b) }
+			if available >= 0 && available < copy_len {
+				copy_len = available
+			}
+			new_ptr = unsafe { malloc(n) }
+			// The new buffer can follow `b` in the same block, inside the copied range.
+			// The old buffer ends before it, so stop there and let the ranges overlap.
+			gap := u64(new_ptr) - u64(b)
+			if u64(new_ptr) > u64(b) && gap < u64(copy_len) {
+				copy_len = int(gap)
+			}
+			if copy_len > 0 {
+				unsafe { C.memmove(new_ptr, b, copy_len) }
+			}
+			return new_ptr
 		}
-		return new_ptr
-	} $else $if vgc ? {
+	}
+	$if vgc ? {
 		new_ptr = unsafe { &u8(vgc_realloc(b, uint(n))) }
 	} $else $if gcboehm ? {
 		new_ptr = unsafe { C.GC_REALLOC(b, n) }
@@ -374,7 +428,9 @@ pub fn realloc_data(old_data &u8, old_size int, new_size int) &u8 {
 		C.fprintf(C.stderr, c'realloc_data old_size: %6d new_size: %6d\n', old_size, new_size)
 	}
 	$if prealloc {
-		return unsafe { prealloc_realloc(old_data, old_size, new_size) }
+		if !prealloc_heap_active() {
+			return unsafe { prealloc_realloc(old_data, old_size, new_size) }
+		}
 	}
 	$if !no_builtin_arena ? {
 		// Arena memory never reaches the C allocator; see arena_realloc.
@@ -384,6 +440,9 @@ pub fn realloc_data(old_data &u8, old_size int, new_size int) &u8 {
 				return arena_ptr
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc && !freestanding && !v_bare_libc ? {
+		return cu_realloc(old_data, new_size)
 	}
 	$if debug_realloc ? {
 		// Note: this is slower, but helps debugging memory problems.
@@ -495,6 +554,9 @@ fn vcalloc_scoped_impl(n int, use_arena bool, use_prealloc bool, can_fail bool) 
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_calloc(n, can_fail)
+	}
 	$if prealloc {
 		if use_prealloc {
 			return unsafe { prealloc_calloc(n) }
@@ -547,7 +609,7 @@ pub fn vcalloc_noscan(n int) &u8 {
 		if n < 0 {
 			_memory_panic(@FN, n)
 		}
-		return checked_zero_allocation(unsafe { vgc_calloc(uint(n)) }, n)
+		return checked_zero_allocation(unsafe { vgc_calloc_noscan(uint(n)) }, n)
 	} $else $if gcboehm ? {
 		if n < 0 {
 			_memory_panic(@FN, n)
@@ -623,7 +685,7 @@ fn free_impl(ptr voidptr, use_prealloc bool) {
 		return
 	}
 	$if prealloc {
-		if use_prealloc { return }
+		if use_prealloc && !prealloc_heap_active() { return }
 	}
 	$if vgc ? {
 		// VGC: explicit free is optional (GC will collect unreachable objects).
@@ -655,7 +717,9 @@ fn free_impl(ptr voidptr, use_prealloc bool) {
 		// the block to the C allocator, and it mirrors where _ht_alloc fires, so
 		// report the free here (after the nil / none__ / nop / GC guards above).
 		_ht_free(ptr)
-		$if freestanding {
+		$if checked_unsafe && !prealloc ? {
+			cu_free(ptr)
+		} $else $if freestanding {
 			unsafe { __free(ptr) }
 		} $else $if windows {
 			// Warning! On windows, we always use _aligned_free to free memory.
@@ -668,8 +732,11 @@ fn free_impl(ptr voidptr, use_prealloc bool) {
 
 @[unsafe]
 fn free_unaliased(ptr voidptr) {
-	$if prealloc || builtin_free_nop ? {
+	$if builtin_free_nop ? {
 		return
+	}
+	$if prealloc {
+		if !prealloc_heap_active() { return }
 	}
 	$if gcboehm ? {
 		$if !no_builtin_arena ? {
@@ -772,39 +839,58 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return C.memcpy(cu_alloc_aligned(n, align, false), src, sz)
+	}
 	mut res := &u8(unsafe { nil })
 	$if prealloc {
-		res = prealloc_malloc_align(n, align)
-	} $else $if vgc ? {
-		// VGC traces and frees interior pointers within the scanned allocation.
-		alignment := uint(align)
-		base := vgc_malloc(uint(n) + alignment - 1)
-		if base != unsafe { nil } {
-			res = unsafe { &u8((uint(base) + alignment - 1) & ~(alignment - 1)) }
+		if !prealloc_heap_active() {
+			res = prealloc_malloc_align(n, align)
 		}
-	} $else $if gcboehm ? {
-		unsafe {
-			res = C.GC_memalign(align, n)
-		}
-	} $else $if vinix {
-		// The Vinix kernel's libc has no aligned_alloc(). Only GC and prealloc
-		// builds, which Vinix does not use, call this.
-		panic('memdup_align is not implemented on Vinix')
-	} $else $if freestanding {
-		$if native && linux {
-			res = unsafe { bmem_aligned_alloc(u64(n), u64(align)) }
+	}
+	if res == unsafe { nil } {
+		$if vgc ? {
+			// VGC traces and frees interior pointers within the scanned allocation.
+			alignment := uint(align)
+			base := vgc_malloc(uint(n) + alignment - 1)
+			if base != unsafe { nil } {
+				res = unsafe { &u8((uint(base) + alignment - 1) & ~(alignment - 1)) }
+			}
+		} $else $if gcboehm ? {
+			unsafe {
+				res = C.GC_memalign(align, n)
+			}
+		} $else $if vinix {
+			// The Vinix kernel's libc has no aligned_alloc(). Only GC and prealloc
+			// builds, which Vinix does not use, call this.
+			panic('memdup_align is not implemented on Vinix')
+		} $else $if freestanding {
+			$if native && linux {
+				res = unsafe { bmem_aligned_alloc(u64(n), u64(align)) }
+			} $else {
+				res = unsafe { __malloc_align(uint(n), uint(align)) }
+			}
 		} $else {
-			res = unsafe { __malloc_align(uint(n), uint(align)) }
-		}
-	} $else {
-		$if windows {
-			// Warning! On windows, we always use _aligned_malloc to allocate memory.
-			// This ensures that we can later free the memory with _aligned_free
-			// without needing to track whether the memory was originally allocated
-			// by malloc or _aligned_malloc.
-			res = unsafe { C._aligned_malloc(n, align) }
-		} $else {
-			res = unsafe { C.aligned_alloc(align, n) }
+			$if windows {
+				// Warning! On windows, we always use _aligned_malloc to allocate memory.
+				// This ensures that we can later free the memory with _aligned_free
+				// without needing to track whether the memory was originally allocated
+				// by malloc or _aligned_malloc.
+				res = unsafe { C._aligned_malloc(n, align) }
+			} $else $if android {
+				// Android before API 28 lacks aligned_alloc. posix_memalign also
+				// requires a multiple of the pointer size for smaller alignments.
+				mut alignment := uint(align)
+				if alignment > 0 && alignment < sizeof(voidptr) {
+					alignment = sizeof(voidptr)
+				}
+				mut block := voidptr(0)
+				if C.posix_memalign(&block, alignment, uint(n)) == 0 {
+					res = &u8(block)
+				}
+			} $else {
+				res = unsafe { C.aligned_alloc(align, n) }
+			}
 		}
 	}
 	if res == 0 {

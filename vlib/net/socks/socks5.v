@@ -64,6 +64,20 @@ pub fn (sd SOCKS5Dialer) dial(address string) !net.Connection {
 	return handshake(mut conn, address, sd.username, sd.password)!
 }
 
+// read_exact fills `buf` completely: a single socket read may return fewer
+// bytes than requested.
+fn read_exact(mut con net.Connection, mut buf []u8) ! {
+	mut got := 0
+	for got < buf.len {
+		n := con.read(mut buf[got..])!
+		if n <= 0 {
+			con.close() or {}
+			return error('unexpected EOF from SOCKS5 proxy')
+		}
+		got += n
+	}
+}
+
 fn handshake(mut con net.Connection, host string, username string, password string) !net.Connection {
 	mut v := [socks_version5, 1]
 	if username.len > 0 {
@@ -74,7 +88,7 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 
 	con.write(v)!
 	mut bf := []u8{len: 2}
-	con.read(mut bf)!
+	read_exact(mut con, mut bf)!
 
 	if bf[0] != socks_version5 {
 		con.close()!
@@ -96,7 +110,7 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 
 		con.write(v)!
 		mut resp := []u8{len: 2}
-		con.read(mut resp)!
+		read_exact(mut con, mut resp)!
 
 		if resp[0] != 1 {
 			con.close()!
@@ -109,19 +123,18 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 	v.clear()
 	v = [socks_version5, 1, 0]
 
-	mut port := host.all_after_last(':').u64()
-	if port == 0 {
-		port = u64(80)
-	}
-	address := host.all_before_last(':')
-
-	if address.contains_only('.1234567890') { // ipv4
-		v << addr_type_ipv4
-		v << parse_ipv4(address)!
-	} else if address.contains(':') {
-		// TODO: support ipv6, by emitting addr_type_ipv6 and the 16 address bytes
+	address, port := split_host_port(host) or {
 		con.close() or {}
-		return error('IPv6 SOCKS5 destinations are not supported')
+		return err
+	}
+
+	if is_ipv4_address(address) { // ipv4
+		v << addr_type_ipv4
+		ip := parse_ipv4(address) or {
+			con.close() or {}
+			return err
+		}
+		v << ip
 	} else { // domain
 		if address.len > 255 {
 			return error('${address} is too long')
@@ -136,13 +149,31 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 
 	con.write(v)!
 
-	mut bff := []u8{len: v.len}
-
-	con.read(mut bff)!
-	if bff[1] != 0 {
+	// The reply is always 4 header bytes (VER, REP, RSV, ATYP), then the
+	// bound address in an ATYP-specific encoding, then 2 port bytes. It is
+	// unrelated to the length of the request we sent.
+	mut reply_hdr := []u8{len: 4}
+	read_exact(mut con, mut reply_hdr)!
+	if reply_hdr[1] != 0 {
 		con.close()!
-		return error(reply(bff[1]))
+		return error(reply(reply_hdr[1]))
 	}
+	atyp := reply_hdr[3]
+	mut addr_len := 0
+	if atyp == addr_type_ipv4 {
+		addr_len = 4
+	} else if atyp == addr_type_ipv6 {
+		addr_len = 16
+	} else if atyp == addr_type_fqdn {
+		mut len_byte := []u8{len: 1}
+		read_exact(mut con, mut len_byte)!
+		addr_len = int(len_byte[0])
+	} else {
+		con.close()!
+		return error('unsupported address type ${atyp} in SOCKS5 reply')
+	}
+	mut bound_addr_and_port := []u8{len: addr_len + 2}
+	read_exact(mut con, mut bound_addr_and_port)!
 	return con
 }
 
@@ -181,10 +212,61 @@ fn reply(code u8) string {
 	}
 }
 
+// split_host_port splits `host[:port]` into the destination address and a
+// validated port, defaulting to 80 when no port is given. IPv6 literals are
+// rejected because the SOCKS5 request encoder cannot emit them yet.
+fn split_host_port(host string) !(string, u16) {
+	idx := host.last_index_u8(`:`)
+	if idx < 0 {
+		return host, u16(80)
+	}
+	address := host[..idx]
+	if address.contains(':') {
+		// TODO: support ipv6, by emitting addr_type_ipv6 and the 16 address bytes
+		return error('IPv6 SOCKS5 destinations are not supported')
+	}
+	port_str := host[idx + 1..]
+	if port_str == '' || port_str.len > 5
+		|| !port_str.bytes().all(it >= `0` && it <= `9`) {
+		return error('invalid port `${port_str}` in `${host}`')
+	}
+	port := port_str.int()
+	if port < 1 || port > 65535 {
+		return error('invalid port `${port_str}` in `${host}`')
+	}
+	return address, u16(port)
+}
+
+// is_ipv4_address reports whether address is exactly four dotted-decimal
+// octets, so numeric host names like `1234` stay in the domain branch.
+fn is_ipv4_address(address string) bool {
+	parts := address.split('.')
+	if parts.len != 4 {
+		return false
+	}
+	for part in parts {
+		if part == '' || part.len > 3 || !part.bytes().all(it >= `0` && it <= `9`) {
+			return false
+		}
+	}
+	return true
+}
+
 fn parse_ipv4(addr string) ![]u8 {
-	mut ip := []u8{}
-	for part in addr.split('.') {
-		ip << part.u8()
+	parts := addr.split('.')
+	if parts.len != 4 {
+		return error('Ip address not valid')
+	}
+	mut ip := []u8{cap: 4}
+	for part in parts {
+		if part == '' || part.len > 3 || !part.bytes().all(it >= `0` && it <= `9`) {
+			return error('Ip address not valid')
+		}
+		n := part.int()
+		if n > 255 {
+			return error('Ip address not valid')
+		}
+		ip << u8(n)
 	}
 
 	return ip

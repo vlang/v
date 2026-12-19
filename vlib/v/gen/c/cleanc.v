@@ -41,10 +41,10 @@ const portable_uint_c_type = '__v_uint'
 // emitted in the preamble and again on Solaris after the system headers.
 const string_literal_macro_define = '#define _S(s) ((string){.str=(u8*)("" s), .len=(sizeof(s)-1), .is_lit=1})'
 
-const spread_index_expected_type_marker = '__v3_spread_index_expected_type'
-const bound_method_array_index_marker = '__v3_bound_method_array_index'
-const array_accessor_index_marker = '__v3_array_accessor_index'
-const source_mut_pointer_deref_marker = '__v3_source_mut_pointer_deref'
+const spread_index_expected_type_marker = '__v_spread_index_expected_type'
+const bound_method_array_index_marker = '__v_bound_method_array_index'
+const array_accessor_index_marker = '__v_array_accessor_index'
+const source_mut_pointer_deref_marker = '__v_source_mut_pointer_deref'
 const manual_c_headers_source = $embed_file('manual_stdlib_c_headers.h').to_string()
 const c_objective_c_bridge_qualifiers = ['__bridge', '__bridge_retained', '__bridge_transfer']
 const c_objective_c_ownership_qualifiers = ['__strong', '__weak', '__autoreleasing',
@@ -69,6 +69,11 @@ const body_method_query_slots = 256
 const body_sum_name_query_slots = 256
 const body_promoted_miss_slots = 1024
 const body_struct_decl_query_slots = 256
+const body_shared_absent_slots = 256
+const body_generic_shadow_slots = 512
+const body_optional_type_slots = 256
+const body_value_c_type_slots = 512
+const body_struct_init_name_slots = 256
 const body_alias_type_name_slots = 1024
 const body_call_name_slots = 1024
 const body_ident_annotation_slots = 1024
@@ -128,10 +133,18 @@ fn cgen_attr_name_view(raw string) string {
 	return unsafe { raw.substr_unsafe(start, end) }
 }
 
+fn c_function_like_macro_undefs() string {
+	mut result := '#ifdef sprintf\n#undef sprintf\n#endif\n#ifdef snprintf\n#undef snprintf\n#endif\n#ifdef vsnprintf\n#undef vsnprintf\n#endif\n'
+	for name in c_function_like_macro_decl_names() {
+		result += '#ifdef ${name}\n#undef ${name}\n#endif\n'
+	}
+	return result
+}
+
 fn manual_stdlib_c_headers() string {
 	// Some platform headers expose formatted I/O and memory functions as fortified
 	// macros. Undefine those macros before replaying V1's manual declarations.
-	return '#ifdef sprintf\n#undef sprintf\n#endif\n#ifdef snprintf\n#undef snprintf\n#endif\n#ifdef vsnprintf\n#undef vsnprintf\n#endif\n#ifdef memcpy\n#undef memcpy\n#endif\n#ifdef memmove\n#undef memmove\n#endif\n#ifdef memset\n#undef memset\n#endif\n' + manual_c_headers_source
+	return c_function_like_macro_undefs() + manual_c_headers_source
 }
 
 // manual_stdlib_c_headers_error reports why the embedded manual_stdlib_c_headers.h cannot be
@@ -164,7 +177,8 @@ pub fn uses_manual_stdlib_c_headers(a &flat.FlatAst, tc &types.TypeChecker, pref
 	g.set_compile_defines(prefs.user_defines)
 	g.compiler_vroot = prefs.vroot
 	g.compile_values = prefs.compile_values
-	g.c99_mode = prefs.c99
+	g.vrace = 'vrace' in g.compile_defines || 'vrace' in g.compile_values
+	g.c99_mode = pref.c_std_is_strict(prefs.c_std, prefs.c_extensions)
 	g.c_flags = cache_directive_flags(a, prefs.vroot, prefs.target, prefs.compile_values)
 	g.c_flags << initial_c_flags
 	if g.output_cross_c {
@@ -727,6 +741,61 @@ mut:
 	ident_ann_values []&types.Type
 	variadic_queries []BodyVariadicQuery
 	param_queries    []BodyParamTypesQuery
+	// Owner/field pairs without shared storage (gen_shared_field_storage_selector).
+	shared_absent []BodySharedAbsentQuery
+	// plain_concrete_fn_name_shadows_generic results by name.
+	generic_shadows []BodyGenericShadowQuery
+	// optional_type_name results for option and result types, tagged with
+	// `generation` like `ids`/`gens` (see optional_type_name).
+	optional_names []BodyOptionalTypeQuery
+	// value_c_type results, tagged with `generation` like `ids`/`gens`.
+	value_c_types []BodyValueCTypeQuery
+	// struct_init_c_type_name results, tagged with `generation` like `ids`/`gens`.
+	struct_init_names []BodyStructInitNameQuery
+}
+
+// BodyStructInitNameQuery is one struct_init_c_type_name answer of the current body.
+struct BodyStructInitNameQuery {
+	type_id    u32
+	generation u32
+	name       string
+}
+
+// BodyValueCTypeQuery is one value_c_type answer of the current body.
+struct BodyValueCTypeQuery {
+	generation u32
+	hash       u64
+	typ        types.Type = cgen_void_type
+	name       string
+}
+
+// BodyOptionalTypeQuery is one optional_type_name answer for an option or
+// result type, with the registrations that the answer made.
+struct BodyOptionalTypeQuery {
+mut:
+	generation  u32
+	hash        u64
+	typ         types.Type = cgen_void_type
+	name        string
+	payload_id  u32    // needed_optional_types entry of `name`, if nonzero
+	pointer_ct  string // optional_pointer_struct_tags entry, if not empty
+	pointer_tag string
+}
+
+// BodyGenericShadowQuery is one plain_concrete_fn_name_shadows_generic answer,
+// with the size of the signature table it was computed against.
+struct BodyGenericShadowQuery {
+	name       string
+	generation u32
+	signatures int
+	shadows    bool
+}
+
+// BodySharedAbsentQuery records that a struct field has no shared storage.
+struct BodySharedAbsentQuery {
+	type_id    u32
+	generation u32
+	field      string
 }
 
 fn (mut g FlatGen) begin_usable_expr_type_memo() {
@@ -748,6 +817,11 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			sum_name_queries:    []BodySumNameQuery{len: body_sum_name_query_slots}
 			promoted_misses:     []BodyPromotedMissQuery{len: body_promoted_miss_slots}
 			struct_decls:        []BodyStructDeclQuery{len: body_struct_decl_query_slots}
+			shared_absent:       []BodySharedAbsentQuery{len: body_shared_absent_slots}
+			generic_shadows:     []BodyGenericShadowQuery{len: body_generic_shadow_slots}
+			optional_names:      []BodyOptionalTypeQuery{len: body_optional_type_slots}
+			value_c_types:       []BodyValueCTypeQuery{len: body_value_c_type_slots}
+			struct_init_names:   []BodyStructInitNameQuery{len: body_struct_init_name_slots}
 			alias_type_names:    []BodyAliasTypeNameQuery{len: body_alias_type_name_slots}
 			sel_ids:             []int{len: usable_expr_type_memo_slots}
 			sel_gens:            []u32{len: usable_expr_type_memo_slots}
@@ -792,6 +866,15 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 		for i in 0 .. memo.exact_import_gens.len {
 			memo.exact_import_gens[i] = 0
 		}
+		for i in 0 .. memo.optional_names.len {
+			memo.optional_names[i] = BodyOptionalTypeQuery{}
+		}
+		for i in 0 .. memo.value_c_types.len {
+			memo.value_c_types[i] = BodyValueCTypeQuery{}
+		}
+		for i in 0 .. memo.struct_init_names.len {
+			memo.struct_init_names[i] = BodyStructInitNameQuery{}
+		}
 		memo.generation = 1
 	}
 	// The name-keyed entries of the previous body stay valid while this body has
@@ -818,6 +901,12 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			}
 			for i in 0 .. memo.struct_decls.len {
 				memo.struct_decls[i] = BodyStructDeclQuery{}
+			}
+			for i in 0 .. memo.shared_absent.len {
+				memo.shared_absent[i] = BodySharedAbsentQuery{}
+			}
+			for i in 0 .. memo.generic_shadows.len {
+				memo.generic_shadows[i] = BodyGenericShadowQuery{}
 			}
 			for i in 0 .. memo.alias_type_names.len {
 				memo.alias_type_names[i] = BodyAliasTypeNameQuery{}
@@ -887,19 +976,27 @@ fn (mut seen PreseedTypeSeen) insert(typ &types.Type) bool {
 // FlatGen emits flat gen output used by c.
 pub struct FlatGen {
 mut:
-	sb                             strings.Builder
-	indent                         int
-	a                              &flat.FlatAst    = unsafe { nil }
-	used_fns                       &map[string]bool = unsafe { nil }
-	used_fn_names                  []string
-	fn_gen_items                   []FlatFnGenItem
-	top_level_node_ids             []i32
-	ast_string_literals            []string
-	ast_string_literals_ready      bool
-	ast_string_literals_interned   bool // preintern_ast_string_literals already ran beside the interface scan
-	ast_string_literals_parsed     int  // how many leading ast_string_literals come from parsed nodes
-	referenced_c_struct_ids        map[u32]bool
-	referenced_c_struct_ids_ready  bool
+	sb                            strings.Builder
+	indent                        int
+	a                             &flat.FlatAst    = unsafe { nil }
+	used_fns                      &map[string]bool = unsafe { nil }
+	used_fn_names                 []string
+	fn_gen_items                  []FlatFnGenItem
+	fn_prelude_nodes              []flat.NodeId
+	top_level_node_ids            []i32
+	ast_string_literals           []string
+	ast_string_literals_ready     bool
+	ast_string_literals_interned  bool // preintern_ast_string_literals already ran beside the interface scan
+	ast_string_literals_parsed    int  // how many leading ast_string_literals come from parsed nodes
+	referenced_c_struct_ids       map[u32]bool
+	referenced_c_struct_ids_ready bool
+	// c_anon_struct_ids holds the anonymous structs and unions declared in C structs,
+	// whose fields keep their C spelling. c_anon_members maps those that stand for a
+	// member of a header-backed C struct to that member; see collect_c_anon_members.
+	c_anon_struct_ids              map[u32]bool
+	c_anon_members                 map[u32]CAnonMember
+	c_anon_member_order            []u32
+	c_anon_members_ready           bool
 	c_struct_refs_handoff          &CStructRefsHandoff  = unsafe { nil } // set on a parallel interface scan worker
 	early_iface_impls              &EarlyInterfaceImpls = unsafe { nil } // the implementer lane's answers, for collect_interface_impls
 	embed_payload_node_ids         []i32 // `$embed_file` payload nodes, in AST order
@@ -921,6 +1018,7 @@ mut:
 	parallel_support_ready         bool
 	parallel_string_literal_defs   string
 	parallel_string_literal_count  int
+	parallel_str_lit_offsets       []int
 	parallel_embed_blobs           string
 	parallel_embed_blobs_ready     bool
 	test_files                     map[string]bool
@@ -946,31 +1044,40 @@ mut:
 	check_scope_vlib_prefixes      []string
 	user_code_checks               bool
 	force_bounds_checking          bool
+	checked_unsafe                 bool
 	is_shared                      bool
 	interface_exports              []string
 	object_file_mode               bool
 	tcc_program_unit               bool
 	native_function_aliases        map[string]string
 	no_builtin                     bool
+	keep_unused_constants          bool
 	suppress_main                  bool
 	coverage_dir                   string
 	coverage_build_options         string
 	race                           bool
+	vrace                          bool
 	line_directives                bool
 	vlines                         bool
 	line_directive_paths           map[string]string
 	line_directive_fn_start        int
+	last_line_directive            string
+	last_line_directive_end        int
+	block_line_directive           string
 	coverage_files                 map[string]&CoverageInfo
 	coverage_counter_count         int
 	cache_program_files            map[string]bool
 	incremental_fn_names           map[string]bool
 	str_lits                       []string
 	str_lit_ids                    map[string]int
+	str_lit_used                   []u64 // private emission demand, independent of preseeded IDs
 	str_lits_shared                bool
 	str_lit_chunk_indexes          []int // body chunk of each literal past str_lits_base_len
 	// Worker snapshots inherit this immutable prefix from their parent generator.
 	str_lits_base_len int
 	global_types      map[string]types.Type
+	// Shared Windows images must release FLS callbacks before they are unloaded.
+	tinyc_windows_thread_local_slots []string
 	// Globals declared `volatile`. A kernel writes these where the hardware or
 	// the bootloader can see them, so the qualifier has to survive into the C.
 	global_volatile_names          map[string]bool
@@ -1029,6 +1136,7 @@ mut:
 	local_pointer_storage_by_owner map[string]bool       // exact scope binding owner -> C storage is already a pointer
 	local_c_type_by_owner          flat.TypeTextBindings // exact scope binding owner -> emitted C declaration type
 	local_mutable_by_owner         map[string]bool
+	local_static_by_owner          map[string]bool
 	local_pointer_alias_by_owner   map[string]string     // exact scope binding owner -> stack local whose address is stored
 	local_pointer_alias_mut_param  map[string]bool       // exact scope binding owner -> alias source is a mut parameter
 	local_raw_type_by_owner        flat.TypeTextBindings // exact scope binding owner -> source-level raw type text
@@ -1091,6 +1199,7 @@ mut:
 	concrete_optional_abi_fns      map[string]bool // emitted fn names whose option/result params use __v_option_T ABI
 	fixed_array_typedefs_needed    map[string]FixedArrayTypedefInfo
 	fixed_array_typedefs_ready     bool
+	no_sum_pointer_slots           bool
 	fixed_array_map_key_types      map[string]types.ArrayFixed
 	fn_decl_param_types            map[string][]types.Type
 	fn_decl_variadic               map[string]bool
@@ -1124,6 +1233,7 @@ mut:
 	decl_attrs                    map[int][]string
 	decl_attrs_by_source_position map[u64][]string
 	c_decl_abi_names              map[string]string
+	c_decl_callconvs              map[string]string
 	c_extern_forced_decls         map[string]bool
 	export_c_abi_decls            map[string]flat.NodeId
 	main_export_owners            map[string][]string
@@ -1133,6 +1243,7 @@ mut:
 	global_linker_sections        map[string]string
 	global_cinit_names            map[string]bool
 	static_c_initializer          bool
+	static_struct_initializer_id  int                             // node ID + 1; zero outside an aggregate initializer
 	spawn_coroutine               bool                            // the detached go being emitted can use the native scheduler
 	const_init_depth              int                             // >0 while a const initializer is inlined; see ident_is_local_binding
 	shared_type_names             map[string]SharedTypeInfo       // __shared__ wrapper name -> wrapped type metadata
@@ -1158,6 +1269,9 @@ mut:
 	compiler_vexe_env_setup       bool = true
 	ccompiler                     string
 	target                        pref.Target
+	// Every field name a struct declares `shared` (see index_shared_field_names).
+	shared_field_names       map[string]bool
+	shared_field_names_ready bool
 	// output_cross_c keeps every target-dependent `$if` in the output, guarded by
 	// the C preprocessor, so one generated snapshot compiles on any target.
 	output_cross_c bool
@@ -1181,6 +1295,8 @@ mut:
 	output_error                  string
 	c99_mode                      bool
 	trace_calls                   bool // -d trace: custom call-site hooks
+	callstack                     bool // -d callstack: V call-site frames
+	callstack_call_id             flat.NodeId
 	is_trace_calls                bool // -trace-calls: function-entry logging
 	trace_fns                     []string
 	track_heap                    bool
@@ -1202,6 +1318,7 @@ mut:
 	default_value_stack           map[u32]bool
 	shallow_default_value_depth   int
 	shadowed_global_locals        map[string]bool
+	owned_interp_part_temps       map[string]bool // hoisted `__interp_part_N` temps holding new strings
 	cur_param_names               []string
 	cur_param_type_values         []&types.Type
 	cur_param_types               map[string]&types.Type
@@ -1264,6 +1381,9 @@ mut:
 	optional_pointer_struct_tags   map[string]string
 	optional_payload_types         map[string]types.Type // C name -> struct or sum type, for option typedefs
 	optional_payload_types_from    int                   // the checker's struct and sum count it was built from
+	// Set while a panic landing pad emits its copy of a `defer` block. The
+	// checker records cleanup slots only for the copies run at each exit.
+	ownership_slots_paused bool
 	// cabi_int_out_args maps a C-call argument node to the C spelling to emit in its
 	// place (the address of a temporary C `int`), while a `&int` out-parameter is
 	// bridged by a temporary + copy-back around the wrapped call. Keyed by node id so
@@ -1280,6 +1400,7 @@ mut:
 	generic_struct_context_ct_cache &TypeNameLookupCache          = unsafe { nil }
 	struct_cname_cache              &TypeNameLookupCache          = unsafe { nil }
 	unique_struct_ct_cache          &TypeNameLookupCache          = unsafe { nil }
+	generic_init_ct_cache           &TypeNameLookupCache          = unsafe { nil } // generic app spelling -> concrete struct C type (0: none)
 	alias_method_cache              &AliasMethodLookupCache       = unsafe { nil }
 	import_alias_cache              &ContextStringLookupCache     = unsafe { nil }
 	enum_selector_cache             &ContextSourceTypeLookupCache = unsafe { nil }
@@ -1288,12 +1409,14 @@ mut:
 	import_type_cache               &ImportTypeCache              = unsafe { nil }
 	embedded_fields_by_type         map[u32][]types.StructField // source type ID -> its embedded fields (usually empty)
 	embedded_fields_lane            voidptr                     // helper thread building embedded_fields_by_type, see start_embedded_fields_lane
-	collect_overlap_done            bool                        // see apply_fn_signature_registrations: the post-collect tables and the literal numbering are built
-	iface_impls_lane                voidptr                     // helper thread answering the checker's implementer queries, see start_iface_impls_lane
-	param_types_by_short            map[string][]types.Type     // method short-name suffix -> param types (fallback index)
+	prepared_selection              &FnSelectionAttrs = unsafe { nil }
+	collect_overlap_done            bool                    // see apply_fn_signature_registrations: the post-collect tables and the literal numbering are built
+	iface_impls_lane                voidptr                 // helper thread answering the checker's implementer queries, see start_iface_impls_lane
+	param_types_by_short            map[string][]types.Type // method short-name suffix -> param types (fallback index)
 	generic_method_candidates       map[u32]map[string][]GenericMethodCandidate
 	spawn_wrapper_names             map[string]string
 	spawn_wrapper_defs              []string
+	closure_wasm_pool_calls         map[int]string // wasm32: closure creation call node -> its trampoline pool
 	spawn_wrapper_defs_seen         map[string]bool
 	callback_wrapper_names          map[string]string
 	callback_wrapper_defs           []string
@@ -1553,7 +1676,7 @@ pub fn (mut g FlatGen) set_tcc_program_unit(enabled bool) {
 
 // set_native_function_aliases redirects qualified C function references to owner pointers.
 pub fn (mut g FlatGen) set_native_function_aliases(names []string) {
-	for name in names { g.native_function_aliases[name] = 'v3_native_bridge_' + name }
+	for name in names { g.native_function_aliases[name] = 'v_native_bridge_' + name }
 }
 
 // set_prod controls production-only code generation such as removing assertions.
@@ -1597,6 +1720,12 @@ pub fn (mut g FlatGen) set_check_scope_vroot(vroot string) {
 // generated array access retains its runtime bounds check.
 pub fn (mut g FlatGen) set_force_bounds_checking(enabled bool) {
 	g.force_bounds_checking = enabled
+}
+
+// set_checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
+// direct-array-access code, instead of treating them as unchecked.
+pub fn (mut g FlatGen) set_checked_unsafe(enabled bool) {
+	g.checked_unsafe = enabled
 }
 
 // set_prealloc marks the build as using the -prealloc bump arena.
@@ -1776,6 +1905,14 @@ fn (mut g FlatGen) declare_local_mutability(owner types.ScopeBindingOwner, is_mu
 	} else {
 		g.local_mutable_by_owner.delete(key)
 	}
+}
+
+fn (g &FlatGen) local_storage_is_static(name string) bool {
+	if g.local_static_by_owner.len == 0 {
+		return false
+	}
+	owner := g.local_storage_owner(name) or { return false }
+	return g.local_static_by_owner[owner.storage_key()]
 }
 
 fn (g &FlatGen) local_storage_is_mutable(name string) bool {
@@ -2046,6 +2183,7 @@ pub fn FlatGen.new() FlatGen {
 		local_pointer_storage_by_owner:     map[string]bool{}
 		local_c_type_by_owner:              flat.TypeTextBindings{}
 		local_mutable_by_owner:             map[string]bool{}
+		local_static_by_owner:              map[string]bool{}
 		local_pointer_alias_by_owner:       map[string]string{}
 		local_pointer_alias_mut_param:      map[string]bool{}
 		local_raw_type_by_owner:            flat.TypeTextBindings{}
@@ -2054,6 +2192,7 @@ pub fn FlatGen.new() FlatGen {
 		local_shared_storage_by_owner:      map[string]bool{}
 		local_fn_value_c_name_by_owner:     map[string]string{}
 		shadowed_global_locals:             map[string]bool{}
+		owned_interp_part_temps:            map[string]bool{}
 		sum_name_lookup:                    map[u32]u32{}
 		sum_variant_lookup:                 map[u32]map[u32]u32{}
 		sum_variant_actual_cache:           &SumVariantActualCache{}
@@ -2115,6 +2254,7 @@ pub fn FlatGen.new() FlatGen {
 		decl_attrs:                         map[int][]string{}
 		decl_attrs_by_source_position:      map[u64][]string{}
 		c_decl_abi_names:                   map[string]string{}
+		c_decl_callconvs:                   map[string]string{}
 		c_extern_forced_decls:              map[string]bool{}
 		export_c_abi_decls:                 map[string]flat.NodeId{}
 		main_export_owners:                 map[string][]string{}
@@ -2157,6 +2297,7 @@ pub fn FlatGen.new() FlatGen {
 		generic_struct_context_ct_cache:    &TypeNameLookupCache{}
 		struct_cname_cache:                 &TypeNameLookupCache{}
 		unique_struct_ct_cache:             &TypeNameLookupCache{}
+		generic_init_ct_cache:              &TypeNameLookupCache{}
 		alias_method_cache:                 &AliasMethodLookupCache{}
 		import_alias_cache:                 &ContextStringLookupCache{}
 		enum_selector_cache:                &ContextSourceTypeLookupCache{}
@@ -2231,8 +2372,24 @@ const cgen_kind_class_top_level = u8(16) // declaration index entry
 const cgen_kind_class_string_literal = u8(32)
 const cgen_kind_class_sizeof_ref = u8(64) // offsetof_expr / sizeof_expr: referenced_c_structs input
 
-@[inline]
+// cgen_kind_classes holds cgen_kind_class_of for every node kind: the
+// whole-AST scans classify each node with one table read.
+const cgen_kind_classes = cgen_kind_class_table()
+
+fn cgen_kind_class_table() [256]u8 {
+	mut table := [256]u8{}
+	for i in 0 .. 256 {
+		table[i] = cgen_kind_class_of(unsafe { flat.NodeKind(u8(i)) })
+	}
+	return table
+}
+
+@[direct_array_access; inline]
 fn cgen_kind_class(kind flat.NodeKind) u8 {
+	return cgen_kind_classes[u8(kind)]
+}
+
+fn cgen_kind_class_of(kind flat.NodeKind) u8 {
 	return match kind {
 		.file, .module_decl, .global_decl, .fn_decl, .c_fn_decl {
 			cgen_kind_class_metadata | cgen_kind_class_top_level
@@ -2359,6 +2516,7 @@ pub fn (mut g FlatGen) set_compile_defines(defines []string) {
 		}
 	}
 	g.compile_defines = names
+	g.vrace = 'vrace' in g.compile_defines || 'vrace' in g.compile_values
 }
 
 // comptime_definitions reports the build's custom defines in the generated C and
@@ -2369,10 +2527,10 @@ fn (mut g FlatGen) comptime_definitions() {
 		return
 	}
 	joined := g.compile_defines.join(',')
-	g.writeln('// V comptime_definitions:')
-	g.writeln('// V compile time defines by -d or -define flags:')
-	g.writeln('//     All custom defines      : ${joined}')
-	g.writeln('//     Turned ON custom defines: ${joined}')
+	g.writeln('/* V comptime_definitions: */')
+	g.writeln('/* V compile time defines by -d or -define flags: */')
+	g.writeln('/*     All custom defines      : ${joined} */')
+	g.writeln('/*     Turned ON custom defines: ${joined} */')
 	for name in g.compile_defines {
 		g.writeln('#define CUSTOM_DEFINE_${name}')
 	}
@@ -2541,6 +2699,8 @@ pub fn (mut g FlatGen) set_suppress_main(enabled bool) {
 pub fn (mut g FlatGen) set_compile_values(values map[string]string) {
 	g.compile_values = values.clone()
 	g.trace_calls = 'trace' in g.compile_values
+	g.callstack = 'callstack' in g.compile_values
+	g.vrace = 'vrace' in g.compile_defines || 'vrace' in g.compile_values
 }
 
 // set_track_heap records whether user-provided heap tracking hooks are required.
@@ -2761,7 +2921,7 @@ pub struct CacheNativeInputs {
 pub mut:
 	// module_inputs maps a module (`main` for program files) to the sorted paths of
 	// the V-shipped native files, embedded resources and template files it names directly.
-	// Forced headers belong to __v3_c_flags__, which every cached object depends on.
+	// Forced headers belong to __v_c_flags__, which every cached object depends on.
 	module_inputs map[string][]string
 	// native_paths holds the paths in module_inputs that native directives name.
 	native_paths map[string]bool
@@ -2862,7 +3022,7 @@ pub fn cache_native_inputs(a &flat.FlatAst, vroot string, target pref.Target, us
 			}
 			resolved := os.real_path(path)
 			if c_path_is_within_roots(resolved, shipped_roots) {
-				c_add_cache_external_input(mut inputs, '__v3_c_flags__', resolved)
+				c_add_cache_external_input(mut inputs, '__v_c_flags__', resolved)
 				if input.macros_only {
 					result.macro_paths[resolved] = true
 				} else {
@@ -4203,11 +4363,15 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.ast_string_literals_ready = false
 	g.ast_string_literals_interned = false
 	g.collect_overlap_done = false
+	g.prepared_selection = unsafe { nil }
 	g.iface_impls_lane = unsafe { nil }
 	g.early_iface_impls = unsafe { nil }
 	g.ast_string_literals_parsed = 0
 	g.referenced_c_struct_ids = map[u32]bool{}
 	g.referenced_c_struct_ids_ready = false
+	g.c_anon_members = map[u32]CAnonMember{}
+	g.c_anon_member_order = []u32{}
+	g.c_anon_members_ready = false
 	g.embed_payload_node_ids = []i32{}
 	g.embed_payload_nodes_ready = false
 	g.direct_array_access = false
@@ -4229,6 +4393,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.parallel_support_ready = false
 	g.parallel_string_literal_defs = ''
 	g.parallel_string_literal_count = 0
+	g.parallel_str_lit_offsets = []int{}
 	g.parallel_embed_blobs = ''
 	g.parallel_embed_blobs_ready = false
 	g.coverage_files.clear()
@@ -4237,6 +4402,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.profile_fn_active = false
 	g.profile_fn_restore_enabled = false
 	g.str_lits = []string{}
+	g.str_lit_used = []u64{}
 	g.str_lits_shared = false
 	g.str_lits_base_len = 0
 	g.defers = []flat.NodeId{}
@@ -4286,6 +4452,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.local_pointer_storage_by_owner.clear()
 	g.local_c_type_by_owner.clear()
 	g.local_mutable_by_owner.clear()
+	g.local_static_by_owner.clear()
 	g.local_pointer_alias_by_owner.clear()
 	g.local_pointer_alias_mut_param.clear()
 	g.local_raw_type_by_owner.clear()
@@ -4294,6 +4461,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.local_shared_storage_by_owner.clear()
 	g.local_fn_value_c_name_by_owner.clear()
 	g.shadowed_global_locals.clear()
+	g.owned_interp_part_temps.clear()
 	g.sum_name_lookup.clear()
 	g.sum_variant_lookup.clear()
 	g.sum_variant_actual_cache.by_sum.clear()
@@ -4342,6 +4510,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.concrete_optional_abi_fns.clear()
 	g.fixed_array_typedefs_needed.clear()
 	g.fixed_array_typedefs_ready = false
+	g.no_sum_pointer_slots = false
 	g.fixed_array_map_key_types.clear()
 	g.fn_decl_param_types.clear()
 	g.fn_decl_variadic.clear()
@@ -4360,12 +4529,14 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.generic_fn_keys_by_cname.clear()
 	g.generic_fn_key_ordinal.clear()
 	g.struct_decl_infos.clear()
+	g.c_anon_struct_ids.clear()
 	g.struct_decl_short_infos.clear()
 	g.qualified_struct_c_types_by_suffix.clear()
 	g.qualified_struct_c_types_ready = false
 	g.decl_attrs.clear()
 	g.decl_attrs_by_source_position.clear()
 	g.c_decl_abi_names.clear()
+	g.c_decl_callconvs.clear()
 	g.c_extern_forced_decls.clear()
 	g.export_c_abi_decls.clear()
 	g.main_export_owners.clear()
@@ -4375,6 +4546,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.global_linker_sections.clear()
 	g.global_cinit_names.clear()
 	g.static_c_initializer = false
+	g.static_struct_initializer_id = 0
 	g.shared_type_names.clear()
 	g.shared_alias_pointer_shorts.clear()
 	g.shared_alias_pointer_cache.clear()
@@ -4420,6 +4592,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.generic_struct_context_ct_cache = &TypeNameLookupCache{}
 	g.struct_cname_cache = &TypeNameLookupCache{}
 	g.unique_struct_ct_cache = &TypeNameLookupCache{}
+	g.generic_init_ct_cache = &TypeNameLookupCache{}
 	g.alias_method_cache = &AliasMethodLookupCache{}
 	g.import_alias_cache = &ContextStringLookupCache{}
 	// The import front caches memoize the previous program's import tables,
@@ -4459,6 +4632,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.local_name_exceptions = unsafe { nil }
 	g.c_typedef_shadow_names.clear()
 	g.c_typedef_shadow_names_ready = false
+	g.shared_field_names_ready = false
 	g.c_typedef_shadow_names_plain = false
 	g.generic_app_cache = &GenericAppCache{}
 	g.want_parallel_prep = false
@@ -4469,6 +4643,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	if g.tc.a == unsafe { nil } {
 		g.tc.collect(a)
 	}
+	g.tc.enable_sparse_fn_value_filter()
 	// Built before any worker scope opens: the forks share it, read-only.
 	g.array_method_names = new_array_method_name_index(g.tc.fn_param_types)
 	if source := g.literal_output_program() {
@@ -4490,8 +4665,11 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// including concrete types registered while emitting generic programs.
 	// Worker forks receive independent caches.
 	g.tc.qualify_name_cache = &types.QualifyNameCache{}
+	// The current file's import table is pinned the same way.
+	g.tc.set_import_info_memo(true)
 	defer {
 		g.tc.qualify_name_cache = unsafe { nil }
+		g.tc.set_import_info_memo(false)
 	}
 	g.has_builtins = g.tc.has_builtins
 	g.precompute_shared_alias_pointer_shorts()
@@ -4499,6 +4677,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// only depend on the checked declarations: start them now.
 	g.start_iface_impls_lane(effective_no_parallel)
 	g.collect_gen_info(effective_no_parallel)
+	g.index_shared_field_names()
 	if g.target_libc_headers {
 		g.precompute_thread_type_usage()
 	}
@@ -4698,7 +4877,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.sb = strings.new_builder(4096)
 	g.line_start = true
 	g.gen_fns_dispatch(effective_no_parallel)
-	g.writeln('// THE END.')
+	g.writeln('/* THE END. */')
 	g.timing_profile('  [ttime] cg fns dispatch    ${f64(cgsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	cgsw.restart()
 	if defer_parallel_support {
@@ -4753,6 +4932,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			g.multi_return_forward_decls()
 			g.fixed_array_early_typedefs()
 			g.fn_ptr_typedefs()
+			g.write_c_anon_member_defines(fn_code, '')
 			g.struct_decls()
 			g.fixed_array_typedefs()
 			g.sum_pointer_slot_typedefs()
@@ -4824,7 +5004,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	if g.parallel_type_decls.len == 0 {
 		g.gen_translation_unit_prefix()
 	}
-	g.write_type_declaration_block()
+	g.write_type_declaration_block(fn_code, const_code)
 	if g.cache_split {
 		g.writeln('/* V3CACHE_SOURCE_DIRECTIVES_BEGIN */')
 	}
@@ -4901,7 +5081,9 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			g.enum_str_defs()
 		}
 	}
+	const_arrays_start := g.sb.len
 	g.sb.write_string(const_code)
+	const_arrays_end := g.sb.len
 	// The final builder now owns a copy of the const code.
 	unsafe { const_code.free() }
 	if g.cache_split {
@@ -4913,7 +5095,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 		// program specialization cache instead of regenerating module globals in
 		// every edited translation unit.
 		g.write_parallel_cc_unit_marker()
-		g.writeln('/* V3CACHE_MODULE __v3_program_support */')
+		g.writeln('/* V3CACHE_MODULE __v_program_support */')
 	}
 	if g.parallel_init_defs.len > 0 {
 		g.sb.write_string(g.parallel_init_defs)
@@ -4932,6 +5114,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			g.interface_method_stubs()
 		}
 	}
+	g.prune_unused_const_arrays(const_arrays_start, const_arrays_end, fn_code)
 	g.timing_profile('  [ttime] cg postamble       ${f64(cgsw.elapsed().microseconds()) / 1000.0:7.2f} ms (sb: ${g.sb.len})')
 	cgsw.restart()
 	// A split C build still streams: it needs the unit markers between the function
@@ -5030,6 +5213,251 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// Keep only the returned C string, not the builder's copied backing array.
 	unsafe { g.sb.free() }
 	return result
+}
+
+// c89_hoist_for_declarations moves a complete for initializer declaration into
+// a surrounding block. Reuse the C token scanner so punctuation in literals,
+// comments and preprocessor lines cannot affect loop or statement boundaries.
+fn c89_hoist_for_declarations(code string) string {
+	mut l := MsvcLowerer{
+		src:  code
+		toks: msvc_tokenize(code, 0, code.len)
+	}
+	l.match_idx = []int{len: l.toks.len, init: -1}
+	mut stack := []int{}
+	for k, tok in l.toks {
+		if tok.kind != .punct {
+			continue
+		}
+		t := l.text(k)
+		if t in ['(', '[', '{'] {
+			stack << k
+		} else if t in [')', ']', '}'] {
+			if stack.len == 0 {
+				return code
+			}
+			open := stack.pop()
+			if (l.is(open, '(') && t != ')') || (l.is(open, '[') && t != ']')
+				|| (l.is(open, '{') && t != '}') {
+				return code
+			}
+			l.match_idx[open] = k
+			l.match_idx[k] = open
+		}
+	}
+	if stack.len != 0 {
+		return code
+	}
+	mut replacements := map[int]string{}
+	mut skip_to := map[int]int{}
+	mut closings := map[int]int{}
+	for k, tok in l.toks {
+		if tok.kind != .ident || !l.is(k, 'for') || !l.is(k + 1, '(') {
+			continue
+		}
+		open := k + 1
+		close := l.match_idx[open]
+		semi := l.find_top_level(open + 1, close, ';')
+		if semi < 0 || !(l.text(open + 1) in msvc_decl_start_keywords
+			|| l.text(open + 1) in ['size_t', 'intptr_t', 'uintptr_t', 'ptrdiff_t', 'i8', 'i16',
+				'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'bool'])
+			|| !l.is_decl_stmt(open + 1, semi + 1) {
+			continue
+		}
+		body := close + 1
+		end := l.c89_statement_end(body)
+		if end <= body || end > l.toks.len {
+			return code
+		}
+		// GNU initializers can contain a statement expression with another loop.
+		// Rewrite that declaration before the outer initializer is copied as a unit.
+		decl := c89_hoist_for_declarations(code[l.toks[open].end..l.toks[semi].end].trim_space())
+		prefix := code[tok.pos..l.toks[open].end]
+		replacements[tok.pos] = '{ ${decl} ${prefix}'
+		skip_to[tok.pos] = l.toks[semi].pos
+		closings[l.toks[end - 1].end]++
+	}
+	if replacements.len == 0 {
+		return code
+	}
+	mut out := strings.new_builder(code.len + replacements.len * 8)
+	mut i := 0
+	for i <= code.len {
+		for _ in 0 .. closings[i] {
+			out.write_string(' }')
+		}
+		if i == code.len {
+			break
+		}
+		if replacement := replacements[i] {
+			out.write_string(replacement)
+			i = skip_to[i]
+			continue
+		}
+		out.write_byte(code[i])
+		i++
+	}
+	return out.str()
+}
+
+// c89_statement_end includes labels in the statement they introduce. The MSVC
+// lowerer's block-item walker intentionally treats labels as separate items.
+fn (l &MsvcLowerer) c89_statement_end(start int) int {
+	n := l.toks.len
+	mut i := start
+	for i < n && l.is_label_item(i) {
+		if !l.is(i, 'case') {
+			i += 2
+			continue
+		}
+		mut k := i + 1
+		mut ternary_depth := 0
+		for k < n {
+			if l.is(k, '(') || l.is(k, '[') || l.is(k, '{') {
+				k = l.match_idx[k] + 1
+				continue
+			}
+			if l.is(k, '?') {
+				ternary_depth++
+			} else if l.is(k, ':') {
+				if ternary_depth == 0 {
+					break
+				}
+				ternary_depth--
+			}
+			k++
+		}
+		if k >= n {
+			return -1
+		}
+		i = k + 1
+	}
+	if i >= n {
+		return -1
+	}
+	if l.is(i, '{') {
+		return l.match_idx[i] + 1
+	}
+	if l.toks[i].kind == .ident {
+		match l.text(i) {
+			'if' {
+				if !l.is(i + 1, '(') {
+					return -1
+				}
+				mut end := l.c89_statement_end(l.match_idx[i + 1] + 1)
+				if end < 0 {
+					return -1
+				}
+				if l.is(end, 'else') {
+					end = l.c89_statement_end(end + 1)
+				}
+				return end
+			}
+			'while', 'for', 'switch' {
+				if !l.is(i + 1, '(') {
+					return -1
+				}
+				return l.c89_statement_end(l.match_idx[i + 1] + 1)
+			}
+			'do' {
+				end := l.c89_statement_end(i + 1)
+				if end < 0 || !l.is(end, 'while') || !l.is(end + 1, '(') {
+					return -1
+				}
+				close := l.match_idx[end + 1]
+				return if l.is(close + 1, ';') { close + 2 } else { -1 }
+			}
+			else {
+				if l.is_macro_block_stmt(i) {
+					return l.c89_statement_end(l.match_idx[i + 1] + 1)
+				}
+			}
+		}
+	}
+	end := l.scan_to_semicolon(i)
+	return if end > i && l.is(end - 1, ';') { end } else { -1 }
+}
+
+// c89_convert_line_comments rewrites comments without changing quoted literals
+// or existing block comments. Escape embedded terminators in line-comment text.
+pub fn c89_convert_line_comments(code string) string {
+	mut out := strings.new_builder(code.len + 1024)
+	mut i := 0
+	for i < code.len {
+		if code[i] == `\"` || code[i] == `\'` {
+			end := msvc_skip_quoted(code, i, code.len)
+			out.write_string(code[i..end])
+			i = end
+			continue
+		}
+		if code[i] == `/` && i + 1 < code.len && code[i + 1] == `*` {
+			end := msvc_skip_block_comment(code, i, code.len)
+			out.write_string(code[i..end])
+			i = end
+			continue
+		}
+		if code[i] == `/` && i + 1 < code.len && code[i + 1] == `/` {
+			mut end := i + 2
+			for end < code.len {
+				if code[end] == `\\` && end + 1 < code.len && code[end + 1] == `\n` {
+					end += 2
+					continue
+				}
+				if code[end] == `\\` && end + 2 < code.len && code[end + 1] == `\r`
+					&& code[end + 2] == `\n` {
+					end += 3
+					continue
+				}
+				if code[end] == `\n` {
+					break
+				}
+				end++
+			}
+			comment := code[i + 2..end].replace('\\\r\n', '').replace('\\\n', '').trim_space().replace('*/', '* /')
+			out.write_string('/* ${comment} */')
+			i = end
+			continue
+		}
+		out.write_byte(code[i])
+		i++
+	}
+	return out.str()
+}
+
+// c89_unsupported_extension names a remaining GNU language construct in generated C.
+// Tokens in comments, quoted literals and preprocessor directives are not expressions.
+pub fn c89_unsupported_extension(code string) string {
+	toks := msvc_tokenize(code, 0, code.len)
+	for i, tok in toks {
+		text := code[tok.pos..tok.end]
+		if tok.kind == .ident && text in ['typeof', '__typeof', '__typeof__']
+			&& i + 1 < toks.len && code[toks[i + 1].pos..toks[i + 1].end] == '(' {
+			return text
+		}
+		if tok.kind == .punct && text == '(' && i + 1 < toks.len
+			&& code[toks[i + 1].pos..toks[i + 1].end] == '{' {
+			return 'statement expression'
+		}
+	}
+	return ''
+}
+
+// c89_compat_file normalizes comments, lowers ISO statement expressions and
+// hoists for-initializer declarations. Normalize comments before either scanner.
+// Source I/O errors are propagated so callers cannot compile a stale file.
+pub fn c89_compat_file(path string, c_std string) ! {
+	if pref.c_std_version(c_std) !in [89, 90] {
+		return
+	}
+	source := os.read_file(path)!
+	mut compatible := c89_convert_line_comments(source)
+	if pref.c_std_is_strict(c_std, '') {
+		compatible = msvc_compat_c_source(compatible)
+	}
+	compatible = c89_hoist_for_declarations(compatible)
+	if compatible != source {
+		os.write_file(path, compatible)!
+	}
 }
 
 const parallel_cc_unit_marker = '/* V3PARALLEL_CC_UNIT */'
@@ -5153,7 +5581,7 @@ fn (mut g FlatGen) gen_global_declaration_block() {
 	g.emit_object_file_internal_linkage(true)
 	g.builtin_abi_decls()
 	g.test_failure_helpers()
-	g.global_decls()
+	g.global_decls_with_initializer_prototypes()
 	g.emit_cache_const_init_declarations()
 	if !g.profile_uses_v_report() { g.gen_profile_support() }
 	g.emit_coverage_support()
@@ -5210,7 +5638,10 @@ fn (mut g FlatGen) gen_type_declaration_block() {
 
 // write_type_declaration_block writes the precomputed parallel block when available,
 // then supplements it with function-pointer types discovered by body workers.
-fn (mut g FlatGen) write_type_declaration_block() {
+// `fn_code` and `const_code` are the generated bodies, which tell which anonymous members of
+// C structs the block declares as the C member types; see write_c_anon_member_defines.
+fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code string) {
+	g.write_c_anon_member_defines(fn_code, const_code)
 	if g.parallel_type_decls.len == 0 {
 		if !g.split_body_fn_ptr_types {
 			g.gen_type_declaration_block()
@@ -5244,7 +5675,7 @@ fn (mut g FlatGen) gen_vgc_global_array_roots() {
 	if 'vgc' !in g.compile_defines {
 		return
 	}
-	g.writeln('void v3_vgc_mark_global_arrays(void) {')
+	g.writeln('void v_vgc_mark_global_arrays(void) {')
 	for name, typ in g.global_types {
 		if name.starts_with('C.') || name in g.c_extern_global_names {
 			continue
@@ -5684,7 +6115,7 @@ fn c_identifier_continue(c u8) bool {
 }
 
 fn cache_string_symbol(value string) string {
-	return '_v3_lit_${content_symbol_suffix(value)}'
+	return '_v_lit_${content_symbol_suffix(value)}'
 }
 
 // content_symbol_suffix names a symbol after what it holds rather than after
@@ -5808,6 +6239,7 @@ fn (g &FlatGen) new_collect_gen_info_view() FlatGen {
 	view.generic_struct_context_ct_cache = &TypeNameLookupCache{}
 	view.struct_cname_cache = &TypeNameLookupCache{}
 	view.unique_struct_ct_cache = &TypeNameLookupCache{}
+	view.generic_init_ct_cache = &TypeNameLookupCache{}
 	view.alias_method_cache = &AliasMethodLookupCache{}
 	view.import_alias_cache = &ContextStringLookupCache{}
 	view.enum_selector_cache = &ContextSourceTypeLookupCache{}
@@ -5921,9 +6353,9 @@ fn (mut g FlatGen) compute_collect_gen_fn_prep(node flat.Node, module_name strin
 fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 	profile := !isnil(g.tc) && g.tc.verbose
 	// Per-declaration clock reads add up over every function; keep that
-	// breakdown for explicit -d v3_ttime builds.
+	// breakdown for explicit -d v_ttime builds.
 	mut fn_profile := false
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		fn_profile = profile
 	}
 	mut presw := time.new_stopwatch()
@@ -6294,7 +6726,7 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 					g.enum_value_exprs[key] = '${g.enum_type_c_name(enum_name)}__${g.cname(f.value)}'
 					val++
 				} else if is_flag {
-					g.enum_vals[key] = 1 << val
+					g.enum_vals[key] = flag_enum_bit_value(val)
 					field_values[f.value] = i64(val)
 					val++
 				} else {
@@ -6591,6 +7023,10 @@ fn (mut g FlatGen) scan_collect_gen_info_serial() CollectGenInfoScanCounts {
 		// Collection only reads the AST; no helper can reallocate these slots.
 		node := unsafe { &g.a.nodes[node_idx] }
 		class := cgen_kind_class(node.kind)
+		// Most nodes are neither: without a class or a type, every test below fails.
+		if class == 0 && node.typ == 0 {
+			continue
+		}
 		if is_type_metadata_node_of_class(node, class, mut cache) {
 			g.type_metadata_node_ids << node_idx
 		}
@@ -6824,8 +7260,13 @@ fn (mut g FlatGen) collect_c_flags_from_directives() {
 		}
 		mut flags := []string{}
 		mut at_start := false
+		flag_text := if g.output_cross_c {
+			c_cross_flag_text(node.typ_text(), g.compiler_vroot, cur_file)
+		} else {
+			node.typ_text()
+		}
 		if node.value == 'flag' {
-			flags, at_start = c_flag_args_with_start_marker(node.typ_text(), g.compiler_vroot, cur_file,
+			flags, at_start = c_flag_args_with_start_marker(flag_text, g.compiler_vroot, cur_file,
 				g.target, g.compile_values)
 		} else if node.value == 'pkgconfig' {
 			flags = c_pkgconfig_flags(node.typ_text(), 'v_bare_static' in g.compile_defines)
@@ -6837,7 +7278,7 @@ fn (mut g FlatGen) collect_c_flags_from_directives() {
 			// need linkage metadata even when the current host would not link them.
 			mut linkage_args := flags
 			if g.output_cross_c {
-				linkage_args, _ = c_flag_args_with_start_marker(c_directive_strip_target_prefix(node.typ_text()),
+				linkage_args, _ = c_flag_args_with_start_marker(c_directive_strip_target_prefix(flag_text),
 					g.compiler_vroot, cur_file, g.target, g.compile_values)
 			}
 			mut linkage_flags := []string{cap: linkage_args.len}
@@ -7039,13 +7480,21 @@ fn (g &FlatGen) c_source_file_is_in_vlib(source_file string) bool {
 // either through the link or as its target, so a path under another
 // `/vlib/` folder also counts when it names the same file below `root`.
 fn vlib_relative_source_path(root string, source string) ?string {
-	if root.len == 0 {
+	if root.len == 0 || source.len == 0 {
 		return none
 	}
-	path := source.replace('\\', '/')
+	mut path := source.replace('\\', '/')
 	prefix := root + '/vlib/'
 	if path.starts_with(prefix) {
 		return path[prefix.len..]
+	}
+	// Tests inside a module pass its sibling sources relative to the working
+	// directory. Resolve those paths before deciding who owns their C bindings.
+	if !os.is_abs_path(source) {
+		path = os.real_path(source).replace('\\', '/')
+		if path.starts_with(prefix) {
+			return path[prefix.len..]
+		}
 	}
 	mut real_source := ''
 	mut idx := path.index_after_('/vlib/', 0)
@@ -7132,8 +7581,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		}
 		'os/os_stat_windows.c.v' { return include_arg == '<sys/stat.h>' }
 		'os/os_windows.c.v' { return include_arg in ['<process.h>', '<sys/utime.h>'] }
-		'os/password_windows.c.v', 'v/driver/windows_icon_windows.c.v',
-		'v/driver/replace_file_windows.c.v' {
+		'os/password_windows.c.v', 'v/driver/windows_icon_windows.c.v' {
 			return include_arg == '<windows.h>'
 		}
 		'v/driver/native_object_cache.c.v' {
@@ -7145,11 +7593,13 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 					'dragonfly', 'ios']
 					&& normalized_c_include_arg_path(include_arg) == root + '/vlib/v/cmdexec/cmdexec_poll.h')
 		}
+		'os/os_structs_dirent_default.c.v' { return include_arg == '<dirent.h>' }
 		'time/time_windows.c.v' {
 			return include_arg == '<time.h>'
 				|| normalized_c_include_arg_path(include_arg) == root + '/vlib/time/ticks_windows_api.h'
 		}
 		'sync/sync_windows.c.v' { return include_arg in ['<synchapi.h>', '<time.h>'] }
+		'os/sleeping.c.v' { return include_arg == '<time.h>' }
 		'runtime/used_memory_windows.c.v' { return include_arg == '<psapi.h>' }
 		'crypto/rand/internal/rand_windows.c.v' { return include_arg == '<bcrypt.h>' }
 		'time/timerfd.c.v' { return include_arg == '<sys/timerfd.h>' }
@@ -7161,6 +7611,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		'v/gen/fastc/unit_compile_nix.c.v' { return include_arg == '<signal.h>' }
 		'v/eval/runtime_dirs.c.v' { return include_arg in ['<dirent.h>', '<errno.h>'] }
 		'v/eval/runtime_os.c.v' { return include_arg in ['<errno.h>', '<stdio.h>'] }
+		'os/signal_linux.c.v' { return include_arg == '<signal.h>' }
 		'v/diagserver/diagserver_nix.c.v' {
 			return include_arg in ['<errno.h>', '<signal.h>', '<sys/file.h>', '<sys/wait.h>',
 				'<unistd.h>']
@@ -7632,6 +8083,12 @@ const c_builtin_abi_helper_header_paths = [
 // (e.g. `/tmp/vlib/os/filelock/filelock_helpers.h`), silently losing its
 // declarations from the translation unit; anchoring at `vroot` suppresses only the
 // helper actually shipped under the running V installation.
+// include_arg_is_builtin_abi_helper reports whether a quoted include names one of
+// the superseded builtin helper headers, which do not make a unit Objective-C.
+pub fn include_arg_is_builtin_abi_helper(include_arg string, vroot string) bool {
+	return c_include_arg_is_builtin_abi_helper(include_arg, vroot)
+}
+
 fn c_include_arg_is_builtin_abi_helper(include_arg string, vroot string) bool {
 	normalized := normalized_c_include_arg_path(include_arg)
 	root := vroot.replace('\\', '/').trim_right('/')
@@ -9515,14 +9972,24 @@ fn c_stdint_header_text() string {
 typedef signed char int8_t;
 typedef short int16_t;
 typedef int int32_t;
+#ifdef __INT64_TYPE__
+typedef __INT64_TYPE__ int64_t;
+#else
 typedef long long int64_t;
+#endif
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned int uint32_t;
+#ifdef __UINT64_TYPE__
+typedef __UINT64_TYPE__ uint64_t;
+#else
 typedef unsigned long long uint64_t;
+#endif
 #ifndef _INTMAX_T
 #define _INTMAX_T
-#if defined(__APPLE__) && defined(__LP64__)
+#ifdef __INTMAX_TYPE__
+typedef __INTMAX_TYPE__ intmax_t;
+#elif defined(__APPLE__) && defined(__LP64__)
 typedef long intmax_t;
 #else
 typedef long long intmax_t;
@@ -9530,17 +9997,31 @@ typedef long long intmax_t;
 #endif
 #ifndef _UINTMAX_T
 #define _UINTMAX_T
-#if defined(__APPLE__) && defined(__LP64__)
+#ifdef __UINTMAX_TYPE__
+typedef __UINTMAX_TYPE__ uintmax_t;
+#elif defined(__APPLE__) && defined(__LP64__)
 typedef unsigned long uintmax_t;
 #else
 typedef unsigned long long uintmax_t;
 #endif
 #endif
 #ifndef INTMAX_MAX
+#if defined(__INTMAX_TYPE__) && defined(__INTMAX_MAX__)
+#define INTMAX_MAX __INTMAX_MAX__
+#elif defined(__APPLE__) && defined(__LP64__)
+#define INTMAX_MAX 9223372036854775807L
+#else
 #define INTMAX_MAX 9223372036854775807LL
 #endif
+#endif
 #ifndef UINTMAX_MAX
+#if defined(__UINTMAX_TYPE__) && defined(__UINTMAX_MAX__)
+#define UINTMAX_MAX __UINTMAX_MAX__
+#elif defined(__APPLE__) && defined(__LP64__)
+#define UINTMAX_MAX 18446744073709551615UL
+#else
 #define UINTMAX_MAX 18446744073709551615ULL
+#endif
 #endif
 #ifndef INT8_MIN
 #define INT8_MIN (-128)
@@ -9552,7 +10033,7 @@ typedef unsigned long long uintmax_t;
 #define INT32_MIN (-2147483647 - 1)
 #endif
 #ifndef INT64_MIN
-#define INT64_MIN (-9223372036854775807LL - 1)
+#define INT64_MIN (-INT64_MAX - 1)
 #endif
 #ifndef INT8_MAX
 #define INT8_MAX 127
@@ -9564,7 +10045,7 @@ typedef unsigned long long uintmax_t;
 #define INT32_MAX 2147483647
 #endif
 #ifndef INT64_MAX
-#define INT64_MAX 9223372036854775807LL
+#define INT64_MAX INT64_C(9223372036854775807)
 #endif
 #ifndef UINT8_MAX
 #define UINT8_MAX 255U
@@ -9576,7 +10057,7 @@ typedef unsigned long long uintmax_t;
 #define UINT32_MAX 4294967295U
 #endif
 #ifndef UINT64_MAX
-#define UINT64_MAX 18446744073709551615ULL
+#define UINT64_MAX UINT64_C(18446744073709551615)
 #endif
 #ifndef INT32_C
 #define INT32_C(c) c
@@ -9584,11 +10065,28 @@ typedef unsigned long long uintmax_t;
 #ifndef UINT32_C
 #define UINT32_C(c) c ## U
 #endif
+#define __V_STDINT_JOIN_(c, suffix) c ## suffix
+#define __V_STDINT_JOIN(c, suffix) __V_STDINT_JOIN_(c, suffix)
 #ifndef INT64_C
+#if defined(__INT64_TYPE__) && defined(__INT64_C)
+#define INT64_C(c) __INT64_C(c)
+#elif defined(__INT64_TYPE__) && defined(__INT64_C_SUFFIX__)
+#define INT64_C(c) __V_STDINT_JOIN(c, __INT64_C_SUFFIX__)
+#elif defined(__INT64_TYPE__) && defined(__TINYC__) && defined(__LP64__) && !defined(__APPLE__)
+/* LP64 TinyCC uses long except on Darwin, where int64_t is long long. */
+#define INT64_C(c) c ## L
+#else
 #define INT64_C(c) c ## LL
 #endif
+#endif
 #ifndef UINT64_C
+#if defined(__UINT64_TYPE__) && defined(__UINT64_C)
+#define UINT64_C(c) __UINT64_C(c)
+#elif defined(__UINT64_TYPE__) && defined(__UINT64_C_SUFFIX__)
+#define UINT64_C(c) __V_STDINT_JOIN(c, __UINT64_C_SUFFIX__)
+#else
 #define UINT64_C(c) c ## ULL
+#endif
 #endif
 #endif'
 }
@@ -11570,7 +12068,7 @@ fn (mut g FlatGen) add_native_source_context_wrapper(source_path string, directi
 		wrapper_lines << '#endif'
 	}
 	extension := source_path.all_after_last('.')
-	wrapper_path := '${g.output_path}.v3_native_source_context_${g.native_source_wrapper_index}.${extension}'
+	wrapper_path := '${g.output_path}.v_native_source_context_${g.native_source_wrapper_index}.${extension}'
 	g.native_source_wrapper_index++
 	os.write_file(wrapper_path, wrapper_lines.join('\n') + '\n') or {
 		g.output_error = err.msg()
@@ -12792,6 +13290,78 @@ fn c_flag_strip_start_markers(flag string) (string, bool) {
 	return result, at_start
 }
 
+// c_flag_resolve_env_values expands each $env once, keeping the value in its
+// original argument even when it contains spaces or another literal $env.
+fn c_flag_resolve_env_values(raw string) ?string {
+	if !raw.contains('\$env(') {
+		return raw
+	}
+	marker := "\$env('"
+	mut result := strings.new_builder(raw.len)
+	mut quote := u8(0)
+	// paren depth inside a `$first_existing(...)`/`$when_first_existing(...)`
+	// argument; those macros quote the path they select themselves.
+	mut existing_depth := 0
+	for i := 0; i < raw.len; i++ {
+		ch := raw[i]
+		if quote == 0 && existing_depth == 0 && ch == `$`
+			&& (raw[i..].starts_with('\$first_existing(')
+				|| raw[i..].starts_with('\$when_first_existing(')) {
+			open_idx := raw.index_after('(', i) or { return none }
+			result.write_string(raw[i..open_idx + 1])
+			existing_depth = 1
+			i = open_idx
+			continue
+		}
+		if ch == `$` && raw[i..].starts_with('\$env(') {
+			if !raw[i..].starts_with(marker) {
+				return none
+			}
+			start := i + marker.len
+			end := raw.index_after("')", start) or { return none }
+			if end <= start {
+				return none
+			}
+			name := raw[start..end]
+			for c in name {
+				if !c.is_alnum() && c != `_` {
+					return none
+				}
+			}
+			value := os.getenv(name)
+			if value == '' {
+				return none
+			}
+			if existing_depth > 0 {
+				result.write_string(value)
+			} else if quote == `"` {
+				result.write_string(value.replace('\\', '\\\\').replace('"', '\\"'))
+			} else if quote == `'` {
+				result.write_string(value.replace("'", "'\\''"))
+			} else {
+				result.write_string(c_flag_quote_macro_value(value))
+			}
+			i = end + 1
+			continue
+		}
+		if ch in [`'`, `"`] && (quote == `'` || !c_flag_quote_is_escaped(raw, i)) {
+			if quote == 0 {
+				quote = ch
+			} else if quote == ch {
+				quote = 0
+			}
+		} else if existing_depth > 0 && quote == 0 {
+			if ch == `(` {
+				existing_depth++
+			} else if ch == `)` {
+				existing_depth--
+			}
+		}
+		result.write_u8(ch)
+	}
+	return result.str()
+}
+
 // c_flag_args_with_start_marker resolves a `#flag` directive without its start
 // markers, and reports whether it had one.
 fn c_flag_args_with_start_marker(raw string, vroot string, source_file string, target pref.Target, compile_values map[string]string) ([]string, bool) {
@@ -12802,10 +13372,8 @@ fn c_flag_args_with_start_marker(raw string, vroot string, source_file string, t
 	defaults_expanded := c_expand_default_define_macros(without_comment, compile_values) or {
 		return []string{}, false
 	}
-	environment_expanded := if defaults_expanded.contains('\$env(') {
-		util.resolve_env_value(defaults_expanded, true) or { return []string{}, false }
-	} else {
-		defaults_expanded
+	environment_expanded := c_flag_resolve_env_values(defaults_expanded) or {
+		return []string{}, false
 	}
 	clean := c_expand_existing_path_macros(environment_expanded, vroot, source_file) or {
 		return []string{}, false
@@ -13016,6 +13584,50 @@ fn c_flag_strip_hash_comment(raw string) string {
 		}
 	}
 	return raw.trim_space()
+}
+
+// c_cross_flag_text resolves, for portable C output, each `$first_existing` of a `#flag`
+// whose paths are all missing on this machine to its first path. That output is compiled
+// and linked on the target, and it keeps the `#flag`s of every `$if` branch, so a path can
+// exist only there (e.g. OpenBSD's `/usr/local/lib/libgc.a` under `-gc boehm`). Keeping it
+// instead of stopping the generation, or dropping it, preserves the link input in the
+// metadata that decides, for example, whether headerless C bindings get prototypes.
+// `$when_first_existing` keeps its meaning and drops a flag whose paths are all missing.
+fn c_cross_flag_text(raw string, vroot string, source_file string) string {
+	literal := r'$first_existing('
+	mut result := raw
+	mut from := 0
+	for {
+		idx := result.index_after(literal, from) or { return result }
+		open_idx := idx + literal.len - 1
+		close_idx := c_existing_path_macro_close(result, open_idx)
+		if close_idx < 0 {
+			return result
+		}
+		mut first := ''
+		mut found := false
+		for value in result[open_idx + 1..close_idx].split(',') {
+			path := c_resolve_pseudo_paths(value.trim(' \t\r\n\'"'), vroot, source_file)
+			if path.len == 0 {
+				continue
+			}
+			if first.len == 0 {
+				first = path
+			}
+			if os.exists(path) {
+				found = true
+				break
+			}
+		}
+		if found || first.len == 0 {
+			from = close_idx + 1
+			continue
+		}
+		replacement := os.quoted_path(first)
+		result = result[..idx] + replacement + result[close_idx + 1..]
+		from = idx + replacement.len
+	}
+	return result
 }
 
 fn c_expand_existing_path_macros(raw string, vroot string, source_file string) ?string {
@@ -13403,6 +14015,13 @@ fn (mut g FlatGen) reserve_fn_signature_registrations(registration_lists [][]FnS
 	g.fn_decl_mut_receivers.reserve(u32(g.fn_decl_mut_receivers.len) + mutable)
 }
 
+// fn_signature_registration_is_program_owned reports whether `registration` is of a
+// function of the program (module `main`), whose bare spellings it owns.
+fn fn_signature_registration_is_program_owned(registration &FnSignatureRegistration) bool {
+	return registration.module_key.starts_with('\x01')
+		|| registration.module_key.starts_with('main\x01')
+}
+
 // fn_signature_registration_groups is the number of independent map groups that
 // apply_fn_signature_registration_group fills.
 const fn_signature_registration_groups = 5
@@ -13420,6 +14039,13 @@ fn (mut g FlatGen) apply_fn_signature_registration_groups(registration_lists [][
 }
 
 fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatureRegistration, group int) {
+	// The first declaration of a spelling owns it, except that a function of the program
+	// owns its bare names: a module's `generic_names.decode_elements[int]` is also
+	// `decode_elements_T_v_int`, like `main.decode_elements[int]`, and when the module's
+	// declaration came first (one binary of several _test.v files), `main`'s calls took
+	// its parameters, appending the module's default arguments. The module's own
+	// calls find it by its module key and qualified spellings.
+	program_owned := fn_signature_registration_is_program_owned(registration)
 	match group {
 		0 {
 			g.fn_decl_param_types[registration.module_key] = registration.ptypes
@@ -13428,10 +14054,12 @@ fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatu
 			}
 			for alias_idx in 0 .. registration.alias_count {
 				alias := registration.aliases[alias_idx]
-				if alias !in g.fn_decl_param_types {
+				if program_owned || alias !in g.fn_decl_param_types {
 					g.fn_decl_param_types[alias] = registration.ptypes
 					if registration.is_variadic {
 						g.fn_decl_variadic[alias] = true
+					} else if program_owned {
+						g.fn_decl_variadic.delete(alias)
 					}
 				}
 			}
@@ -13440,18 +14068,20 @@ fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatu
 			g.fn_decl_ret_types[registration.module_key] = registration.return_type
 			for alias_idx in 0 .. registration.alias_count {
 				alias := registration.aliases[alias_idx]
-				if alias !in g.fn_decl_ret_types {
+				if program_owned || alias !in g.fn_decl_ret_types {
 					g.fn_decl_ret_types[alias] = registration.return_type
 				}
 			}
 		}
 		2 {
-			if registration.shared_params.len > 0 {
-				for alias_idx in 0 .. registration.alias_count {
-					alias := registration.aliases[alias_idx]
-					if alias !in g.fn_decl_shared_params {
+			for alias_idx in 0 .. registration.alias_count {
+				alias := registration.aliases[alias_idx]
+				if registration.shared_params.len > 0 {
+					if program_owned || alias !in g.fn_decl_shared_params {
 						g.fn_decl_shared_params[alias] = registration.shared_params
 					}
+				} else if program_owned {
+					g.fn_decl_shared_params.delete(alias)
 				}
 			}
 		}
@@ -13610,6 +14240,9 @@ fn (mut g FlatGen) index_c_decl_attributes(target_idx int, module_name string, a
 		raw_name := target.value.trim_string_left('C.')
 		qualified := qualify_name_in_module(module_name, raw_name)
 		names := [raw_name, 'C.${raw_name}', qualified, g.cname(raw_name), g.cname(qualified)]
+		if callconv := cgen_decl_attr_arg(attrs, 'callconv') {
+			g.c_decl_callconvs['C.${raw_name}'] = callconv
+		}
 		if abi_name := cgen_decl_attr_arg(attrs, 'c') {
 			for name in names {
 				g.c_decl_abi_names[name] = abi_name
@@ -13691,6 +14324,11 @@ fn (mut g FlatGen) register_struct_decl_info_at(node_id int, name string, full_n
 		shared_fields: shared_fields
 	}
 	g.struct_decl_infos[info.full_name] = info
+	if is_anonymous_struct_type_name(info.full_name)
+		&& g.a.synthesized_anon_struct_types[flat.source_type_syntax(info.full_name).unqualified()]
+		&& c_anon_decl_type_id in flat.source_type_syntax(node.typ).plain_comma_parts() {
+		g.c_anon_struct_ids[info.full_name] = true
+	}
 	name_id := flat.source_type_id(name)
 	if name_id !in g.struct_decl_short_infos {
 		g.struct_decl_short_infos[name_id] = info
@@ -13723,7 +14361,7 @@ fn (mut g FlatGen) preseed_struct_default_string_literals() {
 				node := g.a.nodes[idx]
 				// Synthesized nodes are numbered later, in sorted order.
 				if node.kind == .string_literal && !node.is_embed_payload() && idx < parsed_end {
-					g.intern_string(node.value)
+					g.reserve_string(node.value)
 				}
 				for child_idx := node.children_count - 1; child_idx >= 0; child_idx-- {
 					stack << g.a.child(&node, child_idx)
@@ -13731,6 +14369,25 @@ fn (mut g FlatGen) preseed_struct_default_string_literals() {
 			}
 		}
 	}
+}
+
+// flag_enum_bit_value returns the C `int` value of a flag enum member at bit `bit`.
+// Flag enums without a backing type are C `int`s, so bit 31 is INT_MIN, not 2147483648:
+// a 2147483648 literal is a `long` in C and never equals an `int` holding that bit.
+fn flag_enum_bit_value(bit int) int {
+	if bit == 31 {
+		return int(min_i32)
+	}
+	return 1 << bit
+}
+
+// enum_int_c_text spells a folded enum value as C text; INT_MIN is spelled as an `int`
+// expression, because the literal `2147483648` that `-2147483648` negates is a `long`.
+fn enum_int_c_text(val int) string {
+	if val == int(min_i32) {
+		return '(-2147483647 - 1)'
+	}
+	return val.str()
 }
 
 // enum_value_for_type supports enum value for type handling for FlatGen.
@@ -13775,7 +14432,7 @@ fn (g &FlatGen) enum_value_expr_for_key(key string) ?string {
 		return expr
 	}
 	if val := g.enum_vals[key] {
-		return '${val}'
+		return enum_int_c_text(val)
 	}
 	field_name := key.all_after_last('.')
 	if field_name.starts_with('@')
@@ -13785,7 +14442,7 @@ fn (g &FlatGen) enum_value_expr_for_key(key string) ?string {
 			return expr
 		}
 		if val := g.enum_vals[plain_key] {
-			return '${val}'
+			return enum_int_c_text(val)
 		}
 	}
 	if !field_name.starts_with('@') && vtoken.Token.from_string_tinyv(field_name).is_keyword() {
@@ -13794,7 +14451,7 @@ fn (g &FlatGen) enum_value_expr_for_key(key string) ?string {
 			return expr
 		}
 		if val := g.enum_vals[escaped_key] {
-			return '${val}'
+			return enum_int_c_text(val)
 		}
 	}
 	return none
@@ -13834,7 +14491,7 @@ fn (g &FlatGen) enum_value_expr_for_type(type_name_id u32, field_name string) ?s
 		}
 	}
 	if val := g.enum_value_for_type(type_name_id, field_name) {
-		return '${val}'
+		return enum_int_c_text(val)
 	}
 	if !field_name.starts_with('@') && vtoken.Token.from_string_tinyv(field_name).is_keyword() {
 		return g.enum_value_expr_for_type(type_name_id, '@${field_name}')
@@ -14108,7 +14765,7 @@ fn (mut g FlatGen) gen_expr_as_string(id flat.NodeId) {
 		g.write(')')
 		return
 	}
-	if g.race && g.gen_race_string_read(id) {
+	if (g.race || g.vrace) && g.gen_race_string_read(id) {
 		return
 	}
 	g.gen_expr(id)
@@ -14134,14 +14791,14 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 		key_kind := map_str_kind(g.tc, clean.key_type)
 		val_kind := map_str_kind(g.tc, clean.value_type)
 		fixed_len := map_str_fixed_len(clean.value_type)
-		g.write(' v3_map_str(${tmp}, ${key_kind}, ${val_kind}, ${fixed_len}); })')
+		g.write(' v_map_str(${tmp}, ${key_kind}, ${val_kind}, ${fixed_len}); })')
 		if alias_name.len > 0 {
 			suffix_sid := g.intern_string(')')
 			g.write('), _str_${suffix_sid})')
 		}
 		return true
 	}
-	g.write('v3_map_str(')
+	g.write('v_map_str(')
 	if typ is types.Pointer {
 		needs_paren := g.a.nodes[int(id)].kind !in [.ident, .selector, .call]
 		g.write('*')
@@ -14586,7 +15243,7 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 	if g.gen_current_mut_param_value_read(id, semantic_expected) {
 		return
 	}
-	if g.race {
+	if g.race || g.vrace {
 		if semantic_expected is types.String && semantic_actual is types.String
 			&& g.gen_race_string_read(id) {
 			return
@@ -15225,20 +15882,20 @@ fn (g &FlatGen) pointer_variant_expr_creates_owned_value(id flat.NodeId) bool {
 	mut expr_id := id
 	for int(expr_id) >= 0 {
 		node := g.a.nodes[int(expr_id)]
-		if node.kind == .paren && node.value == '__v3_transferred_sum_pointer_payload' {
+		if node.kind == .paren && node.value == '__v_transferred_sum_pointer_payload' {
 			return true
 		}
 		if node.kind in [.paren, .expr_stmt, .cast_expr] && node.children_count > 0 {
 			expr_id = g.a.child(&node, 0)
 			continue
 		}
-		if node.kind == .call && node.value == '__v3_non_aliasing_allocation_call'
+		if node.kind == .call && node.value == '__v_non_aliasing_allocation_call'
 			&& node.children_count > 0 {
 			// Escaped-value promotion replaces the fresh address expression with a
 			// marked allocation. Ordinary calls returning borrowed pointers stay unowned.
 			callee := g.a.child_node(&node, 0)
 			return callee.kind == .ident
-				&& callee.value in ['memdup', 'memdup_noscan', 'v3_aligned_memdup']
+				&& callee.value in ['memdup', 'memdup_noscan', 'v_aligned_memdup']
 		}
 		if node.kind != .prefix || node.op != .amp || node.children_count == 0 {
 			return false
@@ -15254,7 +15911,7 @@ fn (g &FlatGen) pointer_variant_expr_creates_owned_value(id flat.NodeId) bool {
 fn (g &FlatGen) selector_declared_type(id flat.NodeId) ?types.Type {
 	idx := int(id)
 	if idx >= 0 {
-		mut memo := g.body_context_type_memo()
+		mut memo := unsafe { g.body_context_type_memo() }
 		if !isnil(memo) && memo.sel_gens.len > 0 {
 			slot := idx & usable_expr_type_memo_mask
 			if memo.sel_gens[slot] == memo.generation && memo.sel_ids[slot] == idx {
@@ -15355,7 +16012,7 @@ fn (g &FlatGen) sum_type_name_for_type(base_type0 &types.Type) ?u32 {
 	}
 	// The answer depends on the nominal name and the current module only. Selector
 	// emission asks for the same few receivers many times per body.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.sum_name_queries.len == 0 {
 		return g.sum_type_name_for_nominal(clean)
 	}
@@ -16376,12 +17033,13 @@ fn (mut g FlatGen) collect_fixed_storage_const_candidates(mut candidates map[str
 struct FixedStorageCandidateNameFilter {
 mut:
 	lengths_by_initial [256]u64
+	shortest_by_final  [256]int
 }
 
 // AST name bytes and candidate maps remain unchanged throughout a scan. Keep
 // pointer probes local to that scan so later passes cannot reuse stale verdicts.
 struct FixedStorageCandidateNameCacheEntry {
-	data    voidptr
+	data    voidptr = unsafe { nil }
 	len     int
 	matches bool
 }
@@ -16414,6 +17072,10 @@ fn fixed_storage_candidate_name_filter(names map[string]bool) FixedStorageCandid
 		}
 		length_bit := if name.len < 63 { name.len } else { 63 }
 		filter.lengths_by_initial[name[0]] |= u64(1) << length_bit
+		last := name[name.len - 1]
+		if filter.shortest_by_final[last] == 0 || name.len < filter.shortest_by_final[last] {
+			filter.shortest_by_final[last] = name.len
+		}
 	}
 	return filter
 }
@@ -16427,6 +17089,16 @@ fn (filter &FixedStorageCandidateNameFilter) may_match(name string) bool {
 	return filter.lengths_by_initial[name[0]] & (u64(1) << length_bit) != 0
 }
 
+// A qualified name must have at least one byte before a matching suffix.
+@[direct_array_access; inline]
+fn (filter &FixedStorageCandidateNameFilter) may_match_suffix(name string) bool {
+	if name.len < 2 {
+		return false
+	}
+	shortest := filter.shortest_by_final[name[name.len - 1]]
+	return shortest > 0 && shortest < name.len
+}
+
 @[direct_array_access; inline]
 fn (g &FlatGen) fixed_storage_candidate_ident_matches(name string, ident_refs map[string]bool, shorts map[string]bool, ident_filter &FixedStorageCandidateNameFilter, short_filter &FixedStorageCandidateNameFilter, mut cache []FixedStorageCandidateNameCacheEntry) bool {
 	key := u64(voidptr(name.str))
@@ -16436,7 +17108,7 @@ fn (g &FlatGen) fixed_storage_candidate_ident_matches(name string, ident_refs ma
 		return cached.matches
 	}
 	mut matches := ident_filter.may_match(name) && name in ident_refs
-	if !matches {
+	if !matches && short_filter.may_match_suffix(name) {
 		short_name := g.fixed_storage_candidate_short_name(name)
 		matches = short_name.len != name.len && short_filter.may_match(short_name)
 			&& short_name in shorts
@@ -16568,11 +17240,20 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				}
 			}
 			.selector {
-				if node.value == 'len' && node.children_count > 0 {
+				if node.children_count > 0 {
 					base_id := g.a.child(node, 0)
 					base_node := g.a.node(base_id)
 					if g.const_ref_node_may_match_fixed_candidate(base_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
-						g.mark_const_ref_descendants(mut scan.fixed_safe_refs, base_id)
+						if node.value == 'len' {
+							g.mark_const_ref_descendants(mut scan.fixed_safe_refs, base_id)
+						} else {
+							// Bulk array operations share a const node between `.data`
+							// and `.len`; the safe length use must not hide the header use.
+							scan.call_base_items << FixedStorageConstRefItem{
+								id: base_id
+								at: idx
+							}
+						}
 					}
 				}
 				if g.const_ref_node_may_match_fixed_candidate(node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
@@ -17135,6 +17816,18 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 			// and wrap (`1 << 51`); widen the lhs so the shift happens in 64 bits.
 			if node.op == .power {
 				g.power_expr_string(lhs, rhs, g.usable_expr_type(id))
+			} else if node.op in [.left_shift, .right_shift] && !g.expr_is_in_translated_file(id)
+				&& g.value_c_type(g.usable_expr_type(id)) in ['i64', 'u64'] {
+				// `-1 << 40`, `(1 << 20) << 20` and `65536 >> 40` are 64-bit shifts in V, but C
+				// shifts an unsuffixed literal operand at its 32-bit `int` width. Shift in the
+				// result type, as runtime code does; a left shift is done on `u64`, so a result
+				// in the sign bit is not undefined.
+				ct := g.value_c_type(g.usable_expr_type(id))
+				if node.op == .left_shift {
+					'((${ct})((u64)(${lhs}) << (${rhs})))'
+				} else {
+					'(((${ct})(${lhs})) >> (${rhs}))'
+				}
 			} else if node.op == .left_shift && g.shift_needs_64bit_widening(&node) {
 				'((u64)(${lhs})) << (${rhs})'
 			} else if g.int_literal_arith_needs_64bit_widening(&node) {
@@ -17162,7 +17855,8 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 				// are constant expressions, so repeating the rhs in the clamp
 				// is side-effect free (statement expressions are not valid in
 				// static initializers).
-				ut, bits := g.unsigned_shift_type_parts(g.usable_expr_type(g.a.child(&node, 0)))
+				// Use the checked result width, including u32 for untyped literals.
+				ut, bits := g.unsigned_shift_type_parts(g.usable_expr_type(id))
 				'((u64)(${rhs}) >= ${bits} ? (${ut})0 : (${ut})((${ut})(${lhs}) >> (${rhs})))'
 			} else {
 				'(${lhs}) ${g.op_str(node.op)} (${rhs})'
@@ -18118,7 +18812,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				g.write('"')
 			} else {
 				sid := g.intern_string(node.value)
-				g.write('_str_${sid}')
+				g.write_string_literal_ref(sid)
 			}
 		}
 		.string_interp {
@@ -18270,7 +18964,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			}
 			for ename, eval in g.enum_vals {
 				if ename.ends_with(member_suffix) {
-					g.write('${eval}')
+					g.write(enum_int_c_text(eval))
 					return
 				}
 			}
@@ -18286,6 +18980,11 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			// (indexing, arg passing, memcpy into a destination).
 			ret_t := g.declared_call_return_type(id)
 			if _ := array_fixed_type(ret_t) {
+				// The outer expression unwraps a callstack-instrumented call once.
+				if id == g.callstack_call_id {
+					g.gen_call(id, node)
+					return
+				}
 				g.write('(')
 				g.gen_call(id, node)
 				g.write(').ret_arr')
@@ -18302,6 +19001,43 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 		.select_stmt {
 			g.gen_select(id, node, true)
 		}
+		else {
+			narrow_ct := g.narrow_int_operation_c_type(id, node)
+			if narrow_ct != '' {
+				// C computes `u8(255) + u8(1)` as the `int` 256; V gives the `u8` 0. Wrap
+				// the result in its own type, so every use sees the V value.
+				g.write('(${narrow_ct})(')
+				g.gen_operator_expr(id, node)
+				g.write(')')
+			} else {
+				g.gen_operator_expr(id, node)
+			}
+		}
+	}
+}
+
+// narrow_int_operation_c_type returns the C type of an operation whose V type is `i8`,
+// `u8`, `i16` or `u16` and whose C value may lie outside that type, because C promotes
+// the operands to `int`: `+`, `-`, `*`, `<<`, a negation or a complement. For any other
+// expression it returns ''.
+fn (mut g FlatGen) narrow_int_operation_c_type(id flat.NodeId, node &flat.Node) string {
+	if node.kind == .infix {
+		if node.op !in [.plus, .minus, .mul, .left_shift] {
+			return ''
+		}
+	} else if node.kind == .prefix {
+		if node.op !in [.minus, .bit_not] {
+			return ''
+		}
+	} else {
+		return ''
+	}
+	ct := g.value_c_type(g.usable_expr_type(id))
+	return if ct in ['i8', 'u8', 'i16', 'u16'] { ct } else { '' }
+}
+
+fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.infix {
 			// A very long left-nested `||`/`&&` chain (e.g. from a big match condition or
 			// a `!in [...]` over many values) would recurse once per link and overflow the
@@ -18804,6 +19540,8 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 						base_type: child_type
 					}))
 				}
+			} else if node.op == .mul && g.gen_checked_deref(child_id) {
+				// The checked subscript form was emitted.
 			} else {
 				g.gen_prefix_op_operand(node.op, child_id)
 			}
@@ -18930,19 +19668,38 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			g.write(g.op_str(node.op))
 		}
 		.paren {
-			if node.value == '__v3_moved_sum_value' && g.gen_sum_moving_read_expr(node) {
+			if node.value == '__v_moved_sum_value' && g.gen_sum_moving_read_expr(node) {
 				return
 			}
-			if node.value == '__v3_transferred_sum_value' && g.gen_sum_local_acquisition_expr(node) {
+			if node.value == '__v_transferred_sum_value' && g.gen_sum_local_acquisition_expr(node) {
 				return
 			}
 			g.write('(')
 			g.gen_expr(g.a.child(node, 0))
 			if node.value == ownership_propagation_sync_expr_value {
-				_ = g.take_propagation_ownership_drops()
+				g.skip_forwarded_propagation_cleanup()
 			}
 			g.write(')')
 		}
+		else { g.gen_access_expr(id, node) }
+	}
+}
+
+// skip_forwarded_propagation_cleanup keeps the ownership records in step for a
+// `return f()!` that returns the result of `f()` as it is. The checker records the
+// cleanup of the `!` (and the scopes of the defers that it runs) as for any other
+// `!`, so they are generated here and then removed.
+fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
+	_ = g.take_propagation_ownership_drops()
+	start := g.sb.len
+	line_start := g.line_start
+	g.gen_fn_exit_lock_leaves_and_defers()
+	g.sb.go_back_to(start)
+	g.line_start = line_start
+}
+
+fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.selector {
 			if function_name := g.tc.resolved_fn_value_name(id) {
 				g.write(g.direct_call_name(function_name))
@@ -18954,7 +19711,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				if node.value == 'name' {
 					if type_name := g.generic_default_param_type_name(base.value) {
 						sid := g.intern_string(type_name)
-						g.write('_str_${sid}')
+						g.write_string_literal_ref(sid)
 						return
 					}
 				}
@@ -19061,7 +19818,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			mut borrow_receiver := false
 			if node.payload != 0 {
 				params := node.generic_params()
-				generated_variant_access = '__v3_generated_variant_access' in params
+				generated_variant_access = '__v_generated_variant_access' in params
 				borrow_receiver = flat.method_value_borrow_receiver_marker in params
 				for param in params {
 					if param.starts_with(flat.method_value_clone_receiver_marker_prefix) {
@@ -19235,7 +19992,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				// A module-level const is stored under the importing module's full path
 				// (e.g. `v.gen.wasm`), matching its function naming. Reference it by that
 				// exact storage name rather than the short alias, otherwise we'd emit an
-				// undeclared `wasm__x` for a const defined as `v3__gen__wasm__x`.
+				// undeclared `wasm__x` for a const defined as `v__gen__wasm__x`.
 				full_qname := if mod == 'main' {
 					'main.${node.value}'
 				} else {
@@ -19503,8 +20260,20 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 							g.array_index_type_for_expected_arg(arr_type.elem_type, node)
 						}
 						c_elem := g.value_c_type(index_type)
-						if g.direct_array_access || g.unsafe_depth > 0
-							|| (node.is_in_range_index() && !g.force_bounds_checking) {
+						// A pointer-to-array base may be a deliberate type-punning idiom
+						// (e.g. `&[]u8(builder)`), where the "array" header is
+						// reinterpreted and its `len` is not a real bound, so only
+						// genuine array values are forced through the checked path.
+						force_check := g.checked_unsafe && !is_ptr
+						skip_bounds_check := !force_check
+							&& (g.direct_array_access || g.unsafe_depth > 0)
+						// Honor forced checks on generated loop accesses even in unsafe blocks.
+						direct := if node.is_in_range_index() {
+							!g.force_bounds_checking
+						} else {
+							skip_bounds_check
+						}
+						if direct {
 							g.write('(*((${c_elem}*)((')
 							g.gen_expr(base_id)
 							g.write(if is_ptr { ')->data' } else { ').data' })
@@ -19522,7 +20291,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 							g.write('(*(${c_elem}*)array_get(')
 						}
 						base_node := g.a.nodes[int(base_id)]
-						if !g.race || is_ptr || !g.gen_race_array_read(base_id) {
+						if (!g.race && !g.vrace) || is_ptr || !g.gen_race_array_read(base_id) {
 							if is_ptr && !(base_node.kind == .ident && g.local_ident_is_shared_wrapper(base_node.value)) {
 								g.write('*')
 							}
@@ -19560,20 +20329,10 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 							g.gen_expr(g.a.child(node, 1))
 							g.write('))')
 						} else if unalias_type(base_type) is types.String {
-							if !g.direct_array_access && g.unsafe_depth == 0
+							if (g.checked_unsafe || (!g.direct_array_access && g.unsafe_depth == 0))
 								&& !(node.is_in_range_index() && !g.force_bounds_checking) {
 								index_id := g.a.child(node, 1)
-								index_type := cgen_unalias_type(g.usable_expr_type(index_id))
-								helper := match index_type.source_type_id() {
-									flat.source_type_i64, flat.source_type_isize {
-										'string__at_i64'
-									}
-									flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
-									flat.source_type_u64, cgen_uint_source_type {
-										'string__at_u64'
-									}
-									else { 'string__at' }
-								}
+								helper := g.string_index_helper(index_id)
 								g.write('${helper}(')
 								g.gen_expr(base_id)
 								g.write(', ')
@@ -19591,17 +20350,22 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 							g.write(']')
 						} else if base_type is types.Pointer {
 							ptr_type := base_type
+							c_elem := if ptr_type.base_type is types.Void {
+								'u8'
+							} else {
+								g.value_c_type(ptr_type.base_type)
+							}
 							if ptr_type.base_type is types.Void {
 								g.write('((u8*)')
 								g.gen_expr(base_id)
 								g.write(')[')
-								g.gen_expr(g.a.child(node, 1))
+								g.gen_cu_checked_index(node, base_id, c_elem)
 								g.write(']')
 							} else {
 								g.write('(')
 								g.gen_expr(base_id)
 								g.write(')[')
-								g.gen_expr(g.a.child(node, 1))
+								g.gen_cu_checked_index(node, base_id, c_elem)
 								g.write(']')
 							}
 						} else {
@@ -19614,6 +20378,12 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				}
 			}
 		}
+		else { g.gen_remaining_expr(id, node) }
+	}
+}
+
+fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.array_init {
 			target_type_id := g.generic_default_type_id(node.source_value_id())
 			raw_init_type := g.canonical_import_alias_type_in_file(target_type_id,
@@ -19650,6 +20420,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			if ct.starts_with('fn_ptr:') {
 				ct = g.resolve_fn_ptr_type(ct)
 			}
+			g.closure_wasm_note_cast(cast_arg_id, ct)
 			cast_arg := g.a.nodes[int(cast_arg_id)]
 			if g.gen_int128_cast(target_type, g.a.child(node, 0)) {
 				return
@@ -19698,7 +20469,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				if child_node.kind == .call && child_node.children_count > 0 {
 					callee := g.a.child_node(&child_node, 0)
 					if callee.kind == .ident && callee.value in ['array_get', 'array__get', 'map__get',
-						'map__get_check', 'memdup', 'v3_aligned_memdup'] {
+						'map__get_check', 'memdup', 'v_aligned_memdup'] {
 						g.write('(${ct})')
 						g.gen_expr(child_id)
 						return
@@ -19778,7 +20549,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			g.write('}')
 		}
 		.nil_literal {
-			g.write('NULL')
+			g.write('V_NULL')
 		}
 		.none_expr {
 			if g.is_ierror_type_name(g.expected_expr_type.source_type_id()) {
@@ -19800,26 +20571,45 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				g.unsafe_depth = old_unsafe_depth
 			}
 			if node.children_count > 1 {
-				// Lowered collection expressions can introduce a lexical defer inside a
-				// GNU statement expression. Keep it visible to returns/propagations in
-				// this block, then discard it before generating the enclosing function.
+				// A defer in this GNU statement expression (written in a `$if` branch or
+				// an `unsafe {}` expression, or lowered from a collection expression)
+				// stays visible to returns/propagations in the block, and runs at the
+				// block end after its value is computed, as in a statement block.
 				defer_start := g.defers.len
+				outer_block_line_directive := if g.line_directives {
+					g.begin_block_line_directives()
+				} else {
+					''
+				}
 				g.write('({')
 				for bi in 0 .. node.children_count - 1 {
 					g.gen_node(g.a.child(node, bi))
 				}
 				last_id := g.a.child(node, node.children_count - 1)
 				last := g.a.nodes[int(last_id)]
+				if g.line_directives {
+					g.end_block_line_directives(last, outer_block_line_directive)
+				}
+				mut value_id := flat.empty_node
+				mut value_suffix := ''
 				if last.kind == .expr_stmt {
-					g.gen_expr(g.a.child(&last, 0))
+					value_id = g.a.child(&last, 0)
 				} else if int(last.kind) >= int(flat.NodeKind.int_literal) && int(last.kind) <= int(flat.NodeKind.in_expr) {
 					// A bare expression value (lowered const initializers end the
 					// block with one); gen_node would emit nothing for it.
-					g.gen_expr(last_id)
-				} else {
-					g.gen_node(last_id)
+					value_id = last_id
 				}
-				g.write(';})')
+				if value_id == flat.empty_node {
+					g.gen_node(last_id)
+					g.gen_defers_from(defer_start)
+				} else if g.defers.len == defer_start {
+					g.gen_expr(value_id)
+				} else {
+					value_suffix = g.gen_block_expr_value_then_defers(value_id, defer_start) or {
+						panic('internal error: ${err}')
+					}
+				}
+				g.write(';})${value_suffix}')
 				g.trim_defers(defer_start)
 			} else if node.children_count > 0 {
 				last_id := g.a.child(node, 0)
@@ -20197,7 +20987,7 @@ fn (mut g FlatGen) gen_typeof_name(node flat.Node) {
 	}
 	type_name := g.typeof_type_name(node)
 	sid := g.intern_string(type_name)
-	g.write('_str_${sid}')
+	g.write_string_literal_ref(sid)
 }
 
 fn (g &FlatGen) typeof_type_name(node flat.Node) string {
@@ -20648,7 +21438,7 @@ fn (mut g FlatGen) gen_map_infix_eq(node flat.Node, lhs_id flat.NodeId, rhs_id f
 	if node.op == .ne {
 		g.write('!')
 	}
-	g.write('v3_map_map_eq(')
+	g.write('v_map_map_eq(')
 	g.gen_expr(lhs_id)
 	g.write(', ')
 	g.gen_expr(rhs_id)
@@ -20656,7 +21446,7 @@ fn (mut g FlatGen) gen_map_infix_eq(node flat.Node, lhs_id flat.NodeId, rhs_id f
 	return true
 }
 
-// map_value_bytewise_eq_safe reports whether v3_map_map_eq can compare a map
+// map_value_bytewise_eq_safe reports whether v_map_map_eq can compare a map
 // value without semantic type information. Container and string values are
 // lowered to typed comparisons by the transformer; the runtime fallback must
 // never infer their type from a byte count.
@@ -20665,7 +21455,7 @@ fn (g &FlatGen) map_value_bytewise_eq_safe(value_type &types.Type) bool {
 	return g.map_scalar_bytewise_eq_safe(clean)
 }
 
-// map_scalar_bytewise_eq_safe reports whether a bytewise (memcmp/__v3_array_eq_raw)
+// map_scalar_bytewise_eq_safe reports whether a bytewise (memcmp/__v_array_eq_raw)
 // comparison of a single value of this type matches its semantic equality.
 // True only for types with no indirection or representation-level equality
 // differences: integer/boolean primitives, enums, pointers, and nil.
@@ -20681,7 +21471,8 @@ fn (mut g FlatGen) gen_array_infix_eq(node flat.Node, lhs_id flat.NodeId, rhs_id
 	if node.op !in [.eq, .ne] {
 		return false
 	}
-	if lhs_type is types.Pointer || rhs_type is types.Pointer {
+	if !g.array_eq_operand_supported(lhs_id, lhs_type)
+		|| !g.array_eq_operand_supported(rhs_id, rhs_type) {
 		return false
 	}
 	if g.gen_fixed_array_infix_eq(node, lhs_id, rhs_id, lhs_type, rhs_type) {
@@ -20728,11 +21519,11 @@ fn (mut g FlatGen) gen_array_infix_eq(node flat.Node, lhs_id flat.NodeId, rhs_id
 	}
 	clean_elem_type := unalias_type(elem_type)
 	if clean_elem_type is types.String {
-		g.write('__v3_array_eq_string(')
+		g.write('__v_array_eq_string(')
 	} else if clean_elem_type is types.Array {
-		g.write('__v3_array_eq_array(')
+		g.write('__v_array_eq_array(')
 	} else {
-		g.write('__v3_array_eq_raw(')
+		g.write('__v_array_eq_raw(')
 	}
 	g.gen_array_value_arg(lhs_id, lhs_type, lhs_arr)
 	g.write(', ')
@@ -20752,6 +21543,26 @@ fn array_equality_depth_from_elem_type(elem_type types.Type) int {
 		return 1 + array_equality_depth_from_elem_type(clean.elem_type)
 	}
 	return 1
+}
+
+// array_eq_operand_supported accepts every array value, and a pointer operand
+// only when it is the storage of a `mut a []T` parameter. Such a parameter is a
+// semantic array behind a pointer, so `a == b` must compare the arrays. Other
+// pointer operands (`&m1 == &m2`, `&[]T` parameters, pointer aliases) keep
+// comparing addresses.
+fn (g &FlatGen) array_eq_operand_supported(id flat.NodeId, typ types.Type) bool {
+	if typ !is types.Pointer {
+		return true
+	}
+	if array_like_type(typ.base_type) == none {
+		return false
+	}
+	node := g.a.node(id)
+	if node.kind == .paren && node.children_count == 1 {
+		return g.array_eq_operand_supported(g.a.child(node, 0), typ)
+	}
+	return node.kind == .ident && g.current_param_is_mut(node.value)
+		&& !g.current_param_is_mut_pointer(node.value)
 }
 
 fn (g &FlatGen) array_equality_literal_elem_type(id flat.NodeId) ?types.Type {
@@ -20900,6 +21711,10 @@ fn char_escape_codepoint(s string) ?int {
 	if s == '\\e' {
 		return 27
 	}
+	// C has no `\``, `\$`, `\@`, `\{` or `\}` escape.
+	if s.len == 2 && s[1] in [`\``, `$`, `@`, `{`, `}`] {
+		return int(s[1])
+	}
 	if s.starts_with('\\x') && s.len > 2 {
 		return parse_hex_codepoint(s[2..])
 	}
@@ -21021,7 +21836,7 @@ fn parse_hex_codepoint(hex string) ?int {
 }
 
 fn array_membership_fn_name(elem_type &types.Type, fixed bool) string {
-	prefix := if fixed { '__v3_fixed_array_contains_' } else { '__v3_array_contains_' }
+	prefix := if fixed { '__v_fixed_array_contains_' } else { '__v_array_contains_' }
 	elem_name_id := elem_type.source_type_id()
 	suffix := match elem_name_id {
 		flat.source_type_string { 'string' }
@@ -21062,6 +21877,76 @@ fn (g &FlatGen) allows_coroutine_spawns() bool {
 }
 
 fn (mut g FlatGen) preamble() {
+	// Compatibility macros are emitted once and their bodies are chosen by the
+	// preprocessor according to the actual compiler and language mode.
+	// C23 has a first-class null pointer constant; older C uses a void pointer.
+	g.writeln('#if !defined(V_NULL)')
+	g.writeln('#if defined(__cplusplus) && __cplusplus >= 201103L')
+	g.writeln('#define V_NULL nullptr')
+	g.writeln('#elif defined(__cplusplus)')
+	g.writeln('#define V_NULL 0')
+	g.writeln('#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L')
+	g.writeln('#define V_NULL nullptr')
+	g.writeln('#else')
+	g.writeln('#define V_NULL ((void*)0)')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// Preserve V's preferred alignment on GNU compilers. C11's ABI alignment
+	// can differ (for example for double on i386), so it is a fallback only.
+	g.writeln('#if !defined(V_ALIGNOF)')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define V_ALIGNOF(x) __alignof__(x)')
+	g.writeln('#elif defined(__cplusplus) && __cplusplus >= 201103L')
+	g.writeln('#define V_ALIGNOF(x) alignof(x)')
+	g.writeln('#elif defined(_MSC_VER)')
+	g.writeln('#define V_ALIGNOF(x) __alignof(x)')
+	g.writeln('#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L')
+	g.writeln('#define V_ALIGNOF(x) _Alignof(x)')
+	g.writeln('#else')
+	g.writeln('#define V_ALIGNOF(x) __alignof__(x)')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// Weak symbols and noinline are compiler hints, never language features.
+	g.writeln('#if !defined(V_WEAK)')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define V_WEAK __attribute__((weak))')
+	g.writeln('#else')
+	g.writeln('#define V_WEAK')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	g.writeln('#if !defined(V_NOINLINE)')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define V_NOINLINE __attribute__((noinline))')
+	g.writeln('#else')
+	g.writeln('#define V_NOINLINE')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// The profiler keeps its existing TinyCC fallback; capable compilers use TLS.
+	g.writeln('#if !defined(V_THREAD_LOCAL)')
+	g.writeln('#if defined(__cplusplus) && __cplusplus >= 201103L')
+	g.writeln('#define V_THREAD_LOCAL thread_local')
+	g.writeln('#elif defined(_MSC_VER)')
+	g.writeln('#define V_THREAD_LOCAL __declspec(thread)')
+	g.writeln('#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__) && !defined(__TINYC__) && (!defined(__GNUC__) || __GNUC__ >= 5)')
+	g.writeln('#define V_THREAD_LOCAL _Thread_local')
+	g.writeln('#elif (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)')
+	g.writeln('#define V_THREAD_LOCAL __thread')
+	g.writeln('#else')
+	g.writeln('#define V_THREAD_LOCAL')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// ISO C89 predates `inline`; GNU C89 accepts it as an extension.
+	g.writeln('#if !defined(__cplusplus) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 199901L)')
+	g.writeln('#ifndef inline')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define inline __inline__')
+	g.writeln('#elif defined(_MSC_VER)')
+	g.writeln('#define inline __inline')
+	g.writeln('#else')
+	g.writeln('#define inline')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	g.writeln('#endif')
 	use_system_libc := g.c_directives_use_system_libc()
 	if g.target_libc_headers || use_system_libc {
 		// The active system headers spell the fixed-width types, and every `fn C.xxx`
@@ -21144,6 +22029,16 @@ fn (mut g FlatGen) preamble() {
 		// gen_race_blank_read reads fixed arrays through the ThreadSanitizer runtime.
 		g.writeln('void __tsan_read_range(void* addr, unsigned long size);')
 	}
+	if g.vrace {
+		// The V-native race runtime lives in builtin and is linked into every unit.
+		g.writeln('void vrace_read(void* addr);')
+		g.writeln('void vrace_write(void* addr);')
+		g.writeln('void vrace_readrange(void* addr, ${g.int_ct} len);')
+		g.writeln('void vrace_writerange(void* addr, ${g.int_ct} len);')
+		g.writeln('static const void* v_vrace_read_header(const void* p, ${g.int_ct} len) {')
+		g.writeln('  vrace_readrange((void*)p, len); return p;')
+		g.writeln('}')
+	}
 	g.writeln('typedef i64 int_literal;')
 	g.writeln('typedef double float_literal;')
 	g.emit_int128_preamble()
@@ -21171,6 +22066,7 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#define E_STRUCT')
 	g.writeln('#endif')
 	g.writeln(string_literal_macro_define)
+	g.writeln(scalar_array_push_macro)
 	g.writeln('#if !defined(VNORETURN)')
 	g.writeln('#if defined(__TINYC__)')
 	g.writeln('#define VNORETURN __attribute__((noreturn))')
@@ -21196,13 +22092,19 @@ fn (mut g FlatGen) preamble() {
 	// Heap copies of `@[aligned]` structs ask for their alignment with GCC's spelling.
 	g.writeln('#define __alignof__(x) __alignof(x)')
 	g.writeln('#endif')
+	g.writeln('#ifndef VCALLCONV')
+	g.writeln('#if defined(_MSC_VER) && defined(_M_IX86)')
+	g.writeln('#define VCALLCONV(name) __##name')
+	g.writeln('#elif defined(__i386__) && (defined(__GNUC__) || defined(__TINYC__))')
+	g.writeln('#define VCALLCONV(name) __attribute__((name))')
+	g.writeln('#else')
+	g.writeln('#define VCALLCONV(name)')
+	g.writeln('#endif')
+	g.writeln('#endif')
 	if use_system_libc {
 		g.writeln('typedef char* charptr;')
 		g.writeln('typedef unsigned char* byteptr;')
 		g.writeln('typedef int (*qsort_callback_func)(const void*, const void*);')
-		g.writeln('#ifndef VCALLCONV')
-		g.writeln('#define VCALLCONV(x)')
-		g.writeln('#endif')
 		// TCC does not predefine __GLIBC__. Let glibc's feature header identify the
 		// active libc before V1's compatible manual stdio declarations choose between
 		// the glibc and musl stream qualifiers.
@@ -21215,6 +22117,9 @@ fn (mut g FlatGen) preamble() {
 		g.writeln('#define V_MANUAL_STDLIB_HEADERS 1')
 		g.writeln('void abort(void);')
 		g.system_libc_headers()
+		// System headers can reintroduce fortified function-like macros after the
+		// embedded manual declarations above; clear them again before V prototypes.
+		g.write(c_function_like_macro_undefs())
 		// Define native wrappers before runtime prototypes and pthread redirects.
 		g.portable_native_runtime_helpers()
 		g.system_libc_preamble()
@@ -21336,7 +22241,7 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 	g.writeln('#ifndef _WIN32')
 	g.write($embed_file('@VEXEROOT/vlib/v/pthread_helper.h').to_string())
 	g.write($embed_file('@VEXEROOT/vlib/sync/thread_helper.h').to_string())
-	// The prototype generated for `fn C.v3_bench_peak_rss_kb() i64` returns `i64`,
+	// The prototype generated for `fn C.v_bench_peak_rss_kb() i64` returns `i64`,
 	// which is `int64_t` here and not `long long` on every target.
 	g.writeln('#define V_PEAK_RSS_INT i64')
 	g.write($embed_file('@VEXEROOT/vlib/v/bench/peak_rss.h').to_string())
@@ -21356,7 +22261,7 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 		'static int v_runtime_free_memory_darwin('))
 	g.writeln('#endif')
 	g.writeln('#if defined(__linux__) && !defined(__ANDROID__)')
-	g.write($embed_file('@VEXEROOT/vlib/v/diagserver/syscalls_linux.c').to_string().replace('int v3_linux_', 'static int v3_linux_'))
+	g.write($embed_file('@VEXEROOT/vlib/v/diagserver/syscalls_linux.c').to_string().replace('int v_linux_', 'static int v_linux_'))
 	g.writeln('#endif')
 	if g.target.os == 'openbsd' {
 		g.writeln('#ifdef __OpenBSD__')
@@ -21364,11 +22269,11 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 		g.writeln('#endif')
 	}
 	metadata_source := $embed_file('@VEXEROOT/vlib/v/modulecache/file_metadata.c').to_string()
-	g.write(metadata_source.replace('int v3_modulecache_file_metadata(',
-		'static int v3_modulecache_file_metadata('))
+	g.write(metadata_source.replace('int v_modulecache_file_metadata(',
+		'static int v_modulecache_file_metadata('))
 	// Native definitions retain qualifiers that these bodyless V views cannot express.
-	g.collect_preserved_c_fns(['v3_linux_parent_death_signal', 'v3_linux_memory_file',
-		'v3_linux_name_worker', 'v_runtime_openbsd_free_memory', 'v3_modulecache_file_metadata',
+	g.collect_preserved_c_fns(['v_linux_parent_death_signal', 'v_linux_memory_file',
+		'v_linux_name_worker', 'v_runtime_openbsd_free_memory', 'v_modulecache_file_metadata',
 		'v_os_exec_capture_start', 'v_os_execute_capture_start', 'v_os_exec_capture_input_start',
 		'v_os_fd_write_all'])
 	if 'no_segfault_handler' !in g.compile_defines && g.target.os != 'vinix' {
@@ -21582,12 +22487,9 @@ fn (mut g FlatGen) gnu_objc_compatible_stdatomic_header() {
 // prototypes where it does not (musl, older toolchains). builtin declares
 // `fn C.backtrace` next to an unrelated `#include`, so nothing else can supply it.
 fn (mut g FlatGen) system_execinfo_declarations() {
-	// Musl builds provide the exported fallback implementations from
-	// builtin_backtraces_d_musl.c.v. Their V ABI uses `void **`, which is not
-	// compatible with the glibc-shaped `void *const *` prototypes below.
-	if 'musl' in g.compile_values {
-		return
-	}
+	// The weak fallbacks in musl_backtraces.c use the same C ABI. Portable C
+	// can be compiled against a different libc, so let the C preprocessor
+	// choose the native header or the fallback declarations even for -musl.
 	g.writeln('#if defined(__has_include) && !defined(__TINYC__)')
 	g.writeln('\t#if __has_include(<execinfo.h>) && !defined(_WIN32)')
 	g.writeln('\t\t#define __V_HAVE_EXECINFO_H 1')
@@ -21603,6 +22505,7 @@ fn (mut g FlatGen) system_execinfo_declarations() {
 // headerless_execinfo_declarations declares the backtrace API without reaching for
 // <execinfo.h>, for units that are generated without system headers.
 fn (mut g FlatGen) headerless_execinfo_declarations() {
+	g.collect_preserved_c_fns(['backtrace', 'backtrace_symbols', 'backtrace_symbols_fd'])
 	g.writeln('#if !defined(__V_HAVE_EXECINFO_H) && !defined(_WIN32)')
 	g.writeln('int backtrace(void** __array, int __size);')
 	g.writeln('char** backtrace_symbols(void* const* __array, int __size);')
@@ -21999,7 +22902,11 @@ fn (mut g FlatGen) target_libc_thread_type() {
 // thread owns its context from the start and frees it, and its result, once the spawned
 // call returns; its handle is closed right away, since nothing can join it.
 fn (mut g FlatGen) windows_detached_thread_runtime() {
-	g.writeln('static DWORD WINAPI __v_windows_detached_thread_start(void* raw_context) { __v_windows_thread_context context = *(__v_windows_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg); if (result) __v_thread_free(result); return 0; }')
+	thread_exit_hook := if g.vrace { ' vrace_thread_exit();' } else { '' }
+	if g.vrace {
+		g.writeln('void vrace_thread_exit();')
+	}
+	g.writeln('static DWORD WINAPI __v_windows_detached_thread_start(void* raw_context) { __v_windows_thread_context context = *(__v_windows_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg);${thread_exit_hook} if (result) __v_thread_free(result); return 0; }')
 	g.writeln('static __v_thread __v_thread_spawn_detached(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
 	g.writeln('\t__v_windows_thread_context* context = (__v_windows_thread_context*)__v_thread_alloc(sizeof(__v_windows_thread_context));')
 	g.writeln('\tcontext->start = start; context->arg = arg; context->result = NULL;')
@@ -22023,7 +22930,11 @@ fn (mut g FlatGen) windows_detached_thread_runtime() {
 // context and result once the spawned call returns.
 fn (mut g FlatGen) pthread_detached_thread_runtime() {
 	g.writeln('typedef struct { __v_thread_start_fn start; void* arg; } __v_detached_thread_context;')
-	g.writeln('static void* __v_detached_thread_start(void* raw_context) { __v_detached_thread_context context = *(__v_detached_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg); if (result) __v_thread_free(result); return NULL; }')
+	thread_exit_hook := if g.vrace { ' vrace_thread_exit();' } else { '' }
+	if g.vrace {
+		g.writeln('void vrace_thread_exit();')
+	}
+	g.writeln('static void* __v_detached_thread_start(void* raw_context) { __v_detached_thread_context context = *(__v_detached_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg);${thread_exit_hook} if (result) __v_thread_free(result); return NULL; }')
 	g.writeln('static __v_thread __v_thread_spawn_detached(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
 	g.writeln('\t__v_detached_thread_context* context = (__v_detached_thread_context*)__v_thread_alloc(sizeof(__v_detached_thread_context));')
 	g.writeln('\tcontext->start = start; context->arg = arg;')
@@ -22065,6 +22976,12 @@ fn (mut g FlatGen) target_libc_thread_runtime() {
 	g.thread_allocation_helpers()
 	g.writeln('static bool __v_thread_equal(__v_thread a, __v_thread b) { return pthread_equal(a.handle, b.handle) != 0; }')
 	g.writeln('typedef void* (*__v_thread_start_fn)(void*);')
+	if g.vrace {
+		// Joinable threads also leave their race-detector slot on exit.
+		g.writeln('void vrace_thread_exit();')
+		g.writeln('typedef struct { __v_thread_start_fn start; void* arg; } __v_join_thread_context;')
+		g.writeln('static void* __v_join_thread_start(void* raw) { __v_join_thread_context ctx = *(__v_join_thread_context*)raw; __v_thread_free(raw); void* result = ctx.start(ctx.arg); vrace_thread_exit(); return result; }')
+	}
 	g.writeln('static const size_t __v_thread_stack_size = V_THREAD_STACK_SIZE;')
 	g.writeln('static __v_thread __v_thread_spawn(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
 	g.writeln('\t__v_thread result;')
@@ -22073,7 +22990,13 @@ fn (mut g FlatGen) target_libc_thread_runtime() {
 	g.writeln('\tif (rc != 0) { if (cleanup) cleanup(arg); fprintf(stderr, "V thread attribute initialization failed: %d\\n", rc); abort(); }')
 	g.writeln('\trc = pthread_attr_setstacksize(&attr, __v_thread_stack_size);')
 	g.writeln('\tif (rc != 0) { pthread_attr_destroy(&attr); if (cleanup) cleanup(arg); fprintf(stderr, "V thread stack size setup failed: %d\\n", rc); abort(); }')
-	g.writeln('\trc = pthread_create(&result.handle, &attr, (void*)start, arg);')
+	if g.vrace {
+		g.writeln('\t__v_join_thread_context* vcontext = (__v_join_thread_context*)__v_thread_alloc(sizeof(__v_join_thread_context));')
+		g.writeln('\tvcontext->start = start; vcontext->arg = arg;')
+		g.writeln('\trc = pthread_create(&result.handle, &attr, (void*)__v_join_thread_start, vcontext);')
+	} else {
+		g.writeln('\trc = pthread_create(&result.handle, &attr, (void*)start, arg);')
+	}
 	g.writeln('\tint attr_rc = pthread_attr_destroy(&attr);')
 	g.writeln('\tif (rc != 0) { if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %d\\n", rc); abort(); }')
 	g.writeln('\tif (attr_rc != 0) { fprintf(stderr, "V thread attribute cleanup failed: %d\\n", attr_rc); abort(); }')
@@ -22237,6 +23160,9 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('#ifndef _IONBF')
 	g.writeln('#define _IONBF 0x0004')
 	g.writeln('#endif')
+	g.writeln('#ifndef BUFSIZ')
+	g.writeln('#define BUFSIZ 512')
+	g.writeln('#endif')
 	g.writeln('#else')
 	g.writeln('#ifndef _IOFBF')
 	g.writeln('#define _IOFBF 0')
@@ -22250,6 +23176,12 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('#endif')
 	// This callback alias belongs to V, including when the target supplies libc headers.
 	g.writeln('typedef int (*qsort_callback_func)(const void*, const void*);')
+	// Fortified platform headers may turn standard memory functions into
+	// function-like macros. V's builtin runtime and C bindings use the function
+	// names directly, so remove those wrappers before emitting declarations or
+	// definitions. This is required for target-libc-header builds too: that
+	// branch returns before the headerless declaration path below.
+	g.write(c_function_like_macro_undefs())
 	if g.target_libc_headers {
 		if 'v_bare_system_environment' in g.compile_defines {
 			// POSIX exposes environ to applications, but the target headers may omit its declaration.
@@ -22278,11 +23210,6 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('typedef intptr_t ssize_t;')
 	g.writeln('#endif')
 	g.writeln('extern char** environ;')
-	for name in c_function_like_macro_decl_names() {
-		g.writeln('#ifdef ${name}')
-		g.writeln('#undef ${name}')
-		g.writeln('#endif')
-	}
 	g.writeln('#ifdef __APPLE__')
 	g.writeln('struct mach_header;')
 	g.writeln('#endif')
@@ -22490,6 +23417,7 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	}
 	g.headerless_epoll_structs()
 	g.headerless_kevent_struct()
+	g.headerless_sigaction_struct()
 	g.headerless_dirent_struct()
 	g.headerless_statvfs_struct()
 	g.headerless_timeval_struct()
@@ -22846,7 +23774,12 @@ fn (mut g FlatGen) headerless_sockaddr_structs() {
 fn (mut g FlatGen) headerless_epoll_structs() {
 	g.writeln('#if defined(__linux__) || defined(__ANDROID__)')
 	g.writeln('typedef union epoll_data { void* ptr; int fd; u32 u32; u64 u64; } epoll_data_t;')
+	g.writeln('#if defined(__mips__)')
+	// The kernel packs epoll_event only on x86_64; MIPS keeps the natural 16-byte layout.
+	g.writeln('struct epoll_event { u32 events; epoll_data_t data; };')
+	g.writeln('#else')
 	g.writeln('struct epoll_event { u32 events; epoll_data_t data; } __attribute__((packed));')
+	g.writeln('#endif')
 	g.writeln('#endif')
 }
 
@@ -22855,6 +23788,30 @@ fn (mut g FlatGen) headerless_kevent_struct() {
 	g.writeln('struct kevent { uintptr_t ident; u32 filter; u32 flags; u32 fflags; i64 data; void* udata; u64 ext[4]; };')
 	g.writeln('#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)')
 	g.writeln('struct kevent { uintptr_t ident; i16 filter; u16 flags; u32 fflags; intptr_t data; void* udata; };')
+	g.writeln('#endif')
+}
+
+// headerless_sigaction_struct lays out `struct sigaction` as each libc does, so a
+// `C.sigaction` passed to the real sigaction() is read and written in place. The
+// handler union keeps the `sa_handler` and `sa_sigaction` member names its macros give;
+// its members are untyped pointers, since V callbacks take a 64-bit `int`.
+fn (mut g FlatGen) headerless_sigaction_struct() {
+	handler := 'union { void* sa_handler; void* sa_sigaction; };'
+	g.writeln('#if defined(__APPLE__) || defined(__OpenBSD__)')
+	g.writeln('struct sigaction { ${handler} u32 sa_mask; int sa_flags; };')
+	g.writeln('#elif defined(__FreeBSD__) || defined(__DragonFly__)')
+	g.writeln('struct sigaction { ${handler} int sa_flags; u32 sa_mask[4]; };')
+	g.writeln('#elif defined(__NetBSD__)')
+	g.writeln('struct sigaction { ${handler} u32 sa_mask[4]; int sa_flags; };')
+	g.writeln('#elif defined(__ANDROID__) && defined(__LP64__)')
+	g.writeln('struct sigaction { int sa_flags; ${handler} unsigned long sa_mask; void (*sa_restorer)(void); };')
+	g.writeln('#elif defined(__ANDROID__)')
+	g.writeln('struct sigaction { ${handler} unsigned long sa_mask; int sa_flags; void (*sa_restorer)(void); };')
+	g.writeln('#elif defined(__mips__)')
+	g.writeln('struct sigaction { int sa_flags; ${handler} unsigned long sa_mask[128 / sizeof(unsigned long)]; };')
+	g.writeln('#else')
+	// glibc and musl: a 1024-bit sigset_t, then the flags and the restorer.
+	g.writeln('struct sigaction { ${handler} unsigned long sa_mask[128 / sizeof(unsigned long)]; int sa_flags; void (*sa_restorer)(void); };')
 	g.writeln('#endif')
 }
 
@@ -22888,8 +23845,8 @@ fn (mut g FlatGen) headerless_statvfs_struct() {
 
 fn (mut g FlatGen) headerless_timeval_struct() {
 	g.writeln('#if !defined(__timeval_defined) && !defined(_STRUCT_TIMEVAL) && !defined(_TIMEVAL_DEFINED) && !defined(_TIMEVAL_DECLARED)')
-	g.writeln('#ifdef _WIN32')
-	g.writeln('struct timeval { long tv_sec; long tv_usec; };')
+	g.writeln('#ifdef __APPLE__')
+	g.writeln('struct timeval { long tv_sec; int tv_usec; };')
 	g.writeln('#else')
 	g.writeln('struct timeval { long tv_sec; long tv_usec; };')
 	g.writeln('#endif')
@@ -22957,6 +23914,9 @@ fn (mut g FlatGen) headerless_tm_struct() {
 fn (mut g FlatGen) headerless_termios_struct() {
 	g.writeln('#if defined(__APPLE__)')
 	g.writeln('struct termios { size_t c_iflag; size_t c_oflag; size_t c_cflag; size_t c_lflag; u8 c_cc[20]; size_t c_ispeed; size_t c_ospeed; };')
+	g.writeln('#elif defined(__linux__) && defined(__mips__)')
+	// MIPS Linux has no c_ispeed/c_ospeed fields.
+	g.writeln('struct termios { int c_iflag; int c_oflag; int c_cflag; int c_lflag; u8 c_line; u8 c_cc[32]; };')
 	g.writeln('#elif defined(__linux__) || defined(__ANDROID__)')
 	g.writeln('struct termios { int c_iflag; int c_oflag; int c_cflag; int c_lflag; u8 c_line; u8 c_cc[32]; int c_ispeed; int c_ospeed; };')
 	g.writeln('#elif defined(__sun)')
@@ -23061,6 +24021,9 @@ fn (mut g FlatGen) headerless_linux_stat_struct() {
 	g.writeln('struct stat { u64 st_dev; u64 st_ino; u64 st_nlink; u32 st_mode; u32 st_uid; u32 st_gid; int __glibc_reserved0; u64 st_rdev; i64 st_size; i64 st_atime; unsigned long st_atimensec; i64 st_mtime; unsigned long st_mtimensec; i64 st_ctime; unsigned long st_ctimensec; i64 st_blksize; i64 st_blocks; i64 __glibc_reserved[3]; };')
 	g.writeln('#elif defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64) || defined(__loongarch_lp64)')
 	g.writeln('struct stat { u64 st_dev; u64 st_ino; u32 st_mode; u32 st_nlink; u32 st_uid; u32 st_gid; u64 st_rdev; unsigned long __pad1; i64 st_size; int st_blksize; int __pad2; i64 st_blocks; i64 st_atime; i64 st_atimensec; i64 st_mtime; i64 st_mtimensec; i64 st_ctime; i64 st_ctimensec; unsigned int __glibc_reserved[2]; };')
+	g.writeln('#elif defined(__mips64) && defined(__LP64__)')
+	// glibc's n64 layout keeps SVR4 padding around st_dev, st_rdev, st_size and st_blksize.
+	g.writeln('struct stat { u64 st_dev; int __pad1[3]; u64 st_ino; u32 st_mode; u64 st_nlink; u32 st_uid; u32 st_gid; u64 st_rdev; u32 __pad2[2]; i64 st_size; int __pad3; i64 st_atime; i64 st_atimensec; i64 st_mtime; i64 st_mtimensec; i64 st_ctime; i64 st_ctimensec; i64 st_blksize; u32 __pad4; i64 st_blocks; int __pad5[14]; };')
 	g.writeln('#elif defined(__i386__) || defined(__arm__)')
 	g.writeln('struct stat { u64 st_dev; unsigned short __pad1; unsigned long st_ino; u32 st_mode; unsigned long st_nlink; u32 st_uid; u32 st_gid; u64 st_rdev; unsigned short __pad2; long st_size; long st_blksize; long st_blocks; long st_atime; unsigned long st_atimensec; long st_mtime; unsigned long st_mtimensec; long st_ctime; unsigned long st_ctimensec; unsigned long __glibc_reserved4; unsigned long __glibc_reserved5; };')
 	g.writeln('#else')
@@ -23153,7 +24116,13 @@ fn (mut g FlatGen) headerless_signal_constants() {
 	g.writeln('#define SIGTTOU 22')
 	g.writeln('#define SIG_DFL ((void*)0)')
 	g.writeln('#define SIG_IGN ((void*)1)')
-	g.writeln('#if defined(__linux__) || defined(__ANDROID__)')
+	g.writeln('#if defined(__linux__) && defined(__mips__)')
+	g.writeln('#define SIGSTOP 23')
+	g.writeln('#define SIGCONT 25')
+	g.writeln('#define SIG_BLOCK 1')
+	g.writeln('#undef SIGTTOU')
+	g.writeln('#define SIGTTOU 27')
+	g.writeln('#elif defined(__linux__) || defined(__ANDROID__)')
 	g.writeln('#define SIGSTOP 19')
 	g.writeln('#define SIGCONT 18')
 	g.writeln('#define SIG_BLOCK 0')
@@ -23220,6 +24189,8 @@ fn (mut g FlatGen) headerless_linux_syscall_constants() {
 	g.writeln('#define SYS_getrandom 384')
 	g.writeln('#elif defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64) || defined(__loongarch_lp64)')
 	g.writeln('#define SYS_getrandom 278')
+	g.writeln('#elif defined(__mips64) && defined(__LP64__)')
+	g.writeln('#define SYS_getrandom 5313')
 	g.writeln('#else')
 	g.writeln('#define SYS_getrandom 278')
 	g.writeln('#endif')
@@ -23981,8 +24952,62 @@ fn (mut g FlatGen) headerless_linux_constants() {
 	g.writeln('#define S_ISSOCK(m) (((m) & S_IFMT) == S_IFSOCK)')
 	g.writeln('#endif')
 	g.headerless_linux_net_constants()
+	g.headerless_linux_mips_constants()
 	g.writeln('#define SIG_ERR ((void (*)(int))-1)')
 	g.writeln('struct flock { short l_type; short l_whence; off_t l_start; off_t l_len; pid_t l_pid; };')
+}
+
+// headerless_linux_mips_constants overrides the generic Linux values that the MIPS kernel ABI
+// numbers differently (it inherits IRIX errno, open flag, socket option and termios values).
+fn (mut g FlatGen) headerless_linux_mips_constants() {
+	g.writeln('#if defined(__mips__)')
+	for name, value in {
+		'EDEADLK':         '45'
+		'EOVERFLOW':       '79'
+		'EPROTONOSUPPORT': '120'
+		'EAFNOSUPPORT':    '124'
+		'EADDRNOTAVAIL':   '126'
+		'ETIMEDOUT':       '145'
+		'EINPROGRESS':     '150'
+		'O_APPEND':        '0x0008'
+		'O_SYNC':          '0x4010'
+		'O_NONBLOCK':      '0x0080'
+		'O_CREAT':         '0x0100'
+		'O_EXCL':          '0x0400'
+		'O_NOCTTY':        '0x0800'
+		'MAP_ANONYMOUS':   '0x800'
+		'FIONREAD':        '0x467f'
+		'TIOCGWINSZ':      '0x40087468'
+		'TCSANOW':         '0x540e'
+		'TCSADRAIN':       '0x540f'
+		'TCSAFLUSH':       '0x5410'
+		'IEXTEN':          '0000400'
+		'TOSTOP':          '0100000'
+		'VMIN':            '4'
+		'SOCK_DGRAM':      '1'
+		'SOCK_STREAM':     '2'
+		'SOCK_NONBLOCK':   '0x0080'
+		'SOL_SOCKET':      '0xffff'
+		'SO_REUSEADDR':    '0x0004'
+		'SO_KEEPALIVE':    '0x0008'
+		'SO_DONTROUTE':    '0x0010'
+		'SO_BROADCAST':    '0x0020'
+		'SO_LINGER':       '0x0080'
+		'SO_OOBINLINE':    '0x0100'
+		'SO_REUSEPORT':    '0x0200'
+		'SO_SNDBUF':       '0x1001'
+		'SO_RCVBUF':       '0x1002'
+		'SO_SNDLOWAT':     '0x1003'
+		'SO_RCVLOWAT':     '0x1004'
+		'SO_SNDTIMEO':     '0x1005'
+		'SO_RCVTIMEO':     '0x1006'
+		'SO_ERROR':        '0x1007'
+		'SO_TYPE':         '0x1008'
+	} {
+		g.writeln('#undef ${name}')
+		g.writeln('#define ${name} ${value}')
+	}
+	g.writeln('#endif')
 }
 
 fn (mut g FlatGen) headerless_darwin_net_constants() {
@@ -24366,6 +25391,11 @@ fn (mut g FlatGen) write_arch_macros() {
 	g.writeln('#undef __V_architecture')
 	g.writeln('#define __V_architecture 9')
 	g.writeln('#endif')
+	g.writeln('#if defined(__mips64)')
+	g.writeln('#define __V_mips64le 1')
+	g.writeln('#undef __V_architecture')
+	g.writeln('#define __V_architecture 13')
+	g.writeln('#endif')
 	g.writeln('#if defined(__sparc__)')
 	g.writeln('#define __V_sparc64 1')
 	g.writeln('#undef __V_architecture')
@@ -24425,6 +25455,18 @@ fn (mut g FlatGen) libc_compat_decls() {
 		g.writeln('#define SYS_gettid 178')
 		g.writeln('#elif defined(__s390x__)')
 		g.writeln('#define SYS_gettid 236')
+		g.writeln('#elif defined(__mips64)')
+		g.writeln('// Linux MIPS has o32/n32/n64 ABIs with different syscall bases.')
+		g.writeln('// V mips64le uses the n64 ABI. _MIPS_SIM is predefined by the')
+		g.writeln('// compiler (1=o32, 2=n32, 3=n64); compare numerically so no')
+		g.writeln('// <sgidefs.h> include is needed for the headerless preamble.')
+		g.writeln('# if defined(_MIPS_SIM) && (_MIPS_SIM == 2)')
+		g.writeln('#  define SYS_gettid 6178')
+		g.writeln('# elif defined(_MIPS_SIM) && (_MIPS_SIM == 1)')
+		g.writeln('#  define SYS_gettid 4222')
+		g.writeln('# else')
+		g.writeln('#  define SYS_gettid 5178')
+		g.writeln('# endif')
 		g.writeln('#else')
 		g.writeln('#error unsupported Linux gettid syscall number for this architecture')
 		g.writeln('#endif')
@@ -24437,7 +25479,7 @@ fn (mut g FlatGen) libc_compat_decls() {
 			g.writeln(g.cpp_c_linkage('long syscall(long number, ...);'))
 			g.writeln('#endif')
 		}
-		g.writeln('static inline u32 v3_gettid(void) {')
+		g.writeln('static inline u32 v_runtime_gettid(void) {')
 		g.writeln('\treturn (u32)syscall(SYS_gettid);')
 		g.writeln('}')
 		g.writeln('#endif')
@@ -24632,8 +25674,10 @@ fn (mut g FlatGen) atomic_builtin_compat_decls() {
 	// ordering in those loops comes from the atomic ops, so a no-op is safe under tcc.
 	g.writeln('#ifdef __TINYC__')
 	g.writeln('static inline void cpu_relax(void) { }')
-	g.writeln('#else')
+	g.writeln('#elif defined(__GNUC__) || defined(__clang__)')
 	g.writeln('static inline void cpu_relax(void) { __asm__ __volatile__("" ::: "memory"); }')
+	g.writeln('#else')
+	g.writeln('static inline void cpu_relax(void) { }')
 	g.writeln('#endif')
 	if guard_windows_tcc || windows_msvc {
 		g.writeln('#endif')
@@ -24687,33 +25731,137 @@ fn (mut g FlatGen) heap_tracking_fallback_decls() {
 	// Weak fallbacks keep ordinary builds linkable. Tracking builds require the
 	// user hooks and must not receive definitions in the same translation unit.
 	if g.object_file_mode {
-		g.writeln('static void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
+		g.writeln('static void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('static void vheap_free(void* p) { (void)p; }')
 	} else {
-		g.writeln('__attribute__((weak)) void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
-		g.writeln('__attribute__((weak)) void vheap_free(void* p) { (void)p; }')
+		g.writeln('V_WEAK void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
+		g.writeln('V_WEAK void vheap_free(void* p) { (void)p; }')
 	}
 }
 
 fn (mut g FlatGen) map_equality_fallback_decls() {
-	g.writeln('static inline bool v3_map_value_eq(void* a, void* b, int value_bytes) { return memcmp(a, b, value_bytes) == 0; }')
-	g.writeln('static inline bool v3_map_map_eq(map a, map b) { if (a.data->count != b.data->count) return false; for (int i = 0; i < a.data->key_values.len; ++i) { if (a.data->key_values.deletes != 0 && a.data->key_values.all_deleted != 0 && a.data->key_values.all_deleted[i] != 0) continue; void* ak = (void*)(a.data->key_values.keys + i * a.data->key_values.key_bytes); if (!map__exists(&b, ak)) return false; void* av = (void*)(a.data->key_values.values + i * a.data->key_values.value_bytes); void* bv = map__get(&b, ak, av); if (!v3_map_value_eq(av, bv, a.data->value_bytes)) return false; } return true; }')
+	g.writeln('static inline bool v_map_value_eq(void* a, void* b, int value_bytes) { return memcmp(a, b, value_bytes) == 0; }')
+	g.writeln('static inline bool v_map_map_eq(map a, map b) { if (a.data->count != b.data->count) return false; for (int i = 0; i < a.data->key_values.len; ++i) { if (a.data->key_values.deletes != 0 && a.data->key_values.all_deleted != 0 && a.data->key_values.all_deleted[i] != 0) continue; void* ak = (void*)(a.data->key_values.keys + i * a.data->key_values.key_bytes); if (!map__exists(&b, ak)) return false; void* av = (void*)(a.data->key_values.values + i * a.data->key_values.value_bytes); void* bv = map__get(&b, ak, av); if (!v_map_value_eq(av, bv, a.data->value_bytes)) return false; } return true; }')
 }
+
+// uses_msvcrt_float_printf reports whether the program's printf comes from msvcrt,
+// the C library of TinyCC on Windows. It rounds the exact value of a double half away
+// from zero (`%.1e` of 1.25 is `1.3e+00`) and prints only 17 significant digits.
+fn (g &FlatGen) uses_msvcrt_float_printf() bool {
+	return g.target.os == 'windows' && !g.output_cross_c
+		&& (g.ccompiler == 'tinyc' || g.ccompiler.to_lower().contains('tcc'))
+}
+
+// float_exact_snprintf_helpers replace the C library's finite `%.*e`/`%.*g` where it is
+// not correctly rounded, so that e and g interpolation print the same text as with glibc:
+// the exact decimal value of the double, rounded half to even. Like strconv's
+// exact_float_decimal_digits, they multiply the binary significand by powers of two or
+// five in base-1e9 limbs; every finite double has at most 767 significant digits.
+const float_exact_snprintf_helpers = '
+static int v_f64_exact_digits(double x, char* digits, int* exponent) {
+	union { double f; u64 u; } bits;
+	bits.f = x;
+	int biased = (int)((bits.u >> 52) & 0x7ff);
+	u64 mantissa = bits.u & 0x000fffffffffffffULL;
+	int binary = -1074;
+	if (biased != 0) { mantissa |= (u64)1 << 52; binary = biased - 1075; }
+	if (mantissa == 0) { digits[0] = 48; *exponent = 0; return 1; }
+	while (binary < 0 && (mantissa & 1) == 0) { mantissa >>= 1; ++binary; }
+	u32 limbs[90];
+	int count = 0;
+	while (mantissa > 0) { limbs[count++] = (u32)(mantissa % 1000000000); mantissa /= 1000000000; }
+	int remaining = binary < 0 ? -binary : binary;
+	while (remaining > 0) {
+		int chunk = binary < 0 ? (remaining > 12 ? 12 : remaining) : (remaining > 29 ? 29 : remaining);
+		u64 multiplier = 1;
+		for (int i = 0; i < chunk; ++i) multiplier *= binary < 0 ? 5 : 2;
+		u64 carry = 0;
+		for (int i = 0; i < count; ++i) {
+			u64 product = (u64)limbs[i] * multiplier + carry;
+			limbs[i] = (u32)(product % 1000000000);
+			carry = product / 1000000000;
+		}
+		while (carry > 0) { limbs[count++] = (u32)(carry % 1000000000); carry /= 1000000000; }
+		remaining -= chunk;
+	}
+	int n = 0;
+	for (int i = count - 1; i >= 0; --i) {
+		char part[9];
+		u32 limb = limbs[i];
+		for (int j = 8; j >= 0; --j) { part[j] = (char)(48 + limb % 10); limb /= 10; }
+		int first = 0;
+		if (i == count - 1) while (first < 8 && part[first] == 48) ++first;
+		for (int j = first; j < 9; ++j) digits[n++] = part[j];
+	}
+	*exponent = n - 1 + (binary < 0 ? binary : 0);
+	return n;
+}
+static inline void v_f64_exact_put(char* out, size_t size, int* len, char c) {
+	if ((size_t)*len + 1 < size) out[*len] = c;
+	++*len;
+}
+static inline char v_f64_exact_digit(const char* digits, int n, int i) {
+	return i >= 0 && i < n ? digits[i] : (char)48;
+}
+static int v_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) {
+	char digits[800];
+	int exponent = 0;
+	int n = v_f64_exact_digits(fabs(x), digits, &exponent);
+	if (precision < 0) precision = 6;
+	int significant = general ? (precision > 0 ? precision : 1) : precision + 1;
+	if (significant < n) {
+		char next = digits[significant];
+		int sticky = 0;
+		for (int i = significant + 1; i < n && !sticky; ++i) sticky = digits[i] != 48;
+		n = significant;
+		if (next > 53 || (next == 53 && (sticky || ((digits[n - 1] - 48) & 1)))) {
+			int i = n - 1;
+			while (i >= 0 && digits[i] == 57) digits[i--] = 48;
+			if (i >= 0) ++digits[i];
+			else { digits[0] = 49; ++exponent; }
+		}
+	}
+	int fixed = general && exponent >= -4 && exponent < significant;
+	int base = fixed ? exponent : 0;
+	int fraction = general ? significant - 1 - base : precision;
+	if (general) while (fraction > 0 && v_f64_exact_digit(digits, n, base + fraction) == 48) --fraction;
+	int len = 0;
+	if (signbit(x)) v_f64_exact_put(out, size, &len, 45);
+	if (base < 0) v_f64_exact_put(out, size, &len, 48);
+	for (int i = 0; i <= base; ++i) v_f64_exact_put(out, size, &len, v_f64_exact_digit(digits, n, i));
+	if (fraction > 0) v_f64_exact_put(out, size, &len, 46);
+	for (int i = 1; i <= fraction; ++i) v_f64_exact_put(out, size, &len, v_f64_exact_digit(digits, n, base + i));
+	if (!fixed) {
+		v_f64_exact_put(out, size, &len, upper ? 69 : 101);
+		v_f64_exact_put(out, size, &len, exponent < 0 ? 45 : 43);
+		int power = exponent < 0 ? -exponent : exponent;
+		if (power >= 100) v_f64_exact_put(out, size, &len, (char)(48 + power / 100));
+		v_f64_exact_put(out, size, &len, (char)(48 + power / 10 % 10));
+		v_f64_exact_put(out, size, &len, (char)(48 + power % 10));
+	}
+	if (size > 0) out[(size_t)len < size ? (size_t)len : size - 1] = 0;
+	return len;
+}
+'
 
 // float_exponent_helpers emits precision formatters with portable exponent padding.
 fn (mut g FlatGen) float_exponent_helpers() {
 	// Some Windows CRTs zero-pad exponents to three digits. Keep V's two-digit minimum.
-	g.writeln("static inline int v3_float_normalize_exponent(char* text, int n) { int digits = n; while (digits > 0 && text[digits - 1] >= '0' && text[digits - 1] <= '9') --digits; if (digits < 2 || (text[digits - 1] != '+' && text[digits - 1] != '-') || (text[digits - 2] != 'e' && text[digits - 2] != 'E')) return n; int first = digits; while (n - first > 2 && text[first] == '0') ++first; if (first > digits) { memmove(text + digits, text + first, (size_t)(n - first + 1)); n -= first - digits; } return n; }")
+	g.writeln("static inline int v_float_normalize_exponent(char* text, int n) { int digits = n; while (digits > 0 && text[digits - 1] >= '0' && text[digits - 1] <= '9') --digits; if (digits < 2 || (text[digits - 1] != '+' && text[digits - 1] != '-') || (text[digits - 2] != 'e' && text[digits - 2] != 'E')) return n; int first = digits; while (n - first > 2 && text[first] == '0') ++first; if (first > digits) { memmove(text + digits, text + first, (size_t)(n - first + 1)); n -= first - digits; } return n; }")
 	// The C libraries disagree on non-finite values (`nan` for every NaN on macOS,
 	// `-nan(ind)`, `1.#INF`), so V spells them itself, with the sign bit as
 	// glibc and strconv.v_sprintf do.
-	g.writeln('static inline string v3_f64_nonfinite(double x, int upper) { if (x != x) return signbit(x) ? (upper ? v3_c_lit("-NAN", 4) : v3_c_lit("-nan", 4)) : (upper ? v3_c_lit("NAN", 3) : v3_c_lit("nan", 3)); if (x < 0) return upper ? v3_c_lit("-INF", 4) : v3_c_lit("-inf", 4); return upper ? v3_c_lit("INF", 3) : v3_c_lit("inf", 3); }')
-	g.writeln('static inline int v3_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) { return general ? (upper ? snprintf(out, size, "%.*G", precision, x) : snprintf(out, size, "%.*g", precision, x)) : (upper ? snprintf(out, size, "%.*E", precision, x) : snprintf(out, size, "%.*e", precision, x)); }')
+	g.writeln('static inline string v_f64_nonfinite(double x, int upper) { if (x != x) return signbit(x) ? (upper ? v_c_lit("-NAN", 4) : v_c_lit("-nan", 4)) : (upper ? v_c_lit("NAN", 3) : v_c_lit("nan", 3)); if (x < 0) return upper ? v_c_lit("-INF", 4) : v_c_lit("-inf", 4); return upper ? v_c_lit("INF", 3) : v_c_lit("inf", 3); }')
+	if g.uses_msvcrt_float_printf() {
+		g.write(float_exact_snprintf_helpers)
+	} else {
+		g.writeln('static inline int v_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) { return general ? (upper ? snprintf(out, size, "%.*G", precision, x) : snprintf(out, size, "%.*g", precision, x)) : (upper ? snprintf(out, size, "%.*E", precision, x) : snprintf(out, size, "%.*e", precision, x)); }')
+	}
 	// The msvcrt of TinyCC on Windows returns -1, not the needed length, when the text
 	// does not fit; a precision-sized buffer holds any e or g conversion.
-	g.writeln('static inline string v3_f64_printf(double x, int precision, int upper, int general) { if (!isfinite(x)) return v3_f64_nonfinite(x, upper); char tmp[128]; int n = v3_f64_snprintf(tmp, sizeof(tmp), x, precision, upper, general); if (n >= 0 && n < (int)sizeof(tmp)) { n = v3_float_normalize_exponent(tmp, n); u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } int size = n >= 0 ? n + 1 : (precision > 0 ? precision : 0) + 32; u8* out = malloc_noscan(size); n = v3_f64_snprintf((char*)out, (size_t)size, x, precision, upper, general); if (n < 0 || n >= size) return v3_c_lit("", 0); n = v3_float_normalize_exponent((char*)out, n); return (string){.str = out, .len = n, .is_lit = 0}; }')
-	g.writeln('static inline string v3_f64_exp(double x, int precision, int upper) { return v3_f64_printf(x, precision, upper, 0); }')
-	g.writeln('static inline string v3_f64_general(double x, int precision, int upper) { return v3_f64_printf(x, precision, upper, 1); }')
+	g.writeln('static inline string v_f64_printf(double x, int precision, int upper, int general) { if (!isfinite(x)) return v_f64_nonfinite(x, upper); char tmp[128]; int n = v_f64_snprintf(tmp, sizeof(tmp), x, precision, upper, general); if (n >= 0 && n < (int)sizeof(tmp)) { n = v_float_normalize_exponent(tmp, n); u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } int size = n >= 0 ? n + 1 : (precision > 0 ? precision : 0) + 32; u8* out = malloc_noscan(size); n = v_f64_snprintf((char*)out, (size_t)size, x, precision, upper, general); if (n < 0 || n >= size) return v_c_lit("", 0); n = v_float_normalize_exponent((char*)out, n); return (string){.str = out, .len = n, .is_lit = 0}; }')
+	g.writeln('static inline string v_f64_exp(double x, int precision, int upper) { return v_f64_printf(x, precision, upper, 0); }')
+	g.writeln('static inline string v_f64_general(double x, int precision, int upper) { return v_f64_printf(x, precision, upper, 1); }')
 }
 
 // headerless_linux_rwlockattr_setkind_np continues the `#if` that stubs out
@@ -24724,9 +25872,9 @@ fn (mut g FlatGen) float_exponent_helpers() {
 // links on both: glibc keeps writer-preferring rwlocks, musl skips the call.
 fn (mut g FlatGen) headerless_linux_rwlockattr_setkind_np() {
 	g.writeln('#elif defined(__linux__) && !defined(__ANDROID__) && !defined(CUSTOM_DEFINE_glibc)')
-	g.writeln(g.cpp_c_linkage('int pthread_rwlockattr_setkind_np(void* attr, int kind) __attribute__((weak));'))
-	g.writeln('static inline int v3_pthread_rwlockattr_setkind_np(void* attr, int kind) { int (*setkind)(void*, int) = pthread_rwlockattr_setkind_np; return setkind != 0 ? setkind(attr, kind) : 0; }')
-	g.writeln('#define pthread_rwlockattr_setkind_np(attr, kind) v3_pthread_rwlockattr_setkind_np((attr), (kind))')
+	g.writeln(g.cpp_c_linkage('V_WEAK int pthread_rwlockattr_setkind_np(void* attr, int kind);'))
+	g.writeln('static inline int v_pthread_rwlockattr_setkind_np(void* attr, int kind) { int (*setkind)(void*, int) = pthread_rwlockattr_setkind_np; return setkind != 0 ? setkind(attr, kind) : 0; }')
+	g.writeln('#define pthread_rwlockattr_setkind_np(attr, kind) v_pthread_rwlockattr_setkind_np((attr), (kind))')
 }
 
 fn (mut g FlatGen) builtin_allocation_size_c_type(name string, index int) string {
@@ -24741,6 +25889,8 @@ fn (mut g FlatGen) builtin_allocation_size_c_type(name string, index int) string
 }
 
 fn (mut g FlatGen) builtin_abi_decls() {
+	// Unchecked scalar stores also work with the minimal Array ABI under -no-builtin.
+	g.scalar_array_store_helper()
 	if !g.has_builtins {
 		return
 	}
@@ -24756,11 +25906,11 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	// aggregate defaults fold to constants even when __new_array stays out of line.
 	g.writeln('array __new_array(${g.int_ct} len, ${g.int_ct} cap, ${g.int_ct} elem_size);')
 	if g.ccompiler == 'cplusplus' {
-		g.writeln('static inline array __v3_internal_symbol_array_new(${g.int_ct} elem_size, ${g.int_ct} len, ${g.int_ct} cap) { if (len == 0 && cap == 0) return (array){.flags = ArrayFlags__managed, .element_size = elem_size}; return __new_array(len, cap, elem_size); }')
+		g.writeln('static inline array __internal_symbol_array_new(${g.int_ct} elem_size, ${g.int_ct} len, ${g.int_ct} cap) { if (len == 0 && cap == 0) return (array){.flags = ArrayFlags__managed, .element_size = elem_size}; return __new_array(len, cap, elem_size); }')
 	} else {
-		g.writeln('static inline array __v3_internal_symbol_array_new(${g.int_ct} elem_size, ${g.int_ct} len, ${g.int_ct} cap) { if (len == 0 && cap == 0) return (array){.element_size = elem_size, .flags = ArrayFlags__managed}; return __new_array(len, cap, elem_size); }')
+		g.writeln('static inline array __internal_symbol_array_new(${g.int_ct} elem_size, ${g.int_ct} len, ${g.int_ct} cap) { if (len == 0 && cap == 0) return (array){.element_size = elem_size, .flags = ArrayFlags__managed}; return __new_array(len, cap, elem_size); }')
 	}
-	g.writeln('#define array_new(elem_size, len, cap) __v3_internal_symbol_array_new((elem_size), (len), (cap))')
+	g.writeln('#define array_new(elem_size, len, cap) __internal_symbol_array_new((elem_size), (len), (cap))')
 	g.writeln('#define array_push array__push')
 	g.writeln('void array__push_many(array* a, void* val, ${g.int_ct} size);')
 	g.writeln('#define array_push_many_ptr(a, val, size) array__push_many((a), (void*)(val), (size))')
@@ -24837,7 +25987,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	memdup_align_ct := g.builtin_allocation_size_c_type('memdup_align', 2)
 	g.writeln('u8* malloc_noscan(${malloc_size_ct} n);')
 	g.writeln('void* memdup(void* src, ${memdup_size_ct} sz);')
-	g.writeln('static inline Array* v3_heap_array(Array value) { return (Array*)memdup(&value, sizeof(Array)); }')
+	g.writeln('static inline Array* v_heap_array(Array value) { return (Array*)memdup(&value, sizeof(Array)); }')
 	// Integer types only: `qsort` is not stable, which only floats could show (see
 	// `array_default_sort_runtime_helper` in the transformer).
 	for sort_spec in ['int|${g.int_ct}', 'i8|signed char', 'i16|short', 'i64|long long',
@@ -24845,8 +25995,8 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		'isize|ptrdiff_t', 'uint|size_t', 'rune|unsigned', 'char|char'] {
 		sort_type := sort_spec.all_before('|')
 		c_type := sort_spec.all_after('|')
-		g.writeln('static int v3_array_sort_${sort_type}_cmp(const void* a, const void* b) { ${c_type} av = *(const ${c_type}*)a; ${c_type} bv = *(const ${c_type}*)b; return (av > bv) - (av < bv); }')
-		g.writeln('static inline void v3_array_sort_${sort_type}(Array* a) { if (a != NULL && a->len > 1) qsort(a->data, (size_t)a->len, sizeof(${c_type}), v3_array_sort_${sort_type}_cmp); }')
+		g.writeln('static int v_array_sort_${sort_type}_cmp(const void* a, const void* b) { ${c_type} av = *(const ${c_type}*)a; ${c_type} bv = *(const ${c_type}*)b; return (av > bv) - (av < bv); }')
+		g.writeln('static inline void v_array_sort_${sort_type}(Array* a) { if (a != NULL && a->len > 1) qsort(a->data, (size_t)a->len, sizeof(${c_type}), v_array_sort_${sort_type}_cmp); }')
 	}
 	// The manual stdlib prelude already declares these, with the CRT linkage the
 	// platform wants. Repeating them after `-is_o` pushes its `internal_linkage`
@@ -24862,7 +26012,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('#endif')
 	g.writeln('void* memdup_align(void* src, ${memdup_aligned_size_ct} sz, ${memdup_align_ct} alignment);')
 	g.writeln('void v_free(void* p);')
-	g.writeln('static inline void* v3_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')
+	g.writeln('static inline void* v_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')
 	g.writeln('#if defined(CUSTOM_DEFINE_freestanding) || defined(CUSTOM_DEFINE_prealloc) || defined(CUSTOM_DEFINE_vgc) || defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
 	g.writeln('return memdup_align(src, sz, (ptrdiff_t)alignment);')
 	g.writeln('#else')
@@ -24875,7 +26025,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('if (p != NULL) memcpy(p, src, (size_t)sz); return p;')
 	g.writeln('#endif')
 	g.writeln('}')
-	g.writeln('static inline void v3_aligned_free(void* p) {')
+	g.writeln('static inline void v_aligned_free(void* p) {')
 	g.writeln('#if defined(CUSTOM_DEFINE_freestanding) || defined(CUSTOM_DEFINE_prealloc) || defined(CUSTOM_DEFINE_vgc) || defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
 	g.writeln('v_free(p);')
 	g.writeln('#elif defined(_WIN32)')
@@ -24884,36 +26034,41 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('free(p);')
 	g.writeln('#endif')
 	g.writeln('}')
-	g.writeln('static inline string v3_c_lit(const char* s, int len) { return (string){.str = (u8*)s, .len = len, .is_lit = 1}; }')
-	g.writeln('static inline int v3_utf8_next_cp(const u8* s, int len, int* i) { u8 c = s[*i]; if (c < 0x80) { (*i)++; return c; } int n = (c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : ((c & 0xF8) == 0xF0 ? 4 : 1)); if (*i + n > len) { (*i)++; return c; } int cp = c & (n == 2 ? 0x1F : (n == 3 ? 0x0F : (n == 4 ? 0x07 : 0x7F))); for (int j = 1; j < n; ++j) cp = (cp << 6) | (s[*i + j] & 0x3F); *i += n; return cp; }')
-	g.writeln('static inline int v3_codepoint_is_combining(int cp) { return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFE20 && cp <= 0xFE2F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E); }')
-	g.writeln('static inline int v3_codepoint_is_wide(int cp) { return (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2329 && cp <= 0x232A) || (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE10 && cp <= 0xFE19) || (cp >= 0xFE30 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x1F000 && cp <= 0x1FAFF); }')
-	g.writeln('static inline int v3_string_display_width(string s) { int width = 0; int join = 0; for (int i = 0; i < s.len;) { int cp = v3_utf8_next_cp(s.str, s.len, &i); if (cp == 0x200D) { join = 1; continue; } if (v3_codepoint_is_combining(cp)) continue; if (join) { join = 0; continue; } width += v3_codepoint_is_wide(cp) ? 2 : 1; } return width; }')
-	g.writeln("static inline string v3_string_pad(string s, int width, int left) { if (width < 0) { left = 1; width = -width; } int visible = v3_string_display_width(s); if (visible >= width) return s; int pad = width - visible; int out_len = s.len + pad; u8* out = malloc_noscan((ptrdiff_t)out_len + 1); if (left) { memcpy(out, s.str, (size_t)s.len); memset(out + s.len, ' ', (size_t)pad); } else { memset(out, ' ', (size_t)pad); memcpy(out + pad, s.str, (size_t)s.len); } out[out_len] = 0; return (string){.str = out, .len = out_len, .is_lit = 0}; }")
-	g.writeln("static inline string v3_string_upper_ascii(string s) { u8* out = malloc_noscan((ptrdiff_t)s.len + 1); for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; out[i] = c >= 'a' && c <= 'z' ? (u8)(c - ('a' - 'A')) : c; } out[s.len] = 0; return (string){.str = out, .len = s.len, .is_lit = 0}; }")
-	g.writeln('static inline string v3_char_string(int c) { return rune__str((u32)c); }')
-	g.writeln("static inline string v3_indent_multiline(string s) { int lines = 0; for (int i = 0; i < s.len; ++i) if (s.str[i] == '\\n') ++lines; if (lines == 0) return s; int out_len = s.len + lines * 4; u8* out = malloc_noscan((ptrdiff_t)out_len + 1); int p = 0; for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; out[p++] = c; if (c == '\\n') { memset(out + p, ' ', 4); p += 4; } } out[p] = 0; return (string){.str = out, .len = out_len, .is_lit = 0}; }")
+	g.writeln('static inline string v_c_lit(const char* s, int len) { return (string){.str = (u8*)s, .len = len, .is_lit = 1}; }')
+	g.writeln('static inline int v_utf8_next_cp(const u8* s, int len, int* i) { u8 c = s[*i]; if (c < 0x80) { (*i)++; return c; } int n = (c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : ((c & 0xF8) == 0xF0 ? 4 : 1)); if (*i + n > len) { (*i)++; return c; } int cp = c & (n == 2 ? 0x1F : (n == 3 ? 0x0F : (n == 4 ? 0x07 : 0x7F))); for (int j = 1; j < n; ++j) cp = (cp << 6) | (s[*i + j] & 0x3F); *i += n; return cp; }')
+	g.writeln('static inline int v_codepoint_is_combining(int cp) { return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFE20 && cp <= 0xFE2F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E); }')
+	g.writeln('static inline int v_codepoint_is_wide(int cp) { return (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2329 && cp <= 0x232A) || (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE10 && cp <= 0xFE19) || (cp >= 0xFE30 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x1F000 && cp <= 0x1FAFF); }')
+	g.writeln('static inline int v_string_display_width(string s) { int width = 0; int join = 0; for (int i = 0; i < s.len;) { int cp = v_utf8_next_cp(s.str, s.len, &i); if (cp == 0x200D) { join = 1; continue; } if (v_codepoint_is_combining(cp)) continue; if (join) { join = 0; continue; } width += v_codepoint_is_wide(cp) ? 2 : 1; } return width; }')
+	g.writeln("static inline string v_string_pad(string s, int width, int left) { if (width < 0) { left = 1; width = -width; } int visible = v_string_display_width(s); if (visible >= width) return s; int pad = width - visible; int out_len = s.len + pad; u8* out = malloc_noscan((ptrdiff_t)out_len + 1); if (left) { memcpy(out, s.str, (size_t)s.len); memset(out + s.len, ' ', (size_t)pad); } else { memset(out, ' ', (size_t)pad); memcpy(out + pad, s.str, (size_t)s.len); } out[out_len] = 0; return (string){.str = out, .len = out_len, .is_lit = 0}; }")
+	g.writeln("static inline string v_string_upper_ascii(string s) { u8* out = malloc_noscan((ptrdiff_t)s.len + 1); for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; out[i] = c >= 'a' && c <= 'z' ? (u8)(c - ('a' - 'A')) : c; } out[s.len] = 0; return (string){.str = out, .len = s.len, .is_lit = 0}; }")
+	g.writeln('static inline string v_char_string(int c) { return rune__str((u32)c); }')
+	g.writeln("static inline string v_indent_multiline(string s) { int lines = 0; for (int i = 0; i < s.len; ++i) if (s.str[i] == '\\n') ++lines; if (lines == 0) return s; int out_len = s.len + lines * 4; u8* out = malloc_noscan((ptrdiff_t)out_len + 1); int p = 0; for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; out[p++] = c; if (c == '\\n') { memset(out + p, ' ', 4); p += 4; } } out[p] = 0; return (string){.str = out, .len = out_len, .is_lit = 0}; }")
 	has_channel := if channel_id := flat.source_type_existing_id('sync.Channel') {
 		channel_id in g.tc.structs
 	} else {
 		false
 	}
 	if has_channel {
-		g.writeln('static inline string v3_chan_str(chan ch, string elem) { if (ch == NULL) return string__plus(string__plus(v3_c_lit("chan ", 5), elem), v3_c_lit("(nil)", 5)); string out = string__plus(string__plus(v3_c_lit("chan ", 5), elem), v3_c_lit("{\\n    cap: ", 11)); out = string__plus(out, int__str(ch->cap)); out = string__plus(out, ch->closed != 0 ? v3_c_lit(", closed: true\\n}", 16) : v3_c_lit(", closed: false\\n}", 17)); return out; }')
+		g.writeln('static inline string v_chan_str(chan ch, string elem) { if (ch == NULL) return string__plus(string__plus(v_c_lit("chan ", 5), elem), v_c_lit("(nil)", 5)); string out = string__plus(string__plus(v_c_lit("chan ", 5), elem), v_c_lit("{\\n    cap: ", 11)); out = string__plus(out, int__str(ch->cap)); out = string__plus(out, ch->closed != 0 ? v_c_lit(", closed: true\\n}", 16) : v_c_lit(", closed: false\\n}", 17)); return out; }')
 	}
 	if g.target.os != 'vinix' {
 		if g.can_use_fixed_float_buffer() {
-			g.writeln('static inline string v3_f64_fixed_buf(double x, int precision, u8* out);')
+			g.writeln('static inline string v_f64_fixed_buf(double x, int precision, u8* out);')
 		}
-		g.writeln('static inline string v3_f64_fixed(double x, int precision) {')
+		// v_float_fraction_digits counts the significant digits after the decimal point of a
+		// float printed by f64__str, such as `1.5e-07` (8) or `8.06828515e+12` (-4).
+		g.writeln("static inline int v_float_fraction_digits(string s) { int fraction = 0, zeros = 0, dot = 0, exponent = 0, sign = 1; for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; if (c == '.') { dot = 1; } else if (c >= '0' && c <= '9') { if (dot) { fraction++; zeros = c == '0' ? zeros + 1 : 0; } } else if (c == 'e' || c == 'E') { if (++i < s.len && (s.str[i] == '-' || s.str[i] == '+')) { sign = s.str[i] == '-' ? -1 : 1; ++i; } for (; i < s.len; ++i) exponent = exponent * 10 + s.str[i] - '0'; break; } } return fraction - zeros - sign * exponent; }")
+		g.writeln('static inline string v_f64_fixed(double x, int precision) {')
 		g.writeln('\tif (precision < 0) precision = 6;')
 		g.writeln('\tif (!isfinite(x)) return f64__str(x);')
 		if g.can_use_fixed_float_buffer() {
-			g.writeln('\tif (precision <= 126) { u8 buf[438]; string s = v3_f64_fixed_buf(x, precision, buf); u8* out = malloc_noscan(s.len + 1); memcpy(out, s.str, (size_t)s.len + 1); return (string){.str = out, .len = s.len, .is_lit = 0}; }')
+			g.writeln('\tif (precision <= 126) { u8 buf[438]; string s = v_f64_fixed_buf(x, precision, buf); u8* out = malloc_noscan(s.len + 1); memcpy(out, s.str, (size_t)s.len + 1); return (string){.str = out, .len = s.len, .is_lit = 0}; }')
 		}
 		g.writeln('\tint clamped_precision = precision > 35 ? 35 : precision;')
 		g.writeln('\tdouble rounder = 0.5 * pow(10.0, -clamped_precision);')
-		g.writeln('\tstring decimal = f64__str(fabs(x) + rounder);')
+		// Round only when the shortest digits go past the precision; see fixed_float_buffer_helper.
+		g.writeln('\tstring decimal = f64__str(fabs(x));')
+		g.writeln('\tif (v_float_fraction_digits(decimal) > precision) decimal = f64__str(fabs(x) + rounder);')
 		g.writeln('\tu8 digits[32];')
 		g.writeln('\tint digit_count = 0;')
 		g.writeln('\tint decimal_pos = -1;')
@@ -24961,22 +26116,24 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	if g.target.os == 'vinix' {
 		// The freestanding Vinix target does not provide libm. Keep the helper
 		// self-contained even though -nofloat leaves it unused in the kernel.
-		g.writeln('static inline double v3_f64_fixed_value(double x, int precision) { if (precision == 0) return x < 0.0 ? ceil(x - 0.5) : floor(x + 0.5); if (precision > 0 && precision < 16) { double scale = 1.0; for (int i = 0; i < precision; ++i) scale *= 10.0; double ax = fabs(x) * scale; double base = floor(ax); double frac = ax - base; if (frac == 0.5) { double rounded = floor(ax + 0.5) / scale; return x < 0.0 ? -rounded : rounded; } } return x; }')
-		g.writeln('static inline string v3_f64_fixed(double x, int precision) { if (precision >= 16) { char base[128]; int b = snprintf(base, sizeof(base), "%.16g", x); if (b >= 0 && b < (int)sizeof(base)) { int dot = -1; int has_exp = 0; for (int i = 0; i < b; ++i) { if (base[i] == \'.\') dot = i; if (base[i] == \'e\' || base[i] == \'E\') has_exp = 1; } if (!has_exp) { int frac = dot >= 0 ? b - dot - 1 : 0; if (frac <= precision) { int n = b + (dot < 0 ? 1 : 0) + (precision - frac); u8* out = malloc_noscan(n + 1); memcpy(out, base, b); int pos = b; if (dot < 0) out[pos++] = \'.\'; while (frac++ < precision) out[pos++] = \'0\'; out[pos] = 0; return (string){.str = out, .len = n, .is_lit = 0}; } } } } double y = v3_f64_fixed_value(x, precision); char tmp[128]; int n = snprintf(tmp, sizeof(tmp), "%.*f", precision, y); if (n < 0) return v3_c_lit("", 0); if (n < (int)sizeof(tmp)) { u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } u8* out = malloc_noscan(n + 1); snprintf((char*)out, (size_t)n + 1, "%.*f", precision, y); return (string){.str = out, .len = n, .is_lit = 0}; }')
+		g.writeln('static inline double v_f64_fixed_value(double x, int precision) { if (precision == 0) return x < 0.0 ? ceil(x - 0.5) : floor(x + 0.5); if (precision > 0 && precision < 16) { double scale = 1.0; for (int i = 0; i < precision; ++i) scale *= 10.0; double ax = fabs(x) * scale; double base = floor(ax); double frac = ax - base; if (frac == 0.5) { double rounded = floor(ax + 0.5) / scale; return x < 0.0 ? -rounded : rounded; } } return x; }')
+		g.writeln('static inline string v_f64_fixed(double x, int precision) { if (precision >= 16) { char base[128]; int b = snprintf(base, sizeof(base), "%.16g", x); if (b >= 0 && b < (int)sizeof(base)) { int dot = -1; int has_exp = 0; for (int i = 0; i < b; ++i) { if (base[i] == \'.\') dot = i; if (base[i] == \'e\' || base[i] == \'E\') has_exp = 1; } if (!has_exp) { int frac = dot >= 0 ? b - dot - 1 : 0; if (frac <= precision) { int n = b + (dot < 0 ? 1 : 0) + (precision - frac); u8* out = malloc_noscan(n + 1); memcpy(out, base, b); int pos = b; if (dot < 0) out[pos++] = \'.\'; while (frac++ < precision) out[pos++] = \'0\'; out[pos] = 0; return (string){.str = out, .len = n, .is_lit = 0}; } } } } double y = v_f64_fixed_value(x, precision); char tmp[128]; int n = snprintf(tmp, sizeof(tmp), "%.*f", precision, y); if (n < 0) return v_c_lit("", 0); if (n < (int)sizeof(tmp)) { u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } u8* out = malloc_noscan(n + 1); snprintf((char*)out, (size_t)n + 1, "%.*f", precision, y); return (string){.str = out, .len = n, .is_lit = 0}; }')
 	}
 	g.fixed_float_buffer_helper()
 	g.float_exponent_helpers()
 	// A float precision with no `f` verb: `precision` decimals with trailing zeros trimmed,
 	// or the exponent form with `precision - 1` decimals outside [1e-5, 999999).
-	g.writeln('static inline string v3_f64_trimmed(double x, int precision) { if (x == 0.0) return signbit(x) ? v3_c_lit("-0", 2) : v3_c_lit("0", 1); double d = fabs(x); string s = !isfinite(x) || (d < 999999.0 && d >= 0.00001) ? v3_f64_fixed(x, precision) : v3_f64_exp(x, precision > 0 ? precision - 1 : 0, 0); if (s.is_lit) return s; int mant = s.len; int dot = -1; for (int i = 0; i < s.len; ++i) { if (s.str[i] == \'.\') dot = i; if (s.str[i] == \'e\') { mant = i; break; } } if (dot < 0) return s; int end = mant; while (end > dot + 1 && s.str[end - 1] == \'0\') --end; if (end == dot + 1) --end; memmove(s.str + end, s.str + mant, (size_t)(s.len - mant)); s.len -= mant - end; s.str[s.len] = 0; return s; }')
-	g.writeln('static inline string v3_string_plus_sign(string s) { if (s.len > 0 && (s.str[0] == \'-\' || s.str[0] == \'+\')) return s; return string__plus(v3_c_lit("+", 1), s); }')
-	g.writeln("static inline string v3_string_zpad(string s, int width) { if (s.len >= width) return s; int sign = s.len > 0 && (s.str[0] == '-' || s.str[0] == '+'); int pad = width - s.len; u8* out = malloc_noscan((ptrdiff_t)width + 1); int pos = 0; if (sign) out[pos++] = s.str[0]; memset(out + pos, '0', (size_t)pad); pos += pad; memcpy(out + pos, s.str + sign, (size_t)(s.len - sign)); out[width] = 0; return (string){.str = out, .len = width, .is_lit = 0}; }")
-	g.writeln('static inline string v3_int_zpad(${g.int_ct} n, int width) { return v3_string_zpad(int__str(n), width); }')
-	g.writeln('static inline string v3_i64_zpad(i64 n, int width) { return v3_string_zpad(i64__str(n), width); }')
-	g.writeln('static inline string v3_u64_zpad(u64 n, int width) { return v3_string_zpad(u64__str(n), width); }')
+	g.writeln('static inline string v_f64_trimmed(double x, int precision) { if (x == 0.0) return signbit(x) ? v_c_lit("-0", 2) : v_c_lit("0", 1); double d = fabs(x); string s = !isfinite(x) || (d < 999999.0 && d >= 0.00001) ? v_f64_fixed(x, precision) : v_f64_exp(x, precision > 0 ? precision - 1 : 0, 0); if (s.is_lit) return s; int mant = s.len; int dot = -1; for (int i = 0; i < s.len; ++i) { if (s.str[i] == \'.\') dot = i; if (s.str[i] == \'e\') { mant = i; break; } } if (dot < 0) return s; int end = mant; while (end > dot + 1 && s.str[end - 1] == \'0\') --end; if (end == dot + 1) --end; memmove(s.str + end, s.str + mant, (size_t)(s.len - mant)); s.len -= mant - end; s.str[s.len] = 0; return s; }')
+	g.writeln('static inline string v_string_plus_sign(string s) { if (s.len > 0 && (s.str[0] == \'-\' || s.str[0] == \'+\')) return s; return string__plus(v_c_lit("+", 1), s); }')
+	g.writeln("static inline string v_string_zpad(string s, int width) { if (s.len >= width) return s; int sign = s.len > 0 && (s.str[0] == '-' || s.str[0] == '+'); int pad = width - s.len; u8* out = malloc_noscan((ptrdiff_t)width + 1); int pos = 0; if (sign) out[pos++] = s.str[0]; memset(out + pos, '0', (size_t)pad); pos += pad; memcpy(out + pos, s.str + sign, (size_t)(s.len - sign)); out[width] = 0; return (string){.str = out, .len = width, .is_lit = 0}; }")
+	// v_string_zpad returns its argument when already wide enough; only a
+	// padded copy makes the str() temporary ours to free (a literal is a no-op).
+	g.writeln('static inline string v_int_zpad(${g.int_ct} n, int width) { string tmp = int__str(n); string r = v_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
+	g.writeln('static inline string v_i64_zpad(i64 n, int width) { string tmp = i64__str(n); string r = v_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
+	g.writeln('static inline string v_u64_zpad(u64 n, int width) { string tmp = u64__str(n); string r = v_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
 	// Zero-pad a formatted float after its sign; `inf`/`nan` are space-padded, as in C.
-	g.writeln("static inline string v3_f64_zpad(string s, int width) { int sign = s.len > 0 && (s.str[0] == '-' || s.str[0] == '+'); if (s.len <= sign || s.str[sign] < '0' || s.str[sign] > '9') return v3_string_pad(s, width, 0); return v3_string_zpad(s, width); }")
-	g.writeln("static inline string v3_string_rpad_zero(string s, int width) { if (s.len >= width) return s; u8* out = malloc_noscan((ptrdiff_t)width + 1); memcpy(out, s.str, (size_t)s.len); memset(out + s.len, '0', (size_t)(width - s.len)); out[width] = 0; return (string){.str = out, .len = width, .is_lit = 0}; }")
+	g.writeln("static inline string v_f64_zpad(string s, int width) { int sign = s.len > 0 && (s.str[0] == '-' || s.str[0] == '+'); if (s.len <= sign || s.str[sign] < '0' || s.str[sign] > '9') return v_string_pad(s, width, 0); return v_string_zpad(s, width); }")
+	g.writeln("static inline string v_string_rpad_zero(string s, int width) { if (s.len >= width) return s; u8* out = malloc_noscan((ptrdiff_t)width + 1); memcpy(out, s.str, (size_t)s.len); memset(out + s.len, '0', (size_t)(width - s.len)); out[width] = 0; return (string){.str = out, .len = width, .is_lit = 0}; }")
 	g.interpolation_buffer_helpers()
 	g.builder_interpolation_helpers()
 	// The 128-bit printers only exist when the program uses those types, so the map
@@ -24994,7 +26151,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	if has_wide_integer {
 		// The helper hands back a shared buffer, so the text is copied out. Two map
 		// values in one row would otherwise both point at the second one's digits.
-		g.writeln('static inline string v3_wide_int_dec(void* p, int is_signed) {')
+		g.writeln('static inline string v_wide_int_dec(void* p, int is_signed) {')
 		g.writeln('	const char* s = is_signed ? __v_i128_str(*(i128*)p) : __v_u128_str(*(u128*)p);')
 		g.writeln('	int n = (int)strlen(s);')
 		g.writeln('	u8* out = malloc_noscan((ptrdiff_t)(n + 1));')
@@ -25003,70 +26160,64 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		g.writeln('	return (string){.str = out, .len = n, .is_lit = 0};')
 		g.writeln('}')
 	}
-	g.writeln('static inline i64 v3_map_signed(void* p, int bytes) { if (bytes == 1) return *(signed char*)p; if (bytes == 2) return *(short*)p; if (bytes == 8) return *(long long*)p; return *(int*)p; }')
-	g.writeln('static inline u64 v3_map_unsigned(void* p, int bytes) { if (bytes == 1) return *(unsigned char*)p; if (bytes == 2) return *(unsigned short*)p; if (bytes == 8) return *(unsigned long long*)p; return *(unsigned int*)p; }')
+	g.writeln('static inline i64 v_map_signed(void* p, int bytes) { if (bytes == 1) return *(signed char*)p; if (bytes == 2) return *(short*)p; if (bytes == 8) return *(long long*)p; return *(int*)p; }')
+	g.writeln('static inline u64 v_map_unsigned(void* p, int bytes) { if (bytes == 1) return *(unsigned char*)p; if (bytes == 2) return *(unsigned short*)p; if (bytes == 8) return *(unsigned long long*)p; return *(unsigned int*)p; }')
 	if !g.tc.nofloat {
-		g.writeln('static inline string v3_f32_array_str(float* vals, int n) { string out = v3_c_lit("[", 1); for (int i = 0; i < n; ++i) { if (i > 0) out = string__plus(out, v3_c_lit(", ", 2)); out = string__plus(out, f64__str((double)vals[i])); } return string__plus(out, v3_c_lit("]", 1)); }')
-		g.writeln('static inline string v3_f64_array_str(double* vals, int n) { string out = v3_c_lit("[", 1); for (int i = 0; i < n; ++i) { if (i > 0) out = string__plus(out, v3_c_lit(", ", 2)); out = string__plus(out, f64__str(vals[i])); } return string__plus(out, v3_c_lit("]", 1)); }')
+		g.writeln('static inline string v_f32_array_str(float* vals, int n) { string out = v_c_lit("[", 1); for (int i = 0; i < n; ++i) { if (i > 0) out = string__plus(out, v_c_lit(", ", 2)); out = string__plus(out, f64__str((double)vals[i])); } return string__plus(out, v_c_lit("]", 1)); }')
+		g.writeln('static inline string v_f64_array_str(double* vals, int n) { string out = v_c_lit("[", 1); for (int i = 0; i < n; ++i) { if (i > 0) out = string__plus(out, v_c_lit(", ", 2)); out = string__plus(out, f64__str(vals[i])); } return string__plus(out, v_c_lit("]", 1)); }')
 	}
-	g.writeln('static inline string v3_map_str_piece(void* p, int kind, int bytes, int fixed_len) {')
-	g.writeln('\tif (kind == 1) { return string__plus(string__plus(v3_c_lit("\'", 1), *(string*)p), v3_c_lit("\'", 1)); }')
-	g.writeln('\tif (kind == 2) { return v3_i64_zpad(v3_map_signed(p, bytes), 0); }')
-	g.writeln('\tif (kind == 3) { return u64__str(v3_map_unsigned(p, bytes)); }')
-	g.writeln('\tif (kind == 4) { u32 r = bytes == 1 ? (u32)(*(u8*)p) : *(u32*)p; return string__plus(string__plus(v3_c_lit("`", 1), rune__str(r)), v3_c_lit("`", 1)); }')
+	g.writeln('static inline string v_map_str_piece(void* p, int kind, int bytes, int fixed_len) {')
+	g.writeln('\tif (kind == 1) { return string__plus(string__plus(v_c_lit("\'", 1), *(string*)p), v_c_lit("\'", 1)); }')
+	g.writeln('\tif (kind == 2) { return v_i64_zpad(v_map_signed(p, bytes), 0); }')
+	g.writeln('\tif (kind == 3) { return u64__str(v_map_unsigned(p, bytes)); }')
+	g.writeln('\tif (kind == 4) { u32 r = bytes == 1 ? (u32)(*(u8*)p) : *(u32*)p; return string__plus(string__plus(v_c_lit("`", 1), rune__str(r)), v_c_lit("`", 1)); }')
 	if !g.tc.nofloat {
 		g.writeln('\tif (kind == 5) { if (bytes == (int)sizeof(float)) return f64__str((double)*(float*)p); return f64__str(*(double*)p); }')
-		g.writeln('\tif (kind == 6) { if (fixed_len == 0 && bytes == (int)sizeof(Array)) { Array a = *(Array*)p; if (a.element_size == (int)sizeof(float)) return v3_f32_array_str((float*)a.data, a.len); if (a.element_size == (int)sizeof(double)) return v3_f64_array_str((double*)a.data, a.len); } if (fixed_len > 0 && bytes == fixed_len * (int)sizeof(float)) return v3_f32_array_str((float*)p, fixed_len); int n = fixed_len > 0 ? fixed_len : bytes / (int)sizeof(double); return v3_f64_array_str((double*)p, n); }')
+		g.writeln('\tif (kind == 6) { if (fixed_len == 0 && bytes == (int)sizeof(Array)) { Array a = *(Array*)p; if (a.element_size == (int)sizeof(float)) return v_f32_array_str((float*)a.data, a.len); if (a.element_size == (int)sizeof(double)) return v_f64_array_str((double*)a.data, a.len); } if (fixed_len > 0 && bytes == fixed_len * (int)sizeof(float)) return v_f32_array_str((float*)p, fixed_len); int n = fixed_len > 0 ? fixed_len : bytes / (int)sizeof(double); return v_f64_array_str((double*)p, n); }')
 		g.writeln('\tif (kind == 8) { return f64__str((double)*(float*)p); }')
-		g.writeln('\tif (kind == 9) { int n = fixed_len > 0 ? fixed_len : bytes / (int)sizeof(float); return v3_f32_array_str((float*)p, n); }')
+		g.writeln('\tif (kind == 9) { int n = fixed_len > 0 ? fixed_len : bytes / (int)sizeof(float); return v_f32_array_str((float*)p, n); }')
 	}
-	g.writeln('	if (kind == 7) { return *(bool*)p ? v3_c_lit("true", 4) : v3_c_lit("false", 5); }')
+	g.writeln('	if (kind == 7) { return *(bool*)p ? v_c_lit("true", 4) : v_c_lit("false", 5); }')
 	if has_wide_integer {
-		g.writeln('	if (kind == 10) { return v3_wide_int_dec(p, 0); }')
-		g.writeln('	if (kind == 11) { return v3_wide_int_dec(p, 1); }')
+		g.writeln('	if (kind == 10) { return v_wide_int_dec(p, 0); }')
+		g.writeln('	if (kind == 11) { return v_wide_int_dec(p, 1); }')
 	}
-	g.writeln('	return v3_c_lit("<map value>", 11);')
+	g.writeln('	return v_c_lit("<map value>", 11);')
 	g.writeln('}')
-	g.writeln('static inline string v3_map_str(map m, int key_kind, int val_kind, int val_fixed_len) {')
-	g.writeln('\tstring out = v3_c_lit("{", 1); bool first = true;')
+	g.writeln('static inline string v_map_str(map m, int key_kind, int val_kind, int val_fixed_len) {')
+	g.writeln('\tstring out = v_c_lit("{", 1); bool first = true;')
 	g.writeln('\tfor (int i = 0; i < m.data->key_values.len; ++i) {')
 	g.writeln('\t\tif (m.data->key_values.deletes != 0 && m.data->key_values.all_deleted != 0 && m.data->key_values.all_deleted[i] != 0) continue;')
-	g.writeln('\t\tif (!first) out = string__plus(out, v3_c_lit(", ", 2));')
+	g.writeln('\t\tif (!first) out = string__plus(out, v_c_lit(", ", 2));')
 	g.writeln('\t\tvoid* key = (void*)(m.data->key_values.keys + i * m.data->key_values.key_bytes);')
 	g.writeln('\t\tvoid* val = (void*)(m.data->key_values.values + i * m.data->key_values.value_bytes);')
-	g.writeln('\t\tout = string__plus(out, v3_map_str_piece(key, key_kind, m.data->key_values.key_bytes, 0));')
-	g.writeln('\t\tout = string__plus(out, v3_c_lit(": ", 2));')
-	g.writeln('\t\tout = string__plus(out, v3_map_str_piece(val, val_kind, m.data->value_bytes, val_fixed_len));')
+	g.writeln('\t\tout = string__plus(out, v_map_str_piece(key, key_kind, m.data->key_values.key_bytes, 0));')
+	g.writeln('\t\tout = string__plus(out, v_c_lit(": ", 2));')
+	g.writeln('\t\tout = string__plus(out, v_map_str_piece(val, val_kind, m.data->value_bytes, val_fixed_len));')
 	g.writeln('\t\tfirst = false;')
 	g.writeln('\t}')
-	g.writeln('\treturn string__plus(out, v3_c_lit("}", 1));')
+	g.writeln('\treturn string__plus(out, v_c_lit("}", 1));')
 	g.writeln('}')
-	g.writeln('static inline int __v3_array_index_int(Array a, ${g.int_ct} val) { for (int i = 0; i < a.len; i++) if (((${g.int_ct}*)a.data)[i] == val) return i; return -1; }')
-	g.writeln('static inline int __v3_array_last_index_int(Array a, ${g.int_ct} val) { for (int i = a.len - 1; i >= 0; i--) if (((${g.int_ct}*)a.data)[i] == val) return i; return -1; }')
-	g.writeln('static inline bool __v3_array_contains_int(Array a, ${g.int_ct} val) { return __v3_array_index_int(a, val) >= 0; }')
-	g.writeln('static inline int __v3_array_index_u8(Array a, u8 val) { for (int i = 0; i < a.len; i++) if (((u8*)a.data)[i] == val) return i; return -1; }')
-	g.writeln('static inline int __v3_array_last_index_u8(Array a, u8 val) { for (int i = a.len - 1; i >= 0; i--) if (((u8*)a.data)[i] == val) return i; return -1; }')
-	g.writeln('static inline bool __v3_array_contains_u8(Array a, u8 val) { return __v3_array_index_u8(a, val) >= 0; }')
-	g.writeln('static inline int __v3_array_index_string(Array a, string val) { string* data = (string*)a.data; for (int i = 0; i < a.len; i++) if (data[i].len == val.len && memcmp(data[i].str, val.str, val.len) == 0) return i; return -1; }')
-	g.writeln('static inline int __v3_array_last_index_string(Array a, string val) { string* data = (string*)a.data; for (int i = a.len - 1; i >= 0; i--) if (data[i].len == val.len && memcmp(data[i].str, val.str, val.len) == 0) return i; return -1; }')
-	g.writeln('static inline bool __v3_array_contains_string(Array a, string val) { return __v3_array_index_string(a, val) >= 0; }')
-	g.writeln('static inline int __v3_array_last_index_raw(Array a, const void* val) { for (int i = a.len - 1; i >= 0; i--) if (memcmp((u8*)a.data + (size_t)i * (size_t)a.element_size, val, (size_t)a.element_size) == 0) return i; return -1; }')
-	g.writeln('static inline bool __v3_array_eq_raw(Array a, Array b, int elem_size) { return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, (size_t)a.len * elem_size) == 0); }')
-	g.writeln('static inline bool __v3_array_eq_string(Array a, Array b) { if (a.len != b.len) return false; string* ad = (string*)a.data; string* bd = (string*)b.data; for (int i = 0; i < a.len; i++) if (ad[i].len != bd[i].len || (ad[i].len > 0 && memcmp(ad[i].str, bd[i].str, ad[i].len) != 0)) return false; return true; }')
-	g.writeln('static inline bool __v3_array_eq_array(Array a, Array b, int depth) { if (a.len != b.len || a.element_size != b.element_size) return false; if (depth <= 1 || a.element_size != sizeof(Array)) { if (a.element_size == sizeof(string)) return __v3_array_eq_string(a, b); return __v3_array_eq_raw(a, b, a.element_size); } Array* ad = (Array*)a.data; Array* bd = (Array*)b.data; for (int i = 0; i < a.len; i++) { if (!__v3_array_eq_array(ad[i], bd[i], depth - 1)) return false; } return true; }')
+	g.writeln('static inline int __v_array_index_int(Array a, ${g.int_ct} val) { for (int i = 0; i < a.len; i++) if (((${g.int_ct}*)a.data)[i] == val) return i; return -1; }')
+	g.writeln('static inline int __v_array_last_index_int(Array a, ${g.int_ct} val) { for (int i = a.len - 1; i >= 0; i--) if (((${g.int_ct}*)a.data)[i] == val) return i; return -1; }')
+	g.writeln('static inline bool __v_array_contains_int(Array a, ${g.int_ct} val) { return __v_array_index_int(a, val) >= 0; }')
+	g.writeln('static inline int __v_array_index_u8(Array a, u8 val) { for (int i = 0; i < a.len; i++) if (((u8*)a.data)[i] == val) return i; return -1; }')
+	g.writeln('static inline int __v_array_last_index_u8(Array a, u8 val) { for (int i = a.len - 1; i >= 0; i--) if (((u8*)a.data)[i] == val) return i; return -1; }')
+	g.writeln('static inline bool __v_array_contains_u8(Array a, u8 val) { return __v_array_index_u8(a, val) >= 0; }')
+	g.writeln('static inline int __v_array_index_string(Array a, string val) { string* data = (string*)a.data; for (int i = 0; i < a.len; i++) if (data[i].len == val.len && memcmp(data[i].str, val.str, val.len) == 0) return i; return -1; }')
+	g.writeln('static inline int __v_array_last_index_string(Array a, string val) { string* data = (string*)a.data; for (int i = a.len - 1; i >= 0; i--) if (data[i].len == val.len && memcmp(data[i].str, val.str, val.len) == 0) return i; return -1; }')
+	g.writeln('static inline bool __v_array_contains_string(Array a, string val) { return __v_array_index_string(a, val) >= 0; }')
+	g.writeln('static inline int __v_array_last_index_raw(Array a, const void* val) { for (int i = a.len - 1; i >= 0; i--) if (memcmp((u8*)a.data + (size_t)i * (size_t)a.element_size, val, (size_t)a.element_size) == 0) return i; return -1; }')
+	g.writeln('static inline bool __v_array_eq_raw(Array a, Array b, int elem_size) { return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, (size_t)a.len * elem_size) == 0); }')
+	g.writeln('static inline bool __v_array_eq_string(Array a, Array b) { if (a.len != b.len) return false; string* ad = (string*)a.data; string* bd = (string*)b.data; for (int i = 0; i < a.len; i++) if (ad[i].len != bd[i].len || (ad[i].len > 0 && memcmp(ad[i].str, bd[i].str, ad[i].len) != 0)) return false; return true; }')
+	g.writeln('static inline bool __v_array_eq_array(Array a, Array b, int depth) { if (a.len != b.len || a.element_size != b.element_size) return false; if (depth <= 1 || a.element_size != sizeof(Array)) { if (a.element_size == sizeof(string)) return __v_array_eq_string(a, b); return __v_array_eq_raw(a, b, a.element_size); } Array* ad = (Array*)a.data; Array* bd = (Array*)b.data; for (int i = 0; i < a.len; i++) { if (!__v_array_eq_array(ad[i], bd[i], depth - 1)) return false; } return true; }')
 	g.writeln('void* map__get(map* m, void* key, void* zero);')
 	g.writeln('bool map__exists(map* m, void* key);')
 	g.map_equality_fallback_decls()
-	g.writeln('static inline bool __v3_fixed_array_contains_string(const string* a, int len, string val) { for (int i = 0; i < len; i++) if (a[i].len == val.len && memcmp(a[i].str, val.str, val.len) == 0) return true; return false; }')
-	g.writeln('static inline bool __v3_fixed_array_contains_u8(const u8* a, int len, u8 val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
-	g.writeln('static inline bool __v3_fixed_array_contains_int(const ${g.int_ct}* a, int len, ${g.int_ct} val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
+	g.writeln('static inline bool __v_fixed_array_contains_string(const string* a, int len, string val) { for (int i = 0; i < len; i++) if (a[i].len == val.len && memcmp(a[i].str, val.str, val.len) == 0) return true; return false; }')
+	g.writeln('static inline bool __v_fixed_array_contains_u8(const u8* a, int len, u8 val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
+	g.writeln('static inline bool __v_fixed_array_contains_int(const ${g.int_ct}* a, int len, ${g.int_ct} val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
 	g.writeln('static inline string Array_str(Array a) { if (a.element_size == 1) { u8* buf = (u8*)malloc((size_t)a.len + 1); if (a.len > 0) memcpy(buf, a.data, (size_t)a.len); buf[a.len] = 0; return (string){buf, a.len, 0}; } return (string){(u8*)"[]", 2, 1}; }')
-	g.writeln('#ifndef max_int')
-	g.writeln('#define max_int max_i32')
-	g.writeln('#endif')
-	g.writeln('#ifndef min_int')
-	g.writeln('#define min_int min_i32')
-	g.writeln('#endif')
 	g.writeln('')
 }
 
@@ -25967,7 +27118,7 @@ fn (mut g FlatGen) emit_fixed_array_typedef(name string, info FixedArrayTypedefI
 	}
 	if g.cached_support_identifiers[name] {
 		emitted[name] = true
-		g.sum_pointer_slot_typedefs_for_array(info.arr)
+		g.sum_pointer_slot_typedefs_for_array(name)
 		return
 	}
 	arr := info.arr
@@ -25980,7 +27131,7 @@ fn (mut g FlatGen) emit_fixed_array_typedef(name string, info FixedArrayTypedefI
 	g.tc.cur_module = old_module
 	emitted[name] = true
 	// Array-dependent pointer-slot aliases must precede structs/callbacks that use them.
-	g.sum_pointer_slot_typedefs_for_array(arr)
+	g.sum_pointer_slot_typedefs_for_array(name)
 }
 
 fn (mut g FlatGen) emit_fixed_array_elem_deps(elem types.Type, needed map[string]FixedArrayTypedefInfo, mut emitted map[string]bool) {
@@ -26047,6 +27198,13 @@ fn (g &FlatGen) global_is_thread_local(name string) bool {
 	return name.contains('__anon_fn_') || g.is_builtin_autostr_addr_state(name)
 		|| g.is_builtin_panic_state(name) || g.is_builtin_arena_top(name)
 		|| g.is_builtin_errno_state(name) || g.is_trace_hook_state(name)
+		|| g.is_debug_callstack(name)
+		|| (g.closure_wasm_target() && name == g.tc.closure_runtime_name('closure.g_closure_wasm_data'))
+}
+
+fn (g &FlatGen) is_debug_callstack(name string) bool {
+	return (name == 'g_callstack' || name.ends_with('.g_callstack'))
+		&& (g.global_modules[name] or { '' }) == g.trace_hook_module_name()
 }
 
 fn (g &FlatGen) is_trace_hook_state(name string) bool {
@@ -26102,6 +27260,9 @@ fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot(cname string, ct string,
 }
 
 fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot_initialized(cname string, ct string, dims string, initialize string) {
+	if g.is_shared && g.target.os == 'windows' {
+		g.tinyc_windows_thread_local_slots << cname
+	}
 	g.writeln('#if defined(__TINYC__) && defined(_WIN32)')
 	// TinyCC's bundled import library does not expose the Fls* symbols. Resolve
 	// them at runtime so Windows can still release each slot at thread exit.
@@ -26151,6 +27312,21 @@ fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot_initialized(cname string
 		g.writeln('static ${ct} (*${cname}_slot(void))${dims} { ${cname}_key_init(); void* p = ${cname}_fls_get ? ${cname}_fls_get(${cname}_key) : TlsGetValue(${cname}_key); if (!p) { p = calloc(1, sizeof(*${cname}_slot())); ${initialize}if (${cname}_fls_set) ${cname}_fls_set(${cname}_key, p); else TlsSetValue(${cname}_key, p); } return p; }')
 	} else {
 		g.writeln('static ${ct}* ${cname}_slot(void) { ${cname}_key_init(); void* p = ${cname}_fls_get ? ${cname}_fls_get(${cname}_key) : TlsGetValue(${cname}_key); if (!p) { p = calloc(1, sizeof(${ct})); ${initialize}if (${cname}_fls_set) ${cname}_fls_set(${cname}_key, p); else TlsSetValue(${cname}_key, p); } return (${ct}*)p; }')
+	}
+	if g.is_shared && g.target.os == 'windows' {
+		g.writeln('static void ${cname}_slot_cleanup(void) {')
+		g.writeln('\tif (${cname}_key == 0xFFFFFFFF) { return; }')
+		g.writeln('\tDWORD key = ${cname}_key;')
+		g.writeln('\t${cname}_key = 0xFFFFFFFF;')
+		g.writeln('\tif (${cname}_fls_get) {')
+		g.writeln('\t\ttypedef BOOL (WINAPI *fls_free_fn)(DWORD);')
+		g.writeln('\t\tfls_free_fn fls_free = (fls_free_fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "FlsFree");')
+		g.writeln('\t\tif (fls_free) { fls_free(key); }')
+		g.writeln('\t} else {')
+		g.writeln('\t\tfree(TlsGetValue(key));')
+		g.writeln('\t\tTlsFree(key);')
+		g.writeln('\t}')
+		g.writeln('}')
 	}
 	g.writeln('#define ${cname} (*${cname}_slot())')
 	g.writeln('#elif defined(__TINYC__)')
@@ -26277,7 +27453,9 @@ fn (mut g FlatGen) gen_c_static_initializer(id flat.NodeId, typ types.Type) {
 	g.static_c_initializer = true
 	if fixed := array_fixed_type(unalias_type(typ)) {
 		g.gen_c_static_fixed_array_initializer(id, fixed)
-	} else {
+	} else if g.a.node(id).kind == .string_literal && unalias_type(typ) is types.String {
+		g.write(g.const_initializer_to_string(id, []string{}))
+	} else if !g.gen_c_static_struct_initializer(id, typ) {
 		g.gen_expr_with_expected_type(id, typ)
 	}
 	g.static_c_initializer = old_static_c_initializer
@@ -26378,7 +27556,44 @@ fn (mut g FlatGen) emit_thread_local_storage(cname string, ct string, dims strin
 	g.emit_thread_local_decl_after_tinyc('${prefix}${ct} ${cname}${dims}${init};')
 }
 
+// global_decls_with_initializer_prototypes declares functions used by C static
+// initializers before the globals. Inspect the generated declarations once, so
+// references introduced by nested field defaults retain their resolved names.
+fn (mut g FlatGen) global_decls_with_initializer_prototypes() {
+	if g.global_cinit_names.len == 0 {
+		g.global_decls()
+		return
+	}
+	start := g.sb.len
+	g.global_decls()
+	declarations := g.sb.cut_to(start)
+	old_module := g.tc.cur_module
+	old_file := g.tc.cur_file
+	old_refs := g.cache_decl_refs
+	old_demand := g.cache_decl_demand
+	g.cache_decl_refs = map[string]bool{}
+	g.cache_collect_declaration_refs(declarations)
+	mut items := []FlatFnGenItem{}
+	for item in g.ensure_fn_gen_items() {
+		if g.cache_decl_refs[item.c_name] {
+			items << item
+		}
+	}
+	mut forwarded := []string{}
+	g.forward_decl_items(items, mut forwarded)
+	g.cache_decl_demand = true
+	g.cached_header_forward_decls()
+	unsafe { g.cache_decl_refs.free() }
+	g.cache_decl_refs = old_refs
+	g.cache_decl_demand = old_demand
+	g.tc.cur_file = old_file
+	g.tc.cur_module = old_module
+	g.write(declarations)
+	unsafe { declarations.free() }
+}
+
 fn (mut g FlatGen) global_decls() {
+	g.tinyc_windows_thread_local_slots.clear()
 	old_module := g.tc.cur_module
 	old_file := g.tc.cur_file
 	for name, typ in g.global_types {
@@ -26523,6 +27738,16 @@ fn (mut g FlatGen) global_decls() {
 			continue
 		}
 		g.writeln('${section_prefix}${vq}${ct} ${g.global_c_name(name)}${init};')
+	}
+	if g.is_shared && g.target.os == 'windows' {
+		// Emit this with the declarations: they may be generated on a worker.
+		g.writeln('#if defined(__TINYC__) && defined(_WIN32)')
+		g.writeln('static void _v_tinyc_windows_thread_local_cleanup(void) {')
+		for cname in g.tinyc_windows_thread_local_slots {
+			g.writeln('\t${cname}_slot_cleanup();')
+		}
+		g.writeln('}')
+		g.writeln('#endif')
 	}
 	g.tc.cur_module = old_module
 	g.tc.cur_file = old_file
@@ -26788,7 +28013,7 @@ fn (mut g FlatGen) global_init_optional_c_type(name string) ?string {
 // test to stderr, in the order that `eprint` and `eprintln` in builtin keep: stdout and
 // stderr are flushed before the text is written, and stderr is flushed after it. stderr
 // is not unbuffered everywhere: the C runtime on Windows buffers it, when it is a pipe or
-// a file. `v3_eprintf` takes the arguments of `printf`. The flushes are in functions, so
+// a file. `v_eprintf` takes the arguments of `printf`. The flushes are in functions, so
 // that each report line in the program costs two calls, and not three inlined flushes.
 fn (mut g FlatGen) test_failure_helpers() {
 	if 'freestanding' in g.compile_defines {
@@ -26796,33 +28021,33 @@ fn (mut g FlatGen) test_failure_helpers() {
 		// like `eprint` does. There is no `printf` either, so a report leaves out
 		// the formatted details, such as the values of a failed comparison.
 		g.writeln('void bare_eprint(u8* buf, u64 len);')
-		g.writeln('#define v3_eprintf(...) ((void)0)')
-		g.writeln('static void v3_eprint_lit(const char* s) {')
+		g.writeln('#define v_eprintf(...) ((void)0)')
+		g.writeln('static void v_eprint_lit(const char* s) {')
 		g.writeln('\tu64 len = 0;')
 		g.writeln('\twhile (s[len] != 0) len++;')
 		g.writeln('\tbare_eprint((u8*)s, len);')
 		g.writeln('}')
-		g.writeln('static void v3_eprintln_string(string s) {')
+		g.writeln('static void v_eprintln_string(string s) {')
 		g.writeln('\tbare_eprint(s.str, (u64)s.len);')
 		g.writeln('\tbare_eprint((u8*)"\\n", 1);')
 		g.writeln('}')
 		g.writeln('')
 		return
 	}
-	g.writeln('static FILE* v3_eprint_begin(void) {')
+	g.writeln('static FILE* v_eprint_begin(void) {')
 	g.writeln('\tfflush(stdout);')
 	g.writeln('\tfflush(stderr);')
 	g.writeln('\treturn stderr;')
 	g.writeln('}')
-	g.writeln('static void v3_eprint_end(void) {')
+	g.writeln('static void v_eprint_end(void) {')
 	g.writeln('\tfflush(stderr);')
 	g.writeln('}')
-	g.writeln('#define v3_eprintf(...) do { fprintf(v3_eprint_begin(), __VA_ARGS__); v3_eprint_end(); } while (0)')
-	g.writeln('static void v3_eprint_lit(const char* s) {')
-	g.writeln('\tv3_eprintf("%s", s);')
+	g.writeln('#define v_eprintf(...) do { fprintf(v_eprint_begin(), __VA_ARGS__); v_eprint_end(); } while (0)')
+	g.writeln('static void v_eprint_lit(const char* s) {')
+	g.writeln('\tv_eprintf("%s", s);')
 	g.writeln('}')
-	g.writeln('static void v3_eprintln_string(string s) {')
-	g.writeln('\tv3_eprintf("%.*s\\n", s.len, (char*)s.str);')
+	g.writeln('static void v_eprintln_string(string s) {')
+	g.writeln('\tv_eprintf("%.*s\\n", s.len, (char*)s.str);')
 	g.writeln('}')
 	g.writeln('')
 }
@@ -27047,12 +28272,12 @@ fn (g &FlatGen) global_fixed_array_pointer_alignment(fixed types.ArrayFixed) ?st
 	}
 	if elem is types.Struct {
 		ct := g.struct_decl_alignment_c_type(elem.source_type_id(), g.value_c_type(elem))
-		return '__alignof__(${ct})'
+		return 'V_ALIGNOF(${ct})'
 	}
 	if elem is types.OptionType || elem is types.ResultType {
-		return '__alignof__(${g.value_c_type(elem)})'
+		return 'V_ALIGNOF(${g.value_c_type(elem)})'
 	}
-	return '__alignof__(${g.value_c_type(fixed.elem_type)})'
+	return 'V_ALIGNOF(${g.value_c_type(fixed.elem_type)})'
 }
 
 fn (mut g FlatGen) global_fixed_array_fill_stmt(dst string, val_id flat.NodeId, fixed types.ArrayFixed) string {
@@ -27219,7 +28444,7 @@ fn (mut g FlatGen) global_fixed_array_pointer_init_stmt(target string, val_id fl
 	source := g.fixed_array_compound_literal_expr(val_id, fixed)
 	alignment := g.global_fixed_array_pointer_alignment(fixed) or { '' }
 	copy_fn := if alignment.len > 0 {
-		'v3_aligned_memdup'
+		'v_aligned_memdup'
 	} else {
 		'memdup'
 	}
@@ -27298,10 +28523,11 @@ fn (mut g FlatGen) queue_global_array_init(target string, val_id flat.NodeId, ty
 		if trimmed_space(init_expr).len == 0 {
 			return false
 		}
+		counter := g.cname('index')
 		if _ := array_fixed_type(unalias_type(typ.elem_type)) {
-			g.queue_runtime_init('\t{ ${target} = ${allocation}; for (int index = 0; index < ${target}.len; index++) { memcpy(array_get(${target}, index), ${init_expr}, sizeof(${elem_ct})); } }')
+			g.queue_runtime_init('\t{ ${target} = ${allocation}; for (int ${counter} = 0; ${counter} < ${target}.len; ${counter}++) { memcpy(array_get(${target}, ${counter}), ${init_expr}, sizeof(${elem_ct})); } }')
 		} else {
-			g.queue_runtime_init('\t{ ${target} = ${allocation}; for (int index = 0; index < ${target}.len; index++) { *((${elem_ct}*)array_get(${target}, index)) = ${init_expr}; } }')
+			g.queue_runtime_init('\t{ ${target} = ${allocation}; for (int ${counter} = 0; ${counter} < ${target}.len; ${counter}++) { *((${elem_ct}*)array_get(${target}, ${counter})) = ${init_expr}; } }')
 		}
 		return true
 	}
@@ -28180,7 +29406,7 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 			// binary I/O helpers, so they need addressable storage rather than a macro.
 			g.writeln('static const ${ct} ${qname} = ${expr_str};')
 		} else {
-			g.writeln('#define ${qname} (${expr_str})')
+			g.writeln('#define ${qname} ${const_macro_value(ct, expr_str)}')
 		}
 	} else if fixed := array_fixed_type(unalias_type(v_type)) {
 		// An alias whose underlying type is a fixed array still declares a C
@@ -28207,6 +29433,16 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 
 // name_collides_with_struct_field reports whether a name is the C name of any struct
 // field, building the set lazily on first use.
+// const_macro_value returns the C macro body for a scalar constant of C type `ct`.
+// C evaluates `i8`, `i16` and `u16` operands as `int`, so `u16(1) - u16(3)` is -2 there;
+// the cast keeps the value that V gives the constant (65534) wherever the macro is used.
+fn const_macro_value(ct string, expr string) string {
+	if ct in ['i8', 'i16', 'u16'] {
+		return '((${ct})(${expr}))'
+	}
+	return '(${expr})'
+}
+
 fn (mut g FlatGen) name_collides_with_struct_field(name string) bool {
 	if g.field_name_set.len == 0 {
 		for _, fields in g.tc.structs {
@@ -28551,21 +29787,45 @@ fn (g &FlatGen) write_fixed_array_integer_literal_cast(mut builder strings.Build
 }
 
 fn numeric_literal_c_text(node &flat.Node) string {
-	value := if node.value.contains_u8(`_`) { node.value.replace('_', '') } else { node.value }
+	mut value := if node.value.contains_u8(`_`) { node.value.replace('_', '') } else { node.value }
 	if node.kind == .int_literal {
+		if value.len > 1 && value[0] == `0` && value.bytes().all(it.is_digit()) {
+			// V reads leading zeros as decimal, C as octal.
+			value = value.trim_left('0')
+			if value == '' {
+				value = '0'
+			}
+		}
 		if parts := int128_literal_parts(value) {
 			// Wider than 64 bits: emit the halves, because a C decimal constant
 			// that large is silently reduced to its low 64 bits.
 			return '__v_u128_make(${parts.high}ULL, ${parts.low}ULL)'
 		}
-		if value.starts_with('0o') {
-			return '0${value[2..]}'
+		if value.len > 1 && value[0] == `0` {
+			if value[1] == `o` || value[1] == `O` {
+				return '0${value[2..]}'
+			}
+			if value[1].is_digit() {
+				// V reads `010` as decimal 10, but C reads a leading zero as octal.
+				return decimal_literal_c_text(value.trim_left('0'))
+			}
 		}
 		if decimal_literal_needs_unsigned_suffix(value) {
 			return '${value}ULL'
 		}
 	}
 	return value
+}
+
+// decimal_literal_c_text spells a decimal integer literal whose leading zeros were dropped.
+fn decimal_literal_c_text(digits string) string {
+	if digits.len == 0 {
+		return '0'
+	}
+	if decimal_literal_needs_unsigned_suffix(digits) {
+		return '${digits}ULL'
+	}
+	return digits
 }
 
 // decimal_literal_needs_unsigned_suffix reports whether a decimal integer literal is above the
@@ -28582,36 +29842,11 @@ fn decimal_literal_needs_unsigned_suffix(value string) bool {
 	return n > 0x8000000000000000
 }
 
-// negated_long_long_literal finds a wide integer operand through parentheses for signed C negation.
-// A translated file keeps C's literal types: a nondecimal literal that fits 32 bits is an
-// `unsigned int` there, and its negation must wrap at 32 bits, so it gets no `LL` suffix.
+// negated_long_long_literal returns the literal to write with an `LL` suffix when `id` is the
+// operand of a unary minus (types.negated_long_long_literal decides it, for the SSA builder too).
 fn (g &FlatGen) negated_long_long_literal(id flat.NodeId) ?flat.Node {
-	mut literal_id := id
-	mut node := g.a.nodes[int(id)]
-	for node.kind == .paren && node.children_count == 1 {
-		literal_id = g.a.child(&node, 0)
-		node = g.a.nodes[int(literal_id)]
-	}
-	if node.kind == .int_literal && int_literal_needs_long_long_suffix(&node) {
-		if g.expr_is_in_translated_file(literal_id) {
-			if typ := g.tc.translated_integer_literal_type(literal_id) {
-				if integer_sign_kind(typ) > 0 {
-					return none
-				}
-			}
-		}
-		return node
-	}
-	return none
-}
-
-// int_literal_needs_long_long_suffix reports whether a literal above INT_MAX and within the
-// signed 64-bit range needs an `LL` suffix before it is negated. MSVC types such a literal as
-// unsigned long when it fits 32 bits, so an unsuffixed `-2147483648` widens to +2147483648.
-fn int_literal_needs_long_long_suffix(node &flat.Node) bool {
-	text := if node.value.contains_u8(`_`) { node.value.replace('_', '') } else { node.value }
-	value := strconv.parse_uint(text, util.v_literal_parse_base(text), 64) or { return false }
-	return value > 2147483647 && value <= 9223372036854775807
+	literal_id := types.negated_long_long_literal(g.a, g.tc, id) or { return none }
+	return g.a.nodes[int(literal_id)]
 }
 
 fn (mut g FlatGen) precompute_consts() string {
@@ -28963,6 +30198,11 @@ fn (g &FlatGen) string_plus_call_is_nested(_id flat.NodeId, node flat.Node) bool
 	if g.is_string_plus_call(lhs) || g.is_string_plus_call(rhs) {
 		return true
 	}
+	if g.autofree_string_join_parts()
+		&& (g.string_join_part_is_owned(g.a.child(&node, 1))
+			|| g.string_join_part_is_owned(g.a.child(&node, 2))) {
+		return true
+	}
 	if _ := g.interpolation_buffer_size(g.a.child(&node, 1), 0) {
 		return true
 	}
@@ -29115,9 +30355,16 @@ fn (g &FlatGen) int_literal_arith_operand(id flat.NodeId) bool {
 		.int_literal { !g.expr_is_in_translated_file(id) }
 		.paren { node.children_count == 1 && g.int_literal_arith_operand(g.a.child(&node, 0)) }
 		.prefix {
-			node.op == .minus && node.children_count == 1 && g.int_literal_arith_operand(g.a.child(&node, 0))
+			node.op in [.minus, .bit_not] && node.children_count == 1
+				&& g.int_literal_arith_operand(g.a.child(&node, 0))
 		}
-		.infix { g.int_literal_arith_needs_64bit_widening(&node) }
+		// Any operation on literals alone has the literal type, so its operands count too:
+		// `(65536 ^ 6) * ~2147483647` is a 64-bit product.
+		.infix {
+			node.op in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .left_shift, .right_shift]
+				&& node.children_count == 2 && g.int_literal_arith_operand(g.a.child(&node, 0))
+				&& g.int_literal_arith_operand(g.a.child(&node, 1))
+		}
 		else { false }
 	}
 }
@@ -29198,6 +30445,9 @@ fn (g &FlatGen) shift_count_const_value(id flat.NodeId, seen []string) ?int {
 // them the `!` would bind to the first operand only.
 @[direct_array_access]
 fn (mut g FlatGen) gen_prefix_op_operand(op flat.Op, child_id flat.NodeId) {
+	if op == .amp && g.gen_string_index_address(child_id) {
+		return
+	}
 	g.write(g.op_str(op))
 	if op == .minus {
 		if literal := g.negated_long_long_literal(child_id) {
@@ -29346,6 +30596,12 @@ fn integer_sign_kind(typ types.Type) int {
 	if typ is types.Primitive && typ.props.has(.integer) {
 		return if typ.props.has(.unsigned) { 1 } else { -1 }
 	}
+	if typ is types.USize || typ is types.Rune {
+		return 1
+	}
+	if typ is types.ISize {
+		return -1
+	}
 	return 0
 }
 
@@ -29355,9 +30611,9 @@ struct CheckedIntegerBounds {
 	max_value   string
 }
 
-fn checked_integer_bounds(typ types.Type) ?CheckedIntegerBounds {
+fn (g &FlatGen) checked_integer_bounds(typ types.Type) ?CheckedIntegerBounds {
 	if typ is types.Alias {
-		return checked_integer_bounds(typ.base_type)
+		return g.checked_integer_bounds(typ.base_type)
 	}
 	if typ is types.Rune {
 		return CheckedIntegerBounds{
@@ -29384,7 +30640,7 @@ fn checked_integer_bounds(typ types.Type) ?CheckedIntegerBounds {
 	if !primitive.props.has(.integer) {
 		return none
 	}
-	bits := if primitive.size == 0 { 32 } else { int(primitive.size) }
+	bits := if primitive.size == 0 { g.target.pointer_bits } else { int(primitive.size) }
 	if primitive.props.has(.unsigned) {
 		max_value := match bits {
 			8 { 'UINT8_MAX' }
@@ -29664,7 +30920,7 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 		return false
 	}
 	result_type := g.usable_expr_type(id)
-	checked_integer_bounds(result_type) or { return false }
+	bounds := g.checked_integer_bounds(result_type) or { return false }
 	c_type := g.translated_numeric_c_type(lhs_id, result_type)
 	if c_type.len == 0 {
 		return false
@@ -29675,7 +30931,7 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 	g.gen_expr(lhs_id)
 	g.write('); ')
 	g.gen_checked_integer_division_value(lhs_tmp, rhs_tmp, rhs_id, result_type, c_type,
-		node.op, !g.expr_is_in_translated_file(lhs_id))
+		node.op, bounds.min_value, !g.expr_is_in_translated_file(lhs_id))
 	g.write('; })')
 	return true
 }
@@ -29684,18 +30940,20 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 // statements of a GNU statement expression whose value is the result, keeping
 // `rhs` in `rhs_tmp`. A zero divisor panics, and so does the overflowing
 // `min / -1` (and `min % -1`) under `-check-overflow`, which C leaves undefined.
-fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp string, rhs_id flat.NodeId, result_type types.Type, c_type string, op flat.Op, allow_overflow_check bool) {
-	g.write('${c_type} ${rhs_tmp} = (${c_type})(')
-	if op in [.div_assign, .mod_assign] {
+fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp string, rhs_id flat.NodeId, operand_type types.Type, c_type string, op flat.Op, min_value string, allow_overflow_check bool) {
+	compound := op in [.div_assign, .mod_assign]
+	rhs_type := if compound { g.value_c_type(operand_type) } else { c_type }
+	g.write('${rhs_type} ${rhs_tmp} = (${rhs_type})(')
+	if compound {
 		// Like the other compound assignments, the divisor of `*p /= y` is generated
-		// as a value of the assigned type (a plain `gen_expr` can emit it as `&y`).
-		g.gen_expr_with_expected_type(rhs_id, result_type)
+		// as a value of the operand type (a plain `gen_expr` can emit it as `&y`).
+		g.gen_expr_with_expected_type(rhs_id, operand_type)
 	} else {
 		g.gen_expr(rhs_id)
 	}
 	g.write('); ')
 	if allow_overflow_check && g.overflow_checks_active() {
-		if kind := g.checked_int_kind(result_type) {
+		if kind := g.checked_int_kind(operand_type) {
 			if !kind.unsigned {
 				op_name := if op in [.div, .div_assign] { 'div' } else { 'mod' }
 				g.write('(${c_type})builtin__overflow__${op_name}_${kind.helper_suffix()}(${lhs_text}, ${rhs_tmp})')
@@ -29705,7 +30963,13 @@ fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp s
 	}
 	message := if op in [.div, .div_assign] { 'division by zero' } else { 'modulo by zero' }
 	op_text := if op in [.div, .div_assign] { '/' } else { '%' }
-	g.write('if (${rhs_tmp} == 0) v_panic(_S("${message}")); (${c_type})(${lhs_text} ${op_text} ${rhs_tmp})')
+	g.write('if (${rhs_tmp} == 0) v_panic(_S("${message}")); ')
+	// C leaves both operations undefined when the signed quotient cannot fit.
+	if min_value.len > 0 {
+		wrapped := if op_text == '/' { min_value } else { '0' }
+		g.write('${rhs_tmp} == -1 && ${lhs_text} == ${min_value} ? (${c_type})${wrapped} : ')
+	}
+	g.write('(${c_type})(${lhs_text} ${op_text} ${rhs_tmp})')
 }
 
 fn (mut g FlatGen) translated_numeric_c_type(id flat.NodeId, typ types.Type) string {
@@ -29742,11 +31006,7 @@ fn (mut g FlatGen) gen_translated_numeric_arithmetic(id flat.NodeId, node flat.N
 }
 
 fn (g &FlatGen) expr_is_in_translated_file(id flat.NodeId) bool {
-	if isnil(g.tc) || g.tc.translated_files.len == 0 || int(id) < 0 || int(id) >= g.a.nodes.len {
-		return false
-	}
-	file := g.a.source_files[g.a.node(id).pos.id] or { return false }
-	return g.tc.translated_files[file.name]
+	return types.node_is_in_translated_file(g.a, g.tc, id)
 }
 
 fn (g &FlatGen) translated_comparison_integer_width(typ types.Type) int {

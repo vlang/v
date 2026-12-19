@@ -107,6 +107,14 @@ fn tls_server_request_response(port int, request string) !string {
 	return response.bytestr()
 }
 
+fn close_and_wake_tls_server(mut srv http.Server) {
+	srv.close()
+	// Wake the TLS accept loop without shortening the handshake budget.
+	// The listener may already have shut down before we connect.
+	mut wake := net.dial_tcp(srv.addr) or { return }
+	wake.close() or {}
+}
+
 fn test_server_tls_round_trip() {
 	$if use_openssl ? {
 		// TLS termination for net.http.Server is not yet supported on the
@@ -137,7 +145,7 @@ fn test_server_tls_round_trip() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	resp := http.fetch(
@@ -150,6 +158,8 @@ fn test_server_tls_round_trip() {
 	assert resp.status_code == 200
 	assert resp.body == 'tls hello /hello'
 }
+
+const tls_request_head_timeout = 150 * time.millisecond
 
 fn send_slow_tls_request_head(port int, ready chan bool, stop chan bool) {
 	mut client := mbedtls.new_ssl_conn(mbedtls.SSLConnectConfig{}) or {
@@ -171,7 +181,7 @@ fn send_slow_tls_request_head(port int, ready chan bool, stop chan bool) {
 			_ := <-stop {
 				return
 			}
-			50 * time.millisecond {
+			tls_request_head_timeout / 6 {
 			}
 		}
 		client.write_string('a') or { return }
@@ -197,7 +207,7 @@ fn test_server_tls_request_head_deadline_releases_worker() ! {
 		in_memory_verification: true
 		accept_timeout:         tls_handshake_budget
 		read_timeout:           5 * time.second
-		read_header_timeout:    300 * time.millisecond
+		read_header_timeout:    tls_request_head_timeout
 		worker_num:             1
 		handler:                EchoHandler{}
 		show_startup_message:   false
@@ -205,7 +215,7 @@ fn test_server_tls_request_head_deadline_releases_worker() ! {
 	t := spawn srv.listen_and_serve()
 	srv.wait_till_running()!
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 
@@ -268,25 +278,30 @@ fn test_server_tls_rejects_oversized_and_malformed_http1_framing() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 
 	oversized_response := tls_server_request_response(port,
 		'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\n')!
 	assert oversized_response.starts_with('HTTP/1.1 413 Request Entity Too Large\r\n')
-	assert oversized_response.to_lower().contains('content-length: 0\r\n')
-	assert oversized_response.to_lower().contains('connection: close\r\n')
+	lower_response := oversized_response.to_lower_ascii()
+	assert lower_response.contains('content-length: 0\r\n')
+	assert lower_response.contains('connection: close\r\n')
 
 	malformed_response := tls_server_request_response(port,
 		'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: -1\r\n\r\n')!
 	assert malformed_response.starts_with('HTTP/1.1 400 Bad Request\r\n')
-	assert malformed_response.to_lower().contains('connection: close\r\n')
+	assert malformed_response.to_lower_ascii().contains('connection: close\r\n')
 
+	// A chunked message with an invalid chunk size is malformed framing. A
+	// bare `Transfer-Encoding: chunked` head without body bytes is not: the
+	// server has to wait for the (possibly slow) chunked body, so it is not an
+	// immediate 400.
 	transfer_encoding_response := tls_server_request_response(port,
-		'POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n')!
+		'POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n')!
 	assert transfer_encoding_response.starts_with('HTTP/1.1 400 Bad Request\r\n')
-	assert transfer_encoding_response.to_lower().contains('connection: close\r\n')
+	assert transfer_encoding_response.to_lower_ascii().contains('connection: close\r\n')
 
 	oversized_head := 'GET /' + 'a'.repeat(http.default_max_http1_request_head_size) + ' HTTP/1.1\r\n\r\n'
 	oversized_head_response := tls_server_request_response(port, oversized_head)!
@@ -321,7 +336,7 @@ fn test_default_fetch_rejects_the_untrusted_server_certificate() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	// One attempt: a rejected certificate is an error, not a reason to retry the handshake.
@@ -650,7 +665,7 @@ fn test_server_tls_close_interrupts_idle_keep_alive() {
 	}
 	if response_bytes.len > 0 {
 		response := response_bytes.bytestr()
-		assert response.to_lower().contains('connection: keep-alive')
+		assert response.to_lower_ascii().contains('connection: keep-alive')
 		assert response.contains('tls hello /idle')
 	}
 
@@ -960,6 +975,8 @@ fn test_server_tls_h2_negotiation() {
 		return
 	}
 	mut srv := &http.Server{
+		// Serve HTTP/1.1 while the pooled HTTP/2 connection still holds a worker.
+		worker_num:             2
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -977,7 +994,7 @@ fn test_server_tls_h2_negotiation() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	// Client opts into HTTP/2; server must select `h2` via ALPN and serve the
@@ -1046,7 +1063,7 @@ fn test_server_tls_sets_remote_addr() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut spoofed := http.new_header()

@@ -1,0 +1,7 @@
+vlib/v/checker/tests/attribute_attrs_deprecated_warn.vv:7:11: warning: field `.attrs` (`[]string`) is deprecated; use `.attributes` instead (vlang/rfcs#35)
+    5 | fn main() {
+    6 |     $for field in Config.fields {
+    7 |         println(field.attrs)
+      |                 ~~~~~~~~~~~
+    8 |     }
+    9 | }

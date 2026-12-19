@@ -143,7 +143,7 @@ fn test_supported_unix_comptime_aliases_have_no_diagnostics() {
 }
 
 fn test_parser_and_parallel_remap_keep_file_ids_beyond_u16() {
-	path := os.join_path(os.temp_dir(), 'v3_wide_file_id_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_wide_file_id_${os.getpid()}.v')
 	os.write_file(path, 'fn main() {}\n') or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -160,7 +160,7 @@ fn test_parser_and_parallel_remap_keep_file_ids_beyond_u16() {
 }
 
 fn test_attribute_before_module_preserves_qualified_noreturn_name() {
-	path := os.join_path(os.temp_dir(), 'v3_module_attribute_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_module_attribute_${os.getpid()}.v')
 	os.write_file(path, '@[has_globals]
 module decorated
 
@@ -805,22 +805,22 @@ fn make_zero[T](x ?T) {
 			assert ast.child_node(&node, 1).kind == .decl_assign
 			assert ast.child_node(&node, 2).kind == .decl_assign
 		}
-		if node.kind == .string_literal && node.value in ['__v3_comptime_zero', '__v3_comptime_new']
+		if node.kind == .string_literal && node.value in ['__v_comptime_zero', '__v_comptime_new']
 			&& node.children_count == 1 {
-			if node.value == '__v3_comptime_zero' {
+			if node.value == '__v_comptime_zero' {
 				marker_count++
 			} else {
 				new_marker_count++
 			}
 			target := ast.child_node(&node, 0)
-			if target.kind == .array_init && target.value_text() == '__v3_comptime_type_array' {
+			if target.kind == .array_init && target.value_text() == '__v_comptime_type_array' {
 				saw_array_target = true
 				if target.children_count == 1 {
 					elem := ast.child_node(target, 0)
 					if elem.kind == .selector && elem.value_text() == 'payload_type' {
 						saw_accessor_array_target = true
 					}
-					if elem.kind == .array_init && elem.value_text() == '__v3_comptime_type_array' {
+					if elem.kind == .array_init && elem.value_text() == '__v_comptime_type_array' {
 						saw_nested_array_target = true
 						assert elem.children_count == 1
 						leaf := ast.child_node(elem, 0)
@@ -834,7 +834,7 @@ fn make_zero[T](x ?T) {
 						saw_generic_array_target = true
 					}
 					if elem.kind == .ident && elem.value_text() == 'Box[string]'
-						&& node.value == '__v3_comptime_new' {
+						&& node.value == '__v_comptime_new' {
 						saw_generic_new_array_target = true
 					}
 				}
@@ -867,10 +867,10 @@ fn main() {
 			continue
 		}
 		target := ast.child_node(&node, 0)
-		if node.value == '__v3_comptime_zero' && target.kind == .ident && target.value_text() == '[2]int' {
+		if node.value == '__v_comptime_zero' && target.kind == .ident && target.value_text() == '[2]int' {
 			saw_zero = true
 		}
-		if node.value == '__v3_comptime_new' && target.kind == .ident
+		if node.value == '__v_comptime_new' && target.kind == .ident
 			&& target.value_text() == '[3]Box[int]' {
 			saw_new = true
 		}
@@ -901,11 +901,11 @@ fn main() {
 			continue
 		}
 		target := ast.child_node(&node, 0)
-		if node.value == '__v3_comptime_zero' && target.kind == .ident
+		if node.value == '__v_comptime_zero' && target.kind == .ident
 			&& target.value_text() == 'map[string]int' {
 			saw_map = true
 		}
-		if node.value == '__v3_comptime_new' && target.kind == .ident && target.value_text() == 'Box[int]' {
+		if node.value == '__v_comptime_new' && target.kind == .ident && target.value_text() == 'Box[int]' {
 			saw_generic = true
 		}
 	}

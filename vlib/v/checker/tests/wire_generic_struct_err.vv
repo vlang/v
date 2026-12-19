@@ -1,0 +1,10 @@
+module main
+
+@[wire: 'little_endian']
+struct GenericHeader[T] {
+	value T
+}
+
+fn main() {
+	println(GenericHeader[u16]{})
+}

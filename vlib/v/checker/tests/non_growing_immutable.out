@@ -1,0 +1,20 @@
+vlib/v/checker/tests/non_growing_immutable.vv:3:2: error: `a` is immutable, declare it with `mut` to make it mutable
+    1 | fn main() {
+    2 |     a := []int{cap: 3}
+    3 |     a.try_push(3)
+      |     ^
+    4 |     a.try_insert(0, 4)
+    5 |     m := {'a': 1}
+vlib/v/checker/tests/non_growing_immutable.vv:4:2: error: `a` is immutable, declare it with `mut` to make it mutable
+    2 |     a := []int{cap: 3}
+    3 |     a.try_push(3)
+    4 |     a.try_insert(0, 4)
+      |     ^
+    5 |     m := {'a': 1}
+    6 |     m.try_put('a', 2)
+vlib/v/checker/tests/non_growing_immutable.vv:6:2: error: `m` is immutable, declare it with `mut` to make it mutable
+    4 |     a.try_insert(0, 4)
+    5 |     m := {'a': 1}
+    6 |     m.try_put('a', 2)
+      |     ^
+    7 | }

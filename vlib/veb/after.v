@@ -22,7 +22,9 @@ pub type AfterCallback = fn (mut ctx Context, arg u64)
 //   - The timer closes the connection after the response, and advertises
 //     `Connection: close`, so do not pipeline another request behind a
 //     deferred one. After-middleware is skipped for deferred responses: at
-//     middleware time there is no response yet to frame.
+//     middleware time there is no response yet to frame. For a deferred
+//     response the teardown has already run, so `cb` must not rely on what it
+//     released.
 //   - For HTTPS, unit tests and `render_request`, `after` waits and invokes
 //     the callback inline on the caller's thread.
 pub fn (mut ctx Context) after(ms int, cb AfterCallback, arg u64) Result {
@@ -54,7 +56,7 @@ pub fn (mut ctx Context) after(ms int, cb AfterCallback, arg u64) Result {
 // here only costs performance, never correctness: the inline fallback answers
 // with the same response and timing, on the caller's thread.
 fn (ctx &Context) has_live_transport() bool {
-	if ctx.conn != unsafe { nil } {
+	if ctx.conn != nil {
 		return true
 	}
 	return ctx.client_fd > 2
@@ -78,7 +80,7 @@ fn after_timer(mut ctx Context, arena voidptr) {
 		if msg := recover() {
 			eprintln('[veb] deferred response for "${ctx.req.url}" panicked: ${msg}')
 		}
-		if ctx.conn != unsafe { nil } {
+		if ctx.conn != nil {
 			ctx.conn.close() or {}
 		}
 		// The append worker left this arena before starting the timer. Free it

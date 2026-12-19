@@ -1,6 +1,13 @@
 module main
 
+#include <stdio.h>
 #include "@VMODROOT/cstruct.h"
+
+fn test_c_environment_is_declared_with_system_headers() {
+	$if !windows {
+		assert unsafe { voidptr(C.environ) } != unsafe { nil }
+	}
+}
 
 const the_string = 'the string'
 

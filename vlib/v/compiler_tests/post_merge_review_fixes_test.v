@@ -7,10 +7,10 @@ import v.types
 
 const vexe = @VEXE
 const tests_dir = os.dir(@FILE)
-const v3_dir = os.dir(tests_dir)
-const vlib_dir = os.dir(v3_dir)
-const v3_src = os.join_path(v3_dir, 'v.v')
-const review_workspace = os.join_path(os.vtmp_dir(), 'v3_post_merge_review_${os.getpid()}')
+const v_dir = os.dir(tests_dir)
+const vlib_dir = os.dir(v_dir)
+const v_src = os.join_path(v_dir, 'v.v')
+const review_workspace = os.join_path(os.vtmp_dir(), 'v_post_merge_review_${os.getpid()}')
 const review_shared_compiler = find_review_shared_compiler()
 
 fn testsuite_begin() {
@@ -24,13 +24,13 @@ fn testsuite_end() {
 }
 
 fn tmp_test_path(name string) string {
-	return os.join_path(review_workspace, 'v3_${name}_${os.getpid()}')
+	return os.join_path(review_workspace, 'v_${name}_${os.getpid()}')
 }
 
 fn find_review_shared_compiler() string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if os.getenv('VFLAGS') == '' && os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		return os.real_path(shared)
 	}
 	return ''
@@ -40,42 +40,42 @@ fn build_v3() string {
 	if review_shared_compiler != '' {
 		return review_shared_compiler
 	}
-	v3_bin := tmp_test_path('post_merge_review_fixes_test') + $if windows { '.exe' } $else { '' }
-	if os.is_executable(v3_bin) {
-		return v3_bin
+	v_bin := tmp_test_path('post_merge_review_fixes_test') + $if windows { '.exe' } $else { '' }
+	if os.is_executable(v_bin) {
+		return v_bin
 	}
 	build :=
-		os.exec([vexe, '-gc', 'none', '-path', '${vlib_dir}' + '|@vlib|@vmodules', '-o', v3_bin,
-			'${v3_src}'])
+		os.exec([vexe, '-gc', 'none', '-path', '${vlib_dir}' + '|@vlib|@vmodules', '-o', v_bin,
+			'${v_src}'])
 	assert build.exit_code == 0, build.output
-	return v3_bin
+	return v_bin
 }
 
 // arm64_backend_missing reports whether the V3 under test was built without its
 // optional ARM64 backend (see `-compile-backend`), so that `-b arm64` cannot run.
-fn arm64_backend_missing(v3_bin string) bool {
+fn arm64_backend_missing(v_bin string) bool {
 	probe_src := '${tmp_test_path('arm64_backend_probe')}.v'
 	os.write_file(probe_src, 'fn main() {}\n') or { panic(err) }
-	probe := os.exec([v3_bin, probe_src, '-b', 'arm64', '-o', tmp_test_path('arm64_backend_probe')])
+	probe := os.exec([v_bin, probe_src, '-b', 'arm64', '-o', tmp_test_path('arm64_backend_probe')])
 	return probe.output.contains('ARM64 support is not compiled into this executable')
 }
 
-fn run_good(v3_bin string, name string, src string) string {
-	return run_good_backend(v3_bin, name, 'c', src)
+fn run_good(v_bin string, name string, src string) string {
+	return run_good_backend(v_bin, name, 'c', src)
 }
 
 // run_good_with_c returns the program output and the C retained by its build.
-fn run_good_with_c(v3_bin string, name string, src string) (string, string) {
-	out := run_good(v3_bin, name, src)
+fn run_good_with_c(v_bin string, name string, src string) (string, string) {
+	out := run_good(v_bin, name, src)
 	c_source := os.read_file('${tmp_test_path(name)}.c') or { panic(err) }
 	return out, c_source
 }
 
-fn run_good_with_flags(v3_bin string, name string, flags string, src string) string {
+fn run_good_with_flags(v_bin string, name string, flags string, src string) string {
 	good_src := '${tmp_test_path(name)}.v'
 	os.write_file(good_src, src) or { panic(err) }
 	good_bin := tmp_test_path(name)
-	compile := os.exec([v3_bin, ...(os.split_args(flags) or { panic(err) }), '${good_src}', '-b',
+	compile := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), '${good_src}', '-b',
 		'c', '-o', good_bin])
 	assert compile.exit_code == 0, '${name}: ${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
@@ -84,11 +84,11 @@ fn run_good_with_flags(v3_bin string, name string, flags string, src string) str
 	return run.output.trim_space()
 }
 
-fn run_good_backend(v3_bin string, name string, backend string, src string) string {
+fn run_good_backend(v_bin string, name string, backend string, src string) string {
 	good_src := '${tmp_test_path(name)}.v'
 	os.write_file(good_src, src) or { panic(err) }
 	good_bin := tmp_test_path(name)
-	compile := os.exec([v3_bin, '${good_src}', '-b', '${backend}', '-o', good_bin])
+	compile := os.exec([v_bin, '${good_src}', '-b', '${backend}', '-o', good_bin])
 	assert compile.exit_code == 0, '${name}: ${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
 	run := os.exec([good_bin])
@@ -96,11 +96,11 @@ fn run_good_backend(v3_bin string, name string, backend string, src string) stri
 	return run.output.trim_space()
 }
 
-fn run_bad(v3_bin string, name string, src string, expected ...string) {
+fn run_bad(v_bin string, name string, src string, expected ...string) {
 	bad_src := '${tmp_test_path(name)}.v'
 	os.write_file(bad_src, src) or { panic(err) }
 	bad_bin := tmp_test_path(name)
-	compile := os.exec([v3_bin, '${bad_src}', '-b', 'c', '-o', bad_bin])
+	compile := os.exec([v_bin, '${bad_src}', '-b', 'c', '-o', bad_bin])
 	assert compile.exit_code != 0, '${name}: ${compile.output}'
 	for message in expected {
 		assert compile.output.contains(message), '${name}: ${compile.output}'
@@ -120,16 +120,16 @@ fn check_good(name string, src string) {
 	assert tc.errors.len == 0, tc.errors.str()
 }
 
-fn gen_c(v3_bin string, name string, src string) string {
-	return gen_c_with_flags(v3_bin, name, '', src)
+fn gen_c(v_bin string, name string, src string) string {
+	return gen_c_with_flags(v_bin, name, '', src)
 }
 
-fn gen_c_with_flags(v3_bin string, name string, flags string, src string) string {
+fn gen_c_with_flags(v_bin string, name string, flags string, src string) string {
 	src_path := '${tmp_test_path(name)}.v'
 	os.write_file(src_path, src) or { panic(err) }
 	c_path := '${tmp_test_path(name)}.c'
 	os.rm(c_path) or {}
-	compile := os.exec([v3_bin, ...(os.split_args(flags) or { panic(err) }), src_path, '-b', 'c',
+	compile := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), src_path, '-b', 'c',
 		'-o', c_path])
 	assert compile.exit_code == 0, '${name}: ${compile.output}'
 	assert os.exists(c_path)
@@ -172,11 +172,11 @@ struct ReviewRuntimeCase {
 	expected string
 }
 
-fn run_good_module_batch(v3_bin string, name string, cases []ReviewRuntimeCase) string {
-	return run_good_module_batch_with_main_files(v3_bin, name, cases, map[string]string{})
+fn run_good_module_batch(v_bin string, name string, cases []ReviewRuntimeCase) string {
+	return run_good_module_batch_with_main_files(v_bin, name, cases, map[string]string{})
 }
 
-fn run_good_module_batch_with_main_files(v3_bin string, name string, cases []ReviewRuntimeCase, main_files map[string]string) string {
+fn run_good_module_batch_with_main_files(v_bin string, name string, cases []ReviewRuntimeCase, main_files map[string]string) string {
 	root := '${tmp_test_path(name)}_project'
 	for file, source in main_files {
 		write_project_file(root, file, source)
@@ -192,10 +192,10 @@ fn run_good_module_batch_with_main_files(v3_bin string, name string, cases []Rev
 			'\npub fn exercise()'))
 	}
 	write_project_file(root, 'main.v', "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
-	return run_good_fixture_cases(v3_bin, name, root, cases)
+	return run_good_fixture_cases(v_bin, name, root, cases)
 }
 
-fn run_good_main_batch(v3_bin string, name string, cases []ReviewRuntimeCase, main_files map[string]string, flags ...string) string {
+fn run_good_main_batch(v_bin string, name string, cases []ReviewRuntimeCase, main_files map[string]string, flags ...string) string {
 	root := '${tmp_test_path(name)}_project'
 	for file, source in main_files {
 		write_project_file(root, file, source)
@@ -207,12 +207,12 @@ fn run_good_main_batch(v3_bin string, name string, cases []ReviewRuntimeCase, ma
 			'fn ${case.name}() {'))
 	}
 	write_project_file(root, 'main.v', "module main\n\nimport os\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
-	return run_good_fixture_cases(v3_bin, name, root, cases, ...flags)
+	return run_good_fixture_cases(v_bin, name, root, cases, ...flags)
 }
 
-fn run_good_fixture_cases(v3_bin string, name string, root string, cases []ReviewRuntimeCase, flags ...string) string {
+fn run_good_fixture_cases(v_bin string, name string, root string, cases []ReviewRuntimeCase, flags ...string) string {
 	bin_path := tmp_test_path(name)
-	compile := os.exec([v3_bin, ...flags, root, '-b', 'c', '-o', bin_path])
+	compile := os.exec([v_bin, ...flags, root, '-b', 'c', '-o', bin_path])
 	assert compile.exit_code == 0, '${name}: ${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
 	for case in cases {
@@ -235,7 +235,7 @@ struct ReviewDiagnostic {
 	message  string
 }
 
-fn run_bad_module_batch(v3_bin string, name string, cases []ReviewRejection) {
+fn run_bad_module_batch(v_bin string, name string, cases []ReviewRejection) {
 	root := '${tmp_test_path(name)}_project'
 	mut imports := []string{cap: cases.len}
 	for i, case in cases {
@@ -244,15 +244,15 @@ fn run_bad_module_batch(v3_bin string, name string, cases []ReviewRejection) {
 		write_project_file(root, '${module_name}/${case.name}.v', 'module ${module_name}\n\n' + case.source)
 	}
 	write_project_file(root, 'main.v', 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')
-	check_rejected_project(v3_bin, root, name, cases)
+	check_rejected_project(v_bin, root, name, cases)
 }
 
 // run_bad_file_batch keeps fixtures that need main-module diagnostics in separate source files.
-fn run_bad_file_batch(v3_bin string, name string, cases []ReviewRejection) {
-	run_bad_file_project(v3_bin, name, cases, map[string]string{})
+fn run_bad_file_batch(v_bin string, name string, cases []ReviewRejection) {
+	run_bad_file_project(v_bin, name, cases, map[string]string{})
 }
 
-fn run_bad_file_project(v3_bin string, name string, cases []ReviewRejection, files map[string]string) {
+fn run_bad_file_project(v_bin string, name string, cases []ReviewRejection, files map[string]string) {
 	root := '${tmp_test_path(name)}_project'
 	for file, src in files {
 		write_project_file(root, file, src)
@@ -261,11 +261,11 @@ fn run_bad_file_project(v3_bin string, name string, cases []ReviewRejection, fil
 		write_project_file(root, '${case.name}.v', case.source)
 	}
 	write_project_file(root, 'main.v', 'fn main() {}\n')
-	check_rejected_project(v3_bin, root, name, cases)
+	check_rejected_project(v_bin, root, name, cases)
 }
 
-fn check_rejected_project(v3_bin string, root string, name string, cases []ReviewRejection) {
-	compile := os.exec([v3_bin, root, '-json-errors', '-b', 'c', '-o', tmp_test_path(name)])
+fn check_rejected_project(v_bin string, root string, name string, cases []ReviewRejection) {
+	compile := os.exec([v_bin, root, '-json-errors', '-b', 'c', '-o', tmp_test_path(name)])
 	assert compile.exit_code != 0, '${name}: expected compile failure\n${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
 	project_prefix := os.file_name(root) + '.'
@@ -284,11 +284,11 @@ fn check_rejected_project(v3_bin string, root string, name string, cases []Revie
 	}
 }
 
-fn run_good_project(v3_bin string, name string, files map[string]string, input string) string {
-	return run_good_project_with_flags(v3_bin, name, '', files, input)
+fn run_good_project(v_bin string, name string, files map[string]string, input string) string {
+	return run_good_project_with_flags(v_bin, name, '', files, input)
 }
 
-fn run_good_cached_project(v3_bin string, name string, files map[string]string, input string) string {
+fn run_good_cached_project(v_bin string, name string, files map[string]string, input string) string {
 	root := '${tmp_test_path(name)}_project'
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
@@ -299,7 +299,7 @@ fn run_good_cached_project(v3_bin string, name string, files map[string]string, 
 	}
 	input_path := if input.len == 0 { root } else { os.join_path(root, input) }
 	good_bin := tmp_test_path(name)
-	compile := os.exec([v3_bin, input_path, '-o', good_bin])
+	compile := os.exec([v_bin, input_path, '-o', good_bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 	run := os.exec([good_bin])
@@ -312,11 +312,11 @@ struct GoodProjectRun {
 	compile_output string
 }
 
-fn run_good_project_with_flags(v3_bin string, name string, flags string, files map[string]string, input string) string {
-	return run_good_project_result(v3_bin, name, flags, files, input).run_output
+fn run_good_project_with_flags(v_bin string, name string, flags string, files map[string]string, input string) string {
+	return run_good_project_result(v_bin, name, flags, files, input).run_output
 }
 
-fn run_good_project_result(v3_bin string, name string, flags string, files map[string]string, input string) GoodProjectRun {
+fn run_good_project_result(v_bin string, name string, flags string, files map[string]string, input string) GoodProjectRun {
 	root := '${tmp_test_path(name)}_project'
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
@@ -327,8 +327,8 @@ fn run_good_project_result(v3_bin string, name string, flags string, files map[s
 	}
 	input_path := if input.len == 0 { root } else { os.join_path(root, input) }
 	good_bin := tmp_test_path(name)
-	compile := os.exec([v3_bin, ...(os.split_args(flags) or { panic(err) }), input_path, '-b',
-		'c', '-o', good_bin])
+	compile := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), input_path, '-b', 'c',
+		'-o', good_bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 	run := os.exec([good_bin])
@@ -339,7 +339,7 @@ fn run_good_project_result(v3_bin string, name string, flags string, files map[s
 	}
 }
 
-fn run_good_project_relative_input(v3_bin string, name string, flags string, files map[string]string, input string) string {
+fn run_good_project_relative_input(v_bin string, name string, flags string, files map[string]string, input string) string {
 	workspace := '${tmp_test_path(name)}_workspace'
 	root := os.join_path(workspace, 'project')
 	if os.exists(workspace) {
@@ -352,8 +352,8 @@ fn run_good_project_relative_input(v3_bin string, name string, flags string, fil
 	input_path := os.join_path('project', input)
 	good_bin := tmp_test_path(name)
 	compile :=
-		cmdexec.run_in(v3_bin, [...(os.split_args(flags) or { panic(err) }), input_path, '-b',
-			'c', '-o', good_bin], workspace)
+		cmdexec.run_in(v_bin, [...(os.split_args(flags) or { panic(err) }), input_path, '-b', 'c',
+			'-o', good_bin], workspace)
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 	run := os.exec([good_bin])
@@ -361,7 +361,7 @@ fn run_good_project_relative_input(v3_bin string, name string, flags string, fil
 	return run.output.trim_space()
 }
 
-fn run_bad_project(v3_bin string, name string, files map[string]string, inputs []string, expected string) {
+fn run_bad_project(v_bin string, name string, files map[string]string, inputs []string, expected string) {
 	root := '${tmp_test_path(name)}_project'
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
@@ -375,23 +375,23 @@ fn run_bad_project(v3_bin string, name string, files map[string]string, inputs [
 		input_paths << os.join_path(root, input)
 	}
 	bad_bin := tmp_test_path(name)
-	compile := os.exec([v3_bin, ...input_paths, '-b', 'c', '-o', bad_bin])
+	compile := os.exec([v_bin, ...input_paths, '-b', 'c', '-o', bad_bin])
 	assert compile.exit_code != 0, '${name}: ${compile.output}'
 	assert compile.output.contains(expected), '${name}: ${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
 }
 
 fn test_compiler_vexe_env_uses_running_executable() {
-	v3_bin := build_v3()
-	c_source := gen_c(v3_bin, 'compiler_vexe_env', 'fn main() {}')
-	assert !c_source.contains('v3_vexe_target')
-	assert !c_source.contains('fopen(v3_src')
-	assert !c_source.contains('v3_checkout_vexe')
-	assert !c_source.contains('v3_arg0')
-	assert !c_source.contains('v3_src_real_result')
-	assert c_source.contains('const char* v3_vexe = "')
-	assert c_source.contains('_putenv_s("VEXE", v3_vexe);')
-	assert c_source.contains('setenv("VEXE", v3_vexe, 1);')
+	v_bin := build_v3()
+	c_source := gen_c(v_bin, 'compiler_vexe_env', 'fn main() {}')
+	assert !c_source.contains('v_vexe_target')
+	assert !c_source.contains('fopen(v_src')
+	assert !c_source.contains('v_checkout_vexe')
+	assert !c_source.contains('v_arg0')
+	assert !c_source.contains('v_src_real_result')
+	assert c_source.contains('const char* v_vexe = "')
+	assert c_source.contains('_putenv_s("VEXE", v_vexe);')
+	assert c_source.contains('setenv("VEXE", v_vexe, 1);')
 }
 
 fn test_c_bool_parameter_accepts_integer_argument() {
@@ -416,18 +416,18 @@ fn main() {
 }
 
 fn test_filelock_helpers_are_inlined_in_generated_c() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	// Use the actual platform signatures: Windows locks a HANDLE, POSIX locks an fd.
 	fd_type := $if windows { 'voidptr' } $else { 'i32' }
 	lock_int_type := $if windows { 'int' } $else { 'i32' }
 	invalid_handle := $if windows { 'voidptr(-1)' } $else { 'i32(-1)' }
-	c_source := gen_c(v3_bin, 'filelock_helpers_inline', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_unlock(${invalid_handle}, u64(0), u64(0))\n}\n')
+	c_source := gen_c(v_bin, 'filelock_helpers_inline', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_unlock(${invalid_handle}, u64(0), u64(0))\n}\n')
 	assert !c_source.contains('filelock_helpers.h')
 	assert c_source.contains('static inline int v_filelock_lock(')
 	assert c_source.contains('static inline int v_filelock_unlock(')
 	assert c_source.contains('#ifndef V_OS_FILELOCK_HELPERS_H')
 	assert !c_source.contains('v_filelock_status')
-	status_source := gen_c(v3_bin, 'filelock_custom_prefix_decl', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_status() int\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_status()\n}\n')
+	status_source := gen_c(v_bin, 'filelock_custom_prefix_decl', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_status() int\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_status()\n}\n')
 	// A user function with the helpers' prefix keeps its own declaration. A Windows
 	// unit includes the SDK headers, so cgen leaves bodyless C functions of a file
 	// without `#include` or `#flag` to them and writes no prototype on that target.
@@ -436,13 +436,13 @@ fn test_filelock_helpers_are_inlined_in_generated_c() {
 	} $else {
 		assert status_source.contains('int v_filelock_status(')
 	}
-	out := run_good(v3_bin, 'filelock_user_names_not_helpers', 'fn v_filelock_lock() int {\n\treturn 3\n}\n\nfn v_filelock_unlock() int {\n\treturn 4\n}\n\nfn main() {\n\tprintln(int_str(v_filelock_lock() + v_filelock_unlock()))\n}\n')
+	out := run_good(v_bin, 'filelock_user_names_not_helpers', 'fn v_filelock_lock() int {\n\treturn 3\n}\n\nfn v_filelock_unlock() int {\n\treturn 4\n}\n\nfn main() {\n\tprintln(int_str(v_filelock_lock() + v_filelock_unlock()))\n}\n')
 	assert out == '7'
 }
 
 fn test_imported_receivers_defaults_and_types() {
-	v3_bin := build_v3()
-	run_good_main_batch(v3_bin, 'imported_receivers_defaults_and_types', [
+	v_bin := build_v3()
+	run_good_main_batch(v_bin, 'imported_receivers_defaults_and_types', [
 		ReviewRuntimeCase{'module_call_struct_default', 'module main\n\nimport rng\n\nfn main() {\n\tprintln(int_str(rng.value()))\n}\n', '42'},
 		ReviewRuntimeCase{'module_array_receiver_methods', 'module main\n\nimport array_utils\nimport array__utils\nimport thing\n\nfn main() {\n\tprintln(array_utils.run())\n\tprintln(array__utils.run())\n\tprintln(thing.run())\n}\n', '73\n83\n91'},
 		ReviewRuntimeCase{'isreftype_qualified_type_args', 'module main
@@ -580,8 +580,8 @@ pub const enabled = true
 }
 
 fn test_global_struct_defaults_follow_global_declaration_order() {
-	v3_bin := build_v3()
-	out := run_good_project_with_flags(v3_bin, 'global_struct_defaults', '-enable-globals', {
+	v_bin := build_v3()
+	out := run_good_project_with_flags(v_bin, 'global_struct_defaults', '-enable-globals', {
 		'v.mod':               "Module { name: 'global_struct_default_owner_module' }\n"
 		'defaults/defaults.v': 'module defaults\n\n__global base_value = 1\n\npub struct State {\npub:\n\tvalue int = base_value\n}\n\nfn init() {\n\tbase_value = 7\n}\n'
 		'main.v':              'module main
@@ -609,8 +609,8 @@ fn main() {
 }
 
 fn test_collection_methods_and_map_alias_storage() {
-	v3_bin := build_v3()
-	run_good_module_batch(v3_bin, 'collection_methods_and_map_alias_storage', [
+	v_bin := build_v3()
+	run_good_module_batch(v_bin, 'collection_methods_and_map_alias_storage', [
 		ReviewRuntimeCase{'empty_fixed_array_of_function_arrays', 'fn main() {
 	callbacks := [2][]fn (){}
 	println(int_str(callbacks[0].len))
@@ -994,13 +994,13 @@ fn main() {
 }
 
 fn test_post_merge_runtime_fixtures() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	mut cases := wrapped_returns_and_select_values_fixtures()
 	cases << interface_boxing_and_struct_initializers_fixtures()
 	cases << constant_expressions_and_numeric_stringification_fixtures()
 	cases << callback_values_and_generic_specializations_fixtures()
 	cases << interface_str_dispatch_and_concrete_methods_fixtures()
-	run_good_module_batch(v3_bin, 'post_merge_runtime_fixtures', cases)
+	run_good_module_batch(v_bin, 'post_merge_runtime_fixtures', cases)
 }
 
 fn wrapped_returns_and_select_values_fixtures() []ReviewRuntimeCase {
@@ -1516,8 +1516,8 @@ fn main() {
 }
 
 fn test_return_type_and_unreachable_code_rejections() {
-	v3_bin := build_v3()
-	run_bad_module_batch(v3_bin, 'return_type_and_unreachable_code_rejections', [
+	v_bin := build_v3()
+	run_bad_module_batch(v_bin, 'return_type_and_unreachable_code_rejections', [
 		ReviewRejection{
 			name:     'unhandled_result_multi_decl_assign'
 			source:   "fn pair() !(int, string) {\n\treturn 3, 'ok'\n}\n\nfn main() {\n\ta, b := pair()\n\tprintln(int_str(a) + b)\n}\n"
@@ -1697,8 +1697,8 @@ fn main() {}
 }
 
 fn test_sum_type_checks_pointer_variant_identity() {
-	v3_bin := build_v3()
-	run_bad(v3_bin, 'is_pointer_value_variant_rejected', 'struct Foo {}
+	v_bin := build_v3()
+	run_bad(v_bin, 'is_pointer_value_variant_rejected', 'struct Foo {}
 
 type Item = Foo | int
 
@@ -1712,12 +1712,12 @@ fn main() {
 }
 
 fn test_single_letter_enum_names_are_rejected() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 }
 
 fn test_global_runtime_cases() {
-	v3_bin := build_v3()
-	run_good_main_batch(v3_bin, 'global_runtime_cases', [
+	v_bin := build_v3()
+	run_good_main_batch(v_bin, 'global_runtime_cases', [
 		ReviewRuntimeCase{'nested_sum_is_subject_once', '__global calls int
 
 struct Leaf {
@@ -3158,8 +3158,8 @@ fn main() {
 }
 
 fn test_interface_equality_option_and_result_boxes() {
-	v3_bin := build_v3()
-	c_source := gen_c(v3_bin, 'interface_equality_option_and_result_boxes', 'interface IValue {}
+	v_bin := build_v3()
+	c_source := gen_c(v_bin, 'interface_equality_option_and_result_boxes', 'interface IValue {}
 
 struct OptionValue {
 	n int
@@ -3241,7 +3241,7 @@ fn main() {
 }
 
 fn test_interface_auto_str_preludes_stay_inside_tag_guards() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	source := 'interface IValue {}
 
 struct Wide {
@@ -3269,7 +3269,7 @@ fn main() {
 	println(render(wide))
 }
 '
-	out, c_source := run_good_with_c(v3_bin, 'interface_auto_str_guarded_preludes_run', source)
+	out, c_source := run_good_with_c(v_bin, 'interface_auto_str_guarded_preludes_run', source)
 	render_body := c_fn_body(c_source, 'string render(IValue value) {')
 	assert render_body.len > 0, c_source
 	first_tag_guard := render_body.index('._typ') or { -1 }
@@ -3282,8 +3282,8 @@ fn main() {
 }
 
 fn test_interface_equality_and_implementation_identity() {
-	v3_bin := build_v3()
-	good_bin := run_good_module_batch_with_main_files(v3_bin, 'interface_equality_and_implementation_identity', [
+	v_bin := build_v3()
+	good_bin := run_good_module_batch_with_main_files(v_bin, 'interface_equality_and_implementation_identity', [
 		ReviewRuntimeCase{'interface_equality_guarded_preludes_run', 'interface IValue {}
 
 struct WithArray {
@@ -3325,8 +3325,8 @@ fn main() {
 }
 
 fn test_interface_equality_includes_veb_handler_call_boxes() {
-	v3_bin := build_v3()
-	out := run_good_project(v3_bin, 'interface_eq_veb_handler_call_box', {
+	v_bin := build_v3()
+	out := run_good_project(v_bin, 'interface_eq_veb_handler_call_box', {
 		'v.mod':     "Module { name: 'interface_eq_veb_handler_call_box' }\n"
 		'veb/veb.v': 'module veb\n\npub struct Context {}\n\npub struct Result {}\n'
 		'main.v':    'import veb
@@ -3371,8 +3371,8 @@ fn main() {
 }
 
 fn test_select_receive_assignment_rejections() {
-	v3_bin := build_v3()
-	run_bad_module_batch(v3_bin, 'select_receive_assignment_rejections', [
+	v_bin := build_v3()
+	run_bad_module_batch(v_bin, 'select_receive_assignment_rejections', [
 		ReviewRejection{'select_receive_assign_bool_mismatch', 'fn main() {
 	ch := chan int{}
 	mut value := false
@@ -3407,8 +3407,8 @@ fn test_select_receive_assignment_rejections() {
 }
 
 fn test_select_lowering_roots_array_free() {
-	v3_bin := build_v3()
-	out := run_good(v3_bin, 'select_roots_array_free', 'fn main() {
+	v_bin := build_v3()
+	out := run_good(v_bin, 'select_roots_array_free', 'fn main() {
 	select {
 		else {}
 	}
@@ -3418,7 +3418,7 @@ fn test_select_lowering_roots_array_free() {
 }
 
 fn test_select_case_syntax_rejections() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	mut cases := []ReviewRejection{cap: 6}
 	for op in [':=', '=', '+='] {
 		cases << ReviewRejection{
@@ -3471,18 +3471,18 @@ fn main() {
 }
 ', 'at most one timeout branch allowed in `select` block'},
 	]
-	run_bad_module_batch(v3_bin, 'select_case_syntax_rejections', cases)
+	run_bad_module_batch(v_bin, 'select_case_syntax_rejections', cases)
 }
 
 fn test_comptime_if_threads_expression_is_deferred() {
-	v3_bin := build_v3()
-	without_spawn := run_good(v3_bin, 'comptime_threads_expr_without_spawn', 'fn main() {
+	v_bin := build_v3()
+	without_spawn := run_good(v_bin, 'comptime_threads_expr_without_spawn', 'fn main() {
 	value := $if threads { 41 } $else { 7 }
 	println(int_str(value))
 }
 ')
 	assert without_spawn == '7'
-	with_spawn := run_good(v3_bin, 'comptime_threads_expr_with_spawn', 'fn work() {}
+	with_spawn := run_good(v_bin, 'comptime_threads_expr_with_spawn', 'fn work() {}
 
 fn main() {
 	value := $if threads { 41 } $else { 7 }
@@ -3494,8 +3494,8 @@ fn main() {
 }
 
 fn test_comptime_if_threads_does_not_count_spawns_in_its_own_branches() {
-	v3_bin := build_v3()
-	statement_out := run_good(v3_bin, 'threads_statement_spawn_does_not_self_enable', 'fn work() {}
+	v_bin := build_v3()
+	statement_out := run_good(v_bin, 'threads_statement_spawn_does_not_self_enable', 'fn work() {}
 
 fn main() {
 	$if threads {
@@ -3510,7 +3510,7 @@ fn main() {
 ')
 	assert statement_out == 'single\n7'
 
-	top_level_out := run_good(v3_bin, 'threads_top_level_spawn_does_not_self_enable', '$if threads {
+	top_level_out := run_good(v_bin, 'threads_top_level_spawn_does_not_self_enable', '$if threads {
 	fn selected_value() int {
 		spawn work()
 		return 41
@@ -3529,7 +3529,7 @@ fn main() {
 ')
 	assert top_level_out == '7'
 
-	import_out := run_good_project(v3_bin, 'threads_import_spawn_does_not_self_enable', {
+	import_out := run_good_project(v_bin, 'threads_import_spawn_does_not_self_enable', {
 		'v.mod':           "Module { name: 'threads_import_spawn_does_not_self_enable' }\n"
 		'worker/worker.v': 'module worker\n\n$if threads {\n\tpub fn mode() string {\n\t\tspawn work()\n\t\treturn "threads"\n\t}\n} $else {\n\tpub fn mode() string {\n\t\treturn "single"\n\t}\n}\n\nfn work() {}\n'
 		'main.v':          'module main\n\nimport worker\n\nfn main() {\n\tprintln(worker.mode())\n}\n'
@@ -3538,8 +3538,8 @@ fn main() {
 }
 
 fn test_comptime_if_threads_counts_spawns_in_non_builtin_threads_conditions() {
-	v3_bin := build_v3()
-	out := run_good(v3_bin, 'threads_data_condition_spawn', 'struct Config {
+	v_bin := build_v3()
+	out := run_good(v_bin, 'threads_data_condition_spawn', 'struct Config {
 	threads int
 }
 
@@ -3563,8 +3563,8 @@ fn main() {
 }
 
 fn test_comptime_if_threads_counts_spawns_in_mixed_deferred_conditions() {
-	v3_bin := build_v3()
-	out := run_good(v3_bin, 'threads_mixed_deferred_condition_spawn', 'fn work() {}
+	v_bin := build_v3()
+	out := run_good(v_bin, 'threads_mixed_deferred_condition_spawn', 'fn work() {}
 
 fn activate[T]() {
 	$if T is int || threads {
@@ -3582,8 +3582,8 @@ fn main() {
 }
 
 fn test_comptime_if_threads_mixed_conditions_keep_normal_flag_evaluation() {
-	v3_bin := build_v3()
-	out := run_good_with_flags(v3_bin, 'comptime_threads_mixed_conditions', '-d mixed_threads_flag', 'fn main() {
+	v_bin := build_v3()
+	out := run_good_with_flags(v_bin, 'comptime_threads_mixed_conditions', '-d mixed_threads_flag', 'fn main() {
 	$if mixed_threads_flag ? || threads {
 		println("statement or")
 	} $else {
@@ -3604,7 +3604,7 @@ fn test_comptime_if_threads_mixed_conditions_keep_normal_flag_evaluation() {
 }
 
 fn test_comptime_if_custom_threads_flags_are_not_deferred() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	source := '$if threads ? {
 	fn top_level_value() int {
 		return 41
@@ -3633,15 +3633,15 @@ fn main() {
 	println(int_str(top_level_value()))
 }
 '
-	without_define := run_good(v3_bin, 'comptime_custom_threads_default', source)
+	without_define := run_good(v_bin, 'comptime_custom_threads_default', source)
 	assert without_define == 'optional disabled\n7\ndefine enabled\n41\n7'
-	with_define := run_good_with_flags(v3_bin, 'comptime_custom_threads_enabled', '-d threads', source)
+	with_define := run_good_with_flags(v_bin, 'comptime_custom_threads_enabled', '-d threads', source)
 	assert with_define == 'optional enabled\n41\ndefine enabled\n41\n41'
 }
 
 fn test_top_level_comptime_if_threads_prunes_inactive_declarations_before_collect() {
-	v3_bin := build_v3()
-	out := run_good(v3_bin, 'top_level_threads_prunes_inactive_decl', '$if threads {
+	v_bin := build_v3()
+	out := run_good(v_bin, 'top_level_threads_prunes_inactive_decl', '$if threads {
 	fn selected_value() int {
 		return 41
 	}
@@ -3662,14 +3662,14 @@ fn main() {
 }
 
 fn test_comptime_if_threads_counts_spawns_in_imported_modules() {
-	v3_bin := build_v3()
-	out := run_good_project(v3_bin, 'threads_spawn_in_imported_module', {
+	v_bin := build_v3()
+	out := run_good_project(v_bin, 'threads_spawn_in_imported_module', {
 		'v.mod':           "Module { name: 'threads_spawn_in_imported_module' }\n"
 		'worker/worker.v': 'module worker\n\nfn work() {}\n\npub fn start() {\n\tspawn work()\n}\n'
 		'main.v':          'module main\n\nimport worker\n\nfn main() {\n\tworker.start()\n\tmode := $if threads { "threads" } $else { "single" }\n\tprintln(mode)\n}\n'
 	}, 'main.v')
 	assert out == 'threads'
-	nested_out := run_good_project(v3_bin, 'threads_spawn_in_nested_imported_module', {
+	nested_out := run_good_project(v_bin, 'threads_spawn_in_nested_imported_module', {
 		'v.mod':         "Module { name: 'threads_spawn_in_nested_imported_module' }\n"
 		'foo/bar/bar.v': 'module bar\n\nfn work() {}\n\npub fn start() {\n\tspawn work()\n}\n'
 		'main.v':        'module main\n\nimport foo.bar\n\nfn main() {\n\tbar.start()\n\tmode := $if threads { "threads" } $else { "single" }\n\tprintln(mode)\n}\n'
@@ -3678,8 +3678,8 @@ fn test_comptime_if_threads_counts_spawns_in_imported_modules() {
 }
 
 fn test_select_receive_assignment_does_not_invalidate_sibling_smartcasts() {
-	v3_bin := build_v3()
-	out := run_good(v3_bin, 'select_receive_assign_sibling_smartcast', 'struct Foo {
+	v_bin := build_v3()
+	out := run_good(v_bin, 'select_receive_assign_sibling_smartcast', 'struct Foo {
 	value int
 }
 
@@ -3706,8 +3706,8 @@ fn main() {
 }
 
 fn test_builtin_addr_requires_unsafe_and_addresses_pointer_variables() {
-	v3_bin := build_v3()
-	run_bad(v3_bin, 'builtin_addr_requires_unsafe', 'fn main() {
+	v_bin := build_v3()
+	run_bad(v_bin, 'builtin_addr_requires_unsafe', 'fn main() {
 	x := 1
 	_ := __addr(x)
 }
@@ -3715,8 +3715,8 @@ fn test_builtin_addr_requires_unsafe_and_addresses_pointer_variables() {
 }
 
 fn test_address_and_enum_codegen() {
-	v3_bin := build_v3()
-	bin_path := run_good_module_batch(v3_bin, 'address_and_enum_codegen', [
+	v_bin := build_v3()
+	bin_path := run_good_module_batch(v_bin, 'address_and_enum_codegen', [
 		ReviewRuntimeCase{'builtin_addr_pointer_variable', 'fn main() {
 	mut a := 1
 	mut b := 2
@@ -3772,7 +3772,7 @@ fn main() {
 
 	getter_body := c_fn_body(c_source, 'void fixture_1__exercise(void) {')
 	assert getter_body.contains('&__addr_'), getter_body
-	assert !getter_body.contains('&__v3_internal_symbol_op_fixture_1__Dict__op_index('), getter_body
+	assert !getter_body.contains('&__internal_symbol_op_fixture_1__Dict__op_index('), getter_body
 
 	enum_body := c_fn_body(c_source, 'void fixture_2__exercise(void) {')
 	assert enum_body.contains('__new_array_noscan(0, 2, sizeof(fixture_2__Tiny))'), enum_body
@@ -3780,7 +3780,7 @@ fn main() {
 }
 
 fn test_empty_array_headers_preserve_growth_and_argument_evaluation() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	source := 'struct EmptyArrays {
 mut:
 	words []string
@@ -3792,8 +3792,8 @@ mut:
 	count int
 }
 
-fn v3_array_new() int { return 5 }
-fn __v3_internal_symbol_array_new() int { return 6 }
+fn v_array_new() int { return 5 }
+fn __internal_symbol_array_new() int { return 6 }
 
 fn zero(mut calls HeaderCalls) int {
 	calls.count++
@@ -3801,8 +3801,8 @@ fn zero(mut calls HeaderCalls) int {
 }
 
 fn main() {
-	assert v3_array_new() == 5
-	assert __v3_internal_symbol_array_new() == 6
+	assert v_array_new() == 5
+	assert __internal_symbol_array_new() == 6
 	mut calls := HeaderCalls{}
 	mut values := []int{len: zero(mut calls), cap: zero(mut calls)}
 	assert calls.count == 2
@@ -3822,12 +3822,12 @@ fn main() {
 	println("ok")
 }
 '
-	assert run_good_with_flags(v3_bin, 'empty_array_headers_prealloc', '-gc none -prealloc -nocache', source) == 'ok'
-	assert run_good_with_flags(v3_bin, 'empty_array_headers_malloc', '-gc none -no-prealloc -nocache', source) == 'ok'
+	assert run_good_with_flags(v_bin, 'empty_array_headers_prealloc', '-gc none -prealloc -nocache', source) == 'ok'
+	assert run_good_with_flags(v_bin, 'empty_array_headers_malloc', '-gc none -no-prealloc -nocache', source) == 'ok'
 }
 
 fn test_or_staging_does_not_construct_unused_defaults() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	source := '@[has_globals]
 module staging
 
@@ -3894,7 +3894,7 @@ pub fn check() {
 }
 '
 	heap_source := source.replace_once('module staging', 'module heap_staging').replace_once('struct StagedValue {', '@[heap]\nstruct StagedValue {')
-	out := run_good_project(v3_bin, 'or_staging_defaults', {
+	out := run_good_project(v_bin, 'or_staging_defaults', {
 		'main.v':                 'module main\n\nimport heap_staging\nimport staging\n\nfn main() {\n\tstaging.check()\n\theap_staging.check()\n}\n'
 		'staging/staging.v':      source
 		'heap_staging/staging.v': heap_source
@@ -4345,8 +4345,8 @@ fn main() {
 }
 
 fn test_main_module_dispatch_and_generic_arrays() {
-	v3_bin := build_v3()
-	good_bin := run_good_main_batch(v3_bin, 'main_module_dispatch_and_generic_arrays', [
+	v_bin := build_v3()
+	good_bin := run_good_main_batch(v_bin, 'main_module_dispatch_and_generic_arrays', [
 		ReviewRuntimeCase{'channel_alias_close_method_before_builtin', 'fn (c MyChan) close() int {
 	return 71
 }
@@ -4430,9 +4430,9 @@ fn main() {
 }
 
 fn test_array_builtin_method_fallback_keeps_return_type() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	// Run in main to check the unqualified function name in the diagnostic.
-	run_bad(v3_bin, 'exact_array_first_method_checked_before_builtin', 'struct Num {}\n\nfn (a []Num) first() string {\n\treturn "bad"\n}\n\nfn take_int(x int) {}\n\nfn main() {\n\tmut nums := []Num{}\n\tnums << Num{}\n\ttake_int(nums.first())\n}\n', 'cannot use `string` as `int` in argument 1 to `take_int`')
+	run_bad(v_bin, 'exact_array_first_method_checked_before_builtin', 'struct Num {}\n\nfn (a []Num) first() string {\n\treturn "bad"\n}\n\nfn take_int(x int) {}\n\nfn main() {\n\tmut nums := []Num{}\n\tnums << Num{}\n\ttake_int(nums.first())\n}\n', 'cannot use `string` as `int` in argument 1 to `take_int`')
 }
 
 fn callback_values_and_generic_specializations_fixtures() []ReviewRuntimeCase {
@@ -4605,8 +4605,8 @@ fn main() {
 }
 
 fn test_map_builtin_method_fallback_checks_arguments() {
-	v3_bin := build_v3()
-	module_map_out := run_good_project(v3_bin, 'module_map_receiver_methods', {
+	v_bin := build_v3()
+	module_map_out := run_good_project(v_bin, 'module_map_receiver_methods', {
 		'main.v':           'module main\n\nimport map__utils\nimport map\nimport thing\n\nfn main() {\n\tprintln(map__utils.run())\n\tprintln(map.run())\n\tprintln(thing.run())\n}\n'
 		'map__utils/mod.v': 'module map__utils\n\nstruct Num {}\n\nfn (m map[string]Num) keys() int {\n\treturn 84\n}\n\npub fn run() string {\n\tmut m := map[string]Num{}\n\tm["x"] = Num{}\n\treturn int_str(m.keys())\n}\n'
 		'map/mod.v':        'module map\n\nstruct Num {}\n\nfn (m map[string]Num) keys() int {\n\treturn 85\n}\n\npub fn run() string {\n\tmut m := map[string]Num{}\n\tm["x"] = Num{}\n\treturn int_str(m.keys())\n}\n'
@@ -4617,13 +4617,13 @@ fn test_map_builtin_method_fallback_checks_arguments() {
 
 fn test_arm64_string_roundtrip_preserves_literal_flag() {
 	$if macos && arm64 {
-		v3_bin := build_v3()
-		if arm64_backend_missing(v3_bin) {
+		v_bin := build_v3()
+		if arm64_backend_missing(v_bin) {
 			return
 		}
-		out := run_good_backend(v3_bin, 'arm64_string_roundtrip_preserves_literal_flag', 'arm64', "fn literal_local() string {\n\ts := 'literal-static'\n\treturn s\n}\n\nfn arg_local(s string) string {\n\tlocal := s\n\treturn local\n}\n\nfn main() {\n\ta := literal_local()\n\tb := arg_local('argument-static')\n\tunsafe {\n\t\ta.free()\n\t\tb.free()\n\t}\n\tprintln('ok')\n}\n")
+		out := run_good_backend(v_bin, 'arm64_string_roundtrip_preserves_literal_flag', 'arm64', "fn literal_local() string {\n\ts := 'literal-static'\n\treturn s\n}\n\nfn arg_local(s string) string {\n\tlocal := s\n\treturn local\n}\n\nfn main() {\n\ta := literal_local()\n\tb := arg_local('argument-static')\n\tunsafe {\n\t\ta.free()\n\t\tb.free()\n\t}\n\tprintln('ok')\n}\n")
 		assert out == 'ok'
-		map_out := run_good_backend(v3_bin, 'arm64_map_empty_arrays_keep_elem_size', 'arm64', "struct State {\n\tlabels map[string]string\n}\n\nfn main() {\n\ts := State{}\n\tmut keys := s.labels.keys()\n\tkeys << 'abc'\n\tprintln(keys[0])\n\tmut values := s.labels.values()\n\tvalues << 'def'\n\tprintln(values[0])\n}\n")
+		map_out := run_good_backend(v_bin, 'arm64_map_empty_arrays_keep_elem_size', 'arm64', "struct State {\n\tlabels map[string]string\n}\n\nfn main() {\n\ts := State{}\n\tmut keys := s.labels.keys()\n\tkeys << 'abc'\n\tprintln(keys[0])\n\tmut values := s.labels.values()\n\tvalues << 'def'\n\tprintln(values[0])\n}\n")
 		assert map_out == 'abc\ndef'
 	} $else {
 		assert true
@@ -4631,8 +4631,8 @@ fn test_arm64_string_roundtrip_preserves_literal_flag() {
 }
 
 fn test_runtime_inits_run_before_module_init() {
-	v3_bin := build_v3()
-	out := run_good_project_with_flags(v3_bin, 'runtime_inits_before_module_init', '-enable-globals', {
+	v_bin := build_v3()
+	out := run_good_project_with_flags(v_bin, 'runtime_inits_before_module_init', '-enable-globals', {
 		'main.v':      'module main\n\nimport moda\n\nfn main() {\n\tprintln(int_str(moda.const_seen()))\n\tprintln(int_str(moda.global_seen()))\n}\n'
 		'moda/moda.v': "module moda\n\nconst const_map = map[string]int{\n\t'const': 5\n}\n\n__global (\n\tglobal_map = map[string]int{\n\t\t'global': 7\n\t}\n\tseen_const int\n\tseen_global int\n)\n\nfn init() {\n\tseen_const = const_map['const']\n\tseen_global = global_map['global']\n}\n\npub fn const_seen() int {\n\treturn seen_const\n}\n\npub fn global_seen() int {\n\treturn seen_global\n}\n"
 	}, 'main.v')
@@ -4640,24 +4640,24 @@ fn test_runtime_inits_run_before_module_init() {
 }
 
 fn test_unimported_main_types_are_not_visible_in_modules() {
-	v3_bin := build_v3()
-	run_bad_project(v3_bin, 'unimported_plain_main_type', {
+	v_bin := build_v3()
+	run_bad_project(v_bin, 'unimported_plain_main_type', {
 		'main.v':      'module main\n\nimport moda\n\nstruct Foo {}\n\nfn main() {\n\t_ = moda.make()\n}\n'
 		'moda/moda.v': 'module moda\n\npub struct Holder {\n\tvalue Foo\n}\n\npub fn make() Holder {\n\treturn Holder{}\n}\n'
 	}, ['main.v'], 'unknown type `Foo`')
-	run_bad_project(v3_bin, 'unimported_generic_main_type', {
+	run_bad_project(v_bin, 'unimported_generic_main_type', {
 		'main.v':      'module main\n\nimport moda\n\nstruct Box[T] {}\n\nfn main() {\n\t_ = moda.make()\n}\n'
 		'moda/moda.v': 'module moda\n\npub struct Holder {\n\tvalue Box[int]\n}\n\npub fn make() Holder {\n\treturn Holder{}\n}\n'
 	}, ['main.v'], 'unknown type `Box`')
 }
 
 fn test_enum_helper_folding_tracks_local_declarations() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 }
 
 fn test_enum_initializer_helper_cannot_redefine_builtin() {
-	v3_bin := build_v3()
-	run_bad(v3_bin, 'enum_helper_builtin_redefinition', 'fn exit() int {
+	v_bin := build_v3()
+	run_bad(v_bin, 'enum_helper_builtin_redefinition', 'fn exit() int {
 	return 9
 }
 
@@ -4673,11 +4673,11 @@ fn main() {
 }
 
 fn test_enum_initializer_helper_keeps_noreturn_validation() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 }
 
 fn test_stats_reports_failed_test_status_and_passed_total() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	source := '${tmp_test_path('stats_failed_test_status')}_test.v'
 	os.write_file(source, 'fn test_fails() {\n\tassert false\n}\n\nfn test_passes() {\n\tassert true\n}\n') or {
 		panic(err)
@@ -4691,7 +4691,7 @@ fn test_stats_reports_failed_test_status_and_passed_total() {
 			os.unsetenv('VTEST_ONLY_FN')
 		}
 	}
-	result := cmdexec.run(v3_bin, ['-nocache', '-no-memory-limit', '-stats', 'test', source])
+	result := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-stats', 'test', source])
 	assert result.exit_code != 0
 	assert result.output.contains('     FAIL  [1/2]'), result.output
 	assert result.output.contains('     OK    [2/2]'), result.output
@@ -4700,8 +4700,8 @@ fn test_stats_reports_failed_test_status_and_passed_total() {
 }
 
 fn test_driver_accepts_cdebug_alias() {
-	v3_bin := build_v3()
-	out := run_good_with_flags(v3_bin, 'cdebug_alias', '-nocache -cdebug', "fn main() {\n\t\$if debug {\n\t\tprintln('debug')\n\t} \$else {\n\t\tprintln('release')\n\t}\n}\n")
+	v_bin := build_v3()
+	out := run_good_with_flags(v_bin, 'cdebug_alias', '-nocache -cdebug', "fn main() {\n\t\$if debug {\n\t\tprintln('debug')\n\t} \$else {\n\t\tprintln('release')\n\t}\n}\n")
 	assert out == 'debug'
 }
 
@@ -5084,8 +5084,8 @@ fn main() {
 }
 
 fn test_interface_str_alias_and_field_dispatch() {
-	v3_bin := build_v3()
-	run_good_module_batch(v3_bin, 'interface_str_alias_and_field_dispatch', [
+	v_bin := build_v3()
+	run_good_module_batch(v_bin, 'interface_str_alias_and_field_dispatch', [
 		ReviewRuntimeCase{'implicit_interface_str_dispatch_struct_alias', 'interface Printable {
 	str() string
 }
@@ -5175,11 +5175,11 @@ fn main() {
 }
 
 fn test_implicit_interface_str_dispatch_rejects_sum_without_dispatch_id() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 }
 
 fn test_bare_aligned_attribute_metadata_and_cgen() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	source := '@[aligned]
 struct Bare {
 	x int
@@ -5242,35 +5242,35 @@ fn make_alias() &Bare {
 		}
 	}
 	'
-	c_source := gen_c(v3_bin, 'bare_aligned_attribute_metadata', source)
+	c_source := gen_c(v_bin, 'bare_aligned_attribute_metadata', source)
 	assert c_source.contains('__attribute__((aligned))')
 	assert !c_source.contains('aligned(aligned)')
 	assert c_source.contains('_aligned_malloc((size_t)sz, alignment)')
-	assert c_source.contains('static inline void v3_aligned_free(void* p)')
+	assert c_source.contains('static inline void v_aligned_free(void* p)')
 	assert !c_source.contains('uintptr_t raw = (uintptr_t)malloc')
-	assert c_source.contains('v3_aligned_free(h)')
-	assert c_source.contains('v3_aligned_free(a)')
-	assert c_source.contains('v3_aligned_free(d)')
-	assert c_source.contains('v3_aligned_free(pa)')
-	assert c_source.contains('v3_aligned_free(ha)')
+	assert c_source.contains('v_aligned_free(h)')
+	assert c_source.contains('v_aligned_free(a)')
+	assert c_source.contains('v_aligned_free(d)')
+	assert c_source.contains('v_aligned_free(pa)')
+	assert c_source.contains('v_aligned_free(ha)')
 	param_signature := 'main__Bare* make_param_alias(main__Bare __heap_value_param_0) {'
 	param_body := c_fn_body(c_source, param_signature)
 	assert param_body.contains('main__Bare __esc_1 = __heap_value_param_0;')
-	assert param_body.contains('v3_aligned_memdup(&__esc_1,')
-	assert param_body.count('v3_aligned_memdup(') == 1
+	assert param_body.contains('v_aligned_memdup(&__esc_1,')
+	assert param_body.count('v_aligned_memdup(') == 1
 	assert param_body.contains('sizeof(main__Bare)')
-	assert param_body.contains('__alignof__(main__Bare)')
+	assert param_body.contains('V_ALIGNOF(main__Bare)')
 	make_direct_body := c_fn_body(c_source, 'main__Bare* make_direct(void) {')
-	assert make_direct_body.contains('v3_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), __alignof__(main__Bare))'), make_direct_body
-	assert !c_source.contains('__alignof__(Bare)')
-	assert c_source.contains('v3_aligned_memdup(&__assoc_')
-	out := run_good(v3_bin, 'bare_aligned_attribute_cgen', source)
+	assert make_direct_body.contains('v_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), V_ALIGNOF(main__Bare))'), make_direct_body
+	assert !c_source.contains('V_ALIGNOF(Bare)')
+	assert c_source.contains('v_aligned_memdup(&__assoc_')
+	out := run_good(v_bin, 'bare_aligned_attribute_cgen', source)
 	assert out == '29'
 }
 
 fn test_pointer_alias_and_interface_storage() {
-	v3_bin := build_v3()
-	good_bin := run_good_module_batch(v3_bin, 'pointer_alias_and_interface_storage', [
+	v_bin := build_v3()
+	good_bin := run_good_module_batch(v_bin, 'pointer_alias_and_interface_storage', [
 		ReviewRuntimeCase{'map_pointer_alias_cast_preserves_existing_pointer', 'type M = map[string]int
 
 fn keep(p &M) &M {
@@ -5454,14 +5454,14 @@ fn main() {
 	assert !upcast_body.contains('->name'), upcast_body
 
 	aligned_body := c_fn_body(c_source, 'void fixture_9__exercise(void) {')
-	assert aligned_body.contains('(fixture_9__Aligned*)v3_aligned_memdup('), aligned_body
+	assert aligned_body.contains('(fixture_9__Aligned*)v_aligned_memdup('), aligned_body
 	assert !aligned_body.contains('(fixture_9__Aligned*)memdup('), aligned_body
-	assert aligned_body.contains('v3_aligned_free(p)'), aligned_body
+	assert aligned_body.contains('v_aligned_free(p)'), aligned_body
 }
 
 fn test_interface_arguments_and_collection_receivers() {
-	v3_bin := build_v3()
-	run_bad_module_batch(v3_bin, 'interface_arguments_and_collection_receivers', [
+	v_bin := build_v3()
+	run_bad_module_batch(v_bin, 'interface_arguments_and_collection_receivers', [
 		ReviewRejection{
 			name:     'interface_pointer_shape_mismatch'
 			source:   'interface Sink {\n\tput(x &int)\n}\n\nstruct Bad {}\n\nfn (b Bad) put(x int) {}\n\nfn main() {\n\t_ := Sink(Bad{})\n}\n'
@@ -5545,9 +5545,9 @@ fn main() {
 }
 
 fn test_user_new_map_call_with_args_uses_renamed_symbol() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	source := 'fn new_map(x int) int {\n\treturn x + 1\n}\n\nfn main() {\n\tprintln(int_str(new_map(41)))\n}\n'
-	out, c_source := run_good_with_c(v3_bin, 'user_new_map_call_with_args_run', source)
+	out, c_source := run_good_with_c(v_bin, 'user_new_map_call_with_args_run', source)
 	assert c_source.contains('main__new_map(41)'), c_source
 	assert !c_source.contains('(new_map(41)'), c_source
 	assert out == '42'
@@ -5555,21 +5555,21 @@ fn test_user_new_map_call_with_args_uses_renamed_symbol() {
 
 fn test_native_arm64_atomic_pointer_fetch_add_sub() {
 	$if macos && arm64 {
-		v3_bin := build_v3()
-		if arm64_backend_missing(v3_bin) {
+		v_bin := build_v3()
+		if arm64_backend_missing(v_bin) {
 			return
 		}
-		out := run_good_backend(v3_bin, 'native_atomic_pointer_fetch_add_sub', 'arm64', 'fn C.atomic_fetch_add_ptr(voidptr, voidptr) voidptr\nfn C.atomic_fetch_sub_ptr(voidptr, voidptr) voidptr\n\nfn main() {\n\tmut vals := [10, 20, 30]!\n\tmut p := voidptr(unsafe { &vals[0] })\n\told := C.atomic_fetch_add_ptr(voidptr(&p), voidptr(sizeof(int)))\n\tprintln(old == voidptr(unsafe { &vals[0] }))\n\tprintln(p == voidptr(unsafe { &vals[1] }))\n\told2 := C.atomic_fetch_sub_ptr(voidptr(&p), voidptr(sizeof(int)))\n\tprintln(old2 == voidptr(unsafe { &vals[1] }))\n\tprintln(p == voidptr(unsafe { &vals[0] }))\n}\n')
+		out := run_good_backend(v_bin, 'native_atomic_pointer_fetch_add_sub', 'arm64', 'fn C.atomic_fetch_add_ptr(voidptr, voidptr) voidptr\nfn C.atomic_fetch_sub_ptr(voidptr, voidptr) voidptr\n\nfn main() {\n\tmut vals := [10, 20, 30]!\n\tmut p := voidptr(unsafe { &vals[0] })\n\told := C.atomic_fetch_add_ptr(voidptr(&p), voidptr(sizeof(int)))\n\tprintln(old == voidptr(unsafe { &vals[0] }))\n\tprintln(p == voidptr(unsafe { &vals[1] }))\n\told2 := C.atomic_fetch_sub_ptr(voidptr(&p), voidptr(sizeof(int)))\n\tprintln(old2 == voidptr(unsafe { &vals[1] }))\n\tprintln(p == voidptr(unsafe { &vals[0] }))\n}\n')
 		assert out == 'true\ntrue\ntrue\ntrue'
 	}
 }
 
 fn test_selected_compile_error_in_void_fn_has_clean_diagnostic() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	bad_src := '${tmp_test_path('selected_compile_error_void_fn')}.v'
 	os.write_file(bad_src, "fn main() {\n\t\$compile_error('bad')\n}\n") or { panic(err) }
 	bad_bin := tmp_test_path('selected_compile_error_void_fn')
-	compile := os.exec([v3_bin, '${bad_src}', '-b', 'c', '-o', bad_bin])
+	compile := os.exec([v_bin, '${bad_src}', '-b', 'c', '-o', bad_bin])
 	assert compile.exit_code != 0, compile.output
 	assert compile.output.contains('error: bad'), compile.output
 	assert !compile.output.contains('void function should not return a value'), compile.output
@@ -5577,9 +5577,9 @@ fn test_selected_compile_error_in_void_fn_has_clean_diagnostic() {
 }
 
 fn test_comptime_flags_are_not_shadowed_by_cached_values() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	platform_flag := if os.user_os() == 'windows' { 'windows' } else { 'unix' }
-	out := run_good_with_flags(v3_bin, 'comptime_flags_shadow_cached_values', '-d myflag', "const myflag = false
+	out := run_good_with_flags(v_bin, 'comptime_flags_shadow_cached_values', '-d myflag', "const myflag = false
 
 fn main() {
 	${platform_flag} := false
@@ -5601,8 +5601,8 @@ fn main() {
 }
 
 fn test_index_and_receiver_codegen() {
-	v3_bin := build_v3()
-	good_bin := run_good_module_batch_with_main_files(v3_bin, 'index_and_receiver_codegen', [
+	v_bin := build_v3()
+	good_bin := run_good_module_batch_with_main_files(v_bin, 'index_and_receiver_codegen', [
 		ReviewRuntimeCase{'overloaded_index_compound_operators', 'struct Dict {
 mut:
 	values map[string]string
@@ -5792,16 +5792,16 @@ fn free_strings() {
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	compound_body := c_fn_body(c_source, 'void fixture_0__exercise(void) {')
 	assert compound_body.contains('string__plus('), compound_body
-	assert compound_body.contains('__v3_internal_symbol_op_fixture_0__Num__plus('), compound_body
+	assert compound_body.contains('__internal_symbol_op_fixture_0__Num__plus('), compound_body
 
 	ref_body := c_fn_body(c_source, 'void fixture_1__exercise(void) {')
 	assert ref_body.contains('ref_arg'), ref_body
-	assert !ref_body.contains('&__v3_internal_symbol_op_fixture_1__Dict__op_index('), ref_body
+	assert !ref_body.contains('&__internal_symbol_op_fixture_1__Dict__op_index('), ref_body
 
 	sum_body := c_fn_body(c_source, 'void fixture_2__exercise(void) {')
 	assert sum_body.contains('fixture_2__read(&((fixture_2__Value[])'), sum_body
 	assert sum_body.count('fixture_2__Dict__op_index(') == 1, sum_body
-	assert !sum_body.contains('&__v3_internal_symbol_op_fixture_2__Dict__op_index('), sum_body
+	assert !sum_body.contains('&__internal_symbol_op_fixture_2__Dict__op_index('), sum_body
 
 	main_body := c_fn_body(c_source, 'void fixture_3__exercise(void) {')
 	assert main_body.len > 0, c_source
@@ -5839,7 +5839,7 @@ fn free_strings() {
 
 	join_body := c_fn_body(c_source, 'string fixture_6__concat_path(string dir, string name) {')
 	assert !join_body.contains('string__plus(string__plus(dir,'), join_body
-	assert join_body.contains(', __v3_internal_symbol_join_'), join_body
+	assert join_body.contains(', __internal_symbol_join_'), join_body
 }
 
 const overloaded_index_getter_source = 'struct Dict {
@@ -5852,7 +5852,7 @@ fn (d Dict) [] (key string) int {
 '
 
 fn test_overloaded_index_assignment_uses_setter_signature() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	setter_only_src := 'struct Dict {
 mut:
 	values map[string]int
@@ -5863,7 +5863,7 @@ fn (mut d Dict) []= (key string, value int) {
 }
 '
 	// Run in main to check the unqualified Dict name in the diagnostic.
-	run_bad(v3_bin, 'overloaded_index_compound_assignment_requires_getter', setter_only_src + '
+	run_bad(v_bin, 'overloaded_index_compound_assignment_requires_getter', setter_only_src + '
 
 fn main() {
 	mut d := Dict{
@@ -5903,7 +5903,7 @@ fn (mut d Dict) []= (key string, value int) {
 	d.values[key] = value
 }
 '
-	run_good_module_batch(v3_bin, 'pointer_casts_and_index_overloads', [
+	run_good_module_batch(v_bin, 'pointer_casts_and_index_overloads', [
 		ReviewRuntimeCase{
 			name:     'is_pointer_alias_sum'
 			source:   'struct Foo {
@@ -6004,7 +6004,7 @@ fn main() {
 }
 ', '7'},
 		ReviewRuntimeCase{'interface_pointer_voidptr_cast_escape_hatch', 'interface Sink {\n\tput()\n}\n\nfn main() {\n\tp := unsafe { voidptr(0) }\n\t_ := &Sink(p)\n\tprintln("ok")\n}\n', 'ok'},
-		ReviewRuntimeCase{'interface_pointer_nil_cast', "interface Sink {\n\tput()\n}\n\ntype SinkAlias = Sink\n\nfn main() {\n\t_ := Sink(nil)\n\t_ := &Sink(nil)\n\t_ := &SinkAlias(nil)\n\tprintln('ok')\n}\n", 'ok'},
+		ReviewRuntimeCase{'interface_pointer_nil_cast', "interface Sink {\n\tput()\n}\n\ntype SinkAlias = Sink\n\nfn main() {\n\t_ := Sink(nil)\n\t_ := &Sink(unsafe { nil })\n\t_ := unsafe { &SinkAlias(nil) }\n\tprintln('ok')\n}\n", 'ok'},
 		ReviewRuntimeCase{'interface_pointer_nil_argument', "interface Item {\n\tname string\n}\n\nfn take(item &Item) {\n\tassert item == unsafe { nil }\n}\n\nfn main() {\n\tvalue := unsafe { nil }\n\ttake(value)\n\ttake(unsafe { nil })\n\tprintln('ok')\n}\n", 'ok'},
 		ReviewRuntimeCase{'v_voidptr_auto_address', 'const voidptr_const_value = 9
 
@@ -6269,7 +6269,7 @@ fn main() {
 }
 ', '7'},
 	])
-	run_bad_module_batch(v3_bin, 'overloaded_index_access_and_assignment_rejections', [
+	run_bad_module_batch(v_bin, 'overloaded_index_access_and_assignment_rejections', [
 		ReviewRejection{
 			name:     'overloaded_index_compound_assignment_checks_getter_index'
 			source:   mismatched_getter_src + '
@@ -6394,8 +6394,8 @@ fn main() {
 }
 
 fn test_isreftype_parenthesized_type_args() {
-	v3_bin := build_v3()
-	run_bad(v3_bin, 'isreftype_unknown_type_arguments', 'fn main() {
+	v_bin := build_v3()
+	run_bad(v_bin, 'isreftype_unknown_type_arguments', 'fn main() {
 	_ := isreftype(NoSuchType)
 	_ := isreftype([]MissingElem)
 	_ := isreftype[OtherMissing]()
@@ -6409,7 +6409,7 @@ fn test_isreftype_parenthesized_type_args() {
 // so what is left to pin down is that the rejection reaches a nested block and
 // names the local, not the global's own uses on the lines around it.
 fn test_shadowed_global_local_is_rejected_inside_a_block() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 }
 
 fn test_capturing_fn_literal_aliases_are_scoped_to_lambda() {
@@ -6437,8 +6437,8 @@ fn main() {}
 }
 
 fn test_for_in_uppercase_const_body_not_struct_init() {
-	v3_bin := build_v3()
-	out := run_good(v3_bin, 'for_in_uppercase_const_body_not_struct_init', "@[translated]
+	v_bin := build_v3()
+	out := run_good(v_bin, 'for_in_uppercase_const_body_not_struct_init', "@[translated]
 module main
 
 const Foo = [1, 2]
@@ -6458,7 +6458,7 @@ fn main() {
 }
 
 fn test_amp_uppercase_index_operand_preserves_postfix() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	source := '@[translated]
 module main
 
@@ -6470,15 +6470,15 @@ fn main() {
 	println(int_str(*p))
 }
 '
-	out, c_source := run_good_with_c(v3_bin, 'amp_uppercase_index_operand_preserves_postfix_run', source)
+	out, c_source := run_good_with_c(v_bin, 'amp_uppercase_index_operand_preserves_postfix_run', source)
 	assert c_source.contains('i64* p ='), c_source
 	assert !c_source.contains('i64 p = (*(i64*)array_get(*&'), c_source
 	assert out == '2'
 }
 
 fn test_non_generic_reflection_compile_error_waits_for_selected_branch() {
-	v3_bin := build_v3()
-	run_bad(v3_bin, 'non_generic_reflection_selected_compile_error', "struct App {}
+	v_bin := build_v3()
+	run_bad(v_bin, 'non_generic_reflection_selected_compile_error', "struct App {}
 
 fn (app App) present() {
 	_ = app
@@ -6495,18 +6495,18 @@ fn main() {
 }
 
 fn test_review_shadowed_global_pointer_str_and_setter_only_compound() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	// Was a success case asserting '3\n12', from when a local could shadow a
 	// global and be scoped to its block. The declaration is an error now; the
 	// compound assignment to the global after the block still has to parse for
 	// the error to be the only complaint.
-	fixed_field_out := run_good(v3_bin, 'review_capital_field_const_fixed_array', '@[translated]\nmodule main\n\nconst n = 2\n\nstruct S {\n\tFoo [n]int\n}\n\nfn main() {\n\ts := S{\n\t\tFoo: [3, 4]!\n\t}\n\tprintln(int_str(s.Foo[0] + s.Foo[1]))\n}\n')
+	fixed_field_out := run_good(v_bin, 'review_capital_field_const_fixed_array', '@[translated]\nmodule main\n\nconst n = 2\n\nstruct S {\n\tFoo [n]int\n}\n\nfn main() {\n\ts := S{\n\t\tFoo: [3, 4]!\n\t}\n\tprintln(int_str(s.Foo[0] + s.Foo[1]))\n}\n')
 	assert fixed_field_out == '7'
 }
 
 fn test_imported_call_rejections() {
-	v3_bin := build_v3()
-	run_bad_file_project(v3_bin, 'imported_call_rejections', [
+	v_bin := build_v3()
+	run_bad_file_project(v_bin, 'imported_call_rejections', [
 		ReviewRejection{'review_imported_private_free_function', 'module main\n\nimport other\n\nfn review_imported_private_free_function() {\n\tprintln(int_str(other.hidden()))\n}\n', 'other.hidden` is private'},
 		ReviewRejection{'review_imported_private_static_function', 'module main\n\nimport dep\n\nfn review_imported_private_static_function() {\n\t_ = dep.Widget.make()\n}\n', 'function `dep.Widget.make` is private'},
 		ReviewRejection{'review_cross_module_public_mut_receiver', 'module main\n\nimport other\n\nfn review_cross_module_public_mut_receiver() {\n\tcfg := other.Config{\n\t\tvalue: 1\n\t}\n\tcfg.reset()\n}\n', '`cfg` is immutable, declare it with `mut` to make it mutable'},
@@ -6518,57 +6518,57 @@ fn test_imported_call_rejections() {
 }
 
 fn test_late_resolution_and_promoted_init_regressions() {
-	v3_bin := build_v3()
-	fixed_c_struct_eq_out := run_good_project(v3_bin, 'fixed_array_c_struct_equality', {
+	v_bin := build_v3()
+	fixed_c_struct_eq_out := run_good_project(v_bin, 'fixed_array_c_struct_equality', {
 		'v.mod':  "Module { name: 'fixed_array_c_struct_equality' }\n"
-		'shim.h': 'struct v3_lowercase_tag { int value; };\n'
-		'main.v': 'module main\n\n#include "shim.h"\n\nfn main() {\n\tleft := [2]C.v3_lowercase_tag{}\n\tright := [2]C.v3_lowercase_tag{}\n\tprintln(left == right)\n}\n'
+		'shim.h': 'struct v_lowercase_tag { int value; };\n'
+		'main.v': 'module main\n\n#include "shim.h"\n\nfn main() {\n\tleft := [2]C.v_lowercase_tag{}\n\tright := [2]C.v_lowercase_tag{}\n\tprintln(left == right)\n}\n'
 	}, 'main.v')
 	assert fixed_c_struct_eq_out == 'true'
-	include_out := run_good_project(v3_bin, 'quoted_source_include_from_include_dir', {
+	include_out := run_good_project(v_bin, 'quoted_source_include_from_include_dir', {
 		'v.mod':          "Module { name: 'quoted_source_include_from_include_dir' }\n"
 		'include/shim.c': 'int answer_from_shim(void) { return 42; }\n'
 		'main.v':         'module main\n\n#flag -I @DIR/include\n#include "shim.c"\n\nfn C.answer_from_shim() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_shim()))\n}\n'
 	}, 'main.v')
 	assert include_out == '42'
-	guarded_include_out := run_good_project(v3_bin, 'guarded_quoted_source_include', {
+	guarded_include_out := run_good_project(v_bin, 'guarded_quoted_source_include', {
 		'v.mod':         "Module { name: 'guarded_quoted_source_include' }\n"
-		'packed.c':      'typedef struct { char first; int second; } V3ReviewPacked;\nint v3_review_packed_size(void) { return sizeof(V3ReviewPacked); }\n'
+		'packed.c':      'typedef struct { char first; int second; } V3ReviewPacked;\nint v_review_packed_size(void) { return sizeof(V3ReviewPacked); }\n'
 		'shim.c':        'int answer_from_guarded_shim(void) { return V3_GUARDED_SHIM_VALUE; }\n'
 		'toplevel.c':    'int answer_from_toplevel_shim(void) { return V3_TOPLEVEL_SHIM_VALUE; }\n'
 		'specialized.c': '#if V3_SOURCE_VARIANT == 1\nint answer_from_source_variant_one(void) { return 1; }\n#elif V3_SOURCE_VARIANT == 2\nint answer_from_source_variant_two(void) { return 2; }\n#endif\n'
-		'main.v':        'module main\n\n#define V3_TOPLEVEL_SHIM_VALUE 46\n#include "toplevel.c"\n#undef V3_TOPLEVEL_SHIM_VALUE\n\n#define V3_GUARDED_SOURCE\n#ifdef V3_GUARDED_SOURCE\n#define V3_GUARDED_SHIM_VALUE 45\n#include "shim.c"\n#undef V3_GUARDED_SHIM_VALUE\n#endif\n\n#define V3_SOURCE_VARIANT 1\n#include "specialized.c"\n#undef V3_SOURCE_VARIANT\n#define V3_SOURCE_VARIANT 2\n#include "specialized.c"\n#undef V3_SOURCE_VARIANT\n\n#pragma pack(push, 1)\n#include "packed.c"\n#pragma pack(pop)\n\nfn C.answer_from_guarded_shim() int\nfn C.answer_from_toplevel_shim() int\nfn C.answer_from_source_variant_one() int\nfn C.answer_from_source_variant_two() int\nfn C.v3_review_packed_size() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_guarded_shim() + C.answer_from_toplevel_shim() + C.answer_from_source_variant_one() + C.answer_from_source_variant_two()))\n\tprintln(int_str(C.v3_review_packed_size()))\n}\n'
+		'main.v':        'module main\n\n#define V3_TOPLEVEL_SHIM_VALUE 46\n#include "toplevel.c"\n#undef V3_TOPLEVEL_SHIM_VALUE\n\n#define V3_GUARDED_SOURCE\n#ifdef V3_GUARDED_SOURCE\n#define V3_GUARDED_SHIM_VALUE 45\n#include "shim.c"\n#undef V3_GUARDED_SHIM_VALUE\n#endif\n\n#define V3_SOURCE_VARIANT 1\n#include "specialized.c"\n#undef V3_SOURCE_VARIANT\n#define V3_SOURCE_VARIANT 2\n#include "specialized.c"\n#undef V3_SOURCE_VARIANT\n\n#pragma pack(push, 1)\n#include "packed.c"\n#pragma pack(pop)\n\nfn C.answer_from_guarded_shim() int\nfn C.answer_from_toplevel_shim() int\nfn C.answer_from_source_variant_one() int\nfn C.answer_from_source_variant_two() int\nfn C.v_review_packed_size() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_guarded_shim() + C.answer_from_toplevel_shim() + C.answer_from_source_variant_one() + C.answer_from_source_variant_two()))\n\tprintln(int_str(C.v_review_packed_size()))\n}\n'
 	}, 'main.v')
 	assert guarded_include_out == '94\n5'
-	guarded_header_before_source_out := run_good_project(v3_bin, 'guarded_header_before_source_include', {
+	guarded_header_before_source_out := run_good_project(v_bin, 'guarded_header_before_source_include', {
 		'v.mod':   "Module { name: 'guarded_header_before_source_include' }\n"
 		'types.h': 'typedef struct { int value; } V3GuardedHeaderType;\n'
-		'impl.c':  'V3GuardedHeaderType v3_make_guarded_header_type(void) { return (V3GuardedHeaderType){50}; }\nint v3_guarded_header_type_value(V3GuardedHeaderType value) { return value.value; }\n'
-		'main.v':  'module main\n\n#define V3_USE_GUARDED_HEADER\n#ifdef V3_USE_GUARDED_HEADER\n#include "types.h"\n#include "impl.c"\n#endif\n\nstruct GuardedHeaderHolder {\n\tvalue C.V3GuardedHeaderType\n}\n\nfn C.v3_make_guarded_header_type() C.V3GuardedHeaderType\nfn C.v3_guarded_header_type_value(C.V3GuardedHeaderType) int\n\nfn main() {\n\tholder := GuardedHeaderHolder{\n\t\tvalue: C.v3_make_guarded_header_type()\n\t}\n\tprintln(int_str(C.v3_guarded_header_type_value(holder.value)))\n}\n'
+		'impl.c':  'V3GuardedHeaderType v_make_guarded_header_type(void) { return (V3GuardedHeaderType){50}; }\nint v_guarded_header_type_value(V3GuardedHeaderType value) { return value.value; }\n'
+		'main.v':  'module main\n\n#define V3_USE_GUARDED_HEADER\n#ifdef V3_USE_GUARDED_HEADER\n#include "types.h"\n#include "impl.c"\n#endif\n\nstruct GuardedHeaderHolder {\n\tvalue C.V3GuardedHeaderType\n}\n\nfn C.v_make_guarded_header_type() C.V3GuardedHeaderType\nfn C.v_guarded_header_type_value(C.V3GuardedHeaderType) int\n\nfn main() {\n\tholder := GuardedHeaderHolder{\n\t\tvalue: C.v_make_guarded_header_type()\n\t}\n\tprintln(int_str(C.v_guarded_header_type_value(holder.value)))\n}\n'
 	}, 'main.v')
 	assert guarded_header_before_source_out == '50'
-	source_type_out := run_good_project(v3_bin, 'source_include_type_before_v_declaration', {
+	source_type_out := run_good_project(v_bin, 'source_include_type_before_v_declaration', {
 		'v.mod':  "Module { name: 'source_include_type_before_v_declaration' }\n"
-		'shim.c': 'typedef struct { int value; } V3SourceType;\nint v3_source_type_value(V3SourceType value) { return value.value; }\n'
-		'main.v': 'module main\n\n#include "shim.c"\n\n@[typedef]\nstruct C.V3SourceType {\n\tvalue int\n}\n\nstruct SourceTypeHolder {\n\tvalue C.V3SourceType\n}\n\nfn C.v3_source_type_value(C.V3SourceType) int\n\nfn main() {\n\tholder := SourceTypeHolder{\n\t\tvalue: C.V3SourceType{\n\t\t\tvalue: 51\n\t\t}\n\t}\n\tprintln(int_str(C.v3_source_type_value(holder.value)))\n}\n'
+		'shim.c': 'typedef struct { int value; } V3SourceType;\nint v_source_type_value(V3SourceType value) { return value.value; }\n'
+		'main.v': 'module main\n\n#include "shim.c"\n\n@[typedef]\nstruct C.V3SourceType {\n\tvalue int\n}\n\nstruct SourceTypeHolder {\n\tvalue C.V3SourceType\n}\n\nfn C.v_source_type_value(C.V3SourceType) int\n\nfn main() {\n\tholder := SourceTypeHolder{\n\t\tvalue: C.V3SourceType{\n\t\t\tvalue: 51\n\t\t}\n\t}\n\tprintln(int_str(C.v_source_type_value(holder.value)))\n}\n'
 	}, 'main.v')
 	assert source_type_out == '51'
-	inactive_objective_c_out := run_good_project(v3_bin, 'inactive_objective_c_source', {
+	inactive_objective_c_out := run_good_project(v_bin, 'inactive_objective_c_source', {
 		'v.mod':      "Module { name: 'inactive_objective_c_source' }\n"
 		'disabled.m': '#error inactive Objective-C source must not be compiled\n'
 		'main.v':     'module main\n\n#ifdef V3_NEVER_DEFINED\n#include "disabled.m"\n#endif\n\nfn main() {\n\tprintln(int_str(60))\n}\n'
 	}, 'main.v')
 	assert inactive_objective_c_out == '60'
-	inactive_objective_cpp := run_good_project_result(v3_bin, 'inactive_objective_cpp_source', '', {
+	inactive_objective_cpp := run_good_project_result(v_bin, 'inactive_objective_cpp_source', '', {
 		'v.mod':        "Module { name: 'inactive_objective_cpp_source' }\n"
 		'disabled.mm':  '#error inactive Objective-C++ source must not be compiled\n'
 		'later_defs.c': '#define V3_NEVER_DEFINED_OBJECTIVE_CPP 1\n'
 		'main.v':       'module main\n\n#if 0\n#include "disabled.mm"\n#endif\n\n#ifdef V3_NEVER_DEFINED_OBJECTIVE_CPP\n#include "disabled.mm"\n#endif\n\n#include "later_defs.c"\n\nfn main() {\n\tprintln(int_str(65))\n}\n'
 	}, 'main.v')
 	assert inactive_objective_cpp.run_output == '65'
-	assert !inactive_objective_cpp.compile_output.contains('v3_native_source_context_'), inactive_objective_cpp.compile_output
+	assert !inactive_objective_cpp.compile_output.contains('v_native_source_context_'), inactive_objective_cpp.compile_output
 
-	inactive_defined_guard_out := run_good_project(v3_bin, 'inactive_defined_objective_c_guard', {
+	inactive_defined_guard_out := run_good_project(v_bin, 'inactive_defined_objective_c_guard', {
 		'v.mod':      "Module { name: 'inactive_defined_objective_c_guard' }\n"
 		'disabled.m': '#error defined() guarded Objective-C source must not be compiled\n'
 		'main.v':     'module main\n\n#if defined(V3_NEVER_DEFINED_FOR_OBJECTIVE_C)\n#include "disabled.m"\n#endif\n\n#if 0\n#elif 0\n#include "disabled.m"\n#endif\n\n#if 1\n#elif 0\n#else\n#include "disabled.m"\n#endif\n\n#ifdef __OBJC__\n#error inactive guards must not enable Objective-C\n#endif\n\nfn main() {\n\tprintln(int_str(63))\n}\n'
@@ -6594,26 +6594,26 @@ fn test_review_objective_c_source_and_link_modes() {
 	if !supports_review_objective_c_projects() {
 		return
 	}
-	v3_bin := build_v3()
-	objective_c_type_out := run_good_project_with_flags(v3_bin, 'objective_c_type_provider', '-cc clang', {
+	v_bin := build_v3()
+	objective_c_type_out := run_good_project_with_flags(v_bin, 'objective_c_type_provider', '-cc clang', {
 		'v.mod':  "Module { name: 'objective_c_type_provider' }\n"
-		'shim.m': 'typedef struct { int value; } V3ObjectiveCType;\nint v3_objective_c_type_value(V3ObjectiveCType value) { return value.value; }\n'
-		'main.v': 'module main\n\n#include "shim.m"\n\n@[typedef]\nstruct C.V3ObjectiveCType {\n\tvalue int\n}\n\nstruct ObjectiveCTypeHolder {\n\tvalue C.V3ObjectiveCType\n}\n\nfn C.v3_objective_c_type_value(C.V3ObjectiveCType) int\n\nfn main() {\n\tholder := ObjectiveCTypeHolder{\n\t\tvalue: C.V3ObjectiveCType{\n\t\t\tvalue: 56\n\t\t}\n\t}\n\tprintln(int_str(C.v3_objective_c_type_value(holder.value)))\n}\n'
+		'shim.m': 'typedef struct { int value; } V3ObjectiveCType;\nint v_objective_c_type_value(V3ObjectiveCType value) { return value.value; }\n'
+		'main.v': 'module main\n\n#include "shim.m"\n\n@[typedef]\nstruct C.V3ObjectiveCType {\n\tvalue int\n}\n\nstruct ObjectiveCTypeHolder {\n\tvalue C.V3ObjectiveCType\n}\n\nfn C.v_objective_c_type_value(C.V3ObjectiveCType) int\n\nfn main() {\n\tholder := ObjectiveCTypeHolder{\n\t\tvalue: C.V3ObjectiveCType{\n\t\t\tvalue: 56\n\t\t}\n\t}\n\tprintln(int_str(C.v_objective_c_type_value(holder.value)))\n}\n'
 	}, 'main.v')
 	assert objective_c_type_out == '56'
-	objective_c_typedef_out := run_good_project_with_flags(v3_bin, 'objective_c_typedef_provider', '-cc clang', {
+	objective_c_typedef_out := run_good_project_with_flags(v_bin, 'objective_c_typedef_provider', '-cc clang', {
 		'v.mod':  "Module { name: 'objective_c_typedef_provider' }\n"
 		'shim.m': 'typedef enum { V3_KIND_ZERO = 0 } V3Kind;\ntypedef unsigned long V3Plain;\n'
 		'main.v': 'module main\n\n#include "shim.m"\n\nstruct ObjectiveCTypedefHolder {\n\tkind C.V3Kind\n\tvalue C.V3Plain\n}\n\nfn main() {\n\t_ := ObjectiveCTypedefHolder{}\n\tprintln(int_str(66))\n}\n'
 	}, 'main.v')
 	assert objective_c_typedef_out == '66'
-	objective_c_sum_typedef_out := run_good_project_with_flags(v3_bin, 'objective_c_sum_typedef_provider', '-cc clang', {
+	objective_c_sum_typedef_out := run_good_project_with_flags(v_bin, 'objective_c_sum_typedef_provider', '-cc clang', {
 		'v.mod':  "Module { name: 'objective_c_sum_typedef_provider' }\n"
 		'shim.m': 'typedef struct { int value; } V3Obj;\n'
 		'main.v': 'module main\n\n#include "shim.m"\n\ntype ObjectiveCSumValue = C.V3Obj | int\n\nfn main() {\n\t_ := ObjectiveCSumValue(67)\n\tprintln(int_str(67))\n}\n'
 	}, 'main.v')
 	assert objective_c_sum_typedef_out == '67'
-	objective_cpp_out := run_good_project_with_flags(v3_bin, 'objective_cpp_source_include', '-cc clang', {
+	objective_cpp_out := run_good_project_with_flags(v_bin, 'objective_cpp_source_include', '-cc clang', {
 		'v.mod':   "Module { name: 'objective_cpp_source_include' }\n"
 		'shim.cc': '#include <string>\nextern "C" int answer_from_cpp(void) { std::string answer(2, \'x\'); return int(answer.size()); }\n'
 		'shim.m':  'int answer_from_objective_c(void) { return 1; }\n'
@@ -6621,61 +6621,61 @@ fn test_review_objective_c_source_and_link_modes() {
 		'main.v':  'module main\n\n#flag @VMODROOT/shim.o\n#include "shim.m"\n#include "shim.mm"\n\n@[c_extern]\nfn C.answer_from_cpp() int\nfn C.answer_from_objective_c() int\n@[c_extern]\nfn C.answer_from_objective_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_cpp() + C.answer_from_objective_c() + C.answer_from_objective_cpp()))\n}\n'
 	}, 'main.v')
 	assert objective_cpp_out == '46'
-	objective_cpp_object_fallback_out := run_good_project_with_flags(v3_bin, 'objective_cpp_object_fallback', '-cc clang', {
+	objective_cpp_object_fallback_out := run_good_project_with_flags(v_bin, 'objective_cpp_object_fallback', '-cc clang', {
 		'v.mod':   "Module { name: 'objective_cpp_object_fallback' }\n"
 		'shim.mm': '#include <string>\nextern "C" int answer_from_objective_cpp_object(void) { std::string answer(49, \'x\'); return int(answer.size()); }\n'
 		'main.v':  'module main\n\n#flag @VMODROOT/shim.o\n\n@[c_extern]\nfn C.answer_from_objective_cpp_object() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_objective_cpp_object()))\n}\n'
 	}, 'main.v')
 	assert objective_cpp_object_fallback_out == '49'
-	objective_c_object_fallback_out := run_good_project_with_flags(v3_bin, 'objective_c_object_fallback', '-cc clang', {
+	objective_c_object_fallback_out := run_good_project_with_flags(v_bin, 'objective_c_object_fallback', '-cc clang', {
 		'v.mod':  "Module { name: 'objective_c_object_fallback' }\n"
 		'shim.m': 'int answer_from_objective_c_object(void) { return 64; }\n'
 		'main.v': 'module main\n\n#flag @VMODROOT/shim.o\n\nfn C.answer_from_objective_c_object() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_objective_c_object()))\n}\n'
 	}, 'main.v')
 	assert objective_c_object_fallback_out == '64'
-	objective_cpp_after_guarded_header_out := run_good_project_with_flags(v3_bin, 'objective_cpp_after_guarded_header', '-cc clang', {
+	objective_cpp_after_guarded_header_out := run_good_project_with_flags(v_bin, 'objective_cpp_after_guarded_header', '-cc clang', {
 		'v.mod':   "Module { name: 'objective_cpp_after_guarded_header' }\n"
-		'shim.h':  '#ifndef V3_REVIEW_SHIM_H\n#define V3_REVIEW_SHIM_H\ntypedef int v3_review_header_int;\n#endif\n'
-		'shim.mm': 'extern "C" int answer_after_guarded_header(void) { v3_review_header_int value = 48; auto answer = [value]() { return value; }; return answer(); }\n'
+		'shim.h':  '#ifndef V3_REVIEW_SHIM_H\n#define V3_REVIEW_SHIM_H\ntypedef int v_review_header_int;\n#endif\n'
+		'shim.mm': 'extern "C" int answer_after_guarded_header(void) { v_review_header_int value = 48; auto answer = [value]() { return value; }; return answer(); }\n'
 		'main.v':  'module main\n\n#include "shim.h"\n#include "shim.mm"\n\n@[c_extern]\nfn C.answer_after_guarded_header() int\n\nfn main() {\n\tprintln(int_str(C.answer_after_guarded_header()))\n}\n'
 	}, 'main.v')
 	assert objective_cpp_after_guarded_header_out == '48'
-	guarded_objective_cpp_out := run_good_project_with_flags(v3_bin, 'guarded_objective_cpp_source_include', '-cc clang', {
+	guarded_objective_cpp_out := run_good_project_with_flags(v_bin, 'guarded_objective_cpp_source_include', '-cc clang', {
 		'v.mod':          "Module { name: 'guarded_objective_cpp_source_include' }\n"
 		'disabled.m':     '#error disabled Objective-C source must not be compiled\n'
 		'disabled.mm':    '#error disabled Objective-C++ source must not be compiled\n'
-		'defs.h':         'typedef int v3_intervening_header_type;\n'
+		'defs.h':         'typedef int v_intervening_header_type;\n'
 		'macro_value.mm': '#ifndef V3_OBJECTIVE_CPP_VALUE\n#error missing include macro context\n#endif\nextern "C" int answer_from_macro_objective_cpp(void) { auto answer = []() { return V3_OBJECTIVE_CPP_VALUE; }; return answer(); }\n'
 		'main.v':         'module main\n\n#ifdef V3_NEVER_DEFINED\n#include "disabled.mm"\n#endif\n\n#define V3_OBJECTIVE_CPP_VALUE 47\n#include "defs.h"\n#include "macro_value.mm"\n#undef V3_OBJECTIVE_CPP_VALUE\n\n#undef V3_NEVER_DEFINED\n#ifdef V3_NEVER_DEFINED\n#include "disabled.m"\n#endif\n\n#if defined(__OBJC__) && !defined(__APPLE__)\n#error generated V translation unit must remain C\n#endif\n\n@[c_extern]\nfn C.answer_from_macro_objective_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_macro_objective_cpp()))\n}\n'
 	}, 'main.v')
 	assert guarded_objective_cpp_out == '47'
 
-	guarded_objective_c_static_out := run_good_project_with_flags(v3_bin, 'guarded_objective_c_static', '-cc clang', {
+	guarded_objective_c_static_out := run_good_project_with_flags(v_bin, 'guarded_objective_c_static', '-cc clang', {
 		'v.mod':  "Module { name: 'guarded_objective_c_static' }\n"
 		'shim.m': '#ifndef V3_OBJECTIVE_C_STATIC_VALUE\n#error missing guarded Objective-C context\n#endif\nstatic int answer_from_guarded_objective_c_static(void) { return V3_OBJECTIVE_C_STATIC_VALUE; }\n'
 		'main.v': 'module main\n\n#define V3_OBJECTIVE_C_STATIC_VALUE 55\n#ifdef V3_OBJECTIVE_C_STATIC_VALUE\n#include "shim.m"\n#endif\n\nfn C.answer_from_guarded_objective_c_static() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_guarded_objective_c_static()))\n}\n'
 	}, 'main.v')
 	assert guarded_objective_c_static_out == '55'
-	delayed_objective_c_macro_out := run_good_project_with_flags(v3_bin, 'delayed_objective_c_macro', '-cc clang', {
+	delayed_objective_c_macro_out := run_good_project_with_flags(v_bin, 'delayed_objective_c_macro', '-cc clang', {
 		'v.mod':  "Module { name: 'delayed_objective_c_macro' }\n"
 		'shim.m': '#ifndef V3_DELAYED_OBJECTIVE_C_VALUE\n#error missing delayed Objective-C macro context\n#endif\nstatic int answer_from_delayed_objective_c_macro(void) { return V3_DELAYED_OBJECTIVE_C_VALUE; }\n'
 		'main.v': 'module main\n\n#define V3_DELAYED_OBJECTIVE_C_VALUE 57\n#ifdef V3_DELAYED_OBJECTIVE_C_VALUE\n#include "shim.m"\n#endif\n#undef V3_DELAYED_OBJECTIVE_C_VALUE\n\nfn C.answer_from_delayed_objective_c_macro() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_delayed_objective_c_macro()))\n}\n'
 	}, 'main.v')
 	assert delayed_objective_c_macro_out == '57'
-	inactive_undef_context_out := run_good_project_with_flags(v3_bin, 'inactive_undef_context', '-cc clang', {
+	inactive_undef_context_out := run_good_project_with_flags(v_bin, 'inactive_undef_context', '-cc clang', {
 		'v.mod':  "Module { name: 'inactive_undef_context' }\n"
 		'shim.m': '#ifndef V3_ACTIVE_THROUGH_INACTIVE_UNDEF\n#error active macro was lost through inactive undef\n#endif\nstatic int answer_after_inactive_undef(void) { return V3_ACTIVE_THROUGH_INACTIVE_UNDEF; }\n'
 		'main.v': 'module main\n\n#define V3_ACTIVE_THROUGH_INACTIVE_UNDEF 62\n#if 0\n#undef V3_ACTIVE_THROUGH_INACTIVE_UNDEF\n#endif\n#include "shim.m"\n#undef V3_ACTIVE_THROUGH_INACTIVE_UNDEF\n\nfn C.answer_after_inactive_undef() int\n\nfn main() {\n\tprintln(int_str(C.answer_after_inactive_undef()))\n}\n'
 	}, 'main.v')
 	assert inactive_undef_context_out == '62'
-	noncontiguous_source_context_out := run_good_project_with_flags(v3_bin, 'noncontiguous_source_context', '-cc clang', {
+	noncontiguous_source_context_out := run_good_project_with_flags(v_bin, 'noncontiguous_source_context', '-cc clang', {
 		'v.mod':  "Module { name: 'noncontiguous_source_context' }\n"
-		'defs.h': 'typedef int v3_noncontiguous_context_header_type;\n'
+		'defs.h': 'typedef int v_noncontiguous_context_header_type;\n'
 		'shim.m': '#ifndef V3_NONCONTIGUOUS_CONTEXT_VALUE\n#error missing non-contiguous macro context\n#endif\nstatic int answer_from_noncontiguous_context(void) { return V3_NONCONTIGUOUS_CONTEXT_VALUE; }\n'
 		'main.v': 'module main\n\n#define V3_NONCONTIGUOUS_CONTEXT_VALUE 61\n#pragma pack(push, 1)\n#include "defs.h"\n#include "shim.m"\n#pragma pack(pop)\n#undef V3_NONCONTIGUOUS_CONTEXT_VALUE\n\nstruct V3DelayedContextLayout {\n\tfirst u8\n\tsecond u64\n}\n\nfn C.answer_from_noncontiguous_context() int\n\nfn main() {\n\tprintln(int_str(int(sizeof(V3DelayedContextLayout))))\n\tprintln(int_str(C.answer_from_noncontiguous_context()))\n}\n'
 	}, 'main.v')
 	assert noncontiguous_source_context_out == '16\n61'
-	relative_source_include_out := run_good_project_relative_input(v3_bin, 'relative_source_input', '-cc clang', {
+	relative_source_include_out := run_good_project_relative_input(v_bin, 'relative_source_input', '-cc clang', {
 		'v.mod':  "Module { name: 'relative_source_input' }\n"
 		'shim.c': 'int answer_from_relative_c(void) { return 58; }\n'
 		'shim.m': 'int answer_from_relative_objective_c(void) { return 1; }\n'
@@ -6685,33 +6685,33 @@ fn test_review_objective_c_source_and_link_modes() {
 }
 
 fn test_review_native_source_language_overrides() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	cc := $if windows { '-cc gcc' } $else { '-cc clang' }
-	cpp_runtime_out := run_good_project_with_flags(v3_bin, 'cpp_source_runtime', cc, {
+	cpp_runtime_out := run_good_project_with_flags(v_bin, 'cpp_source_runtime', cc, {
 		'v.mod':    "Module { name: 'cpp_source_runtime' }\n"
 		'shim.cpp': '#include <string>\nextern "C" int answer_from_cpp_runtime(void) { std::string answer(44, \'x\'); return int(answer.size()); }\n'
 		'main.v':   'module main\n\n#flag @VMODROOT/shim.cpp\n\n@[c_extern]\nfn C.answer_from_cpp_runtime() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_cpp_runtime()))\n}\n'
 	}, 'main.v')
 	assert cpp_runtime_out == '44'
-	explicit_language_out := run_good_project_with_flags(v3_bin, 'explicit_language_source_flag', cc, {
+	explicit_language_out := run_good_project_with_flags(v_bin, 'explicit_language_source_flag', cc, {
 		'v.mod':  "Module { name: 'explicit_language_source_flag' }\n"
 		'shim.c': '#include <string>\nextern "C" int answer_from_explicit_cpp(void) { std::string answer(44, \'x\'); return int(answer.size()); }\n'
 		'main.v': 'module main\n\n#flag -x c++\n#flag @VMODROOT/shim.c\n\n@[c_extern]\nfn C.answer_from_explicit_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_explicit_cpp()))\n}\n'
 	}, 'main.v')
 	assert explicit_language_out == '44'
-	explicit_object_language_out := run_good_project_with_flags(v3_bin, 'explicit_object_fallback_language', cc, {
+	explicit_object_language_out := run_good_project_with_flags(v_bin, 'explicit_object_fallback_language', cc, {
 		'v.mod':  "Module { name: 'explicit_object_fallback_language' }\n"
 		'shim.c': '#include <string>\nextern "C" int answer_from_explicit_object_cpp(void) { std::string answer(52, \'x\'); return int(answer.size()); }\n'
 		'main.v': 'module main\n\n#flag -x c++\n#flag @VMODROOT/shim.o\n\n@[c_extern]\nfn C.answer_from_explicit_object_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_explicit_object_cpp()))\n}\n'
 	}, 'main.v')
 	assert explicit_object_language_out == '52'
-	extensionless_language_out := run_good_project_with_flags(v3_bin, 'extensionless_explicit_language', cc, {
+	extensionless_language_out := run_good_project_with_flags(v_bin, 'extensionless_explicit_language', cc, {
 		'v.mod':  "Module { name: 'extensionless_explicit_language' }\n"
 		'shim':   '#include <string>\nextern "C" int answer_from_extensionless_cpp(void) { std::string answer(53, \'x\'); return int(answer.size()); }\n'
 		'main.v': 'module main\n\n#flag -x c++\n#flag @VMODROOT/shim\n\n@[c_extern]\nfn C.answer_from_extensionless_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_extensionless_cpp()))\n}\n'
 	}, 'main.v')
 	assert extensionless_language_out == '53'
-	objective_cpp_c_override_out := run_good_project_with_flags(v3_bin, 'objective_cpp_c_override', cc, {
+	objective_cpp_c_override_out := run_good_project_with_flags(v_bin, 'objective_cpp_c_override', cc, {
 		'v.mod':   "Module { name: 'objective_cpp_c_override' }\n"
 		'shim.mm': 'int answer_from_mm_compiled_as_c(void) { void* raw = 0; int* typed = raw; return typed == 0 ? 54 : 0; }\n'
 		'main.v':  'module main\n\n#flag -x c\n#flag @VMODROOT/shim.mm\n\nfn C.answer_from_mm_compiled_as_c() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_mm_compiled_as_c()))\n}\n'
@@ -6723,60 +6723,60 @@ fn test_imported_objective_cpp_wrapper_context() {
 	if !supports_review_objective_c_projects() {
 		return
 	}
-	v3_bin := build_v3()
-	out := run_good_project_with_flags(v3_bin, 'imported_objective_cpp_wrapper_context', '-cc clang', {
+	v_bin := build_v3()
+	out := run_good_project_with_flags(v_bin, 'imported_objective_cpp_wrapper_context', '-cc clang', {
 		'v.mod':                   "Module { name: 'imported_objective_cpp_wrapper_context' }\n"
 		'nativecontext/context.v': 'module nativecontext\n\n#define V3_IMPORTED_OBJECTIVE_CPP_VALUE 68\n#include "types.h"\n\npub fn keep_context_module() {}\n'
-		'nativecontext/types.h':   'typedef int v3_imported_objective_cpp_int;\n'
+		'nativecontext/types.h':   'typedef int v_imported_objective_cpp_int;\n'
 		'consumer/consumer.v':     'module consumer\n\nimport nativecontext\n\n#include "shim.mm"\n\n@[c_extern]\nfn C.answer_from_imported_objective_cpp_context() int\n\npub fn answer() int {\n\tnativecontext.keep_context_module()\n\treturn C.answer_from_imported_objective_cpp_context()\n}\n'
-		'consumer/shim.mm':        '#ifndef V3_IMPORTED_OBJECTIVE_CPP_VALUE\n#error missing imported Objective-C++ macro context\n#endif\nextern "C" int answer_from_imported_objective_cpp_context(void) { v3_imported_objective_cpp_int value = V3_IMPORTED_OBJECTIVE_CPP_VALUE; auto answer = [value]() { return value; }; return answer(); }\n'
+		'consumer/shim.mm':        '#ifndef V3_IMPORTED_OBJECTIVE_CPP_VALUE\n#error missing imported Objective-C++ macro context\n#endif\nextern "C" int answer_from_imported_objective_cpp_context(void) { v_imported_objective_cpp_int value = V3_IMPORTED_OBJECTIVE_CPP_VALUE; auto answer = [value]() { return value; }; return answer(); }\n'
 		'main.v':                  'module main\n\nimport consumer\n\nfn main() {\n\tprintln(int_str(consumer.answer()))\n}\n'
 	}, 'main.v')
 	assert out == '68'
 }
 
 fn test_cached_native_root_preserves_preceding_header_macro_mutations() {
-	v3_bin := build_v3()
-	out := run_good_project(v3_bin, 'cached_native_header_macro_mutation', {
+	v_bin := build_v3()
+	out := run_good_project(v_bin, 'cached_native_header_macro_mutation', {
 		'v.mod':                         "Module { name: 'cached_native_header_macro_mutation' }\n"
 		'nativeanswer/config.h':         '#undef V3_NATIVE_FEATURE\n#define V3_NATIVE_HEADER_VALUE 73\n'
-		'nativeanswer/implementation.h': '#ifdef V3_NATIVE_FEATURE\nint v3_native_header_answer(void) { return 1; }\n#else\nint v3_native_header_answer(void) { return V3_NATIVE_HEADER_VALUE; }\n#endif\n'
-		'nativeanswer/nativeanswer.v':   'module nativeanswer\n\n#define V3_NATIVE_FEATURE 1\n#include "config.h"\n#insert "implementation.h"\n\nfn C.v3_native_header_answer() int\n\npub fn answer() int {\n\treturn C.v3_native_header_answer()\n}\n'
+		'nativeanswer/implementation.h': '#ifdef V3_NATIVE_FEATURE\nint v_native_header_answer(void) { return 1; }\n#else\nint v_native_header_answer(void) { return V3_NATIVE_HEADER_VALUE; }\n#endif\n'
+		'nativeanswer/nativeanswer.v':   'module nativeanswer\n\n#define V3_NATIVE_FEATURE 1\n#include "config.h"\n#insert "implementation.h"\n\nfn C.v_native_header_answer() int\n\npub fn answer() int {\n\treturn C.v_native_header_answer()\n}\n'
 		'main.v':                        'module main\n\nimport nativeanswer\n\nfn main() {\n\tprintln(int_str(nativeanswer.answer()))\n}\n'
 	}, 'main.v')
 	assert out == '73'
 }
 
 fn test_cached_native_public_replay_does_not_repeat_preceding_header() {
-	v3_bin := build_v3()
-	out := run_good_cached_project(v3_bin, 'cached_native_single_preceding_header', {
+	v_bin := build_v3()
+	out := run_good_cached_project(v_bin, 'cached_native_single_preceding_header', {
 		'v.mod':                         "Module { name: 'cached_native_single_preceding_header' }\n"
 		'nativeanswer/context.h':        '#pragma once\nstruct V3CacheContextType { int value; };\n#define V3_CACHE_CONTEXT_VALUE 76\n'
-		'nativeanswer/implementation.h': '#ifdef V3_CACHE_CONTEXT_IMPLEMENTATION\nint v3_cache_context_answer(void) { struct V3CacheContextType value = { V3_CACHE_CONTEXT_VALUE }; return value.value; }\n#else\nint v3_cache_context_answer(void);\n#endif\n'
-		'nativeanswer/nativeanswer.v':   'module nativeanswer\n\n#define V3_CACHE_CONTEXT_IMPLEMENTATION\n#include "context.h"\n#insert "implementation.h"\n#undef V3_CACHE_CONTEXT_IMPLEMENTATION\n\nfn C.v3_cache_context_answer() int\n\npub fn answer() int {\n\treturn C.v3_cache_context_answer()\n}\n'
+		'nativeanswer/implementation.h': '#ifdef V3_CACHE_CONTEXT_IMPLEMENTATION\nint v_cache_context_answer(void) { struct V3CacheContextType value = { V3_CACHE_CONTEXT_VALUE }; return value.value; }\n#else\nint v_cache_context_answer(void);\n#endif\n'
+		'nativeanswer/nativeanswer.v':   'module nativeanswer\n\n#define V3_CACHE_CONTEXT_IMPLEMENTATION\n#include "context.h"\n#insert "implementation.h"\n#undef V3_CACHE_CONTEXT_IMPLEMENTATION\n\nfn C.v_cache_context_answer() int\n\npub fn answer() int {\n\treturn C.v_cache_context_answer()\n}\n'
 		'main.v':                        'module main\n\nimport nativeanswer\n\nfn main() {\n\tprintln(int_str(nativeanswer.answer()))\n}\n'
 	}, 'main.v')
 	assert out == '76'
 }
 
 fn test_cached_native_root_uses_generated_pre_and_postinclude_order() {
-	v3_bin := build_v3()
-	out := run_good_project(v3_bin, 'cached_native_placed_includes', {
+	v_bin := build_v3()
+	out := run_good_project(v_bin, 'cached_native_placed_includes', {
 		'v.mod':                         "Module { name: 'cached_native_placed_includes' }\n"
 		'nativeanswer/pre.h':            '#define V3_NATIVE_PRE_READY 1\n'
 		'nativeanswer/post.h':           '#define V3_NATIVE_POST_LATE 1\n'
-		'nativeanswer/implementation.h': '#ifndef V3_NATIVE_PRE_READY\n#error missing generated preinclude context\n#endif\n#ifdef V3_NATIVE_POST_LATE\n#error postinclude replayed before native root\n#endif\nint v3_placed_include_answer(void) { return 74; }\n'
-		'nativeanswer/nativeanswer.v':   'module nativeanswer\n\n#postinclude "@DIR/post.h"\n#insert "@DIR/implementation.h"\n#preinclude "@DIR/pre.h"\n\nfn C.v3_placed_include_answer() int\n\npub fn answer() int {\n\treturn C.v3_placed_include_answer()\n}\n'
+		'nativeanswer/implementation.h': '#ifndef V3_NATIVE_PRE_READY\n#error missing generated preinclude context\n#endif\n#ifdef V3_NATIVE_POST_LATE\n#error postinclude replayed before native root\n#endif\nint v_placed_include_answer(void) { return 74; }\n'
+		'nativeanswer/nativeanswer.v':   'module nativeanswer\n\n#postinclude "@DIR/post.h"\n#insert "@DIR/implementation.h"\n#preinclude "@DIR/pre.h"\n\nfn C.v_placed_include_answer() int\n\npub fn answer() int {\n\treturn C.v_placed_include_answer()\n}\n'
 		'main.v':                        'module main\n\nimport nativeanswer\n\nfn main() {\n\tprintln(int_str(nativeanswer.answer()))\n}\n'
 	}, 'main.v')
 	assert out == '74'
 }
 
 fn test_cached_native_parameter_name_does_not_suppress_c_type() {
-	v3_bin := build_v3()
-	out := run_good_project(v3_bin, 'cached_native_parameter_type_name', {
+	v_bin := build_v3()
+	out := run_good_project(v_bin, 'cached_native_parameter_type_name', {
 		'v.mod':                       "Module { name: 'cached_native_parameter_type_name' }\n"
-		'nativeanswer/native.h':       'int v3_parameter_name_only(int Unrelated);\n'
+		'nativeanswer/native.h':       'int v_parameter_name_only(int Unrelated);\n'
 		'nativeanswer/nativeanswer.v': 'module nativeanswer\n\n#insert "native.h"\n\nstruct C.Unrelated {}\n\nfn accepts_unrelated(value &C.Unrelated) int {\n\treturn if isnil(value) { 75 } else { 0 }\n}\n\npub fn answer() int {\n\treturn accepts_unrelated(unsafe { nil })\n}\n'
 		'main.v':                      'module main\n\nimport nativeanswer\n\nfn main() {\n\tprintln(int_str(nativeanswer.answer()))\n}\n'
 	}, 'main.v')
@@ -6784,8 +6784,8 @@ fn test_cached_native_parameter_name_does_not_suppress_c_type() {
 }
 
 fn test_bare_macro_objective_c_guards_stay_inactive() {
-	v3_bin := build_v3()
-	result := run_good_project_result(v3_bin, 'bare_macro_objective_c_guards', '-showcc', {
+	v_bin := build_v3()
+	result := run_good_project_result(v_bin, 'bare_macro_objective_c_guards', '-showcc', {
 		'v.mod':           "Module { name: 'bare_macro_objective_c_guards' }\n"
 		'disabled.m':      '#error inactive Objective-C source must not be compiled\n'
 		'disabled.mm':     '#error inactive Objective-C++ source must not be compiled\n'
@@ -6796,15 +6796,15 @@ fn test_bare_macro_objective_c_guards_stay_inactive() {
 	assert result.compile_output.contains('tcc.exe'), result.compile_output
 	assert !result.compile_output.contains('-x objective-c'), result.compile_output
 	assert !result.compile_output.contains('implicit tcc was not attempted'), result.compile_output
-	assert !result.compile_output.contains('v3_native_source_context_'), result.compile_output
+	assert !result.compile_output.contains('v_native_source_context_'), result.compile_output
 }
 
 fn test_valued_bare_macro_objective_c_guards_remain_possible() {
 	if !supports_review_objective_c_projects() {
 		return
 	}
-	v3_bin := build_v3()
-	out := run_good_project_with_flags(v3_bin, 'valued_bare_macro_objective_c_guards', '-cc clang', {
+	v_bin := build_v3()
+	out := run_good_project_with_flags(v_bin, 'valued_bare_macro_objective_c_guards', '-cc clang', {
 		'v.mod':     "Module { name: 'valued_bare_macro_objective_c_guards' }\n"
 		'active.m':  'static int answer_from_valued_m_guard(void) { return 1; }\n'
 		'active.mm': 'extern "C" int answer_from_valued_mm_guard(void) { auto answer = []() { return 70; }; return answer(); }\n'
@@ -6817,8 +6817,8 @@ fn test_external_bare_macro_objective_c_guards_remain_possible() {
 	if !supports_review_objective_c_projects() {
 		return
 	}
-	v3_bin := build_v3()
-	out := run_good_project_with_flags(v3_bin, 'external_bare_macro_objective_c_guards', '-cc clang', {
+	v_bin := build_v3()
+	out := run_good_project_with_flags(v_bin, 'external_bare_macro_objective_c_guards', '-cc clang', {
 		'v.mod':           "Module { name: 'external_bare_macro_objective_c_guards' }\n"
 		'config.h':        '#define V3_HEADER_FEATURE 1\n'
 		'forced.h':        '#define V3_FORCED_FEATURE 1\n'
@@ -6913,7 +6913,7 @@ fn test_duplicate_static_function_diagnostic_uses_source_name() {
 }
 
 fn test_template_diagnostics_keep_source_positions() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	root := '${tmp_test_path('template_diagnostic_positions')}_project'
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
@@ -6940,7 +6940,7 @@ fn check_${name}() {
 	}
 	write_project_file(root, 'main.v', 'module main\n\nfn main() {\n${calls.join('\n')}\n}\n')
 	// Interpolation errors also emit diagnostics for the missing expression values.
-	compile := os.exec([v3_bin, '-message-limit', '50', root, '-b', 'c', '-o',
+	compile := os.exec([v_bin, '-message-limit', '50', root, '-b', 'c', '-o',
 		tmp_test_path('template_diagnostic_positions')])
 	assert compile.exit_code != 0, compile.output
 	for expected in [
@@ -6976,8 +6976,8 @@ fn check_${name}() {
 }
 
 fn test_qualified_struct_literal_in_select_send_condition() {
-	v3_bin := build_v3()
-	result := run_good_project_result(v3_bin, 'qualified_struct_literal_select_send', '', {
+	v_bin := build_v3()
+	result := run_good_project_result(v_bin, 'qualified_struct_literal_select_send', '', {
 		'v.mod':               "Module { name: 'qualified_struct_literal_select_send' }\n"
 		'messages/messages.v': 'module messages
 
@@ -7046,7 +7046,7 @@ fn same_scope() {
 }
 
 fn test_recursive_str_control_flow_and_call_rejections() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	mut cases := [
 		ReviewRejection{'recursive_str_helper_early_return', 'struct EarlyReturnItem {
 mut:
@@ -7371,11 +7371,11 @@ fn (item SlicedItem) str() string {
 ', 'cannot call `str()` method recursively'},
 	]
 	cases << recursive_str_call_rejections()
-	run_bad_file_batch(v3_bin, 'recursive_str_control_flow_and_call_rejections', cases)
+	run_bad_file_batch(v_bin, 'recursive_str_control_flow_and_call_rejections', cases)
 }
 
 fn test_unknown_struct_suppression_stays_with_related_generic_declaration() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	src := 'fn broken[U](value T) {
 	_ := value
 }
@@ -7389,14 +7389,14 @@ fn main() {}
 	bad_src := '${tmp_test_path('unrelated_unknown_struct')}.v'
 	os.write_file(bad_src, src) or { panic(err) }
 	bad_bin := tmp_test_path('unrelated_unknown_struct')
-	compile := os.exec([v3_bin, '${bad_src}', '-b', 'c', '-o', bad_bin])
+	compile := os.exec([v_bin, '${bad_src}', '-b', 'c', '-o', bad_bin])
 	assert compile.exit_code != 0, compile.output
 	assert compile.output.contains('generic type name `T` is not mentioned in fn `broken[U]`'), compile.output
 	assert compile.output.contains('unknown struct `T`'), compile.output
 }
 
 fn test_generic_array_suppression_keeps_unrelated_unknown_type_errors() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	src := 'struct Example[T] {}
 
 fn main() {
@@ -7407,7 +7407,7 @@ fn main() {
 	bad_src := '${tmp_test_path('generic_array_unrelated_unknown_type')}.v'
 	os.write_file(bad_src, src) or { panic(err) }
 	bad_bin := tmp_test_path('generic_array_unrelated_unknown_type')
-	compile := os.exec([v3_bin, '${bad_src}', '-b', 'c', '-o', bad_bin])
+	compile := os.exec([v_bin, '${bad_src}', '-b', 'c', '-o', bad_bin])
 	assert compile.exit_code != 0, compile.output
 	unknown_lines :=
 		compile.output.split_into_lines().filter(it.contains('error: unknown type `T`'))
@@ -7417,8 +7417,8 @@ fn main() {
 }
 
 fn test_recursive_str_provenance_and_storage_mutation_rejections() {
-	v3_bin := build_v3()
-	run_bad_file_batch(v3_bin, 'recursive_str_provenance_and_storage_mutation_rejections', [
+	v_bin := build_v3()
+	run_bad_file_batch(v_bin, 'recursive_str_provenance_and_storage_mutation_rejections', [
 		ReviewRejection{'recursive_str_helper_return_alias', 'struct ReturnedAliasItem {}
 
 fn same(item ReturnedAliasItem) ReturnedAliasItem {
@@ -7890,9 +7890,9 @@ fn (item ReversedAssignmentItem) str() string {
 }
 
 fn test_recursive_str_progress_and_inactive_paths() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	// Keep the compile-only cases in main, where recursive str calls are checked.
-	run_good_module_batch_with_main_files(v3_bin, 'recursive_str_progress_and_inactive_paths', [
+	run_good_module_batch_with_main_files(v_bin, 'recursive_str_progress_and_inactive_paths', [
 		ReviewRuntimeCase{'recursive_str_progressed_invoked_helper_call', 'struct Item {
 mut:
 	remaining int
@@ -8684,11 +8684,11 @@ fn (item NoreturnBranchItem) str() string {
 }
 
 fn test_unbacked_enum_field_keeps_integer_overflow_diagnostic() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 }
 
 fn test_diagnostic_footer_uses_deduplicated_error_count() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	mut source := ''
 	for index in 0 .. 15 {
 		source += 'fn broken_${index}[U](value T) {
@@ -8702,7 +8702,7 @@ fn test_diagnostic_footer_uses_deduplicated_error_count() {
 	bad_src := '${tmp_test_path('deduplicated_error_footer')}.v'
 	os.write_file(bad_src, source) or { panic(err) }
 	bad_bin := tmp_test_path('deduplicated_error_footer')
-	compile := os.exec([v3_bin, '${bad_src}', '-b', 'c', '-o', bad_bin])
+	compile := os.exec([v_bin, '${bad_src}', '-b', 'c', '-o', bad_bin])
 	assert compile.exit_code != 0, compile.output
 	assert compile.output.count('generic type name `T` is not mentioned in fn') == 15, compile.output
 	assert !compile.output.contains('unknown struct `T`'), compile.output
@@ -8710,7 +8710,7 @@ fn test_diagnostic_footer_uses_deduplicated_error_count() {
 }
 
 fn test_parameter_redefinition_suppresses_only_malformed_call_unused_notice() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	src := 'fn broken(value int, value string) {
 	same_function_unused := 1
 }
@@ -8732,7 +8732,7 @@ fn main() {}
 	bad_src := '${tmp_test_path('parameter_redefinition_notices')}.vv'
 	os.write_file(bad_src, src) or { panic(err) }
 	bad_bin := tmp_test_path('parameter_redefinition_notices')
-	compile := os.exec([v3_bin, '-checker-fixture', bad_src, '-b', 'c', '-o', bad_bin])
+	compile := os.exec([v_bin, '-checker-fixture', bad_src, '-b', 'c', '-o', bad_bin])
 	assert compile.exit_code != 0, compile.output
 	for line in [1, 9] {
 		assert compile.output.split_into_lines().any(it.contains('.vv:${line}:')
@@ -8881,7 +8881,7 @@ fn (tree Tree[T]) delete[T](value T) Tree[T] {
 }
 
 fn test_template_include_diagnostics_use_partial_source() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	root := '${tmp_test_path('template_include_diagnostic_source')}_project'
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -8904,7 +8904,7 @@ partial last
 ')
 	output := tmp_test_path('template_include_diagnostic_source')
 	compile :=
-		os.exec([v3_bin, os.join_path(root, 'main.v'), '-b', 'c', '-o', output])
+		os.exec([v_bin, os.join_path(root, 'main.v'), '-b', 'c', '-o', output])
 	assert compile.exit_code != 0, compile.output
 	assert compile.output.contains('partial.txt:2:3: error: undefined ident: `missing_from_partial`'), compile.output
 	assert compile.output.contains('called from ') && compile.output.contains('${os.path_separator}main.v:4:2'), compile.output
@@ -8912,7 +8912,7 @@ partial last
 }
 
 fn test_template_import_diagnostics_preserve_each_line() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	root := '${tmp_test_path('template_import_diagnostic_lines')}_project'
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -8931,7 +8931,7 @@ middle
 ')
 	output := tmp_test_path('template_import_diagnostic_lines')
 	compile :=
-		os.exec([v3_bin, os.join_path(root, 'main.v'), '-b', 'c', '-o', output])
+		os.exec([v_bin, os.join_path(root, 'main.v'), '-b', 'c', '-o', output])
 	assert compile.exit_code != 0, compile.output
 	assert compile.output.count('invalid expression: unexpected keyword `import`') == 2, compile.output
 	assert compile.output.count('expression does not return a value (veb action: main__main)') == 2, compile.output
@@ -8941,8 +8941,8 @@ middle
 }
 
 fn test_template_css_import_is_emitted_literally() {
-	v3_bin := build_v3()
-	out := run_good_project(v3_bin, 'template_css_import', {
+	v_bin := build_v3()
+	out := run_good_project(v_bin, 'template_css_import', {
 		'main.v':     "module main
 
 fn main() {
@@ -8962,7 +8962,7 @@ body { color: red; }
 }
 
 fn test_user_c_string_function_is_not_inferred_unsafe() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	src_path := '${tmp_test_path('user_c_strlen_not_unsafe')}.v'
 	bin_path := tmp_test_path('user_c_strlen_not_unsafe')
 	os.write_file(src_path, "fn C.strlen(charptr) uint
@@ -8975,14 +8975,14 @@ fn main() {
 		panic(err)
 	}
 	compile :=
-		os.exec([v3_bin, src_path, '-b', 'c', '-o', bin_path])
+		os.exec([v_bin, src_path, '-b', 'c', '-o', bin_path])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('must be called from an `unsafe` block'), compile.output
 }
 
 fn test_recursive_str_preserves_qualified_helper_args_and_slot_replacements() {
-	v3_bin := build_v3()
-	run_bad_project(v3_bin, 'recursive_str_qualified_helper_args', {
+	v_bin := build_v3()
+	run_bad_project(v_bin, 'recursive_str_qualified_helper_args', {
 		'v.mod':             "Module { name: 'recursive_str_qualified_helper_args' }\n"
 		'helpers/helpers.v': 'module helpers\n\npub interface Stringer {\n\tstr() string\n}\n\npub fn render(value Stringer) string {\n\treturn value.str()\n}\n'
 		'main.v':            'module main\n\nimport helpers\n\nstruct Item {}\n\nfn (item Item) str() string {\n\treturn helpers.render(item)\n}\n\nfn main() {}\n'
@@ -8990,8 +8990,8 @@ fn test_recursive_str_preserves_qualified_helper_args_and_slot_replacements() {
 }
 
 fn test_map_alias_initialization_and_control_flow_rejections() {
-	v3_bin := build_v3()
-	run_bad_module_batch(v3_bin, 'map_alias_initialization_and_control_flow_rejections', [
+	v_bin := build_v3()
+	run_bad_module_batch(v_bin, 'map_alias_initialization_and_control_flow_rejections', [
 		ReviewRejection{'map_rebind_clears_unsafe_alias', 'fn main() {
 	mut original := {
 		"value": 1
@@ -9258,8 +9258,8 @@ fn main() {
 }
 
 fn test_recursive_str_formatting_and_bound_method_rejections() {
-	v3_bin := build_v3()
-	run_bad_module_batch(v3_bin, 'recursive_str_formatting_and_bound_method_rejections', [
+	v_bin := build_v3()
+	run_bad_module_batch(v_bin, 'recursive_str_formatting_and_bound_method_rejections', [
 		ReviewRejection{
 			name:     'recursive_str_print_receiver'
 			source:   'struct Item {}
@@ -9458,7 +9458,7 @@ fn main() {
 }
 
 fn test_recursive_str_dump_formatting_runs() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	source := 'struct Item {}
 
 fn (item Item) str() string {
@@ -9470,9 +9470,9 @@ fn main() {
 	_ = Item{}.str()
 }
 '
-	out := run_good_with_flags(v3_bin, 'recursive_str_dump_nop_dump', '-d nop_dump', source)
+	out := run_good_with_flags(v_bin, 'recursive_str_dump_nop_dump', '-d nop_dump', source)
 	assert out == ''
-	progressed_out := run_good(v3_bin, 'recursive_str_dump_progressed_receiver', 'struct Item {
+	progressed_out := run_good(v_bin, 'recursive_str_dump_progressed_receiver', 'struct Item {
 mut:
 	remaining int
 }
@@ -9497,8 +9497,8 @@ fn main() {
 }
 
 fn test_return_control_expression_forwards_matching_result() {
-	v3_bin := build_v3()
-	out := run_good(v3_bin, 'return_control_expression_result_forward', "fn bytes(ok bool) ![]u8 {
+	v_bin := build_v3()
+	out := run_good(v_bin, 'return_control_expression_result_forward', "fn bytes(ok bool) ![]u8 {
 	if !ok {
 		return error('bad')
 	}
@@ -9527,22 +9527,22 @@ fn main() {
 }
 
 fn test_top_level_statements_with_postinclude_generate_main() {
-	v3_bin := build_v3()
-	out := run_good(v3_bin, 'top_level_postinclude_main', '#postinclude <limits.h>\n\n@[export: "v3_exported_helper"]\nfn exported_helper() {}\n\nprintln("ok")\n')
+	v_bin := build_v3()
+	out := run_good(v_bin, 'top_level_postinclude_main', '#postinclude <limits.h>\n\n@[export: "v_exported_helper"]\nfn exported_helper() {}\n\nprintln("ok")\n')
 	assert out == 'ok'
 }
 
 fn test_warning_free_compilation() {
-	v3_bin := build_v3()
-	run_good_main_batch(v3_bin, 'warning_free_compilation', [
+	v_bin := build_v3()
+	run_good_main_batch(v_bin, 'warning_free_compilation', [
 		ReviewRuntimeCase{'comptime_define_if_warning', 'fn main() {\n\tif \$d("enabled", true) {\n\t\tprintln("ok")\n\t}\n}\n', 'ok'},
 		ReviewRuntimeCase{'pointer_map_assignment_warning', 'struct Item {}\n\nfn main() {\n\tmut items := map[string]&Item{}\n\titems["one"] = &Item{}\n\tprintln(items.len)\n}\n', '1'},
 	], map[string]string{}, '-W')
 }
 
 fn test_params_struct_fields_use_callback_and_userdata_compatibility() {
-	v3_bin := build_v3()
-	out := run_good(v3_bin, 'params_struct_callback_userdata_compatibility', 'type Callback = fn (voidptr)
+	v_bin := build_v3()
+	out := run_good(v_bin, 'params_struct_callback_userdata_compatibility', 'type Callback = fn (voidptr)
 
 @[params]
 struct Config {
@@ -9571,8 +9571,8 @@ println(app.called)
 }
 
 fn test_imported_generic_closure_preserves_main_embedded_context_type() {
-	v3_bin := build_v3()
-	out := run_good_project(v3_bin, 'imported_generic_closure_main_embedded_context', {
+	v_bin := build_v3()
+	out := run_good_project(v_bin, 'imported_generic_closure_main_embedded_context', {
 		'v.mod':                 "Module { name: 'imported_generic_closure_main_embedded_context' }\n"
 		'ctxhelper/ctxhelper.v': 'module ctxhelper
 
@@ -9617,7 +9617,7 @@ fn main() {
 }
 
 fn test_inline_helpers_keep_callable_symbols_in_cached_and_uncached_builds() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	files := {
 		'v.mod':           'Module { name: "inline_symbols" }'
 		'helper/helper.v': 'module helper
@@ -9646,11 +9646,11 @@ fn main() {
 }
 '
 	}
-	assert run_good_project_with_flags(v3_bin, 'inline_uncached', '-nocache', files, 'main.v') == 'ok'
-	assert run_good_cached_project(v3_bin, 'inline_cached', files, 'main.v') == 'ok'
+	assert run_good_project_with_flags(v_bin, 'inline_uncached', '-nocache', files, 'main.v') == 'ok'
+	assert run_good_cached_project(v_bin, 'inline_cached', files, 'main.v') == 'ok'
 	root := '${tmp_test_path('inline_cached')}_project'
 	warm_bin := tmp_test_path('inline_cached_warm')
-	warm := os.exec([v3_bin, os.join_path(root, 'main.v'), '-o', warm_bin])
+	warm := os.exec([v_bin, os.join_path(root, 'main.v'), '-o', warm_bin])
 	assert warm.exit_code == 0, warm.output
 	run := os.exec([warm_bin])
 	assert run.exit_code == 0, run.output
@@ -9658,8 +9658,8 @@ fn main() {
 }
 
 fn test_global_beats_unrelated_same_named_const() {
-	v3_bin := build_v3()
-	out := run_good_project_with_flags(v3_bin, 'imported_global_const_collision', '-enable-globals', {
+	v_bin := build_v3()
+	out := run_good_project_with_flags(v_bin, 'imported_global_const_collision', '-enable-globals', {
 		'v.mod':               "Module { name: 'imported_global_const_collision' }\n"
 		'memory/memory.v':     'module memory\n\n@[has_globals]\n__global page_size = u64(4096)\n\npub fn value() u64 {\n\treturn page_size\n}\n'
 		'unrelated/value.v':   'module unrelated\n\npub const page_size = u64(16384)\n'
@@ -9675,8 +9675,8 @@ fn test_global_beats_unrelated_same_named_const() {
 // to precede the declarator -- gcc rejects it after the parameter list with
 // "attributes should be specified before the declarator in a function definition".
 fn test_naked_attribute_precedes_the_declarator() {
-	v3_bin := build_v3()
-	c_source := gen_c(v3_bin, 'naked_attribute', '
+	v_bin := build_v3()
+	c_source := gen_c(v_bin, 'naked_attribute', '
 @[_naked]
 fn naked_body() {
 }
@@ -9699,9 +9699,9 @@ fn main() {
 // generated frame for those to live in or for its own `ret` to unwind through,
 // so either one corrupts the caller's stack. Neither may be emitted for one.
 fn test_naked_attribute_skips_profiling_and_trace_instrumentation() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	profile_path := tmp_test_path('naked_attribute_profile_out')
-	c_source := gen_c_with_flags(v3_bin, 'naked_attribute_profile', '-arch amd64 -profile ${profile_path} -trace-calls',
+	c_source := gen_c_with_flags(v_bin, 'naked_attribute_profile', '-arch amd64 -profile ${profile_path} -trace-calls',
 		'
 @[_naked]
 fn naked_fn() {
@@ -9741,9 +9741,9 @@ fn main() {
 // falls back to a source-position lookup for a specialized node); the guard
 // above must resolve it the same way, not by asking the checker directly.
 fn test_naked_attribute_skips_profiling_for_generic_specialization() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	profile_path := tmp_test_path('naked_attribute_generic_profile_out')
-	c_source := gen_c_with_flags(v3_bin, 'naked_attribute_generic_profile', '-arch amd64 -profile ${profile_path}',
+	c_source := gen_c_with_flags(v_bin, 'naked_attribute_generic_profile', '-arch amd64 -profile ${profile_path}',
 		'
 @[_naked]
 fn naked_fn[T]() {
@@ -9793,9 +9793,9 @@ fn main() {
 // `profile__v__profile_enabled = _prev_v__profile_enabled;` in `naked_fn`'s body
 // with these flags; the fixed binary does not.
 fn test_naked_attribute_resets_profiling_state_for_a_later_explicit_return() {
-	v3_bin := build_v3()
+	v_bin := build_v3()
 	profile_path := tmp_test_path('naked_attribute_explicit_return_profile_out')
-	c_source := gen_c_with_flags(v3_bin, 'naked_attribute_explicit_return_profile', '-arch amd64 -profile ${profile_path} -profile-fns builtin__memdup_noscan',
+	c_source := gen_c_with_flags(v_bin, 'naked_attribute_explicit_return_profile', '-arch amd64 -profile ${profile_path} -profile-fns builtin__memdup_noscan',
 		'
 fn profiled_fn() {
 }

@@ -179,6 +179,25 @@ fn test_attribute_schema_default_values() {
 	}
 }
 
+@[attribute]
+struct TestEmptyDefault {
+	path string = ''
+}
+
+@[TestEmptyDefault]
+fn test_empty_default_fn() {}
+
+fn test_attribute_schema_empty_string_default() {
+	mut seen := false
+	$for attr in test_empty_default_fn.attributes {
+		$if attr is TestEmptyDefault {
+			assert attr.path == ''
+			seen = true
+		}
+	}
+	assert seen
+}
+
 const schema_default_count = 21
 const schema_default_path = '/const-path'
 const schema_default_path_alias = schema_default_path

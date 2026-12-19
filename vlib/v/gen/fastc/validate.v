@@ -83,25 +83,55 @@ fn (g &Parser) expression_token(previous token.Token, previous_lit string, quali
 	}
 }
 
-// validate_nil refuses `nil` outside `unsafe`. With the real vlib it accepts the uses V3
-// accepts that FastC can recognize: `nil` as the whole value of a field declared `voidptr`
-// (`x.f = nil`, `T{f: nil}`, `T{nil}`) or of a `voidptr` argument to a function (os.Mmap.close
-// assigns `nil` to voidptr fields).
+// validate_nil refuses `nil` outside `unsafe`. It accepts the uses V3 accepts that FastC can
+// recognize: a pointer comparison or cast, the default of a function or voidptr field, `nil` as
+// the whole value of a field declared `voidptr` (`x.f = nil`, `T{f: nil}`, `T{nil}`) or of a
+// `voidptr` argument to a function (os.Mmap.close assigns `nil` to voidptr fields). Like V3, it
+// accepts any `nil` in a `.c.v` file: C interop files may pass and store `nil` as any pointer
+// outside `unsafe` (vlib/sync and vlib/time do).
 fn (g &Parser) validate_nil(tokens []FastcExpressionToken, previous token.Token, paren_depth int, bracket_depth int, brace_depth int, struct_types []u32, struct_depths []int, struct_paren_depths []int) ! {
-	if g.unsafe_depth > 0 || g.in_mono_drain {
+	if g.unsafe_depth > 0 || g.in_mono_drain || g.path.ends_with('.c.v') {
 		return
 	}
-	if g.selfhost && g.allows_nil_local_assignment && previous == .unknown && tokens.len == 0 && g.nil_ends_value(false) {
+	if g.allows_nil_local_assignment && previous == .unknown && tokens.len == 0 && g.nil_ends_value(false) {
 		return
 	}
-	if g.selfhost && g.nil_starts_pointer_comparison(previous) {
+	if g.nil_starts_pointer_comparison(previous) || g.nil_is_pointer_cast_operand(tokens, previous) {
 		return
 	}
-	if g.selfhost && g.nil_ends_value(previous in [.eq, .ne])
+	// `x == nil` and `x != nil` compare a pointer, also as an `if` condition.
+	if previous in [.eq, .ne] && g.nil_ends_comparison() {
+		return
+	}
+	// C interop files may use `nil` for any pointer, as nil_type_is_allowed accepts there.
+	if (g.path.ends_with('.c.v') || g.path.contains('.c.v:')) && g.nil_ends_value(true) {
+		return
+	}
+	if g.nil_ends_value(previous in [.eq, .ne])
 		&& g.nil_target_is_voidptr(tokens, previous, paren_depth, bracket_depth, brace_depth, struct_types, struct_depths, struct_paren_depths) {
 		return
 	}
 	return g.unsupported('`nil` outside an `unsafe` block')
+}
+
+// nil_is_pointer_cast_operand reports whether `nil` is the operand of a pointer cast, as in
+// `&u8(nil)` or `&C.FILE(nil)`.
+fn (g &Parser) nil_is_pointer_cast_operand(tokens []FastcExpressionToken, previous token.Token) bool {
+	if previous != .lpar || tokens.len < 3 || tokens.last().tok != .lpar {
+		return false
+	}
+	mut lookahead := g.s
+	if lookahead.scan() != .rpar {
+		return false
+	}
+	mut i := tokens.len - 2
+	if tokens[i].tok != .name {
+		return false
+	}
+	for i >= 2 && tokens[i - 1].tok == .dot && tokens[i - 2].tok == .name {
+		i -= 2
+	}
+	return i >= 1 && tokens[i - 1].tok in [.amp, .and]
 }
 
 // nil_starts_pointer_comparison checks the concrete operand on the right of `nil ==`/`!=`.
@@ -277,6 +307,15 @@ fn (g &Parser) nil_field_is_allowed(field &FastcStructField) bool {
 		|| (field.typ != flat.source_type_voidptr && g.nil_type_is_allowed(field.typ)))
 }
 
+// nil_field_default_is_allowed reports whether a field's declared default may be a bare `nil`.
+// Besides the fields that accept a `nil` assignment, V3 accepts `nil` as the default of a
+// fn-typed field, also through a fn type alias (`cb InspectorFn = nil`), but not an assignment.
+fn (g &Parser) nil_field_default_is_allowed(field &FastcStructField) bool {
+	return g.nil_field_is_allowed(field) || field.is_function
+		|| g.fn_alias_return_types.contains(flat.source_type_name(field.typ))
+		|| g.is_function_value_type(field.typ)
+}
+
 // nil_argument_is_voidptr reports whether the argument being read goes to a `voidptr` parameter
 // of a non-generic function, called by its name or through an imported module (`util.f(`).
 // FastC also stores fn-typed parameters as `voidptr`; V3 accepts a `nil` argument for those as
@@ -320,6 +359,14 @@ fn (g &Parser) nil_argument_is_voidptr(tokens []FastcExpressionToken) bool {
 
 // nil_ends_value reports whether the current `nil` is a whole value: the next token closes it or
 // ends the statement, so no operator applies to it.
+// nil_ends_comparison reports whether `nil` ends the right operand of a comparison.
+fn (g &Parser) nil_ends_comparison() bool {
+	mut lookahead := g.s
+	next := lookahead.scan()
+	return next == .lcbr || (next == .semicolon && !g.semicolon_continues_expression())
+		|| g.nil_ends_value(true)
+}
+
 fn (g &Parser) nil_ends_value(allow_boolean bool) bool {
 	mut lookahead := g.s
 	mut next := lookahead.scan()

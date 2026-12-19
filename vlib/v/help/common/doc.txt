@@ -6,6 +6,8 @@ Usage:
 Examples:
   v doc os
   v doc os File
+  v doc os File.read
+  v doc os path_separator
   v doc -no-color os
   v doc -o math.html math
   v doc -m -f html vlib/
@@ -14,6 +16,18 @@ Examples:
   Generates the documentation of a given MODULE, DIRECTORY, or FILE
   and prints or saves them to its desired format: HTML, JSON,
   TEXT, ANSI or Markdown.
+
+  The optional symbol name selects a declaration, including a constant or method.
+  Use File.read to select one receiver or read to match methods across receivers.
+  An unknown symbol produces an error and a nonzero exit status.
+
+  In HTML output, highlight a block in a doc comment with `::: note`, `::: tip`,
+  `::: warning`, `::: info` or `::: danger`. An optional title follows the kind.
+  Close the block with `:::` on its own line.
+
+  // ::: tip Example
+  // Use `v doc os` to browse the os module.
+  // :::
 
 Options:
   -all            Includes private and public functions/methods/structs/consts/enums.

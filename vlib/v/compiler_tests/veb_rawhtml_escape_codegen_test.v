@@ -8,7 +8,7 @@ import v.tempname
 // arg must therefore stay the caller's own alias rather than merging into veb's `RawHtml`
 // specialization.
 fn test_filter_html_only_trusts_veb_rawhtml() {
-	root := os.join_path(os.vtmp_dir(), 'v3_rawhtml_escape_${tempname.unique_token()}_project')
+	root := os.join_path(os.vtmp_dir(), 'v_rawhtml_escape_${tempname.unique_token()}_project')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'rawesc' }\n") or { panic(err) }

@@ -37,14 +37,14 @@ mut:
 struct WaitGroupThreadArgs {
 mut:
 	wg             &WaitGroup
-	f              fn () = unsafe { nil }
+	f              fn () = nil
 	prealloc_scope voidptr
 }
 
 fn new_waitgroup_thread_args(wg &WaitGroup, f fn ()) &WaitGroupThreadArgs {
 	// Keep the wait group and captured callback context visible to tracing collectors.
 	mut args := unsafe { &WaitGroupThreadArgs(vcalloc(int(sizeof(WaitGroupThreadArgs)))) }
-	if args == unsafe { nil } {
+	if args == nil {
 		panic('could not allocate waitgroup thread arguments')
 	}
 	args.wg = wg
@@ -92,6 +92,13 @@ pub fn (mut wg WaitGroup) add(delta int) {
 			racerelease(wg)
 		}
 		racedisable()
+	}
+	$if vrace ? {
+		if delta < 0 {
+			vrace_release(&wg.state)
+		}
+	}
+	$if race ? {
 		first_add := wg.add_state(delta) or {
 			// A recovered panic must not leave the race detector disabled for this thread.
 			raceenable()
@@ -154,6 +161,9 @@ pub fn (mut wg WaitGroup) wait() {
 				raceenable()
 				raceacquire(wg)
 			}
+			$if vrace ? {
+				vrace_acquire(&wg.state)
+			}
 			return
 		}
 		if C.atomic_compare_exchange_weak_u64(voidptr(&wg.state), voidptr(&state), state + 1) {
@@ -177,6 +187,9 @@ pub fn (mut wg WaitGroup) wait() {
 			$if race ? {
 				raceenable()
 				raceacquire(wg)
+			}
+			$if vrace ? {
+				vrace_acquire(&wg.state)
 			}
 			return
 		}

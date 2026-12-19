@@ -62,7 +62,7 @@ pub fn (d Dec32) get_string_32(neg bool, i_n_digit int, i_pad_digit int) string 
 
 	buffer_len := out_len + 7 + fw_zeros
 	mut buf := []u8{len: buffer_len}
-	unsafe { buf.flags |= .noslices }
+	buf.flags |= .noslices
 	defer { unsafe { buf.free() } }
 	mut i := 0
 

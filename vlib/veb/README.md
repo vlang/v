@@ -439,8 +439,9 @@ You are also able to access any formdata or files that were sent
 with the request with the fields `.form` and `.files` respectively.
 
 For routes without URL parameters, arguments after `ctx` are populated by name from
-GET query values or POST form values. This also works for the `index` route at `/`.
-Missing values become empty strings, or zero values after conversion to integer or `bool`.
+the request: form values for POST, PUT and PATCH, and query values for the other
+methods. This also works for the `index` route at `/`. A missing string value is an
+empty string; a missing or unparsable `int` or `bool` is answered with a 400.
 
 ```v ignore
 @['/forms'; post]
@@ -748,6 +749,9 @@ When enabled, veb will serve compressed versions of your static files to clients
 support compression, reducing bandwidth usage and improving load times. Zstd is preferred
 over gzip when the client supports both.
 
+Cache entries become available only after writing finishes; in-flight downloads keep
+reading the previous complete entry while it is replaced.
+
 **How it works:**
 
 Static sidecars and generated compressed files honor case insensitive `Accept-Encoding` offers,
@@ -759,10 +763,14 @@ coding is refused or no header is sent, veb serves the original file.
 2. **Lazy compression cache**: Files smaller than the threshold are automatically compressed
    on first request and cached under `os.cache_dir()/veb/static_compression/`
    (zstd preferred when the client supports it). The source directory stays unchanged.
-3. **Cache validation**: If the original file is modified, the compressed cache is
-   automatically regenerated on the next request.
+3. **Cache validation**: Generated cache entries track the original file's size and modification
+   time. A change to either regenerates the compressed cache on the next request, including when
+   an older version of the original file is restored.
 4. **Streaming for large files**: Files larger than the threshold are served uncompressed in
    streaming mode (unless a manual `.zst` or `.gz` file exists).
+
+If the cache directory cannot be created or written, the compressed response is served
+from memory without caching it.
 
 **Example:**
 
@@ -1019,6 +1027,66 @@ Controller dispatch and nested use of a busy writer slot keep the allocating pat
 Other memory modes, including `-gc none`, `-prealloc`, autofree and ownership mode,
 keep the response-body copying path.
 
+## Request teardown
+
+`before_request` and `teardown_request` bracket a routed request: the first runs before
+the global middleware, the second once, at the end of dispatch, however the request ends -
+a normal return, a response a middleware sent, a 404, a 405, a panicking handler, a
+deferred `Context.after()`. Without it the same cleanup belongs in the after-middleware,
+the halting middleware, `not_found`, `server_error` and the deferred callback.
+
+Use it for what is cheap to hold and must be released anyway: a scratch file or
+directory, a buffer written out once at the end, a handle opened deep in the handler.
+Not for a connection pool or an HTTP client: the teardown runs after the handler, so a
+connection would stay checked out until the response is ready. Acquire those right
+before the queries that need them and release them right after.
+
+It runs after the after-middleware and, unless the handler took the connection over,
+before the response is sent, so headers may still be adjusted; a panic in it is logged,
+not fatal. A timer callback runs after teardown. When `after` runs inline, including in
+`render_request`, the callback runs before teardown. A timer callback or a handler that
+takes over a connection must keep its own resources. Unparsable requests bypass both
+hooks. Count those with [request activity hooks](#request-activity-hooks).
+Static files, the app's and a controller's, are served inside dispatch, so they run
+both. Metrics fit: the teardown sees the status of the
+response, except for a deferred response, whose callback answers later; time the request
+from `before_request` if you need the duration.
+
+```v
+module main
+
+import time
+import veb
+
+pub struct Context {
+	veb.Context
+mut:
+	start i64
+}
+
+pub struct App {}
+
+fn (mut ctx Context) before_request() {
+	ctx.start = time.ticks()
+}
+
+// teardown_request runs once, however a routed request ends.
+fn (mut ctx Context) teardown_request() {
+	elapsed := time.ticks() - ctx.start
+	println('${ctx.req.method} ${ctx.req.url} -> ${ctx.res.status_code} in ${elapsed}ms')
+}
+
+@['/']
+fn (mut app App) index(mut ctx Context) veb.Result {
+	return ctx.text('Hello')
+}
+
+fn main() {
+	mut app := &App{}
+	veb.run[App, Context](mut app, 8080)
+}
+```
+
 ## Middleware
 
 Middleware in web development is (loosely defined) a hidden layer that sits between
@@ -1202,6 +1270,19 @@ veb will handle requests in the following order:
 3. Execute the endpoint handler on your app struct
 4. Execute global "after" middleware
 5. Execute "after" middleware that matches the requested route
+
+Static files are served between steps `1` and `2`: the main app's static
+files take precedence over controllers and routes, and the global "before"
+and "after" middleware applies to them. A "before" middleware that sends a
+response refuses the static file the same way it refuses a route.
+
+"After" middleware sees the response the handler (or static file) prepared,
+headers included, and may change or delete them. When it sends a replacement
+response instead, the replacement starts without the previous response's
+representation headers (`Content-Type`, `Content-Length`, `Content-Encoding`,
+`Content-Range`, `Accept-Ranges`, `ETag`, `Last-Modified`, `Vary`); the ones
+the middleware set before sending are kept. A response to a `HEAD` request
+keeps its `Content-Length` but never carries a body.
 
 In each step, except for step `3`, veb will evaluate the middleware in the order that
 they are registered; when you call `app.use` or `app.route_use`.
@@ -1564,9 +1645,10 @@ pub fn (app &App) login(mut ctx Context) veb.Result {
 You can also use `ctx.server_error(msg string)` to send an HTTP 500 internal server
 error with a message.
 
-If a handler panics, veb logs the panic and responds with HTTP 500 and the plain-text
+If a handler or middleware panics, veb logs the panic and responds with HTTP 500 and the plain-text
 body `Internal Server Error`. This replaces any prepared body or file response and
-its content, framing, and cache metadata. After-middleware is skipped. A connection
+its content, framing, and cache metadata. Remaining middleware is skipped, including
+after-middleware when the handler panics. Later requests continue to be served. A connection
 taken over with `ctx.takeover_conn()`, `ctx.takeover_conn_reusable()`, or
 `ctx.takeover_tls_conn()` remains under the handler's control. Recovery leaves the
 wire response to the handler.

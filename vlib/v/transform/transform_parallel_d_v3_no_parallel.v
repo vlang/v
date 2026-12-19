@@ -19,6 +19,9 @@ fn (mut _ Transformer) prepare_parallel_monomorph_scan(_ int, _ int) bool {
 	return false
 }
 
+// free_mono_batch_scratch has no arena to release: this build runs no scoped specialization batches.
+fn (mut _ Transformer) free_mono_batch_scratch() {}
+
 fn (mut _ Transformer) run_serial_scoped_monomorphize_specs(_ []PendingGenericFnSpec, mut _ GenericFnSpecBoolMap, mut _ []string) bool {
 	return false
 }
@@ -88,6 +91,7 @@ struct ReceiverSuffixIndexBuild {}
 
 // start_receiver_suffix_index builds the receiver-method suffix index at once
 // when v3 is built with the internal `v3_no_parallel` define.
+@[unsafe]
 fn (mut t Transformer) start_receiver_suffix_index() &ReceiverSuffixIndexBuild {
 	t.rebuild_receiver_method_suffix_index()
 	return unsafe { nil }

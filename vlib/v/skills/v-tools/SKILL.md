@@ -1,6 +1,6 @@
 ---
 name: v-tools
-description: The parts of the V command surface that are easy to miss - inspecting code (`v ast`, `v where`, `v mod why`), shrinking a compiler error (`v reduce`), project hygiene (`v missdoc`, `v check-md`, `v bump`, `v git-fmt-hook`), embedding binaries (`v bin2v`), shell integration (`v complete`), timing and repeating commands (`v time`, `v repeat`, `v retry`), and compiler upkeep (`v up`, `v clean`, `v env`, `v tracev`). Use when a task is about the toolchain rather than the program, when reaching for `v` by habit and a better command exists, or when asked what V can do. Does not cover writing `.vsh` scripts (see v-scripts), the language rules (see v-lang), the build and test loop (see v-workflow), or reading a project through the MCP server (see v-mcp).
+description: Use V tools to inspect code, maintain projects, and diagnose compiler problems.
 license: MIT
 ---
 
@@ -41,6 +41,20 @@ such as `unknown function: nope` needs its text passed in. The reduction lands i
 `v bug`, which opens a prefilled issue, and the report carries a minimal
 reproducer instead of the file you happened to be editing.
 
+## Prove it, don't only test it
+
+```sh
+v verify file.v                               # contracts, assertions, arithmetic
+v verify --allow-skips path/to/module          # accept partial coverage
+v verify --solver-kind cvc5 --solver cvc5 file.v
+```
+
+`v verify` proves `requires`/`ensures` contracts, assertions and scalar
+arithmetic safety with an SMT solver; it needs Z3 or cvc5 installed. It answers a
+different question from `v test`: the tests check the inputs they name, and the
+verifier checks every input the preconditions allow. Exit 3 means partial
+coverage, so read the skip list. See [v-verify](../v-verify/SKILL.md).
+
 ## Measure test coverage
 
 ```sh
@@ -77,8 +91,10 @@ v git-fmt-hook install  # format on commit
 
 `v check-md` is worth knowing about specifically: it compiles the V examples in a
 markdown file, which catches a snippet that stopped compiling long after anyone
-looked at the prose. `v missdoc` takes `-p` to include private functions and `-t`
-to include function tags.
+looked at the prose. It also runs an example that contains an `assert`, so write
+the result an example shows as an `assert`, and the check keeps it true; mark an
+example that cannot run there with `v norun`. `v missdoc` takes `-p` to include
+private functions and `-t` to include function tags.
 
 ## Embed binary files
 
@@ -119,13 +135,32 @@ question is which of two approaches is actually cheaper.
 v up                    # update V itself
 v clean                 # remove what a default build leaves behind
 v env                   # the environment variables that steer the compiler
-v tracev                # a tracing build of the compiler
 ```
+
+On Windows, `v up`, `v wipe-cache`, `v clean`, `v ls` and `v build-tools` can ask before
+stopping a running tool or program that blocks replacement. Use `--no-mcp` to skip the check.
+Use `--kill-mcp` only when you intend to stop matching processes without a prompt.
 
 `v env` is the first thing to read when the compiler or one of its tools behaves
 differently on another machine, because most of that behaviour is an environment
 variable. `v help build-c` documents the C-backend flags — `-cc`, `-glibc`,
 `-musl` — when the C toolchain itself is the thing in question.
+
+For compiler stage profiling, pass an option directly to the existing compiler:
+
+```sh
+v -v file.v
+v -show-timings file.v
+v -show-instructions file.v
+```
+
+`-v` includes a verbose parsed-source inventory. `-show-timings` prints the stage summary;
+`-show-instructions` also reports retired CPU instructions on macOS, and timings elsewhere.
+`-show-regalloc-stats` reports register allocation totals for native backends.
+With `-b arm64`, add `-v` to see per-function statistics.
+With `-b amd64`, use `-prod` to enable register allocation. AMD64 reports totals only.
+The old `v tracev` command is retired and exits with an error directing you to these options.
+They report aggregate stages, not the old detailed parser, checker, or generated-C traces.
 
 ## Other commands worth knowing
 

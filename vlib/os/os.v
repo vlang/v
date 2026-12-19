@@ -68,11 +68,15 @@ fn executable_fallback() string {
 }
 
 // cp_all will recursively copy `src` to `dst`, optionally overwriting files or dirs in `dst`.
+// On Unix, symbolic links encountered inside a directory are copied with their original
+// target text. A link passed as src is resolved before copying.
+// If the source is missing, the error includes its path.
+// On Windows, a name after `\\?\` is taken as it is: `\\?\C:\a.` is `a.`, where `C:\a.` is `a`.
 pub fn cp_all(src string, dst string, overwrite bool) ! {
-	source_path := real_path(src)
-	dest_path := real_path(dst)
+	source_path := real_path_keep_prefix(src)
+	dest_path := real_path_keep_prefix(dst)
 	if !exists(source_path) {
-		return error("Source path doesn't exist")
+		return error("Source path doesn't exist: ${src}")
 	}
 	// single file copy
 	if !is_dir(source_path) {
@@ -102,6 +106,20 @@ pub fn cp_all(src string, dst string, overwrite bool) ! {
 	for file in files {
 		sp := join_path_single(source_path, file)
 		dp := join_path_single(dest_path, file)
+		$if !windows && !js {
+			if is_link(sp) {
+				// Preserve relative and dangling targets before is_dir follows the link.
+				target := readlink(sp)!
+				if exists(dp) || is_link(dp) {
+					if !overwrite || (is_dir(dp) && !is_link(dp)) {
+						return error('Destination file path already exist')
+					}
+					rm(dp)!
+				}
+				symlink(target, dp)!
+				continue
+			}
+		}
 		if is_dir(sp) {
 			if !exists(dp) {
 				mkdir(dp)!
@@ -128,19 +146,27 @@ pub:
 // It may be used when the paths are not on the same mount/partition.
 pub fn mv_by_cp(source string, target string, opts MvParams) ! {
 	cp_all(source, target, opts.overwrite)!
-	if is_dir(source) {
-		rmdir_all(source)!
+	// What is deleted has to be what cp_all read.
+	copied := full_path_keep_prefix(source)
+	if is_dir(copied) {
+		rmdir_all(copied)!
 		return
 	}
-	rm(source)!
+	rm(copied)!
 }
 
-// mv moves files or folders from `src` to `dst`.
+// mv moves `source` into an existing directory or renames it to `target`.
+// If renaming fails, mv falls back to copying and removing the source.
 pub fn mv(source string, target string, opts MvParams) ! {
 	if !opts.overwrite && exists(target) {
 		return error('target path already exist')
 	}
-	rename(source, target) or { mv_by_cp(source, target, opts)! }
+	destination := if is_dir(target) {
+		join_path_single(target.trim_right(path_separator), file_name(source.trim_right(path_separator)))
+	} else {
+		target
+	}
+	rename(source, destination) or { mv_by_cp(source, target, opts)! }
 }
 
 // read_lines reads the file in `path` into an array of lines.
@@ -396,14 +422,19 @@ pub fn dir(path string) string {
 	if path == '' {
 		return '.'
 	}
-	pos := last_separator_index(path, path.len, backslash_separates(path))
+	bslash_separates := backslash_separates(path)
+	pos := last_separator_index(path, path.len, bslash_separates)
 	if pos == -1 {
 		return '.'
 	}
-	if pos == 0 {
+	mut end := pos
+	for end > 0 && (path[end - 1] == fslash || (bslash_separates && path[end - 1] == bslash)) {
+		end--
+	}
+	if end == 0 {
 		return path[..1]
 	}
-	return path[..pos]
+	return path[..end]
 }
 
 // base returns the last element of path.
@@ -724,7 +755,8 @@ fn executable_suffixes_for(exe_name string) []string {
 	if ext != '' && ext in executable_suffixes {
 		return ['']
 	}
-	return executable_suffixes
+	// Return a copy: callers own the array, and with -ownership they free it.
+	return executable_suffixes.clone()
 }
 
 fn find_abs_path_of_executable_in_path_env(exe_name string, env_path string) !string {
@@ -813,10 +845,46 @@ pub fn join_path(base string, dirs ...string) string {
 // platform-specific path_separator. Empty elements are ignored.
 // An absolute elem retains its root when base is empty.
 // An elem naming only the current directory remains `.`.
-@[manualfree]
+@[direct_array_access; manualfree]
 pub fn join_path_single(base string, elem string) string {
 	// TODO: deprecate this and make it `return os.join_path(base, elem)`,
 	// when freeing variadic args vs ...arr is solved in the compiler
+	//
+	// Most calls join two parts that need no change besides the separators at
+	// the end of `base` and at the start of `elem`: the result is then the rest
+	// of `base`, one separator and the rest of `elem`. One scan of the two parts
+	// decides that. Everything else takes the general way below.
+	sep := path_separator[0]
+	mut base_len := base.len
+	for base_len > 0 && (base[base_len - 1] == `/` || base[base_len - 1] == `\\`) {
+		base_len--
+	}
+	mut elem_start := 0
+	for elem_start < elem.len && (elem[elem_start] == `/` || elem[elem_start] == `\\`) {
+		elem_start++
+	}
+	mut plain := base_len > 0 && elem.len > 0
+	// `a/.` and `./b` would join to `a/./b`, which is `a/b`.
+	if base_len > 1 && base[base_len - 1] == `.` && base[base_len - 2] == sep {
+		plain = false
+	}
+	if elem_start + 1 < elem.len && elem[elem_start] == `.` && elem[elem_start + 1] == sep {
+		plain = false
+	}
+	if plain && path_part_joins_unchanged(base, 0, base_len)
+		&& path_part_joins_unchanged(elem, elem_start, elem.len) {
+		elem_len := elem.len - elem_start
+		res_len := base_len + 1 + elem_len
+		unsafe {
+			// The bytes come from the two strings, and nothing else refers to them.
+			mut res := malloc_noscan(res_len + 1)
+			vmemcpy(res, base.str, base_len)
+			res[base_len] = sep
+			vmemcpy(res + base_len + 1, elem.str + elem_start, elem_len)
+			res[res_len] = 0
+			return tos(res, res_len)
+		}
+	}
 	mut sb := strings.new_builder(base.len + elem.len + 1)
 	defer {
 		unsafe { sb.free() }
@@ -829,6 +897,29 @@ pub fn join_path_single(base string, elem string) string {
 		res = if res.len == 2 { '.' } else { res[2..] }
 	}
 	return res
+}
+
+// path_part_joins_unchanged reports whether normalize_path_in_builder leaves the
+// bytes of `path` from `start` up to `end` as they are: there is no separator of
+// the other platform among them, no two separators in a row, and no `.` between
+// two separators.
+@[direct_array_access]
+fn path_part_joins_unchanged(path string, start int, end int) bool {
+	sep := path_separator[0]
+	other := if sep == `/` { `\\` } else { `/` }
+	for i := start; i < end; i++ {
+		c := path[i]
+		if c == other {
+			return false
+		}
+		if c == sep && i + 1 < end {
+			next := path[i + 1]
+			if next == sep || (next == `.` && i + 2 < end && path[i + 2] == sep) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 @[manualfree]
@@ -873,6 +964,10 @@ fn append_path_component(mut sb strings.Builder, component string) {
 	sb.write_string(component)
 }
 
+// normalize_path_in_builder rewrites the separators of the other platform and
+// removes `//` and `/./`. path_part_joins_unchanged tells which paths it leaves
+// as they are, for the short way of join_path_single: a rule added here has to
+// be added there.
 @[direct_array_access]
 fn normalize_path_in_builder(mut sb strings.Builder) {
 	mut fs := `\\`
@@ -1301,7 +1396,15 @@ pub:
 }
 
 // mkdir_all creates all directories in `path`, allowing concurrent creation of the same directories.
+// On Windows, the drive, share or volume that `path` starts with must exist, also after a `\\?\` or
+// `\\.\` prefix. See mkdir for what `\\?\` changes. In a path that starts with a server or a prefix,
+// several separators in a row count as one, also where mkdir gives an error for them.
 pub fn mkdir_all(opath string, params MkdirParams) ! {
+	if is_unc_tag_without_share(opath) {
+		// Windows finds `\\?\UNC` as the network redirector device, so it must not count as an
+		// existing folder. mkdir returns the error for it.
+		return mkdir(opath, params)
+	}
 	if exists(opath) {
 		if is_dir(opath) {
 			return
@@ -1309,8 +1412,9 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 		return error('path `${opath}` already exists, and is not a folder')
 	}
 	other_separator := $if windows { '/' } $else { '\\' }
-	path := opath.replace(other_separator, path_separator)
-	mut p := if path.starts_with(path_separator) { path_separator } else { '' }
+	root, path := split_network_root(opath.replace(other_separator, path_separator))
+	mut p := if path.starts_with(path_separator) { root + path_separator } else { root }
+	// A path that is only a root has one empty part, which is tried, so a missing root is an error.
 	path_parts := path.trim_left(path_separator).split(path_separator)
 	for subdir in path_parts {
 		p += subdir + path_separator
@@ -1324,6 +1428,25 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 			return error_with_code('folder: ${p}, error: ${err.msg()}', err.code())
 		}
 	}
+}
+
+// split_network_root splits a Windows path that starts with two separators into the part that
+// mkdir_all does not make and the rest. The first is `\\server\share`, or the prefix and the drive,
+// share or volume after it, such as `\\?\C:` and `\\?\UNC\server\share`. It is the whole path when
+// there is no such part, as in `\\server`. After the first two, separators in a row are returned as
+// one, and none is left at the end. Every other path, and every path outside Windows, where
+// `//server` is a plain folder, is returned as it is, after an empty root.
+fn split_network_root(path string) (string, string) {
+	$if windows {
+		if path.len > 2 && starts_w_slash_slash(path) && !is_slash(path[2]) {
+			tidy := r'\\' + path.split(path_separator).filter(it != '').join(path_separator)
+			root_len := win_root_len(tidy)
+			end := if root_len > 0 { root_len } else { tidy.len }
+			return tidy[..end], tidy[end..]
+		}
+	}
+	// Without the clone, code that calls this does not compile with -autofree.
+	return '', path.clone()
 }
 
 fn create_folder_when_it_does_not_exist(path string) {
@@ -1440,7 +1563,10 @@ pub fn temp_dir() string {
 				path = 'C:/tmp'
 			}
 		}
-		path = get_long_path(path) or { path }
+		long_path := get_long_path(path) or { path.clone() }
+		// Both are copies, so the old path has no other user.
+		unsafe { path.free() }
+		path = long_path
 	}
 	$if macos {
 		// avoid /var/folders/6j/cmsk8gd90pd.... on macs
@@ -1462,7 +1588,7 @@ pub fn temp_dir() string {
 }
 
 // vtmp_dir returns the path to a folder, that is writable to V programs, *and* specific to the OS user.
-// It can be overridden by setting the env variable `VTMP`.
+// Set `VTMP` to override cache and temporary directory defaults.
 // Note: This function ensures that the returned directory exists and panics if directory creation fails.
 pub fn vtmp_dir() string {
 	mut vtmp := getenv('VTMP')
@@ -1471,15 +1597,59 @@ pub fn vtmp_dir() string {
 		return vtmp
 	}
 	uid := getuid()
-	vtmp = join_path_single(temp_dir(), 'v_${uid}')
+	$if !windows {
+		cache := vtmp_cache_path(uid)
+		if cache != '' {
+			// A read-only home or cache must not prevent compilation.
+			mkdir_all(cache, mode: 0o700) or {}
+			if is_dir(cache) && is_writable(cache) {
+				setenv('VTMP', cache, true)
+				return cache
+			}
+			// This temporary path was not returned.
+			unsafe { cache.free() }
+		}
+	}
+	tmp := temp_dir()
+	name := 'v_${uid}'
+	vtmp = join_path_single(tmp, name)
+	// Without a GC nothing else releases the parts of the joined path.
+	unsafe {
+		tmp.free()
+		name.free()
+	}
 	create_folder_when_it_does_not_exist(vtmp)
 	setenv('VTMP', vtmp, true)
 	return vtmp
 }
 
+fn vtmp_cache_path(uid int) string {
+	xdg := getenv('XDG_CACHE_HOME')
+	// The path returned by join_path_single owns a separate buffer.
+	defer { unsafe { xdg.free() } }
+	if is_abs_path(xdg) {
+		return join_path_single(xdg, 'v/tmp')
+	}
+	if uid == 0 {
+		return '/var/cache/v/tmp'
+	}
+	home := home_dir()
+	defer { unsafe { home.free() } }
+	if is_abs_path(home) && is_dir(home) {
+		return join_path_single(home, '.cache/v/tmp')
+	}
+	return ''
+}
+
 fn default_vmodules_path() string {
+	$if !windows {
+		if getuid() == 0 {
+			// root's HOME is /root; keep modules out of it
+			return '/var/lib/v/vmodules'
+		}
+	}
 	hdir := home_dir()
-	if hdir != '' {
+	if hdir != '' && is_dir(hdir) {
 		return join_path_single(hdir, '.vmodules')
 	}
 	// In some hermetic CI/sandbox environments HOME/USERPROFILE is intentionally
@@ -1487,7 +1657,7 @@ fn default_vmodules_path() string {
 	return join_path_single(vtmp_dir(), '.vmodules')
 }
 
-// vmodules_dir returns the path to a folder, where v stores its global modules.
+// vmodules_dir returns the first module path, honoring VMODULES before platform defaults.
 pub fn vmodules_dir() string {
 	paths := vmodules_paths()
 	if paths.len > 0 {
@@ -1534,14 +1704,16 @@ pub fn resource_abs_path(path string) string {
 	mut base_path := real_path(dexe)
 	vresource := getenv('V_RESOURCE_PATH')
 	if vresource.len != 0 {
+		// base_path takes ownership of vresource, and is freed below.
 		unsafe { base_path.free() }
 		base_path = vresource
+	} else {
+		unsafe { vresource.free() }
 	}
 	fp := join_path_single(base_path, path)
 	res := real_path(fp)
 	unsafe {
 		fp.free()
-		vresource.free()
 		base_path.free()
 		dexe.free()
 		exe.free()

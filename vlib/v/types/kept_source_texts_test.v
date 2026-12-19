@@ -8,7 +8,7 @@ import v.pref
 // the text it read, the checker takes that one and does not read the file: it
 // is gone from the disk here, and its text and import lines are still known.
 fn test_collect_takes_the_source_texts_the_parser_kept() {
-	root := os.join_path(os.vtmp_dir(), 'v3_types_kept_source_texts_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_types_kept_source_texts_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -38,7 +38,7 @@ fn test_collect_takes_the_source_texts_the_parser_kept() {
 
 // A file whose text the parser did not keep is read from the disk as before.
 fn test_collect_reads_the_sources_the_parser_did_not_keep() {
-	root := os.join_path(os.vtmp_dir(), 'v3_types_unkept_source_texts_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_types_unkept_source_texts_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {

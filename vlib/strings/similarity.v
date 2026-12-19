@@ -36,10 +36,20 @@ fn abs2(a int, b int) int {
 	return a - b
 }
 
-// levenshtein_distance uses the Levenshtein Distance algorithm to calculate
-// the distance between between two strings `a` and `b` (lower is closer).
+// levenshtein_distance returns the byte-wise edit distance between `a` and `b`.
 @[direct_array_access]
 pub fn levenshtein_distance(a string, b string) int {
+	// The fast paths need exact u64 operations and a working vmemcmp.
+	$if native || tinyc || clang || gcc || msvc || mingw || cplusplus {
+		return levenshtein_adaptive(a, b)
+	} $else {
+		return levenshtein_dp(a, b)
+	}
+}
+
+// Keep the scalar implementation for the evaluator and other backends.
+@[direct_array_access]
+fn levenshtein_dp(a string, b string) int {
 	if a.len == 0 {
 		return b.len
 	}
@@ -49,21 +59,23 @@ pub fn levenshtein_distance(a string, b string) int {
 	if a == b {
 		return 0
 	}
-	mut row := []int{len: a.len + 1, init: index}
-	for i := 1; i < b.len + 1; i++ {
+	columns := if a.len <= b.len { a } else { b }
+	rows := if a.len <= b.len { b } else { a }
+	mut row := []int{len: columns.len + 1, init: index}
+	for i := 1; i < rows.len + 1; i++ {
 		mut prev := i
-		for j := 1; j < a.len + 1; j++ {
+		for j := 1; j < columns.len + 1; j++ {
 			mut current := row[j - 1] // match
-			if b[i - 1] != a[j - 1] {
+			if rows[i - 1] != columns[j - 1] {
 				// insertion, substitution, deletion
 				current = min(row[j - 1] + 1, prev + 1, row[j] + 1)
 			}
 			row[j - 1] = prev
 			prev = current
 		}
-		row[a.len] = prev
+		row[columns.len] = prev
 	}
-	return row[a.len]
+	return row[columns.len]
 }
 
 // levenshtein_distance_percentage calculates string similarity as a percentage (higher is closer).
@@ -90,18 +102,17 @@ pub fn dice_coefficient(s1 string, s2 string) f32 {
 	if s1.len < 2 || s2.len < 2 {
 		return 0.0
 	}
-	a := if s1.len > s2.len { s1 } else { s2 }
-	b := if a == s1 { s2 } else { s1 }
-	mut first_bigrams := map[string]int{}
+	a := if s1.len <= s2.len { s1 } else { s2 }
+	b := if s1.len <= s2.len { s2 } else { s1 }
+	mut first_bigrams := map[u16]int{}
 	for i in 0 .. a.len - 1 {
-		bigram := a[i..i + 2]
-		q := if bigram in first_bigrams { first_bigrams[bigram] + 1 } else { 1 }
-		first_bigrams[bigram] = q
+		bigram := (u16(a[i]) << 8) | u16(a[i + 1])
+		first_bigrams[bigram]++
 	}
 	mut intersection_size := 0
 	for i in 0 .. b.len - 1 {
-		bigram := b[i..i + 2]
-		count := if bigram in first_bigrams { first_bigrams[bigram] } else { 0 }
+		bigram := (u16(b[i]) << 8) | u16(b[i + 1])
+		count := first_bigrams[bigram]
 		if count > 0 {
 			first_bigrams[bigram] = count - 1
 			intersection_size++
@@ -119,7 +130,27 @@ pub fn hamming_distance(a string, b string) int {
 	}
 	mut match_len := min2(a.len, b.len)
 	mut diff_count := abs2(a.len, b.len)
-	for i in 0 .. match_len {
+	mut i := 0
+	$if @BACKEND == 'c' {
+		// The word loop needs an optimizing C compiler to pay off; tcc's
+		// per-byte code is slow enough that it wins there too.
+		$if prod || tinyc {
+			for ; i + 8 <= match_len; i += 8 {
+				mut wa := u64(0)
+				mut wb := u64(0)
+				unsafe {
+					vmemcpy(&wa, a.str + i, 8)
+					vmemcpy(&wb, b.str + i, 8)
+				}
+				x := wa ^ wb
+				// Set bit 7 of every nonzero byte (no carry crosses a byte), move it
+				// to bit 0 and add the eight 0/1 bytes in the top byte.
+				nonzero := (((x & 0x7f7f7f7f7f7f7f7f) + 0x7f7f7f7f7f7f7f7f) | x) & 0x8080808080808080
+				diff_count += int(((nonzero >> 7) * 0x0101010101010101) >> 56)
+			}
+		}
+	}
+	for ; i < match_len; i++ {
 		if a[i] != b[i] {
 			diff_count++
 		}
@@ -212,13 +243,11 @@ pub fn jaro_similarity(a string, b string) f64 {
 // or prefixes are common.
 @[direct_array_access]
 pub fn jaro_winkler_similarity(a string, b string) f64 {
-	// Maximum of 4 characters are allowed in prefix
-	mut lmax := min2(4, min2(a.len, b.len))
+	// Length of the common prefix, up to 4 characters
+	lmax := min2(4, min2(a.len, b.len))
 	mut l := 0
-	for i in 0 .. lmax {
-		if a[i] == b[i] {
-			l++
-		}
+	for l < lmax && a[l] == b[l] {
+		l++
 	}
 	js := jaro_similarity(a, b)
 	// select a multiplier (Winkler suggested p=0.1) for the relative importance of the prefix for the word similarity

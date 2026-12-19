@@ -69,7 +69,13 @@ fn serve_mock_http_request(mut conn net.TcpConn, mut handler http.Handler) {
 	conn.set_write_timeout(2 * time.second)
 	mut reader := io.new_buffered_reader(reader: conn)
 	defer { unsafe { reader.free() } }
-	request := http.parse_request(mut reader) or { panic(err) }
+	request := http.parse_request(mut reader) or {
+		// A client can disconnect before sending a request.
+		if err is io.Eof {
+			return
+		}
+		panic(err)
+	}
 	mut response := handler.handle(request)
 	if response.status_code == 0 {
 		response.set_status(.ok)

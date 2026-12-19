@@ -355,7 +355,7 @@ fn (integer Integer) add(addend Integer) Integer {
 		digits: []u64{len: imax(integer.digits.len, addend.digits.len) + 1}
 	}
 	// Initialize the new result's private buffer before returning its immutable value.
-	unsafe { add_digit_array(integer.digits, addend.digits, mut result.digits) }
+	add_digit_array(integer.digits, addend.digits, mut result.digits)
 	return result
 }
 
@@ -369,12 +369,10 @@ fn (integer Integer) subtract(subtrahend Integer) Integer {
 		digits: []u64{len: imax(integer.digits.len, subtrahend.digits.len)}
 	}
 	// Only the newly allocated result buffer is mutated here.
-	unsafe {
-		if cmp > 0 {
-			subtract_digit_array(integer.digits, subtrahend.digits, mut result.digits)
-		} else {
-			subtract_digit_array(subtrahend.digits, integer.digits, mut result.digits)
-		}
+	if cmp > 0 {
+		subtract_digit_array(integer.digits, subtrahend.digits, mut result.digits)
+	} else {
+		subtract_digit_array(subtrahend.digits, integer.digits, mut result.digits)
 	}
 	return result
 }
@@ -397,7 +395,7 @@ pub fn (multiplicand Integer) * (multiplier Integer) Integer {
 		digits: []u64{len: multiplicand.digits.len + multiplier.digits.len}
 	}
 	// Only the newly allocated result buffer is mutated here.
-	unsafe { multiply_digit_array(multiplicand.digits, multiplier.digits, mut result.digits) }
+	multiply_digit_array(multiplicand.digits, multiplier.digits, mut result.digits)
 	return result
 }
 
@@ -741,14 +739,15 @@ pub fn (a Integer) get_bit(i u32) bool {
 	return (digit >> offset) & 1 != 0
 }
 
-// set_bit sets the bit at the given index to the given value.
+// set_bit changes a bit of the magnitude, preserving the sign unless the result is zero.
 pub fn (mut a Integer) set_bit(i u32, value bool) {
 	target_index := i / digit_bits
 	offset := i % digit_bits
 
 	if target_index >= a.digits.len {
 		if value {
-			a = one_int.left_shift(i).bitwise_or(a)
+			magnitude := one_int.left_shift(i).bitwise_or(a)
+			a = if a.signum < 0 { magnitude.neg() } else { magnitude }
 		}
 		return
 	}
@@ -759,6 +758,11 @@ pub fn (mut a Integer) set_bit(i u32, value bool) {
 		cloned[target_index] |= u64(1) << offset
 	} else {
 		cloned[target_index] &= ~(u64(1) << offset)
+		shrink_tail_zeros(mut cloned)
+		if cloned.len == 0 {
+			a = zero_int
+			return
+		}
 	}
 
 	a = Integer{
@@ -853,11 +857,13 @@ pub fn (a Integer) left_shift(amount u32) Integer {
 // right_shift returns the integer `a` shifted right by `amount` bits.
 @[direct_array_access]
 pub fn (a Integer) right_shift(amount u32) Integer {
-	if a.signum == 0 {
-		return a
-	}
-	if amount == 0 {
-		return a
+	if a.signum == 0 || amount == 0 {
+		// -autofree frees each result, so it must not share the receiver's digits.
+		$if autofree ? {
+			return a.clone()
+		} $else {
+			return a
+		}
 	}
 	normalised_amount := amount % digit_bits
 	digit_offset := int(amount / digit_bits)
@@ -890,9 +896,13 @@ pub fn (integer Integer) hex() string {
 }
 
 // radix_str returns the string representation of the integer `a` in the specified radix.
+// A radix of 0 returns '0'. It panics if `radix` is 1 or greater than 36.
 pub fn (integer Integer) radix_str(radix u32) string {
 	if integer.signum == 0 || radix == 0 {
 		return '0'
+	}
+	if radix == 1 || radix > 36 {
+		panic('math.big: Radix must be between 2 and 36 (inclusive)')
 	}
 	if radix == 10 {
 		return integer.decimal_str()

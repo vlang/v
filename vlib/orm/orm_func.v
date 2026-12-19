@@ -33,6 +33,29 @@ pub mut:
 	config                SelectConfig
 	data                  QueryData
 	where                 QueryData
+	plan                  ?&SqlQuery
+}
+
+// v_sql_plan installs a full SQL plan. When set, query execution goes through
+// PlanConnection instead of the legacy SelectConfig/QueryData path.
+fn (qb_ &QueryBuilder[T]) v_sql_plan(p &SqlQuery) &QueryBuilder[T] {
+	mut qb := unsafe { qb_ }
+	qb.plan = p
+	return qb
+}
+
+// select_rows runs the current query, preferring the full-SQL plan path when a
+// plan is installed and the connection supports it.
+fn (qb_ &QueryBuilder[T]) select_rows() ![][]Primitive {
+	qb := unsafe { qb_ }
+	if plan := qb.plan {
+		if qb.conn is PlanConnection {
+			mut pc := qb.conn as PlanConnection
+			return pc.select_plan(qb.config, plan)
+		}
+		return error('orm: full-SQL plan requires a PlanConnection (connection does not support select_plan)')
+	}
+	return qb.conn.select(qb.config, qb.data, qb.where)
 }
 
 // include loads a direct relationship when query runs. Unrequested relationships remain unloaded.
@@ -1223,7 +1246,7 @@ fn row_field_for_mapping(meta []TableField, fields []string, hydration_fields []
 
 // map_row map a row result into a struct
 fn (qb &QueryBuilder[T]) map_row(row []Primitive) !T {
-	mut instance := T{}
+	mut instance := $zero(T)
 
 	$for field in T.fields {
 		$if field.is_embed {
@@ -1586,7 +1609,7 @@ pub fn (qb_ &QueryBuilder[T]) query() ![]T {
 	}
 	qb.ensure_keys_for_includes()!
 	qb.prepare()!
-	rows := qb.conn.select(qb.config, qb.data, qb.where)!
+	rows := qb.select_rows()!
 	mut result := []T{cap: rows.len}
 	for row in rows {
 		result << qb.map_row[T](row)!
@@ -1880,7 +1903,7 @@ fn build_save_query_data[T](meta []TableField, table_name string, value T) !(Que
 			where_data.data << data.data[i]
 			continue
 		}
-		if orm_insert_only_field(meta, field_name) != none {
+		if orm_immutable_field(meta, field_name) != none {
 			continue
 		}
 		update_data.fields << field_name
@@ -1895,11 +1918,11 @@ fn build_save_query_data[T](meta []TableField, table_name string, value T) !(Que
 	return update_data, where_data
 }
 
-fn orm_insert_only_field(meta []TableField, name string) ?TableField {
+fn orm_immutable_field(meta []TableField, name string) ?TableField {
 	// Callers have already mapped V field names to their SQL column names.
 	for field in meta {
 		for attr in field.attrs {
-			if attr.name == 'immutable'
+			if attr.name in ['immutable', 'sql_insert_only']
 				&& sql_field_name(field).to_lower() == name.to_lower() {
 				return field
 			}
@@ -1910,7 +1933,7 @@ fn orm_insert_only_field(meta []TableField, name string) ?TableField {
 
 fn validate_update_fields[T](meta []TableField, fields []string) ! {
 	for name in fields {
-		if field := orm_insert_only_field(meta, name) {
+		if field := orm_immutable_field(meta, name) {
 			return error('ORM: cannot update insert-only field `${T.name}.${field.name}` (@[immutable])')
 		}
 	}
@@ -1919,7 +1942,7 @@ fn validate_update_fields[T](meta []TableField, fields []string) ! {
 fn filter_insert_only_update_fields(data QueryData, meta []TableField) QueryData {
 	mut out := QueryData{}
 	for i, name in data.fields {
-		if orm_insert_only_field(meta, name) != none {
+		if orm_immutable_field(meta, name) != none {
 			continue
 		}
 		out.fields << name
@@ -2366,12 +2389,7 @@ fn query_relation_one_optional_like[U](mut conn Connection, key Primitive, mode 
 		qb.relation_load_mode = mode
 		qb.include_paths = paths
 		primary := find_save_primary_field_name(qb.meta) or { return []U{} }
-		return qb.v_sql_where_primitive(primary, .eq, primitive_for_field[U](key, primary)).query() or {
-			if mode == .implicit {
-				return []U{}
-			}
-			return err
-		}
+		return qb.v_sql_where_primitive(primary, .eq, primitive_for_field[U](key, primary)).query()
 	} $else {
 		return []U{}
 	}
@@ -2790,7 +2808,7 @@ pub fn update_many[T](mut conn Connection, values []T, key_field string, field_n
 		if field == key_name {
 			key_index = i
 		} else if (selected_fields.len == 0 || field in selected_fields)
-			&& orm_insert_only_field(qb.meta, field) == none {
+			&& orm_immutable_field(qb.meta, field) == none {
 			value_fields << field
 			value_indexes << i
 		}
@@ -2917,7 +2935,7 @@ fn canonical_include_path[T](path []string) ![]string {
 	if !meta.any(it.name == relation) {
 		return error('include: field `${path[0]}` does not exist on `${table.name}`')
 	}
-	empty := T{}
+	empty := $zero(T)
 	$for field in T.fields {
 		if field.name == relation && !field.is_embed {
 			mut children := []string{}

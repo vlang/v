@@ -23,6 +23,14 @@ fn C.CreateSymbolicLinkW(&u16, &u16, u32) i32
 // See https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createhardlinkw
 fn C.CreateHardLinkW(&u16, &u16, &C.SECURITY_ATTRIBUTES) i32
 
+// See https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw
+// The V name is private, so a program may declare `C.MoveFileExW` with its own signature.
+@[c: 'MoveFileExW']
+fn C.v_os_move_file_ex_w(&u16, &u16, u32) i32
+
+// MOVEFILE_REPLACE_EXISTING lets `MoveFileExW` replace a file that already has the new name.
+const movefile_replace_existing = u32(1)
+
 // See https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getshortpathnamew
 fn C.GetShortPathNameW(&u16, &u16, u32) u32
 
@@ -276,6 +284,170 @@ fn remove_directory_windows(path string, wpath &u16) ! {
 	}
 }
 
+// See https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew
+fn C.DeleteFileW(&u16) bool
+
+// windows_max_path is the legacy Windows path limit, in UTF-16 code units. The
+// CRT file APIs (`_wremove`, `_wopen`, ...) refuse longer paths, and so do the
+// Win32 file APIs, unless the path uses the extended-length (`\\?\`) form or
+// long paths are enabled in the OS.
+const windows_max_path = 260
+
+// win32_reserved_device_component reports whether a path component is a
+// reserved Win32 device name, with or without an extension (`NUL`, `nul`,
+// `NUL.txt`, `COM1`). Ordinary Win32 paths resolve these names to devices in
+// every directory, while the extended prefix disables that parsing and can
+// address a literal file created under that name through extended APIs.
+fn win32_reserved_device_component(part string) bool {
+	if part.len == 0 {
+		return false
+	}
+	dot := part.index('.') or { -1 }
+	mut name := if dot >= 0 { part[..dot] } else { part }
+	// ISO/IEC 8859-1 superscript digits count as COM/LPT device digits.
+	name = name.to_upper().replace('¹', '1').replace('²', '2').replace('³', '3')
+	if name == 'CON' || name == 'PRN' || name == 'AUX' || name == 'NUL' {
+		return true
+	}
+	if name.len != 4 || !(name.starts_with('COM') || name.starts_with('LPT')) {
+		return false
+	}
+	digit := name[3..4]
+	return digit >= '1' && digit <= '9'
+}
+
+// win32_path_normalization_changes_target reports whether ordinary Win32 path
+// resolution would name a different target than the extended-length (`\\?\`)
+// form. The prefix disables Win32 parsing, so using it for such a path can
+// address a different file: a component ending in a dot or space (`report.`)
+// denotes `report` after normalization, `.` and `..` are resolved, repeated
+// separators collapse, and reserved device names (`NUL`, `NUL.txt`, `COM1`)
+// denote devices. The prefixed form keeps those spellings literal. Callers
+// decline the retry when this is true, preserving the original error instead
+// of risking a wrong-target deletion.
+fn win32_path_normalization_changes_target(path string) bool {
+	parts := path.replace('/', '\\').split('\\')
+	mut start := 0
+	if path.starts_with('\\\\') {
+		// Skip the empty components produced by the UNC lead-in `\\`.
+		start = 2
+	}
+	for i in start .. parts.len {
+		part := parts[i]
+		if part == '.' || part == '..' {
+			return true
+		}
+		if part.ends_with('.') || part.ends_with(' ') {
+			return true
+		}
+		if win32_reserved_device_component(part) {
+			return true
+		}
+		if part == '' && i + 1 < parts.len {
+			// Win32 collapses repeated separators.
+			return true
+		}
+	}
+	return false
+}
+
+// windows_extended_path returns `path` with the Win32 extended-length prefix
+// (`\\?\` for drive paths, `\\?\UNC\` for UNC paths), which bypasses the
+// MAX_PATH limit even when long paths are disabled in the OS. Forward slashes
+// are spelled as backslashes, which the prefixed form requires. Already
+// extended (`\\?\`, `\\.\`) paths, paths the prefix cannot spell
+// (relative, drive-relative, rooted without a drive), and paths whose meaning
+// would change without Win32 normalization, are returned unchanged.
+fn windows_extended_path(path string) string {
+	if win32_path_normalization_changes_target(path) {
+		return path
+	}
+	normalized := path.replace('/', '\\')
+	if normalized.starts_with('\\\\?\\') || normalized.starts_with('\\\\.\\') {
+		return normalized
+	}
+	if normalized.starts_with('\\\\') {
+		return '\\\\?\\UNC\\' + normalized[2..]
+	}
+	if is_drive_rooted(normalized) {
+		return '\\\\?\\' + normalized
+	}
+	return path
+}
+
+// windows_needs_extended_path reports whether `path` is long enough that the
+// plain Windows file APIs may refuse it for reaching past MAX_PATH, while the
+// extended-length form may still resolve it with the same target. Callers use
+// it to retry an already failed operation with `windows_extended_path`, so
+// paths that work keep their exact behavior, errors and messages. Paths whose
+// meaning depends on Win32 normalization are excluded: the prefixed form would
+// address a different file.
+fn windows_needs_extended_path(path string) bool {
+	if win32_path_normalization_changes_target(path) {
+		return false
+	}
+	if path.starts_with('\\\\?\\') || path.starts_with('\\\\.\\') {
+		return false
+	}
+	if !(is_drive_rooted(path) || is_unc_path(path)) {
+		return false
+	}
+	return windows_utf16_len(path) >= windows_max_path
+}
+
+// rm_windows_extended retries the deletion of the file or directory link at
+// `path` through its Win32 extended-length form, which the CRT `_wremove`
+// used by `os.rm` cannot resolve past MAX_PATH when long paths are disabled
+// in the OS. Like `os.rm` it clears the read-only attribute first, and
+// restores it when the deletion fails. It returns whether the retry removed
+// the file or link.
+fn rm_windows_extended(path string) bool {
+	ext := windows_extended_path(path)
+	if ext == path {
+		return false
+	}
+	wext := ext.to_wide()
+	defer {
+		unsafe { free(wext) }
+	}
+	attrs := C.GetFileAttributesW(wext)
+	is_dir_link := attrs != u32(C.INVALID_FILE_ATTRIBUTES)
+		&& attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0
+		&& attrs & u32(C.FILE_ATTRIBUTE_REPARSE_POINT) != 0
+	mut changed := false
+	// The attributes of a link are its own, so clearing them never touches
+	// the target; mirror the read-only handling in `os.rm`.
+	if attrs != u32(C.INVALID_FILE_ATTRIBUTES)
+		&& (attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) == 0 || is_dir_link)
+		&& attrs & u32(C.FILE_ATTRIBUTE_READONLY) != 0 {
+		without_read_only := attrs & ~u32(C.FILE_ATTRIBUTE_READONLY)
+		new_attrs := if without_read_only == 0 {
+			u32(C.FILE_ATTRIBUTE_NORMAL)
+		} else {
+			without_read_only
+		}
+		changed = C.SetFileAttributesW(wext, new_attrs)
+	}
+	if is_dir_link {
+		// DeleteFileW refuses directory reparse points, even dangling ones;
+		// RemoveDirectoryW deletes only the link itself.
+		if !C.RemoveDirectoryW(wext) {
+			if changed {
+				C.SetFileAttributesW(wext, attrs)
+			}
+			return false
+		}
+		return true
+	}
+	if !C.DeleteFileW(wext) {
+		if changed {
+			C.SetFileAttributesW(wext, attrs)
+		}
+		return false
+	}
+	return true
+}
+
 // executable_suffixes are the extensions tried for a command name without one,
 // in the order of the default `PATHEXT` (`.COM;.EXE;.BAT;.CMD`), which is what
 // cmd.exe uses when two programs differ only by extension.
@@ -377,12 +549,9 @@ fn wide_ptr_to_string(wstr &u16) string {
 }
 
 fn looks_like_utf16le_captured_output(raw string) bool {
-	if raw.len < 2 {
+	if raw.len < 2 || raw.len % 2 != 0 {
 		return false
 	}
-	// Allow odd-length buffers: Windows text-mode translation can insert
-	// extra bytes (e.g. \r before \n), producing odd-length UTF-16LE output.
-	// In that case, just ignore the trailing byte during detection.
 	if raw[0] == 0xff && raw[1] == 0xfe {
 		return true
 	}
@@ -438,10 +607,34 @@ fn utf16_captured_output_to_string(raw string, little_endian bool) string {
 	return res
 }
 
+// Text-mode output can insert a CR before each LF byte in UTF-16LE.
+// Recover only when the entire stream then consists of non-NUL ASCII pairs.
+fn translated_utf16le_output(raw string) bool {
+	mut i := if raw.starts_with('\xff\xfe') { 2 } else { 0 }
+	mut translated := false
+	for i < raw.len {
+		if raw[i] == `\r` && i + 1 < raw.len && raw[i + 1] == `\n` {
+			translated = true
+			i++
+		}
+		if i + 1 >= raw.len || raw[i] == 0 || raw[i] >= 128 || raw[i + 1] != 0 {
+			return false
+		}
+		i += 2
+	}
+	return translated
+}
+
 @[manualfree]
 fn decode_windows_captured_output(raw string) string {
 	if raw.len == 0 {
 		return ''
+	}
+	if raw.contains('\r\n\x00') && translated_utf16le_output(raw) {
+		clean := raw.replace('\r\n', '\n')
+		result := utf16_captured_output_to_string(clean, true)
+		unsafe { clean.free() }
+		return result
 	}
 	if looks_like_utf16le_captured_output(raw) {
 		return utf16_captured_output_to_string(raw, true)
@@ -450,41 +643,8 @@ fn decode_windows_captured_output(raw string) string {
 		return utf16_captured_output_to_string(raw, false)
 	}
 	if validate.utf8_string(raw) {
-		// Check for embedded null bytes, which suggest this is actually UTF-16
-		// that wasn't detected (e.g. due to text-mode \r\n translation corrupting
-		// the byte alignment). Strip null bytes as a recovery heuristic.
-		mut has_null := false
-		for i in 0 .. raw.len {
-			if raw[i] == 0 {
-				has_null = true
-				break
-			}
-		}
-		if !has_null {
-			return raw
-		}
-		mut nulls := 0
-		for i in 0 .. raw.len {
-			if raw[i] == 0 {
-				nulls++
-			}
-		}
-		if nulls * 4 < raw.len {
-			return raw
-		}
-		// Contains many null bytes - likely corrupted UTF-16LE.
-		// Strip null bytes and normalize \r\n to \n (text-mode artifacts).
-		mut cleaned := strings.new_builder(raw.len)
-		for i in 0 .. raw.len {
-			if raw[i] == 0 {
-				continue
-			}
-			if raw[i] == 0x0D && i + 1 < raw.len && raw[i + 1] == 0x0A {
-				continue
-			}
-			cleaned.write_u8(raw[i])
-		}
-		return cleaned.str()
+		// NUL delimiters are valid in UTF-8, including output containing CRLF.
+		return raw
 	}
 	mut wide := raw.to_wide(from_ansi: true)
 	if isnil(wide) {
@@ -512,6 +672,8 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 	}
 	mut find_file_data := Win32finddata{}
 	wpattern := pattern.replace('/', '\\').to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wpattern) } }
 	h_find_files := C.FindFirstFile(wpattern, voidptr(&find_file_data))
 
 	defer {
@@ -650,10 +812,28 @@ pub fn ls(path string) ![]string {
 			code)
 	}
 	// we need to add files to path eg. c:\windows\*.dll or :\windows\*
-	path_files := '${path}\\*'
+	mut path_files := '${path}\\*'
 	// NOTE:TODO: once we have a way to convert utf16 wide character to utf8
 	// we should use FindFirstFileW and FindNextFileW
-	h_find_files := C.FindFirstFile(path_files.to_wide(), voidptr(&find_file_data))
+	w_path_files := path_files.to_wide()
+	mut extended_pattern := unsafe { &u16(nil) }
+	defer {
+		// FindFirstFile borrows both buffers. Preserve GetLastError until the failure check.
+		unsafe { free(w_path_files) }
+		if !isnil(extended_pattern) {
+			unsafe { free(extended_pattern) }
+		}
+	}
+	mut h_find_files := C.FindFirstFile(w_path_files, voidptr(&find_file_data))
+	// Measure the actual search pattern: `path` plus `\*` can reach past
+	// MAX_PATH while `path` alone stays below it (258/259-unit dirs).
+	if h_find_files == invalid_handle_value && windows_needs_extended_path(path_files) {
+		// Retry through the extended-length form, which plain Win32 calls
+		// cannot resolve past MAX_PATH when long paths are disabled in the OS.
+		path_files = windows_extended_path(path) + '\\*'
+		extended_pattern = path_files.to_wide()
+		h_find_files = C.FindFirstFile(extended_pattern, voidptr(&find_file_data))
+	}
 	// Handle cases where files cannot be opened. for example:"System Volume Information"
 	if h_find_files == invalid_handle_value {
 		error_num := int(C.GetLastError())
@@ -1100,12 +1280,25 @@ fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 }
 
 // mkdir creates a new directory with the specified path.
+// After `\\?\` Windows takes every name as it is: `\\?\C:\a.` makes `a.`, where `C:\a.` makes `a`,
+// and `..` or a doubled separator between names is an error. A `/` in such a path still counts
+// as `\`.
 pub fn mkdir(path string, params MkdirParams) ! {
 	if path == '.' {
 		return
 	}
-	apath := real_path(path)
-	if !C.CreateDirectory(apath.to_wide(), 0) {
+	// real_path drops a device prefix, and the rest can name another directory. `/` is replaced as
+	// in exists and is_dir, so that they find the directory that is made here.
+	apath := if has_device_prefix(path) { path.replace('/', '\\') } else { real_path(path) }
+	if is_unc_tag_without_share(apath) {
+		// There is no folder to make, so CreateDirectoryW is not asked: ERROR_BAD_PATHNAME.
+		return error_with_code('mkdir failed for "${apath}", because it names no share: ' +
+			get_error_msg(161), 161)
+	}
+	w_apath := apath.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_apath) } }
+	if !C.CreateDirectory(w_apath, 0) {
 		// Read the code before the concatenation below allocates, or the message
 		// can name an error that never happened. See native_glob_pattern.
 		error_num := int(C.GetLastError())
@@ -1331,6 +1524,10 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	}
 
 	mut command_line_ptr := command_line_text.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here. The pointer above
+	// may move to the expanded copy, so the free uses this copy of it.
+	command_line_wide := command_line_ptr
+	defer { unsafe { free(command_line_wide) } }
 	mut expanded_command_line := [32768]u16{}
 	if expand_environment {
 		C.ExpandEnvironmentStringsW(command_line_ptr, voidptr(&expanded_command_line), 32768)
@@ -1340,6 +1537,9 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	if application_name != '' {
 		application_name_ptr = application_name.to_wide()
 	}
+	// to_wide allocates a buffer that nothing else holds, so it is freed here. Without an
+	// application name the pointer stays nil, and `free` returns at once for nil.
+	defer { unsafe { free(application_name_ptr) } }
 	windows_avoid_long_temp_env()
 	create_process_ok := C.CreateProcessW(application_name_ptr, command_line_ptr, 0, 0, C.TRUE,
 		C.CREATE_NO_WINDOW, 0, 0, voidptr(&start_info), voidptr(&proc_info))
@@ -1398,7 +1598,13 @@ pub fn symlink(origin string, target string) ! {
 		}
 
 		flags ^= 2 // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
-		res := C.CreateSymbolicLinkW(target.to_wide(), origin.to_wide(), flags)
+		w_target := target.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(w_target) } }
+		w_origin := origin.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(w_origin) } }
+		res := C.CreateSymbolicLinkW(w_target, w_origin, flags)
 
 		// 1 = success, != 1 failure => https://stackoverflow.com/questions/33010440/createsymboliclink-on-windows-10
 		if res != 1 {
@@ -1421,7 +1627,13 @@ pub fn readlink(path string) !string {
 
 // link creates a hard link and preserves the Win32 error code on failure.
 pub fn link(origin string, target string) ! {
-	res := C.CreateHardLinkW(target.to_wide(), origin.to_wide(), unsafe { nil })
+	w_target := target.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_target) } }
+	w_origin := origin.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_origin) } }
+	res := C.CreateHardLinkW(w_target, w_origin, unsafe { nil })
 	// 1 = success, != 1 failure => https://stackoverflow.com/questions/33010440/createsymboliclink-on-windows-10
 	if res != 1 {
 		code := int(C.GetLastError())
@@ -1586,7 +1798,7 @@ fn C.GetLongPathName(short_path &u16, long_path &u16, long_path_bufsize u32) u32
 // can be the equivalent of `c:\folder\some spa ces`. On *nix, it just returns a copy of the input path.
 fn get_long_path(path string) !string {
 	if !path.contains('~') {
-		return path
+		return path.clone()
 	}
 	input_short_path := path.to_wide()
 	defer {

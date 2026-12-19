@@ -27,6 +27,13 @@ returns a 64-bit count of milliseconds since system startup, which does not wrap
 49.7 days. The Windows counter is resolved at runtime so it also works with bundled TCC
 versions whose import library does not list `GetTickCount64`.
 
+On Darwin, the `C.timeval` declarations in `time` and `os` follow the C ABI.
+`tv_sec` is `i64` and `tv_usec` is `i32`.
+
+On Windows, `Time.strftime()` converts calendar values without the C runtime's
+`gmtime` year-3000 limit, so dates such as `3001-06-28` can be formatted. The
+available format directives still depend on the platform's `strftime` implementation.
+
 ## Examples
 
 You can see the current time. [See](https://play.vlang.io/?query=c121a6dda7):

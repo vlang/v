@@ -5,5 +5,10 @@ struct Route {
 	first string = names[0]
 }
 
+@[attribute]
+struct Mask {
+	value u64 = u64(~u32(0)) + 1
+}
+
 fn main() {
 }

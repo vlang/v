@@ -23,27 +23,27 @@ pub mut:
 	params        map[string]string
 	cookies       map[string]string
 	user_agent    string  = 'v.http'
-	user_ptr      voidptr = unsafe { nil }
+	user_ptr      voidptr = nil
 	verbose       bool
 	proxy         &HttpProxy = unsafe { nil }
 	read_timeout  i64        = 30 * time.second // timeout for reading the response; applies to plain http and to direct https requests
-	write_timeout i64        = 30 * time.second // timeout for writing the request; applies to plain http (write timeouts are not enforced on the SSL write path yet)
+	write_timeout i64        = 30 * time.second // timeout for writes on HTTP/1.1 and HTTP/2 connections
 
 	validate                 bool = true // abort on an invalid certificate; false skips it, except HTTP/3 which always verifies
-	verify                   string // the path to a rootca.pem file, containing trusted CA certificate(s)
+	verify                   string // the path to a rootca.pem file, containing trusted CA certificate(s); when empty and validate is true, the OS trust store is used (with an opt-in net.mbedtls.fallback as a last resort)
 	cert                     string // the path to a cert.pem file, containing client certificate(s) for the request
 	cert_key                 string // the path to a key.pem file, containing private keys for the client certificate(s)
 	in_memory_verification   bool   // if true, verify, cert, and cert_key are read from memory, not from a file
 	allow_redirect           bool = true // whether to allow redirect
 	max_retries              int  = 5    // outer attempt limit, including the initial attempt; 0 makes one attempt without retrying
 	enable_http2             bool // opt in to HTTP/2 for HTTPS: advertise ALPN `h2, http/1.1` and use HTTP/2 if selected. HTTP/1.1 is the default. Ignored for plain http://. Progress callbacks and receive limits work on HTTP/2; on_progress fires per DATA frame payload.
-	enable_http3             bool // when true and the URL is https, use HTTP/3 (QUIC over UDP) for this request instead of the TCP-based HTTP/1.1/2 path. Requires building with `-d http3`; without it, the request fails fast rather than including the QUIC/TLS/QPACK stack in ordinary net.http builds. Opt-in only (default false) and, unlike enable_http2, never automatically probed: UDP has no fast-fail signal the way a closed TCP port does, so there is no automatic fallback to HTTP/1.1/2 if the h3 attempt fails or times out -- that decision is the caller's. Ignored for plain http://. req.cert/req.cert_key (mutual TLS) are not supported by this v1 HTTP/3 client; setting either alongside enable_http3 fails the request immediately rather than silently ignoring them. req.validate is also not honorable yet: net.quic's TLS 1.3 stack has no skip-verification mode at all (v1 limitation), so certificate validation is always enforced regardless of this flag. **req.verify is effectively REQUIRED for HTTP/3 today**: net.quic's TLS 1.3 stack has no OS/default trust-store fallback (unlike the h1/h2 ssl.SSLConn path), so leaving req.verify unset means every h3 request fails certificate verification against every real server.
+	enable_http3             bool // when true and the URL is https, use HTTP/3 (QUIC over UDP) for this request instead of the TCP-based HTTP/1.1/2 path. Requires building with `-d http3`; without it, the request fails fast rather than including the QUIC/TLS/QPACK stack in ordinary net.http builds. Opt-in only (default false) and, unlike enable_http2, never automatically probed: UDP has no fast-fail signal the way a closed TCP port does, so there is no automatic fallback to HTTP/1.1/2 if the h3 attempt fails or times out -- that decision is the caller's. Ignored for plain http://. req.cert/req.cert_key (mutual TLS) are not supported by this v1 HTTP/3 client; setting either alongside enable_http3 fails the request immediately rather than silently ignoring them. req.validate is also not honorable yet: net.quic's TLS 1.3 stack has no skip-verification mode at all (v1 limitation), so certificate validation is always enforced regardless of this flag. **req.verify is optional for HTTP/3**: when it is empty, net.quic uses the OS CA trust store; if the OS has no trust store, the request fails unless the application installed the opt-in `net.mbedtls.fallback` bundle. An explicitly configured but empty CA file is rejected.
 	disable_connection_reuse bool // opt out of the shared connection pool: open a fresh connection for this request, send `Connection: close`, and close the connection after the response (the pre-pooling behavior)
 	// callbacks to allow custom reporting code to run, while the request is running, and to implement streaming
-	on_redirect      RequestRedirectFn     = unsafe { nil }
-	on_progress      RequestProgressFn     = unsafe { nil }
-	on_progress_body RequestProgressBodyFn = unsafe { nil }
-	on_finish        RequestFinishFn       = unsafe { nil }
+	on_redirect      RequestRedirectFn     = nil
+	on_progress      RequestProgressFn     = nil
+	on_progress_body RequestProgressBodyFn = nil
+	on_finish        RequestFinishFn       = nil
 
 	stop_copying_limit   i64 = -1 // positive limits cap body bytes copied to the response. Progress callbacks continue until the full response is read
 	stop_receiving_limit i64 = -1 // after this many bytes are received, break out of the loop that reads the response, effectively stopping the request early. No more on_progress callbacks will be fired. The on_finish callback will fire.

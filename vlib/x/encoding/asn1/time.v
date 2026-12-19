@@ -138,7 +138,7 @@ fn UtcTime.decode_with_rule(bytes []u8, rule EncodingRule) !(UtcTime, int) {
 		if content_pos >= bytes.len || content_pos + length > bytes.len {
 			return error('UtcTime: truncated payload bytes')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 
 	utc := UtcTime.from_bytes(content)!
@@ -301,7 +301,7 @@ fn GeneralizedTime.decode_with_rule(bytes []u8, rule EncodingRule) !(Generalized
 		if content_pos >= bytes.len || content_pos + length > bytes.len {
 			return error('GeneralizedTime: truncated payload bytes')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 
 	gtc := GeneralizedTime.from_bytes(content)!

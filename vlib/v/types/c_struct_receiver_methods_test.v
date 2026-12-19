@@ -14,7 +14,7 @@ fn check_c_receiver_fixture(root string, flags ...string) os.Result {
 }
 
 fn test_c_receiver_extensions_keep_visibility_and_import_usage() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_extension_import_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_extension_import_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'provider'))!
 	os.mkdir_all(os.join_path(root, 'extensions'))!
 	defer { os.rmdir_all(root) or {} }
@@ -184,7 +184,7 @@ fn JS.DOMQuad.fromQuad[T](other JS.DOMQuad) T
 }
 
 fn test_c_receiver_method_lookup_keeps_module_visibility_and_ambiguity_checks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_receiver_methods_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_receiver_methods_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'left'))!
 	os.mkdir_all(os.join_path(root, 'right'))!
 	os.mkdir_all(os.join_path(root, 'facade'))!
@@ -296,7 +296,7 @@ fn main() {
 }
 
 fn test_hex_pointer_receivers_keep_local_and_imported_eligibility() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_hex_candidates_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_hex_candidates_${os.getpid()}')
 	for name in ['left', 'right'] { os.mkdir_all(os.join_path(root, name))! }
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_hex_candidates' }\n")!
@@ -394,7 +394,7 @@ fn assert_c_index_operator_errors(result os.Result) {
 }
 
 fn test_imported_c_index_operators_keep_visibility_and_import_usage() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_index_operators_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_index_operators_${os.getpid()}')
 	for name in ['provider', 'left', 'right'] { os.mkdir_all(os.join_path(root, name))! }
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_index_operators' }\n")!

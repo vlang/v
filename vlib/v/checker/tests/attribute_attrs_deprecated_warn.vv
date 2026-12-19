@@ -1,0 +1,9 @@
+struct Config {
+	value int @[json: 'v']
+}
+
+fn main() {
+	$for field in Config.fields {
+		println(field.attrs)
+	}
+}

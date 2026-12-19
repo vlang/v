@@ -43,7 +43,7 @@ fn assert_listener_accepts_after_peer_cleanup(mut listener SSLListener, port int
 fn test_accepted_connections_have_independent_native_read_timeouts() ! {
 	mut listener := new_read_timeout_test_listener()!
 	defer { listener.shutdown() or {} }
-	port := net.addr_from_socket_handle(listener.server_fd.fd).port()!
+	port := net.addr_from_socket_handle(listener.server_fd.fd)!.port()!
 	mut first := spawn accept_read_timeout_test_peer(mut listener, false)
 	mut first_client := new_ssl_conn(validate: false)!
 	defer { first_client.shutdown() or {} }
@@ -67,11 +67,17 @@ fn test_accepted_connections_have_independent_native_read_timeouts() ! {
 
 	mut data := []u8{len: 5}
 	mut first_error := 0
-	first_conn.read(mut data) or { first_error = err.code() }
-	assert first_error == C.MBEDTLS_ERR_SSL_TIMEOUT
+	first_conn.read(mut data) or {
+		first_error = err.code()
+		assert err.msg().contains('TLS code ${int(C.MBEDTLS_ERR_SSL_TIMEOUT)}')
+	}
+	assert first_error == net.err_timed_out_code
 	mut second_error := 0
-	second_conn.read(mut data) or { second_error = err.code() }
-	assert second_error == C.MBEDTLS_ERR_SSL_TIMEOUT
+	second_conn.read(mut data) or {
+		second_error = err.code()
+		assert err.msg().contains('TLS code ${int(C.MBEDTLS_ERR_SSL_TIMEOUT)}')
+	}
+	assert second_error == net.err_timed_out_code
 	// Deadline-bound reads must not leave the native configuration shortened.
 	assert C.v_mbedtls_test_active_read_timeout(&first_conn.ssl) == 120
 	assert C.v_mbedtls_test_active_read_timeout(&second_conn.ssl) == 240
@@ -106,7 +112,7 @@ fn accept_read_timeout_test_error(mut listener SSLListener, timed_accept bool) i
 fn test_accepted_setup_failure_preserves_listener_configuration() ! {
 	mut listener := new_read_timeout_test_listener()!
 	defer { listener.shutdown() or {} }
-	port := net.addr_from_socket_handle(listener.server_fd.fd).port()!
+	port := net.addr_from_socket_handle(listener.server_fd.fd)!.port()!
 	for timed_accept in [false, true] {
 		original := listener.conf
 		C.v_mbedtls_test_remove_rng(&listener.conf)
@@ -124,7 +130,7 @@ fn test_accepted_setup_failure_preserves_listener_configuration() ! {
 fn test_accepted_handshake_failure_preserves_listener_configuration() ! {
 	mut listener := new_read_timeout_test_listener()!
 	defer { listener.shutdown() or {} }
-	port := net.addr_from_socket_handle(listener.server_fd.fd).port()!
+	port := net.addr_from_socket_handle(listener.server_fd.fd)!.port()!
 	for timed_accept in [false, true] {
 		server := spawn accept_read_timeout_test_error(mut listener, timed_accept)
 		mut client := net.dial_tcp('127.0.0.1:${port}')!

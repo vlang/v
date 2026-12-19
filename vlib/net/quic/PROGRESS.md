@@ -1142,16 +1142,14 @@ next:
   branch h2 needs and h3 doesn't). `Version` gained a `v3_0` case
   (`version.v`/`response.v`) so `resp.version()` reports something
   meaningful for an h3 response instead of `.unknown`.
-  **Known v1 limitation, discovered and documented during `/vreview`**:
-  `net.quic`'s TLS 1.3 stack has no OS/default trust-store fallback at
-  all (unlike the h1/h2 `ssl.SSLConn` path) -- `req.verify` is therefore
-  effectively REQUIRED for HTTP/3 today; leaving it unset means every h3
-  request fails certificate verification against every real server. This
-  is documented prominently on `enable_http3`'s own doc comment
-  (`request.v`/`http.v`), not silently left as a surprise. Likewise,
-  `req.validate` (skip-verification) and `req.cert`/`req.cert_key`
-  (mutual TLS) are not honorable on the h3 path in v1, both also
-  documented there.
+  **Known v1 limitations, documented during `/vreview`**: `net.quic`'s
+  TLS 1.3 stack has no skip-verification mode, so `req.validate` is not
+  honorable on the h3 path; `req.cert`/`req.cert_key` (mutual TLS) are not
+  supported either. Both are documented on `enable_http3`'s own doc
+  comment (`request.v`/`http.v`). `req.verify` is optional: when it is
+  empty, `verify_certificate_chain` resolves the OS trust store, with the
+  opt-in `net.mbedtls.fallback` bundle used only when the OS has no store
+  at all. An explicitly configured but empty CA file is rejected.
 
 **Phase A adversarial-verification pass (done)**: a multi-agent Workflow (5
 independent finder lenses — rfc/concurrency/pool-lifecycle/error-edges/
