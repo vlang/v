@@ -29950,19 +29950,44 @@ fn (t &Transformer) raw_infix_operator_decl_return_type(node Node) ?u32 {
 }
 
 fn (t &Transformer) raw_return_type_for_fn_name(name string, node Node) ?u32 {
+	// A method of a generic receiver, `Generic[D].foo`, returns its receiver's type
+	// parameters unsubstituted here. A bare `D` is not the alias `main.D`.
+	receiver_params := generic_receiver_params_of_method_name(name)
 	if ret_id := t.tc.fn_ret_type_texts.type_id(name) {
 		raw_id := t.raw_call_return_type_name(t.caller_return_type_text(name, ret_id), node)
-		if t.raw_return_type_contains_alias(raw_id) { return raw_id }
+		if t.raw_return_type_contains_alias(raw_id)
+			&& !type_text_uses_any_generic_param(raw_id, receiver_params) {
+			return raw_id
+		}
 	}
 	if ret := t.tc.fn_ret_types[name] {
 		raw_type := t.raw_call_return_type_name(ret.source_type_id(), node)
-		if t.raw_return_type_contains_alias(raw_type) { return raw_type }
+		if t.raw_return_type_contains_alias(raw_type)
+			&& !type_text_uses_any_generic_param(raw_type, receiver_params) {
+			return raw_type
+		}
 	}
 	if ret_id := t.fn_ret_types.type_id(name) {
 		raw_source_id_3 := t.raw_call_return_type_name(ret_id, node)
-		if t.raw_return_type_contains_alias(raw_source_id_3) { return raw_source_id_3 }
+		if t.raw_return_type_contains_alias(raw_source_id_3)
+			&& !type_text_uses_any_generic_param(raw_source_id_3, receiver_params) {
+			return raw_source_id_3
+		}
 	}
 	return none
+}
+
+// generic_receiver_params_of_method_name returns the type parameters of the receiver
+// of a generic method template name, `D` for `Generic[D].foo`, or none.
+fn generic_receiver_params_of_method_name(name string) []u32 {
+	if !name.contains_u8(`[`) || !name.contains_u8(`.`) {
+		return []u32{}
+	}
+	syntax := source_type_syntax(source_type_id(name.all_before_last('.')))
+	if !syntax.receiver_app_valid() {
+		return []u32{}
+	}
+	return syntax.receiver_app_args().map(transform_trimmed_type_id(it))
 }
 
 // caller_return_type_text is the return type `ret` of the function `name`, written
