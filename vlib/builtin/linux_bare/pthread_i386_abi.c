@@ -5,8 +5,10 @@
 #include <errno.h>
 #include <time.h>
 
-// The runtime and the C ABI share one errno cell in a standalone build.
-extern int bf_last_errno_cell;
+// The runtime and the C ABI share one errno cell in a standalone build. The V
+// runtime declares it thread-local once freestanding threads are enabled, so
+// the C reference must be thread-local too.
+extern __thread int bf_last_errno_cell;
 
 int *__errno_location(void) {
     return &bf_last_errno_cell;
