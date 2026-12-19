@@ -1272,6 +1272,13 @@ fn (mut b Builder) register_checker_interface_inner(name_id u32) ?TypeID {
 		b.interface_types[short_name] = typ_id
 		return typ_id
 	}
+	// Register the identity before resolving fields that point back to this interface.
+	typ_id := b.m.type_store.register(Type{ kind: .struct_t })
+	b.interface_types[interface_name] = typ_id
+	b.interface_types[raw_name] = typ_id
+	b.interface_types[short_name] = typ_id
+	b.interface_type_names[typ_id] = interface_name
+	b.ssa_type_names[typ_id] = interface_name
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	mut interface_fields := []TypeID{}
 	interface_fields << ptr_i8
@@ -1282,16 +1289,11 @@ fn (mut b Builder) register_checker_interface_inner(name_id u32) ?TypeID {
 		interface_fields << b.ssa_type_from_checker_type(field.typ)
 		interface_field_names << field.name
 	}
-	typ_id := b.m.type_store.register(Type{
+	b.m.type_store.types[typ_id] = Type{
 		kind:        .struct_t
 		fields:      interface_fields
 		field_names: interface_field_names
-	})
-	b.interface_types[interface_name] = typ_id
-	b.interface_types[raw_name] = typ_id
-	b.interface_types[short_name] = typ_id
-	b.interface_type_names[typ_id] = interface_name
-	b.ssa_type_names[typ_id] = interface_name
+	}
 	return typ_id
 }
 
@@ -10772,9 +10774,17 @@ fn (mut b Builder) build_decl_assign(node flat.Node) {
 		}
 		if declared_storage_type > 0 {
 			rhs_val = b.coerce_value_for_type(rhs_val, declared_storage_type)
-			if b.is_int_type(declared_storage_type) || b.is_float_type(declared_storage_type)
-				|| b.is_pointer_type(declared_storage_type)
-				|| b.value_type(rhs_val) == declared_storage_type {
+			value_typ := b.value_type(rhs_val)
+			// A scalar declared type must not retype an aggregate value: an
+			// unresolved declared type falls back to i64, and promoting a
+			// 12-byte string to an 8-byte i64 slot corrupts the stack and makes
+			// the print path stringify the struct as an integer.
+			value_is_aggregate := value_typ > 0
+				&& b.m.type_store.types[value_typ].kind in [.struct_t, .array_t]
+			if value_typ == declared_storage_type
+				|| ((b.is_int_type(declared_storage_type)
+					|| b.is_float_type(declared_storage_type)
+					|| b.is_pointer_type(declared_storage_type)) && !value_is_aggregate) {
 				// `__map_val := make_ref()` declared as `Kind` holds the loaded
 				// `Kind`, not the `&Kind` it was initialized from.
 				rhs_type = declared_storage_type

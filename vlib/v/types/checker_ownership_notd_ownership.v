@@ -273,6 +273,11 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(_ flat.NodeId, _ OwnershipT
 	return false
 }
 
+// ownership_struct_literal_fresh_fields requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(_ flat.NodeId) []string {
+	return []string{}
+}
+
 // ownership_independent_literal requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_independent_literal(_ flat.NodeId, _ u32) bool {
 	return false
@@ -305,5 +310,10 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(_ flat.NodeId, _
 
 // ownership_independent_call_result requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_independent_call_result(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_expr_is_owned_string_range requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_expr_is_owned_string_range(_ flat.NodeId) bool {
 	return false
 }

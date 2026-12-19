@@ -14015,6 +14015,13 @@ fn (mut g FlatGen) reserve_fn_signature_registrations(registration_lists [][]FnS
 	g.fn_decl_mut_receivers.reserve(u32(g.fn_decl_mut_receivers.len) + mutable)
 }
 
+// fn_signature_registration_is_program_owned reports whether `registration` is of a
+// function of the program (module `main`), whose bare spellings it owns.
+fn fn_signature_registration_is_program_owned(registration &FnSignatureRegistration) bool {
+	return registration.module_key.starts_with('\x01')
+		|| registration.module_key.starts_with('main\x01')
+}
+
 // fn_signature_registration_groups is the number of independent map groups that
 // apply_fn_signature_registration_group fills.
 const fn_signature_registration_groups = 5
@@ -14032,6 +14039,13 @@ fn (mut g FlatGen) apply_fn_signature_registration_groups(registration_lists [][
 }
 
 fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatureRegistration, group int) {
+	// The first declaration of a spelling owns it, except that a function of the program
+	// owns its bare names: a module's `generic_names.decode_elements[int]` is also
+	// `decode_elements_T_v_int`, like `main.decode_elements[int]`, and when the module's
+	// declaration came first (one binary of several _test.v files), `main`'s calls took
+	// its parameters, appending the module's default arguments. The module's own
+	// calls find it by its module key and qualified spellings.
+	program_owned := fn_signature_registration_is_program_owned(registration)
 	match group {
 		0 {
 			g.fn_decl_param_types[registration.module_key] = registration.ptypes
@@ -14040,10 +14054,12 @@ fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatu
 			}
 			for alias_idx in 0 .. registration.alias_count {
 				alias := registration.aliases[alias_idx]
-				if alias !in g.fn_decl_param_types {
+				if program_owned || alias !in g.fn_decl_param_types {
 					g.fn_decl_param_types[alias] = registration.ptypes
 					if registration.is_variadic {
 						g.fn_decl_variadic[alias] = true
+					} else if program_owned {
+						g.fn_decl_variadic.delete(alias)
 					}
 				}
 			}
@@ -14052,18 +14068,20 @@ fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatu
 			g.fn_decl_ret_types[registration.module_key] = registration.return_type
 			for alias_idx in 0 .. registration.alias_count {
 				alias := registration.aliases[alias_idx]
-				if alias !in g.fn_decl_ret_types {
+				if program_owned || alias !in g.fn_decl_ret_types {
 					g.fn_decl_ret_types[alias] = registration.return_type
 				}
 			}
 		}
 		2 {
-			if registration.shared_params.len > 0 {
-				for alias_idx in 0 .. registration.alias_count {
-					alias := registration.aliases[alias_idx]
-					if alias !in g.fn_decl_shared_params {
+			for alias_idx in 0 .. registration.alias_count {
+				alias := registration.aliases[alias_idx]
+				if registration.shared_params.len > 0 {
+					if program_owned || alias !in g.fn_decl_shared_params {
 						g.fn_decl_shared_params[alias] = registration.shared_params
 					}
+				} else if program_owned {
+					g.fn_decl_shared_params.delete(alias)
 				}
 			}
 		}
@@ -23141,6 +23159,9 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('#endif')
 	g.writeln('#ifndef _IONBF')
 	g.writeln('#define _IONBF 0x0004')
+	g.writeln('#endif')
+	g.writeln('#ifndef BUFSIZ')
+	g.writeln('#define BUFSIZ 512')
 	g.writeln('#endif')
 	g.writeln('#else')
 	g.writeln('#ifndef _IOFBF')

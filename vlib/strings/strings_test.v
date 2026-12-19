@@ -947,6 +947,34 @@ fn test_hamming_distance() {
 	assert strings.hamming_distance('broom', 'shroom') == 5
 	assert strings.hamming_distance('flomax', 'volmax') == 3
 	assert strings.hamming_distance('ab', 'cd') == 2
+	// the word fast path counts 8 bytes at a time; check word boundaries and tails
+	assert strings.hamming_distance('a'.repeat(240), 'b'.repeat(240)) == 240
+	assert strings.hamming_distance('a'.repeat(241), 'b'.repeat(241)) == 241
+	assert strings.hamming_distance('a'.repeat(481), 'b'.repeat(481)) == 481
+	assert strings.hamming_distance('a'.repeat(481), 'a'.repeat(481)) == 0
+	assert strings.hamming_distance('a'.repeat(300), 'a'.repeat(290)) == 10
+	assert strings.hamming_distance('\xff'.repeat(300), '\x00'.repeat(300)) == 300
+	mut flipped := 'a'.repeat(481).bytes()
+	for i := 0; i < flipped.len; i += 20 {
+		flipped[i] = `b`
+	}
+	assert strings.hamming_distance('a'.repeat(481), flipped.bytestr()) == 25
+}
+
+fn test_hamming_distance_every_byte_pair_in_a_word() {
+	// Every byte value pair, at every position of an 8-byte word and in the tail.
+	for x in 0 .. 256 {
+		for y in 0 .. 256 {
+			for pos in [0, 3, 7, 8] {
+				mut a := []u8{len: 9, init: `q`}
+				mut b := a.clone()
+				a[pos] = u8(x)
+				b[pos] = u8(y)
+				want := if x == y { 0 } else { 1 }
+				assert strings.hamming_distance(a.bytestr(), b.bytestr()) == want
+			}
+		}
+	}
 }
 
 fn test_hamming_similarity() {
@@ -1376,6 +1404,37 @@ fn test_equal_fold() {
 	assert !equal_fold('abc', 'abd')
 	assert !equal_fold('Ä', 'ä'), 'non-ASCII is not folded'
 	assert equal_fold('Ä', 'Ä')
+	// the word fast path folds 8 bytes at a time; check the word boundaries
+	assert equal_fold('aBcDeFgHiJkLmNoP', 'AbCdEfGhIjKlMnOp')
+	assert equal_fold('aBcDeFgHiJkLmNoPq', 'AbCdEfGhIjKlMnOpQ')
+	assert equal_fold('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef', 'abcdefghijklmnopqrstuvwxyzABCDEF')
+	assert equal_fold('AAAAAAAAAAAAAAAAA', 'aaaaaaaaaaaaaaaaa')
+	assert equal_fold('ABCDEFGHIJKLMNOPq', 'abcdefghijklmnopQ')
+	assert !equal_fold('ABCDEFGHIJKLMNOPq', 'abcdefghijklmnopX')
+	assert !equal_fold('A'.repeat(17), 'a'.repeat(16) + 'b')
+	assert equal_fold('A'.repeat(64) + 'x', 'a'.repeat(64) + 'X')
+	assert !equal_fold('A'.repeat(64) + 'x', 'a'.repeat(64) + 'y')
+	assert !equal_fold('A'.repeat(32) + 'x', 'a'.repeat(32) + 'y')
+	assert !equal_fold('A'.repeat(15) + 'Ä', 'a'.repeat(15) + 'ä'), 'non-ASCII is not folded'
+	assert equal_fold('A'.repeat(15) + 'Ä', 'a'.repeat(15) + 'Ä')
+}
+
+fn test_equal_fold_every_byte_pair_in_a_word() {
+	// Every byte value pair, at every position of an 8-byte word and in the tail,
+	// must fold exactly like the byte loop: only 'A'..'Z' map to 'a'..'z'.
+	for x in 0 .. 256 {
+		for y in 0 .. 256 {
+			fx := if x >= `A` && x <= `Z` { x + 32 } else { x }
+			fy := if y >= `A` && y <= `Z` { y + 32 } else { y }
+			for pos in [0, 4, 7, 8] {
+				mut a := []u8{len: 9, init: `Q`}
+				mut b := []u8{len: 9, init: `q`}
+				a[pos] = u8(x)
+				b[pos] = u8(y)
+				assert equal_fold(a.bytestr(), b.bytestr()) == (fx == fy), '${x} ${y} ${pos}'
+			}
+		}
+	}
 }
 
 fn test_last_index_any() {

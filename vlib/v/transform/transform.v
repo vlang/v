@@ -15073,13 +15073,26 @@ pub fn (mut t Transformer) transform_lvalue(id NodeId) NodeId {
 			if node.children_count == 0 { return id }
 			if lowered := t.lower_gated_scalar_index(node) { return lowered }
 			mut new_children := []NodeId{cap: node.children_count}
+			mut inner_map_slot := false
 			new_children << if t.is_range_index_expr(id) {
 				t.transform_index_base_expr(t.first_child(node))
+			} else if slot := t.map_index_inner_map_slot(t.first_child(node)) {
+				// `m[k1][k2].field += v` writes through the inner map stored at `k1`.
+				inner_map_slot = true
+				slot
 			} else {
 				t.transform_element_index_base_expr(t.first_child(node))
 			}
 			for i in 1 .. node.children_count {
-				new_children << t.transform_expr(t.child(node, i))
+				child := t.transform_expr(t.child(node, i))
+				new_children << if inner_map_slot {
+					// The slot lookup runs when the write is evaluated. Evaluate `k2`
+					// first, since it can grow or delete from the outer map.
+					t.stable_transformed_expr_for_reuse(child, t.node_type(t.child(node, i)),
+						'map_key')
+				} else {
+					child
+				}
 			}
 			if t.inplace_lvalue_rewrites && t.rewrite_children_in_place(id, new_children) {
 				return id
@@ -15401,25 +15414,26 @@ fn (t &Transformer) return_child_target_type(child_index int, total_children int
 	return t.cur_fn_ret_type
 }
 
-// heap_copy_local_address_return supports heap copy local address return handling for Transformer.
+// heap_copy_local_address_return keeps a returned address of automatic storage alive.
 fn (mut t Transformer) heap_copy_local_address_return(child_id NodeId) ?NodeId {
-	if !is_pointer_type(t.cur_fn_ret_type) || child_id < 0 { return none }
+	if child_id < 0 { return none }
 	mut addr_id := child_id
 	mut ret_ptr_type := t.cur_fn_ret_type
 	node := t.node_value(child_id)
-	if node.kind == .cast_expr && is_pointer_type(node.source_value_id()) && node.children_count == 1 {
+	if node.kind == .cast_expr && node.children_count == 1 {
 		addr_id = t.first_child(node)
 		ret_ptr_type = node.source_value_id()
 	}
 	addr_node := t.node_value(addr_id)
-	if addr_node.kind != .prefix || addr_node.op != .amp || addr_node.children_count != 1 {
+	if addr_node.kind != .prefix || addr_node.op != .amp || addr_node.children_count != 1
+		|| !is_pointer_type(t.normalize_type_alias(t.cur_fn_ret_type)) {
 		return none
 	}
 	inner_id := t.first_child(addr_node)
 	inner := t.node_value(inner_id)
 	local_type := t.local_address_return_type(inner_id, inner) or { return none }
 	if local_type == 0 { return none }
-	ret_base_type := t.trim_pointer_type(ret_ptr_type)
+	ret_base_type := t.trim_pointer_type(t.normalize_type_alias(ret_ptr_type))
 	if ret_base_type == 0 { return none }
 	clean_local_type_comparison_type_id := t.normalize_type_alias(local_type)
 
@@ -22579,8 +22593,16 @@ fn (mut t Transformer) comptime_type_matches(actual string, expected string) ?bo
 // comptime_type_matches_id compares source identities, retaining the source-value
 // resolution used by conditions without rendering known reflected field types.
 fn (mut t Transformer) comptime_type_matches_id(actual u32, expected u32) ?bool {
+	// A known type without a pointee never matches a `.pointee_type` operand.
+	if t.comptime_pointee_operand_id(actual)? == 0 || t.comptime_pointee_operand_id(expected)? == 0 {
+		return false
+	}
 	mut clean_actual_id := t.comptime_condition_actual_type_id(actual)
-	expected_id := t.trimmed_type_id(expected)
+	expected_id := if source_type_name(expected).ends_with('.pointee_type') {
+		t.comptime_condition_actual_type_id(expected)
+	} else {
+		t.trimmed_type_id(expected)
+	}
 	if clean_actual_id == 0 || expected_id == 0 || comptime_condition_is_unresolved_value_ident_id(clean_actual_id) {
 		return none
 	}
@@ -22849,8 +22871,39 @@ fn (t &Transformer) comptime_interface_type_known(clean_id u32) bool {
 		&& t.is_interface_type(source_type_syntax(clean_id).main_base())
 }
 
+// comptime_pointee_operand_id resolves a `X.pointee_type` condition operand. It
+// returns none while X is unknown, 0 when X is known but not a pointer, and 1
+// for operands without `.pointee_type`.
+fn (t &Transformer) comptime_pointee_operand_id(raw u32) ?u32 {
+	name := source_type_name(t.trimmed_type_id(raw))
+	suffix := '.pointee_type'
+	if !name.ends_with(suffix) {
+		return u32(1)
+	}
+	base := t.comptime_condition_actual_type_id(source_type_id(name[..name.len - suffix.len]))
+	if base == 0 || comptime_condition_is_unresolved_value_ident_id(base) {
+		return none
+	}
+	if flat.source_type_query(base).has(.generic_fn_name) {
+		for param in t.active_generic_params {
+			if source_type_id(param) == base {
+				return none
+			}
+		}
+	}
+	pointer := t.comptime_normalize_type_alias_chain(base)
+	return if is_pointer_type(pointer) { raw_base(pointer) } else { u32(0) }
+}
+
 fn (t &Transformer) comptime_condition_actual_type_id(raw u32) u32 {
 	mut clean_id := t.trimmed_type_id(raw)
+	name := source_type_name(clean_id)
+	suffix := '.pointee_type'
+	if name.ends_with(suffix) {
+		base := t.comptime_condition_actual_type_id(source_type_id(name[..name.len - suffix.len]))
+		pointer := t.comptime_normalize_type_alias_chain(base)
+		return if is_pointer_type(pointer) { raw_base(pointer) } else { u32(0) }
+	}
 	mut force_unaliased := false
 	if is_dotted_type(clean_id)
 		&& unqualified_type(clean_id) == comptime_unaliased_typ_member_id {
@@ -24378,7 +24431,13 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 				new_recv := if autofree_arg_types.len > 0 && autofree_arg_types[0] != 0 {
 					changed = true
 					t.materialize_autofree_projection_borrow(recv_id, mut autofree_arg_drops) or {
-						t.materialize_autofree_temporary(t.transform_expr(recv_id), autofree_arg_types[0], mut autofree_arg_drops)
+						// An array literal of borrowed elements owns only its storage.
+						if t.tc.ownership_call_array_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id)) {
+							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(recv_id),
+								autofree_arg_types[0], true, mut autofree_arg_drops)
+						} else {
+							t.materialize_autofree_temporary(t.transform_expr(recv_id), autofree_arg_types[0], mut autofree_arg_drops)
+						}
 					}
 				} else if t.is_value_match_or_if_operand(recv_id) {
 					r := t.materialize_value_branch_operand(recv_id)
@@ -24452,8 +24511,10 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 				arg := t.node_value(arg_id)
 				na := if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
 					t.materialize_autofree_projection_borrow(arg_id, mut autofree_arg_drops) or {
-						shallow := t.tc.ownership_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
-						t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
+						t.materialize_autofree_partial_struct_arg(arg_id, autofree_arg_types[i], mut autofree_arg_drops) or {
+							shallow := t.tc.ownership_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
+							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
+						}
 					}
 				} else if arg.kind == .field_init {
 					// Trailing params-struct fields are still individual call children here.
@@ -29889,19 +29950,44 @@ fn (t &Transformer) raw_infix_operator_decl_return_type(node Node) ?u32 {
 }
 
 fn (t &Transformer) raw_return_type_for_fn_name(name string, node Node) ?u32 {
+	// A method of a generic receiver, `Generic[D].foo`, returns its receiver's type
+	// parameters unsubstituted here. A bare `D` is not the alias `main.D`.
+	receiver_params := generic_receiver_params_of_method_name(name)
 	if ret_id := t.tc.fn_ret_type_texts.type_id(name) {
 		raw_id := t.raw_call_return_type_name(t.caller_return_type_text(name, ret_id), node)
-		if t.raw_return_type_contains_alias(raw_id) { return raw_id }
+		if t.raw_return_type_contains_alias(raw_id)
+			&& !type_text_uses_any_generic_param(raw_id, receiver_params) {
+			return raw_id
+		}
 	}
 	if ret := t.tc.fn_ret_types[name] {
 		raw_type := t.raw_call_return_type_name(ret.source_type_id(), node)
-		if t.raw_return_type_contains_alias(raw_type) { return raw_type }
+		if t.raw_return_type_contains_alias(raw_type)
+			&& !type_text_uses_any_generic_param(raw_type, receiver_params) {
+			return raw_type
+		}
 	}
 	if ret_id := t.fn_ret_types.type_id(name) {
 		raw_source_id_3 := t.raw_call_return_type_name(ret_id, node)
-		if t.raw_return_type_contains_alias(raw_source_id_3) { return raw_source_id_3 }
+		if t.raw_return_type_contains_alias(raw_source_id_3)
+			&& !type_text_uses_any_generic_param(raw_source_id_3, receiver_params) {
+			return raw_source_id_3
+		}
 	}
 	return none
+}
+
+// generic_receiver_params_of_method_name returns the type parameters of the receiver
+// of a generic method template name, `D` for `Generic[D].foo`, or none.
+fn generic_receiver_params_of_method_name(name string) []u32 {
+	if !name.contains_u8(`[`) || !name.contains_u8(`.`) {
+		return []u32{}
+	}
+	syntax := source_type_syntax(source_type_id(name.all_before_last('.')))
+	if !syntax.receiver_app_valid() {
+		return []u32{}
+	}
+	return syntax.receiver_app_args().map(transform_trimmed_type_id(it))
 }
 
 // caller_return_type_text is the return type `ret` of the function `name`, written

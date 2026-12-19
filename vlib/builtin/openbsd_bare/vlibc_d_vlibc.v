@@ -39,6 +39,10 @@ $if !i386 {
 		ino     u64
 		nlink   u32
 		blksize u32
+		dev     u64
+		rdev    u64
+		atime   i64
+		ctime   i64
 	}
 
 	// vlibc_sys_openat opens a path relative to a directory descriptor with native flags and mode.
@@ -179,6 +183,18 @@ $if !i386 {
 	// vlibc_sys_geteuid returns the effective user ID.
 	pub fn vlibc_sys_geteuid() i64 {
 		rc, _ := sys_call0(ob_nr_geteuid)
+		return i64(rc)
+	}
+
+	// vlibc_sys_getgid returns the real group ID.
+	pub fn vlibc_sys_getgid() i64 {
+		rc, _ := sys_call0(ob_nr_getgid)
+		return i64(rc)
+	}
+
+	// vlibc_sys_getegid returns the effective group ID.
+	pub fn vlibc_sys_getegid() i64 {
+		rc, _ := sys_call0(ob_nr_getegid)
 		return i64(rc)
 	}
 
@@ -449,10 +465,22 @@ $if !i386 {
 	}
 
 	// ---- file ----
+	// vlibc_at_symlink_nofollow makes stat act on a symlink itself, like lstat.
+	const vlibc_at_symlink_nofollow = u64(0x2)
+
 	// vlibc_stat returns file metadata, following symbolic links.
 	pub fn vlibc_stat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, 0)
+	}
+
+	// vlibc_lstat returns file metadata for the path itself, not a symlink target.
+	pub fn vlibc_lstat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, vlibc_at_symlink_nofollow)
+	}
+
+	fn vlibc_stat_at(path string, flags u64) (VlibcStat, VlibcErrno) {
 		mut raw := ObStatRaw{}
-		e := vlibc_sys_fstatat(-100, path.str, &raw, 0)
+		e := vlibc_sys_fstatat(-100, path.str, &raw, flags)
 		if e != .enoerror {
 			return VlibcStat{}, e
 		}
@@ -465,6 +493,10 @@ $if !i386 {
 		s.ino = raw.ino
 		s.nlink = raw.nlink
 		s.blksize = u32(raw.blksize)
+		s.dev = u64(u32(raw.dev))
+		s.rdev = u64(u32(raw.rdev))
+		s.atime = raw.atime.sec
+		s.ctime = raw.ctime.sec
 		return s, VlibcErrno.enoerror
 	}
 

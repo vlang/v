@@ -458,7 +458,8 @@ pub fn decompress(data []u8, params DecompressParams) ![]u8 {
 	} else if dst_capacity == content_size_error {
 		return error('An error occurred (e.g. invalid magic number, srcSize too small)')
 	} else if dst_capacity == 0 {
-		return error('The frame is valid but empty')
+		// A valid frame with no content decompresses to nothing.
+		return []u8{}
 	}
 	if dst_capacity > max_decompressed_size {
 		return error('The declared content size ${dst_capacity} exceeds the maximum of ${max_decompressed_size} bytes')
@@ -650,6 +651,10 @@ pub fn load_array[T](fname string, params DecompressParams) ![]T {
 	element_size := u64(sizeof(T))
 	if element_size > 0 && len > max_decompressed_size / element_size {
 		return error('The declared array size ${len} * ${element_size} bytes exceeds the maximum of ${max_decompressed_size} bytes')
+	}
+	if len == 0 {
+		// There is no array data to read or decompress.
+		return []T{}
 	}
 	// then, read the array.data from file
 	mut result := []T{len: int(len)}
