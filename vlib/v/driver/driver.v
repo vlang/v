@@ -15081,14 +15081,6 @@ pub fn run(args []string) {
 		eprintln('(OpenBSD kills raw syscall instructions outside libc; see vlib/builtin/README.vlibc.md)')
 		exit(1)
 	}
-	// -syscalls also defines freestanding internally but keeps libc startup
-	// (v_bare_no_startup); only a libc-free i386 build is unsupported.
-	if prefs.target.os == 'linux' && prefs.target.arch == 'x86'
-		&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
-		eprintln('v: -freestanding is not supported for a linux i386 target yet')
-		eprintln('(the i386 bare runtime lacks TLS, threads and atomics; use -syscalls with libc)')
-		exit(1)
-	}
 	if 'syscalls' in prefs.user_defines {
 		if prefs.backend != 'c' {
 			eprintln('v: -syscalls is only supported by the C backend (-b c) for now')
@@ -19261,8 +19253,11 @@ pub fn run(args []string) {
 				}
 			}
 		}
+		// The i386 bare runtime owns no TLS image yet, so it has nothing the GNU
+		// loader must provide and links statically.
 		if (!c_only || generate_c_project != '') && !is_o && !is_shared && !effective_tcc
-			&& prefs.normalized_target_os() == 'linux' && v_uses_bare_dynamic_loader(prefs.user_defines) {
+			&& prefs.normalized_target_os() == 'linux' && prefs.target.arch != 'x86'
+			&& v_uses_bare_dynamic_loader(prefs.user_defines) {
 			_ := v_freestanding_dynamic_loader(c_compiler, prefs.target.arch,
 				environment_c_flags, target_args, resolved_c_flags, link_ld_flags) or {
 				eprintln('v: dynamic vlibc requires a target GNU ELF loader; use -ldflags -static for a static executable')
@@ -19357,7 +19352,11 @@ pub fn run(args []string) {
 			is_freestanding:        'freestanding' in prefs.user_defines
 			no_system_libc:         'no_system_libc' in prefs.user_defines
 			freestanding_with_libc: 'v_bare_libc' in prefs.user_defines
+			// The i386 bare runtime has no TLS image for the GNU loader to own,
+			// so a freestanding i386 executable is self-contained by default.
 			static_link:            'v_bare_static' in prefs.user_defines
+				|| ('freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines
+					&& prefs.target.arch == 'x86')
 			race:                   race
 			parallel_selfhost:      cmd_v_build && use_parallel_c_compilation
 				&& host_target.os == target.os && host_target.arch == target.arch

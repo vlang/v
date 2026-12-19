@@ -219,6 +219,17 @@ fn test_has_device_prefix() {
 	}
 }
 
+fn test_is_unc_tag_without_share() {
+	on_windows := user_os() == 'windows'
+	for path in [r'\\?\UNC', r'\\.\unc\', '//?/UNC/server', r'\\?\UNC\server\', r'\\?\UNC\\server'] {
+		assert is_unc_tag_without_share(path) == on_windows, path
+	}
+	for path in [r'\\?\UNC\server\share', r'\\.\UNC\server\share\a', r'\\?\C:\a', r'\\?\UNCX',
+		r'\\server\share', r'\\?\', ''] {
+		assert !is_unc_tag_without_share(path), path
+	}
+}
+
 fn test_parent_dir() {
 	$if windows {
 		assert parent_dir(r'S:\repo\vlang') == r'S:\repo'

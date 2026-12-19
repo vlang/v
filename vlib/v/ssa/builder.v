@@ -18047,7 +18047,12 @@ fn (mut b Builder) default_system_error_value(typ_id TypeID) ValueID {
 	return b.emit1(.load, typ_id, alloca)
 }
 
-fn (mut b Builder) build_const_i32_array_arg(id flat.NodeId) ?ValueID {
+// build_const_int_array_arg materializes a const integer array literal in
+// stack storage and returns the base pointer with its element type. The
+// element type comes from the first element expression: materializing every
+// const array as i32 truncates u64 elements, and the indexed load then reads
+// only half of each element.
+fn (mut b Builder) build_const_int_array_arg(id flat.NodeId) ?(ValueID, TypeID) {
 	if int(id) < 0 {
 		return none
 	}
@@ -18063,22 +18068,26 @@ fn (mut b Builder) build_const_i32_array_arg(id flat.NodeId) ?ValueID {
 	if expr.kind != .array_literal || expr.children_count == 0 {
 		return none
 	}
+	mut elem_type := b.global_constant_type(b.a.child(&expr, 0))
+	if elem_type <= 0 {
+		elem_type = b.i32_type
+	}
 	mut values := []string{}
 	for i in 0 .. expr.children_count {
 		child_id := b.a.child(&expr, i)
 		value := b.const_int_literal_value(child_id) or { return none }
 		values << value
 	}
-	ptr_i32 := b.m.type_store.get_ptr(b.i32_type)
+	ptr_elem := b.m.type_store.get_ptr(elem_type)
 	count := b.m.get_or_add_const(b.i64_type, '${values.len}')
-	alloca := b.emit1(.alloca, ptr_i32, count)
+	alloca := b.emit1(.alloca, ptr_elem, count)
 	for i, value in values {
-		const_val := b.m.get_or_add_const(b.i32_type, value)
-		off := b.m.get_or_add_const(b.i64_type, '${i * b.m.type_size(b.i32_type)}')
-		slot := b.emit2(.get_element_ptr, ptr_i32, alloca, off)
+		const_val := b.m.get_or_add_const(elem_type, value)
+		off := b.m.get_or_add_const(b.i64_type, '${i * b.m.type_size(elem_type)}')
+		slot := b.emit2(.get_element_ptr, ptr_elem, alloca, off)
 		b.emit2(.store, b.void_type, const_val, slot)
 	}
-	return alloca
+	return alloca, elem_type
 }
 
 fn (b &Builder) const_int_literal_value(id flat.NodeId) ?string {
@@ -19072,15 +19081,15 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 	b.check_wide_integer_index(node)
 	base_id := b.a.child(&node, 0)
 	if node.children_count >= 2 {
-		if base := b.build_const_i32_array_arg(base_id) {
+		if base, elem_type := b.build_const_int_array_arg(base_id) {
 			index := b.build_expr(b.a.child(&node, 1))
 			if b.index_needs_bounds_check(&node) {
 				b.emit_index_bounds_check(index, b.const_array_literal_len(base_id), .array_get)
 			}
-			elem_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(b.i32_type)}')
+			elem_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(elem_type)}')
 			offset := b.emit2(.mul, b.i64_type, index, elem_size)
-			elem_ptr := b.emit2(.add, b.m.type_store.get_ptr(b.i32_type), base, offset)
-			return b.emit1(.load, b.i32_type, elem_ptr)
+			elem_ptr := b.emit2(.add, b.m.type_store.get_ptr(elem_type), base, offset)
+			return b.emit1(.load, elem_type, elem_ptr)
 		}
 		if fixed_type_source_id := b.fixed_array_expr_type_name(base_id) {
 			if node.value == 'range' {
@@ -19353,14 +19362,14 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 		return tmp
 	}
 	base_id := b.a.child(&node, 0)
-	if base := b.build_const_i32_array_arg(base_id) {
+	if base, elem_type := b.build_const_int_array_arg(base_id) {
 		index := b.build_expr(b.a.child(&node, 1))
 		if b.index_needs_bounds_check(&node) {
 			b.emit_index_bounds_check(index, b.const_array_literal_len(base_id), check_kind)
 		}
-		elem_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(b.i32_type)}')
+		elem_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(elem_type)}')
 		offset := b.emit2(.mul, b.i64_type, index, elem_size)
-		return b.emit2(.add, b.m.type_store.get_ptr(b.i32_type), base, offset)
+		return b.emit2(.add, b.m.type_store.get_ptr(elem_type), base, offset)
 	}
 	if fixed_type_source_id := b.fixed_array_expr_type_name(base_id) {
 		index := b.build_expr(b.a.child(&node, 1))
