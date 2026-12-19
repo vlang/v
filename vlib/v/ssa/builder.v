@@ -154,6 +154,8 @@ mut:
 	defer_body_ids           []flat.NodeId
 	defer_active_slots       map[flat.NodeId]ValueID
 	defer_body_enabled       map[flat.NodeId]bool
+	defer_registrations      []flat.NodeId
+	defer_scope_markers      []int
 	pending_loop_label       string
 	loop_targets             []LoopTargets
 	top_level_main           bool
@@ -10102,6 +10104,8 @@ fn (mut b Builder) reset_function_state() {
 	b.defer_body_ids.clear()
 	b.defer_active_slots.clear()
 	b.defer_body_enabled.clear()
+	b.defer_registrations.clear()
+	b.defer_scope_markers.clear()
 	b.pending_loop_label = ''
 	b.loop_targets.clear()
 	template := b.module_var_template()
@@ -10708,12 +10712,14 @@ fn (mut b Builder) restore_scope(scope BuilderScope) {
 
 fn (mut b Builder) build_scoped_stmts(node flat.Node, start int) {
 	scope := b.save_scope()
+	b.push_defer_scope()
 	for i in start .. node.children_count {
 		b.build_stmt(b.a.child(&node, i))
 		if scope.active && b.current_block_terminated() {
 			break
 		}
 	}
+	b.pop_defer_scope(!b.current_block_terminated())
 	b.restore_scope(scope)
 }
 
@@ -11668,10 +11674,13 @@ fn (mut b Builder) build_if_value(id flat.NodeId, node flat.Node) ValueID {
 	mut incoming_blocks := []BlockID{}
 
 	b.cur_block = then_block
-	if then_value := b.build_branch_value(b.a.child(&node, 1), b.a.child_node(&node, 1)) {
+	b.push_defer_scope()
+	then_value := b.build_branch_value(b.a.child(&node, 1), b.a.child_node(&node, 1))
+	b.pop_defer_scope(!b.current_block_terminated())
+	if value := then_value {
 		then_end := b.cur_block
 		if !b.current_block_terminated() {
-			incoming_values << then_value
+			incoming_values << value
 			incoming_blocks << then_end
 			b.emit1(.jmp, b.void_type, ValueID(merge_block))
 		}
@@ -11680,10 +11689,13 @@ fn (mut b Builder) build_if_value(id flat.NodeId, node flat.Node) ValueID {
 	}
 
 	b.cur_block = else_block
-	if else_value := b.build_branch_value(b.a.child(&node, 2), b.a.child_node(&node, 2)) {
+	b.push_defer_scope()
+	else_value := b.build_branch_value(b.a.child(&node, 2), b.a.child_node(&node, 2))
+	b.pop_defer_scope(!b.current_block_terminated())
+	if value := else_value {
 		else_end := b.cur_block
 		if !b.current_block_terminated() {
-			incoming_values << else_value
+			incoming_values << value
 			incoming_blocks << else_end
 			b.emit1(.jmp, b.void_type, ValueID(merge_block))
 		}
@@ -11781,12 +11793,14 @@ fn (mut b Builder) build_match_stmt(node flat.Node) {
 
 		b.cur_block = body_block
 		body_start := b.match_branch_body_start(*branch)
+		b.push_defer_scope()
 		for j in body_start .. branch.children_count {
 			b.build_stmt(b.a.child(branch, j))
 			if b.current_block_terminated() {
 				break
 			}
 		}
+		b.pop_defer_scope(!b.current_block_terminated())
 		if !b.current_block_terminated() {
 			b.emit1(.jmp, b.void_type, ValueID(exit_block))
 		}
@@ -11824,7 +11838,10 @@ fn (mut b Builder) build_match_value(id flat.NodeId, node flat.Node) ValueID {
 		}
 
 		b.cur_block = body_block
-		if value := b.build_match_branch_value(*branch) {
+		b.push_defer_scope()
+		branch_value := b.build_match_branch_value(*branch)
+		b.pop_defer_scope(!b.current_block_terminated())
+		if value := branch_value {
 			end_block := b.cur_block
 			if !b.current_block_terminated() {
 				incoming_values << value
@@ -12555,15 +12572,20 @@ fn (mut b Builder) build_block_expr(node flat.Node) ValueID {
 	if node.children_count == 0 {
 		return b.m.get_or_add_const(b.i64_type, '0')
 	}
+	b.push_defer_scope()
 	for i in 0 .. node.children_count - 1 {
 		b.build_stmt(b.a.child(&node, i))
 	}
 	last_id := b.a.child(&node, node.children_count - 1)
 	last := b.a.nodes[int(last_id)]
+	mut value := ValueID(0)
 	if last.kind == .expr_stmt && last.children_count > 0 {
-		return b.build_expr(b.a.child(&last, 0))
+		value = b.build_expr(b.a.child(&last, 0))
+	} else {
+		value = b.build_expr(last_id)
 	}
-	return b.build_expr(last_id)
+	b.pop_defer_scope(!b.current_block_terminated())
+	return value
 }
 
 fn (mut b Builder) build_array_literal(id flat.NodeId, node flat.Node) ValueID {
@@ -13417,26 +13439,31 @@ fn (mut b Builder) build_or_fallback_value(id flat.NodeId, result_type TypeID) V
 	if node.children_count == 0 {
 		return b.default_value_for_type(result_type)
 	}
+	b.push_defer_scope()
+	mut value := b.default_value_for_type(result_type)
 	for i in 0 .. node.children_count {
 		child_id := b.a.child(&node, i)
 		child := b.a.nodes[int(child_id)]
 		is_last := i == node.children_count - 1
 		if is_last {
 			if child.kind == .expr_stmt && child.children_count > 0 {
-				return b.build_expr(b.a.child(&child, 0))
+				value = b.build_expr(b.a.child(&child, 0))
+				break
 			}
 			if b.is_stmt_kind(child.kind) {
 				b.build_stmt(child_id)
-				return b.default_value_for_type(result_type)
+				break
 			}
-			return b.build_expr(child_id)
+			value = b.build_expr(child_id)
+			break
 		}
 		b.build_stmt(child_id)
 		if b.current_block_terminated() {
-			return b.default_value_for_type(result_type)
+			break
 		}
 	}
-	return b.default_value_for_type(result_type)
+	b.pop_defer_scope(!b.current_block_terminated())
+	return value
 }
 
 fn (mut b Builder) or_result_type(id flat.NodeId, fallback_type_id u32) TypeID {

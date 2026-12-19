@@ -225,6 +225,8 @@ fn (main &Builder) fork_function_worker(tc &types.TypeChecker) &Builder {
 	w.defer_body_ids = []flat.NodeId{}
 	w.defer_active_slots = map[flat.NodeId]ValueID{}
 	w.defer_body_enabled = map[flat.NodeId]bool{}
+	w.defer_registrations = []flat.NodeId{}
+	w.defer_scope_markers = []int{}
 	w.loop_targets = []LoopTargets{}
 	w.break_targets = []BlockID{}
 	w.continue_targets = []BlockID{}
