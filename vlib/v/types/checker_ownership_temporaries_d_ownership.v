@@ -99,12 +99,13 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	path << id
 	mut independent := returns.len > 0
 	// The buffer of `![]T` and `?[]T` is the buffer of the payload. A return of an
-	// error or `none` has no buffer.
+	// error or `none` has no buffer. A returned option or result (`return g()`,
+	// `return r`) passes another value through, so it still needs a proof.
 	wraps_payload := result !is Array
 	mut buffer := independent && payload is Array
 	for value in returns {
 		independent = independent && tc.ownership_value_has_independent_storage(value, typ, path, 0)
-		if buffer && wraps_payload && unalias_type(tc.resolve_type(value)) !is Array {
+		if buffer && wraps_payload && tc.ownership_return_is_error(value) {
 			continue
 		}
 		buffer = buffer && (tc.ownership_fresh_array_buffer(value, false)
@@ -112,6 +113,19 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 		if !independent && !buffer { break }
 	}
 	return independent, buffer
+}
+
+// ownership_return_is_error reports whether a return value of a `![]T` or `?[]T`
+// function is an error or `none`, which carries no array payload.
+fn (mut tc TypeChecker) ownership_return_is_error(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	if tc.a.node(id).kind == .none_expr {
+		return true
+	}
+	typ := unalias_type(tc.resolve_type(id))
+	return typ is None || typ is Struct || typ is Interface || typ is Pointer
 }
 
 // ownership_call_returns_fresh_buffer reports whether `id` is a call (or `f()!`,

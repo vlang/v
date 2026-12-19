@@ -22,6 +22,31 @@ fn element(n int) ![]string {
 	return parts(n)!
 }
 
+fn keep(a []string) ![]string {
+	return a
+}
+
+fn pass_result(a []string) ![]string {
+	return keep(a)
+}
+
+fn keep_option(a []string) ?[]string {
+	return a
+}
+
+fn pass_option_local(a []string) ?[]string {
+	r := keep_option(a)
+	return r
+}
+
+fn append_pass_result(mut all []string, a []string) ! {
+	all << pass_result(a)!
+}
+
+fn append_pass_option_local(mut all []string, a []string) ? {
+	all << pass_option_local(a)?
+}
+
 fn append_parts(mut all []string, n int) ! {
 	all << parts(n)!
 }
@@ -42,6 +67,17 @@ fn main() {
 	append_element(mut all, 3) or { panic(err) }
 	eprintln("END nested")
 	assert all == ["1", "x", "2", "x", "3", "x"]
+	// A function that passes through another option or result does not return a
+	// fresh buffer, so the array of the caller must not be freed by the append.
+	src := ["a".repeat(3), "b".repeat(3)]
+	mut passed := []string{cap: 8}
+	eprintln("BEGIN pass")
+	append_pass_result(mut passed, src) or { panic(err) }
+	append_pass_option_local(mut passed, src) or { panic("none") }
+	eprintln("END pass")
+	assert passed == ["aaa", "bbb", "aaa", "bbb"]
+	assert src == ["aaa", "bbb"]
+	println(src)
 }
 '
 
@@ -64,4 +100,8 @@ fn test_autofree_frees_appended_propagated_array() {
 	assert plain_frees > 0, out.output
 	assert region(out.output, 'propagated').count('free ptr:') == plain_frees, out.output
 	assert region(out.output, 'nested').count('free ptr:') == plain_frees, out.output
+	// The caller still owns the array passed through `pass_result` and
+	// `pass_option_local`, so neither append frees it.
+	assert region(out.output, 'pass').count('free ptr:') == 0, out.output
+	assert out.output.contains("['aaa', 'bbb']"), out.output
 }
