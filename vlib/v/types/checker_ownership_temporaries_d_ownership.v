@@ -688,6 +688,19 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 	return has_body
 }
 
+fn (tc &TypeChecker) ownership_builtin_string_read(id flat.NodeId, parameter string, param_type Type) bool {
+	node := tc.a.node(id)
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.children_count != 1 { return false }
+	name := tc.resolved_call_name(id) or { return false }
+	if !name.starts_with('string.') || !tc.ownership_fn_declared_in_builtin(name) { return false }
+	receiver := tc.ownership_param_projection_type(tc.a.child(callee, 0), parameter, param_type) or {
+		return false
+	}
+	result := unalias_type(unwrap_option_or_result(tc.resolve_type(id)))
+	return receiver is String && ownership_scalar_cannot_retain_storage(result)
+}
+
 fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter string, param_type Type) ?Type {
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
 	if node.kind == .ident && node.value == parameter { return param_type }
@@ -796,6 +809,44 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 				if safe { return true }
 			}
 		}
+	}
+	// A range of a string (`s[a..b]`) is a copy of that part, unless its address is taken.
+	if node.kind == .index && node.value == 'range' && node.op != .gated_index
+		&& node.children_count > 0 && !tc.ownership_string_range_is_borrowed(id) {
+		if typ := tc.ownership_param_projection_type(tc.a.child(node, 0), parameter, param_type) {
+			if typ is String {
+				for i in 1 .. node.children_count {
+					if !tc.ownership_param_does_not_escape(tc.a.child(node, i), parameter, param_type, depth) {
+						return false
+					}
+				}
+				return true
+			}
+		}
+	}
+	// A builtin string method with a scalar result, such as `index_after` or
+	// `contains`, only reads its receiver.
+	if node.kind == .call && node.children_count > 0 && tc.ownership_builtin_string_read(id, parameter, param_type) {
+		for i in 1 .. node.children_count {
+			if !tc.ownership_param_does_not_escape(tc.a.child(node, i), parameter, param_type, depth) {
+				return false
+			}
+		}
+		return true
+	}
+	// A builtin comparison of strings only reads them, and its result is a bool.
+	if node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge]
+		&& node.children_count == 2 {
+		for i in 0 .. node.children_count {
+			operand := tc.a.child(node, i)
+			if typ := tc.ownership_param_projection_type(operand, parameter, param_type) {
+				if typ is String { continue }
+			}
+			if !tc.ownership_param_does_not_escape(operand, parameter, param_type, depth) {
+				return false
+			}
+		}
+		return true
 	}
 	// A builtin container length cannot carry a reference to its storage, even
 	// though an arbitrary machine-sized integer can encode an address.
