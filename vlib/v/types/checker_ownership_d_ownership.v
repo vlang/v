@@ -4959,7 +4959,8 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 			declared = true
 		} else if !tc.ownership_array_uses_only_append(*child, result.value, declared) {
 			return false
-		} else if elems_need_proof && !tc.ownership_prescan_appends_are_fresh(*child, result.value) {
+		} else if elems_need_proof
+			&& !tc.ownership_prescan_appends_are_fresh(fn_node, *child, result.value, []string{}) {
 			return false
 		}
 	}
@@ -4983,20 +4984,106 @@ fn (tc &TypeChecker) ownership_prescan_array_starts_empty(id flat.NodeId) bool {
 }
 
 // ownership_prescan_appends_are_fresh reports whether every `name << value` in
-// `node` appends a value that ownership_prescan_fresh_array_element proves new.
-fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh(node flat.Node, name string) bool {
+// `node` appends a value that ownership_prescan_fresh_array_element proves new, or
+// the value binding of an enclosing `for v in container` loop (`loop_values`).
+// Autofree drops that binding at the end of each iteration, so the append stores
+// a clone of it, and the array owns the clone alone.
+fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh(fn_node flat.Node, node flat.Node, name string, loop_values []string) bool {
 	if node.kind == .infix && node.op == .left_shift && node.children_count == 2 {
 		lhs := tc.a.child_node(&node, 0)
 		if lhs.kind == .ident && lhs.value == name {
-			return tc.ownership_prescan_fresh_array_element(tc.a.child(&node, 1), map[string]Type{})
+			rhs_id := tc.a.child(&node, 1)
+			rhs := tc.a.node(tc.ownership_unwrap_expr(rhs_id))
+			if rhs.kind == .ident && rhs.value in loop_values {
+				return true
+			}
+			return tc.ownership_prescan_fresh_array_element(rhs_id, map[string]Type{})
 		}
 	}
+	if node.kind in [.fn_literal, .lambda_expr] {
+		return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, []string{})
+	}
+	if node.kind == .for_in_stmt {
+		// A binding of this loop shadows an outer loop value with the same name.
+		mut inner := []string{}
+		for v in loop_values {
+			mut shadowed := false
+			for i in 0 .. int_min(2, node.children_count) {
+				binding := tc.a.child_node(&node, i)
+				if binding.kind == .ident && binding.value == v {
+					shadowed = true
+				}
+			}
+			if !shadowed {
+				inner << v
+			}
+		}
+		if value := tc.ownership_prescan_for_in_value_binding(fn_node, node) {
+			inner << value
+		}
+		return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, inner)
+	}
+	return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, loop_values)
+}
+
+fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh_in_children(fn_node flat.Node, node flat.Node, name string, loop_values []string) bool {
 	for i in 0 .. node.children_count {
-		if !tc.ownership_prescan_appends_are_fresh(*tc.a.child_node(&node, i), name) {
+		child := tc.a.child_node(&node, i)
+		mut values := loop_values
+		if loop_values.len > 0 && child.kind == .decl_assign {
+			// `v := ...` in the loop body shadows the loop value.
+			values = loop_values.filter(!tc.ownership_subtree_rebinds_parameter(tc.a.child(&node,
+				i), it))
+		}
+		if !tc.ownership_prescan_appends_are_fresh(fn_node, *child, name, values) {
 			return false
 		}
 	}
 	return true
+}
+
+// ownership_prescan_for_in_value_binding returns the immutable value binding of
+// `for v in arr`, `for i, v in arr` or `for k, v in m`, over an array or a map.
+fn (mut tc TypeChecker) ownership_prescan_for_in_value_binding(fn_node flat.Node, node flat.Node) ?string {
+	if node.kind != .for_in_stmt || node.value != '3' || node.op == .amp || node.children_count < 3 {
+		return none
+	}
+	key_id := tc.a.child(&node, 0)
+	val_id := tc.a.child(&node, 1)
+	binding_id := if tc.valid_node_id(val_id) { val_id } else { key_id }
+	if !tc.valid_node_id(binding_id) {
+		return none
+	}
+	binding := tc.a.node(binding_id)
+	if binding.kind != .ident || binding.value.len == 0 || binding.value == '_' {
+		return none
+	}
+	container := unalias_type(unwrap_pointer(tc.ownership_prescan_container_type(fn_node,
+		tc.a.child(&node, 2))?))
+	if container !is Array && container !is Map {
+		return none
+	}
+	return binding.value
+}
+
+// ownership_prescan_container_type returns the type of a parameter of `fn_node`, or of a
+// field of a struct parameter (`f.items`), read by `id` while the body is not checked yet.
+fn (mut tc TypeChecker) ownership_prescan_container_type(fn_node flat.Node, id flat.NodeId) ?Type {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return none
+	}
+	node := tc.a.node(clean_id)
+	if node.kind != .selector || node.children_count == 0 || node.value.len == 0
+		|| tc.resolve_type(clean_id) !is Unknown {
+		return tc.ownership_prescan_param_value_type(fn_node, clean_id, 0)
+	}
+	base := tc.ownership_prescan_param_value_type(fn_node, tc.a.child(node, 0), 0)?
+	clean := unalias_type(unwrap_pointer(base))
+	if clean !is Struct {
+		return none
+	}
+	return tc.struct_field_type(clean.source_type_id(), node.value)
 }
 
 // An earlier return, alias or reassignment invalidates the freshness proof.
@@ -9701,6 +9788,11 @@ fn (mut tc TypeChecker) ownership_begin_loop_branch_group() {
 		st.pending_loop_label = ''
 	}
 	tc.ownership_begin_branch_group_with_label(true, false, label)
+	// The body can run any number of times, so an append in it does not add a
+	// known element (out[0]) but any element (out[*]).
+	if tc.autofree_mode {
+		tc.ownership_state().array_lengths = map[string]int{}
+	}
 }
 
 fn (mut tc TypeChecker) ownership_begin_branch_group_with_mode(is_loop bool, value_context bool) {
@@ -16397,6 +16489,15 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 					for source_name in descendants {
 						suffix := source_name[name.len..]
 						type_name := tc.ownership_type_name_for_var(source_name)
+						// Any element (out[*]) of the returned value is already owned
+						// with the value. A summary would make the caller own only
+						// that element, and leak the rest of the value.
+						if tc.autofree_mode && suffix.starts_with('[*]') {
+							st.owned_vars.delete(source_name)
+							st.owned_var_types.delete(source_name)
+							st.moved_vars.delete(source_name)
+							continue
+						}
 						for slot_idx in return_slots {
 							tc.ownership_add_fn_return_descendant(st.cur_fn, slot_idx, suffix, type_name)
 						}
