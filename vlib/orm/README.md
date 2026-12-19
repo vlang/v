@@ -857,6 +857,8 @@ without populating that unselected scalar field in the result. With `distinct`,
 the lookup key must be selected explicitly to avoid changing distinctness. Errors
 from explicitly requested relationship queries are returned to the caller.
 
-Loading is currently per parent row: one included collection across N parents
-can execute N additional queries. This API controls which relationships load;
-future batching can reduce the number of database round trips.
+Relationships load in batches: one query per relationship and level, no matter
+how many parent rows there are. Key sets larger than 500 are split into chunks,
+so a collection across N parents runs ceil(N/500) queries instead of N. This
+API still only controls which relationships load; it never adds joins or
+related-entity predicates.

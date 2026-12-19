@@ -192,8 +192,8 @@ fn build_method_map[T](app &T) map[string]fn () string {
 fn test_comptime_method_value_map() {
 	app := MethodMapApp{'ctx'}
 	syms := build_method_map(app)
-	assert syms['alpha']() == 'ctx:alpha'
-	assert syms['beta']() == 'ctx:beta'
+	assert unsafe { syms['alpha']() } == 'ctx:alpha'
+	assert unsafe { syms['beta']() } == 'ctx:beta'
 }
 
 struct App {}

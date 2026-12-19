@@ -396,9 +396,8 @@ require at least one known byte length of at most 256. A symbolic byte lookup ca
 up to 256 concatenations and conditional choices, counting reused parts each time.
 
 The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
-It skips shared mutable array storage, mutable parameters, slice operations, container returns,
-string byte writes, and sequence mutation inside value branches. Allocation and capacity
-management are outside the proof.
+It skips shared mutable array storage, slice operations, string byte writes, and sequence
+mutation inside value branches. Allocation and capacity management are outside the proof.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
 a compiler-integrated proof artifact tied to the exact source, dependencies, target, and build
@@ -481,32 +480,37 @@ The command stops at C source generation without running the user program.
 | Area | Supported |
 | --- | --- |
 | Files | Selected files or module directories, plus called imported functions |
-| Types | `bool`, `int`, `uint`, `isize`, 8/16/32/64-bit integers, `f32`, `f64` |
+| Types | `bool`, `int`, `uint`, `isize`, 8/16/32/64-bit integers, `rune`, `f32`, `f64` |
+| Float arrays | `f32` and `f64` elements in arrays and array fields, zero `+0.0` |
 | Generics | One explicit scalar type argument, scalar arguments and result |
 | Interfaces | Read-only fields and statically resolved zero-argument methods |
 | Inputs | Immutable scalars, plain structs, scalar arrays, fixed arrays, strings |
+| Mutable inputs | `mut` plain structs and scalar arrays, including receivers |
+| Other types | Opaque parameters, fields, results, payloads and array elements |
 | Contracts | `requires`, `ensures`, implicit `result` or named scalar return slots |
-| Calls | Direct recursion, cross-file calls and public contracts across modules |
+| Calls | Direct recursion, cross-file calls, public contracts, abstract calls |
 | Locals | Declarations, optional `mut`, assignments, `++`/`--`, multiple-return destructuring |
 | Arithmetic | `+`, `-`, `*`, `/`, `%`, unary `+` and `-` |
 | Bitwise operations | `&`, `\|`, `^`, unary `~`, `<<`, `>>`, `>>>` |
 | Comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | Boolean operations | `!`, `&&`, `\|\|`, including short-circuit guards |
 | Conversions | Integer casts with value-preservation obligations, `bool` to integer |
-| Containers | Bounds checks, scalar arrays, local updates, appends and string concatenation |
+| Containers | Bounds checks, local updates, appends, concatenation, string and array results |
 | Maps | Local scalar values, int or literal string keys, membership, reads and writes |
-| Options and results | Scalar payloads, guarded calls, fallback expressions and propagation |
+| Options and results | Scalar, void and opaque payloads, handlers and propagation |
 | Constants | Lazily checked supported scalar and array initializers |
 | Compile time | Type sizes, statement `$if` for the host target, target-specific files |
 | C interoperability | Standard C `abs` and GCC/Clang `clz`, `ctz` and `popcount` builtins |
 | Inline assembly | AArch64 `mul`, `umulh`, `adds` and `adc` on 64-bit registers |
-| Unsafe code | Same-size scalar reinterpretation `*unsafe { &T(&x) }` |
+| Unsafe code | `unsafe` blocks of supported code, scalar reinterpretation `*unsafe { &T(&x) }` |
+| Enums | Literal members, `.member` in typed contexts, `@[flag]`, matches without `else` |
+| Type aliases | Aliases of scalar, string and array types, as `type Duration = i64` |
 | C translation | Optional equivalence check for a single unsigned bitwise function |
-| Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, returns, `panic` |
+| Control flow | `if`/`else`, conditional values, integer `match`, blocks, returns, `panic` |
 | Loops | Bounded literal and symbolic ranges, immutable arrays and conditional loops |
 | Loop jumps | Unlabelled `break` and `continue` in expanded loops |
 | Defer | Direct function-body `defer` |
-| Structs | Local scalar fields, named literals, copies, field updates and value receivers |
+| Structs | Scalar, string, fixed array and nested struct fields, literals, updates |
 | References | Local addresses, read-only parameters, dereferences and plain struct allocations |
 | Concurrency | Private buffered scalar channels and isolated scalar workers |
 | Assertions | Ordinary `assert condition`, without an assertion message |
@@ -521,8 +525,96 @@ other multiple assignments, unsupported `match` forms, globals, shared memory, u
 This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
 The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
-accepted without suppressing verification's bounds or overflow goals; other function attributes
-are skipped. C/compiler directives block verification of their containing module.
+accepted without suppressing verification's bounds or overflow goals. The `noinline`,
+`manualfree`, `markused`, `unsafe`, `must_use`, `deprecated` and `deprecated_after` attributes
+do not change a body's meaning and are accepted too; other function attributes, such as
+`@[if flag ?]` and `noreturn`, are skipped. The `has_globals`, `generated`, `manualfree`,
+`deprecated` and `deprecated_after` module attributes are accepted; uses of globals are still
+skipped. Other module attributes, such as `translated`, block verification of the file.
+
+`#include`, `#preinclude`, `#postinclude`, `#insert`, `#pkgconfig` and `#flag` directives
+belong to the trusted C toolchain, like the headers of the default C preamble. Raw C
+conditionals (`#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`), `#error` and `#warning`
+are emitted into the C directive section and only guard other directives. V emits lowercase
+local names and module-prefixed global names, so a `#define`, `#undef` or `#flag -D`/`-U` of
+a macro without lowercase letters, such as `-DGC_THREADS`, cannot rename them. `CUSTOM_DEFINE_`
+macros carry `-d` flags, which `$if flag ?` already leaves undecided, and a `#define` of a name
+that the same file declares as `fn C.name` is a shim reached only through `C.name(...)`. Other
+macros, `-include`, `-imacros`, `#pragma` and unknown directives block verification of their
+containing module. Headers and C inputs must not define macros that rename identifiers in the
+generated C.
+
+A parameter or struct field of a type outside the subset, such as `[]string`, `voidptr` or
+an unsupported struct, is opaque. A function that never reads or writes it is checked, and
+it can pass an opaque value on to an opaque parameter of a call, copy it to a new local or
+return it. Any other read or write, and any initializer for an opaque field, skips the
+function. Literals leave opaque fields at their defaults.
+
+A function whose result type is outside the subset is checked too. Its return expressions are
+evaluated with their obligations and must produce an opaque value, such as the result of an
+abstract call or a forwarded opaque value; callers receive an opaque value.
+
+An array whose elements are outside the subset, such as `[]string`, keeps its length: `.len`,
+bounds checks, `for` loops, appends and `[]T{}` work, and reading an element gives an opaque
+value.
+
+A `!` or `?` function without a payload, or with an opaque payload, is checked like a scalar
+one: `return` or reaching the end succeeds, and `return error('literal')` or `return none`
+fails. Its calls are expanded as before. Handlers of such calls can be statement blocks, and
+`f()!` and `f() or { ... }` can be statements. A propagated call fails the current function
+whenever the callee fails, whatever the callee is. A fallback for an opaque payload must
+itself be opaque.
+
+A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
+own proof. A call passes a mutable local variable of the same type, which gets a fresh value
+of the same shape after the call; such calls are never expanded. A function with two `mut`
+parameters, or with a `mut` parameter beside a reference or another array parameter, is
+skipped because the arguments can alias. Functions with `mut` parameters cannot have
+contracts. A range loop over `.len` of an array is skipped when its body passes the array as
+a `mut` argument or calls a method on it.
+
+Functions can return strings and scalar arrays, including fixed arrays of the declared length.
+Calls to them are never expanded: the caller receives a fresh sequence of the declared type,
+constrained only by the callee's postconditions.
+
+### Abstract calls
+
+A call to a function whose body is skipped, to a `fn C.name` prototype, or to a builtin method
+of a string, array or scalar receiver, such as `s.starts_with('a')`, is an abstract call when
+the callee has one unambiguous, non-generic signature. The caller checks its arguments with
+their own obligations and receives a fresh value of the declared result type. A variable
+passed to a `mut` parameter or receiver, as in `buf.clear()`, gets a fresh value too. The
+caller's proof does not depend on the callee, which is reported as skipped on its own when it
+belongs to the selection. A callee that panics or never returns only removes paths.
+
+An abstract call does not see the callee, so it assumes the callee writes all memory it can
+reach, whatever V's mutability says: V lets a callee store an immutable array in a `mut`
+field and write through it, and any callee can hand a pointer to C code.
+
+- A local array argument shares its buffer: its elements get fresh values, its length stays.
+- An address argument such as `&x`, `&s.field` or `&s.items[i]` is checked like a read, and
+  the local behind it gets a fresh value; `&a` of a whole array also refreshes its length.
+- The target of a reference argument gets a fresh value, and so does every other reference
+  target, which can be the same local.
+- An opaque argument, such as a `voidptr`, can point into any array parameter, `mut` struct
+  parameter or local whose memory an earlier abstract call received; all of them get fresh
+  values.
+- Local maps, channel and thread handles cannot be passed.
+
+C code must not keep a pointer after it returns. A call with reference parameters to a
+checked function is expanded, also without a result, and the callee's view of each target is
+written back; when it returns an array, a string or an opaque value it is not expanded and
+the targets get fresh values. Passing one local by reference twice is skipped.
+
+A method call on an opaque value or field, such as `c.mu.lock()` or `sb.write_string(s)`,
+resolves by the value's declared type and is an abstract call. `v verify` reads the
+signatures of imported modules that are used only for their types. A method through a
+reference, `p.method()` with `p &T`, calls `T.method` and dereferences `p` for a value
+receiver. A fallible callee gives a fresh presence flag; its scalar, string or array payload
+is fresh, and other payloads are opaque. Multiple-result callees cannot be abstracted yet; a
+result of an unmodeled type is opaque. `v verify` reads builtin signatures from the
+compiler's `vlib`; it type-checks unchanged `vlib` files in place and fails when one changes
+during verification.
 
 Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
 Safety additionally requires the count to be nonnegative and less than the operand width.
@@ -537,11 +629,28 @@ contract clauses evaluate their expressions directly. Some promoted narrow expre
 with conditional values are skipped because their temporary-storage boundaries are ambiguous.
 Use explicitly typed local variables to establish the intended width in these cases.
 
+### Enums, interpolation and struct operators
+
+An enum whose members have literal or implicit values is an integer of its backing type,
+`i32` unless declared otherwise; `@[flag]` members double. A value is not limited to the
+members, because a cast such as `Color(5)` can produce any integer. `Color.red` is always
+resolved; `.red` is resolved against the other operand of a comparison, a `match` subject,
+an assigned variable, a parameter, a struct field or the function result. A statement `match`
+over an enum can omit `else`: a value outside the listed members runs no arm, as in C. Enums
+with computed member values stay opaque.
+
+A string interpolation such as `'${n + 1}'` checks every interpolated expression and gives a
+fresh string. An operator on two structs of the same type, such as `a + b` or `a < b`, is an
+abstract call to the struct's operator overload; V derives `!=` from `==` and `>`, `<=` and
+`>=` from `<`.
+
 ### Scalar matches
 
-In function bodies, `match` statements and value expressions can match an `int` or `bool`
+In function bodies, `match` statements and value expressions can match an integer or `bool`
 subject against literal values, with a final `else` arm. Integer patterns are restricted to
-unambiguous signed 32-bit magnitudes; comma-separated literals are supported. The subject is
+unambiguous signed 32-bit magnitudes that fit the subject type; ASCII rune literals such as
+`` `a` `` and the escapes `\n`, `\t`, `\r`, `\0`, `\\` and quotes are accepted as patterns
+and in expressions. Comma-separated literals are supported. The subject is
 evaluated once and only the chosen arm's effects and obligations are reachable. A match value
 must have `int` or `bool` results of the same type in every arm. The verifier rejects ranges,
 nonliteral patterns, aggregate and sum-type patterns, matches without `else`, and matches with
@@ -697,24 +806,33 @@ are false. `msvc` and `mingw` are false except on Windows, and `native` is false
 Other flags, such as `tinyc`, `clang`, `debug`, `prod` and `-d` defines, are not decided by
 the proof. Each becomes a free Boolean, so every branch it allows must verify, and the
 result holds for every C compiler and define. Branches that the host target cannot compile
-are not translated. Compile-time comparisons and `$if` value expressions are unsupported.
+are not translated. `@BACKEND == 'c'` is true and `@BACKEND != 'c'` is false, because the proof
+models the C backend. Other compile-time comparisons and `$if` value expressions are
+unsupported.
 
 The compiler accepts one declaration of a function per file of a family that differs only by
 a backend or architecture suffix, such as `bits.v`, `bits.c.v` and `bits.arm64.v` in the
 same module. The verifier checks each declaration separately and reports it as `name@file`.
 A call depends on every declaration, so its proof holds whichever one the build selects.
 The declarations must have the same parameters, result types and contract text.
+Functions declared in the branches of a top-level `$if` chain are checked the same way,
+whichever branch the target selects; a repeated name is reported as `name@file:line`.
+Range loops whose upper bound is `.len` of a `mut` array are expanded only when the body
+cannot change that length: element writes are allowed, appends and reassignments are not.
 
 An `asm arm64` block is modeled on arm64 hosts when it uses only `mul`, `umulh`, `adds` and
 `adc` on its operands or `xzr`, inputs with the `r` constraint and outputs with `=&r`, which
 never share a register with an input. Every output must be written before it is read, and
 only the `cc` clobber is accepted. Other assembly is unsupported.
 
-The only supported unsafe form is a same-size reinterpretation of a local fixed-width scalar,
-`*unsafe { &u32(&f) }`, as in `math.bits.f32_bits`. Reading float bits gives the unique
-encoding of a non-NaN value and an arbitrary NaN encoding for NaN. The model trusts the C
-compiler to keep the bytes of this pointer reinterpretation, which ISO C strict aliasing does
-not guarantee.
+An `unsafe` block or `unsafe { value }` expression of otherwise supported code is checked like
+a plain block. V drops bounds checks inside it, so an out-of-bounds index there is undefined
+behavior; the verifier still requires every index to be in bounds. Pointer operations stay
+unsupported. The only supported pointer form is a same-size reinterpretation of a local
+fixed-width scalar, `*unsafe { &u32(&f) }`, as in `math.bits.f32_bits`. Reading float bits
+gives the unique encoding of a non-NaN value and an arbitrary NaN encoding for NaN. The model
+trusts the C compiler to keep the bytes of this pointer reinterpretation, which ISO C strict
+aliasing does not guarantee.
 
 ### Struct values and methods
 
@@ -742,19 +860,31 @@ fn read(value int) int
 }
 ```
 
-Plain structs with integer and Boolean fields can be parameters, results and local values.
-Named literals zero-initialize omitted fields. A copy keeps its own values when a mutable
-field of the original changes. Ordinary function contracts can read fields of parameters
-and `result`. The verifier skips custom field defaults, embedded or nested structs, aggregate
-comparisons and positional literals. Use a separate local for an `if` or `match` value
-in a field initializer or in a call that takes a struct.
+Structs can be parameters, results and local values. Their integer, Boolean, string, fixed
+scalar array and nested struct fields are modeled; fields of other types are opaque. A field
+can be read, replaced as a whole and, for scalars, updated in place; elements of an array
+field can be assigned with a bounds check, as in `s.items[i] = 1`; `s.inner.x = 1` is
+skipped. Named literals use literal scalar defaults such as `y int = 3` and zero-initialize
+other omitted fields; fixed arrays longer than 64 elements start with unknown contents. A
+copy keeps its own values when a mutable field of the original changes.
+Ordinary function contracts can read fields of parameters and `result`.
 
-Methods take named immutable struct receivers. The verifier checks the method independently
-and expands value-returning calls with the actual receiver and arguments. A function can
-expand up to 64 calls across methods, fallible calls, generic specializations, interface
-consumers, functions with reference parameters and workers without contracts, including nested
-calls. Further expansion skips that function.
-Mutable, pointer and static receivers, recursion and contracts on methods remain unsupported.
+The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and `minify`
+struct attributes and field attributes such as `required` or `json` leave field values
+unchanged and are accepted. Structs of imported modules, as in `t time.Time`, are modeled
+too. The verifier skips other defaults, unions, generic, C and `typedef` structs, embedded
+structs, aggregate comparisons and positional literals. Use a separate local for an `if` or
+`match` value in a field initializer or in a call that takes a struct.
+
+Methods with a receiver of any parameter type, including operator overloads such as `==`,
+are checked as functions. Calls resolve struct receivers, and builtin methods of other
+receivers are abstract calls. The verifier checks the method
+independently and expands value-returning calls with the actual receiver and arguments.
+A function can expand up to 64 calls across methods, fallible calls, generic specializations,
+interface consumers, functions with reference parameters and workers without contracts,
+including nested calls. Further expansion skips that function.
+Calls to methods with `mut` receivers are not expanded; the receiver gets a fresh value.
+Pointer and static receivers, recursion and contracts on methods remain unsupported.
 
 ### Scalar generics and interfaces
 

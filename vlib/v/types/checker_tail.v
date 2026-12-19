@@ -1242,7 +1242,7 @@ fn (mut tc TypeChecker) check_postfix(id flat.NodeId, node flat.Node) {
 				&& child.value in tc.fn_context.mut_param_base_types
 			if tc.unsafe_depth == 0 && !postfix_is_translated
 				&& !is_implicitly_dereferenced_mut_param {
-				tc.record_warning_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', id, tc.prefix_operator_pos(id, op))
+				tc.record_error_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', id, tc.prefix_operator_pos(id, op))
 			}
 			tc.check_lvalue_mutability_with_translated_rules(child_id, postfix_is_translated)
 			return
@@ -4754,6 +4754,13 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 				tc.register_synth_type(id, unknown_type('generic call with unbound type argument'))
 				return
 			}
+		} else if callee.kind == .index && callee.children_count > 1
+			&& tc.call_callee_indexes_container(callee)
+			&& unalias_type(tc.resolve_type(tc.a.child(callee, 0))) is Map {
+			// A map index used as the callee is resolved without visiting the index
+			// expression, which would skip its missing-key diagnostics. Other containers
+			// (arrays, raw pointers, aliases of pointers) have no such diagnostics.
+			tc.check_node(callee_id)
 		}
 		if callee.kind == .ident && tc.ident_resolves_to_value(callee.value) {
 			callee_type := unalias_type(tc.resolve_type(callee_id))
@@ -5110,13 +5117,13 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			if info.has_receiver && callee.kind == .selector {
 				method_name := info.name.trim_string_left('main.')
 				name_pos := tc.method_call_name_pos(node, callee)
-				tc.record_warning_at(.call_arg_mismatch, 'method `${method_name}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
+				tc.record_error_at(.call_arg_mismatch, 'method `${method_name}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
 			} else if callee.kind == .selector && callee.children_count > 0
 				&& tc.a.child_node(callee, 0).value == 'C' {
 				name_pos := tc.method_call_name_pos(node, callee)
-				tc.record_warning_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
+				tc.record_error_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
 			} else {
-				tc.record_warning_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, node.pos)
+				tc.record_error_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, node.pos)
 			}
 		}
 		tc.check_call_deprecation(id, node, info)
@@ -9786,14 +9793,34 @@ fn (tc &TypeChecker) is_builtin_hex_receiver(typ &Type) bool {
 		else {}
 	}
 	if clean is Primitive {
-		return prim_c_source_type_id(clean.props, clean.size) in [flat.source_type_u8,
-			flat.source_type_i8, flat.source_type_u16, flat.source_type_i16, flat.source_type_u32,
-			flat.source_type_int, flat.source_type_u64, flat.source_type_i64]
+		return is_custom_integer(clean) || prim_c_source_type_id(clean.props, clean.size) in [
+			flat.source_type_u8,
+			flat.source_type_i8,
+			flat.source_type_u16,
+			flat.source_type_i16,
+			flat.source_type_u32,
+			flat.source_type_int,
+			flat.source_type_u64,
+			flat.source_type_i64,
+		]
 	}
 	return clean is Rune || clean is Char
 }
 
 fn (tc &TypeChecker) builtin_receiver_method_call_info(base_type Type, method string) ?CallInfo {
+	if method in ['hex', 'bin', 'str_base'] && is_custom_integer(base_type) {
+		params := if method == 'str_base' {
+			tarr2(base_type, builtin_int_type)
+		} else {
+			tarr1(base_type)
+		}
+		return known_method_call('${unalias_type(base_type).name()}.${method}', params, builtin_string_type)
+	}
+	// Nonstandard widths have no fixed-width builtin hex_full method.
+	// Falling through would resolve a compact receiver to a u8 method.
+	if method == 'hex_full' && is_custom_integer(unwrap_pointer(base_type)) {
+		return none
+	}
 	if !tc.is_builtin_hex_receiver(base_type) || method !in ['hex', 'hex_full'] {
 		return none
 	}
@@ -19484,7 +19511,7 @@ fn wrapped_fn_type_from_type(typ Type) ?FnType {
 	return fn_type_from_type(payload)
 }
 
-fn (tc &TypeChecker) method_value_type(receiver_name_id u32, method string) ?Type {
+pub fn (tc &TypeChecker) method_value_type(receiver_name_id u32, method string) ?Type {
 	receiver_name := flat.source_type_name(receiver_name_id)
 	method_name := '${receiver_name}.${method}'
 	mut signature := method_name

@@ -72,6 +72,9 @@ enum Scalar {
 	channel
 	worker
 	dictionary
+	// An opaque value has a type outside the model. It can be passed on to
+	// another opaque parameter, but any read rejects the enclosing function.
+	opaque
 	void
 }
 
@@ -93,6 +96,12 @@ struct Value {
 	is_literal      bool
 	literal_integer i64
 	literal_atom    bool
+	// A rune literal is an untyped C character constant that V types as `rune`.
+	rune_literal bool
+	// An enum value keeps its enum, which resolves `.member` beside it.
+	enum_name string
+	// An opaque value keeps its declared type, which resolves its methods.
+	type_name string
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted     bool
 	element_type Scalar
@@ -116,16 +125,31 @@ struct Generator {
 	a         &flat.FlatAst
 	word_bits int
 mut:
-	file                 string
-	source               string
-	node_files           map[int]string
-	sources              map[string]string
-	modules              map[string]string
-	c_builtins           map[string]map[string]bool
-	override_groups      map[string][]string
-	loop_frames          []LoopFrame
-	structs              map[string]map[string]StructField
-	method_targets       map[int]string
+	file            string
+	source          string
+	node_files      map[int]string
+	sources         map[string]string
+	modules         map[string]string
+	c_builtins      map[string]map[string]bool
+	override_groups map[string][]string
+	loop_frames     []LoopFrame
+	structs         map[string]map[string]StructField
+	method_targets  map[int]string
+	enums           map[string]EnumInfo
+	// Type aliases by qualified name, to the target type as written.
+	aliases map[string]string
+	// Import aliases of each file, to qualify names such as `time.Time`.
+	file_imports map[string]map[string]string
+	// Locals whose memory an abstract call received, by address or buffer.
+	escaped         map[string]bool
+	escaped_headers map[string]bool
+	// The enum that a `.member` expression resolves against, if any.
+	expected_enum    string
+	return_enum      string
+	signatures       map[string]Signature
+	abstract_targets map[string]bool
+	// Method calls whose receiver type is known only during translation.
+	abstract_methods     map[int]string
 	in_induction         bool
 	uses_floats          bool
 	uses_reals           bool
@@ -140,6 +164,8 @@ mut:
 	function_name        string
 	return_mode          string
 	return_type          Scalar
+	return_element       Scalar
+	return_fixed         int = -1
 	return_bindings      []ReturnBinding
 	return_record        string
 	inline_exit          InlineExit
@@ -237,6 +263,15 @@ pub fn generate(file string, source string, word_bits int) !Program {
 
 // Reject constructs the parser can expand, omit, or normalize before inspecting
 // the AST. In particular, an attribute can turn a function into an empty stub.
+// is_compile_time_name reports whether a scanned name is a compile-time
+// pseudo-variable such as `@FN` or `@VEXE`. An `@` before a lowercase name,
+// as in `@union` or `@type`, only escapes a keyword and names an identifier.
+fn is_compile_time_name(lit string) bool {
+	// `@BACKEND` is decided in `$if` conditions; other uses fail translation.
+	if lit == '@BACKEND' { return false }
+	return lit.starts_with('@') && !(lit.len > 1 && (lit[1] == `_` || lit[1].is_letter() && lit[1] >= `a`))
+}
+
 fn preflight(file string, source string, prefs &pref.Preferences) ! {
 	mut s := scanner.new_scanner(prefs, .normal)
 	s.init(&token.File{
@@ -255,9 +290,13 @@ fn preflight(file string, source string, prefs &pref.Preferences) ! {
 		legacy_attribute := (tok == .lsbr && parentheses == 0 && braces == 0 && !in_function)
 			|| (previous == .lsbr && tok == .key_if)
 		if legacy_attribute || tok in [.dollar, .attribute, .hash, .key_unsafe, .key_static,
-			.key_shared, .key_atomic, .key_volatile] || (tok == .name && s.lit.starts_with('@')) {
+			.key_shared, .key_atomic, .key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
 			line, column := source_position(source, s.pos)
-			return error('${file}:${line}:${column}: unsupported verification syntax `${tok}`')
+			return error('${file}:${line}:${column}: unsupported verification syntax `${if tok == .name {
+				s.lit
+			} else {
+				tok.str()
+			}}`')
 		}
 		match tok {
 			.key_fn { in_function = true }
@@ -318,7 +357,8 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 		'f32' { Scalar.float32 }
 		'f64' { Scalar.float64 }
 		'int' { Scalar.integer }
-		'u32' { Scalar.unsigned }
+		// The C backend stores `rune` as `u32`.
+		'u32', 'rune' { Scalar.unsigned }
 		'i8' { Scalar.signed8 }
 		'i16' { Scalar.signed16 }
 		'i32' { Scalar.signed32 }
@@ -331,12 +371,21 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 		'string' { Scalar.text }
 		'void' { Scalar.void }
 		else {
+			if info := g.enum_info(node, name) { return info.base }
+			if target := g.alias_target(node, name) {
+				if target !in ['string'] && !target.starts_with('[') {
+					return g.scalar(node, target)
+				}
+			}
 			return g.failure(node, 'unsupported verification type `${name}`')
 		}
 	}
 }
 
 fn (g &Generator) sort(typ Scalar) string {
+	// Opaque array elements are never read; a one-bit placeholder keeps the
+	// array term well-sorted.
+	if typ == .opaque { return '(_ BitVec 1)' }
 	if typ.is_float() { return '(_ FloatingPoint ${typ.fp_format()})' }
 	return if typ == .boolean { 'Bool' } else { '(_ BitVec ${g.width(typ)})' }
 }
@@ -418,7 +467,11 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			g.range_loop(id, mut state)!
 		}
 		.block {
-			if node.value != '' {
+			// An `unsafe` block of supported statements is checked like a plain
+			// block. V drops bounds checks inside it, so an out-of-bounds index is
+			// undefined behavior there; the in-bounds obligations still apply, and
+			// pointer operations it permits are still rejected by the translation.
+			if node.value !in ['', 'unsafe'] {
 				return g.failure(node, 'unsupported block `${node.value}`')
 			}
 			outer_names := state.bindings.keys()
@@ -452,8 +505,18 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 				if node.children_count != 1 {
 					return g.failure(node, 'return requires one value')
 				}
-				value := g.expression(g.a.child(node, 0), mut state)!
+				value := if g.return_type == .opaque {
+					g.forwarded_opaque(g.a.child(node, 0), state) or {
+						g.expression(g.a.child(node, 0), mut state)!
+					}
+				} else {
+					g.expecting_enum(g.a.child(node, 0), g.return_enum, mut state)!
+				}
 				returned = g.convert_value(node, value, g.return_type, g.return_record)!
+				if g.return_type == .array && (returned.element_type != g.return_element
+					|| returned.fixed_length != g.return_fixed) {
+					return g.failure(node, 'returned array shape does not match the result type')
+				}
 			}
 			g.check_return(node, returned, state)!
 			state.path = 'false'
@@ -471,6 +534,11 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 				}
 				if expr.kind == .postfix && expr.op in [.inc, .dec] {
 					g.increment(expr, mut state)!
+					return
+				}
+				if expr.kind == .or_expr {
+					// `f()!` and `f() or { ... }` statements discard the payload.
+					g.expression(g.a.child(node, 0), mut state)!
 					return
 				}
 			}
@@ -508,7 +576,17 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
 	}
-	value := g.assignment_value(node, mut state)!
+	saved_enum := g.expected_enum
+	g.expected_enum = if node.kind != .decl_assign {
+		state.bindings[lhs.value].value.enum_name
+	} else {
+		''
+	}
+	value := g.assignment_value(node, mut state) or {
+		g.expected_enum = saved_enum
+		return err
+	}
+	g.expected_enum = saved_enum
 	if value.typ == .void { return g.failure(node, 'cannot assign a void expression') }
 	if node.kind == .decl_assign {
 		if lhs.value in state.bindings {

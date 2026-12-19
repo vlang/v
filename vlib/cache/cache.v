@@ -173,7 +173,7 @@ pub struct Ttl[K, V] {
 mut:
 	items map[K]TtlEntry[V]
 	ttl   time.Duration
-	now   fn () i64
+	now   fn () i64 @[required]
 }
 
 // new_ttl creates a Ttl expiring entries ttl after each set.

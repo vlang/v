@@ -8,6 +8,10 @@ struct Node {
 
 type Tree = Empty | Node
 
+fn tree_ref(tree Tree) &Tree {
+	return &tree
+}
+
 // return size(number of nodes) of BST
 fn size(tree Tree) int {
 	return match tree {
@@ -28,12 +32,12 @@ fn insert(tree Tree, x f64) Tree {
 			} else if x < tree.value {
 				Node{
 					...tree
-					left: &Tree(insert(tree.left, x))
+					left: tree_ref(insert(tree.left, x))
 				}
 			} else {
 				Node{
 					...tree
-					right: &Tree(insert(tree.right, x))
+					right: tree_ref(insert(tree.right, x))
 				}
 			}
 		}
@@ -86,19 +90,19 @@ fn delete(tree Tree, x f64) Tree {
 					println(x)
 					Node{
 						...tree
-						left: &Tree(delete(tree.left, x))
+						left: tree_ref(delete(tree.left, x))
 					}
 				} else if x > tree.value {
 					println(x)
 					Node{
 						...tree
-						right: &Tree(delete(tree.right, x))
+						right: tree_ref(delete(tree.right, x))
 					}
 				} else {
 					Node{
 						...tree
 						value: min(tree.right)
-						right: &Tree(delete(tree.right, min(tree.right)))
+						right: tree_ref(delete(tree.right, min(tree.right)))
 					}
 				}
 			} else if tree.left is Node {
@@ -107,7 +111,7 @@ fn delete(tree Tree, x f64) Tree {
 				} else {
 					Node{
 						...tree
-						left: &Tree(delete(tree.left, x))
+						left: tree_ref(delete(tree.left, x))
 					}
 				}
 			} else {
@@ -116,7 +120,7 @@ fn delete(tree Tree, x f64) Tree {
 				} else {
 					Node{
 						...tree
-						right: &Tree(delete(tree.right, x))
+						right: tree_ref(delete(tree.right, x))
 					}
 				}
 			}

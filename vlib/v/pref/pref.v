@@ -1699,7 +1699,7 @@ fn ccompiler_version_is_gcc_or_clang(output string) bool {
 
 // ccompiler_path_in resolves explicit paths and PATH entries in the requested directory.
 // Match cmdexec's local-file and explicit-path rules before searching PATH.
-fn ccompiler_path_in(ccompiler string, cwd string) string {
+pub fn ccompiler_path_in(ccompiler string, cwd string) string {
 	mut program := ccompiler
 	$if windows {
 		program = ccompiler_windows_expand_env_vars(program)

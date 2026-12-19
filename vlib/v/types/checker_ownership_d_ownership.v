@@ -6867,7 +6867,11 @@ fn (mut tc TypeChecker) ownership_prescan_add_return_param_descendant_from_expr(
 				}
 			}
 		}
-		is_multi_return := tc.fn_ret_types[info.name] is MultiReturn
+		is_multi_return := if ret := tc.fn_ret_types[info.name] {
+			ret is MultiReturn
+		} else {
+			false
+		}
 		mut marked := false
 		for desc in descs {
 			slot_suffix := if is_multi_return { '[${desc.slot_idx}]' } else { '' }
@@ -15835,7 +15839,11 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 						call_borrows << recv_name
 					}
 				} else if recv_requires_move {
-					if recv_name.len > 0 {
+					if tc.ownership_borrowed_projection_action(recv_id, recv_id) != .not_borrowed {
+						// The receiver is a shallow copy of retained storage. The
+						// clone-or-reject decision was recorded above; never also
+						// move the source into the callee.
+					} else if recv_name.len > 0 {
 						tc.ownership_reject_global_move(recv_name, id, call_name, true)
 						if recv_name in st.owned_vars {
 							descendants := tc.ownership_owned_descendant_names(recv_name)

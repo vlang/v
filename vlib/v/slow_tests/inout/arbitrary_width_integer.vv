@@ -1,0 +1,29 @@
+struct Packet {
+mut:
+	start u8
+	color u24
+	tag   u8
+	delta i41
+	end   u8
+}
+
+fn main() {
+	mut packet := Packet{start: 15, tag: 29, end: 73}
+	packet.color = 0xff_ffff
+	packet.delta = -1234567
+	println(sizeof(Packet))
+	println(packet.start)
+	println(packet.color)
+	println(packet.tag)
+	println(packet.delta)
+	println(packet.end)
+	packet.color++
+	println(packet.color)
+	println(packet.tag)
+	println(i7(-1).hex())
+	println(i7(-1).str_base(3))
+	println(u24(5).bin())
+	println(u1(1) + u1(1))
+	println(i7(-1) >>> 1)
+	println(i63(-4611686018427387904) / i63(-1))
+}

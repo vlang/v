@@ -2740,6 +2740,17 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 		] && fastc_source_range_has_newline(g.s.src, previous_token_end, g.s.pos) {
 			break
 		}
+		if g.source_has_packed && previous_token != .dot && (g.tok == .key_sizeof
+			|| (g.tok == .name && (g.packed_access_follows() || g.packed_wide_operand(g.lit, g.s) != none || (g.lit !in g.locals && flat.is_custom_integer_name(g.lit))))) {
+			atom := g.packed_atom()!
+			result.write_string(atom.lit)
+			expression_tokens << atom
+			previous_token = .name
+			previous_lit = atom.lit
+			previous_module_separator = false
+			previous_token_end = g.s.pos
+			continue
+		}
 		if g.selfhost && g.tok == .key_unsafe && previous_token != .dot
 			&& g.unsafe_block_has_statements() {
 			// `unsafe { p := f(); g(p) }` as a value declares locals before its value, so
@@ -3350,6 +3361,12 @@ fn (mut g Parser) finish_read_expression(mut result strings.Builder, mut express
 	}
 	mut flags := fastc_special_token_flags(expression_tokens)
 	mut rendered_expression := fastc_take_trimmed(mut result)
+	if g.source_has_packed && g.lower_packed_scalars(mut expression_tokens) {
+		flags = fastc_special_token_flags(expression_tokens)
+		rendered_expression = g.render_raw_expression_tokens(expression_tokens) or {
+			return g.unsupported('packed integer expression')
+		}
+	}
 	if g.selfhost && fastc_expression_tokens_contain_power(expression_tokens) {
 		// C has no `**`: each power becomes a typed atom, as `as` casts do below.
 		lowered := g.lower_power_expressions(expression_tokens) or {
