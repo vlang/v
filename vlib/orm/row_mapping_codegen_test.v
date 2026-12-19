@@ -46,7 +46,7 @@ fn main() {
 	res := os.exec([@VEXE, '-nocache', '-o', out, src])
 	assert res.exit_code == 0, res.output
 	c := os.read_file(out)!
-	assert c.contains('orm__QueryBuilder_ScalarModel__map_row(')
+	assert c.contains('orm__QueryBuilder_ScalarModel__map_row_scalars(')
 	// At most a shared declaration and definition remain; scalar mappers need no call sites.
 	assert c.count('orm__include_child_paths(') <= 2
 	assert c.count('orm__relation_should_load(') <= 2
