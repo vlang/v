@@ -4689,3 +4689,58 @@ fn main() {
 	assert res.exit_code != 0
 	assert res.output.contains('cannot copy borrowed'), res.output
 }
+
+fn test_borrowed_cloneable_drop_field_value_receiver_is_cloned() {
+	v_bin := ownership_compiler
+	res := run_ownership_check(v_bin, 'borrowed_cloneable_drop_value_receiver', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (mut r Resource) drop() {
+	println("drop " + r.id.str())
+	unsafe { free(r.ptr) }
+}
+
+fn (r &Resource) clone() Resource {
+	return Resource{
+		id:  r.id + 100
+		ptr: unsafe { malloc(64) }
+	}
+}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn measure(h &Holder) int {
+	return h.r.id()
+}
+
+fn measure_mut(mut h Holder) int {
+	return h.r.id()
+}
+
+fn main() {
+	mut h := Holder{
+		r: Resource{
+			id:  7
+			ptr: unsafe { malloc(64) }
+		}
+	}
+	println(measure(&h))
+	println(measure_mut(mut h))
+	println("after")
+}
+')
+	assert res.exit_code == 0, res.output
+	run := os.exec([os.join_path(ownership_work_dir, 'borrowed_cloneable_drop_value_receiver', 'out')])
+	assert run.exit_code == 0, run.output
+	// Each call drops its own clone; the field is dropped once, with its holder.
+	assert run.output.trim_space() == 'drop 107\n107\ndrop 107\n107\nafter\ndrop 7', run.output
+}
