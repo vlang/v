@@ -104,20 +104,32 @@ fn (mut g Generator) expecting_enum(id flat.NodeId, enum_name string, mut state 
 // alias_target returns the target of a type alias such as `type Duration = i64`.
 // V3 emits the target type, so the alias has the same values.
 fn (g &Generator) alias_target(node &flat.Node, name string) ?string {
-	key := g.alias_key(node, name)
-	if key == '' { return none }
-	// An alias with an operator overload is not its target type: `a + b` calls
-	// the overload, and arithmetic results would not keep the alias.
-	for operator in overloadable_operators {
-		if '${key}.${operator}' in g.signatures { return none }
-	}
-	mut target := g.aliases[key]
-	// Follow chains of aliases, which cannot be cyclic.
-	for _ in 0 .. 8 {
-		next := g.aliases[g.alias_key(node, target)] or { break }
-		target = next
-	}
+	target, _ := g.alias_resolution(node, name)?
 	return target
+}
+
+// alias_resolution follows a chain of aliases. Each target is resolved in the
+// module that declares its alias; the declaration of the last alias is the
+// context in which the final target type must be resolved.
+fn (g &Generator) alias_resolution(node &flat.Node, name string) ?(string, flat.NodeId) {
+	mut key := g.alias_key(node, name)
+	if key == '' { return none }
+	mut target := ''
+	mut context := flat.empty_node
+	// Chains of aliases cannot be cyclic; the bound only guards the loop.
+	for _ in 0 .. 8 {
+		// An alias with an operator overload is not its target type: `a + b`
+		// calls the overload, and arithmetic results would not keep the alias.
+		for operator in overloadable_operators {
+			if '${key}.${operator}' in g.signatures { return none }
+		}
+		target = g.aliases[key]
+		context = g.alias_nodes[key]
+		next := g.alias_key(g.a.node(context), target)
+		if next == '' { break }
+		key = next
+	}
+	return target, context
 }
 
 // alias_key returns the qualified name of an alias spelled at `node`.
@@ -128,3 +140,12 @@ fn (g &Generator) alias_key(node &flat.Node, name string) string {
 
 const overloadable_operators = ['+', '-', '*', '/', '%', '==', '!=', '<', '>', '<=', '>=', '^',
 	'|', '&', '<<', '>>']
+
+// alias_defines_method reports whether any type alias declares `method`, which
+// then takes the place of the builtin method of the same name.
+fn (g &Generator) alias_defines_method(method string) bool {
+	for key, _ in g.aliases {
+		if '${key}.${method}' in g.signatures { return true }
+	}
+	return false
+}

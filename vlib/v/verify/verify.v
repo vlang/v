@@ -138,11 +138,17 @@ mut:
 	enums           map[string]EnumInfo
 	// Type aliases by qualified name, to the target type as written.
 	aliases map[string]string
+	// The declaration of each alias; its target is resolved in that module.
+	alias_nodes map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
 	// Locals whose memory an abstract call received, by address or buffer.
 	escaped         map[string]bool
 	escaped_headers map[string]bool
+	// Whether the function being checked can write memory shared with its
+	// caller, and that summary for every checked function.
+	current_writes_shared bool
+	writes_shared         map[string]bool
 	// The enum that a `.member` expression resolves against, if any.
 	expected_enum    string
 	return_enum      string
@@ -372,9 +378,9 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 		'void' { Scalar.void }
 		else {
 			if info := g.enum_info(node, name) { return info.base }
-			if target := g.alias_target(node, name) {
+			if target, context := g.alias_resolution(node, name) {
 				if target !in ['string'] && !target.starts_with('[') {
-					return g.scalar(node, target)
+					return g.scalar(g.a.node(context), target)
 				}
 			}
 			return g.failure(node, 'unsupported verification type `${name}`')

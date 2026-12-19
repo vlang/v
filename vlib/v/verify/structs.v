@@ -40,7 +40,9 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		for id in g.a.children_of(file) {
 			node := g.a.node(id)
 			if node.kind == .type_decl && node.children_count == 0 && node.typ_text() != '' {
-				g.aliases[qualified_function(g.modules[file.value], node.value)] = node.typ_text()
+				key := qualified_function(g.modules[file.value], node.value)
+				g.aliases[key] = node.typ_text()
+				g.alias_nodes[key] = id
 			}
 		}
 	}

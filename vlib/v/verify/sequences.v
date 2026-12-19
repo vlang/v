@@ -12,10 +12,12 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	} else {
 		node.typ_text()
 	}
-	name := g.alias_target(node, written) or { written }
+	name, context_id := g.alias_resolution(node, written) or { written, node_id }
+	// The rest of an alias's target type resolves in the alias's module.
+	context := g.a.node(context_id)
 	if name.starts_with('&') {
-		record := g.record_type(node, name[1..])
-		element := if record != '' { Scalar.record } else { g.scalar(node, name[1..])! }
+		record := g.record_type(context, name[1..])
+		element := if record != '' { Scalar.record } else { g.scalar(context, name[1..])! }
 		if record in g.interfaces {
 			return g.failure(node, 'unsupported reference parameter')
 		}
@@ -24,7 +26,7 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 		}
 		return Parameter{ node: node_id, name: node.value, typ: .reference, element_type: element, record_name: record }
 	}
-	record_name := g.record_type(node, name)
+	record_name := g.record_type(context, name)
 	if record_name != '' {
 		if record_name in g.interfaces && (node.op == .dot || g.interfaces[record_name].len > 0) {
 			return g.failure(node, 'interface parameters require immutable fields only')
@@ -44,7 +46,7 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 			}
 			fixed_length = int(length)
 		}
-		mut element := g.scalar(node, name[end + 1..]) or { Scalar.opaque }
+		mut element := g.scalar(context, name[end + 1..]) or { Scalar.opaque }
 		if !element.is_integer() && element != .boolean && !element.is_float() {
 			// Elements of other types are opaque: the length is modeled.
 			element = .opaque
@@ -54,8 +56,8 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	return Parameter{
 		node:      node_id
 		name:      node.value
-		typ:       g.scalar(node, name)!
-		enum_name: g.enum_key(node, name)
+		typ:       g.scalar(context, name)!
+		enum_name: g.enum_key(context, name)
 		type_name: if name != written { g.alias_key(node, written) } else { '' }
 	}
 }
