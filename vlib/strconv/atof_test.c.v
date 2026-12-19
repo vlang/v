@@ -312,6 +312,35 @@ fn test_atof_rounds_once_with_guard_and_sticky_bits() {
 		u64(0x44b52d02c7e14af6)
 }
 
+fn test_atof_rounds_long_digit_strings_correctly() {
+	// Inputs with more significant digits than the 18 digit mantissa holds:
+	// the dropped digits decide the rounding for these (from #34880).
+	cases := {
+		'0.045717618637287311296265962094964':                                 u64(0x3fa7684cb9cbda33)
+		'0.75927519486452127470188399280002170':                               u64(0x3fe84bfb7e536dbe)
+		'0.287039874859535443807861019842315603374':                           u64(0x3fd25edc7ecadb57)
+		'0.106457126829817873363596079763230269':                              u64(0x3fbb40c636290257)
+		'1234567890123456789012':                                              u64(0x4450bb448ec2f608)
+		'0.00000000000000000000000000000000000000000123456789012345678901234': u64(0x373b8822fe28e680)
+		'9007199254740993.0000000000000000001':                                u64(0x4340000000000001)
+		'2.2250738585072011e-308':                                             u64(0x000fffffffffffff)
+	}
+	for input, expected in cases {
+		assert math.f64_bits(strconv.atof64(input)!) == expected, input
+		assert math.f64_bits(strconv.atof64('-' + input)!) == expected | (u64(1) << 63), input
+	}
+}
+
+fn test_atof_rounds_exactly_at_a_midpoint_with_many_digits() {
+	// 1 + 2^-53 is exactly halfway between 1.0 and the next f64 up, and needs
+	// more digits than the mantissa holds to write it down. Ties round to even,
+	// and one extra digit on either side decides the other two cases.
+	midpoint := '1.00000000000000011102230246251565404236316680908203125'
+	assert math.f64_bits(strconv.atof64(midpoint)!) == u64(0x3ff0000000000000)
+	assert math.f64_bits(strconv.atof64(midpoint + '1')!) == u64(0x3ff0000000000001)
+	assert math.f64_bits(strconv.atof64(midpoint[..midpoint.len - 1] + '4')!) == u64(0x3ff0000000000000)
+}
+
 fn test_atof_round_trips_shortest_format_near_decimal_ties() {
 	// 1e23 is exactly halfway between adjacent f64 values before ties-to-even rounding.
 	// Test the formatter/parser pair as well as neighboring values on both sides.

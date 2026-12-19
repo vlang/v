@@ -6,7 +6,8 @@ module strconv
 //
 // This file contains utilities for converting a string to a f64 variable.
 // IEEE 754 standard is used.
-// Know limitation: limited to 18 significant digits
+// The mantissa keeps 18 significant digits; longer inputs are checked against
+// the exact decimal value, so the result is correctly rounded.
 //
 // The code is inspired by:
 // Grzegorz Kraszewski krashan@teleinfo.pb.edu.pl
@@ -142,8 +143,13 @@ fn parser(s string) (ParserState, PrepNumber) {
 			pn.mantissa *= 10
 			pn.mantissa += u64(s[i] - c_zero)
 			digx++
-		} else if pn.exponent < 2147483647 {
-			pn.exponent++
+		} else {
+			if pn.exponent < 2147483647 {
+				pn.exponent++
+			}
+			if s[i] != c_zero {
+				pn.inexact = true
+			}
 		}
 		i++
 	}
@@ -167,6 +173,10 @@ fn parser(s string) (ParserState, PrepNumber) {
 				pn.mantissa += u64(s[i] - c_zero)
 				pn.exponent--
 				digx++
+			} else {
+				if s[i] != c_zero {
+					pn.inexact = true
+				}
 			}
 			i++
 		}
@@ -210,6 +220,7 @@ fn parser(s string) (ParserState, PrepNumber) {
 		expexp = -expexp
 	}
 	pn.exponent += expexp
+	pn.end = i
 	if pn.mantissa == 0 {
 		if pn.negative {
 			result = .mzero
@@ -445,6 +456,149 @@ fn converter(mut pn PrepNumber) u64 {
 	return result
 }
 
+// mul_decimal multiplies the big-endian decimal digits in place by m.
+fn mul_decimal(mut dec []u8, m u8) {
+	mut carry := u32(0)
+	for i := dec.len - 1; i >= 0; i-- {
+		v := u32(dec[i]) * m + carry
+		dec[i] = u8(v % 10)
+		carry = v / 10
+	}
+	for carry > 0 {
+		dec.insert(0, u8(carry % 10))
+		carry /= 10
+	}
+}
+
+// cmp_decimal compares two non-negative decimal numbers, each given as
+// big-endian digits and a power of ten exponent: digits * 10^exponent.
+fn cmp_decimal(d1 []u8, e1 int, d2 []u8, e2 int) int {
+	h1 := d1.len - 1 + e1
+	h2 := d2.len - 1 + e2
+	if h1 != h2 {
+		return if h1 < h2 { -1 } else { 1 }
+	}
+	n := if d1.len > d2.len { d1.len } else { d2.len }
+	for i in 0 .. n {
+		c1 := if i < d1.len { d1[i] } else { u8(0) }
+		c2 := if i < d2.len { d2[i] } else { u8(0) }
+		if c1 != c2 {
+			return if c1 < c2 { -1 } else { 1 }
+		}
+	}
+	return 0
+}
+
+// exact_decimal returns the significant digits of the number in s[..end], in
+// big-endian order and without leading zeros, and the power of ten exponent:
+// the number is digits * 10^exponent. s[..end] is a number accepted by parser.
+fn exact_decimal(s string, end int) ([]u8, int) {
+	mut dec := []u8{cap: end}
+	mut exponent := 0
+	mut frac_digits := 0
+	mut i := 0
+	if s[0] == `+` || s[0] == `-` {
+		i++
+	}
+	mut in_fraction := false
+	for i < end {
+		c := s[i]
+		if c == `_` {
+			i++
+			continue
+		}
+		if c == `.` {
+			in_fraction = true
+			i++
+			continue
+		}
+		if !c.is_digit() {
+			break
+		}
+		dec << (c - c_zero)
+		if in_fraction {
+			frac_digits++
+		}
+		i++
+	}
+	if i < end && (s[i] == `e` || s[i] == `E`) {
+		i++
+		mut negative_exp := false
+		if i < end && (s[i] == `+` || s[i] == `-`) {
+			negative_exp = s[i] == `-`
+			i++
+		}
+		for i < end {
+			c := s[i]
+			if c == `_` {
+				i++
+				continue
+			}
+			if !c.is_digit() {
+				break
+			}
+			if exponent < 214748364 {
+				exponent = exponent * 10 + int(c - c_zero)
+			}
+			i++
+		}
+		if negative_exp {
+			exponent = -exponent
+		}
+	}
+	mut first := 0
+	for first < dec.len && dec[first] == 0 {
+		first++
+	}
+	return dec[first..], exponent - frac_digits
+}
+
+// exact_round corrects the magnitude bits, rounded from the first 18 digits
+// only, to the correctly rounded value of the whole number in s[..end].
+// bits is within one ulp of the exact value, so only the midpoint to the next
+// f64 up has to be decided.
+fn exact_round(s string, end int, bits u64) u64 {
+	// The midpoint to the next f64 up, as an odd integer times 2^binexp.
+	exp_field := (bits >> 52) & u64(0x7FF)
+	mut odd := bits & u64(0x000F_FFFF_FFFF_FFFF)
+	mut binexp := -1074
+	if exp_field != 0 {
+		odd |= u64(1) << 52
+		binexp = int(exp_field) - 1075
+	}
+	odd = odd * 2 + 1
+	binexp--
+	mut mid_digits := []u8{cap: 800}
+	for d in odd.str() {
+		mid_digits << (d - c_zero)
+	}
+	mut mid_exp := 0
+	if binexp >= 0 {
+		for _ in 0 .. binexp {
+			mul_decimal(mut mid_digits, 2)
+		}
+	} else {
+		n := -binexp
+		for _ in 0 .. n {
+			mul_decimal(mut mid_digits, 5)
+		}
+		mid_exp = binexp
+	}
+	dec_digits, dec_exp := exact_decimal(s, end)
+	match cmp_decimal(dec_digits, dec_exp, mid_digits, mid_exp) {
+		-1 {
+			return bits
+		}
+		0 {
+			// Exactly halfway: round to even.
+			return if bits & 1 == 0 { bits } else { bits + 1 }
+		}
+		else {
+			return bits + 1
+		}
+	}
+}
+
 @[params]
 pub struct AtoF64Param {
 pub:
@@ -459,7 +613,7 @@ pub:
 // error. Set allow_overflow to get +inf or -inf for such a number instead.
 // A number too small for an f64 is not an error: it rounds to a subnormal value
 // or to a signed zero.
-// Conversion retains up to 18 significant decimal digits and rounds binary ties to even.
+// Conversion rounds to the nearest f64 value, with ties to even.
 // Set allow_extra_chars to accept trailing characters after a decimal number.
 pub fn atof64(s string, param AtoF64Param) !f64 {
 	if s.len == 0 {
@@ -512,6 +666,15 @@ pub fn atof64(s string, param AtoF64Param) !f64 {
 		}
 		.invalid_number {
 			return error('not a number')
+		}
+	}
+	// The mantissa holds 18 digits: when more were dropped, the exact value
+	// may be on the other side of the rounding midpoint, so check it.
+	if pn.inexact {
+		sign := bits & (u64(1) << 63)
+		magnitude := bits & ~(u64(1) << 63)
+		if (magnitude & double_plus_infinity) != double_plus_infinity {
+			bits = sign | exact_round(s, pn.end, magnitude)
 		}
 	}
 	// The infinity spellings returned above, so infinity bits here, from the parser
