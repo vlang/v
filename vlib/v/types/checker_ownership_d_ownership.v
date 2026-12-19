@@ -5570,7 +5570,17 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string(id flat.NodeId) bool {
 				}
 				// Resolving the callee records the dependency that rescans this function
 				// once the callee's summary changes.
-				if info := tc.ownership_prescan_call_info(*node, map[string]Type{}) {
+				// A method of a local or a parameter (`e.id()`) resolves through the
+				// type of its receiver.
+				mut recv_types := map[string]Type{}
+				callee := tc.a.child_node(node, 0)
+				if callee.kind == .selector && callee.children_count > 0 {
+					recv := tc.a.child_node(callee, 0)
+					if recv.kind == .ident {
+						recv_types[recv.value] = tc.resolve_type(tc.a.child(callee, 0))
+					}
+				}
+				if info := tc.ownership_prescan_call_info(*node, recv_types) {
 					if tc.ownership_state().fresh_string_returns[info.name] {
 						return true
 					}
