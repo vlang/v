@@ -9388,6 +9388,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	$if ownership ? {
 		tc.ownership_check_ident(id, node)
 	}
+	tc.warn_prealloc_scope_dead_read(id, node)
 	if is_bare_generic_param(name) {
 		active_generic_ident := tc.active_generic_param(name)
 			|| tc.node_has_enclosing_generic_param(id, name)
@@ -15940,6 +15941,12 @@ fn (tc &TypeChecker) struct_init_field_lookup_name(literal_name_id u32, parsed_n
 
 fn (tc &TypeChecker) struct_fields_for_init(struct_name_id u32) []StructField {
 	syntax := flat.source_type_syntax(struct_name_id)
+	// A `thread T` handle has no fields. Its unqualified spelling is T's short
+	// name, so the lookups below would hand back T's fields.
+	if flat.source_type_query(struct_name_id).has(.thread_suffix)
+		|| flat.source_type_shape(struct_name_id).has(.thread_type) {
+		return []StructField{}
+	}
 	is_generic := syntax.application_valid()
 	generic_args := syntax.application_args()
 	// Concrete fields survive template erasure and already contain substituted types.

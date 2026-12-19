@@ -21425,7 +21425,9 @@ fn (mut t Transformer) lower_multi_if_assign(node Node, tail GuardReturnTail) []
 		else_node := t.node_value(else_id)
 		if else_node.kind == .if_expr {
 			else_stmts := t.lower_multi_if_assign(else_node, tail)
-			else_block = t.make_block(else_stmts)
+			// The `else if` has no source block of its own, so this wrapper takes no
+			// cleanup slot; its branches take theirs.
+			else_block = t.make_block_skip_scope_drops(else_stmts)
 		} else {
 			else_block = t.multi_if_assign_block(else_id, tail)
 		}

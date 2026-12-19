@@ -4,7 +4,8 @@
 
 - `sum32(data)`, `sum32_string(text)`, `sum32_bytes(ptr, len)` and
   `sum32_struct(value)` return 32-bit hashes; the `sum64_*` variants do the
-  same for 64 bits.
+  same for 64 bits. `sum32_struct` and `sum64_struct` hash the raw bytes of
+  the value, including padding, so padded structs must have zeroed padding.
 - `new_fnv1a64()` returns a `&Fnv1a64` with `write(data)`, `finish()` and
   `sum(data)` for incremental hashing.
 
