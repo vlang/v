@@ -222,9 +222,8 @@ fn test_object_stamp_stays_valid_in_a_copy_of_the_cache() {
 	signature := file_signature(os.join_path(original, 'dep.vh'))
 	stamp := object_entry_stamp(original, 'salt', 'source', {
 		os.join_path(original, 'dep.vh'): signature
-	}, 'compile', os.join_path(original, 'dep.vh'))
+	}, 'compile')
 	assert stamp.contains('dependency=${cache_dir_dependency_prefix}dep.vh\t')
-	assert stamp.contains('interface=${cache_dir_dependency_prefix}dep.vh\t')
 	assert !stamp.contains(original)
 	expected := entry_stamp('salt', 'source')
 	assert object_stamp_valid(original, stamp, expected)
@@ -255,7 +254,7 @@ fn test_object_stamp_lines_are_all_checked() {
 		os.write_file(path, name)!
 		inputs[path] = file_signature(path)
 	}
-	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags', '')
+	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags')
 	expected := entry_stamp('salt', 'source')
 	assert object_stamp_valid(root, stamp, expected)
 	assert object_stamp_dependencies_match(root, stamp, inputs)
@@ -2256,10 +2255,12 @@ pub fn same[T](value T) T {
 	assert manager.valid_import_header('dep', [dep_source]) != none
 }
 
-// The object of a module is bound to the interface that its C was generated
-// against: a changed header refuses it even when its sources did not change.
-fn test_interface_identity_binds_the_object() {
-	root := os.join_path(os.vtmp_dir(), 'v_object_interface_${os.getpid()}')
+// The object of a module is generated from its sources, not from its own
+// header: an edit of that header alone, like the dependency signature probe of
+// module_cache_declarations_test.v, leaves the object valid. Only the objects
+// of importers list the header, as a dependency.
+fn test_own_header_edit_keeps_the_object_valid() {
+	root := os.join_path(os.vtmp_dir(), 'v_object_own_header_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -2268,7 +2269,7 @@ fn test_interface_identity_binds_the_object() {
 	manager := Manager{
 		dir:            os.join_path(root, 'cache')
 		enabled:        true
-		salt:           'object interface'
+		salt:           'object own header'
 		pkg_probes:     &PkgConfigProbes{}
 		source_paths:   &SourcePaths{}
 		parsed_sources: &ParsedSources{}
@@ -2279,8 +2280,15 @@ fn test_interface_identity_binds_the_object() {
 	manager.write_header('lib', [source], header)!
 	manager.write_stamp('lib', [source], map[string]string{}, 'flags')!
 	header_path := manager.entry('lib', [source]).header
-	assert os.read_file(manager.entry('lib', [source]).object_stamp)!.contains('interface=')
+	assert !os.read_file(manager.entry('lib', [source]).object_stamp)!.contains('interface=')
+	user_source := os.join_path(root, 'user.v')
+	os.write_file(user_source, 'module user\n\nimport lib\n\npub fn f() int {\n\treturn lib.value()\n}\n')!
+	manager.write_stamp('user', [user_source], {
+		header_path: file_signature(header_path)
+	}, 'flags')!
 	assert manager.valid_object('lib', [source]) != none
-	os.write_file(header_path, header + '\n// interface changed\n')!
-	assert manager.valid_object('lib', [source]) == none
+	assert manager.valid_object('user', [user_source]) != none
+	os.write_file(header_path, header + '\n// dependency signature probe\n')!
+	assert manager.valid_object('lib', [source]) != none
+	assert manager.valid_object('user', [user_source]) == none
 }

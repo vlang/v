@@ -2834,8 +2834,7 @@ pub fn (m &Manager) write_object_stamp(object Entry, module_name string, source_
 		os.rm(entry.object_stamp) or {}
 		return
 	}
-	stamp := object_entry_stamp(m.dir, m.salt, m.source_signature(source_files), dependency_inputs,
-		compile_signature, entry.header)
+	stamp := object_entry_stamp(m.dir, m.salt, m.source_signature(source_files), dependency_inputs, compile_signature)
 	write_atomic(object.object_stamp, stamp)!
 	write_atomic(entry.object_stamp, stamp)!
 	m.record_object_variant(module_name, source_files, compile_signature, object.object.all_before_last('.o').all_after_last('_'))!
@@ -2851,7 +2850,7 @@ pub fn (m &Manager) write_reused_stamp(module_name string, source_files []string
 	}
 	entry := m.entry(module_name, source_files)
 	write_atomic(entry.object_stamp, object_entry_stamp(m.dir, m.salt, m.source_signature(source_files),
-		dependency_inputs, compile_signature, entry.header))!
+		dependency_inputs, compile_signature))!
 }
 
 fn write_atomic(path string, content string) ! {
@@ -2985,19 +2984,10 @@ fn stamp_dependency_path(dir string, name string) string {
 	return name
 }
 
-fn object_entry_stamp(dir string, salt string, source_hash string, dependency_inputs map[string]string, compile_signature string, interface_header string) string {
+fn object_entry_stamp(dir string, salt string, source_hash string, dependency_inputs map[string]string, compile_signature string) string {
 	mut out := strings.new_builder(256 + dependency_inputs.len * 96)
 	out.write_string(entry_stamp(salt, source_hash))
 	out.writeln('compile=${hash_text(compile_signature)}')
-	// The interface that the C of this object was generated against. It is
-	// recorded like a dependency, so a build refuses the object when the header
-	// no longer has that text, even when the sources still have this signature.
-	if interface_header.len > 0 {
-		interface_signature := file_signature(interface_header)
-		if interface_signature.len > 0 {
-			out.writeln('interface=${stamp_dependency_name(dir, interface_header)}\t${interface_signature}\t${file_metadata_signature_from_before_build(interface_header)}')
-		}
-	}
 	mut paths := dependency_inputs.keys()
 	paths.sort()
 	for path in paths {
@@ -3046,13 +3036,7 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 			has_compile_signature = true
 			continue
 		}
-		mut dependency_line := line
-		if line.starts_with('interface=') {
-			// The interface is recorded like a dependency: its file and content
-			// signature say whether the object was built against this header.
-			dependency_line = 'dependency=' + line['interface='.len..]
-		}
-		dependency := parse_object_stamp_dependency_view(dir, dependency_line) or { return false }
+		dependency := parse_object_stamp_dependency_view(dir, line) or { return false }
 		current_metadata := dependency_metadata[dependency.path] or {
 			metadata := file_metadata_signature(dependency.path.clone())
 			dependency_metadata[dependency.path] = metadata
