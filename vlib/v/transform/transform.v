@@ -15073,13 +15073,26 @@ pub fn (mut t Transformer) transform_lvalue(id NodeId) NodeId {
 			if node.children_count == 0 { return id }
 			if lowered := t.lower_gated_scalar_index(node) { return lowered }
 			mut new_children := []NodeId{cap: node.children_count}
+			mut inner_map_slot := false
 			new_children << if t.is_range_index_expr(id) {
 				t.transform_index_base_expr(t.first_child(node))
+			} else if slot := t.map_index_inner_map_slot(t.first_child(node)) {
+				// `m[k1][k2].field += v` writes through the inner map stored at `k1`.
+				inner_map_slot = true
+				slot
 			} else {
 				t.transform_element_index_base_expr(t.first_child(node))
 			}
 			for i in 1 .. node.children_count {
-				new_children << t.transform_expr(t.child(node, i))
+				child := t.transform_expr(t.child(node, i))
+				new_children << if inner_map_slot {
+					// The slot lookup runs when the write is evaluated. Evaluate `k2`
+					// first, since it can grow or delete from the outer map.
+					t.stable_transformed_expr_for_reuse(child, t.node_type(t.child(node, i)),
+						'map_key')
+				} else {
+					child
+				}
 			}
 			if t.inplace_lvalue_rewrites && t.rewrite_children_in_place(id, new_children) {
 				return id
