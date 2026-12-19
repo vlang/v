@@ -18915,99 +18915,57 @@ fn attribute_integer_literal(value string) bool {
 
 // attribute_array_parts splits an attribute array body for validation and lowering.
 pub fn attribute_array_parts(inner string) []string {
-	// Split by top-level commas (bracket- and quote-aware) so string
-	// elements containing commas or brackets are not broken.
-	// Raw strings (`r'..'`, `r".."`) do not process backslash
-	// escapes, so a trailing backslash must not swallow the
-	// closing quote. Comments outside strings are stripped so
-	// `true /* enabled */` still materializes as true.
+	// Use the V scanner for quoted strings and comments, including nested block
+	// comments. Keep the span from the first to last token in each element so
+	// a compound expression cannot turn into a literal when comments disappear.
+	mut files := token.FileSet.new()
+	mut file := files.add_file('<attribute array>', inner.len)
+	mut lexer := scanner.new_scanner(pref.new_preferences(), .skip_interpolation)
+	lexer.init(file, inner)
 	mut parts := []string{}
-	mut cur := []u8{}
+	mut start := -1
+	mut end := 0
 	mut depth := 0
-	mut in_str := false
-	mut is_raw := false
-	mut str_quote := u8(0)
-	mut i := 0
-	for i < inner.len {
-		c := inner[i]
-		if in_str {
-			cur << c
-			if !is_raw && c == `\\` && i + 1 < inner.len {
-				cur << inner[i + 1]
-				i += 2
-				continue
+	for {
+		kind := lexer.scan()
+		if kind == .eof {
+			if start >= 0 {
+				parts << inner[start..end]
 			}
-			if c == str_quote {
-				in_str = false
-				is_raw = false
-			}
-			i++
+			break
+		}
+		// Ignore automatic semicolons after newlines and at end of input.
+		if kind == .semicolon && (lexer.pos >= inner.len || inner[lexer.pos] != `;`) {
 			continue
 		}
-		if c == `/` && i + 1 < inner.len
-			&& (inner[i + 1] == `/` || inner[i + 1] == `*`) {
-			if inner[i + 1] == `/` {
-				i += 2
-				for i < inner.len && inner[i] != `\n` {
-					i++
-				}
-			} else {
-				i += 2
-				for i + 1 < inner.len
-					&& !(inner[i] == `*` && inner[i + 1] == `/`) {
-					i++
-				}
-				if i + 1 < inner.len {
-					i += 2
-				} else {
-					i = inner.len
-				}
-			}
-			if cur.len > 0 && cur.last() != ` ` {
-				cur << ` `
-			}
+		if kind == .comma && depth == 0 {
+			parts << if start < 0 { '' } else { inner[start..end] }
+			start = -1
 			continue
 		}
-		if c == `'` || c == `"` {
-			is_raw = cur.len > 0 && cur.last() == `r`
-				&& (cur.len == 1 || (!cur[cur.len - 2].is_alnum()
-					&& cur[cur.len - 2] != `_`))
-			in_str = true
-			str_quote = c
-			cur << c
-			i++
-			continue
-		} else if c == `[` || c == `{` || c == `(` {
+		if start < 0 {
+			start = lexer.pos
+		}
+		end = lexer.offset
+		if kind in [.lsbr, .lcbr, .lpar] {
 			depth++
-		} else if c == `]` || c == `}` || c == `)` {
-			if depth > 0 {
-				depth--
-			}
-		} else if c == `,` && depth == 0 {
-			parts << cur.bytestr()
-			cur = []u8{}
-			i++
-			continue
-		}
-		cur << c
-		i++
-	}
-	if cur.len > 0 {
-		last := cur.bytestr().trim_space()
-		if last.len > 0 {
-			parts << last
+		} else if kind in [.rsbr, .rcbr, .rpar] && depth > 0 {
+			depth--
 		}
 	}
 	return parts
 }
 
-// A quoted array element must end at its first unescaped closing quote.
+// A string element must be a single literal. The transformer unquotes it
+// directly, so a non-raw interpolation must never reach materialization.
 fn attribute_single_string_element(value string) bool {
 	raw := value[0] == `r`
 	start := if raw { 1 } else { 0 }
 	for i := start + 1; i < value.len; i++ {
 		if !raw && value[i] == `\\` {
 			i++
+		} else if !raw && value[i] == `$` && i + 1 < value.len && value[i + 1] == `{` {
+			return false
 		} else if value[i] == value[start] {
 			return i == value.len - 1
 		}
@@ -19979,6 +19937,19 @@ fn (mut tc TypeChecker) check_attribute_arg_value(node_id flat.NodeId, schema At
 				item := part.trim_space()
 				if attribute_string_literal(item) && !attribute_single_string_element(item) {
 					tc.record_error_at(.assignment_mismatch, 'expected a single string literal in attribute array', node_id, pos)
+					continue
+				}
+				if elem.is_integer() && attribute_integer_literal(item) {
+					// Removing digit separators must not turn an identifier into a number.
+					if item.starts_with('_') || item.starts_with('-_') {
+						tc.record_error_at(.assignment_mismatch, 'field `${field.name}` in attribute `${base}` expects an integer, got `${item}`', node_id, pos)
+						continue
+					}
+					if bounds := integer_type_range(elem) {
+						if integer_literal_outside_range(item.replace('_', ''), bounds) {
+							tc.record_error_at(.assignment_mismatch, 'value `${item}` is outside the range of `${bounds.name_text()}` in attribute array', node_id, pos)
+						}
+					}
 					continue
 				}
 				tc.check_attribute_arg_value(node_id, schema, base, elem_field, item, pos, module)

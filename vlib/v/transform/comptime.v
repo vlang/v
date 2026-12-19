@@ -1202,8 +1202,7 @@ fn comptime_attribute_value_matches(field_kind AttributeSchemaFieldKind, value s
 // comptime_attribute_value_is_array reports whether a raw argument value has
 // the bracketed shape the parser records for array arguments (recorded piece
 // kind 0): surrounding spaces are trimmed, then the text must start with `[`
-// and end with `]`. Only the outer shape is checked, mirroring the checker's
-// `attribute_arg_kind`; element validation is still TODO (vlang/rfcs#35).
+// and end with `]`. The checker validates each element against the schema.
 fn comptime_attribute_value_is_array(value string) bool {
 	trimmed := value.trim_space()
 	return trimmed.len > 1 && trimmed[0] == `[` && trimmed[trimmed.len - 1] == `]`
