@@ -9,6 +9,9 @@ struct Parameter {
 	typ          Scalar
 	element_type Scalar
 	fixed_length int = -1
+	// A `mut` parameter is a mutable local of the callee. Its updates reach the
+	// caller, so calls to such functions are not modeled yet.
+	is_mut bool
 }
 
 struct ReturnBinding {
@@ -67,7 +70,7 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 					ignored_receiver = child.value
 					continue
 				}
-				if body.len > 0 || requires.len + ensures.len + return_bindings.len > 0 || child.is_mut
+				if body.len > 0 || requires.len + ensures.len + return_bindings.len > 0
 					|| child.op !in [.none, .dot] || child.children_count != 0 {
 					return g.failure(child, 'unsupported parameter declaration')
 				}
@@ -77,15 +80,28 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 				parameter := if template_name != '' && child.typ_text() == template_name {
 					Parameter{ node: child_id, name: child.value, typ: .type_parameter }
 				} else {
-					g.parameter(child_id)!
+					g.parameter(child_id) or {
+						// A value the body never reads or writes cannot affect its
+						// proofs. Reads and writes are rejected where they occur.
+						Parameter{ node: child_id, name: child.value, typ: .opaque }
+					}
 				}
-				if child.op == .dot && (parameters.len != 0 || parameter.typ != .record) {
-					return g.failure(child, 'only immutable struct receivers are supported')
+				// Calls still resolve methods through struct receivers only, but any
+				// receiver type is an ordinary parameter of the method's own body.
+				if child.op == .dot && parameters.len != 0 {
+					return g.failure(child, 'a receiver must be the first parameter')
 				}
 				if parameter.typ == .void {
 					return g.failure(child, 'a parameter cannot have type void')
 				}
-				parameters << parameter
+				if child.is_mut && (template_name != '' || parameter.record_name in g.interfaces
+					|| !(parameter.typ in [.record, .opaque, .array] || parameter.typ.is_scalar())) {
+					return g.failure(child, 'mut parameters must be scalars, plain structs or scalar arrays')
+				}
+				parameters << Parameter{
+					...parameter
+					is_mut: child.is_mut
+				}
 				names[child.value] = true
 			}
 			.fn_contract {
@@ -128,6 +144,19 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 			if g.mentions_receiver(child, ignored_receiver) {
 				return g.failure(node, 'inherited method verification currently requires a receiver-independent body')
 			}
+		}
+	}
+	if parameters.any(it.is_mut) {
+		// Two `mut` parameters, or a `mut` and a `&` parameter, can name the same
+		// caller object, so updates through one would be invisible in the other.
+		// An immutable array parameter can share a `mut` array's buffer.
+		if parameters.filter(it.is_mut).len > 1 || parameters.any(it.typ == .reference)
+			|| (parameters.any(it.is_mut && it.typ == .array)
+				&& parameters.filter(it.typ == .array).len > 1) {
+			return g.failure(node, 'a mut parameter beside another mut or reference parameter can alias it')
+		}
+		if requires.len + ensures.len + return_bindings.len != 0 {
+			return g.failure(node, 'mut parameters do not support contracts or named returns')
 		}
 	}
 	if parameters.any(it.typ == .reference) && requires.len + ensures.len + return_bindings.len != 0 {
@@ -176,6 +205,7 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		.record,
 		.array,
 		.text,
+		.opaque,
 	])
 		|| result_type in [.void, .record]) {
 		return g.failure(node, 'generic verification requires scalar parameters and a single scalar result without contracts')
@@ -193,6 +223,18 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		result_record:   result_record
 		return_bindings: return_bindings
 	}
+}
+
+// opaque_argument forwards an unmodeled caller parameter to an unmodeled
+// callee parameter. Other arguments of unmodeled types cannot be evaluated.
+fn (g &Generator) opaque_argument(call &flat.Node, id flat.NodeId, state State) !Value {
+	argument := g.a.node(id)
+	if argument.kind == .ident && argument.children_count == 0 && !argument.is_mut {
+		if binding := state.bindings[argument.value] {
+			if binding.value.typ == .opaque { return binding.value }
+		}
+	}
+	return g.failure(call, 'an argument of a type outside the verification model must forward an unmodeled parameter')
 }
 
 fn (mut g Generator) order_function(name string, mut colors map[string]int) ! {
@@ -255,7 +297,10 @@ fn (mut g Generator) check_body(function Function) ! {
 	for index, parameter in function.parameters {
 		symbol := 'p${index}'
 		value := g.parameter_value(parameter, symbol, mut state)
-		state.bindings[parameter.name] = Binding{ value: value }
+		state.bindings[parameter.name] = Binding{
+			value:  value
+			is_mut: parameter.is_mut
+		}
 	}
 	g.entry_bindings = state.bindings.clone()
 	for clause_id in function.requires {
@@ -410,6 +455,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if argument_ids.len != function.parameters.len {
 		return g.failure(node, 'wrong argument count for `${function.name}`')
 	}
+	if function.parameters.any(it.is_mut) {
+		return g.failure(node, 'calls to functions with mut parameters are unsupported')
+	}
 	mut has_value_branch := false
 	for argument in argument_ids {
 		if g.contains_value_branch(argument) { has_value_branch = true }
@@ -419,6 +467,12 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	}
 	mut argument_bindings := map[string]Binding{}
 	for index, parameter in function.parameters {
+		if parameter.typ == .opaque {
+			argument_bindings[parameter.name] = Binding{
+				value: g.opaque_argument(node, argument_ids[index], state)!
+			}
+			continue
+		}
 		if parameter.typ == .reference {
 			binding := g.reference_argument(parameter, argument_ids[index], mut state, mut argument_bindings)!
 			argument_bindings[parameter.name] = Binding{ value: binding }
