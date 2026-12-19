@@ -2854,7 +2854,6 @@ fn (s &Server) capabilities_json(version string) string {
 	if s.completions.len != 0 {
 		parts << '"completions":{}'
 	}
-	mut extensions := []string{}
 	if s.enable_skills && version == protocol_version_2026_07_28 {
 		// `extensions` only exists in the 2026-07-28 capabilities schema, and the
 		// Skills extension is specified against that revision. Directory reads

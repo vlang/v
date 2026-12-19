@@ -86,6 +86,8 @@ fn test_server_card_is_served_over_http() {
 	assert response.status_code == 200
 	assert response.body.contains('"name":"io.vlang/v-mcp"')
 	assert response.header.get_custom('Access-Control-Allow-Origin') or { '' } == '*'
+	fetched := fetch_server_card('http://${addr}/mcp')!
+	assert fetched.contains('"name":"io.vlang/v-mcp"')
 	// The card route is the only extra path: everything else still 404s.
 	missing := http.get('http://${addr}/mcp/not-a-card')!
 	assert missing.status_code == 404
