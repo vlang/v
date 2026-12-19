@@ -504,6 +504,7 @@ The command stops at C source generation without running the user program.
 | Inline assembly | AArch64 `mul`, `umulh`, `adds` and `adc` on 64-bit registers |
 | Unsafe code | `unsafe` blocks of supported code, scalar reinterpretation `*unsafe { &T(&x) }` |
 | Enums | Literal members, `.member` in typed contexts, `@[flag]`, matches without `else` |
+| Type aliases | Aliases of scalar, string and array types, as `type Duration = i64` |
 | C translation | Optional equivalence check for a single unsigned bitwise function |
 | Control flow | `if`/`else`, conditional values, integer `match`, blocks, returns, `panic` |
 | Loops | Bounded literal and symbolic ranges, immutable arrays and conditional loops |
@@ -586,14 +587,24 @@ passed to a `mut` parameter or receiver, as in `buf.clear()`, gets a fresh value
 caller's proof does not depend on the callee, which is reported as skipped on its own when it
 belongs to the selection. A callee that panics or never returns only removes paths.
 
-Abstract calls rely on V's mutability rules: an immutable value or map parameter cannot
-change the caller's values. Channel and thread handles can always be used, so they are
-rejected. An address argument such as `&x`, `&s.field` or `&s.items[i]` is checked like a
-read, and the local behind it, or behind a reference argument, gets a fresh value after the
-call, keeping array lengths: the callee is not seen, and it can hand the pointer to C code
-that writes through it even when the V parameter is immutable. C code must not keep such a
-pointer after it returns. A call with reference parameters to a checked function is
-expanded, also without a result, and the callee's view of each target is written back.
+An abstract call does not see the callee, so it assumes the callee writes all memory it can
+reach, whatever V's mutability says: V lets a callee store an immutable array in a `mut`
+field and write through it, and any callee can hand a pointer to C code.
+
+- A local array argument shares its buffer: its elements get fresh values, its length stays.
+- An address argument such as `&x`, `&s.field` or `&s.items[i]` is checked like a read, and
+  the local behind it gets a fresh value; `&a` of a whole array also refreshes its length.
+- The target of a reference argument gets a fresh value, and so does every other reference
+  target, which can be the same local.
+- An opaque argument, such as a `voidptr`, can point into any array parameter, `mut` struct
+  parameter or local whose memory an earlier abstract call received; all of them get fresh
+  values.
+- Local maps, channel and thread handles cannot be passed.
+
+C code must not keep a pointer after it returns. A call with reference parameters to a
+checked function is expanded, also without a result, and the callee's view of each target is
+written back; when it returns an array, a string or an opaque value it is not expanded and
+the targets get fresh values. Passing one local by reference twice is skipped.
 
 A method call on an opaque value or field, such as `c.mu.lock()` or `sb.write_string(s)`,
 resolves by the value's declared type and is an abstract call. `v verify` reads the
@@ -859,10 +870,11 @@ copy keeps its own values when a mutable field of the original changes.
 Ordinary function contracts can read fields of parameters and `result`.
 
 The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and `minify`
-struct attributes and the `required` field attribute leave field values unchanged and are
-accepted. The verifier skips other defaults, unions, generic, C and `typedef` structs,
-embedded structs, aggregate comparisons and positional literals. Use a separate local for an
-`if` or `match` value in a field initializer or in a call that takes a struct.
+struct attributes and field attributes such as `required` or `json` leave field values
+unchanged and are accepted. Structs of imported modules, as in `t time.Time`, are modeled
+too. The verifier skips other defaults, unions, generic, C and `typedef` structs, embedded
+structs, aggregate comparisons and positional literals. Use a separate local for an `if` or
+`match` value in a field initializer or in a call that takes a struct.
 
 Methods with a receiver of any parameter type, including operator overloads such as `==`,
 are checked as functions. Calls resolve struct receivers, and builtin methods of other

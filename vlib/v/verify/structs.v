@@ -33,6 +33,17 @@ const neutral_struct_attributes = ['heap', 'params', 'noinit', 'markused', 'depr
 // In partial mode an unavailable layout must not block unrelated functions.
 fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) ! {
 	mut seen := map[string]bool{}
+	// Aliases of builtin scalar, string and array types come first, so later
+	// declarations can use them.
+	for raw in g.a.file_node_ids {
+		file := g.a.node(flat.NodeId(raw))
+		for id in g.a.children_of(file) {
+			node := g.a.node(id)
+			if node.kind == .type_decl && node.children_count == 0 && node.typ_text() != '' {
+				g.aliases[qualified_function(g.modules[file.value], node.value)] = node.typ_text()
+			}
+		}
+	}
 	for raw in g.a.file_node_ids {
 		file := g.a.node(flat.NodeId(raw))
 		for id in g.a.children_of(file) {
@@ -191,9 +202,10 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 		field := g.a.node(id)
 		meta := field.generic_params()
 		flags := meta[0] or { '' }
-		// `@[required]` only constrains literals at compile time.
-		if field.kind != .field_decl || field.value in fields
-			|| (meta.len > 1 && meta[1..].any(it != 'required')) || flags.contains('e') || flags.contains('v') {
+		// Field attributes such as `@[required]` or `@[json: '-']` only affect
+		// compile-time checks and generated serializers, not field values.
+		if field.kind != .field_decl || field.value in fields || flags.contains('e')
+			|| flags.contains('v') {
 			return g.failure(field, 'unsupported struct field declaration')
 		}
 		// Fields of other types are opaque: literals leave them at their
@@ -244,9 +256,22 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 }
 
 fn (g &Generator) record_type(node &flat.Node, name string) string {
-	file, _ := g.node_source(node)
-	key := qualified_function(g.modules[file], name)
+	key := g.type_key_at(node, name)
 	return if key in g.structs { key } else { '' }
+}
+
+// type_key_at qualifies a type name spelled at `node`: `Foo` in module `m` is
+// `m.Foo`, and `alias.Foo` uses the module the file imports as `alias`.
+fn (g &Generator) type_key_at(node &flat.Node, name string) string {
+	file, _ := g.node_source(node)
+	if name.contains('.') {
+		prefix := name.all_before_last('.')
+		if module_name := g.file_imports[file][prefix] {
+			return '${module_name}.${name.all_after_last('.')}'
+		}
+		return name
+	}
+	return qualified_function(g.modules[file], name)
 }
 
 fn (mut g Generator) fresh_scalar(name string, typ Scalar) Value {

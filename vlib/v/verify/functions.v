@@ -10,6 +10,8 @@ struct Parameter {
 	element_type Scalar
 	fixed_length int = -1
 	enum_name    string
+	// The alias a parameter is declared with, which resolves its methods.
+	type_name string
 	// A `mut` parameter is a mutable local of the callee. Its updates reach the
 	// caller, so calls to such functions are not modeled yet.
 	is_mut bool
@@ -315,6 +317,8 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.uses_reals = false
 	g.constant_values = map[string]Value{}
 	g.constant_stack = []string{}
+	g.escaped = map[string]bool{}
+	g.escaped_headers = map[string]bool{}
 	mut dependencies := []string{}
 	g.function_dependencies(function.name, mut dependencies)
 	g.dependencies = dependencies
@@ -537,6 +541,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			binding, referenced := g.reference_argument(parameter, argument_ids[index], mut state, mut
 				argument_bindings)!
 			argument_bindings[parameter.name] = Binding{ value: binding }
+			if referenced in reference_targets.values() {
+				// Two parameters would alias one local; each copy is independent.
+				return g.failure(node, 'the same local is passed by reference twice')
+			}
 			reference_targets[binding.target] = referenced
 			continue
 		}
@@ -651,6 +659,16 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		contract.path = g.path_and(contract.path, condition.term)
 	}
 	state.path = contract.path
+	// A call that is not expanded can still write through its reference
+	// parameters, by itself or through C code it calls.
+	for _, referenced in reference_targets {
+		previous := state.bindings[referenced] or { continue }
+		g.check_local_effect(node)!
+		state.bindings[referenced] = Binding{
+			is_mut: previous.is_mut
+			value:  g.havoc_value(referenced, previous.value, mut state)
+		}
+	}
 	for name in mut_targets {
 		state.bindings[name] = Binding{
 			is_mut: true

@@ -136,6 +136,13 @@ mut:
 	structs         map[string]map[string]StructField
 	method_targets  map[int]string
 	enums           map[string]EnumInfo
+	// Type aliases by qualified name, to the target type as written.
+	aliases map[string]string
+	// Import aliases of each file, to qualify names such as `time.Time`.
+	file_imports map[string]map[string]string
+	// Locals whose memory an abstract call received, by address or buffer.
+	escaped         map[string]bool
+	escaped_headers map[string]bool
 	// The enum that a `.member` expression resolves against, if any.
 	expected_enum    string
 	return_enum      string
@@ -365,6 +372,11 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 		'void' { Scalar.void }
 		else {
 			if info := g.enum_info(node, name) { return info.base }
+			if target := g.alias_target(node, name) {
+				if target !in ['string'] && !target.starts_with('[') {
+					return g.scalar(node, target)
+				}
+			}
 			return g.failure(node, 'unsupported verification type `${name}`')
 		}
 	}

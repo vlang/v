@@ -238,11 +238,13 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		sources:    source_texts
 		modules:    modules
 	}
-	g.collect_structs(false, attributes)!
-	c_decls := g.standard_c_decls()
+	g.file_imports = imports.clone()
 	// Signatures let a call to a skipped or unavailable function be abstracted.
+	// They also show which aliases overload operators, before types resolve.
 	collect_signatures(signature_parser.a, signature_modules, true, mut g.signatures)
 	collect_signatures(a, modules, false, mut g.signatures)
+	g.collect_structs(false, attributes)!
+	c_decls := g.standard_c_decls()
 	// The compiler accepts one declaration per target-specific file of a family,
 	// such as `bits.v` and `bits.c.v`. Verify each declaration separately; a
 	// call depends on all of them, so the proof holds whichever one is built.
@@ -780,9 +782,18 @@ fn directive_changes_v_semantics(directive string, c_functions map[string]bool) 
 // `CUSTOM_DEFINE_` macros carry `-d` flags, which `$if flag ?` already treats
 // as undecided.
 fn harmless_macro_name(macro string) bool {
-	return macro != '' && (macro.starts_with('CUSTOM_DEFINE_')
-		|| !macro.bytes().any(it.is_letter() && it >= `a`))
+	if macro == '' { return false }
+	if macro.starts_with('CUSTOM_DEFINE_') { return true }
+	// The generated C defines macros such as `VNORETURN` or `V_COMMIT_HASH`
+	// behind `#ifndef` guards, and relies on the C limit macros.
+	if macro.starts_with('V') || macro.starts_with('_V') || macro in c_limit_macros
+		|| macro.ends_with('_MAX') || macro.ends_with('_MIN') {
+		return false
+	}
+	return !macro.bytes().any(it.is_letter() && it >= `a`)
 }
+
+const c_limit_macros = ['NULL', 'EOF', 'CHAR_BIT', 'TRUE', 'FALSE', 'BOOL']
 
 fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 	line, column := source_position(g.source, node.pos.offset)
