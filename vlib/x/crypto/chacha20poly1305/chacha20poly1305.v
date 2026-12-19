@@ -148,7 +148,10 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	// generates 32-bytes of one-time key for later poly1305 operation
 	mut otkey := []u8{len: key_size}
 	mut s := chacha20.new_cipher(c.key, nonce, c.opt)!
-	s.encrypt(mut otkey, otkey)!
+	s.encrypt(mut otkey, otkey) or {
+		subtle.secure_zero(mut otkey)
+		return err
+	}
 
 	// destination buffer, with overhead spaces for generated tag without reallocating
 	mut dst := []u8{len: src.len, cap: src.len + c.overhead()}
@@ -156,7 +159,11 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	// Next, the ChaCha20 encryption function is called to encrypt (decrypt) message input,
 	// using the same key and nonce, and with the initial counter set to 1.
 	s.set_counter(1)
-	s.encrypt(mut dst, src)!
+	s.encrypt(mut dst, src) or {
+		subtle.secure_zero(mut otkey)
+		subtle.secure_zero(mut dst)
+		return err
+	}
 
 	// Finally, the Poly1305 function is called with the Poly1305 key calculated above
 	// to build message authentication code (tag).
@@ -173,7 +180,13 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 		construct_msg(mut constructed_msg, ad, src)
 	}
 	mut tag := []u8{len: tag_size}
-	mut po := poly1305.new(otkey)!
+	mut po := poly1305.new(otkey) or {
+		subtle.secure_zero(mut otkey)
+		subtle.secure_zero(mut dst)
+		return err
+	}
+	// The one-time key was copied into the Poly1305 state, so it is no longer needed.
+	subtle.secure_zero(mut otkey)
 	po.update(constructed_msg)
 	po.finish(mut tag)
 
@@ -181,7 +194,8 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	// with the supplied mac, otherwise return error on fails and free allocated resources.
 	if mode == .decrypt {
 		if subtle.constant_time_compare(mac, tag) != 1 {
-			// free allocated resource
+			// wipe the unauthenticated plaintext, then free allocated resource
+			subtle.secure_zero(mut dst)
 			unsafe {
 				s.free()
 				tag.free()
