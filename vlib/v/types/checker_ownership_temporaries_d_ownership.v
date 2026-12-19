@@ -837,8 +837,13 @@ fn (tc &TypeChecker) ownership_builtin_string_read(id flat.NodeId, parameter str
 fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter string, param_type Type) ?Type {
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
 	if node.kind == .ident && node.value == parameter { return param_type }
-	// An element of an array of the parameter, such as `p.items[i]`.
+	// An element of an array of the parameter, such as `p.items[i]`. A range
+	// `p.items[1..]` shares the buffer of the parameter, and a gated index is
+	// an option, so neither has the element type.
 	if node.kind == .index && node.children_count == 2 {
+		if node.value == 'range' || node.op == .gated_index {
+			return none
+		}
 		base := unalias_type(tc.ownership_param_projection_type(tc.a.child(node, 0), parameter, param_type) or { return none })
 		if base is Array {
 			return *base.elem_type

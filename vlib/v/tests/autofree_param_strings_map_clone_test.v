@@ -153,6 +153,57 @@ fn main() {
 }
 "
 
+// A range of an array of the parameter shares the parameter's buffer, so it is
+// not a copy of an element: the kept slices must stay intact.
+const autofree_param_range_source = "struct Func {
+	name     string
+	features []string
+	ids      []int
+}
+
+struct Kept {
+	name     string
+	features []string
+	rest     []int
+}
+
+struct Conn {
+mut:
+	kept  []Kept
+	rests [][]int
+}
+
+fn rest_of(f Func) []int {
+	return f.ids[1..]
+}
+
+fn (mut c Conn) keep_range(f Func) {
+	c.kept << Kept{
+		name:     f.name.clone()
+		features: f.features.map(it.clone())
+		rest:     f.ids[1..]
+	}
+}
+
+fn (mut c Conn) keep_returned_range(f Func) {
+	c.rests << rest_of(f)
+}
+
+fn main() {
+	mut c := Conn{}
+	for i in 0 .. 3 {
+		c.keep_range(Func{'a'.repeat(2), ['x'.repeat(i + 1)], [i, i + 1, i + 2]})
+		c.keep_returned_range(Func{'b'.repeat(2), ['y'], [i * 10, i * 10 + 1]})
+	}
+	_ := [7, 8, 9, 10].map(it * 3)
+	assert c.kept[0].rest == [1, 2]
+	assert c.kept[2].rest == [3, 4]
+	assert c.kept[1].features == ['xx']
+	assert c.rests == [[1], [11], [21]]
+	println('range ok')
+}
+"
+
 fn frees_in(output string, name string) int {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -192,5 +243,11 @@ fn test_autofree_frees_argument_read_by_copy() {
 		assert frees_in(output, 'fn') == count, output
 		assert frees_in(output, 'elem') == count, output
 		assert frees_in(output, 'lookup') == count, output
+	}
+}
+
+fn test_autofree_keeps_range_of_argument() {
+	for output in run_traced('autofree_param_range', autofree_param_range_source) {
+		assert output.contains('range ok'), output
 	}
 }
