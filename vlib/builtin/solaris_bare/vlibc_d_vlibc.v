@@ -464,6 +464,15 @@ $if !i386 {
 		return vlibc_sys_close(fd)
 	}
 
+	const vlibc_nr_fchmodat = u64(101)
+
+	// vlibc_chmod changes permission bits, following symbolic links.
+	pub fn vlibc_chmod(path string, mode u64) VlibcErrno {
+		rc, er := sys_call4(vlibc_nr_fchmodat, sol_at_fdcwd, u64(path.str), mode, 0)
+		_, e := bsd_split(rc, er)
+		return e
+	}
+
 	// illumos SYS_readlinkat, verified in syscalls.v's header.
 	const vlibc_nr_readlinkat = u64(22)
 
