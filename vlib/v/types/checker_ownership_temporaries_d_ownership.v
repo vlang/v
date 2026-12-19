@@ -98,13 +98,60 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	mut path := visiting.clone()
 	path << id
 	mut independent := returns.len > 0
-	mut buffer := independent && result is Array
+	// The buffer of `![]T` and `?[]T` is the buffer of the payload. A return of an
+	// error or `none` has no buffer. A returned option or result (`return g()`,
+	// `return r`) passes another value through, so it still needs a proof.
+	wraps_payload := result !is Array
+	mut buffer := independent && payload is Array
 	for value in returns {
 		independent = independent && tc.ownership_value_has_independent_storage(value, typ, path, 0)
-		buffer = buffer && tc.ownership_fresh_array_buffer(value, false)
+		if buffer && wraps_payload && tc.ownership_return_is_error(value) {
+			continue
+		}
+		buffer = buffer && (tc.ownership_fresh_array_buffer(value, false)
+			|| tc.ownership_call_returns_fresh_buffer(value, path))
 		if !independent && !buffer { break }
 	}
 	return independent, buffer
+}
+
+// ownership_return_is_error reports whether a return value of a `![]T` or `?[]T`
+// function is an error or `none`, which carries no array payload.
+fn (mut tc TypeChecker) ownership_return_is_error(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	if tc.a.node(id).kind == .none_expr {
+		return true
+	}
+	typ := unalias_type(tc.resolve_type(id))
+	return typ is None || typ is Struct || typ is Interface || typ is Pointer
+}
+
+// ownership_call_returns_fresh_buffer reports whether `id` is a call (or `f()!`,
+// `f()?`) of a function whose every return is a new array buffer.
+fn (mut tc TypeChecker) ownership_call_returns_fresh_buffer(id flat.NodeId, path []flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.children_count == 0 {
+			break
+		}
+		if node.kind == .paren
+			|| (node.kind == .or_expr && (node.children_count < 2 || node.value in ['!', '?'])) {
+			cur = tc.a.child(node, 0)
+			continue
+		}
+		break
+	}
+	if !tc.valid_node_id(cur) || tc.a.node(cur).kind != .call {
+		return false
+	}
+	name := tc.resolved_call_name(cur) or { return false }
+	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+	result := tc.fn_ret_types[name] or { return false }
+	_, buffer := tc.ownership_return_storage(flat.NodeId(decl.idx), result.source_type_id(), path)
+	return buffer
 }
 
 fn (tc &TypeChecker) ownership_collect_returns(parent &flat.Node, trace_local bool, mut returns []flat.NodeId) {
@@ -555,6 +602,13 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 			name := tc.resolved_call_name(id) or { return false }
 			decl := tc.visible_mutation_fn_decl(name, '') or { return false }
 			return tc.ownership.temporary_summaries[decl.idx].fresh_array_buffer
+		}
+		.or_expr {
+			// `f()!` and `f()?` propagate an error, so the value is the result of
+			// the call. An `or` block can give another value.
+			return node.children_count > 0 && (node.children_count < 2
+				|| node.value in ['!', '?'])
+				&& tc.ownership_fresh_array_buffer(tc.a.child(&node, 0), allow_calls)
 		}
 		else {
 			return false
