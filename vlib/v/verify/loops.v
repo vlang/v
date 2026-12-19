@@ -126,7 +126,9 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	binding := state.bindings[owner.value] or {
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
-	if owner.kind != .ident || owner.children_count != 0 || binding.is_mut || binding.value.typ != .array {
+	// A string iterates over its bytes.
+	if owner.kind != .ident || owner.children_count != 0 || binding.is_mut
+		|| binding.value.typ !in [.array, .text] {
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
 	array := binding.value

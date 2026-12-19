@@ -75,7 +75,10 @@ pub fn check_loops(values [2]int, n int) {
 
 A parameter, field, result or array element of a type outside the subset is
 opaque. The function is checked while it only stores, returns or forwards that
-value; arrays of opaque elements keep their length. A `mut` struct or scalar
+value; arrays of opaque elements keep their length. The `.len` of an opaque
+array, map or string, a `nil` comparison, `key in m` and a scalar field of an
+opaque struct are fresh values, unrelated to other reads: `size` and `empty`
+below are checked. A `mut` struct or scalar
 array parameter is a mutable local of the function's own proof; a caller's
 variable gets a fresh value after the call. Rune literals compare and match as
 character constants. Here all three functions are checked; `fill` proves its
@@ -91,6 +94,19 @@ struct Entry {
 
 fn (e Entry) has_count() bool {
 	return e.count > 0
+}
+
+struct Stack[T] {
+	items []T
+	count int
+}
+
+fn size(s Stack[int]) int {
+	return s.items.len
+}
+
+fn empty(s Stack[int]) bool {
+	return s.count == 0
 }
 
 fn fill(mut buf [8]u8, names []string) {
