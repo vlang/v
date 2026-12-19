@@ -5930,7 +5930,17 @@ fn (tc &TypeChecker) ownership_autofree_returns_string_param_copy_in_body(id fla
 }
 
 fn (tc &TypeChecker) ownership_autofree_copies_string_parameter(id flat.NodeId, typ Type) bool {
-	if !tc.autofree_mode || typ !is String || !tc.ownership_reads_visible_value_parameter(id) {
+	if typ !is String {
+		return false
+	}
+	return tc.ownership_autofree_copies_value_parameter(id, typ)
+}
+
+// ownership_autofree_copies_value_parameter reports whether `id` reads a visible
+// by-value parameter whose storage -autofree copies when it is stored (see
+// ownership_autofree_copies_parameter_storage).
+fn (tc &TypeChecker) ownership_autofree_copies_value_parameter(id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || !tc.ownership_reads_visible_value_parameter(id) {
 		return false
 	}
 	fn_name := tc.ownership.cur_fn
@@ -20062,6 +20072,9 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 		|| int(clean_id) in st.borrowed_projection_actions {
 		return
 	}
+	if tc.ownership_mark_returned_assoc_param_base(clean_id) {
+		return
+	}
 	typ := tc.resolve_type(clean_id)
 	if !tc.ownership_expr_projects_value_param(clean_id) {
 		if !(tc.ownership_autofree_copies_returned_receiver(st.cur_fn, clean_id, typ)
@@ -20078,6 +20091,31 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 	}
 	st.borrowed_projection_actions[int(id)] = .clone_value
 	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+}
+
+// A returned struct update of a by-value parameter (`return T{...p}`) keeps the
+// fields that it does not replace, so it copies them, as `return p` does: the
+// caller still frees its argument.
+fn (mut tc TypeChecker) ownership_mark_returned_assoc_param_base(id flat.NodeId) bool {
+	node := tc.a.node(id)
+	if node.kind != .assoc || node.children_count == 0 {
+		return false
+	}
+	raw_base_id := tc.a.child(node, 0)
+	base_id := tc.ownership_unwrap_expr(raw_base_id)
+	if !tc.valid_node_id(base_id) || tc.a.node(base_id).kind != .ident
+		|| !tc.ownership_reads_visible_value_parameter(base_id) {
+		return false
+	}
+	typ := tc.resolve_type(base_id)
+	if !tc.ownership_type_requires_destruction(typ)
+		|| !tc.ownership_autofree_copies_value_parameter(base_id, typ) {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(raw_base_id)] = .clone_value
+	st.borrowed_projection_actions[int(base_id)] = .clone_value
+	return true
 }
 
 // ownership_expr_projects_value_param reports whether `id` reads a field or element held
