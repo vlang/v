@@ -353,6 +353,10 @@ $if db_mysql ? {
 		driver.conn.reset()!
 	}
 
+	fn (mut driver MysqlDriver) interrupt() {
+		driver.conn.interrupt()
+	}
+
 	fn (mut driver MysqlDriver) transaction(command TransactionCommand, name string) ! {
 		driver.exec(transaction_query(command, '`${name}`'))!
 	}
@@ -444,6 +448,10 @@ $if db_pg ? {
 
 	fn (mut driver PgDriver) reset() ! {
 		driver.conn.reset()!
+	}
+
+	fn (mut driver PgDriver) interrupt() {
+		driver.conn.interrupt()
 	}
 
 	fn (mut driver PgDriver) close() ! {

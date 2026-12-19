@@ -615,6 +615,24 @@ pub fn (mut db DB) ping() !bool {
 	return true
 }
 
+// interrupt asks the server to kill the thread running this connection's
+// current statement. It is meant to be called from another thread while a
+// query blocks, and is best effort: it does not wait for the statement to
+// stop. The connection must be discarded afterwards; the interrupted
+// statement leaves it out of sync.
+pub fn (mut db DB) interrupt() {
+	conn := db.current_conn()
+	if isnil(conn) {
+		return
+	}
+	mut thread_guard := mysql_thread_guard() or { return }
+	defer {
+		thread_guard.release()
+	}
+	thread_id := C.mysql_thread_id(conn)
+	C.mysql_kill(conn, thread_id)
+}
+
 // validate pings a server connection, or tries to reconnect if the connection
 // has gone down.
 pub fn (mut db DB) validate() !bool {
