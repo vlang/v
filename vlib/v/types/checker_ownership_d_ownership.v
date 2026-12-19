@@ -10837,7 +10837,8 @@ fn (mut tc TypeChecker) ownership_clear_branch_overwritten_owned(group Ownership
 	}
 }
 
-fn (mut tc TypeChecker) ownership_check_ident(id flat.NodeId, _node flat.Node) {
+fn (mut tc TypeChecker) ownership_check_ident(id flat.NodeId, node flat.Node) {
+	tc.ownership_release_passed_thread_handle(id, node)
 	if tc.ownership_effects_disabled() {
 		return
 	}

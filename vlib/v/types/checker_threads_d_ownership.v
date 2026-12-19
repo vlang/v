@@ -470,3 +470,43 @@ fn (mut tc TypeChecker) ownership_check_thread_scope_exit(frame OwnershipScopeFr
 		}
 	}
 }
+
+// ownership_release_passed_thread_handle stops tracking a spawned thread handle once its
+// value is passed on: as a call argument, an assignment source, an appended element, a
+// field value or a return value. Whoever receives it is then responsible for joining it.
+// Only `h.wait()` and a discarding `_ = h` keep the requirement on the local handle.
+fn (mut tc TypeChecker) ownership_release_passed_thread_handle(id flat.NodeId, node flat.Node) {
+	if tc.ownership == unsafe { nil } || node.kind != .ident {
+		return
+	}
+	mut st := tc.ownership_state()
+	if st.thread_borrows.len == 0 {
+		return
+	}
+	key := '${st.cur_fn}\x01${node.value}'
+	if key !in st.thread_borrows {
+		return
+	}
+	parent_id := tc.direct_parent_id(id)
+	if tc.valid_node_id(parent_id) {
+		parent := tc.a.node(parent_id)
+		if parent.children_count > 0 && tc.a.child(parent, 0) == id {
+			// `h.wait()` joins the handle; the call clears the record.
+			if parent.kind == .selector && parent.value == 'wait' {
+				return
+			}
+			// `h = ...` or `h := ...` writes the handle; it does not pass it on.
+			if parent.kind in [.assign, .decl_assign] {
+				return
+			}
+		}
+		// `_ = h` discards the value without joining it.
+		if parent.kind == .assign && parent.children_count == 2 && tc.a.child(parent, 1) == id {
+			lhs := tc.a.node(tc.a.child(parent, 0))
+			if lhs.kind == .ident && lhs.value == '_' {
+				return
+			}
+		}
+	}
+	st.thread_borrows.delete(key)
+}

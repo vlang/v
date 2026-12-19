@@ -624,8 +624,9 @@ A spawned thread handle that received a borrowed local must be joined before tha
 leaves scope. For `t := spawn work(unsafe { &value })`, calling `t.wait()` releases the
 requirement; a scope exit that drops `value`, or the function that declares it, while `t`
 has not been waited is rejected. This is tracked for handles bound to a local by
-declaration: a handle stored in an aggregate or passed on under another name is not
-followed.
+declaration. Passing the handle on, as a call argument, by assigning it to another name,
+by appending it to an array, or by storing it in a field, ends the requirement: the
+receiver is then responsible for joining it, and is not checked.
 
 Struct authors can override inference independently for each property.
 
