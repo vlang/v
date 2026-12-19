@@ -54,12 +54,28 @@ $if !i386 {
 		ino     u64
 		nlink   u32
 		blksize u32
+		dev     u64
+		rdev    u64
+		atime   i64
+		ctime   i64
 	}
+
+	// vlibc_at_symlink_nofollow makes stat act on a symlink itself, like lstat.
+	const vlibc_at_symlink_nofollow = u64(0x100)
 
 	// vlibc_stat returns file metadata, following symbolic links.
 	pub fn vlibc_stat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, 0)
+	}
+
+	// vlibc_lstat returns file metadata for the path itself, not a symlink target.
+	pub fn vlibc_lstat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, vlibc_at_symlink_nofollow)
+	}
+
+	fn vlibc_stat_at(path string, flags u64) (VlibcStat, VlibcErrno) {
 		mut stx := VlibcStatx{}
-		e := vlibc_sys_statx(-100, path.str, 0, 0x7ff, &stx)
+		e := vlibc_sys_statx(-100, path.str, flags, 0x7ff, &stx)
 		if e != .enoerror {
 			return VlibcStat{}, e
 		}
@@ -72,6 +88,10 @@ $if !i386 {
 		s.ino = stx.ino
 		s.nlink = stx.nlink
 		s.blksize = stx.blksize
+		s.dev = (u64(stx.dev_major) << 8) | u64(stx.dev_minor)
+		s.rdev = (u64(stx.rdev_major) << 8) | u64(stx.rdev_minor)
+		s.atime = stx.atime.sec
+		s.ctime = stx.ctime.sec
 		return s, VlibcErrno.enoerror
 	}
 

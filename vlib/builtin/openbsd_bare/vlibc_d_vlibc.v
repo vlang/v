@@ -39,6 +39,10 @@ $if !i386 {
 		ino     u64
 		nlink   u32
 		blksize u32
+		dev     u64
+		rdev    u64
+		atime   i64
+		ctime   i64
 	}
 
 	// vlibc_sys_openat opens a path relative to a directory descriptor with native flags and mode.
@@ -449,10 +453,22 @@ $if !i386 {
 	}
 
 	// ---- file ----
+	// vlibc_at_symlink_nofollow makes stat act on a symlink itself, like lstat.
+	const vlibc_at_symlink_nofollow = u64(0x2)
+
 	// vlibc_stat returns file metadata, following symbolic links.
 	pub fn vlibc_stat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, 0)
+	}
+
+	// vlibc_lstat returns file metadata for the path itself, not a symlink target.
+	pub fn vlibc_lstat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, vlibc_at_symlink_nofollow)
+	}
+
+	fn vlibc_stat_at(path string, flags u64) (VlibcStat, VlibcErrno) {
 		mut raw := ObStatRaw{}
-		e := vlibc_sys_fstatat(-100, path.str, &raw, 0)
+		e := vlibc_sys_fstatat(-100, path.str, &raw, flags)
 		if e != .enoerror {
 			return VlibcStat{}, e
 		}
@@ -465,6 +481,10 @@ $if !i386 {
 		s.ino = raw.ino
 		s.nlink = raw.nlink
 		s.blksize = u32(raw.blksize)
+		s.dev = u64(u32(raw.dev))
+		s.rdev = u64(u32(raw.rdev))
+		s.atime = raw.atime.sec
+		s.ctime = raw.ctime.sec
 		return s, VlibcErrno.enoerror
 	}
 

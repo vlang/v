@@ -37,6 +37,10 @@ $if !i386 {
 		ino     u64
 		nlink   u32
 		blksize u32
+		dev     u64
+		rdev    u64
+		atime   i64
+		ctime   i64
 	}
 
 	// ---- sys wrappers (Solaris numbers) ----
@@ -435,10 +439,22 @@ $if !i386 {
 	}
 
 	// ---- file ----
+	// vlibc_at_symlink_nofollow makes stat act on a symlink itself, like lstat.
+	const vlibc_at_symlink_nofollow = u64(0x1000)
+
 	// vlibc_stat returns file metadata, following symbolic links.
 	pub fn vlibc_stat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, 0)
+	}
+
+	// vlibc_lstat returns file metadata for the path itself, not a symlink target.
+	pub fn vlibc_lstat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, vlibc_at_symlink_nofollow)
+	}
+
+	fn vlibc_stat_at(path string, flags u64) (VlibcStat, VlibcErrno) {
 		mut raw := SolStatRaw{}
-		e := vlibc_sys_fstatat(sol_at_fdcwd, path.str, &raw, 0)
+		e := vlibc_sys_fstatat(sol_at_fdcwd, path.str, &raw, flags)
 		if e != .enoerror {
 			return VlibcStat{}, e
 		}
@@ -451,6 +467,10 @@ $if !i386 {
 		s.ino = raw.ino
 		s.nlink = raw.nlink
 		s.blksize = u32(raw.blksize)
+		s.dev = raw.dev
+		s.rdev = raw.rdev
+		s.atime = raw.atime.sec
+		s.ctime = raw.ctime.sec
 		return s, VlibcErrno.enoerror
 	}
 
