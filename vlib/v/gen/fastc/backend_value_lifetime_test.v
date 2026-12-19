@@ -1866,7 +1866,7 @@ fn main() {
 		FastcRemainingCase{'empty_fixed_pointer_array', r'module main
 struct Named { name string }
 fn main() {
- mut a := [4]&Named{}
+ mut a := unsafe { [4]&Named{} }
  assert a.len == 4
  for p in a { assert isnil(p) }
  a[0] = &Named{"first"}
