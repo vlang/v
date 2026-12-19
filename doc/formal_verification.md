@@ -394,9 +394,11 @@ Mutable string variables support reassignment, `+` and `+=`. Concatenation check
 length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes. Equality and inequality
 require at least one known byte length of at most 256. A symbolic byte lookup can expand
 up to 256 concatenations and conditional choices, counting reused parts each time.
+A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds are not
+negative, in order and at most the length, and reads the same bytes.
 
 The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
-It skips shared mutable array storage, slice operations, string byte writes, and sequence
+It skips shared mutable array storage, array slices, string byte writes, and sequence
 mutation inside value branches. Allocation and capacity management are outside the proof.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
@@ -568,11 +570,13 @@ itself be opaque.
 
 A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
 own proof. A call passes a mutable local variable of the same type, which gets a fresh value
-of the same shape after the call; such calls are never expanded. A function with two `mut`
-parameters, or with a `mut` parameter beside a reference or another array parameter, is
-skipped because the arguments can alias. Functions with `mut` parameters cannot have
-contracts. A range loop over `.len` of an array is skipped when its body passes the array as
-a `mut` argument or calls a method on it.
+of the same shape after the call; such calls are never expanded. A function is skipped when a
+`mut` parameter can share memory with another `mut`, reference, array or interface parameter:
+a struct with a field or nested struct of the other's type, a reference to a scalar of an
+array or field, or arrays of the same element type. Parameters whose types rule out sharing
+are checked. Functions with `mut` parameters cannot have contracts. A range loop over `.len`
+of an array is skipped when its body can change that array's length, and a loop over an
+array's elements reads them again on every iteration.
 
 Functions can return strings and scalar arrays, including fixed arrays of the declared length.
 Calls to them are never expanded: the caller receives a fresh sequence of the declared type,
