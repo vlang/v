@@ -276,10 +276,14 @@ The server also publishes these, readable without a tool call:
 | `v://help/<topic>` | a `v help` topic |
 | `v://docs/language` | the language reference, the whole `doc/docs.md` |
 | `skill://<name>/<path>` | a file of a bundled agent skill |
+| `skill://project/<name>/<path>` | a file of a skill installed in this project |
+| `skill://global/<name>/<path>` | a file of a skill installed for the user |
 
-`skills/list` lists the bundled skills; `skills/get` takes a listed
-`skill://<name>/SKILL.md` URI and returns its metadata and file manifest.
-Use `resources/read` for a listed file, such as
+`skills/list` lists the bundled skills and the installed ones; `skills/get`
+takes a listed `skill://<prefix>/<name>/SKILL.md` URI and returns its metadata
+and file manifest. The prefix is empty for a bundled skill and `project` or
+`global` for an installed one, so equal names in different sources stay
+distinct. Use `resources/read` for a listed file, such as
 `skill://v-mcp/references/TOOLS.md`. Use `resources/directory/read` with
 `skill://v-mcp/references` to list that directory's direct children.
 
