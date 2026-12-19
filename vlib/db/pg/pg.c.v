@@ -275,6 +275,8 @@ fn C.PQputCopyEnd(conn &C.PGconn, const_errmsg &char) i32
 
 fn C.PQgetCopyData(conn &C.PGconn, buffer &&char, async i32) i32
 
+fn C.PQgetResult(conn &C.PGconn) &C.PGresult
+
 fn C.PQprepare(conn &C.PGconn, const_stmtName &char, const_query &char, nParams i32, const_param_types &&char) &C.PGresult
 
 fn C.PQexecPrepared(conn &C.PGconn, const_stmtName &char, nParams i32, const_paramValues voidptr,
@@ -839,6 +841,36 @@ fn (mut c Conn) handle_error(res voidptr, elabel string) ! {
 	C.PQclear(res)
 }
 
+// drain_results consumes and clears every result libpq still has queued for
+// this connection. When a COPY ends, libpq keeps the final result pending;
+// leaving it unread makes the next PQexec fail with
+// "another command is already in progress".
+fn (mut c Conn) drain_results() {
+	for {
+		res := C.PQgetResult(c.conn)
+		if res == nil {
+			break
+		}
+		C.PQclear(res)
+	}
+}
+
+// discard_copy_out consumes and frees the remaining COPY OUT data, so the
+// connection reaches the end of the COPY and its final result can be drained.
+fn (mut c Conn) discard_copy_out() {
+	for {
+		address := &char(nil)
+		n_bytes := C.PQgetCopyData(c.conn, &address, 0)
+		if n_bytes <= 0 {
+			// -1: end of COPY data; -2: read error. Both end the COPY stream.
+			break
+		}
+		if address != 0 {
+			C.PQfreemem(address)
+		}
+	}
+}
+
 // copy_expert executes COPY command
 // https://www.postgresql.org/docs/9.5/libpq-copy.html
 pub fn (mut c Conn) copy_expert(query string, mut file io.ReaderWriter) !int {
@@ -847,6 +879,12 @@ pub fn (mut c Conn) copy_expert(query string, mut file io.ReaderWriter) !int {
 	status := unsafe { ExecStatusType(C.PQresultStatus(res)) }
 	defer {
 		C.PQclear(res)
+	}
+	// COPY switches the connection to COPY_IN/COPY_OUT, so every exit path below
+	// ends the COPY (if one is open) before this drain; otherwise PQgetResult would
+	// wait for copy data forever.
+	defer {
+		c.drain_results()
 	}
 
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
@@ -868,7 +906,9 @@ pub fn (mut c Conn) copy_expert(query string, mut file io.ReaderWriter) !int {
 
 			code := C.PQputCopyData(c.conn, buf.data, n)
 			if code == -1 {
-				return error('pg copy error: Failed to send data, code=${code}')
+				msg := 'pg copy error: Failed to send data'
+				C.PQputCopyEnd(c.conn, &char(msg.str))
+				return error('${msg}, code=${code}')
 			}
 		}
 
@@ -886,6 +926,9 @@ pub fn (mut c Conn) copy_expert(query string, mut file io.ReaderWriter) !int {
 				unsafe { C.memcpy(&u8(local_buf.data), address, n_bytes) }
 				file.write(local_buf) or {
 					C.PQfreemem(address)
+					// The COPY must still run to completion before the drain
+					// below, so discard the rest of the output.
+					c.discard_copy_out()
 					return err
 				}
 			} else if n_bytes == -1 {
@@ -1046,6 +1089,9 @@ pub fn (mut c Conn) validate() !bool {
 
 // reset returns the connection to initial state for reuse
 pub fn (mut c Conn) reset() ! {
+	// Discard any result a failed/aborted command left pending, so a pooled
+	// connection cannot come back with "another command is already in progress".
+	c.drain_results()
 }
 
 // as_structs is a `Result` method that maps the results' rows based on the provided mapping function

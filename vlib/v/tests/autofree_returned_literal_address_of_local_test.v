@@ -66,3 +66,19 @@ fn test_address_of_local_in_returned_literal() {
 		assert e.p.s == 'ee'
 	}
 }
+
+type ReturnedTableRef = &map[string]int
+
+@[noinline]
+fn map_in_pointer_alias() ReturnedTableRef {
+	mut table := {
+		'first': 3
+	}
+	return ReturnedTableRef(&table)
+}
+
+fn test_returned_map_pointer_alias_keeps_storage_under_autofree() {
+	ref := map_in_pointer_alias()
+	(*ref)['first'] += 2
+	assert (*ref)['first'] == 5
+}

@@ -515,6 +515,9 @@ pub fn (db &DB) tables(wildcard string) ![]string {
 	}
 
 	result := Result{c_mysql_result}
+	defer {
+		unsafe { result.free() }
+	}
 	mut tables := []string{}
 
 	for row in result.rows() {
@@ -736,9 +739,12 @@ pub fn (db &DB) exec(query string) ![]Row {
 	result := C.mysql_store_result(guard.conn)
 	if result == nil {
 		return []Row{}
-	} else {
-		return Result{result}.rows()
 	}
+	rows_result := Result{result}
+	defer {
+		unsafe { rows_result.free() }
+	}
+	return rows_result.rows()
 }
 
 // exec_one executes the `query` on the given `db`, and returns either the first row from the result, if the query was successful, or an error
@@ -756,11 +762,15 @@ pub fn (db &DB) exec_one(query string) !Row {
 	if result == nil {
 		throw_mysql_error_for_conn(guard.conn)!
 	}
+	rows_result := Result{result}
+	defer {
+		unsafe { rows_result.free() }
+	}
 	row_vals := C.mysql_fetch_row(result)
 	num_cols := C.mysql_num_fields(result)
 
 	if row_vals == nil {
-		return Row{}
+		return error('db: query returned no rows')
 	}
 
 	mut row := Row{}
@@ -927,15 +937,31 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 		mut row := Row{}
 		for i in 0 .. num_cols {
 			l := lengths[i]
+			if is_null[i] != 0 {
+				row.vals << ''
+				continue
+			}
+			if l == 0 {
+				// A non-NULL empty string has no buffer to read.
+				row.vals << ''
+				continue
+			}
 			data := unsafe { malloc(l) }
+			if data == nil {
+				return error('db.mysql: failed to allocate column data')
+			}
 			binds[i].buffer = data
 			binds[i].buffer_length = l
 			code = C.mysql_stmt_fetch_column(stmt.stmt, unsafe { &binds[i] }, i, 0)
-			if is_null[i] != 0 {
-				row.vals << ''
-			} else {
-				row.vals << unsafe { data.vstring() }
-			}
+			// The column may contain embedded NUL bytes, so use the exact length
+			// instead of strlen-based `vstring()`; `.clone()` owns the bytes before
+			// the temporary buffer is freed.
+			row.vals << unsafe { (&u8(data)).vstring_with_len(int(l)).clone() }
+			unsafe { free(data) }
+			// Clear the dangling pointer so the next mysql_stmt_fetch does not
+			// write into freed memory.
+			binds[i].buffer = 0
+			binds[i].buffer_length = 0
 		}
 		rows << row
 	}

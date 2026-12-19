@@ -64,6 +64,20 @@ pub fn (sd SOCKS5Dialer) dial(address string) !net.Connection {
 	return handshake(mut conn, address, sd.username, sd.password)!
 }
 
+// read_exact fills `buf` completely: a single socket read may return fewer
+// bytes than requested.
+fn read_exact(mut con net.Connection, mut buf []u8) ! {
+	mut got := 0
+	for got < buf.len {
+		n := con.read(mut buf[got..])!
+		if n <= 0 {
+			con.close() or {}
+			return error('unexpected EOF from SOCKS5 proxy')
+		}
+		got += n
+	}
+}
+
 fn handshake(mut con net.Connection, host string, username string, password string) !net.Connection {
 	mut v := [socks_version5, 1]
 	if username.len > 0 {
@@ -74,7 +88,7 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 
 	con.write(v)!
 	mut bf := []u8{len: 2}
-	con.read(mut bf)!
+	read_exact(mut con, mut bf)!
 
 	if bf[0] != socks_version5 {
 		con.close()!
@@ -96,7 +110,7 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 
 		con.write(v)!
 		mut resp := []u8{len: 2}
-		con.read(mut resp)!
+		read_exact(mut con, mut resp)!
 
 		if resp[0] != 1 {
 			con.close()!
@@ -135,13 +149,31 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 
 	con.write(v)!
 
-	mut bff := []u8{len: v.len}
-
-	con.read(mut bff)!
-	if bff[1] != 0 {
+	// The reply is always 4 header bytes (VER, REP, RSV, ATYP), then the
+	// bound address in an ATYP-specific encoding, then 2 port bytes. It is
+	// unrelated to the length of the request we sent.
+	mut reply_hdr := []u8{len: 4}
+	read_exact(mut con, mut reply_hdr)!
+	if reply_hdr[1] != 0 {
 		con.close()!
-		return error(reply(bff[1]))
+		return error(reply(reply_hdr[1]))
 	}
+	atyp := reply_hdr[3]
+	mut addr_len := 0
+	if atyp == addr_type_ipv4 {
+		addr_len = 4
+	} else if atyp == addr_type_ipv6 {
+		addr_len = 16
+	} else if atyp == addr_type_fqdn {
+		mut len_byte := []u8{len: 1}
+		read_exact(mut con, mut len_byte)!
+		addr_len = int(len_byte[0])
+	} else {
+		con.close()!
+		return error('unsupported address type ${atyp} in SOCKS5 reply')
+	}
+	mut bound_addr_and_port := []u8{len: addr_len + 2}
+	read_exact(mut con, mut bound_addr_and_port)!
 	return con
 }
 

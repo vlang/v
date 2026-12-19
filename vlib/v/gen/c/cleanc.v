@@ -1381,6 +1381,9 @@ mut:
 	optional_pointer_struct_tags   map[string]string
 	optional_payload_types         map[string]types.Type // C name -> struct or sum type, for option typedefs
 	optional_payload_types_from    int                   // the checker's struct and sum count it was built from
+	// Set while a panic landing pad emits its copy of a `defer` block. The
+	// checker records cleanup slots only for the copies run at each exit.
+	ownership_slots_paused bool
 	// cabi_int_out_args maps a C-call argument node to the C spelling to emit in its
 	// place (the address of a temporary C `int`), while a `&int` out-parameter is
 	// bridged by a temporary + copy-back around the wrapped call. Keyed by node id so
@@ -14012,6 +14015,13 @@ fn (mut g FlatGen) reserve_fn_signature_registrations(registration_lists [][]FnS
 	g.fn_decl_mut_receivers.reserve(u32(g.fn_decl_mut_receivers.len) + mutable)
 }
 
+// fn_signature_registration_is_program_owned reports whether `registration` is of a
+// function of the program (module `main`), whose bare spellings it owns.
+fn fn_signature_registration_is_program_owned(registration &FnSignatureRegistration) bool {
+	return registration.module_key.starts_with('\x01')
+		|| registration.module_key.starts_with('main\x01')
+}
+
 // fn_signature_registration_groups is the number of independent map groups that
 // apply_fn_signature_registration_group fills.
 const fn_signature_registration_groups = 5
@@ -14029,6 +14039,13 @@ fn (mut g FlatGen) apply_fn_signature_registration_groups(registration_lists [][
 }
 
 fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatureRegistration, group int) {
+	// The first declaration of a spelling owns it, except that a function of the program
+	// owns its bare names: a module's `generic_names.decode_elements[int]` is also
+	// `decode_elements_T_v_int`, like `main.decode_elements[int]`, and when the module's
+	// declaration came first (one binary of several _test.v files), `main`'s calls took
+	// its parameters, appending the module's default arguments. The module's own
+	// calls find it by its module key and qualified spellings.
+	program_owned := fn_signature_registration_is_program_owned(registration)
 	match group {
 		0 {
 			g.fn_decl_param_types[registration.module_key] = registration.ptypes
@@ -14037,10 +14054,12 @@ fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatu
 			}
 			for alias_idx in 0 .. registration.alias_count {
 				alias := registration.aliases[alias_idx]
-				if alias !in g.fn_decl_param_types {
+				if program_owned || alias !in g.fn_decl_param_types {
 					g.fn_decl_param_types[alias] = registration.ptypes
 					if registration.is_variadic {
 						g.fn_decl_variadic[alias] = true
+					} else if program_owned {
+						g.fn_decl_variadic.delete(alias)
 					}
 				}
 			}
@@ -14049,18 +14068,20 @@ fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatu
 			g.fn_decl_ret_types[registration.module_key] = registration.return_type
 			for alias_idx in 0 .. registration.alias_count {
 				alias := registration.aliases[alias_idx]
-				if alias !in g.fn_decl_ret_types {
+				if program_owned || alias !in g.fn_decl_ret_types {
 					g.fn_decl_ret_types[alias] = registration.return_type
 				}
 			}
 		}
 		2 {
-			if registration.shared_params.len > 0 {
-				for alias_idx in 0 .. registration.alias_count {
-					alias := registration.aliases[alias_idx]
-					if alias !in g.fn_decl_shared_params {
+			for alias_idx in 0 .. registration.alias_count {
+				alias := registration.aliases[alias_idx]
+				if registration.shared_params.len > 0 {
+					if program_owned || alias !in g.fn_decl_shared_params {
 						g.fn_decl_shared_params[alias] = registration.shared_params
 					}
+				} else if program_owned {
+					g.fn_decl_shared_params.delete(alias)
 				}
 			}
 		}
@@ -19656,12 +19677,25 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 			g.write('(')
 			g.gen_expr(g.a.child(node, 0))
 			if node.value == ownership_propagation_sync_expr_value {
-				_ = g.take_propagation_ownership_drops()
+				g.skip_forwarded_propagation_cleanup()
 			}
 			g.write(')')
 		}
 		else { g.gen_access_expr(id, node) }
 	}
+}
+
+// skip_forwarded_propagation_cleanup keeps the ownership records in step for a
+// `return f()!` that returns the result of `f()` as it is. The checker records the
+// cleanup of the `!` (and the scopes of the defers that it runs) as for any other
+// `!`, so they are generated here and then removed.
+fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
+	_ = g.take_propagation_ownership_drops()
+	start := g.sb.len
+	line_start := g.line_start
+	g.gen_fn_exit_lock_leaves_and_defers()
+	g.sb.go_back_to(start)
+	g.line_start = line_start
 }
 
 fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
@@ -23125,6 +23159,9 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('#endif')
 	g.writeln('#ifndef _IONBF')
 	g.writeln('#define _IONBF 0x0004')
+	g.writeln('#endif')
+	g.writeln('#ifndef BUFSIZ')
+	g.writeln('#define BUFSIZ 512')
 	g.writeln('#endif')
 	g.writeln('#else')
 	g.writeln('#ifndef _IOFBF')
@@ -30558,6 +30595,12 @@ fn integer_sign_kind(typ types.Type) int {
 	}
 	if typ is types.Primitive && typ.props.has(.integer) {
 		return if typ.props.has(.unsigned) { 1 } else { -1 }
+	}
+	if typ is types.USize || typ is types.Rune {
+		return 1
+	}
+	if typ is types.ISize {
+		return -1
 	}
 	return 0
 }

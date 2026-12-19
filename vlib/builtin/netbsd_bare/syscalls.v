@@ -114,6 +114,7 @@ $if !i386 {
 	const nb_nr_dup = u64(41)
 	const nb_nr_pipe = u64(42)
 	const nb_nr_getgid = u64(47)
+	const nb_nr_getegid = u64(43)
 	const nb_nr_ioctl = u64(54)
 	const nb_nr_symlink = u64(57)
 	const nb_nr_readlink = u64(58)

@@ -16,6 +16,8 @@ const native_backend_aliases = [
 ]
 
 fn testsuite_begin() {
+	// A run that `v test` killed at its time limit never reached testsuite_end.
+	native_fixture.remove_stale_outputs(@VEXEROOT, 'native_backend_cli_v_')
 	// The CLI probes both native backends and tools that find resources beside V.
 	native_fixture.build('amd64,arm64', @VEXE, native_backend_cli_compiler)
 }

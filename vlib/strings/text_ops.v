@@ -29,7 +29,25 @@ pub fn equal_fold(a string, b string) bool {
 	if a.len != b.len {
 		return false
 	}
-	for i in 0 .. a.len {
+	mut i := 0
+	$if @BACKEND == 'c' {
+		// The word loop needs an optimizing C compiler to pay off; tcc's
+		// per-byte code is slow enough that it wins there too.
+		$if prod || tinyc {
+			for ; i + 8 <= a.len; i += 8 {
+				mut wa := u64(0)
+				mut wb := u64(0)
+				unsafe {
+					vmemcpy(&wa, a.str + i, 8)
+					vmemcpy(&wb, b.str + i, 8)
+				}
+				if wa != wb && ascii_fold_word(wa) != ascii_fold_word(wb) {
+					return false
+				}
+			}
+		}
+	}
+	for ; i < a.len; i++ {
 		mut ca := a[i]
 		mut cb := b[i]
 		if ca == cb {
@@ -261,4 +279,15 @@ fn decode_rune_at(s string, index int) (rune, int) {
 		return rune(0xfffd), 1
 	}
 	return ((rune(b0) & 0x07) << 18) | ((rune(b1) & 0x3f) << 12) | ((rune(b2) & 0x3f) << 6) | (rune(b3) & 0x3f), 4
+}
+
+// ascii_fold_word lowercases the ASCII letters 'A'..'Z' among the 8 bytes of w and
+// leaves every other byte, including non-ASCII ones, unchanged.
+@[inline]
+fn ascii_fold_word(w u64) u64 {
+	// Masking off bit 7 first keeps the per-byte additions from carrying into a
+	// neighbour byte; 0x80 then marks each byte whose low 7 bits are in 'A'..'Z'.
+	low := w & 0x7f7f7f7f7f7f7f7f
+	hi := (low + 0x3f3f3f3f3f3f3f3f) & ~(low + 0x2525252525252525) & ~w & 0x8080808080808080
+	return w | (hi >> 2)
 }

@@ -1,5 +1,6 @@
 module transform
 
+import v.pref
 import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
@@ -509,6 +510,34 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
 		result_type, node.value, flat.empty_node))
 	index_value0 := t.make_index(base_expr, t.make_ident(index_name), info.value_type)
+	if source_is_optional && !info.base_optional && !t.subtree_mentions_err(body_id) {
+		// The checker gives the or body one cleanup slot, so it is emitted once,
+		// after both misses, and the synthetic blocks take none.
+		found_name := t.new_temp('arr_found')
+		opt_name := t.new_temp('arr_opt')
+		opt_decl := t.make_decl_assign_typed(opt_name, index_value0, info.value_type)
+		opt_value := t.make_named_selector(opt_name, 'value', source_value_type)
+		index_value := if wrap_found_value {
+			t.make_optional_some(opt_value, result_type)
+		} else {
+			opt_value
+		}
+		ok_cond := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
+		found_block := t.make_block_skip_scope_drops([
+			t.make_named_assign(val_name, index_value),
+			t.make_named_assign(found_name, t.make_bool_literal(true)),
+		])
+		lookup_block := t.make_block_skip_scope_drops([opt_decl,
+			t.make_if(ok_cond, found_block, flat.empty_node)])
+		missed := t.make_prefix(.not, t.make_ident(found_name))
+		t.pending_stmts = outer_pending
+		t.pending_stmts << prelude
+		t.pending_stmts << t.make_decl_assign_typed(found_name, t.make_bool_literal(false),
+			flat.source_type_bool)
+		t.pending_stmts << t.make_if(found_cond, lookup_block, flat.empty_node)
+		t.pending_stmts << t.make_if(missed, else_block, flat.empty_node)
+		return t.make_ident_typed(val_name, result_type)
+	}
 	mut then_block := flat.empty_node
 	if source_is_optional {
 		opt_name := t.new_temp('arr_opt')
@@ -1515,6 +1544,22 @@ fn (mut t Transformer) make_none_return_stmt_with_err_expr(err_expr NodeId) Node
 		t.cur_fn_ret_type)
 }
 
+// Preserve a Result's error for the test harness before returning an empty Option.
+fn (mut t Transformer) make_test_aware_propagation_return(err_expr NodeId, source_id NodeId) NodeId {
+	ret := t.make_none_return_stmt_with_err_expr(err_expr)
+	if err_expr < 0 || !t.cur_fn_name.starts_with('test_')
+		|| !pref.is_test_file_for_backend(t.cur_file, 'c') {
+		return ret
+	}
+	value := t.first_child(t.a.nodes[ret])
+	if value < 0 || t.a.nodes[value].kind != .none_expr { return ret }
+	t.a.nodes[value].children_start = t.a.children.len
+	t.a.nodes[value].children_count = 1
+	if source_id >= 0 { t.a.nodes[value].pos = t.a.nodes[source_id].pos }
+	t.a.children << err_expr
+	return ret
+}
+
 fn (mut t Transformer) make_or_else_block(mode string, stmts []NodeId) NodeId {
 	// `!` and `?` lower to a branch the source never wrote, so it has no checker scope.
 	if mode == '!' || mode == '?' { return t.make_block_skip_scope_drops(stmts) }
@@ -2436,7 +2481,7 @@ fn (mut t Transformer) lower_or_body_to_multi_return_stmts(body_id NodeId, targe
 fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id NodeId, target_name string, target_type_id u32, field_types []types.Type, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
-			return [t.make_none_return_stmt_with_err_expr(err_expr)]
+			return [t.make_test_aware_propagation_return(err_expr, body_id)]
 		}
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}
@@ -2608,7 +2653,7 @@ fn (mut t Transformer) lower_or_multi_return_expr(expr_id NodeId, target_name st
 fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, target_name string, target_type_id u32, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
-			return [t.make_none_return_stmt_with_err_expr(err_expr)]
+			return [t.make_test_aware_propagation_return(err_expr, body_id)]
 		}
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}
@@ -2881,4 +2926,25 @@ fn (mut t Transformer) clone_unwrapped_interface(value flat.NodeId, iface u32) f
 	fail := t.make_expr_stmt(t.make_call('panic', [t.make_string_literal('unknown borrowed interface implementation')]))
 	t.pending_stmts << t.make_if_with_skip_ownership_drops(unmatched, t.make_block_skip_scope_drops([fail]), t.make_empty())
 	return t.make_ident(result)
+}
+
+// subtree_mentions_err reports whether `err` is named under `id`, outside nested
+// functions, which bind their own.
+fn (t &Transformer) subtree_mentions_err(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	if node.kind in [.fn_literal, .lambda_expr] {
+		return false
+	}
+	if node.kind == .ident && node.value == 'err' {
+		return true
+	}
+	for i in 0 .. node.children_count {
+		if t.subtree_mentions_err(t.a.child(&node, i)) {
+			return true
+		}
+	}
+	return false
 }

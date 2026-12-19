@@ -38,6 +38,14 @@ static inline long v_linux_raw(long number, uintptr_t a, uintptr_t b, uintptr_t 
                      : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x8)
                      : "memory", "cc");
     return (long)x0;
+#elif defined(__i386__)
+    /* The sixth argument travels in ebp, which the compiler keeps as its frame
+     * pointer; every i386 caller of this adapter passes 0 there. */
+    (void)f;
+    long result;
+    __asm__ volatile("int $0x80" : "=a"(result)
+                     : "a"(number), "b"(a), "c"(b), "d"(c), "S"(d), "D"(e) : "memory");
+    return result;
 #else
 #error unsupported Linux freestanding C ABI
 #endif

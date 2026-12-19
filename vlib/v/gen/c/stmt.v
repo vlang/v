@@ -665,6 +665,9 @@ fn (mut g FlatGen) gen_loop_control_defers(label string, defer_end int) {
 }
 
 fn (mut g FlatGen) take_loop_control_ownership_drops() []types.OwnershipDropEntry {
+	if g.ownership_slots_paused {
+		return []types.OwnershipDropEntry{}
+	}
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
 	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.cur_fn_source_file, g.ownership_loop_control_index)
 	g.ownership_loop_control_index++
@@ -1104,20 +1107,19 @@ fn (g &FlatGen) block_scope_drop_prefix_count(block flat.Node) int {
 }
 
 fn (mut g FlatGen) take_scope_ownership_drops() []types.OwnershipDropEntry {
+	if g.ownership_slots_paused {
+		return []types.OwnershipDropEntry{}
+	}
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
 	entries := g.tc.ownership_drop_entries_at_scope_exit(fn_name, g.cur_fn_source_file, g.ownership_scope_index)
 	g.ownership_scope_index++
 	return entries
 }
 
-fn (mut g FlatGen) gen_loop_control_ownership_drops() {
-	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.cur_fn_source_file, g.ownership_loop_control_index)
-	g.ownership_loop_control_index++
-	g.gen_ownership_drops(entries)
-}
-
 fn (mut g FlatGen) gen_loop_iteration_ownership_drops() {
+	if g.ownership_slots_paused {
+		return
+	}
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
 	entries := g.tc.ownership_drop_entries_at_loop_iteration(fn_name, g.cur_fn_source_file, g.ownership_loop_iteration_index)
 	g.ownership_loop_iteration_index++
@@ -3412,6 +3414,21 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			defer {
 				g.cur_return_node_id = old_return_node_id
 				g.cur_return_drops = old_return_drops
+			}
+			if node.value == propagation_return_value && node.children_count == 1 && g.is_current_option_test_fn() {
+				value := g.a.child_node(&node, 0)
+				if value.kind == .none_expr && value.children_count == 1 {
+					g.writeln('if (__v_test_option_propagation_active) {')
+					g.indent++
+					err_name := g.tmp_name()
+					g.write('IError ${err_name} = ')
+					g.gen_expr(g.a.child(value, 0))
+					g.writeln(';')
+					g.gen_test_report_propagation_error(value, 'IError__msg(&${err_name})')
+					g.writeln('__v_test_option_propagation_reported = 1;')
+					g.indent--
+					g.writeln('}')
+				}
 			}
 			if g.gen_sum_local_transfer_return(node, id) {
 				return
@@ -7682,6 +7699,23 @@ fn (g &FlatGen) autofree_expr_is_fresh_string(id flat.NodeId) bool {
 	}
 }
 
+// gen_autofree_discard_decl_drop releases the hidden local of an ignored
+// declaration. `_ := call()` stores an owned call result where a bare discarded
+// call stores its temporary, so it needs the same explicit drop.
+fn (mut g FlatGen) gen_autofree_discard_decl_drop(lhs_id flat.NodeId, rhs_id flat.NodeId, typ types.Type) {
+	if !g.tc.autofree_mode || g.cur_fn_manualfree || g.a.nodes[int(rhs_id)].kind != .call {
+		return
+	}
+	if !g.tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	name := g.resolved_call_name(rhs_id) or { '' }
+	if !g.tc.ownership_discarded_call_is_owned(rhs_id, name) {
+		return
+	}
+	g.gen_ownership_drop_value(typ, g.decl_lhs_str(lhs_id), 0)
+}
+
 fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.Node) bool {
 	if !g.tc.autofree_mode || g.cur_fn_manualfree || node.kind != .call {
 		return false
@@ -9484,6 +9518,9 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 				g.gen_decl_init_expr(rhs_id, rhs, v_type, ct, !lhs_is_defer_capture, boxed_optional)
 			}
 			g.writeln(';')
+			if lhs.kind == .ident && lhs.value == '_' {
+				g.gen_autofree_discard_decl_drop(lhs_id, rhs_id, v_type)
+			}
 			if lhs.kind == .ident {
 				owner := g.tc.cur_scope.insert_with_owner_id(lhs.name_id(), lhs.value, v_type)
 				g.track_local_pointer_storage_decl(lhs, owner, v_type, ct)
@@ -10496,7 +10533,7 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 			g.gen_vrace_write(lhs_id)
 		}
 		if lhs.kind == .ident && lhs.value == '_' {
-			if !g.gen_race_blank_read(rhs_id) {
+			if !g.gen_race_blank_read(rhs_id) && !g.gen_autofree_discarded_owned_call(rhs_id, rhs_for_alias) {
 				g.write('(void)(')
 				g.gen_expr(rhs_id)
 				g.writeln(');')
@@ -12374,16 +12411,33 @@ fn (g &FlatGen) is_current_test_fn() bool {
 	return g.cur_fn_name.starts_with('test_') && g.test_files.len > 0
 }
 
+// is_current_option_test_fn reports whether the current fn is an Option-returning
+// `test_*` fn declared in one of the test files. Same-named fns in imported modules
+// may be built as separate objects without the harness-only propagation globals.
+fn (g &FlatGen) is_current_option_test_fn() bool {
+	if g.test_files.len == 0 || !g.cur_fn_name.starts_with('test_')
+		|| g.cur_fn_ret !is types.OptionType {
+		return false
+	}
+	return g.test_files[g.cur_fn_source_file]
+		|| g.test_files[g.a.real_source_path(g.cur_fn_source_file)]
+}
+
 fn (mut g FlatGen) gen_test_propagation_failure(node flat.Node, is_result bool) {
+	message := if is_result { 'IError__msg(&err)' } else { g.interface_str_lit('none') }
+	g.gen_test_report_propagation_error(node, message)
+	g.write('return;')
+}
+
+fn (mut g FlatGen) gen_test_report_propagation_error(node flat.Node, message string) {
 	position := g.a.source_position(node.pos) or {
-		g.write('__test_failures++; return;')
+		g.write('__test_failures++; ')
 		return
 	}
 	err_msg := g.tmp_name()
-	message := if is_result { 'IError__msg(&err)' } else { g.interface_str_lit('none') }
 	g.write('string ${err_msg} = ${message}; ')
 	g.write('v_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(position.filename)}", ${position.line}, "${c_escape(g.cur_fn_name)}", ${test_error_printf_args(err_msg)}); ')
-	g.write('__test_failures++; return;')
+	g.write('__test_failures++; ')
 }
 
 fn (mut g FlatGen) gen_or_error_binding(typ types.Type, source string) {

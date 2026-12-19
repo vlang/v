@@ -78,7 +78,8 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 			|| !t.tc.ownership_type_requires_destruction(arg_type)
 			|| (!t.tc.ownership_fresh_argument(arg, t.autofree_generic_return_spec(arg, false))
 				&& !t.tc.ownership_call_array_literal_borrows_elements(arg, arg_type)
-				&& t.autofree_temporary_projection_root(arg) == none)
+				&& t.autofree_temporary_projection_root(arg) == none
+				&& t.tc.ownership_struct_literal_fresh_fields(arg).len == 0)
 			|| t.tc.ownership_call_result_source_args(arg).len > 0 {
 			continue
 		}
@@ -91,6 +92,15 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 
 fn (t &Transformer) autofree_builtin_split(name string) bool {
 	if name != 'string.split' { return false }
+	file := t.tc.fn_type_files[name] or { return false }
+	source := (t.a.cached_header_sources[file] or { file }).replace('\\', '/')
+	return source.starts_with('vlib/builtin/') || source.contains('/vlib/builtin/')
+}
+
+// autofree_builtin_join is true for the builtin `[]string.join`, which copies the
+// strings of its receiver into a new string, so it only reads the receiver.
+fn (t &Transformer) autofree_builtin_join(name string) bool {
+	if name != '[]string.join' { return false }
 	file := t.tc.fn_type_files[name] or { return false }
 	source := (t.a.cached_header_sources[file] or { file }).replace('\\', '/')
 	return source.starts_with('vlib/builtin/') || source.contains('/vlib/builtin/')
@@ -113,10 +123,12 @@ fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name st
 		|| t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(receiver_type.source_type_id())), selector.value)
 		|| (!t.tc.ownership_temporary_call_is_fresh(receiver, t.autofree_generic_return_spec(receiver, false))
 			&& !t.autofree_receiver_is_fresh(receiver)
+			&& !t.tc.ownership_call_array_literal_borrows_elements(receiver, receiver_type)
 			&& !(receiver_node.kind in [.struct_init, .assoc]
 				&& t.tc.ownership_independent_literal(receiver, receiver_type.source_type_id()))
 			&& t.autofree_temporary_projection_root(receiver) == none)
 		|| (!(receiver_type is types.String && t.autofree_builtin_split(name))
+			&& !(types.unalias_type(receiver_type) is types.Array && t.autofree_builtin_join(name))
 			&& !t.temporary_parameter_borrows(id, name, 0, param_type)
 			&& !t.autofree_scalar_receiver_read(id, call, name, param_type)) {
 		return 0
@@ -226,6 +238,35 @@ fn (mut t Transformer) materialize_autofree_call_arg_with_cleanup(value NodeId, 
 	}
 	drops << t.make_call_stmt('drop_owned', [arg])
 	return arg
+}
+
+// materialize_autofree_partial_struct_arg keeps a struct literal argument in a
+// temporary. Some fields of the literal borrow their values, so after the call
+// only the fields that own new storage are freed.
+fn (mut t Transformer) materialize_autofree_partial_struct_arg(arg_id NodeId, typ u32, mut drops []NodeId) ?NodeId {
+	if t.tc.ownership_fresh_argument(arg_id, t.autofree_generic_return_spec(arg_id, false)) {
+		return none
+	}
+	fields := t.tc.ownership_struct_literal_fresh_fields(arg_id)
+	if fields.len == 0 {
+		return none
+	}
+	value := t.transform_expr(arg_id)
+	name := t.new_temp('autofree_arg')
+	t.set_var_type(name, typ)
+	t.pending_stmts << t.make_decl_assign_typed(name, value, typ)
+	for field in fields {
+		field_type := t.tc.struct_field_type_name(typ, field) or { continue }
+		$if ownership ? {
+			for receiver in t.tc.ownership_drop_methods_for_type(t.tc.parse_type(field_type)) {
+				t.mark_fn_used_name('${flat.source_type_name(receiver)}.free')
+			}
+		}
+		drops << t.make_call_stmt('drop_owned', [
+			t.make_selector(t.make_ident_typed(name, typ), field, field_type),
+		])
+	}
+	return t.make_ident_typed(name, typ)
 }
 
 fn (mut t Transformer) finish_autofree_call_args(call NodeId, typ u32, drops []NodeId) NodeId {

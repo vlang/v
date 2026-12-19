@@ -1,5 +1,32 @@
 module datatypes
 
+fn test_interval_tree_remove_single_child_and_rotations() ! {
+	mut tree := new_interval_tree[string]()
+	assert !tree.remove(5, 4, 'invalid')
+	// Inserting 10, 5, 7 creates a right-left imbalance at 10.
+	tree.insert(10, 20, 'root')!
+	tree.insert(5, 15, 'left')!
+	tree.insert(7, 17, 'middle')!
+	assert tree.query(0, 100)! == ['left', 'middle', 'root']
+	assert tree.remove(10, 20, 'root')
+	assert tree.query(0, 100)! == ['left', 'middle']
+
+	// Removing a node with only a left child promotes that child.
+	mut right := new_interval_tree[string]()
+	right.insert(10, 20, 'root')!
+	right.insert(5, 15, 'left')!
+	right.insert(15, 25, 'right')!
+	right.insert(12, 18, 'inner')!
+	assert right.remove(10, 20, 'root')
+	assert right.query(-100, 100)! == ['left', 'inner', 'right']
+
+	mut single := new_interval_tree[string]()
+	single.insert(10, 20, 'root')!
+	single.insert(5, 15, 'left')!
+	assert single.remove(10, 20, 'root')
+	assert single.query(0, 100)! == ['left']
+}
+
 fn test_interval_tree_empty_state_and_errors() ! {
 	mut tree := new_interval_tree[string]()
 	assert tree.len() == 0

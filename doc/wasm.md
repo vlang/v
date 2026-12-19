@@ -111,10 +111,11 @@ order. Modules without `main` run their initialization functions when instantiat
 
 The backend supports scalar integer, boolean, and floating-point functions, calls, recursion,
 branches, loops, and numeric globals. `print` and `println` support integers, booleans, and string
-literals. WASI output uses
-`wasi_snapshot_preview1.fd_write`. Main-module scalar functions are exported using their V names;
-imported functions use their qualified module name with dots replaced by double underscores.
-An explicit `@[export: 'name']` attribute supplies the export name.
+literals. Pointer-to-string helpers (`tos2`, `vstring`, `vstring_with_len`, `tos_clone`) lower
+through a WebAssembly `strlen` byte loop, so NUL-terminated buffers convert without a C runtime.
+WASI output uses `wasi_snapshot_preview1.fd_write`. Main-module scalar functions are exported
+using their V names; imported functions use their qualified module name with dots replaced by
+double underscores. An explicit `@[export: 'name']` attribute supplies the export name.
 
 Rune literals retain their full Unicode code points in expressions and global initializers.
 Integer literals retain their width until an operation or comparison selects its operand types,
