@@ -180,8 +180,8 @@ fn v_h_addr(value int) int { return value + 3 }
 fn v_s6_addr(value int) int { return value + 4 }
 fn main__h_addr(value int) int { return value + 5 }
 fn main__s6_addr(value int) int { return value + 6 }
-fn __v3_internal_symbol_macro_h_addr(value int) int { return value + 7 }
-fn __v3_internal_symbol_macro_s6_addr(value int) int { return value + 8 }
+fn __internal_symbol_macro_h_addr(value int) int { return value + 7 }
+fn __internal_symbol_macro_s6_addr(value int) int { return value + 8 }
 
 fn combine(h_addr int, s6_addr int, v_h_addr int, v_s6_addr int) int {
 	mut p := Packet{
@@ -211,10 +211,10 @@ fn main() {
 	assert v_s6_addr(0) == 4
 	assert main__h_addr(0) == 5
 	assert main__s6_addr(0) == 6
-	assert __v3_internal_symbol_macro_h_addr(0) == 7
-	assert __v3_internal_symbol_macro_s6_addr(0) == 8
+	assert __internal_symbol_macro_h_addr(0) == 7
+	assert __internal_symbol_macro_s6_addr(0) == 8
 	callbacks := [h_addr, s6_addr, v_h_addr, v_s6_addr, main__h_addr, main__s6_addr,
-		__v3_internal_symbol_macro_h_addr, __v3_internal_symbol_macro_s6_addr]
+		__internal_symbol_macro_h_addr, __internal_symbol_macro_s6_addr]
 	for i, callback in callbacks {
 		assert callback(0) == i + 1
 	}
@@ -425,7 +425,7 @@ fn test_windows_in_addr_macro_names_are_escaped_in_generated_c() ! {
 	assert compiled.exit_code == 0, compiled.output
 	generated := os.read_file(c_source)!
 	for name in in_addr_macro_names {
-		escaped := '__v3_internal_symbol_macro_${name}'
+		escaped := '__internal_symbol_macro_${name}'
 		// enum value, struct field, function, parameter and local declarations
 		for needle in ['InAddrPart__${escaped}', '\ti64 ${escaped};', 'i64 ${escaped}(i64 value)',
 			'i64 ${escaped} = ', 'p.${escaped}'] {
@@ -546,7 +546,7 @@ fn allocator_test_c_drop_helpers(generated string, names []string) string {
 	mut prototypes := []string{}
 	mut bodies := []string{}
 	for name in names {
-		prefix := 'static void __v3_ownership_drop_${name}('
+		prefix := 'static void __v_ownership_drop_${name}('
 		definitions := generated.split_into_lines().filter(it.starts_with(prefix)
 			&& it.ends_with(' {'))
 		assert definitions.len == 1, '${name}: ${definitions}'
@@ -686,7 +686,7 @@ fn main() {
 	assert free_impl.contains('_aligned_free(ptr)'), free_impl
 	promoted := allocator_test_c_function(generated, 'main__Holder* promoted(void) {')
 	promoted_allocation := promoted.split_into_lines()[1].trim_space()
-	assert promoted_allocation.contains('v3_aligned_memdup('), promoted_allocation
+	assert promoted_allocation.contains('v_aligned_memdup('), promoted_allocation
 	assert promoted_allocation.contains('V_ALIGNOF(main__Holder)'), promoted_allocation
 	// Run the emitted Windows allocator paths with CRT mocks that reject crossed
 	// allocation families, without requiring a Windows SDK on the test host.
@@ -700,8 +700,8 @@ ${allocate}
 ${copy}
 ${free_impl}
 ${deallocate}
-${allocator_test_c_function(generated, 'static inline void* v3_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}
-${allocator_test_c_function(generated, 'static inline void v3_aligned_free(void* p) {')}
+${allocator_test_c_function(generated, 'static inline void* v_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}
+${allocator_test_c_function(generated, 'static inline void v_aligned_free(void* p) {')}
 ${allocator_test_c_function(generated, 'void release_natural_v(main__NaturalHolder* value) {')}
 ${allocator_test_c_function(generated, 'void NaturalHolder__free(main__NaturalHolder* value) {')}
 ${allocator_test_c_function(generated, 'void release_natural_method(main__NaturalHolder* value) {')}
@@ -870,30 +870,30 @@ fn main() {
 			assert !scalar.contains('is_slice_view'), scalar
 			// Serial and parallel support lanes must both enroll transformed cleanup sites.
 			lines := csrc.split_into_lines()
-			helpers := lines.filter(it.starts_with('static void __v3_ownership_drop_'))
-			// Match whole helper names: `__v3_ownership_drop_PackedChoice(` also contains `Choice(`.
-			assert helpers.filter(it.contains('__v3_ownership_drop_Choice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
-			assert helpers.filter(it.contains('__v3_ownership_drop_Nested(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			helpers := lines.filter(it.starts_with('static void __v_ownership_drop_'))
+			// Match whole helper names: `__v_ownership_drop_PackedChoice(` also contains `Choice(`.
+			assert helpers.filter(it.contains('__v_ownership_drop_Choice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			assert helpers.filter(it.contains('__v_ownership_drop_Nested(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
 			if mode == '-autofree' {
 				// Autofree also releases owned aggregates, such as the elements of `items`.
-				assert helpers.filter(it.contains('__v3_ownership_drop_PackedChoice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+				assert helpers.filter(it.contains('__v_ownership_drop_PackedChoice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
 			}
 			// Aggregate helpers must reuse the shared sum cleanup, not expand the variants.
 			for name in ['PackedChoice', 'PackedAlias'] {
-				signature := lines.filter(it.starts_with('static void __v3_ownership_drop_${name}(')
+				signature := lines.filter(it.starts_with('static void __v_ownership_drop_${name}(')
 					&& it.ends_with(' {'))
 				if signature.len == 0 {
 					continue
 				}
 				body := csrc.all_after(signature[0]).all_before('\n}')
-				assert body.contains('__v3_ownership_drop_Choice('), body
+				assert body.contains('__v_ownership_drop_Choice('), body
 				assert !body.contains('switch'), body
 			}
 			sum_header := lines.filter(it.starts_with('struct Box'))
 			assert sum_header.len == 1, sum_header.str()
 			sum_c_type := sum_header[0].all_after('struct ').all_before(' {')
 			assert helpers.filter(it.contains('(${sum_c_type}* _value)')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
-			detached := lines.filter(it.starts_with('static void __v3_detached_ownership_drop_'))
+			detached := lines.filter(it.starts_with('static void __v_detached_ownership_drop_'))
 			assert detached.filter(it.contains('(${sum_c_type}* _value)')).len == 2, 'VJOBS=${jobs} ${mode}: ${detached}'
 		}
 	}
@@ -965,16 +965,16 @@ fn main() { implicit_aligned()
 		'main__implicit_generic_aligned', 'main__implicit_generic_nested_aligned'] {
 		body := allocator_test_c_function(generated, 'void ${name}(void) {')
 		assert body.contains('._pointer_variant_is_owned = true'), body
-		assert body.count('__v3_ownership_drop_${root_helpers[i]}(') == 1, body
-		assert body.count('__v3_ownership_drop_') == 1, body
+		assert body.count('__v_ownership_drop_${root_helpers[i]}(') == 1, body
+		assert body.count('__v_ownership_drop_') == 1, body
 		assert !body.contains('\n\tfree('), body
 	}
 	for name in ['AlignedValue', 'NaturalValue', 'GenericAlignedValue_AlignedCell'] {
-		signature := 'static void __v3_ownership_drop_${name}(${name}* _value) {'
+		signature := 'static void __v_ownership_drop_${name}(${name}* _value) {'
 		body := allocator_test_c_function(generated, signature)
 		assert body.contains('_pointer_variant_is_owned &&'), body
 		assert body.contains('!= NULL)'), body
-		assert body.count('v3_aligned_free(') == 1, body
+		assert body.count('v_aligned_free(') == 1, body
 		assert body.count('free(') == 1, body
 	}
 	// Run the real shared cleanup closure, including wrappers and nested sums.
@@ -998,8 +998,8 @@ ${allocator_test_c_function(generated, 'u8* v_malloc(i64 n) {')}
 ${allocator_test_c_function(generated, 'void* memdup(void* src, i64 sz) {')}
 ${allocator_test_c_function(generated, 'void free_impl(void* ptr, bool use_prealloc) {')}
 ${allocator_test_c_function(generated, 'void v_free(void* ptr) {')}
-${allocator_test_c_function(generated, 'static inline void* v3_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}
-${allocator_test_c_function(generated, 'static inline void v3_aligned_free(void* p) {')}
+${allocator_test_c_function(generated, 'static inline void* v_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}
+${allocator_test_c_function(generated, 'static inline void v_aligned_free(void* p) {')}
 ${drop_helpers}
 ${allocator_test_c_function(generated, 'void main__implicit_aligned(void) {')}
 ${allocator_test_c_function(generated, 'void main__implicit_natural(void) {')}
@@ -1263,7 +1263,7 @@ fn main__near(a f64, b f64) bool { return a + b > 10.0 }
 fn main__far(a int) int { return a + 101 }
 fn main__pascal(a int) int { return a + 102 }
 fn main__cdecl(a int) int { return a + 103 }
-fn __v3_internal_symbol_macro_far(a int) int { return a + 201 }
+fn __internal_symbol_macro_far(a int) int { return a + 201 }
 fn apply(callback fn (int) int, value int) int { return callback(value) }
 fn apply_near(callback fn (f64, f64) bool) bool { return callback(1.0, 1.0005) }
 fn main() {
@@ -1287,8 +1287,8 @@ fn main() {
 	assert apply(main__far, 2) == 103
 	assert apply(main__pascal, 2) == 104
 	assert apply(main__cdecl, 2) == 105
-	assert __v3_internal_symbol_macro_far(1) == 202
-	assert apply(__v3_internal_symbol_macro_far, 2) == 203
+	assert __internal_symbol_macro_far(1) == 202
+	assert apply(__internal_symbol_macro_far, 2) == 203
 	println("ok")
 }
 ')!

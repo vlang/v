@@ -11,27 +11,23 @@ import viltrum.driver
 #include <sys/socket.h>
 #include <netinet/tcp.h>
 #include <errno.h>
+#include <sys/prctl.h>
+#include "@VMODROOT/engine/wait_linux.h"
+#include "@VMODROOT/engine/ring_linux.h"
 
 $if gcboehm ? {
 	#include <gc/gc.h>
 }
 
-#include "@VMODROOT/engine/wait_linux.h"
-#include "@VMODROOT/engine/ring_linux.h"
-
 fn C.epoll_create1(flags int) int
+fn C.prctl(option int, arg2 u64, arg3 u64, arg4 u64, arg5 u64) int
 fn C.epoll_ctl(epfd int, op int, fd int, event &C.epoll_event) int
 fn C.viltrum_epoll_wait(epfd int, events &C.epoll_event, maxevents int, timeout_ns i64) int
 fn C.accept4(sockfd int, addr voidptr, addrlen voidptr, flags int) int
 fn C.sendfile(out_fd int, in_fd int, offset &i64, count u64) i64
-fn C.GC_expand_hp(n uint) int
 fn C.viltrum_ring_new(entries u32) voidptr
 fn C.viltrum_ring_free(r voidptr)
 fn C.viltrum_ring_batch(r voidptr, q &C.viltrum_send, n int, slab &u8) int
-fn C.GC_get_heap_size() uint
-fn C.GC_get_free_bytes() uint
-fn C.GC_get_gc_no() uint
-fn C.GC_get_unmapped_bytes() uint
 
 @[typedef]
 union C.epoll_data_t {
@@ -97,6 +93,8 @@ mut:
 	nsend      int
 	slab       []u8 // their output (send_slab), so wbuf goes back to the pool at once
 	direct     bool // send_batch is finishing flushes: they call send()
+	slice      int  // events between due timers and sends inside a turn; 0: at its end only
+	spin       Spin // adaptive busy-poll before a blocking wait
 
 	drivers          []driver.Driver
 	driver_deadlines []i64  // parallel to drivers, max_i64 when no deadline
@@ -116,7 +114,10 @@ mut:
 	sent int
 }
 
-fn run_worker(index int, lfds []int, listeners []Listener, r &router.Router, opts Options, hub &Hub, mut stop Stop, mut count ConnCount) {
+fn run_worker(index int, cpu int, lfds []int, listeners []Listener, r &router.Router, opts Options, hub &Hub, mut stop Stop, mut count ConnCount) {
+	if cpu >= 0 {
+		pin_cpu(cpu) // before the worker's memory is first touched
+	}
 	// cold: one Loop per worker, on the heap. A by-value Loop holding conns would be
 	// pinned (walked, and past 32 conns locked) around every call in the event loop
 	// by V's -prod Boehm codegen; see jsonenc.encode_into.
@@ -130,8 +131,17 @@ fn run_worker(index int, lfds []int, listeners []Listener, r &router.Router, opt
 		inbox:    hub.boxes[index]
 		ring:     C.viltrum_ring_new(ring_entries)
 		gc_watch: index == 0
+		slice:    env_int('VILTRUM_SLICE', turn_slice)
+		spin:     Spin{
+			window: i64(env_int('VILTRUM_SPIN_US', int(spin_window_ns / 1000))) * 1000
+		}
 	}
 	l.w.hub = hub
+	// The worker sleeps in epoll_pwait2 until the next timer is due, and the kernel lets
+	// that sleep run late by the thread's timer slack, 50 us by default: every deferred
+	// response (Ctx.after) went out up to 50 us late. 1 ns leaves epoll's own slack,
+	// 0.1% of the sleep (10 us at most for a 10 ms wait).
+	_ = C.prctl(C.PR_SET_TIMERSLACK, 1, 0, 0, 0)
 	if !isnil(l.ring) {
 		l.slab = []u8{cap: send_slab}
 		l.sendq = []C.viltrum_send{len: ring_entries}
@@ -143,13 +153,13 @@ fn run_worker(index int, lfds []int, listeners []Listener, r &router.Router, opt
 			l:   l
 			idx: l.drivers.len
 		}
+		l.driver_deadlines << 0 // first, so the factory may call io.wake_at
 		d := factory(mut io) or {
 			eprintln('[viltrum] worker ${index}: driver failed: ${err.msg()}') // cold: startup failure
 			ok = false
 			break
 		}
 		l.drivers << d
-		l.driver_deadlines << 0
 	}
 	l.w.ctx.drivers = l.drivers
 	ok = ok && l.epfd >= 0 && l.ctl(C.EPOLL_CTL_ADD, l.inbox.efd, u32(C.EPOLLIN))
@@ -182,7 +192,7 @@ fn run_worker(index int, lfds []int, listeners []Listener, r &router.Router, opt
 	}
 	for ln in listeners {
 		if ln.http3 && ok {
-			mut q := new_quic(l.w)
+			mut q := new_quic(l.w, l.count, index)
 			ok = q.open(listeners, l.srvs)
 			for fd in q.fds {
 				ok = ok && l.ctl(C.EPOLL_CTL_ADD, fd, u32(C.EPOLLIN))
@@ -220,9 +230,23 @@ fn (mut l Loop) run() {
 		}
 		// with handshakes queued, only look for what is ready and run the next one
 		wait := if l.hs_head < l.hs.len { i64(0) } else { l.wait_ns() }
-		n := C.viltrum_epoll_wait(l.epfd, &events[0], max_events, wait)
+		n := if wait > 0 && l.spin.window > 0 {
+			l.wait_spin(&events[0], wait)
+		} else {
+			C.viltrum_epoll_wait(l.epfd, &events[0], max_events, wait)
+		}
 		l.now = time.ticks()
+		// a long turn answers due timers and sends what it wrote every slice events,
+		// not only once all of its up to max_events are handled
+		mut next := if l.slice > 0 { l.slice } else { max_events }
 		for i in 0 .. n {
+			if i == next {
+				next += l.slice
+				l.fire()
+				if l.nsend > 0 {
+					l.send_batch()
+				}
+			}
 			fd := unsafe { events[i].data.fd }
 			if fd == l.inbox.efd {
 				l.drain_inbox()
@@ -281,6 +305,29 @@ fn (mut l Loop) run() {
 	C.close(l.epfd)
 }
 
+// wait_spin waits up to wait ns, polling first while the worker is busy (Spin).
+fn (mut l Loop) wait_spin(events &C.epoll_event, wait i64) int {
+	t0 := time.sys_mono_now() // the turn's end
+	mut n := 0
+	mut left := wait
+	if l.spin.hot() {
+		limit := if wait < l.spin.window { wait } else { l.spin.window }
+		for {
+			n = C.viltrum_epoll_wait(l.epfd, events, max_events, 0)
+			spent := i64(time.sys_mono_now() - t0)
+			if n != 0 || spent >= limit {
+				left = wait - spent
+				break
+			}
+		}
+	}
+	if n == 0 && left > 0 {
+		n = C.viltrum_epoll_wait(l.epfd, events, max_events, left)
+	}
+	l.spin.after(n, t0, time.sys_mono_now())
+	return n
+}
+
 // wait_ns is the epoll timeout: until the next deferred response is due, and at most
 // a second so stop and sweep are noticed.
 fn (l &Loop) wait_ns() i64 {
@@ -309,6 +356,10 @@ fn (l &Loop) wait_ns() i64 {
 
 pub fn (mut io DriverIo) wake_at(ns u64) {
 	mut l := unsafe { &Loop(io.l) }
+	if l.drivers_closed {
+		// Driver.close at shutdown: no tick follows, and the table is gone
+		return
+	}
 	l.driver_deadlines[io.idx] = i64(ns)
 }
 
@@ -332,6 +383,10 @@ pub fn (mut io DriverIo) resume_err(t driver.Ticket, err driver.ResumedErr) {
 
 pub fn (mut io DriverIo) watch(fd int, read bool, write bool) {
 	mut l := unsafe { &Loop(io.l) }
+	if l.drivers_closed {
+		// Driver.close at shutdown: no event follows
+		return
+	}
 	for l.driver_by_fd.len <= fd {
 		l.driver_by_fd << -1
 		l.driver_watched << false
@@ -673,21 +728,6 @@ fn (mut l Loop) new_conn() &Conn {
 	return &Conn{}
 }
 
-// gc_headroom grows the GC heap by half when it is three quarters full. Boehm grows it
-// 8 MiB at a time and, with nothing to free, marks the whole heap before each step:
-// pooled connections are all live, so at hundreds of thousands of them every few
-// thousand connects stopped every worker for a mark that grew with the heap, and at
-// ~250K TLS connections (2.6 KB each) it gave up ("Too many retries in GC_allocobj").
-// Grown by half, the collections stay logarithmic in the connection count.
-fn gc_headroom() {
-	$if gcboehm ? {
-		heap := C.GC_get_heap_size()
-		if C.GC_get_free_bytes() < heap / 4 {
-			_ = C.GC_expand_hp(heap / 2)
-		}
-	}
-}
-
 // gc_pace doubles the GC heap, up to gc_heap_max, when more than gc_max_per_sec
 // collections ran since the last call (a second ago); it returns the count now. Boehm
 // collects every few MiB allocated on its 8 MiB starting heap, and each collection
@@ -850,6 +890,14 @@ fn (mut l Loop) read_pending(mut c Conn) {
 	}
 }
 
+// plain_io is whether c's socket carries plaintext as the application sees it:
+// cleartext, or TLS whose records the kernel does (kTLS), unless a KeyUpdate is due:
+// that goes out through TlsConn.write, before the next byte.
+@[inline]
+fn (c &Conn) plain_io() bool {
+	return isnil(c.tls) || (c.tls.ktls && !c.tls.tx_update)
+}
+
 // read is recv over the connection's transport: bytes read, 0 when the peer closed,
 // -1 when nothing is available now, -2 on error.
 fn (mut l Loop) read(mut c Conn, buf &u8, n int) int {
@@ -947,9 +995,9 @@ fn (mut l Loop) on_readable(mut c Conn) {
 		} else if !c.reading {
 			c.deadline_ms = l.now + l.opts.idle_timeout.milliseconds()
 		}
-		if n < spare && isnil(c.tls) {
-			// short read: the socket is drained, epoll reports more. Not for TLS: a
-			// read returns at most one record, so read until it would block.
+		if n < spare && c.plain_io() {
+			// short read: the socket is drained, epoll reports more. Not for TLS on
+			// mbedtls: a read returns at most one record, so read until it would block.
 			return
 		}
 	}
@@ -979,7 +1027,7 @@ fn (mut l Loop) flush(mut c Conn) {
 	mut drained := 0 // what on_drain wrote in this flush
 	mut ended := false // and whether it ended its stream
 	mut moved := false // whether the socket took anything: write progress
-	if c.woff < c.wbuf.len && !isnil(l.ring) && !l.direct && isnil(c.tls) && !c.out_armed
+	if c.woff < c.wbuf.len && !isnil(l.ring) && !l.direct && c.plain_io() && !c.out_armed
 		&& l.queue_send(mut c) {
 		return
 	}
@@ -1001,20 +1049,6 @@ fn (mut l Loop) flush(mut c Conn) {
 			c.wbuf.len = 0
 		}
 		c.woff = 0
-		// TLS 1.3 takes what it seals: records the socket has not taken wait in the
-		// session, and wbuf, empty, goes back to the pool meanwhile (Worker.settle)
-		if !isnil(c.tls) && c.tls.out_pending() {
-			r := c.tls.push()
-			if r == -1 {
-				l.arm_out(mut c, moved)
-				return
-			}
-			if r == -2 {
-				l.close(mut c)
-				return
-			}
-			moved = true
-		}
 		if c.file_fd >= 0 {
 			if !l.send_file(mut c, moved) {
 				return
@@ -1134,6 +1168,9 @@ fn (mut l Loop) send_batch() {
 		}
 		mut c := l.sconns[i]
 		c.sending = false
+		if !isnil(c.tls) && e.sent > 0 {
+			c.tls.spend(e.sent) // kTLS: the kernel sealed it
+		}
 		if e.sent == e.len && c.wbuf.len == 0 && !c.close_after && c.file_fd < 0 && isnil(c.st)
 			&& isnil(c.h2) {
 			// all out and nothing behind it: flush would only lend buffers and settle take them back
@@ -1192,14 +1229,14 @@ fn (mut l Loop) arm_out(mut c Conn, progressed bool) {
 	c.deadline_ms = l.now + l.opts.write_timeout.milliseconds()
 }
 
-// send_file moves the streamed file on once wbuf is out: on cleartext straight from
-// the page cache to the socket (sendfile), over TLS one buffer at a time through
-// wbuf, which flush then writes. False when the socket is full (EPOLLOUT armed) or
+// send_file moves the streamed file on once wbuf is out: on cleartext and kTLS straight
+// from the page cache to the socket (sendfile; the kernel seals kTLS records), over TLS
+// on mbedtls one buffer at a time through wbuf, which flush then writes. False when the socket is full (EPOLLOUT armed) or
 // the connection was closed; true when there is more for flush to do or it is done.
 // moved says whether this flush already made write progress before the file.
 fn (mut l Loop) send_file(mut c Conn, moved bool) bool {
 	mut progressed := moved
-	if !isnil(c.tls) {
+	if !c.plain_io() {
 		n := if c.file_left < c.wbuf.cap { c.file_left } else { i64(c.wbuf.cap) }
 		got := http1.read_at(c.file_fd, c.wbuf.data, n, c.file_off)
 		if got <= 0 {
@@ -1222,6 +1259,12 @@ fn (mut l Loop) send_file(mut c Conn, moved bool) bool {
 		if r > 0 {
 			c.file_left -= r
 			progressed = true
+			if !isnil(c.tls) {
+				c.tls.spend(int(r)) // kTLS: the kernel sealed it
+				if c.tls.tx_update && c.file_left > 0 {
+					return true // cold: the KeyUpdate goes first, through flush and write
+				}
+			}
 			continue
 		}
 		if r < 0 && (C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK) {

@@ -42,7 +42,7 @@ const rfc3394_vectors = [
 		key_data:   '00112233445566778899AABBCCDDEEFF000102030405060708090A0B0C0D0E0F'
 		ciphertext: '28C9F404C4B810F4 CBCCB35CFB87F826 3F5786E2D80ED326 CBC7F0E71A99F43B FB988B9B7A02DD21'
 	},
-]
+]!
 
 fn bytes_from_hex(s string) []u8 {
 	return hex.decode(s.replace(' ', '')) or { panic('invalid hex test vector: ${s}') }
@@ -67,10 +67,10 @@ fn test_key_wrap_unwrap_round_trip() {
 		bytes_from_hex('000102030405060708090A0B0C0D0E0F'),
 		bytes_from_hex('000102030405060708090A0B0C0D0E0F1011121314151617'),
 		bytes_from_hex('000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F'),
-	]
-	for kek in keks {
-		for size in [16, 24, 32, 40] {
-			plaintext := []u8{len: size, init: u8(index % 251)}
+	]!
+	for size in [16, 24, 32, 40]! {
+		plaintext := []u8{len: size, init: u8(index % 251)}
+		for kek in keks {
 			wrapped := aes.key_wrap(kek, plaintext)!
 			assert wrapped.len == plaintext.len + 8
 			unwrapped := aes.key_unwrap(kek, wrapped)!
@@ -83,24 +83,27 @@ fn test_key_unwrap_rejects_tampered_input() {
 	kek := bytes_from_hex('000102030405060708090A0B0C0D0E0F')
 	key_data := bytes_from_hex('00112233445566778899AABBCCDDEEFF')
 	wrapped := aes.key_wrap(kek, key_data)!
+	mut tampered := wrapped.clone()
 	for i in 0 .. wrapped.len {
-		mut tampered := wrapped.clone()
 		tampered[i] ^= u8(0x01)
 		if _ := aes.key_unwrap(kek, tampered) {
 			assert false, 'expected unwrap to reject a flipped byte at position ${i}'
 		}
+		tampered[i] = wrapped[i]
 	}
 }
 
 fn test_key_wrap_invalid_kek_length() {
-	for bad_len in [0, 15, 17, 31, 33] {
+	plaintext := []u8{len: 16}
+	wrapped := []u8{len: 24}
+	for bad_len in [0, 15, 17, 31, 33]! {
 		kek := []u8{len: bad_len}
-		if _ := aes.key_wrap(kek, []u8{len: 16}) {
+		if _ := aes.key_wrap(kek, plaintext) {
 			assert false, 'expected an error for KEK length ${bad_len}'
 		} else {
 			assert err.msg().starts_with('aes: ')
 		}
-		if _ := aes.key_unwrap(kek, []u8{len: 24}) {
+		if _ := aes.key_unwrap(kek, wrapped) {
 			assert false, 'expected an error for KEK length ${bad_len}'
 		} else {
 			assert err.msg().starts_with('aes: ')
@@ -110,7 +113,7 @@ fn test_key_wrap_invalid_kek_length() {
 
 fn test_key_wrap_invalid_plaintext_length() {
 	kek := []u8{len: 16}
-	for bad_len in [0, 8, 15, 17, 20] {
+	for bad_len in [0, 8, 15, 17, 20]! {
 		if _ := aes.key_wrap(kek, []u8{len: bad_len}) {
 			assert false, 'expected an error for plaintext length ${bad_len}'
 		} else {
@@ -121,7 +124,7 @@ fn test_key_wrap_invalid_plaintext_length() {
 
 fn test_key_unwrap_invalid_wrapped_length() {
 	kek := []u8{len: 16}
-	for bad_len in [0, 8, 16, 23, 25] {
+	for bad_len in [0, 8, 16, 23, 25]! {
 		if _ := aes.key_unwrap(kek, []u8{len: bad_len}) {
 			assert false, 'expected an error for wrapped length ${bad_len}'
 		} else {

@@ -10,11 +10,13 @@ struct LinuxMmapArgs {
 }
 
 fn split_int_errno(rc_in uint) (i64, Errno) {
-	rc := int(rc_in)
-	if rc < 0 {
-		return i64(-1), unsafe { Errno(-rc) }
+	// The kernel reports errors as -errno, i.e. 0xfffff001..0xffffffff on
+	// i386. Testing the sign bit alone would misread a valid address from
+	// mmap/mremap (for example 0xf7fa9000) as a negative error.
+	if rc_in >= 0xfffff001 {
+		return i64(-1), unsafe { Errno(-int(rc_in)) }
 	}
-	return i64(rc), Errno.enoerror
+	return i64(rc_in), Errno.enoerror
 }
 
 // 3 sys_read
@@ -124,6 +126,17 @@ fn sys_waitid(which WiWhich, pid int, infop &int, options int, ru voidptr) Errno
 	}
 }
 
+// bf_futex_raw issues futex (240) for the bf_futex_* wrappers. The sixth
+// argument travels in ebp, which sys_call5 does not set, so operations that
+// need a nonzero `third` (val3) report ENOSYS instead of passing garbage.
+fn bf_futex_raw(address voidptr, operation int, value u32, timeout voidptr, second voidptr, third u32) i64 {
+	if third != 0 {
+		return -38
+	}
+	return i64(int(sys_call5(240, uint(address), uint(operation), uint(value), uint(timeout),
+		uint(second))))
+}
+
 fn sys_call0(scn uint) uint {
 	mut res := uint(0)
 	asm volatile i386 {
@@ -158,19 +171,12 @@ fn sys_call1(scn uint, arg1 uint) uint {
 fn sys_call2(scn uint, arg1 uint, arg2 uint) uint {
 	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		; eax
-		  ebx
-		  ecx
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		; memory
 	}
 	return res
 }
@@ -178,22 +184,13 @@ fn sys_call2(scn uint, arg1 uint, arg2 uint) uint {
 fn sys_call3(scn uint, arg1 uint, arg2 uint, arg3 uint) uint {
 	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
-		mov edx, arg3
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		  r (arg3)
-		; eax
-		  ebx
-		  ecx
-		  edx
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		  d (arg3)
+		; memory
 	}
 	return res
 }
@@ -201,25 +198,14 @@ fn sys_call3(scn uint, arg1 uint, arg2 uint, arg3 uint) uint {
 fn sys_call4(scn uint, arg1 uint, arg2 uint, arg3 uint, arg4 uint) uint {
 	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
-		mov edx, arg3
-		mov esi, arg4
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		  r (arg3)
-		  r (arg4)
-		; eax
-		  ebx
-		  ecx
-		  edx
-		  esi
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		  d (arg3)
+		  S (arg4)
+		; memory
 	}
 	return res
 }
@@ -227,38 +213,18 @@ fn sys_call4(scn uint, arg1 uint, arg2 uint, arg3 uint, arg4 uint) uint {
 fn sys_call5(scn uint, arg1 uint, arg2 uint, arg3 uint, arg4 uint, arg5 uint) uint {
 	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
-		mov edx, arg3
-		mov esi, arg4
-		mov edi, arg5
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		  r (arg3)
-		  r (arg4)
-		  r (arg5)
-		; eax
-		  ebx
-		  ecx
-		  edx
-		  esi
-		  edi
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		  d (arg3)
+		  S (arg4)
+		  D (arg5)
+		; memory
 	}
 	return res
 }
 
-asm i386 {
-	.globl _start
-	_start:
-	call main
-	mov eax, 1
-	xor ebx, ebx
-	int 0x80
-	ret
-}
+// The process entry point for freestanding Linux i386 executables is generated
+// by the C backend (see vlib/v/gen/c/startup.v).

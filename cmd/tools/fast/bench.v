@@ -156,7 +156,7 @@ fn run_measurements(dir string, commit string, message string, date time.Time, a
 	ccompiler := if args.contains('-clang') { 'clang' } else { 'cc' }
 	vprod := os.join_path(dir, exe_name('vprod'))
 	os.chdir(dir)!
-	stage_v := build_v3_stage_compiler(dir, date, args)!
+	stage_v := build_v_stage_compiler(dir, date, args)!
 
 	self_c_cmd := if stage_v == '' {
 		'${os.quoted_path(vprod)} ${voptions} -o v.c cmd/v'
@@ -231,10 +231,10 @@ fn run_measurements(dir string, commit string, message string, date time.Time, a
 	}
 }
 
-// build_v3_stage_compiler builds the standalone v3 driver used to self-compile
+// build_v_stage_compiler builds the standalone v3 driver used to self-compile
 // vlib/v/v.v after the phase-RSS rollout. Older rows deliberately keep zeroes
 // for these new fields, preserving the historical phase series.
-fn build_v3_stage_compiler(dir string, date time.Time, args []string) !string {
+fn build_v_stage_compiler(dir string, date time.Time, args []string) !string {
 	// 2026-07-30 00:00 Europe/Moscow, the day v3 became the macOS default.
 	if date.unix() < 1785358800 {
 		return ''

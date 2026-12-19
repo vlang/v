@@ -5,7 +5,7 @@ import v.util
 const implicit_closure_vexe = @VEXE
 
 fn implicit_closure_program(name string, source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_implicit_closure_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_implicit_closure_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	main_file := os.join_path(root, 'main.v')
@@ -235,7 +235,7 @@ fn main() {
 }
 
 fn test_optional_match_and_generic_closure_codegen_regressions() {
-	root := os.join_path(os.vtmp_dir(), 'v3_result_codegen_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_result_codegen_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	bin := os.join_path(root, 'app')
@@ -339,7 +339,7 @@ pub fn value() int {
 }
 
 fn test_skipped_comptime_use_survives_module_canonicalization() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_unused_fn_skipped_comptime_same_short_module_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_unused_fn_skipped_comptime_same_short_module_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	defer {
 		os.rmdir_all(dir) or {}
@@ -503,7 +503,7 @@ fn main() {
 '
 
 fn test_helpers_of_uninstantiated_generics_are_not_reported_as_unused() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_unused_fn_uninstantiated_generic_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_unused_fn_uninstantiated_generic_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	defer {
 		os.rmdir_all(dir) or {}
@@ -554,7 +554,7 @@ fn build(name string, modules map[string]string, main_source string) (int, strin
 
 // compile runs `v <command>` on a project laid out like build's.
 fn compile(name string, command string, modules map[string]string, main_source string) (int, string) {
-	dir := os.join_path(os.vtmp_dir(), 'v3_noreturn_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_noreturn_${name}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	defer {
 		os.rmdir_all(dir) or {}

@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_c_string_literals_lower_in_pointer_and_scalar_contexts() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_string_literal_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_string_literal_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v3_c_string_literal_input')
+	bin := os.join_path(root, 'v_c_string_literal_input')
 	src := bin + '.v'
 	os.write_file(src, "struct C.NativePointer {
 	value &u8
@@ -66,7 +66,7 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'canary\nline 1\nline 2\n73\nlocal\n0\nAAA\n255', run.output
 
-	bad_bin := os.join_path(root, 'v3_c_string_literal_address_input')
+	bad_bin := os.join_path(root, 'v_c_string_literal_address_input')
 	bad_src := bad_bin + '.v'
 	os.write_file(bad_src, "fn C.puts(&char) int\n\nfn main() {\n\tC.puts(&c'bad')\n}\n") or {
 		panic(err)
@@ -78,10 +78,10 @@ fn main() {
 }
 
 fn test_embedded_nul_string_literal_codegen_escapes_c_source() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_string_literal_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_string_literal_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v3_c_string_literal_nul_input')
+	bin := os.join_path(root, 'v_c_string_literal_nul_input')
 	src := bin + '.v'
 	os.write_file(src,
 		"fn main() {\n\ttext := 'ab\\x00cd'\n\tbytes := text.bytes()\n\tassert text.len == 5\n\tassert bytes.len == 5\n\tassert bytes[0] == `a`\n\tassert bytes[1] == `b`\n\tassert bytes[2] == u8(0)\n\tassert bytes[3] == `c`\n\tassert bytes[4] == `d`\n\tprintln('ok')\n}\n") or {
@@ -98,10 +98,10 @@ fn test_embedded_nul_string_literal_codegen_escapes_c_source() {
 }
 
 fn test_multi_byte_c_literal_is_rejected_in_scalar_context() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_string_literal_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_string_literal_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	bad_bin := os.join_path(root, 'v3_c_multi_byte_scalar_input')
+	bad_bin := os.join_path(root, 'v_c_multi_byte_scalar_input')
 	bad_src := bad_bin + '.v'
 	os.write_file(bad_src, "fn C.putchar(int) int\n\nfn main() {\n\tC.putchar(c'AB')\n}\n") or {
 		panic(err)

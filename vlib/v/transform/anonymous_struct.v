@@ -126,9 +126,9 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 					})
 				}
 				base_name := if is_union {
-					'AnonUnion_v3_inferred_${idx}'
+					'AnonUnion_inferred_${idx}'
 				} else {
-					'AnonStruct_v3_inferred_${idx}'
+					'AnonStruct_inferred_${idx}'
 				}
 				mut name := base_name
 				mut semantic_name := name

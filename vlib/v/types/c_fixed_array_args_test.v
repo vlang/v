@@ -4,7 +4,7 @@ import v.parser
 import v.pref
 
 fn c_fixed_array_argument_errors(name string, source string) []TypeError {
-	path := 'v3_c_fixed_array_${name}.c.v'
+	path := 'v_c_fixed_array_${name}.c.v'
 	mut p := parser.Parser.new(pref.new_preferences())
 	p.keep_source_texts = true
 	a := p.parse_text(path, source)

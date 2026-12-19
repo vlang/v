@@ -1,0 +1,4 @@
+import crypto.x25519
+
+mut key := x25519.PrivateKey.new()!
+unsafe { key.free() }

@@ -439,8 +439,9 @@ You are also able to access any formdata or files that were sent
 with the request with the fields `.form` and `.files` respectively.
 
 For routes without URL parameters, arguments after `ctx` are populated by name from
-GET query values or POST form values. This also works for the `index` route at `/`.
-Missing values become empty strings, or zero values after conversion to integer or `bool`.
+the request: form values for POST, PUT and PATCH, and query values for the other
+methods. This also works for the `index` route at `/`. A missing string value is an
+empty string; a missing or unparsable `int` or `bool` is answered with a 400.
 
 ```v ignore
 @['/forms'; post]
@@ -1044,10 +1045,10 @@ It runs after the after-middleware and, unless the handler took the connection o
 before the response is sent, so headers may still be adjusted; a panic in it is logged,
 not fatal. A timer callback runs after teardown. When `after` runs inline, including in
 `render_request`, the callback runs before teardown. A timer callback or a handler that
-takes over a connection must keep its own resources. Static files registered on the app
-and unparsable requests bypass both hooks. Count those with
-[request activity hooks](#request-activity-hooks). A controller's static files are served
-inside dispatch, so they run both. Metrics fit: the teardown sees the status of the
+takes over a connection must keep its own resources. Unparsable requests bypass both
+hooks. Count those with [request activity hooks](#request-activity-hooks).
+Static files, the app's and a controller's, are served inside dispatch, so they run
+both. Metrics fit: the teardown sees the status of the
 response, except for a deferred response, whose callback answers later; time the request
 from `before_request` if you need the duration.
 
@@ -1269,6 +1270,19 @@ veb will handle requests in the following order:
 3. Execute the endpoint handler on your app struct
 4. Execute global "after" middleware
 5. Execute "after" middleware that matches the requested route
+
+Static files are served between steps `1` and `2`: the main app's static
+files take precedence over controllers and routes, and the global "before"
+and "after" middleware applies to them. A "before" middleware that sends a
+response refuses the static file the same way it refuses a route.
+
+"After" middleware sees the response the handler (or static file) prepared,
+headers included, and may change or delete them. When it sends a replacement
+response instead, the replacement starts without the previous response's
+representation headers (`Content-Type`, `Content-Length`, `Content-Encoding`,
+`Content-Range`, `Accept-Ranges`, `ETag`, `Last-Modified`, `Vary`); the ones
+the middleware set before sending are kept. A response to a `HEAD` request
+keeps its `Content-Length` but never carries a body.
 
 In each step, except for step `3`, veb will evaluate the middleware in the order that
 they are registered; when you call `app.use` or `app.route_use`.

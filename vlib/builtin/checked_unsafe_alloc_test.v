@@ -3,7 +3,36 @@ module builtin
 import os
 
 const alloc_roundtrip_source = '
+import arena
+
 fn main() {
+	mut a := arena.new()
+	defer { a.free() }
+	a.push()
+	// Exercise the allocator entry points directly while the arena is active.
+	buf := unsafe { malloc(32) }
+	resized := unsafe { v_realloc(buf, 64) }
+	noscan := unsafe { malloc_noscan(32) }
+	zeroed := unsafe { vcalloc(32) }
+	a.pop()
+	assert a.owns(buf)
+	assert a.owns(resized)
+	assert a.owns(noscan)
+	assert a.owns(zeroed)
+	// Once popped, new heap allocations must still be tracked and releasable.
+	raw := unsafe { malloc_uncollectable(32) }
+	assert !a.owns(raw)
+	unsafe { free(raw) }
+	assert isnil(vcalloc_heap_nothrow(max_int))
+	data := [u8(1), 2, 3, 4]!
+	// A checked, aligned copy must remain releasable and resizable.
+	unsafe {
+		aligned := &u8(memdup_align(&data[0], data.len, 256))
+		assert u64(aligned) % 256 == 0
+		grown := v_realloc(aligned, 64)
+		assert grown[3] == 4
+		free(grown)
+	}
 	mut p := unsafe { malloc(64) }
 	unsafe {
 		p[0] = `a`

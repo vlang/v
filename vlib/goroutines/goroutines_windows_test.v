@@ -190,12 +190,12 @@ fn test_windows_gqueue() {
 	q.push_back(g2)
 	q.push_back(g3)
 	assert q.size == 3
-	gp := q.pop()
+	gp := unsafe { q.pop() }
 	assert gp.id == 1
 	assert q.size == 2
-	gp2 := q.pop()
+	gp2 := unsafe { q.pop() }
 	assert gp2.id == 2
-	gp3 := q.pop()
+	gp3 := unsafe { q.pop() }
 	assert gp3.id == 3
 	assert q.empty()
 }
@@ -214,9 +214,9 @@ fn test_windows_glist() {
 	assert l.count == 1
 	l.push(g2)
 	assert l.count == 2
-	gp := l.pop()
+	gp := unsafe { l.pop() }
 	assert gp.id == 20
-	gp2 := l.pop()
+	gp2 := unsafe { l.pop() }
 	assert gp2.id == 10
 	assert l.empty()
 }
@@ -239,9 +239,9 @@ fn test_windows_waitq() {
 	q.enqueue(s1)
 	assert !q.empty()
 	q.enqueue(s2)
-	sg := q.dequeue()
+	sg := unsafe { q.dequeue() }
 	assert sg.g.id == 1
-	sg2 := q.dequeue()
+	sg2 := unsafe { q.dequeue() }
 	assert sg2.g.id == 2
 	assert q.empty()
 }
@@ -375,7 +375,7 @@ fn test_windows_main_blocked_close() {
 	received, ok := chan_recv(c, voidptr(&recv_val), true)
 	assert received
 	assert ok == false
-	gp := get_current_g()
+	gp := unsafe { get_current_g() }
 	assert is_main_g(gp)
 }
 

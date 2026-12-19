@@ -44,11 +44,11 @@ fn test_map_codegen_callbacks_unwrap_alias_keys() {
 			types.Type(types.ArrayFixed{ elem_type: &types.Type(types.u64_), len: 2 })] {
 			alias := types.Type(types.Alias{
 				name_id:   flat.source_type_id('MapKey')
-				base_type: &types.Type(key)
+				base_type: types.new_type_reference(key)
 			})
 			nested := types.Type(types.Alias{
 				name_id:   flat.source_type_id('NestedMapKey')
-				base_type: &types.Type(alias)
+				base_type: types.new_type_reference(alias)
 			})
 			expected := map_codegen_callback_test_names(g, key)
 			assert map_codegen_callback_test_names(g, alias) == expected, '${bits}: ${key.name()}'

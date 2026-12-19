@@ -780,8 +780,8 @@ int main(void) { return entry_total() == 13 ? 0 : 1; }
 	generated := os.exec([...base_args, '-o', c_output, source])
 	assert generated.exit_code == 0, generated.output
 	code := os.read_file(c_output)!
-	prototype := 'static void __v3_ownership_drop_Entry(main__Entry* _value);'
-	helpers := code.split_into_lines().filter(it.starts_with('static void __v3_ownership_drop_'))
+	prototype := 'static void __v_ownership_drop_Entry(main__Entry* _value);'
+	helpers := code.split_into_lines().filter(it.starts_with('static void __v_ownership_drop_'))
 	assert code.contains(prototype), helpers.str()
 	scope := code.all_before(prototype).all_after_last('#pragma clang attribute ')
 	assert scope.starts_with('push('), scope.all_before('\n')
@@ -935,7 +935,7 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	generated := os.read_file('${binary}.c')!
 	local := sumtype_test_function_body(generated, 'from_local')
-	assert local.contains('v3_aligned_memdup('), local
+	assert local.contains('v_aligned_memdup('), local
 	assert local.contains(', 64)') || local.contains('V_ALIGNOF('), local
 	for name in ['from_mut', 'from_borrowed'] {
 		body := sumtype_test_function_body(generated, name)

@@ -141,6 +141,17 @@ fn test_for_mut_over_slice_of_fixed_array_writes_in_place() {
 	assert n == [[0, 0, 0]!, [6, 6, 0]!]!
 }
 
+fn test_for_mut_over_slice_of_copied_fixed_array() {
+	fixed := [1, 2, 3]!
+	mut seen := []int{}
+	for mut value in (fixed[1..])[..1] {
+		value = 8
+		seen << value
+	}
+	assert seen == [8]
+	assert fixed == [1, 2, 3]!
+}
+
 fn test_assigning_through_slice_of_fixed_array_writes_in_place() {
 	mut a := [1, 2, 3]!
 	a[1..][0] = 8

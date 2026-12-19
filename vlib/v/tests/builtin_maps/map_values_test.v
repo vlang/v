@@ -101,7 +101,7 @@ fn test_map_get_anon_fn_value_with_mut_arg() {
 	}
 
 	mut bar := Bar{}
-	ret := foo[0](mut bar)
+	ret := unsafe { foo[0](mut bar) }
 
 	println(ret)
 	assert ret == 22
@@ -446,4 +446,28 @@ fn test_nested_fixed_array_string_keys() {
 	m[key] = 9
 	assert m[lookup] == 9
 	assert key in m
+}
+
+fn test_interpolation_of_fixed_array_map_keys() {
+	m := {
+		['a', 'b']!: 1
+	}
+	mut rendered := []string{}
+	for key, _ in m {
+		rendered << '${key}'
+		rendered << 'key=${key}'
+	}
+	assert rendered == ["['a', 'b']", "key=['a', 'b']"]
+}
+
+fn test_interpolation_of_nested_fixed_array_map_keys_and_values() {
+	key := [['a', 'b']!, ['c', 'd']!]!
+	m := {
+		key: [1, 2]!
+	}
+	mut rendered := []string{}
+	for nested_key, value in m {
+		rendered << '${nested_key}: ${value}'
+	}
+	assert rendered == ["[['a', 'b'], ['c', 'd']]: [1, 2]"]
 }

@@ -47,22 +47,26 @@ pub fn middleware[T](config Config) veb.MiddlewareOptions[T] {
 				}
 			}
 
-			// Get existing ID from request
-			mut rid := if !config.force {
-				ctx.get_custom_header(config.header) or { '' }
-			} else {
-				''
+			// Get existing ID from request. A header that is present but empty
+			// is different from a missing one: allow_empty keeps the former.
+			mut rid := ''
+			mut has_incoming := false
+			if !config.force {
+				if incoming := ctx.get_custom_header(config.header) {
+					has_incoming = true
+					rid = incoming
+				}
 			}
 
 			// Generate new ID if needed
-			if rid == '' || config.force {
+			if config.force || (rid == '' && !(config.allow_empty && has_incoming)) {
 				rid = config.generator()
 			}
 
 			// Set ID to response header if we have one
+			ctx.request_id = rid
 			if rid != '' {
 				ctx.set_custom_header(config.header, rid)
-				ctx.request_id = rid
 			}
 
 			// Store config

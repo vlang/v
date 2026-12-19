@@ -62,6 +62,12 @@ fn main() {
 	}
 }
 
+fn write_reportable_c_error(source string) ! {
+	header := os.join_path(os.dir(source), 'reportable.h').replace('\\', '/')
+	os.write_file(header, '#error v_c_error_report_forced_failure\n')!
+	os.write_file(source, '#include "${header}"\nfn main() {}\n')!
+}
+
 fn test_final_c_compilation_failure_sends_a_report() {
 	cc := os.find_abs_path_of_executable('clang') or {
 		os.find_abs_path_of_executable('gcc') or { return }
@@ -69,20 +75,30 @@ fn test_final_c_compilation_failure_sends_a_report() {
 	root := os.join_path(os.vtmp_dir(), 'v_c_error_report_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
+	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, '#include "v_c_error_report_test_missing_header.h"\nfn main() {}\n')!
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	defer { listener.close() or {} }
-	listener.set_accept_timeout(110 * time.second)
+	listener.set_accept_timeout(215 * time.second)
 	url := 'http://127.0.0.1:${listener.addr()!.port()!}/bug-report'
 	receiver := spawn receive_c_error_report(mut listener)
-	args := ['-cc', cc, '-o', os.join_path(root, 'program'), source]
-	result, _ := cmdexec.run_merged_timed_with_env(@VEXE, args, 105_000, {
+	args := ['-nocache', '-cc', cc, '-o', os.join_path(root, 'program'), source]
+	env := {
 		'V_C_ERROR_BUG_REPORT_URL':      url
 		'V_C_ERROR_BUG_REPORT_DISABLED': ''
 		'NO_PROXY':                      '127.0.0.1'
 		'no_proxy':                      '127.0.0.1'
-	}, false)
+	}
+	// The receiver must still be waiting for the first report after the missing header.
+	missing, missing_timed_out := cmdexec.run_merged_timed_with_env(@VEXE, args, 105_000, env, false)
+	assert !missing_timed_out, missing.output
+	assert missing.exit_code == 1, missing.output
+	assert missing.output.contains('hint: C header `v_c_error_report_test_missing_header.h` was not found.'), missing.output
+	assert !missing.output.contains('Report id:'), missing.output
+
+	write_reportable_c_error(source)!
+	result, timed_out := cmdexec.run_merged_timed_with_env(@VEXE, args, 105_000, env, false)
+	assert !timed_out, result.output
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('Report id: test-report'), result.output
 	request := receiver.wait()!
@@ -91,7 +107,7 @@ fn test_final_c_compilation_failure_sends_a_report() {
 	report := json2.decode[ReceivedCErrorReport](request.data)!
 	assert report.kind == 'v-c-compiler-error'
 	assert report.v_version.starts_with('V ')
-	assert report.c_error.contains('v_c_error_report_test_missing_header.h')
+	assert report.c_error.contains('v_c_error_report_forced_failure'), report.c_error
 	assert report.v_source == ''
 }
 
@@ -105,7 +121,7 @@ fn test_test_runs_disable_reports_for_nested_c_compilation_failures() {
 	input_dir := os.join_path(root, 'input')
 	os.mkdir(input_dir)!
 	source := os.join_path(input_dir, 'main.c.v')
-	os.write_file(source, '#include "v_c_error_report_test_missing_header.h"\nfn main() {}\n')!
+	write_reportable_c_error(source)!
 	fixture := os.join_path(root, 'nested_test.v')
 	os.write_file(fixture, 'import os
 
@@ -115,7 +131,7 @@ fn test_expected_c_failure() {
 		"-o", os.getenv("V_C_ERROR_REPORT_TEST_OUTPUT"),
 		os.getenv("V_C_ERROR_REPORT_TEST_SOURCE")])
 	assert result.exit_code == 1, result.output
-	assert result.output.contains("v_c_error_report_test_missing_header.h"), result.output
+	assert result.output.contains("v_c_error_report_forced_failure"), result.output
 	assert !result.output.contains("Report id:"), result.output
 }
 ')!

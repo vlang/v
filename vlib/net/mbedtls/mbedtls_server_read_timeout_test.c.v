@@ -43,7 +43,7 @@ fn assert_listener_accepts_after_peer_cleanup(mut listener SSLListener, port int
 fn test_accepted_connections_have_independent_native_read_timeouts() ! {
 	mut listener := new_read_timeout_test_listener()!
 	defer { listener.shutdown() or {} }
-	port := net.addr_from_socket_handle(listener.server_fd.fd).port()!
+	port := net.addr_from_socket_handle(listener.server_fd.fd)!.port()!
 	mut first := spawn accept_read_timeout_test_peer(mut listener, false)
 	mut first_client := new_ssl_conn(validate: false)!
 	defer { first_client.shutdown() or {} }
@@ -112,7 +112,7 @@ fn accept_read_timeout_test_error(mut listener SSLListener, timed_accept bool) i
 fn test_accepted_setup_failure_preserves_listener_configuration() ! {
 	mut listener := new_read_timeout_test_listener()!
 	defer { listener.shutdown() or {} }
-	port := net.addr_from_socket_handle(listener.server_fd.fd).port()!
+	port := net.addr_from_socket_handle(listener.server_fd.fd)!.port()!
 	for timed_accept in [false, true] {
 		original := listener.conf
 		C.v_mbedtls_test_remove_rng(&listener.conf)
@@ -130,7 +130,7 @@ fn test_accepted_setup_failure_preserves_listener_configuration() ! {
 fn test_accepted_handshake_failure_preserves_listener_configuration() ! {
 	mut listener := new_read_timeout_test_listener()!
 	defer { listener.shutdown() or {} }
-	port := net.addr_from_socket_handle(listener.server_fd.fd).port()!
+	port := net.addr_from_socket_handle(listener.server_fd.fd)!.port()!
 	for timed_accept in [false, true] {
 		server := spawn accept_read_timeout_test_error(mut listener, timed_accept)
 		mut client := net.dial_tcp('127.0.0.1:${port}')!

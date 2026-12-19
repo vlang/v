@@ -51,3 +51,25 @@ index 95ad042..d1504b3 100644
 -}
 -
  fn (mut app App) register_failed(mut ctx Context, no_redirect string, msg string) veb.Result {
+diff --git a/repo/repo.v b/repo/repo.v
+index 1519753..46dad90 100644
+--- a/repo/repo.v
++++ b/repo/repo.v
+@@ -29,12 +29,12 @@ mut:
+ 	primary_branch      string
+ 	webhook_secret      string
+ 	tags_count          int
+-	nr_open_issues      int @[orm: 'open_issues_count']
+-	nr_open_prs         int @[orm: 'open_prs_count']
+-	nr_releases         int @[orm: 'releases_count']
+-	nr_branches         int @[orm: 'branches_count']
++	nr_open_issues      int
++	nr_open_prs         int
++	nr_releases         int
++	nr_branches         int
+ 	nr_tags             int
+-	nr_stars            int        @[orm: 'stars_count']
++	nr_stars            int
+ 	lang_stats          []LangStat @[skip]
+ 	created_at          int
+ 	nr_contributors     int

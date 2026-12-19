@@ -1072,10 +1072,13 @@ fn (t &Transformer) normalize_field_type_with_owner_substitution(typ_id u32, own
 	if allow_owner_substitution && owner.generic_app_valid() && owner.generic_app_base() != 0 {
 		params := t.generic_struct_param_names_for_base_id(owner.generic_app_base())
 		// Arguments belong to the instantiation site, rather than the module
-		// declaring the generic field. Qualify them before owner substitution.
+		// declaring the generic field. Qualify them before owner substitution, and lock
+		// a program type that the declaring module has a type of the same name for.
+		owner_module := source_type_name(owner.field_owner_module())
 		mut qualified_args := []u32{cap: owner.generic_app_args().len}
 		for arg in owner.generic_app_args() {
-			qualified_args << t.qualify_generic_arg_for_decl_module(arg, t.cur_module)
+			qualified_arg := t.qualify_generic_arg_for_decl_module(arg, t.cur_module)
+			qualified_args << t.lock_colliding_main_generic_type_text(qualified_arg, owner_module)
 		}
 		substituted := if params.len > 0 {
 			substitute_generic_type_text_with_params(typ_id, qualified_args, params)
@@ -1278,6 +1281,11 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 	if shape.has(.result_type) {
 		return result_of(t.normalize_type_alias(raw_base(type_id)))
 	}
+	// The alias carries callback ABI metadata that the bare function type cannot represent.
+	if t.tc.type_aliases.contains(type_id)
+		&& t.tc.type_alias_attribute_value(type_id, 'callconv') != none {
+		return type_id
+	}
 	if expanded_id := t.expand_generic_type_alias(type_id) {
 		return t.normalize_type_alias(expanded_id)
 	}
@@ -1296,6 +1304,9 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 	// `tast.Value` must retain their exact canonical module identities.
 	if imported_id := t.resolve_imported_type_name(type_id) {
 		if target_id := t.tc.type_aliases.type_id(imported_id) {
+			if t.tc.type_alias_attribute_value(imported_id, 'callconv') != none {
+				return imported_id
+			}
 			return t.normalize_type_alias(target_id)
 		}
 		if t.type_authority_has(imported_id) { return imported_id }
@@ -1303,7 +1314,12 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 	if !shape.has(.dotted) && t.cur_module.len > 0 && t.cur_module != 'main'
 		&& t.cur_module != 'builtin' {
 		qualified_id := type_in_module(t.cur_module, type_id)
-		if target_id := t.tc.type_aliases.type_id(qualified_id) { return target_id }
+		if target_id := t.tc.type_aliases.type_id(qualified_id) {
+			if t.tc.type_alias_attribute_value(qualified_id, 'callconv') != none {
+				return qualified_id
+			}
+			return target_id
+		}
 		if t.type_authority_has(qualified_id) { return qualified_id }
 	}
 	// Imported aliases are indexed by their short spelling. A main-module struct
@@ -1316,7 +1332,12 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 	if !shape.has(.dotted) && t.cur_module.len > 0 && t.cur_module != 'main'
 		&& t.cur_module != 'builtin' {
 		qualified_id := type_in_module(t.cur_module, type_id)
-		if target_id := t.tc.type_aliases.type_id(qualified_id) { return target_id }
+		if target_id := t.tc.type_aliases.type_id(qualified_id) {
+			if t.tc.type_alias_attribute_value(qualified_id, 'callconv') != none {
+				return qualified_id
+			}
+			return target_id
+		}
 	}
 	if !shape.has(.dotted) {
 		if unique_target := t.type_alias_suffixes[type_id] {
@@ -1691,7 +1712,7 @@ fn (t &Transformer) node_type(id NodeId) u32 {
 		.int_literal { return flat.source_type_int }
 		.string_literal {
 			if t.a.nodes[idx].children_count != 1
-				|| t.a.nodes[idx].value_text() !in ['__v3_comptime_zero', '__v3_comptime_new'] {
+				|| t.a.nodes[idx].value_text() !in ['__v_comptime_zero', '__v_comptime_new'] {
 				return flat.source_type_string
 			}
 		}
@@ -2021,11 +2042,20 @@ fn (t &Transformer) array_call_type_name(id NodeId, node Node) ?u32 {
 	} else {
 		base_type0_id
 	})
-	if !is_array_type(base_type) { return none }
+	if !is_array_type(base_type) {
+		// Copying builtins on a fixed array return a dynamic array of its elements.
+		fixed_type := t.normalize_type_alias(base_type)
+		if fn_node.value in ['filter', 'clone', 'sorted', 'sorted_with_compare']
+			&& t.is_fixed_array_type(fixed_type) {
+			fixed_elem_type := fixed_array_elem_type(fixed_type)
+			if fixed_elem_type != 0 { return array_of(fixed_elem_type) }
+		}
+		return none
+	}
 	elem_type := raw_base(base_type)
 	if elem_type == 0 { return none }
 	match fn_node.value {
-		'filter', 'clone', 'reverse', 'sorted', 'repeat', 'repeat_to_depth' {
+		'filter', 'clone', 'reverse', 'sorted', 'sorted_with_compare', 'repeat', 'repeat_to_depth' {
 			return base_type
 		}
 		'first', 'last', 'pop', 'pop_left' {

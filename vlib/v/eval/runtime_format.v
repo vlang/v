@@ -197,7 +197,10 @@ fn (mut e Eval) runtime_format_value(value Value, source_type u32, format Runtim
 		if format.plus && base != 10 {
 			return error('v.eval: sign flags require decimal interpolation')
 		}
-		mut text := if typ in [flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
+		precision := custom_integer_width(typ)
+		mut text := if precision > 0 {
+			format_custom_integer(number, precision, base)
+		} else if typ in [flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
 			flat.source_type_u64, flat.source_type_uint, flat.source_type_char] {
 			strconv.format_uint(u64(number), base)
 		} else {
@@ -211,4 +214,9 @@ fn (mut e Eval) runtime_format_value(value Value, source_type u32, format Runtim
 		return runtime_format_pad(e.display_string(value)!, format, false)
 	}
 	return error('v.eval: unsupported formatted value `${e.runtime_type_name(value)}`')
+}
+
+fn format_custom_integer(value i64, width int, base int) string {
+	if base == 10 { return value.str() }
+	return strconv.format_uint(u64(value) & ((u64(1) << width) - 1), base)
 }

@@ -1,0 +1,12 @@
+interface IntReader {
+	read(value int) int
+}
+
+interface StringReader {
+	read(value string) int
+}
+
+interface Reader {
+	IntReader
+	StringReader
+}

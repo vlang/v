@@ -82,11 +82,12 @@ fn run_verification(args []string) int {
 	}
 	mut obligations := program.obligations.clone()
 	if check_c_backend {
-		if project.sources.len != 1 || program.skipped.len != 0 {
+		inputs := project.inputs()
+		if inputs.len != 1 || program.skipped.len != 0 {
 			eprintln('v verify: --check-c-backend requires a single source file with no skips')
 			return 2
 		}
-		input := project.sources[0]
+		input := inputs[0]
 		translation := verify.prepare_c_translation(input.file, input.source) or {
 			eprintln('v verify: ${err}')
 			return 2

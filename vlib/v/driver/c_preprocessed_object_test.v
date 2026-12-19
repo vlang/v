@@ -79,7 +79,7 @@ fn test_c_objects_are_shared_by_flags_that_make_the_same_text_of_the_source() ! 
 	defer { os.rmdir_all(root) or {} }
 	mut objects := []string{}
 	flag_sets := [['-DUNUSED=1', '-I', root], ['-I' + cache, '-DUNUSED=2'], ['-O1', '-DUNUSED=1'],
-		['-Dv3_modulecache_file_metadata=other_name'], ['-O1', '-I', cache], ['-O1', '-DUNUSED=2']]
+		['-Dv_modulecache_file_metadata=other_name'], ['-O1', '-I', cache], ['-O1', '-DUNUSED=2']]
 	for flags in flag_sets {
 		plan := CObjectFlagPlan{
 			cache_dir:    cache
@@ -254,7 +254,7 @@ fn (c SwappedHeaderCase) make(cc string) ! {
 		os.mkdir_all(dir)!
 	}
 	os.symlink(c.one, c.current)!
-	os.write_file(c.source, '#include <swapped_value.h>\nconst char *v3_swapped_value(void) { return SWAPPED_VALUE; }\n')!
+	os.write_file(c.source, '#include <swapped_value.h>\nconst char *v_swapped_value(void) { return SWAPPED_VALUE; }\n')!
 	os.write_file(os.join_path(c.one, 'swapped_value.h'), '#define SWAPPED_VALUE "v3-header-one"\n')!
 	os.write_file(os.join_path(c.two, 'swapped_value.h'), '#define SWAPPED_VALUE "v3-header-two"\n')!
 	os.write_file(c.compiler, '#!/bin/sh

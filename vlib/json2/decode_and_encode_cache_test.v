@@ -54,7 +54,7 @@ fn test_cached_keys_match_uncached_encoding_for_every_byte_and_layout() {
 	for offset in [0, 1, 7, 8, 15, 16, 31] {
 		for b in 0 .. 256 {
 			key := 'a'.repeat(offset) + [u8(b)].bytestr() + 'tail'
-			info := encoder_field_info(key, [])
+			info := encoder_field_info(key, []VAttribute{})
 			for escape_unicode in [false, true] {
 				for layout in 0 .. 3 {
 					options := EncoderOptions{

@@ -70,6 +70,8 @@ bytes, and `clear()` discards all bytes. `remaining()` counts unread bytes; `len
 all buffered bytes. There is no separate limit or write mode: puts always append and
 reads consume the region from the cursor through the current length.
 
+`new_string_reader(s)` returns a `StringReader` over the bytes of `s`; `len()` counts
+unread bytes, `reset(s)` restarts it on a new string, and `read` reports `Eof` at the end.
 `limited_reader` and `section_reader` cap the remaining bytes without changing the caller's
 buffer length. `tee_reader` mirrors read bytes and reports write errors or short writes.
 `multi_reader` advances only at `Eof`; it preserves other errors and zero-byte reads from the

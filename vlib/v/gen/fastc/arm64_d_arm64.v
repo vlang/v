@@ -329,6 +329,9 @@ pub fn generate_arm64_files(paths []string, prefs &pref.Preferences, output stri
 	timer.mark('arm64.parse')
 	fast_arm64_hide_unused_prototypes(mut program.m)
 	mut gen := arm64.Gen.new(program.m)
+	if prefs.show_regalloc_stats {
+		gen.enable_regalloc_stats(prefs.verbose)
+	}
 	mut pool := workers.new(fastc_parallel_worker_limit(prefs) - 1)
 	defer { pool.close() }
 	gen.gen_parallel(pool)
@@ -7885,7 +7888,7 @@ fn (mut p FastArm64Parser) parse_name_expression() !FastArm64Value {
 			typ_name: flat.source_type_string
 		}
 	}
-	if first_name == 'fastc_compact_v3_type_names' {
+	if first_name == 'fastc_compact_v_type_names' {
 		return FastArm64Value{
 			id:       p.program.m.get_or_add_const(p.program.i1_type, '0')
 			typ:      p.program.i1_type
