@@ -109,7 +109,8 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 			continue
 		}
 		buffer = buffer && (tc.ownership_fresh_array_buffer(value, false)
-			|| tc.ownership_call_returns_fresh_buffer(value, path))
+			|| tc.ownership_call_returns_fresh_buffer(value, path)
+			|| tc.ownership_returned_local_fresh_buffer(decl, value, path))
 		if !independent && !buffer { break }
 	}
 	return independent, buffer
@@ -126,6 +127,88 @@ fn (mut tc TypeChecker) ownership_return_is_error(id flat.NodeId) bool {
 	}
 	typ := unalias_type(tc.resolve_type(id))
 	return typ is None || typ is Struct || typ is Interface || typ is Pointer
+}
+
+// ownership_returned_local_fresh_buffer reports `return name`, where name is a
+// local of the function that starts as a new array buffer, and every other use
+// of name only appends to it (`name << x`) or reads its length. Then the buffer
+// that the function returns is new, whatever its elements are.
+fn (mut tc TypeChecker) ownership_returned_local_fresh_buffer(decl flat.Node, value flat.NodeId, path []flat.NodeId) bool {
+	id := tc.ownership_unwrap_expr(value)
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	local := tc.a.node(id)
+	if local.kind != .ident || local.value == '' {
+		return false
+	}
+	mut decls := 0
+	mut fresh := true
+	for i in 0 .. decl.children_count {
+		child := tc.a.child(&decl, i)
+		if tc.a.node(child).kind == .param {
+			if tc.a.node(child).value == local.value {
+				return false
+			}
+			continue
+		}
+		if !tc.ownership_local_buffer_uses(child, local.value, path, mut decls, mut fresh) {
+			return false
+		}
+	}
+	return decls == 1 && fresh
+}
+
+// ownership_local_buffer_uses checks each mention of the local name below id:
+// its one declaration (which must be a new array buffer), `name << x`,
+// `name.len` and `return name`. Any other mention may share or replace the
+// buffer.
+fn (mut tc TypeChecker) ownership_local_buffer_uses(id flat.NodeId, name string, path []flat.NodeId, mut decls int, mut fresh bool) bool {
+	if !tc.valid_node_id(id) {
+		return true
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.ident {
+			return node.value != name
+		}
+		.fn_literal, .lambda_expr, .spawn_expr {
+			return !tc.ownership_expr_mentions_name(id, name)
+		}
+		.decl_assign {
+			if node.children_count == 2 && tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+				decls++
+				init := tc.a.child(node, 1)
+				fresh = fresh && (tc.ownership_fresh_array_buffer(init, false)
+					|| tc.ownership_call_returns_fresh_buffer(init, path))
+				return !tc.ownership_expr_mentions_name(init, name)
+			}
+		}
+		.infix {
+			if node.op == .left_shift && node.children_count == 2
+				&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+				return !tc.ownership_expr_mentions_name(tc.a.child(node, 1), name)
+			}
+		}
+		.selector {
+			if node.value == 'len' && node.children_count == 1
+				&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+				return true
+			}
+		}
+		.return_stmt {
+			if node.children_count == 1 && tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+				return true
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_local_buffer_uses(tc.a.child(node, i), name, path, mut decls, mut fresh) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_call_returns_fresh_buffer reports whether `id` is a call (or `f()!`,
