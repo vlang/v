@@ -26092,6 +26092,23 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 			if callee.kind == .ident && callee.value == 'autostr_addr_type_push' {
 				return '${fallback_location}error: the V wasm backend does not support runtime value formatting yet'
 			}
+			// Map formatting, map equality and map cloning call runtime helpers
+			// that have no wasm/SSA body yet. Without this gate the backend
+			// panics on the unknown helper instead of reporting an error.
+			if callee.kind == .ident {
+				match callee.value {
+					'v_map_str', 'v_map_str_piece' {
+						return '${fallback_location}error: the V wasm backend does not support runtime value formatting yet'
+					}
+					'map_map_eq', 'v_map_map_eq' {
+						return '${fallback_location}error: the V wasm backend does not support `==` and `!=` for maps yet'
+					}
+					'map__clone' {
+						return '${fallback_location}error: the V wasm backend does not support cloning maps yet'
+					}
+					else {}
+				}
+			}
 		}
 		if unsupported_type != 0 {
 			return '${fallback_location}error: the V wasm backend does not support type `${flat.source_type_name(unsupported_type)}` yet'

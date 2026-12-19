@@ -102,6 +102,40 @@ fn test_wasm_unsupported_aggregate_reports_source_error() {
 	assert !result.output.contains('panic:'), result.output
 }
 
+// Maps pass the wasm gate, but formatting, comparing and cloning them call runtime
+// helpers with no wasm body. They must stay clean diagnostics, not compiler panics.
+fn test_wasm_unsupported_map_helpers_report_errors() {
+	workspace := os.join_path(os.vtmp_dir(), 'v_wasm_map_diagnostic_${tempname.unique_token()}')
+	os.mkdir(workspace)!
+	defer { os.rmdir_all(workspace) or {} }
+	v_bin := wasm_diagnostic_compiler(workspace)
+	map_cases := [
+		['println', "fn main() {\n\tmut m := map[string]int{}\n\tm['a'] = 1\n\tprintln(m)\n}\n",
+			'does not support runtime value formatting yet'],
+		['interpolation',
+			"fn main() {\n\tmut m := map[string]int{}\n\tm['a'] = 1\n\ts := '\${m}'\n\tprintln(s)\n}\n",
+			'does not support runtime value formatting yet'],
+		['eq', "fn main() {\n\tm := {'a': 1}\n\tm2 := {'a': 1}\n\tprintln(m == m2)\n}\n",
+			'does not support `==` and `!=` for maps yet'],
+		['ne', "fn main() {\n\tm := {'a': 1}\n\tm2 := {'a': 1}\n\tprintln(m != m2)\n}\n",
+			'does not support `==` and `!=` for maps yet'],
+		['clone', "fn main() {\n\tm := {'a': 1}\n\tm2 := m.clone()\n\tprintln(m2['a'])\n}\n",
+			'does not support cloning maps yet'],
+	]
+	for c in map_cases {
+		source_path := os.join_path(workspace, 'v_wasm_map_${c[0]}_${os.getpid()}.v')
+		output_path := source_path.all_before_last('.') + '.wasm'
+		os.write_file(source_path, c[1])!
+		result := os.exec([v_bin, '-b', 'wasm', '-o', output_path, source_path])
+		assert result.exit_code != 0, c[0] + ': ' + result.output
+		assert result.output.contains('v_wasm_map_${c[0]}_${os.getpid()}.v:1:4:'), c[0] + ': ' +
+			result.output
+		assert result.output.contains('error: the V wasm backend ${c[2]}'), c[0] + ': ' +
+			result.output
+		assert !result.output.contains('panic'), c[0] + ': ' + result.output
+	}
+}
+
 // Three things a match branch and a rune literal have to be read correctly for.
 //
 // A rune names its code point in hex, in 16- or 32-bit unicode, or in octal. The
