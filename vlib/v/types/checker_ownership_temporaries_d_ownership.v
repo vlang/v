@@ -709,11 +709,14 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 				if typ is String && resolved_name != 'array.clone' {
 					return tc.ownership_fn_declared_in_builtin('string.clone')
 				}
-				// A clone of an array of scalars copies all of its storage. The
-				// clone of other arrays can share the storage of the elements.
+				// A clone of an array of scalars (or of structs that own nothing)
+				// copies all of its storage. The clone of other arrays can share
+				// the storage of the elements.
 				clean := unalias_type(typ)
 				if resolved_name == 'array.clone' && clean is Array {
-					return ownership_type_has_no_storage(*clean.elem_type)
+					return (ownership_type_has_no_storage(*clean.elem_type)
+						|| (unalias_type(*clean.elem_type) is Struct
+							&& !tc.ownership_type_requires_destruction(*clean.elem_type)))
 						&& tc.ownership_fn_declared_in_builtin('array.clone')
 				}
 			}
