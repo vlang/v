@@ -273,6 +273,11 @@ pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(_ flat.NodeId)
 	return []string{}
 }
 
+// ownership_struct_literal_shallow_fields requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_struct_literal_shallow_fields(_ flat.NodeId) []string {
+	return []string{}
+}
+
 // ownership_independent_literal requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_independent_literal(_ flat.NodeId, _ u32) bool {
 	return false
