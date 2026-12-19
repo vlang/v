@@ -2064,9 +2064,11 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		// scope-drop slot. Counting them shifts every later lexical scope.
 		return
 	}
-	if scope_node.kind == .block && scope_node.value == 'comma_exprs' {
+	if scope_node.kind == .block && scope_node.value == 'comma_exprs'
+		&& tc.ownership_is_or_body_comma_exprs(frame.scope_id) {
 		// `a, b` in an `or` block of a multi-value assignment is a value list, not a
-		// lexical scope; cgen emits no block for it.
+		// lexical scope; cgen emits no block for it. Match branch tails such as
+		// `0 { x, y }` do get a block, and keep their slot.
 		return
 	}
 	if scope_node.kind == .block && tc.direct_parent_kind(frame.scope_id) == .defer_stmt {
@@ -2093,6 +2095,16 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		st.drop_at_scope_exit['${frame.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
 		tc.ownership_note_drop_types(frame.cur_fn, entries)
 	}
+}
+
+// ownership_is_or_body_comma_exprs reports whether the `comma_exprs` block `id` is
+// the value list of an `or { x, y }` fallback.
+fn (tc &TypeChecker) ownership_is_or_body_comma_exprs(id flat.NodeId) bool {
+	parent_id := tc.direct_parent_id(id)
+	if !tc.valid_node_id(parent_id) || tc.a.node(parent_id).kind != .block {
+		return false
+	}
+	return tc.direct_parent_kind(parent_id) == .or_expr
 }
 
 fn (mut tc TypeChecker) ownership_live_drop_entry(name string) ?OwnershipDropEntry {
