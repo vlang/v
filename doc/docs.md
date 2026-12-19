@@ -12705,8 +12705,10 @@ ARM64 floating-point comparisons with NaN return false for `==`, `<`, `<=`, `>` 
 and true for `!=`.
 ARM64 builds reject native source files included with `#include`, `#insert`, `#preinclude`, or
 `#postinclude`, because its linker cannot link those sources yet. Use the C backend for them.
-ARM64 resolves a fixed set of platform C constants. Other C constants produce an error;
-use the C backend when a header defines a constant the native backend does not support.
+ARM64 knows a fixed set of platform C constants. When producing a macOS ARM64 executable,
+it can ask the C toolchain for additional constants from the build's C includes and flags.
+Use the C backend if the native executable build still reports an unresolved C constant.
+Standalone ARM64 object output uses the known constants available to the native backend.
 The supported set includes the memory-order and pthread compatibility constants used by
 V's synchronization runtime.
 The AMD64 backend is experimental. Calls without a native implementation fail compilation
