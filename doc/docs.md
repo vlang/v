@@ -10422,6 +10422,11 @@ Comptime type expressions expose metadata through fields like `.idx`, `.typ`,
 `.unaliased_typ`, `.indirections`, `.key_type`, `.value_type`, `.element_type`,
 `.pointee_type`, `.payload_type`, and `.variant_types`.
 
+A generic type's `.pointee_type` can appear on either side of a `$if` type comparison
+or as the subject of a `$match`. It removes one pointer level. The pointee of
+`&&int` is `&int`, the pointee of `&?int` is `?int`, and the pointee of `?&int`
+is `int`.
+
 ```v
 fn zero_payload[T](x ?T) T {
 	return $zero(typeof(x).payload_type)
