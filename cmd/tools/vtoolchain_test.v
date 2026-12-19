@@ -1,3 +1,5 @@
+import compress.gzip
+import compress.szip
 import crypto.sha256
 import encoding.hex
 import os
@@ -27,20 +29,63 @@ fn vtoolchain_test_tool() !string {
 	return tool
 }
 
+struct SavedEnv {
+	name    string
+	value   string
+	was_set bool
+}
+
+// run_with_env runs `cmd` with the `NAME=value` entries of `env` set, restoring
+// the previous environment afterwards. Windows has no `env` executable.
+fn run_with_env(env []string, cmd []string) os.Result {
+	mut saved := []SavedEnv{}
+	for pair in env {
+		name := pair.all_before('=')
+		value := pair.all_after('=')
+		old := os.getenv_opt(name)
+		saved << SavedEnv{
+			name:    name
+			value:   old or { '' }
+			was_set: old != none
+		}
+		os.setenv(name, value, true)
+	}
+	defer {
+		for i := saved.len - 1; i >= 0; i-- {
+			if saved[i].was_set {
+				os.setenv(saved[i].name, saved[i].value, true)
+			} else {
+				os.unsetenv(saved[i].name)
+			}
+		}
+	}
+	return os.exec(cmd)
+}
+
+// exec_env runs `cmd` with its leading `NAME=value` entries set as environment
+// variables for the child process. It replaces the `env` executable, which
+// Windows does not provide.
+fn exec_env(cmd []string) os.Result {
+	mut env := []string{}
+	mut i := 0
+	for i < cmd.len && cmd[i].contains('=') {
+		env << cmd[i]
+		i++
+	}
+	return run_with_env(env, cmd[i..])
+}
+
 fn run_toolchain(root string, upstream string, extra ...string) !os.Result {
 	tool := vtoolchain_test_tool()!
 	mut env := ['V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_UPSTREAM=${upstream}',
 		'V_TOOLCHAIN_SETTINGS=${os.join_path(root, 'settings.toml')}', 'V_TOOLCHAIN_PROJECT=${root}']
 	// Keep HOME stable; toolchains_root prefers the override above.
 	env << 'HOME=${os.home_dir()}'
-	mut cmd := ['env']
-	cmd << env
-	cmd << tool
-	cmd << 'toolchain'
+	mut cmd := [tool, 'toolchain']
 	for e in extra {
 		cmd << e
 	}
-	return os.exec(cmd)
+	return run_with_env(env, cmd)
 }
 
 fn test_toolchain_help_lists_commands() ! {
@@ -66,7 +111,7 @@ fn test_toolchain_rejects_unknown_options_before_running() ! {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'list', '--hlep'])
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'list', '--hlep'])
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('unknown option'), result.output
 }
@@ -78,7 +123,7 @@ fn test_toolchain_list_empty_reports_hint() ! {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'list'])
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'list'])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('No toolchains installed'), result.output
 }
@@ -90,7 +135,7 @@ fn test_toolchain_install_rejects_invalid_version() ! {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'install', 'not-a-version'])
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'install', 'not-a-version'])
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('invalid version'), result.output
 	assert !os.exists(os.join_path(root, 'vnot-a-version'))
@@ -159,17 +204,17 @@ fn test_toolchain_default_and_use_write_config() ! {
 	}
 	settings := os.join_path(root, 'settings.toml')
 	pin := os.join_path(root, 'v-toolchain.toml')
-	set_default := os.exec(['env', 'V_TOOLCHAIN_SETTINGS=${settings}', tool, 'toolchain', 'default',
+	set_default := exec_env(['V_TOOLCHAIN_SETTINGS=${settings}', tool, 'toolchain', 'default',
 		'0.4.11'])
 	assert set_default.exit_code == 0, set_default.output
 	assert (os.read_file(settings)!).contains('default_toolchain = "v0.4.11"'), settings
-	set_use := os.exec(['env', 'V_TOOLCHAIN_PROJECT=${root}', tool, 'toolchain', 'use', 'master'])
+	set_use := exec_env(['V_TOOLCHAIN_PROJECT=${root}', tool, 'toolchain', 'use', 'master'])
 	assert set_use.exit_code == 0, set_use.output
 	assert (os.read_file(pin)!).contains('toolchain = "master"'), pin
-	show_default := os.exec(['env', 'V_TOOLCHAIN_SETTINGS=${settings}', tool, 'toolchain', 'default'])
+	show_default := exec_env(['V_TOOLCHAIN_SETTINGS=${settings}', tool, 'toolchain', 'default'])
 	assert show_default.exit_code == 0, show_default.output
 	assert show_default.output.contains('v0.4.11'), show_default.output
-	show_use := os.exec(['env', 'V_TOOLCHAIN_PROJECT=${root}', tool, 'toolchain', 'use'])
+	show_use := exec_env(['V_TOOLCHAIN_PROJECT=${root}', tool, 'toolchain', 'use'])
 	assert show_use.exit_code == 0, show_use.output
 	assert show_use.output.contains('master'), show_use.output
 }
@@ -185,24 +230,25 @@ fn test_toolchain_run_uses_requested_version() ! {
 	os.mkdir_all(dir)!
 	exe_name := if os.user_os() == 'windows' { 'v.exe' } else { 'v' }
 	os.cp(vexe, os.join_path(dir, exe_name))!
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run', '1.2.3', '--',
-		'version'])
+	// The copied compiler is this test's own V, so derive its version banner
+	// instead of pinning a release number that changes with the tree.
+	version_output := os.exec([vexe, 'version']).output.trim_space()
+	assert version_output.starts_with('V '), version_output
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run', '1.2.3', '--', 'version'])
 	assert result.exit_code == 0, result.output
-	assert result.output.contains('V 0.5.2'), result.output
+	assert result.output.contains(version_output), result.output
 	// The documented `run <version> [--] [args...]` form also works without
 	// the separator: everything after the version belongs to the compiler.
-	without_separator := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run',
-		'1.2.3', 'version'])
+	without_separator := exec_env(['V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run', '1.2.3',
+		'version'])
 	assert without_separator.exit_code == 0, without_separator.output
-	assert without_separator.output.contains('V 0.5.2'), without_separator.output
+	assert without_separator.output.contains(version_output), without_separator.output
 	// A compiler flag after the version must reach the compiler, not the
 	// manager: the manager rejects `-version` as an unknown option.
-	child_flag := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run', '1.2.3',
-		'-version'])
+	child_flag := exec_env(['V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run', '1.2.3', '-version'])
 	assert child_flag.exit_code == 0, child_flag.output
-	assert child_flag.output.contains('V 0.5.2'), child_flag.output
-	missing := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run', '9.9.9', '--',
-		'version'])
+	assert child_flag.output.contains(version_output), child_flag.output
+	missing := exec_env(['V_TOOLCHAINS_DIR=${root}', tool, 'toolchain', 'run', '9.9.9', '--', 'version'])
 	assert missing.exit_code == 1, missing.output
 	assert missing.output.contains('not installed'), missing.output
 }
@@ -219,7 +265,7 @@ fn test_toolchain_install_from_manifest_directory() ! {
 	os.mkdir_all(os.join_path(bundle, 'cmd'))!
 	manifest := os.join_path(root, 'versions.json')
 	os.write_file(manifest, '{"v1.2.3":{"url":"${bundle.replace('\\', '/')}","sha256":""}}')!
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
 		'toolchain', 'install', '1.2.3'])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('prebuilt'), result.output
@@ -353,7 +399,7 @@ fn test_toolchain_prebuilt_requires_checksum() ! {
 	}
 	manifest := os.join_path(root, 'versions.json')
 	os.write_file(manifest, '{"v1.2.3":{"url":"https://example.invalid/toolchain.zip","sha256":""}}')!
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
 		'toolchain', 'install', '1.2.3'])
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('no sha256'), result.output
@@ -378,7 +424,7 @@ fn test_toolchain_install_preserves_symlinks() ! {
 	}
 	manifest := os.join_path(root, 'versions.json')
 	os.write_file(manifest, '{"v1.2.3":{"url":"${bundle.replace('\\', '/')}","sha256":""}}')!
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
 		'toolchain', 'install', '1.2.3'])
 	assert result.exit_code == 0, result.output
 	assert os.is_link(os.join_path(root, 'v1.2.3', 'vlib', 'link')), result.output
@@ -404,7 +450,7 @@ fn test_toolchain_update_prebuilt_uses_manifest() ! {
 	}
 	manifest := os.join_path(root, 'versions.json')
 	os.write_file(manifest, '{"v1.2.3":{"url":"${bundle.replace('\\', '/')}","sha256":""}}')!
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
 		'toolchain', 'update', '1.2.3'])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('Updated prebuilt'), result.output
@@ -430,7 +476,7 @@ fn test_toolchain_update_prebuilt_without_executable_restores_original() ! {
 	}
 	manifest := os.join_path(root, 'versions.json')
 	os.write_file(manifest, '{"v1.2.3":{"url":"${bundle.replace('\\', '/')}","sha256":""}}')!
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
 		'toolchain', 'update', '1.2.3'])
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('no built compiler'), result.output
@@ -441,11 +487,6 @@ fn test_toolchain_update_prebuilt_without_executable_restores_original() ! {
 }
 
 fn test_toolchain_install_from_zip_bundle() ! {
-	$if !windows {
-		if os.find_abs_path_of_executable('unzip') == none {
-			return
-		}
-	}
 	tool := vtoolchain_test_tool()!
 	root := os.join_path(os.vtmp_dir(), 'vtoolchain_zip_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -459,10 +500,122 @@ fn test_toolchain_install_from_zip_bundle() ! {
 	digest := hex.encode(sha256.sum(os.read_bytes(zip_path)!))
 	manifest := os.join_path(root, 'versions.json')
 	os.write_file(manifest, '{"v1.2.3":{"url":"${zip_path.replace('\\', '/')}","sha256":"${digest}"}}')!
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
 		'toolchain', 'install', '1.2.3'])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('prebuilt'), result.output
+	assert os.is_file(os.join_path(root, 'v1.2.3', 'vlib', 'README')), result.output
+	assert os.is_file(os.join_path(root, 'v1.2.3', 'cmd', 'README')), result.output
+}
+
+fn test_toolchain_install_from_zip_with_top_level_dir() ! {
+	tool := vtoolchain_test_tool()!
+	root := os.join_path(os.vtmp_dir(), 'vtoolchain_zip_nested_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	// Official release zips keep the checkout under a single `v/` directory:
+	// v/v.exe, v/vlib/, v/cmd/.
+	source := os.join_path(root, 'source')
+	os.mkdir_all(os.join_path(source, 'v', 'vlib'))!
+	os.mkdir_all(os.join_path(source, 'v', 'cmd'))!
+	os.write_file(os.join_path(source, 'v', 'vlib', 'README'), 'fake vlib')!
+	os.write_file(os.join_path(source, 'v', 'cmd', 'README'), 'fake cmd')!
+	zip_path := os.join_path(root, 'nested_bundle.zip')
+	szip.zip_folder(source, zip_path)!
+	digest := hex.encode(sha256.sum(os.read_bytes(zip_path)!))
+	manifest := os.join_path(root, 'versions.json')
+	os.write_file(manifest, '{"v1.2.3":{"url":"${zip_path.replace('\\', '/')}","sha256":"${digest}"}}')!
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
+		'toolchain', 'install', '1.2.3'])
+	assert result.exit_code == 0, result.output
+	assert os.is_file(os.join_path(root, 'v1.2.3', 'vlib', 'README')), result.output
+	assert os.is_file(os.join_path(root, 'v1.2.3', 'cmd', 'README')), result.output
+	// The wrapper directory itself is not installed.
+	assert !os.exists(os.join_path(root, 'v1.2.3', 'v')), result.output
+}
+
+// put_octal writes `value` as a zero-padded octal field with a trailing NUL.
+fn put_octal(mut b []u8, pos int, digits int, value u64) {
+	mut n := value
+	for i := digits - 2; i >= 0; i-- {
+		b[pos + i] = u8(`0` + n % 8)
+		n /= 8
+		if n == 0 {
+			break
+		}
+	}
+}
+
+// write_tar builds a minimal ustar archive so the tar extraction path can be
+// tested without an external tar executable.
+fn write_tar(files map[string]string) []u8 {
+	mut names := files.keys()
+	names.sort()
+	mut out := []u8{}
+	for name in names {
+		content := files[name]
+		assert name.len <= 100, name
+		assert content.len <= 512, name
+		mut header := []u8{len: 512}
+		for i, c in name {
+			header[i] = c
+		}
+		put_octal(mut header, 100, 8, 0o644) // mode
+		put_octal(mut header, 108, 8, 0) // uid
+		put_octal(mut header, 116, 8, 0) // gid
+		put_octal(mut header, 124, 12, u64(content.len)) // size
+		put_octal(mut header, 136, 12, 0) // mtime
+		header[156] = `0` // regular file
+		header[257] = `u`
+		header[258] = `s`
+		header[259] = `t`
+		header[260] = `a`
+		header[261] = `r`
+		header[263] = `0`
+		header[264] = `0`
+		for i in 148 .. 156 {
+			header[i] = ` ` // checksum placeholder
+		}
+		mut checksum := u64(0)
+		for b in header {
+			checksum += b
+		}
+		put_octal(mut header, 148, 8, checksum)
+		out << header
+		mut data := []u8{len: 512}
+		for i, c in content {
+			data[i] = c
+		}
+		out << data
+	}
+	out << []u8{len: 1024} // end-of-archive marker
+	return out
+}
+
+fn test_toolchain_install_from_tar_gz_bundle() ! {
+	tool := vtoolchain_test_tool()!
+	root := os.join_path(os.vtmp_dir(), 'vtoolchain_targz_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	tar_bytes := write_tar({
+		'v/vlib/README': 'fake vlib'
+		'v/cmd/README':  'fake cmd'
+	})
+	gz := gzip.compress(tar_bytes)!
+	tar_gz_path := os.join_path(root, 'bundle.tar.gz')
+	os.write_file_array(tar_gz_path, gz)!
+	digest := hex.encode(sha256.sum(gz))
+	manifest := os.join_path(root, 'versions.json')
+	os.write_file(manifest, '{"v1.2.3":{"url":"${tar_gz_path.replace('\\', '/')}","sha256":"${digest}"}}')!
+	result := exec_env(['V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN_MANIFEST=${manifest}', tool,
+		'toolchain', 'install', '1.2.3'])
+	assert result.exit_code == 0, result.output
 	assert os.is_file(os.join_path(root, 'v1.2.3', 'vlib', 'README')), result.output
 	assert os.is_file(os.join_path(root, 'v1.2.3', 'cmd', 'README')), result.output
 }

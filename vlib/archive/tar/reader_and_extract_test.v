@@ -33,11 +33,15 @@ fn ex_checksum(mut b []u8) {
 }
 
 fn ex_header(name string, typeflag u8, size u64) []u8 {
+	return ex_header_mode(name, typeflag, size, 0o644)
+}
+
+fn ex_header_mode(name string, typeflag u8, size u64, mode u64) []u8 {
 	mut b := []u8{len: 512}
 	for i, c in name {
 		b[i] = c
 	}
-	ex_octal(mut b, 100, 8, 0o644)
+	ex_octal(mut b, 100, 8, mode)
 	ex_octal(mut b, 124, 12, size)
 	b[156] = typeflag
 	b[257] = `u`
@@ -219,8 +223,8 @@ fn test_extract_uses_file_mode_and_preserves_existing_files() {
 	dir := os.join_path(os.vtmp_dir(), 'tar_extract_mode_${os.getpid()}')
 	defer { os.rmdir_all(dir) or {} }
 	out := os.join_path(dir, 'out')
-	path := ex_write(dir, ex_archive([ex_header('./', `5`, 0), ex_header('./item', `0`, 1),
-		ex_data('a')]))!
+	path := ex_write(dir, ex_archive([ex_header('./', `5`, 0), ex_header_mode('./item', `0`,
+		1, 0), ex_data('a')]))!
 	files := extract_tar_file(path, out, ExtractOptions{ file_mode: 0o600 })!
 	assert files == [os.join_path(out, 'item')]
 	$if !windows {
@@ -232,6 +236,41 @@ fn test_extract_uses_file_mode_and_preserves_existing_files() {
 		assert false, 'overwrote an existing file'
 	}
 	assert os.read_file(files[0])! == 'keep'
+}
+
+fn test_extract_applies_header_mode() {
+	dir := os.join_path(os.vtmp_dir(), 'tar_extract_header_mode_${os.getpid()}')
+	defer { os.rmdir_all(dir) or {} }
+	archive := ex_archive([ex_header_mode('secure/', `5`, 0, 0o700), ex_header_mode('secure/run.sh',
+		`0`, 1, 0o755), ex_data('x'), ex_header_mode('suid', `0`, 1, 0o4755), ex_data('y'),
+		ex_header_mode('plain.txt', `0`, 1, 0), ex_data('z')])
+	path := ex_write(dir, archive)!
+	out := os.join_path(dir, 'out')
+	files := extract_tar_file(path, out, ExtractOptions{
+		file_mode: 0o600
+	})!
+	assert files.len == 3, 'files ${files}'
+	$if !windows {
+		// The umask may clear bits: compare with entries created with every
+		// permission requested, under the same umask.
+		ref_file := os.join_path(dir, 'ref_file')
+		mut rf := os.open_file(ref_file, 'w', 0o777)!
+		rf.close()
+		ref_mask := os.inode(ref_file).bitmask()
+		ref_dir := os.join_path(dir, 'ref_dir')
+		os.mkdir(ref_dir, mode: 0o777)!
+		ref_dir_mask := os.inode(ref_dir).bitmask()
+
+		dir_mode := os.inode(os.join_path(out, 'secure')).bitmask()
+		assert dir_mode == u32(0o700) & ref_dir_mask, 'directory mode ${dir_mode:o}'
+		run_mode := os.inode(os.join_path(out, 'secure/run.sh')).bitmask()
+		assert run_mode == u32(0o755) & ref_mask, 'executable mode ${run_mode:o}'
+		suid := os.stat(os.join_path(out, 'suid'))!
+		assert suid.mode & 0o777 == u32(0o755) & ref_mask, 'suid file mode ${suid.mode & 0o777:o}'
+		assert suid.mode & 0o7000 == 0, 'special bits applied ${suid.mode & 0o7000:o}'
+		plain_mode := os.inode(os.join_path(out, 'plain.txt')).bitmask()
+		assert plain_mode == u32(0o600) & ref_mask, 'fallback mode ${plain_mode:o}'
+	}
 }
 
 fn test_extract_incomplete_file_is_not_reported_or_left_open() {
@@ -599,6 +638,7 @@ fn test_read_defaults_are_empty() {
 	assert r.get_path() == '', 'path "${r.get_path()}"'
 	assert r.get_block_number() == 0, 'block number ${r.get_block_number()}'
 	assert r.get_special() == .no, 'special ${r.get_special()}'
+	assert r.get_mode() == 0, 'mode ${r.get_mode()}'
 	assert r.stop_early == false
 	assert r.str() == '(block_number:0 path: special:no stop_early:false)', 'str "${r.str()}"'
 }
@@ -747,6 +787,16 @@ fn sb_header(name string, typeflag u8, size u64) []u8 {
 	return sb_header_with_prefix('', name, typeflag, size)
 }
 
+fn sb_header_mode(name string, typeflag u8, size u64, mode u64) []u8 {
+	mut b := sb_header(name, typeflag, size)
+	for i in 100 .. 108 {
+		b[i] = 0
+	}
+	sb_octal(mut b, 100, 8, mode)
+	sb_checksum(mut b)
+	return b
+}
+
 fn sb_header_with_prefix(prefix string, name string, typeflag u8, size u64) []u8 {
 	mut b := []u8{len: 512}
 	for i, c in name {
@@ -806,10 +856,12 @@ mut:
 
 fn (mut t SyntheticReader) dir_block(mut read Read, _size u64) {
 	t.dirs << read.get_path()
+	t.modes[read.get_path()] = read.get_mode()
 }
 
 fn (mut t SyntheticReader) file_block(mut read Read, size u64) {
 	t.files[read.get_path()] = size
+	t.modes[read.get_path()] = read.get_mode()
 	if t.stop_after_file {
 		read.stop_early = true
 	}
@@ -831,6 +883,7 @@ mut:
 	files  map[string]u64
 	texts  map[string]string
 	others []string
+	modes  map[string]u32
 	result ReadResult
 }
 
@@ -911,6 +964,23 @@ pub fn test_synthetic_archive_with_a_prefixed_directory() {
 		SyntheticResult{}
 	}
 	assert res.dirs == ['some/prefix/name/'], 'dirs ${res.dirs}'
+}
+
+pub fn test_synthetic_archive_exposes_the_header_mode() {
+	res := sb_read([
+		sb_header_mode('dir/', `5`, 0, 0o750),
+		sb_header_mode('run.sh', `0`, 1, 0o755),
+		sb_data('x'),
+		sb_header_mode('none', `0`, 0, 0),
+		sb_blank,
+		sb_blank,
+	]) or {
+		assert false, 'unexpected error: ${err}'
+		SyntheticResult{}
+	}
+	assert res.modes['dir/'] == u32(0o750), 'dir mode ${res.modes['dir/']:o}'
+	assert res.modes['run.sh'] == u32(0o755), 'file mode ${res.modes['run.sh']:o}'
+	assert res.modes['none'] == u32(0), 'empty mode ${res.modes['none']}'
 }
 
 pub fn test_synthetic_archive_with_a_gnu_long_name() {

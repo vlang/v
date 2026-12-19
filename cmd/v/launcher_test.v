@@ -729,11 +729,21 @@ fn test_toolchain_dispatch_uses_selected_compiler() {
 	os.mkdir_all(dir)!
 	exe_name := if os.user_os() == 'windows' { 'v.exe' } else { 'v' }
 	os.cp(@VEXE, os.join_path(dir, exe_name))!
-	result := os.exec(['env', 'V_TOOLCHAINS_DIR=${root}', 'V_TOOLCHAIN=1.2.3', 'V_TOOLCHAIN_DEBUG=1',
-		@VEXE, 'version'])
+	old_root := os.getenv(toolchain.root_env)
+	old_version := os.getenv('V_TOOLCHAIN')
+	old_debug := os.getenv('V_TOOLCHAIN_DEBUG')
+	os.setenv(toolchain.root_env, root, true)
+	os.setenv('V_TOOLCHAIN', '1.2.3', true)
+	os.setenv('V_TOOLCHAIN_DEBUG', '1', true)
+	defer {
+		os.setenv(toolchain.root_env, old_root, true)
+		os.setenv('V_TOOLCHAIN', old_version, true)
+		os.setenv('V_TOOLCHAIN_DEBUG', old_debug, true)
+	}
+	result := os.exec([@VEXE, 'version'])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('dispatching to'), result.output
-	assert result.output.contains('V 0.5.2'), result.output
+	assert result.output.contains('V ${v_version}'), result.output
 }
 
 fn test_standalone_pgo_only_runs_the_in_tree_compiler() {

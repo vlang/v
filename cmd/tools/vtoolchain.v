@@ -1,6 +1,8 @@
 module main
 
 import os
+import archive.tar
+import compress.szip
 import crypto.sha256
 import encoding.hex
 import json2
@@ -165,35 +167,39 @@ fn verify_sha256(path string, expected string) ! {
 	}
 }
 
+// prebuilt_bundle_limit bounds how much a verified release bundle may expand
+// to. V toolchain bundles carry vlib, vc and tcc, so they exceed tar's 1 GiB
+// default.
+const prebuilt_bundle_limit = u64(4) << 30
+
 // extract_archive unpacks `archive` into `dir`, choosing the extractor by the
-// bundle name. The manifest advertises `.zip` bundles, which GNU tar cannot
-// read, so ZIP archives go through `unzip` (through `tar` on Windows, whose
-// bsdtar reads ZIP); everything else goes through `tar`.
+// bundle name: `.zip` bundles go through the pure V szip module, `.tar.gz` and
+// `.tgz` bundles through tar's gzip reader, and `.tar` bundles through tar's
+// plain reader. No external unzip or tar is needed.
 fn extract_archive(archive string, bundle string, dir string) ! {
-	if bundle.to_lower().ends_with('.zip') {
-		$if windows {
-			res := os.exec(['tar', '-xf', archive, '-C', dir])
-			if res.exit_code != 0 {
-				return error('could not extract prebuilt archive: ${res.output.trim_space()}')
-			}
-			return
-		} $else {
-			res := os.exec(['unzip', '-q', archive, '-d', dir])
-			if res.exit_code != 0 {
-				return error('could not extract prebuilt archive: ${res.output.trim_space()}')
-			}
-			return
-		}
+	name := bundle.to_lower()
+	if name.ends_with('.zip') {
+		szip.extract_zip_to_dir_with_options(archive, dir, strip_single_root: true)!
+		return
 	}
-	res := os.exec(['tar', '-xf', archive, '-C', dir])
-	if res.exit_code != 0 {
-		return error('could not extract prebuilt archive: ${res.output.trim_space()}')
+	options := tar.ExtractOptions{
+		max_total_size: prebuilt_bundle_limit
 	}
+	if name.ends_with('.tar.gz') || name.ends_with('.tgz') {
+		tar.extract_tar_gz_file(archive, dir, options)!
+		return
+	}
+	if name.ends_with('.tar') {
+		tar.extract_tar_file(archive, dir, options)!
+		return
+	}
+	return error('unsupported prebuilt archive `${bundle}`: expected .zip, .tar.gz, .tgz or .tar')
 }
 
 // install_prebuilt installs a manifest-provided bundle. Local directories are
-// copied directly; files and URLs are treated as archives (`.zip` bundles are
-// extracted with `unzip`, except on Windows where `tar` reads them).
+// copied directly; files and URLs are unpacked as archives. The checkout may
+// sit at the bundle root or under a single top-level directory, as in the
+// official release zips (`v/v.exe`, `v/vlib/`, `v/cmd/`).
 fn install_prebuilt(version string, release Release, dest string) ! {
 	if !os.is_dir(release.url) && release.sha256.trim_space() == '' {
 		return error('manifest entry for `${version}` has no sha256 for a downloaded bundle')
@@ -224,11 +230,40 @@ fn install_prebuilt(version string, release Release, dest string) ! {
 		}
 		os.rm(archive) or {}
 	}
-	if !os.is_dir(os.join_path(staging, 'vlib')) || !os.is_dir(os.join_path(staging, 'cmd')) {
+	mut root := ''
+	if os.is_dir(os.join_path(staging, 'vlib')) && os.is_dir(os.join_path(staging, 'cmd')) {
+		root = staging
+	} else {
+		// Release bundles wrap the checkout in one top-level directory.
+		entries := os.ls(staging) or {
+			os.rmdir_all(staging) or {}
+			return error('could not read the extracted bundle: ${err.msg()}')
+		}
+		mut dirs := []string{}
+		for entry in entries {
+			full := os.join_path(staging, entry)
+			if os.is_dir(full) {
+				dirs << full
+			}
+		}
+		if dirs.len == 1 && os.is_dir(os.join_path(dirs[0], 'vlib'))
+			&& os.is_dir(os.join_path(dirs[0], 'cmd')) {
+			root = dirs[0]
+		}
+	}
+	if root == '' {
 		os.rmdir_all(staging) or {}
 		return error('prebuilt bundle has no vlib/ or cmd/')
 	}
-	os.rename(staging, dest)!
+	if root != staging {
+		os.rename(root, dest) or {
+			os.rmdir_all(staging) or {}
+			return err
+		}
+		os.rmdir_all(staging) or {}
+	} else {
+		os.rename(staging, dest)!
+	}
 	println('Installed prebuilt V `${version}` from `${release.url}` into `${dest}`.')
 }
 

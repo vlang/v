@@ -64,6 +64,10 @@ fn main() {
 
 Opening an entry by name in read-only mode returns an error when that entry is missing.
 `extract_zip_to_dir` rejects paths outside the destination and paths containing symbolic links.
+`extract_zip_to_dir_with_options` takes `ExtractOptions`: `strip_single_root` removes the one
+top-level directory that every entry shares before the names are validated and extracted, so
+`v/vlib/a.txt` lands at `vlib/a.txt`, and `limits` raises or lowers the `Limits` applied while
+the archive is read, like `open_with_limits`. `extract_zip_to_dir` keeps both defaults.
 Extraction and the `zip_files` and `zip_folder` helpers propagate filesystem errors.
 The entry API retains its non-failing `close()` signature; use the helpers when write errors
 must be reported.
