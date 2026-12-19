@@ -1002,6 +1002,21 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 	}
 	if node.kind == .call && node.children_count > 0 {
 		callee := tc.a.child_node(node, 0)
+		// `p.bytes()` copies the bytes of a string into a new array.
+		if node.children_count == 1 && callee.kind == .selector && callee.value == 'bytes'
+			&& callee.children_count == 1 {
+			if resolved := tc.resolved_call_name(id) {
+				if resolved == 'string.bytes' && tc.ownership_fn_declared_in_builtin('string.bytes') {
+					if typ := tc.ownership_param_projection_type(tc.a.child(callee, 0), parameter,
+						param_type)
+					{
+						if unalias_type(typ) is String {
+							return true
+						}
+					}
+				}
+			}
+		}
 		if tc.ownership_param_strings_map_clone(node, callee, parameter, param_type) {
 			return true
 		}
