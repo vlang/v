@@ -19425,6 +19425,14 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		return false
 	}
 	node := tc.a.nodes[int(clean_id)]
+	if node.kind == .cast_expr && node.children_count > 0 {
+		// An interface init or alias conversion copies its source into a new
+		// owner. The copy borrows whatever storage the source borrowed from, so
+		// it must obey the same clone-or-reject rules as any by-value use.
+		source_id := tc.a.child(&node, 0)
+		return tc.ownership_expr_borrows_storage(source_id)
+			&& tc.ownership_type_requires_destruction(tc.resolve_type(source_id))
+	}
 	if node.kind !in [.ident, .selector, .index, .prefix, .as_expr] {
 		return false
 	}

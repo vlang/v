@@ -4423,3 +4423,65 @@ fn main() {
 ')
 	assert filter_result.exit_code == 0, filter_result.output
 }
+
+fn test_borrowed_drop_field_conversion_is_rejected() {
+	v_bin := ownership_compiler
+	// An interface init or alias conversion copies its source into a new owner.
+	// Copying a borrowed Drop field must be rejected like any other by-value use
+	// instead of creating a second owner that double frees.
+	alias_cast := run_ownership_check(v_bin, 'borrowed_drop_alias_cast', '
+type Alias = Resource
+
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+struct Holder {
+	r Resource
+}
+
+fn make_alias(h &Holder) Alias {
+	return Alias(h.r)
+}
+
+fn main() {
+	h := Holder{}
+	_ := make_alias(&h)
+}
+')
+	assert alias_cast.exit_code != 0
+	assert alias_cast.output.contains('cannot copy borrowed'), alias_cast.output
+
+	interface_cast := run_ownership_check(v_bin, 'borrowed_drop_interface_cast', '
+interface Runner {
+	id() int
+}
+
+struct Resource implements Runner, Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn make_runner(h &Holder) Runner {
+	return Runner(h.r)
+}
+
+fn main() {
+	h := Holder{}
+	_ := make_runner(&h)
+}
+')
+	assert interface_cast.exit_code != 0
+	assert interface_cast.output.contains('cannot copy borrowed'), interface_cast.output
+}
