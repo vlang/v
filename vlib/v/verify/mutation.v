@@ -23,6 +23,9 @@ fn (g &Generator) check_array_source(id flat.NodeId, mutable bool, state State) 
 // Explicit stores keep the default Z3 and cvc5 array theories compatible.
 const max_zero_elements = 64
 
+// The largest length an array initializer may request.
+const max_i32 = 2147483647
+
 fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	text := node.typ_text()
 	fixed := text.starts_with('[') && !text.starts_with('[]')
@@ -76,9 +79,12 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 		} else {
 			'(bvsge ${wide} (_ bv0 64))'
 		}
-		fits := '(bvule ${wide} (_ bv${g.maximum(.integer)} 64))'
+		// The allocation multiplies the capacity by the element size in 64
+		// bits; at most 2^31 - 1 elements never wraps.
+		fits := '(bvule ${wide} (_ bv${max_i32} 64))'
 		condition := '(and ${nonnegative} ${fits})'
-		g.safety(node, 'array length or capacity is not negative', condition, mut state)
+		g.safety(node, 'array length or capacity is not negative and below 2^31', condition, mut
+			state)
 		state.path = g.path_and(state.path, condition)
 		if id == len_id {
 			length = g.resize(wide, .unsigned64, .integer)
@@ -86,9 +92,20 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	}
 	g.uses_arrays = true
 	if element.is_float() { g.uses_floats = true }
+	// `init` runs once per element, so only when the length is positive. In a
+	// dynamic array, `index` and `it` name the element's index.
+	if init_id != flat.empty_node && (g.mentions_ident(init_id, 'index')
+		|| (!fixed && g.mentions_ident(init_id, 'it')) || g.contains_call(init_id)) {
+		return g.failure(node, 'array init expressions with calls, `index` or `it` are unsupported')
+	}
+	positive := '(bvsgt ${length} (_ bv0 ${g.word_bits}))'
+	mut filled := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, positive)
+	}
 	if element == .opaque {
 		// Elements of other types are not modeled; `init` is still checked.
-		if init_id != flat.empty_node { g.forget_value(init_id, mut state)! }
+		if init_id != flat.empty_node { g.forget_value(init_id, mut filled)! }
 		return Value{
 			typ:          .array
 			element_type: element
@@ -99,14 +116,11 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	}
 	mut fill := g.zero_term(element)
 	if init_id != flat.empty_node {
-		// `index` in `init` names each element's index; a call could run once
-		// per element.
-		if g.mentions_ident(init_id, 'index') || g.contains_call(init_id) {
-			return g.failure(node, 'array init expressions with calls or `index` are unsupported')
-		}
-		value := g.expecting_enum(init_id, g.enum_key(node, node.value_text()), mut state)!
+		value := g.expecting_enum(init_id, g.enum_key(node, node.value_text()), mut filled)!
 		fill = g.stored_value(g.coerce(node, value, element, false)!).term
 	}
+	// Facts that `init` established only hold when it ran.
+	state.path = g.path_and(state.path, '(or (not ${positive}) ${filled.path})')
 	return Value{
 		typ:          .array
 		element_type: element
@@ -129,6 +143,11 @@ fn (g &Generator) contains_call(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
 	if node.kind in [.call, .string_interp, .struct_init, .array_init, .map_init] { return true }
+	// A C macro can expand to code with effects.
+	if node.kind == .selector && node.children_count == 1 && g.a.child_node(node, 0).kind == .ident
+		&& g.a.child_node(node, 0).value == 'C' {
+		return true
+	}
 	return g.a.children_of(node).any(g.contains_call(it))
 }
 

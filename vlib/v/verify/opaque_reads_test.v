@@ -1291,3 +1291,47 @@ fn wrong(n int) int {
 	assert statuses(program, 'user', config)! == [Status.proved]
 	assert statuses(program, 'wrong', config)! == [Status.disproved]
 }
+
+// Programs from a soundness audit of initializers and membership. Each
+// `check` has an assertion that fails at run time.
+const initializer_audit_cases = {
+	'init that does not run for length 0': 'fn check(arr []int, i int, n int) {
+	if n < 0 || n > 10 {
+		return
+	}
+	a := []int{len: n, init: arr[i]}
+	assert i < arr.len
+}
+'
+	'it as the index of a dynamic init':   'fn check() {
+	it := 0
+	a := []int{len: 3, init: it}
+	assert a[2] == 0
+}
+'
+	'C macro in an init':                  'fn check() {
+	a := []int{len: 3, init: int(C.VAUDIT_NEXT)}
+	assert a[0] == a[2]
+}
+'
+	'membership stopping at a match':      'fn check(arr []int, i int) {
+	x := 1
+	mut found := false
+	if x in [1, arr[i]] {
+		found = true
+	}
+	assert i < arr.len
+}
+'
+}
+
+fn test_initializers_and_membership_never_assume_skipped_code() ! {
+	config := opaque_reads_config() or { return }
+	for label, source in initializer_audit_cases {
+		program := generate_partial('initializers.c.v', source, 64)!
+		if program.skipped.any(it.function_name == 'check') { continue }
+		results := statuses(program, 'check', config)!
+		assert results.len > 0, label
+		assert !results.all(it == .proved), label
+	}
+}

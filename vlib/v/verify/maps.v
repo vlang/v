@@ -156,20 +156,31 @@ fn (mut g Generator) merge_map(node &flat.Node, condition string, original Value
 }
 
 // literal_membership translates `x in [a, b, c]` as `x == a || x == b || x == c`.
-// V evaluates every element; an enum shorthand such as `.ok` takes `x`'s enum.
+// Like `||`, V stops at the first match, so an element is only evaluated when
+// no earlier one matched. An enum shorthand such as `.ok` takes `x`'s enum.
 fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value {
 	needle := g.expression(g.a.child(node, 0), mut state)!
 	if !needle.typ.is_scalar() {
 		return g.failure(node, 'membership in an array literal requires a scalar value')
 	}
 	literal := g.a.child_node(node, 1)
-	mut terms := []string{}
+	mut matched := 'false'
 	for id in g.a.children_of(literal) {
-		element := g.expecting_enum(id, needle.enum_name, mut state)!
-		equal := g.binary(node, .eq, needle, element, mut state)!
-		terms << equal.term
+		if g.contains_call(id) {
+			return g.failure(node, 'membership in an array literal with calls is unsupported')
+		}
+		mut element_state := State{
+			bindings: state.bindings.clone()
+			path:     g.path_and(state.path, negate(matched))
+		}
+		element := g.expecting_enum(id, needle.enum_name, mut element_state)!
+		equal := g.binary(node, .eq, needle, element, mut element_state)!
+		// Facts of this element hold when it was evaluated.
+		state.path = g.path_and(state.path, '(or ${matched} ${element_state.path})')
+		matched = g.define('(or ${matched} ${equal.term})', .boolean).term
 	}
-	if terms.len == 0 { return Value{ typ: .boolean, term: 'false' } }
-	if terms.len == 1 { return g.define(terms[0], .boolean) }
-	return g.define('(or ${terms.join(' ')})', .boolean)
+	return Value{
+		typ:  .boolean
+		term: matched
+	}
 }
