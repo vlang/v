@@ -5,23 +5,25 @@ module dwarf
 const line_program_parameters = [u8(1), 1, 1, 0xfb, 14, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 const max_u64_uleb128 = [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]
 
-fn line_fixture() []u8 {
-	mut b := []u8{cap: 64}
-	// unit_length = 60 (patched below by construction)
-	b << [u8(60), 0, 0, 0]
-	// version 4
-	b << [u8(4), 0]
-	// header_length = 34
-	b << [u8(34), 0, 0, 0]
+const set_address_4000 = [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+
+// Reserve space for the full unit. The caller fills in the unit length.
+fn v4_line_header(capacity int) []u8 {
+	mut b := []u8{len: 10, cap: capacity}
+	b[4] = 4 // version
+	header_start := b.len
 	b << line_program_parameters
-	// dirs: "src", end
-	b << 'src'.bytes()
-	b << [u8(0), 0]
-	// files: "main.c", dir 1, time 0, len 0, end
-	b << 'main.c'.bytes()
-	b << [u8(0), 1, 0, 0, 0]
-	// program: set_address 0x4000
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+	// Directory table and one file with directory index 1, time 0 and size 0.
+	b << 'src\x00\x00'.bytes()
+	b << 'main.c\x00\x01\x00\x00\x00'.bytes()
+	b[6] = u8(b.len - header_start)
+	return b
+}
+
+fn line_fixture() []u8 {
+	mut b := v4_line_header(64)
+	b[0] = 60 // unit length excluding the four-byte length field
+	b << set_address_4000
 	// advance_line +9
 	b << [u8(3), 9]
 	// copy
@@ -143,22 +145,7 @@ fn test_line_truncated_header_params() {
 }
 
 fn test_line_truncated_extended_leb() {
-	mut b := []u8{cap: 46}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(4), 0]
-	header_len_pos := b.len
-	b << [u8(0), 0, 0, 0]
-	header_start := b.len
-	b << line_program_parameters
-	b << 'src'.bytes()
-	b << [u8(0), 0]
-	b << 'main.c'.bytes()
-	b << [u8(0), 1, 0, 0, 0]
-	header_len := b.len - header_start
-	b[header_len_pos] = u8(header_len)
-	b[header_len_pos + 1] = u8(header_len >> 8)
-	b[header_len_pos + 2] = u8(header_len >> 16)
-	b[header_len_pos + 3] = u8(header_len >> 24)
+	mut b := v4_line_header(46)
 	b << [u8(0), 0x80]
 	unit_len := b.len - 4
 	b[0] = u8(unit_len)
@@ -182,23 +169,8 @@ fn test_line_rejects_multi_op() {
 }
 
 fn test_line_define_file() {
-	mut b := []u8{cap: 79}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(4), 0]
-	header_len_pos := b.len
-	b << [u8(0), 0, 0, 0]
-	header_start := b.len
-	b << line_program_parameters
-	b << 'src'.bytes()
-	b << [u8(0), 0]
-	b << 'main.c'.bytes()
-	b << [u8(0), 1, 0, 0, 0]
-	header_len := b.len - header_start
-	b[header_len_pos] = u8(header_len)
-	b[header_len_pos + 1] = u8(header_len >> 8)
-	b[header_len_pos + 2] = u8(header_len >> 16)
-	b[header_len_pos + 3] = u8(header_len >> 24)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+	mut b := v4_line_header(79)
+	b << set_address_4000
 	b << [u8(0), 16, 3]
 	b << 'generated.c'.bytes()
 	b << u8(0)
@@ -252,7 +224,7 @@ fn v5_zero_based_fixture() []u8 {
 	b[header_len_pos + 1] = u8(header_len >> 8)
 	b[header_len_pos + 2] = u8(header_len >> 16)
 	b[header_len_pos + 3] = u8(header_len >> 24)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+	b << set_address_4000
 	b << [u8(4), 0]
 	b << u8(1)
 	b << [u8(4), 1]
@@ -389,7 +361,7 @@ fn test_line_v5_initial_file_is_one() {
 	mut b := []u8{cap: 94}
 	hlpos, hstart := v5_two_file_header(mut b)
 	finish_line_unit(mut b, hlpos, hstart)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+	b << set_address_4000
 	b << u8(1)
 	b << [u8(0), 1, 1]
 	b << [u8(0), 9, 2, 0x00, 0x50, 0, 0, 0, 0, 0, 0]
@@ -414,7 +386,7 @@ fn test_line_v5_huge_set_file_is_unknown() {
 	mut b := []u8{cap: 90}
 	hlpos, hstart := v5_two_file_header(mut b)
 	finish_line_unit(mut b, hlpos, hstart)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+	b << set_address_4000
 	b << u8(4)
 	b << max_u64_uleb128
 	b << u8(1)
@@ -456,7 +428,7 @@ fn test_line_v5_huge_dir_index_is_unknown() {
 	b << u8(0)
 	b << max_u64_uleb128
 	finish_line_unit(mut b, hlpos, hstart)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+	b << set_address_4000
 	b << [u8(0), 1, 1]
 	ulen := b.len - 4
 	b[0] = u8(ulen)
@@ -505,7 +477,7 @@ fn v5_md5_fixture() []u8 {
 	header_len := b.len - header_start
 	b[header_len_pos] = u8(header_len)
 	b[header_len_pos + 1] = u8(header_len >> 8)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+	b << set_address_4000
 	b << [u8(4), 0]
 	b << u8(1)
 	b << [u8(4), 1]
