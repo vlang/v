@@ -268,7 +268,9 @@ fn test_dial_completes_full_handshake_and_reads_app_data() ! {
 }
 
 // Stop reading after the handshake. The server watchdog closes the socket if
-// a regression blocks the client inside send instead of timing out.
+// a regression blocks the client inside send instead of timing out. A passing run
+// releases it at once, so it allows for slow builds: MemorySanitizer ones encrypt
+// several times slower.
 fn test_dial_write_timeout_when_peer_stops_reading() ! {
 	release := chan bool{cap: 1}
 	addr, res_ch := start_scripted_server(fn [release] (mut c net.TcpConn) ! {
@@ -277,7 +279,7 @@ fn test_dial_write_timeout_when_peer_stops_reading() ! {
 		select {
 			_ := <-release {
 			}
-			10 * time.second {
+			30 * time.second {
 				return error('client write did not time out')
 			}
 		}
@@ -314,8 +316,11 @@ fn test_dial_write_timeout_when_peer_stops_reading() ! {
 		}
 	}
 	assert filled, 'the stalled peer never filled the socket buffers'
+	// One full record is more than the few KiB that can still fit after the fill, and
+	// it is all that gets encrypted: an unoptimized build needs about 2 s for 16 KiB, so
+	// 64 KiB alone came close to the watchdog even without a sanitizer.
 	conn.sock.set_write_timeout(100 * time.millisecond)
-	conn.write([]u8{len: 64 * 1024}) or {
+	conn.write([]u8{len: 16 * 1024}) or {
 		release <- true
 		result := <-res_ch
 		assert result == 'OK'
