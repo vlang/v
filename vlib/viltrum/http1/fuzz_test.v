@@ -659,11 +659,11 @@ fn test_fuzz_query_decode() {
 	mut q := []u8{cap: 128}
 	for _ in 0 .. iters {
 		q.clear()
-		append_str(mut q, query_seeds[rand.intn(query_seeds.len) or { 0 }])
-		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
-			pos := if q.len == 0 { 0 } else { rand.intn(q.len + 1) or { 0 } }
-			if rand.intn(3) or { 0 } == 0 {
-				tok := fixture_bytes(query_tokens[rand.intn(query_tokens.len) or { 0 }])
+		append_str(mut q, query_seeds[scan_draw(query_seeds.len)])
+		for _ in 0 .. 1 + scan_draw(4) {
+			pos := if q.len == 0 { 0 } else { scan_draw(q.len + 1) }
+			if scan_draw(3) == 0 {
+				tok := fixture_bytes(query_tokens[scan_draw(query_tokens.len)])
 				q.insert(pos, tok)
 			} else {
 				mutate(mut q)
@@ -685,23 +685,23 @@ fn test_fuzz_query_round_trip() {
 	rand.seed([u32(0x5eed), 0x3])
 	mut c := Ctx.new()
 	hex := '0123456789abcdef0123456789ABCDEF'
-	mut raw := []u8{cap: 24}
+	mut raw := []u8{len: 24}
 	mut q := []u8{cap: 96}
 	append_str(mut q, 'x=1&k=')
 	prefix_len := q.len
 	for _ in 0 .. iters {
-		raw.clear()
-		n := rand.intn(24) or { 0 }
-		for _ in 0 .. n {
-			raw << u8(rand.intn(256) or { 0 })
+		n := scan_draw(raw.len)
+		for i in 0 .. n {
+			raw[i] = u8(scan_draw(256))
 		}
 		q.trim(prefix_len)
-		for b in raw {
-			if b == ` ` && rand.intn(2) or { 0 } == 0 {
+		want := str_view(raw, 0, n)
+		for b in want {
+			if b == ` ` && scan_draw(2) == 0 {
 				q << `+`
 				continue
 			}
-			up := if rand.intn(2) or { 0 } == 0 { 0 } else { 16 }
+			up := if scan_draw(2) == 0 { 0 } else { 16 }
 			q << `%`
 			q << hex[up + (b >> 4)]
 			q << hex[up + (b & 0xf)]
@@ -712,7 +712,7 @@ fn test_fuzz_query_round_trip() {
 			assert false, q.bytestr()
 			return
 		}
-		assert got == str_view(raw, 0, raw.len), q.bytestr()
+		assert got == want, q.bytestr()
 		assert c.query_param('x')? == '1'
 	}
 }
