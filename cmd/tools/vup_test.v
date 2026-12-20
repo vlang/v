@@ -4,6 +4,7 @@ import v.skills
 
 const vexe = @VEXE
 const vroot = os.dir(vexe)
+const vup_report_dir = os.join_path(os.vtmp_dir(), 'vup_report_${os.getpid()}')
 const vup_test_tools_dir = os.join_path(os.abs_path(os.vtmp_dir()), 'vup_test_tools_${os.getpid()}')
 
 fn testsuite_begin() {
@@ -103,19 +104,19 @@ fn rebundle(fake_vroot string, name string) ! {
 		'---\nname: ${name}\ndescription: Test the ${name} skill.\n---\n\n# ${name}\n\nNew body.\n')!
 }
 
-// vup_report_fixture builds a checkout `v up` can run against without a network:
+// vup_report_fixture adds the real tool to the checkout. Host simulations build their own.
+fn vup_report_fixture() !(string, string, string, string) {
+	root, home, bin_dir := vup_report_checkout(vup_report_dir)!
+	return root, home, vup_test_tool('vup')!, bin_dir
+}
+
+// vup_report_checkout builds a checkout `v up` can run against without a network:
 // stand-ins for git and make, a compiler stub reporting one fixed revision, and
 // an empty home directory for the skills. The checkout holds bundles for
 // `alpha`, `beta` and `gamma`, so a test can install them and then decide which
 // of them go stale and which are edited in place.
-//
-// It returns the checkout, the home directory, the built tool, and a PATH
-// holding only the stand-ins.
-fn vup_report_fixture() !(string, string, string, string) {
-	return vup_report_fixture_at(os.join_path(os.vtmp_dir(), 'vup_report_${os.getpid()}'))
-}
-
-fn vup_report_fixture_at(path string) !(string, string, string, string) {
+// It returns the checkout, the home directory and a PATH holding only the stand-ins.
+fn vup_report_checkout(path string) !(string, string, string) {
 	mut root := path
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -166,7 +167,7 @@ fn vup_report_fixture_at(path string) !(string, string, string, string) {
 		'\n  echo "alpha: updated 2 file(s)"\n  echo "beta was edited" >&2\n  exit 1\nfi\n' +
 		'echo "V 0.5.2 abcdef0"\nexit 0\n')!
 
-	return root, home, vup_test_tool('vup')!, bin_dir
+	return root, home, bin_dir
 }
 
 // run_vup runs the built tool with only the stand-ins on PATH and `home` as the
@@ -404,7 +405,8 @@ struct VupCacheFailureCase {
 }
 
 fn vup_cache_failure_case(path string, cleanup string, operation string, option string) !VupCacheFailureCase {
-	root, home, tool, bin_dir := vup_report_fixture_at(path)!
+	root, home, bin_dir := vup_report_checkout(path)!
+	tool := vup_test_tool('vup')!
 	locked := os.join_path(root, 'cache', 'locked')
 	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
 		'if [ "\$1" = "wipe-cache" ]; then exec ' + os.quoted_path(cleanup) + ' wipe-cache; fi\n' +
@@ -474,7 +476,7 @@ fn test_vup_requests_deferred_windows_cleanup_only_after_success() ! {
 	$if windows {
 		return
 	}
-	root, home, _, bin_dir := vup_report_fixture()!
+	root, home, bin_dir := vup_report_checkout(vup_report_dir)!
 	defer { os.rmdir_all(root) or {} }
 	tool := vup_host_fixture()!
 	command := ['env', 'PATH=${bin_dir}', 'HOME=${home}', 'VEXE=' + os.join_path(root, 'v'),
@@ -622,7 +624,7 @@ fn test_vup_preserves_native_windows_arm64_on_bootstrap_rebuild() ! {
 	$if windows {
 		return
 	}
-	root, home, _, bin_dir := vup_report_fixture()!
+	root, home, bin_dir := vup_report_checkout(vup_report_dir)!
 	defer { os.rmdir_all(root) or {} }
 	tool := vup_host_fixture()!
 	command := ['env', 'PATH=${bin_dir}', 'HOME=${home}', 'VEXE=' + os.join_path(root, 'v'),
