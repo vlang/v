@@ -18395,15 +18395,15 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		if !node.is_mut && (node.generic_params().len > 0 || node.value.contains('[')) {
 			continue
 		}
-		c_name := g.fn_c_name_in_module(cur_module, node.value)
-		if g.cache_decl_demand && !g.cache_decl_refs[c_name] {
+		symbol := g.fn_c_name_in_module(cur_module, node.value)
+		if g.cache_decl_demand && !g.cache_decl_refs[symbol] {
 			continue
 		}
 		items << FlatFnGenItem{
 			node_id: flat.NodeId(node_idx)
 			file:    cur_file
 			module:  cur_module
-			c_name:  c_name
+			c_name:  symbol
 		}
 	}
 	items.sort(a.c_name < b.c_name)

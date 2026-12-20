@@ -1131,11 +1131,8 @@ fn (g &FlatGen) current_file_import_alias_module(alias string) ?string {
 }
 
 fn optional_payload_is_bare_struct(t &types.Type) bool {
-	mut clean := t
-	for clean is types.Pointer {
-		clean = clean.base_type
-	}
-	return clean is types.Struct && !flat.source_type_shape(clean.source_type_id()).has(.dotted)
+	name := optional_payload_struct_name(t) or { return false }
+	return !flat.source_type_shape(name).has(.dotted)
 }
 
 // is_generic_struct_instance_c_type reports whether `c_type` names an instance of
