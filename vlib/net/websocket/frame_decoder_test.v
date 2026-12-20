@@ -38,7 +38,7 @@ fn test_decoder_tcp_splits_and_length_boundaries() {
 	for size in decoder_payload_sizes {
 		payload := []u8{len: size, init: u8(index % 256)}
 		wire := decoder_wire(payload, 0x82)
-		for split in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13, wire.len / 2, wire.len - 1] {
+		for split in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13, wire.len / 2, wire.len - 1]! {
 			if split >= wire.len { continue }
 			mut decoder := ServerFrameDecoder{ max_message_bytes: 65536 }
 			before := wire[..split]
@@ -147,10 +147,11 @@ fn test_fragment_utf8_validator_matches_whole_string_validator() {
 
 fn test_decoder_consumes_one_coalesced_frame_at_a_time() {
 	hello := fixture_bytes('hello')
+	binary := [u8(0xff), 0]
 	frames := [decoder_wire([]u8{}, 0x81), decoder_wire(hello, 0x81), decoder_wire([]u8{}, 0x89),
-		decoder_wire([u8(0xff), 0], 0x82), decoder_wire([]u8{}, 0x8a)]
-	payloads := [[]u8{}, hello, []u8{}, [u8(0xff), 0], []u8{}]
-	opcodes := [OPCode.text_frame, .text_frame, .ping, .binary_frame, .pong]
+		decoder_wire(binary, 0x82), decoder_wire([]u8{}, 0x8a)]!
+	payloads := [[]u8{}, hello, []u8{}, binary, []u8{}]!
+	opcodes := [OPCode.text_frame, .text_frame, .ping, .binary_frame, .pong]!
 	mut wire := []u8{}
 	for frame in frames {
 		wire << frame
@@ -265,17 +266,23 @@ fn test_frame_utf8_every_alignment_length_and_byte_matches_validator() {
 	}
 }
 
+fn check_utf8_truncations(bytes []u8) {
+	for cut in 0 .. bytes.len + 1 {
+		payload := bytes[..cut]
+		assert frame_text_valid(payload) == utf8.validate(payload.data, payload.len)
+	}
+}
+
 fn test_frame_utf8_unicode_truncations_and_random_inputs_match_validator() {
 	texts := ['مرحبا 👋 café', '中文', '\u0000', 'a😀z']!
+	mut bytes := []u8{cap: 64}
 	for prefix in 0 .. 32 {
-		padding := 'a'.repeat(prefix)
 		for text in texts {
-			bytes := (padding + text).bytes()
-			for cut in 0 .. bytes.len + 1 {
-				payload := bytes[..cut]
-				assert frame_text_valid(payload) == utf8.validate(payload.data, payload.len)
-			}
+			bytes << fixture_bytes(text)
+			check_utf8_truncations(bytes)
+			bytes.trim(prefix)
 		}
+		bytes << u8(`a`)
 	}
 	mut random := u32(19378541)
 	mut buffer := []u8{len: 512}
@@ -330,16 +337,18 @@ fn test_frame_utf8_rejects_invalid_sequences_after_ascii_prefixes() {
 		[u8(0xf5), 0x80, 0x80, 0x80],
 		[u8(0xf0), 0x9f, 0x98],
 		[u8(0xff)],
-	]
+	]!
+	mut payload := []u8{cap: 32 + 4 + 1}
 	for prefix in 0 .. 33 {
 		for sequence in invalid {
-			mut payload := []u8{len: prefix, cap: prefix + sequence.len + 1, init: u8(`a`)}
 			payload << sequence
 			assert !utf8.validate(payload.data, payload.len)
 			assert !frame_text_valid(payload)
 			payload << `z`
 			assert !frame_text_valid(payload)
+			payload.trim(prefix)
 		}
+		payload << u8(`a`)
 	}
 }
 
@@ -642,9 +651,11 @@ fn test_parse_frame_header_rejects_length_above_int_range() ! {
 	}
 }
 
+const frame_length_boundaries = [u64(65536), u64(max_int)]!
+
 fn test_parse_frame_header_valid_64bit_length_and_int_boundary() ! {
 	for masked in masking_modes {
-		for length in [u64(65536), u64(max_int)] {
+		for length in frame_length_boundaries {
 			mut client, mut sender := frame_header_pair()!
 			defer { sender.close() or {} }
 			defer { client.conn.close() or {} }
@@ -1003,7 +1014,7 @@ fn test_reader_releases_fragment_buffers_after_invalid_text() ! {
 
 fn test_reader_rejects_invalid_fragment_sequences() ! {
 	for is_server in server_modes {
-		for invalid_sequence in [0, 1] {
+		for invalid_sequence in 0 .. 2 {
 			mut client, mut sender := header_test_pair(is_server)!
 			// At most two one-byte frames with six-byte masked headers.
 			mut frames := []u8{cap: 2 * (6 + 1)}
