@@ -304,13 +304,20 @@ fn client_preface(extra int) []u8 {
 // open is a fresh h2 connection: its preface and SETTINGS already read, our
 // SETTINGS and its ACK taken off the output.
 fn open(mut w Worker, params [][]u32) &Conn {
+	mut out := []u8{}
+	mut fs := []Frame{}
+	return open_into(mut w, params, mut out, mut fs)
+}
+
+fn open_into(mut w Worker, params [][]u32, mut out []u8, mut fs []Frame) &Conn {
 	mut c := new_conn()
 	c.h2_ok = true
-	mut b := client_preface(http2.frame_header_len + 6 * params.len)
-	append_settings(mut b, params)
-	feed(mut w, mut c, b)
-	out := take(mut w, mut c)
-	fs := parse(out)
+	c.rbuf << preface_bytes
+	append_settings(mut c.rbuf, params)
+	process_pending(mut w, mut c)
+	out.clear()
+	take_into(mut w, mut c, mut out)
+	parse_into(out, mut fs, false)
 	assert fs.len >= 2 && fs[0].typ == http2.frame_settings && fs[0].flags == 0
 	assert fs.any(it.typ == http2.frame_settings && it.flags == http2.flag_ack)
 	return c
@@ -367,6 +374,13 @@ fn take_into(mut w Worker, mut c Conn, mut out []u8) {
 // Frame payloads are read-only slices of the captured output.
 fn parse(b []u8) []Frame {
 	mut fs := []Frame{}
+	parse_into(b, mut fs, true)
+	return fs
+}
+
+// Header-only checks skip payload slices so clearing b can reuse its storage.
+fn parse_into(b []u8, mut fs []Frame, keep_payload bool) {
+	fs.clear()
 	mut p := 0
 	for p + 9 <= b.len {
 		fh := http2.read_frame_header(unsafe { &u8(b.data) + p })
@@ -375,12 +389,11 @@ fn parse(b []u8) []Frame {
 			typ:     fh.typ
 			flags:   fh.flags
 			stream:  fh.stream
-			payload: b[p + 9..p + 9 + fh.length]
+			payload: if keep_payload { b[p + 9..p + 9 + fh.length] } else { []u8{} }
 		}
 		p += 9 + fh.length
 	}
 	assert p == b.len
-	return fs
 }
 
 struct Response {
@@ -1372,7 +1385,7 @@ fn test_h2_deferred_allocates_nothing() {
 // random frames and mutated good ones never upset the worker, and what it writes is
 // always whole frames
 fn test_h2_fuzz() {
-	mut seeds := [][]u8{}
+	mut seeds := [][]u8{cap: 10}
 	mut cl := Client{}
 	seeds << cl.get(1, '/baseline2?a=1&b=1')
 	seeds << frame(http2.frame_headers, http2.flag_end_headers, 3, cl.block([
@@ -1382,7 +1395,7 @@ fn test_h2_fuzz() {
 		':authority: x',
 		'content-length: 3',
 	]))
-	seeds << frame(http2.frame_data, http2.flag_end_stream, 3, 'abc'.bytes())
+	seeds << frame(http2.frame_data, http2.flag_end_stream, 3, literal_bytes('abc'))
 	seeds << window_update(0, 1000)
 	seeds << frame(http2.frame_ping, 0, 0, []u8{len: 8})
 	seeds << settings([[u32(http2.settings_initial_window_size), 10]])
@@ -1393,23 +1406,27 @@ fn test_h2_fuzz() {
 	n := os.getenv('VILTRUM_FUZZ_ITERS').int()
 	iters := if n > 0 { n / 10 } else { 3000 }
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
-	mut b := []u8{}
+	mut out := []u8{cap: 256}
+	mut fs := []Frame{cap: 8}
 	for _ in 0 .. iters {
-		mut c := open(mut w, [])
-		b.clear()
+		mut c := open_into(mut w, [], mut out, mut fs)
 		for _ in 0 .. 1 + rand.intn(6) or { 0 } {
 			f := seeds[rand.intn(seeds.len) or { 0 }]
-			start := b.len
-			b << f
+			start := c.rbuf.len
+			c.rbuf << f
 			for _ in 0 .. rand.intn(3) or { 0 } {
 				if f.len > 0 {
-					b[start + (rand.intn(f.len) or { 0 })] = u8(rand.intn(256) or { 0 })
+					c.rbuf[start + (rand.intn(f.len) or { 0 })] = u8(rand.intn(256) or { 0 })
 				}
 			}
 		}
-		feed(mut w, mut c, b)
-		parse(flow(mut w, mut c))
-		parse(ticks(mut w, mut c))
+		process_pending(mut w, mut c)
+		out.clear()
+		flow_into(mut w, mut c, mut out)
+		parse_into(out, mut fs, false)
+		out.clear()
+		ticks_into(mut w, mut c, mut out)
+		parse_into(out, mut fs, false)
 		if !isnil(c.h2) {
 			w.h2_end_streams(mut c)
 			c.h2.close_streams()
@@ -1440,13 +1457,17 @@ fn flow_into(mut w Worker, mut c Conn, mut out []u8) {
 // waiting, and flows the output after each; timers set on the way run too.
 fn ticks(mut w Worker, mut c Conn) []u8 {
 	mut out := []u8{}
+	ticks_into(mut w, mut c, mut out)
+	return out
+}
+
+fn ticks_into(mut w Worker, mut c Conn, mut out []u8) {
 	for w.timers.a.len > 0 {
 		t := w.timers.pop()
 		if t.tick != 0 && w.st_tick(mut c, t.stream, t.cb(), t.arg) {
 			flow_into(mut w, mut c, mut out)
 		}
 	}
-	return out
 }
 
 const cancel_payload = [u8(0), 0, 0, 8] // CANCEL
