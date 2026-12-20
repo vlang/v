@@ -426,9 +426,10 @@ support element updates and copies of the same shape.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
 length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
-visits the bytes of an immutable string. Equality and inequality require at least one known
-byte length of at most 256. A symbolic byte lookup can expand up to 256 concatenations and
-conditional choices, counting reused parts each time.
+visits the bytes of an immutable string. Equality and inequality are exact when one byte
+length is known and at most 256; otherwise equal strings only have equal lengths, and the
+result is unknown. An `if` expression can choose between strings. A symbolic byte lookup can
+expand up to 256 concatenations and conditional choices, counting reused parts each time.
 A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds are not
 negative, in order and at most the length, and reads the same bytes.
 
@@ -1093,7 +1094,9 @@ Both signs of zero compare equal. NaN compares unequal to itself, so `assert x =
 fail for a floating-point parameter. Counterexamples include the input bit pattern.
 Division must exclude both signs of zero. Infinity and NaN are possible results. The
 verifier assumes separate rounded operations and does not model fused operations,
-fast-math optimizations, other rounding modes or explicit integer/float casts.
+fast-math optimizations or other rounding modes. An integer converts to a float with the
+nearest value, as in `f64(n)`. A float to integer cast such as `int(x)` truncates toward zero
+and checks that the result fits the target type, since C leaves other values undefined.
 Symbolic multiplication can exhaust the default solver budget. If a query returns
 `unknown`, retry with a larger budget such as `--resource-limit 20000000`.
 
