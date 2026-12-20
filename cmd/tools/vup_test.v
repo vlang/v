@@ -539,43 +539,62 @@ fn test_vup_reports_real_cache_filesystem_failures() ! {
 	}
 }
 
-fn test_vup_requests_deferred_windows_cleanup_only_after_success() ! {
-	$if windows {
-		return
-	}
-	root, home, bin_dir := vup_report_checkout(vup_report_dir)!
-	defer { os.rmdir_all(root) or {} }
-	tool := vup_host_fixture()!
+struct VupDeferredFixture {
+	command []string
+	log     string
+	bin_dir string
+}
+
+fn vup_deferred_fixture(path string, tool string) !VupDeferredFixture {
+	root, home, bin_dir := vup_report_checkout(path)!
 	command := ['env', 'PATH=${bin_dir}', 'HOME=${home}', 'VEXE=' + os.join_path(root, 'v'),
 		'VUP_TEST_HOST=windows', 'VUP_DEFER_CACHE_WIPE=1', tool]
 	install(root, os.join_path(home, '.agents', 'skills'), 'alpha')!
 	rebundle(root, 'alpha')!
 	log := os.join_path(root, 'calls.log')
-	for options in [[]string{}, ['-skip_current'], ['-prod'], ['-h'], ['--unknown']] {
-		os.write_file(log, '')!
-		result := os.exec([...command, ...options])
-		expected := if options.len == 0 || '-h' in options {
-			0
-		} else if '--unknown' in options {
-			1
-		} else {
-			80
-		}
+	os.write_file(log, '')!
+	return VupDeferredFixture{command, log, bin_dir}
+}
+
+fn test_vup_requests_deferred_windows_cleanup_only_after_success() ! {
+	$if windows {
+		return
+	}
+	tool := vup_host_fixture()!
+	root := os.join_path(vup_test_tools_dir, 'deferred')
+	defer { os.rmdir_all(root) or {} }
+	// Keep each update's compiler log and installed skills in its own checkout.
+	primary := vup_deferred_fixture(os.join_path(root, 'current'), tool)!
+	skip := vup_deferred_fixture(os.join_path(root, 'skip'), tool)!
+	prod := vup_deferred_fixture(os.join_path(root, 'prod'), tool)!
+	mut workers := []thread os.Result{}
+	workers << spawn os.exec(primary.command)
+	workers << spawn os.exec([...skip.command, '-skip_current'])
+	workers << spawn os.exec([...prod.command, '-prod'])
+	logs := [primary.log, skip.log, prod.log]
+	for i, result in workers.wait() {
+		// Only the two forced rebuilds request deferred cleanup.
+		expected := if i == 0 { 0 } else { 80 }
 		assert result.exit_code == expected, result.output
-		calls := os.read_file(log)!
+		calls := os.read_file(logs[i])!
 		assert !calls.contains('wipe-cache'), calls
-		if options.len == 0 || expected == 80 {
-			assert result.output.contains('Current V version:'), result.output
-			assert result.output.contains('skills: can be refreshed: alpha'), result.output
-		} else {
-			assert calls == '', calls
-		}
+		assert result.output.contains('Current V version:'), result.output
+		assert result.output.contains('skills: can be refreshed: alpha'), result.output
+	}
+	for option in ['-h', '--unknown'] {
+		os.write_file(primary.log, '')!
+		result := os.exec([...primary.command, option])
+		expected := if option == '-h' { 0 } else { 1 }
+		assert result.exit_code == expected, result.output
+		calls := os.read_file(primary.log)!
+		assert !calls.contains('wipe-cache'), calls
+		assert calls == '', calls
 	}
 	// TCC refresh uses gmake on the BSDs and Solaris, and make on other Unix hosts.
 	for make_name in ['make', 'gmake'] {
-		write_executable(os.join_path(bin_dir, make_name), '#!/bin/sh\nexit 9\n')!
+		write_executable(os.join_path(primary.bin_dir, make_name), '#!/bin/sh\nexit 9\n')!
 	}
-	failed := os.exec(command)
+	failed := os.exec(primary.command)
 	assert failed.exit_code == 1, failed.output
 	assert !failed.output.contains('Current V version:') || failed.output.contains('Updating TCC *failed*.'), failed.output
 }
