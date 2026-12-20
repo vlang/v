@@ -590,7 +590,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		argument_ids << g.a.child(callee, 0)
 	} else if callee.value in state.bindings {
-		return g.failure(node, 'calls through local bindings are unsupported')
+		return g.function_value_call(node, state.bindings[callee.value].value, named || worker, mut
+			state)
 	}
 	argument_ids << g.a.children_of(node)[1..]
 	if callee.kind == .index && concrete == .void {
@@ -1046,6 +1047,70 @@ fn (g &Generator) same_interface(a Function, b Function) bool {
 		if g.source_text(g.a.node(clause)) != g.source_text(g.a.node(b.ensures[i])) { return false }
 	}
 	return true
+}
+
+// function_value_call translates a call through a function-typed parameter,
+// such as `predicate(x)`, as an abstract call through the declared type. The
+// function value can be any function or closure of the caller's, so it can
+// write any memory the caller exposed, like an opaque argument.
+fn (mut g Generator) function_value_call(node &flat.Node, callee Value, restricted bool, mut state State) !Value {
+	if callee.fn_type == '' || restricted {
+		return g.failure(node, 'calls through local bindings are unsupported')
+	}
+	file, _ := g.node_source(node)
+	signature := fn_type_signature(callee.fn_type, g.modules[file]) or {
+		return g.failure(node, 'unsupported function type `${callee.fn_type}`')
+	}
+	// Results resolve in the module that spells the type.
+	name := 'fn value ${g.modules[file]} ${callee.fn_type}'
+	g.signatures[name] = signature
+	g.receiver_carries_pointers = true
+	return g.abstract_call_with(node, name, signature, g.a.children_of(node)[1..], mut state)
+}
+
+// fn_type_signature parses a function type such as `fn (a int, mut b []u8) bool`.
+fn fn_type_signature(text string, module_name string) ?Signature {
+	if !text.starts_with('fn') { return none }
+	rest := text[2..].trim_space()
+	if !rest.starts_with('(') { return none }
+	mut depth := 0
+	mut close := -1
+	for i, c in rest {
+		if c in [`(`, `[`] {
+			depth++
+		} else if c in [`)`, `]`] {
+			depth--
+			if depth == 0 && c == `)` {
+				close = i
+				break
+			}
+		}
+	}
+	if close < 0 { return none }
+	inner := rest[1..close].trim_space()
+	mut parameters := []SignatureParameter{}
+	if inner != '' {
+		for part in split_type_arguments(inner) {
+			mut item := part.trim_space()
+			is_mut := item.starts_with('mut ')
+			if is_mut { item = item[4..].trim_space() }
+			typ := if item.starts_with('fn ') || item.starts_with('fn(') || !item.contains(' ') {
+				item
+			} else {
+				item.all_after(' ').trim_space()
+			}
+			if typ == '' { return none }
+			parameters << SignatureParameter{
+				typ:    typ
+				is_mut: is_mut
+			}
+		}
+	}
+	return Signature{
+		parameters:  parameters
+		result:      rest[close + 1..].trim_space()
+		module_name: module_name
+	}
 }
 
 // omits_or_names_arguments reports whether a call leaves out trailing

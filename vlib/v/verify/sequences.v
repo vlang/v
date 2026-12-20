@@ -91,6 +91,7 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 			typ:       .opaque
 			type_name: g.type_name_in(g.modules[file], node.typ_text())
 			pointer:   is_pointer_type(node.typ_text())
+			fn_type:   if node.typ_text().starts_with('fn') { node.typ_text() } else { '' }
 			pointee:   scalar_pointee(node.typ_text())
 		}
 	}
