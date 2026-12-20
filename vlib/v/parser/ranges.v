@@ -42,7 +42,25 @@ fn (mut p Parser) lower_ranges(ids []flat.NodeId) {
 
 fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[string]string, result string) string {
 	if int(id) < 0 { return '' }
-	n := p.a.node(id)
+	n := *p.a.node(id)
+	if n.kind == .for_in_stmt && n.value == '3' {
+		container := p.a.child(n, 2)
+		site := *p.a.node(container)
+		if site.kind == .selector && site.value == 'range' && site.children_count == 1 {
+			base := p.a.child_node(site, 0)
+			if base.kind == .ident && base.value in file.bounds {
+				bounds := file.bounds[base.value]
+				high := bounds.all_after('..').int()
+				if high == max_int || n.op == .amp || int(p.a.child(n, 1)) >= 0 {
+					p.record_diagnostic('range iteration requires one immutable variable and an upper bound below max_int', site.pos.offset)
+					return ''
+				}
+				first := p.range_number(site, bounds.all_before('..'))
+				end := p.range_number(site, (high + 1).str())
+				p.a.nodes[container] = flat.Node{ kind: .range, children_start: p.add_children2(first, end), children_count: 2, pos: site.pos }
+			}
+		}
+	}
 	if n.kind == .fn_literal {
 		// Only explicit captures (leading identifiers) share outer range bindings.
 		mut inner := map[string]string{}

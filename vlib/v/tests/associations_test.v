@@ -25,7 +25,15 @@ fn level(p Percent) int {
   50...100 { 1 }
  }
 }
-fn main(){assert level(Percent(51)) == 1}
+fn main(){
+ assert level(Percent(51)) == 1
+ mut next := Percent.min
+ for i in Percent.range {
+  assert i == next
+  next++
+ }
+ assert next == Percent.max + 1
+}
 '
 	for example in [associations, ranges] {
 		os.write_file(src, example)!

@@ -14,3 +14,7 @@ initialized by an enum member.
 With `-d experimental_ranges`, a match on a range parameter or a local initialized by
 conversion must cover its inclusive bounds or include an else branch. For a 0 through 100
 range, `0...49` and `50...100` cover all values. Only decimal patterns count toward coverage.
+
+Use `for i in Percent.range` to iterate from `Percent.min` through `Percent.max`, inclusive.
+The loop requires one immutable variable and a maximum below `max_int` so that the
+exclusive endpoint fits in an int.
