@@ -5063,3 +5063,264 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '7\nafter', run.output
 }
+
+// A closure returned by a call owns its captured context, so the receiving local
+// must destroy it at scope exit like a local closure literal (issue 34584).
+fn test_returned_closure_destroys_owned_capture() {
+	v_bin := ownership_compiler
+	free_code := r'
+struct Resource {
+	id int
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	println("resource freed")
+}
+
+fn make_closure() fn () int {
+	r := Resource{id: 7}
+	return fn [r] () int {
+		return r.id
+	}
+}
+
+fn main() {
+	{
+		f := make_closure()
+		println(f())
+	}
+	println("after")
+}
+'
+	drop_code := r'
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {
+	println("resource dropped")
+}
+
+fn make_closure() fn () int {
+	r := Resource{id: 7}
+	return fn [r] () int {
+		return r.id
+	}
+}
+
+fn main() {
+	{
+		f := make_closure()
+		println(f())
+	}
+	println("after")
+}
+'
+	for name, result in {
+		'returned_closure_autofree':  run_autofree_check(v_bin, 'returned_closure_autofree',
+			free_code)
+		'returned_closure_ownership': run_ownership_check(v_bin, 'returned_closure_ownership',
+			drop_code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		expected := if name == 'returned_closure_autofree' {
+			'7\nresource freed\nafter'
+		} else {
+			'7\nresource dropped\nafter'
+		}
+		assert run.output.trim_space() == expected, run.output
+	}
+}
+
+// A factory closure that captures a parameter shares the caller's value, so the
+// receiving local must not destroy it: the caller frees its own copy once.
+fn test_returned_closure_keeps_borrowed_parameter_capture() {
+	v_bin := ownership_compiler
+	code := r'
+struct Resource {
+	id int
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	println("resource freed ${r.id}")
+}
+
+fn make_from(r Resource) fn () int {
+	return fn [r] () int {
+		return r.id
+	}
+}
+
+fn make_from_copy(r Resource) fn () int {
+	x := r
+	return fn [x] () int {
+		return x.id
+	}
+}
+
+fn main() {
+	res := Resource{id: 9}
+	{
+		g := make_from(res)
+		println(g())
+		h := make_from_copy(res)
+		println(h())
+	}
+	println(res.id)
+	println("after")
+}
+'
+	result := run_autofree_check(v_bin, 'returned_closure_borrowed_parameter', code)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, 'returned_closure_borrowed_parameter', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '9\n9\n9\nafter\nresource freed 9', run.output
+}
+
+// A factory closure that captures a heap-owning parameter must leave the caller's buffer alive
+// after the closure's scope ends, and the caller must free it exactly once (a second `free`
+// aborts in the system allocator, so the test builds with `-gc none`).
+fn test_returned_closure_keeps_borrowed_heap_parameter_capture() {
+	v_bin := ownership_compiler
+	code := r'
+struct Resource {
+mut:
+	data &u8
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	unsafe { free(r.data) }
+	println("resource freed")
+}
+
+fn make_closure(r Resource) fn () u8 {
+	return fn [r] () u8 {
+		return unsafe { r.data[0] }
+	}
+}
+
+fn main() {
+	r := Resource{
+		data: unsafe { malloc(16) }
+	}
+	unsafe {
+		r.data[0] = 42
+	}
+	{
+		f := make_closure(r)
+		println(f())
+	}
+	println(unsafe { r.data[0] })
+	println("after")
+}
+'
+	result := run_ownership_check_with_flags(v_bin, 'returned_closure_borrowed_heap_parameter',
+		code, ['-ownership', '-autofree', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, 'returned_closure_borrowed_heap_parameter',
+		'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '42\n42\nafter\nresource freed', run.output
+}
+
+// Reassigning a closure local lowers to a synthetic destroy block. It must not take the
+// scope-exit cleanup slot of a later sibling block, which would free that block's locals
+// before they are declared.
+fn test_reassigned_closure_keeps_sibling_block_cleanup() {
+	v_bin := ownership_compiler
+	factory_code := r'
+fn make() fn () int {
+	r := [1, 2, 3]
+	return fn [r] () int {
+		return r.len
+	}
+}
+
+fn main() {
+	{
+		mut f := make()
+		println(f())
+		f = make()
+		println(f())
+	}
+	{
+		s := "abc".repeat(2)
+		println(s)
+	}
+}
+'
+	literal_code := r'
+fn main() {
+	a := [1, 2, 3]
+	b := [4, 5]
+	{
+		mut f := fn [a] () int {
+			return a.len
+		}
+		println(f())
+		f = fn [b] () int {
+			return b.len
+		}
+		println(f())
+	}
+	{
+		s := "abc".repeat(2)
+		println(s)
+	}
+}
+'
+	resource_code := r'
+struct Resource {
+	id int
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	println("resource freed")
+}
+
+fn make() fn () int {
+	r := [1, 2, 3]
+	return fn [r] () int {
+		return r.len
+	}
+}
+
+fn main() {
+	{
+		mut f := make()
+		println(f())
+		f = make()
+		println(f())
+	}
+	{
+		x := Resource{id: 7}
+		println(x.id)
+	}
+	println("after")
+}
+'
+	for name, result in {
+		'reassigned_closure_factory':  run_ownership_check_with_flags(v_bin, 'reassigned_closure_factory',
+			factory_code, ['-autofree'])
+		'reassigned_closure_literal':  run_ownership_check_with_flags(v_bin, 'reassigned_closure_literal',
+			literal_code, ['-autofree'])
+		'reassigned_closure_resource': run_autofree_check(v_bin, 'reassigned_closure_resource',
+			resource_code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		expected := match name {
+			'reassigned_closure_factory' { '3\n3\nabcabc' }
+			'reassigned_closure_literal' { '3\n2\nabcabc' }
+			else { '3\n3\n7\nresource freed\nafter' }
+		}
+		assert run.output.trim_space() == expected, run.output
+	}
+}
