@@ -45,8 +45,26 @@ It also checks named range parameters at entry so calls through function variabl
 cannot supply an out-of-range value unnoticed.
 
 Use `p = Percent(int(p) + 1)` for updates. Compound assignments and increments on
-these locals are rejected. Other implicit zero values, container elements and writes through
-references can bypass checks. Check the verifier's coverage for indirect calls.
+these locals and indexed range elements are rejected.
+
+For arrays and maps with a known range element type, direct indexed writes check the
+stored value. The same applies to scalar array appends, explicit array initializers
+and typed map values. If the range excludes zero, supply an `init` value for
+fixed arrays and dynamic arrays with a nonzero or variable length.
+
+```v
+type Slot = int in 1..8
+
+fn main() {
+	mut slots := []Slot{len: 2, init: 1}
+	slots[0] = 8
+	slots << 3
+	assert slots.len == 3
+}
+```
+
+Bulk copies, writes through references and implicit values such as missing map keys
+can bypass checks. Check the verifier's coverage for indirect calls and aggregate storage.
 
 ## Specify a function
 
