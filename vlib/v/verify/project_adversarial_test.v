@@ -181,10 +181,17 @@ fn test_project_alias_operators_remain_outside_builtin_integer_model() ! {
 	fn alias_cast(value int) { assert Count(value) == Count(value) }
 	fn safe(value int) { assert value == value }
 	', 64)!
-	assert program.functions == 1
-	assert program.obligations.len == 1
-	assert program.obligations[0].function_name == 'safe'
-	assert program.skipped.len == 3
+	// `value + value` calls the overload and stays skipped. A comparison of
+	// alias values can run an overload too, so its result is unknown.
+	assert program.skipped.len == 1, program.skipped.str()
+	assert program.skipped[0].function_name == 'alias_value'
+	executable := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or {
+		return
+	}
+	for obligation in program.obligations.filter(it.function_name == 'alias_cast') {
+		checked := check(obligation, SolverConfig{ executable: executable })!
+		assert checked.status != .proved
+	}
 }
 
 fn test_project_import_alias_shadowing_does_not_become_a_module_call() ! {

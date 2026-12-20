@@ -181,6 +181,17 @@ fn positive(s string) bool {
 }
 ```
 
+A generic result `T` takes the type of the first non-literal scalar argument
+declared as `T`, so `math.abs(x)` below is an `f64` of unknown value.
+
+```v
+import math
+
+fn small(x f64) bool {
+	return math.abs(x) < 1.0
+}
+```
+
 ## Skipped, with reasons
 
 Check the diagnostics for each function and its callers. See the

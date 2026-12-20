@@ -89,6 +89,7 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		return Value{
 			typ:       .opaque
 			type_name: g.type_name_in(g.modules[file], node.typ_text())
+			pointer:   is_pointer_type(node.typ_text())
 		}
 	}
 	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
