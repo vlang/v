@@ -1044,7 +1044,7 @@ fn fastc_bool_types_equal(left []bool, right []bool) bool {
 }
 
 struct FastcLocal {
-	packed_elem u32
+	packed_elem  u32
 	is_mut       bool
 	is_reference bool
 	// A value local of an `@[heap]` struct uses pointer storage, but expressions

@@ -401,7 +401,7 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 		else {
 			if info := g.enum_info(node, name) { return info.base }
 			if target, context := g.alias_resolution(node, name) {
-				if target !in ['string'] && !target.starts_with('[') {
+				if target != 'string' && !target.starts_with('[') {
 					return g.scalar(g.a.node(context), target)
 				}
 			}
