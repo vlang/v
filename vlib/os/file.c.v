@@ -382,7 +382,7 @@ pub fn (mut f File) write(buf []u8) !int {
 			return 0
 		}
 		race_file_write()
-		f.write_full_buffer(buf.data, uint(buf.len))!
+		unsafe { f.write_full_buffer(buf.data, uint(buf.len))! }
 		return buf.len
 	}
 	$if !freestanding && !syscalls {
@@ -450,7 +450,7 @@ pub fn (mut f File) write_to(pos u64, buf []u8) !int {
 	$if freestanding || syscalls {
 		f.seek(pos, .start) or {}
 		race_file_write()
-		f.write_full_buffer(buf.data, uint(buf.len))!
+		unsafe { f.write_full_buffer(buf.data, uint(buf.len))! }
 		f.seek(0, .end) or {}
 		return buf.len
 	}
