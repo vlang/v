@@ -14418,6 +14418,17 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 	} else {
 		b.build_expr(rhs_id)
 	}
+	if node.op in [.eq, .ne] {
+		// A member denotes the enum value. Keep two references as addresses.
+		if b.is_pointer_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs))
+			&& (rhs_node.kind == .enum_val || b.is_enum_type_name(ssa_pointer_base_source_type(lhs_type_name_source_id))) {
+			lhs = b.emit1(.load, b.deref_type(lhs), lhs)
+		}
+		if b.is_pointer_type(b.value_type(rhs)) && b.is_int_type(b.value_type(lhs))
+			&& (lhs_node.kind == .enum_val || b.is_enum_type_name(ssa_pointer_base_source_type(rhs_type_name_source_id_2))) {
+			rhs = b.emit1(.load, b.deref_type(rhs), rhs)
+		}
+	}
 	if node.op in [.amp, .pipe, .xor] {
 		if b.is_pointer_type(b.value_type(lhs)) && b.is_flag_enum_expr(lhs_id) {
 			lhs = b.emit1(.load, b.deref_type(lhs), lhs)
