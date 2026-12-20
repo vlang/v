@@ -18871,6 +18871,9 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 	if tc.ownership_sum_value_creates_owner(id, tc.resolve_type(id)) {
 		return true
 	}
+	if tc.ownership_interface_box_creates_owner(id) {
+		return true
+	}
 	if tc.ownership_expr_is_to_owned_call(id) || tc.ownership_expr_is_ownership_call(id)
 		|| tc.ownership_expr_is_owned_string_range(id)
 		|| tc.ownership_expr_is_owned_filter_call(id) || tc.ownership_expr_is_owned_map_call(id)
@@ -20418,6 +20421,16 @@ fn (tc &TypeChecker) ownership_interface_cast_source(id flat.NodeId) ?flat.NodeI
 		return none
 	}
 	return source_id
+}
+
+// ownership_interface_box_creates_owner reports whether `id` boxes a concrete
+// source that needs no destruction into an interface. The box owns its copy, so
+// the result is independent of the source. A source that needs destruction keeps
+// the existing clone-or-reject handling of the interface cast.
+fn (tc &TypeChecker) ownership_interface_box_creates_owner(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	source_id := tc.ownership_interface_cast_source(clean_id) or { return false }
+	return !tc.ownership_type_requires_destruction(tc.resolve_type(source_id))
 }
 
 // ownership_projection_is_string_view reports whether `id` reads a string view. Unlike

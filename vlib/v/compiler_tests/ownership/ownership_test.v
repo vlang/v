@@ -5573,3 +5573,36 @@ fn main() {
 		assert run.output.trim_space() == expected, run.output
 	}
 }
+
+fn test_array_map_interface_box_of_copyable_element_is_owned() {
+	v_bin := ownership_compiler
+	// Boxing a copyable element into an interface owns the box. The map result
+	// must not be treated as borrowing the source array's element, which would
+	// demand a clone() of the interface itself.
+	code := '
+interface Value {}
+
+struct Item {
+	n int
+}
+
+fn main() {
+	items := [Item{1}, Item{2}]
+	values := items.map(Value(it))
+	assert values.len == 2
+	second := values[1]
+	if second is Item {
+		assert second.n == 2
+	} else {
+		assert false
+	}
+	fixed := [Item{3}]!
+	fixed_values := fixed.map(Value(it))
+	assert fixed_values.len == 1
+}
+'
+	result := run_ownership_check(v_bin, 'array_map_interface_box', code)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, 'array_map_interface_box', 'out')])
+	assert run.exit_code == 0, run.output
+}
