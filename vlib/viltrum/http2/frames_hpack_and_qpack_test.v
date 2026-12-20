@@ -210,8 +210,8 @@ fn test_integers() {
 }
 
 // check_decode runs a group of Appendix C examples through one decoder.
-fn check_decode(prefix string, table_size int) {
-	mut d := new_decoder(table_size)
+fn check_decode(mut d Decoder, prefix string) {
+	d.reset()
 	mut out := []u8{}
 	for v in vectors(prefix) {
 		out.clear()
@@ -223,19 +223,20 @@ fn check_decode(prefix string, table_size int) {
 }
 
 fn test_rfc_decode() {
+	mut d := new_decoder(default_table_size)
 	for id in ['C.2.1', 'C.2.2', 'C.2.3', 'C.2.4'] {
-		check_decode(id, default_table_size)
+		check_decode(mut d, id)
 	}
-	check_decode('C.3.', default_table_size) // requests
-	check_decode('C.4.', default_table_size) // the same, Huffman-coded
-	check_decode('C.5.', 256) // responses, with evictions
-	check_decode('C.6.', 256) // the same, Huffman-coded
+	check_decode(mut d, 'C.3.') // requests
+	check_decode(mut d, 'C.4.') // the same, Huffman-coded
+	mut small := new_decoder(256)
+	check_decode(mut small, 'C.5.') // responses, with evictions
+	check_decode(mut small, 'C.6.') // the same, Huffman-coded
 }
 
 // check_encode encodes a group of the examples that use no Huffman coding and
 // compares the bytes. idx is how the RFC encodes the fields it does not index.
-fn check_encode(prefix string, table_size int, idx Index) {
-	mut e := new_encoder(table_size)
+fn check_encode(mut e Encoder, prefix string, idx Index) {
 	mut out := []u8{}
 	for v in vectors(prefix) {
 		out.clear()
@@ -250,12 +251,19 @@ fn check_encode(prefix string, table_size int, idx Index) {
 }
 
 fn test_rfc_encode() {
-	check_encode('C.2.1', default_table_size, .incremental)
-	check_encode('C.2.2', default_table_size, .without)
-	check_encode('C.2.3', default_table_size, .never)
-	check_encode('C.2.4', default_table_size, .incremental)
-	check_encode('C.3.', default_table_size, .incremental)
-	check_encode('C.5.', 256, .incremental)
+	mut e := new_encoder(default_table_size)
+	check_encode(mut e, 'C.2.1', .incremental)
+	e.reset()
+	check_encode(mut e, 'C.2.2', .without)
+	e.reset()
+	check_encode(mut e, 'C.2.3', .never)
+	e.reset()
+	check_encode(mut e, 'C.2.4', .incremental)
+	e.reset()
+	check_encode(mut e, 'C.3.', .incremental)
+	// reset restores the default table size, so give the eviction examples their own encoder.
+	mut small := new_encoder(256)
+	check_encode(mut small, 'C.5.', .incremental)
 }
 
 fn test_encoder_lowercases_names() {
