@@ -37,6 +37,13 @@ function concat(chunks) {
 	return out;
 }
 
+function decodeBase64(text) {
+	const binary = atob(text);
+	const out = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+	return out;
+}
+
 function normalize(path) {
 	const parts = [];
 	for (const part of String(path).replaceAll('\\', '/').split('/')) {
@@ -67,7 +74,10 @@ export function createWasi(options = {}) {
 	fds.set(3, { kind: 'preopen', path: '/' });
 
 	for (const [path, value] of Object.entries(options.files ?? {})) {
-		const data = typeof value === 'string' ? encoder.encode(value) : new Uint8Array(value);
+		let data;
+		if (typeof value === 'string') data = encoder.encode(value);
+		else if (value && typeof value === 'object' && typeof value.base64 === 'string') data = decodeBase64(value.base64);
+		else data = new Uint8Array(value);
 		files.set(normalize(path), { data, offset: 0 });
 	}
 

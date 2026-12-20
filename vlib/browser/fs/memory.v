@@ -12,6 +12,28 @@ pub fn new_memory() &MemoryFileSystem {
 	return &MemoryFileSystem{}
 }
 
+// FileEntry is one file stored in a MemoryFileSystem.
+pub struct FileEntry {
+pub:
+	path string
+	data []u8
+}
+
+// entries returns every file, sorted by path. The data slices are views into
+// the filesystem and must not be mutated.
+pub fn (m &MemoryFileSystem) entries() []FileEntry {
+	mut paths := m.files.keys()
+	paths.sort()
+	mut result := []FileEntry{cap: paths.len}
+	for path in paths {
+		result << FileEntry{
+			path: path
+			data: m.files[path]
+		}
+	}
+	return result
+}
+
 // read returns the contents of a file.
 pub fn (m &MemoryFileSystem) read(path string) ![]u8 {
 	key := clean_path(path)

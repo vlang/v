@@ -8,7 +8,9 @@ v browser serve dist
 ```
 
 The guest imports `browser.host_seed` from the worker, prints its value, and exits. The page
-shows stdout, the exit code, and a controlled stop.
+shows stdout, the exit code, and a controlled stop. Files may be passed as text or as
+`{"base64": "..."}` entries, the same form `rootfs_files_json` produces for an extracted
+OCI rootfs.
 
 For a real OCI image, convert it to a WASI module with
 [container2wasm](https://github.com/container2wasm/container2wasm) first, then point

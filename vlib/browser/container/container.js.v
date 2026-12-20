@@ -1,5 +1,7 @@
 module container
 
+import browser.fs
+
 // container_create starts the main-thread controller for a WASI container
 // worker. `worker_url` points at container_worker.js and `wasm_url` at the
 // WASI module.
@@ -13,6 +15,12 @@ pub fn container_create(worker_url string, wasm_url string) JS.Any {
 pub fn container_start(handle JS.Any, args_json string, env_json string, files_json string) {
 	JS.eval('globalThis.__vbrowser_container_start = (h, a, e, f) => h.start(a ? JSON.parse(a) : [], e ? JSON.parse(e) : [], f ? JSON.parse(f) : {})')
 	JS.__vbrowser_container_start(handle, args_json, env_json, files_json)
+}
+
+// container_start_rootfs launches the guest with files from an extracted OCI
+// rootfs. The two strings are JSON arrays of args and "K=V" env entries.
+pub fn container_start_rootfs(handle JS.Any, args_json string, env_json string, vfs &fs.MemoryFileSystem) {
+	container_start(handle, args_json, env_json, rootfs_files_json(vfs))
 }
 
 // container_write sends text to the guest's standard input.

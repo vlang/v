@@ -21,6 +21,7 @@ fn WASM.host_seed() int
 Real OCI Linux images need a WASM conversion step such as `container2wasm`; this runtime
 executes WASI modules and does not emulate a full Linux kernel.
 
-The extracted rootfs is a V `MemoryFileSystem`. Passing a whole binary rootfs into the JS
-worker automatically is not implemented yet; the worker currently accepts its `files`
-object, and text files can be supplied directly.
+The extracted rootfs is a V `MemoryFileSystem`. `rootfs_files_json` encodes it for
+the worker's `files` object, with every file base64 encoded so binaries survive JSON,
+and `container_start_rootfs` passes it to `container_start`. The WASI shim decodes
+`{"base64": "..."}` entries back into bytes.

@@ -26,6 +26,17 @@ fn test_memory_list_is_immediate_and_sorted() {
 	assert m.list('') == ['src']
 }
 
+fn test_memory_entries_sorted() {
+	mut m := new_memory()
+	m.write_text('b.txt', 'b')!
+	m.write_text('a/nested.txt', 'a')!
+	entries := m.entries()
+	assert entries.len == 2
+	assert entries[0].path == 'a/nested.txt'
+	assert entries[1].path == 'b.txt'
+	assert entries[1].data == 'b'.bytes()
+}
+
 fn test_memory_remove_dir_all() {
 	mut m := new_memory()
 	m.write_text('root/a.txt', 'a')!
