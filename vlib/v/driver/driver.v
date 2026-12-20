@@ -12412,7 +12412,7 @@ $if !skip_fastc ? {
 		return V3FastCCompileResult{ success: true, command: command, output: output, post_link_steps: [post_link_move_step(staged, bin_file)] }
 	}
 
-	fn compile_v_fastc_source(pieces []string, generated_units fastc.FastcUnitLayout, bin_file string, prefs &pref.Preferences, environment_c_flags []string, source_c_flags []string, user_c_flags []string, link_ld_flags []string, macos_sdk_root string, is_debug bool, uses_threads bool, cache_enabled bool, payload_cache_enabled bool, jobs int, mut prestarted fastc.FastcPrestartedCUnits, mut validation V3FastcNativeValidation) V3FastCCompileResult {
+	fn compile_v_fastc_source(pieces []string, generated_units fastc.FastcUnitLayout, bin_file string, prefs &pref.Preferences, environment_c_flags []string, source_c_flags []string, user_c_flags []string, link_ld_flags []string, macos_sdk_root string, is_debug bool, uses_threads bool, cache_enabled bool, payload_cache_enabled bool, unit_headers string, jobs int, mut prestarted fastc.FastcPrestartedCUnits, mut validation V3FastcNativeValidation) V3FastCCompileResult {
 		bench_phases := os.getenv('FASTC_BENCH_PHASES') != ''
 		cc_sw := time.new_stopwatch()
 		tcc_dir := os.join_path(prefs.vroot, 'thirdparty', 'tcc')
@@ -12656,7 +12656,16 @@ $if !skip_fastc ? {
 						}
 					}
 				} else if rendering_units.paths.len > 0 {
-					fastc.fastc_compile_rendering_c_units(tcc_path, compile_args, mut rendering_units, prepared_units, mut prepared_link, preload_link) or {
+					unit_objects := if unit_headers != '' {
+						fastc.fastc_new_unit_object_cache(bin_file, tcc_path, compile_args, unit_headers)
+					} else if payload_cache_enabled {
+						// Units of a program without a native bridge keep their objects with
+						// the headers that TinyCC reports for them.
+						fastc.fastc_new_tracked_unit_object_cache(bin_file, tcc_path, compile_args)
+					} else {
+						fastc.FastcUnitObjectCache{}
+					}
+					fastc.fastc_compile_rendering_c_units(tcc_path, compile_args, mut rendering_units, prepared_units, mut prepared_link, preload_link, unit_objects) or {
 						fastc.fastc_discard_link(mut prepared_link)
 						fastc.write_c_pieces(source_file, pieces) or {}
 						return V3FastCCompileResult{
@@ -12665,7 +12674,14 @@ $if !skip_fastc ? {
 						}
 					}
 				} else {
-					fastc.fastc_compile_c_units(tcc_path, compile_args, unit_paths, prepared_units) or {
+					// Without the persistent unit cache, units keep their objects with the
+					// headers that TinyCC reports for them.
+					unit_objects := if !cache_enabled && payload_cache_enabled {
+						fastc.fastc_new_tracked_unit_object_cache(bin_file, tcc_path, compile_args)
+					} else {
+						fastc.FastcUnitObjectCache{}
+					}
+					fastc.fastc_compile_c_units(tcc_path, compile_args, unit_paths, prepared_units, unit_objects) or {
 						fastc.fastc_discard_link(mut prepared_link)
 						fastc.write_c_pieces(source_file, pieces) or {}
 						return V3FastCCompileResult{
@@ -12899,6 +12915,7 @@ pub fn run(args []string) {
 	mut ownership_mode := false
 	mut meta_limit := u64(1_000_000)
 	mut verbose := false
+	mut partial_eval := false
 	mut show_timings := false
 	mut show_instructions := false
 	mut show_regalloc_stats := false
@@ -13433,6 +13450,9 @@ pub fn run(args []string) {
 			if 'autofree' !in user_defines {
 				user_defines << 'autofree'
 			}
+			i++
+		} else if args[i] == '-partial-eval' {
+			partial_eval = true
 			i++
 		} else if args[i] == '-v' {
 			verbose = true
@@ -14692,6 +14712,7 @@ pub fn run(args []string) {
 	prefs.no_builtin = no_builtin
 	prefs.no_preludes = no_preludes
 	prefs.verbose = verbose
+	prefs.partial_eval = partial_eval
 	if verbose {
 		eprintln('v.pref.lookup_path: ${os.join_path(prefs.vroot, 'vlib')}')
 	}
@@ -17526,6 +17547,16 @@ pub fn run(args []string) {
 		skip_transform_generics = building_v || !uses_generics
 		if incremental_cache_hit {
 			skip_transform_generics = true
+		}
+		// Run before transform lowers structured control flow: after it, `if`
+		// statements are no longer `if_expr` nodes, and const declarations may no
+		// longer be reachable from the file roots.
+		if partial_eval {
+			pe_config := transform.collect_partial_eval_config(a)
+			pe_result := transform.partial_eval(mut a, pe_config)
+			if verbose {
+				eprintln('  [partial_eval] ifs: ${pe_result.seen_ifs}, pruned: ${pe_result.pruned_branches}, folded: ${pe_result.folded_expressions} exprs, ${pe_result.folded_calls} calls, ${pe_result.folded_idents} idents')
+			}
 		}
 		mut transform_used_fns := map[string]bool{}
 		pre_transform_node_count := a.nodes.len
@@ -26322,6 +26353,8 @@ fn wasm_supported_struct(tc &types.TypeChecker, type_id u32) bool {
 	if shape.has(.option_type) || shape.has(.result_type) {
 		inner := flat.source_type_syntax(name_id).raw_base()
 		if inner == 0 { return false }
+		// A void payload carries no value: `!void` is the SSA struct `{ok, err}`.
+		if inner == flat.source_type_void { return true }
 		if inner in [flat.source_type_id('int'), flat.source_type_id('i8'), flat.source_type_id('i16'),
 			flat.source_type_id('i32'), flat.source_type_id('i64'), flat.source_type_id('u8'),
 			flat.source_type_id('u16'), flat.source_type_id('u32'), flat.source_type_id('u64'),

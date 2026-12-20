@@ -422,7 +422,7 @@ const sig_structure_empty_aad = []u8{}
 const sig_structure_payload_bytes = borrow_cose_wire('payload bytes')
 
 fn test_sig_structure_canonical() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
+	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true, initial_cap: 31 })
 	p.pack_array_header(4)
 	p.pack_text('Signature1')
 	p.pack_bytes(es256_protected_wire)
@@ -936,7 +936,7 @@ fn test_canonical_map_sorts_encoded_keys() {
 		'bb': 2
 		'a':  1
 	}
-	bytes := cbor.encode[map[string]int](m, cbor.EncodeOpts{ canonical: true })!
+	bytes := cbor.encode[map[string]int](m, cbor.EncodeOpts{ canonical: true, initial_cap: 8 })!
 	assert bytes == [u8(0xa2), 0x61, 0x61, 0x01, 0x62, 0x62, 0x62, 0x02]
 }
 
@@ -1387,7 +1387,7 @@ const roundtrip_values = [
 
 fn test_value_round_trip_preserves_the_data_item() {
 	for v in roundtrip_values {
-		enc := cbor.encode[cbor.Value](v, cbor.EncodeOpts{}) or { panic('encode') }
+		enc := cbor.encode[cbor.Value](v, cbor.EncodeOpts{ initial_cap: 7 }) or { panic('encode') }
 		back := cbor.decode[cbor.Value](enc, cbor.DecodeOpts{}) or { panic('decode') }
 		// NOTE: `new_float` sets bits=.@none while a decoded float records the
 		// width it arrived at, so floats are compared by value below rather
@@ -1800,7 +1800,7 @@ fn test_pack_float32_and_float16_bits_are_width_faithful() {
 }
 
 fn test_reset_empties_the_buffer() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 2 })
 	p.pack_bool(true)
 	p.pack_uint(7)
 	assert p.bytes().len == 2

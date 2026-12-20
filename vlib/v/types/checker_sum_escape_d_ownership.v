@@ -35,8 +35,12 @@ mut:
 fn (tc &TypeChecker) sum_escape_has_pointer_variant(typ Type) bool {
 	sum := unalias_type(typ)
 	if sum !is SumType { return false }
-	for variant in tc.sum_types.type_ids(sum.source_type_id()) or { []u32{} } {
-		if unalias_type(tc.parse_canonical_type(variant)) is Pointer { return true }
+	sum_id := sum.source_type_id()
+	base := tc.sum_base_name(sum_id)
+	for variant in tc.sum_types.type_ids(base) or { []u32{} } {
+		if unalias_type(tc.parse_canonical_type(tc.concrete_sum_variant_name(sum_id, variant))) is Pointer {
+			return true
+		}
 	}
 	return false
 }
@@ -936,6 +940,24 @@ fn (mut tc TypeChecker) ownership_mark_sum_borrow(target string, expr flat.NodeI
 fn (mut tc TypeChecker) ownership_sum_name_has_owner(name string) bool {
 	return name.len > 0 && name in tc.ownership_state().owned_vars
 		&& tc.sum_escape_has_pointer_variant(tc.ownership_type_for_var(name, Type(Unknown{})))
+}
+
+// ownership_sum_loan_moves_with_value reports whether moving a sum wrapper only
+// moves the loan carried by its pointer payload. The move copies the reference,
+// so the loan stays valid in the moved value and the move is not a use of it. A
+// wrapper that is itself borrowed cannot move out from under that loan, and an
+// owned global still follows the global move rules.
+fn (mut tc TypeChecker) ownership_sum_loan_moves_with_value(name string, typ Type, pos flat.NodeId) bool {
+	if name.len == 0 || !tc.sum_escape_has_pointer_variant(typ) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_alias_source(name, false) {
+		if _ := tc.ownership_owned_global_type_name(name) {
+			return false
+		}
+		return tc.ownership_borrow_conflict(name, pos) == none
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_sum_aggregate_return_sources(id flat.NodeId, ancestors []flat.NodeId) []string {

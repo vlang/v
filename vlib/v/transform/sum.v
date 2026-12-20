@@ -1557,9 +1557,11 @@ fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 				actual_type_id := t.make_selector_op(source, '_typ', flat.source_type_int, field_op)
 				mismatch := t.make_infix(.ne, actual_type_id, t.make_int_literal(type_id))
 				message := 'as cast: cannot cast interface value to `${target_type}`'
-				t.pending_stmts << t.make_if(mismatch, t.make_block([
-					t.make_panic_stmt(message),
-				]), t.make_empty())
+				// The checker did not see this `if`, so it must not take the drops of a source scope.
+				t.pending_stmts << t.make_if_with_skip_ownership_drops(mismatch,
+					t.make_block_skip_scope_drops([
+						t.make_panic_stmt(message),
+					]), t.make_empty())
 				object := t.make_selector_op(source, '_object', flat.source_type_voidptr, field_op)
 				pointer_type := pointer_to(target_type_id)
 				cast := t.cast_to(pointer_type, object)
@@ -1963,7 +1965,10 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 			// The checker asks for a copy of a borrowed value (see
 			// ownership_return_clones_sum_cast_of_borrowing_guard).
 			value_id := t.first_child(expr)
-			value_type := t.node_type(value_id)
+			// A smartcast value (`match primary { Name { Sum(primary) } }`) is its
+			// variant, not its declared sum type.
+			smartcast_type := t.smartcast_node_type(value_id)
+			value_type := if smartcast_type != 0 { smartcast_type } else { t.node_type(value_id) }
 			variant_id := t.resolve_variant(resolved_sum_source_id_6, value_type)
 			if variant_id != 0 && t.resolve_sum_name(value_type) != resolved_sum_source_id_6
 				&& t.borrowed_projection_clone_required(value_id, value_type) {

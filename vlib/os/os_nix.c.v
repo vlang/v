@@ -603,7 +603,7 @@ pub fn readlink(path string) !string {
 		if e != 0 {
 			return error_with_code(fsys_errno_message(e), e)
 		}
-		return unsafe { (&d[0]).vstring_with_len(nr).clone() }
+		return unsafe { (&d[0]).vstring_with_len(nr) }.clone()
 	}
 	$if vlibc ? {
 		mut d := [max_path_buffer_size]u8{}

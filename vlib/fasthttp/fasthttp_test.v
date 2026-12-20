@@ -26,9 +26,18 @@ fn test_fasthttp_example_compiles() {
 	assert os.exists(fasthttp_example_exe), 'fasthttp example binary not found after build'
 }
 
+fn request_line_bytes(text string) []u8 {
+	// Only borrow literals here. The request parser and field checks read them in place.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
+fn assert_line_field(req &HttpRequest, field Slice, expected string) {
+	assert req.buffer[field.start..field.start + field.len] == request_line_bytes(expected)
+}
+
 fn test_parse_request_line() {
 	// Test basic GET request
-	request := 'GET / HTTP/1.1\r\n'.bytes()
+	request := request_line_bytes('GET / HTTP/1.1\r\n')
 	req := decode_http_request(request) or {
 		assert false, 'Failed to parse valid request: ${err}'
 		return
@@ -42,45 +51,37 @@ fn test_parse_request_line() {
 	assert req.version.start == 6
 	assert req.version.len == 8
 
-	method := req.buffer[req.method.start..req.method.start + req.method.len].bytestr()
-	path := req.buffer[req.path.start..req.path.start + req.path.len].bytestr()
-	version := req.buffer[req.version.start..req.version.start + req.version.len].bytestr()
-
-	assert method == 'GET'
-	assert path == '/'
-	assert version == 'HTTP/1.1'
+	assert_line_field(req, req.method, 'GET')
+	assert_line_field(req, req.path, '/')
+	assert_line_field(req, req.version, 'HTTP/1.1')
 }
 
 fn test_parse_request_line_with_path() {
 	// Test GET request with path
-	request := 'GET /users/123 HTTP/1.1\r\n'.bytes()
+	request := request_line_bytes('GET /users/123 HTTP/1.1\r\n')
 	req := decode_http_request(request) or {
 		assert false, 'Failed to parse valid request: ${err}'
 		return
 	}
 
-	path := req.buffer[req.path.start..req.path.start + req.path.len].bytestr()
-	assert path == '/users/123'
+	assert_line_field(req, req.path, '/users/123')
 }
 
 fn test_parse_request_line_post() {
 	// Test POST request
-	request := 'POST /api/data HTTP/1.1\r\n'.bytes()
+	request := request_line_bytes('POST /api/data HTTP/1.1\r\n')
 	req := decode_http_request(request) or {
 		assert false, 'Failed to parse valid request: ${err}'
 		return
 	}
 
-	method := req.buffer[req.method.start..req.method.start + req.method.len].bytestr()
-	path := req.buffer[req.path.start..req.path.start + req.path.len].bytestr()
-
-	assert method == 'POST'
-	assert path == '/api/data'
+	assert_line_field(req, req.method, 'POST')
+	assert_line_field(req, req.path, '/api/data')
 }
 
 fn test_parse_request_line_invalid() {
 	// Test invalid request (missing \r\n)
-	request := 'GET / HTTP/1.1'.bytes()
+	request := request_line_bytes('GET / HTTP/1.1')
 	decode_http_request(request) or {
 		assert err.msg() == 'Invalid HTTP request line: Missing CR'
 		return
