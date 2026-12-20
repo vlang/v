@@ -440,16 +440,23 @@ pub fn c_name(name string) string {
 	// spelling that a source-level name can sanitize to.
 	// Enum members are lowered separately and then appended to their type with
 	// two underscores. Reserve the suffix that would complete a static marker.
-	if result.starts_with(internal_symbol_c_prefix) || has_static_c_marker(result) {
+	if has_internal_prefix(result) || has_static_c_marker(result) {
 		return '${internal_symbol_c_prefix}source_${result}'
 	}
 	return result
 }
 
+// Reserve the join array and its derived numeric buffers and autofree result.
+@[inline]
+fn has_internal_prefix(name string) bool {
+	return name.starts_with(internal_symbol_c_prefix)
+		|| (name.len >= 4 && name.starts_with('__j') && name[3].is_digit())
+}
+
 // c_name_needs_internal_namespace reports names that cannot use cgen's direct
 // identifier fast paths because c_name reserves internal and static method names.
 pub fn c_name_needs_internal_namespace(name string) bool {
-	return name.starts_with(internal_symbol_c_prefix) || is_operator_method_name(name)
+	return has_internal_prefix(name) || is_operator_method_name(name)
 		|| (name.len >= 7 && name.contains('static')
 			&& (name.contains(static_type_method_name_marker) || has_static_c_marker(sanitize(name))))
 }
@@ -459,8 +466,7 @@ pub fn c_name_needs_internal_namespace(name string) bool {
 // marker and does not end in an operator, leaving the reserved C namespaces.
 @[inline]
 pub fn word_name_needs_internal_namespace(name string) bool {
-	// The shortest source spelling that can lower to a reserved prefix is `static.`.
-	return name.starts_with(internal_symbol_c_prefix)
+	return has_internal_prefix(name)
 		|| (name.len >= 7 && name.contains('static') && has_static_c_marker(sanitize(name)))
 }
 

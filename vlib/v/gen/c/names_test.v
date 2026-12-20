@@ -212,6 +212,16 @@ fn test_cached_cname_fast_paths_match_canonical_naming() {
 	}
 }
 
+fn test_join_temporaries_are_reserved_in_cached_and_uncached_names() {
+	mut g := FlatGen.new()
+	for name in ['__j0', '__j10_number_2', '__j1_result'] {
+		assert c_name(name) != name
+		assert g.cname(name) == c_name(name)
+		assert g.cname('C.' + name) == name
+	}
+	assert g.cname('__join') == '__join'
+}
+
 fn test_cached_cname_classifier_preserves_special_names_and_bytes() {
 	mut g := FlatGen.new()
 	for name in ['', '.', '9name', 'a..b', 'a__b.c', '__internal_symbol_x', '__internal_symbol_x.y',

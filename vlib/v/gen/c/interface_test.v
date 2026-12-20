@@ -1152,7 +1152,7 @@ fn test_ierror_interpolation_uses_dynamic_message_dispatch() {
 
 fn test_lowered_string_join_keeps_source_identifiers_out_of_its_temporary_namespace() {
 	mut a := flat.FlatAst.new()
-	name := '__internal_symbol_join_0'
+	name := '__j0'
 	part := a.add_node(flat.Node{
 		kind:  .ident
 		value: name
