@@ -17498,6 +17498,11 @@ fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_typ
 			return b.emit1(.load, param_type, array_ptr)
 		}
 	}
+	// Tuple returns and destructuring assignments can both introduce
+	// an option wrapper. An already wrapped element must pass through.
+	if value_type != param_type && int(id) >= 0 && b.is_option_type(param_type) {
+		return b.build_option_value(param_type, b.a.nodes[int(id)].kind != .none_expr, value)
+	}
 	if b.is_multi_type(param_type) {
 		// The i128 and u128 storage types are identical. Use the source
 		// expression to distinguish sign extension from zero extension.
