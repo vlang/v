@@ -263,6 +263,7 @@ mut:
 	moved_vars                       map[string]MovedVar
 	borrowed_vars                    map[string][]BorrowInfo
 	thread_borrows                   map[string][]ThreadHandleBorrow
+	thread_handles                   map[string]flat.NodeId
 	ownership_fns                    map[string]bool
 	fresh_array_returns              map[string]bool // function and source file -> all returns are fresh arrays/maps
 	fresh_string_returns             map[string]bool // function -> all returns are new strings or literals
@@ -484,6 +485,7 @@ fn new_ownership_state() &OwnershipState {
 		moved_vars:                       map[string]MovedVar{}
 		borrowed_vars:                    map[string][]BorrowInfo{}
 		thread_borrows:                   map[string][]ThreadHandleBorrow{}
+		thread_handles:                   map[string]flat.NodeId{}
 		ownership_fns:                    map[string]bool{}
 		fresh_array_returns:              map[string]bool{}
 		fresh_string_returns:             map[string]bool{}
@@ -11309,8 +11311,9 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 		}
 	}
 	tc.ownership_note_decl(lhs_name)
-	if tc.ownership_checks_threads() {
-		tc.ownership_record_thread_handle(lhs_name, lhs_id, rhs_id)
+	// A static handle outlives the scope, so it is not checked at the scope exit.
+	if tc.valid_node_id(assign_id) && tc.a.node(assign_id).value != 'static' {
+		tc.ownership_record_thread_handle(lhs_name, lhs_id, rhs_id, lhs_type)
 	}
 	if tc.valid_node_id(assign_id) && tc.a.node(assign_id).value == 'static' {
 		mut static_st := tc.ownership_state()
