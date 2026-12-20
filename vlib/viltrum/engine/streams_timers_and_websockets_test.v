@@ -117,7 +117,7 @@ const shapes = {
 }
 
 fn test_each_shape_is_answered() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c, shapes['get'])
 	assert response_view(c) == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\n55'
@@ -384,7 +384,7 @@ fn finish_lent(mut w Worker, mut c Conn) {
 // A connection holds buffers only while something is in them: once its request is
 // answered and out it holds none, and the next event borrows them back.
 fn test_quiet_connection_holds_no_buffers() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := &Conn{}
 	assert c.rbuf.cap == 0 && c.wbuf.cap == 0
 	req := request_bytes(shapes['get'])
@@ -492,7 +492,7 @@ fn test_lent_buffers_allocate_nothing() {
 
 // Limits.max_headers is enforced: more fields than that answer 431 and close.
 fn test_max_headers_limit() {
-	mut w := new_worker(make_router(), Options{
+	mut w := new_worker(shared_http1_router, Options{
 		send_date: false
 		limits:    http1.Limits{
 			max_headers: 4
@@ -590,6 +590,8 @@ fn h_plain(mut c http1.Ctx) {
 	c.text(200, 'after')
 }
 
+const shared_stream_router = stream_router()
+
 fn stream_router() &router.Router {
 	mut r := &router.Router{}
 	r.add(.get, '/sse', [http1.Handler(h_sse)]) or { panic(err) }
@@ -600,7 +602,7 @@ fn stream_router() &router.Router {
 }
 
 fn stream_worker(opts Options) &Worker {
-	return new_worker(stream_router(), Options{
+	return new_worker(shared_stream_router, Options{
 		...opts
 		send_date: false
 	}, 0)
