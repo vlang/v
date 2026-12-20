@@ -329,7 +329,7 @@ fn main() {
 		})
 		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
 		// The module cache trusts only the bundled TinyCC and compilers in /usr/bin or
-		// /bin (v3_native_compiler_cacheable_in_root), so a Windows gcc builds uncached.
+		// /bin (v_native_compiler_cacheable_in_root), so a Windows gcc builds uncached.
 		$if !windows {
 			if mode == 'warm' {
 				header_count := compiled.output.all_after('parsed .vh files').trim_space().all_before(' ').int()
@@ -368,7 +368,7 @@ fn test_sum_fixed_array_pointer_storage_and_addressable_projection() {
 	assert typedefs.contains('typedef Recursive Array_fixed_Recursive_2[2];')
 	assert typedefs.count('__attribute__((may_alias))') == 1
 	array_index := typedefs.index('typedef Recursive Array_fixed_Recursive_2[2];') or { panic('missing array typedef') }
-	slot_index := typedefs.index('__v3_sum_fixed_pointer_') or { panic('missing slot typedef') }
+	slot_index := typedefs.index('__v_sum_fixed_pointer_') or { panic('missing slot typedef') }
 	assert array_index < slot_index
 	assert g.fn_ptr_nested_typedef_ready('${slot_type}*')
 	indirect := tc.parse_canonical_type(flat.source_type_id('&&[2]Recursive'))
@@ -439,7 +439,7 @@ fn change_first(mut value &[2]Node) { unsafe { (*value)[0] = Node(11) } }
 fn replace(mut value &[2]Node, other &[2]Node) { value = other }
 type SlotCallback = fn (&&[2]Node) &&[2]Node
 struct SlotHolder { slot &&[2]Node
- callback SlotCallback }
+ callback SlotCallback @[required] }
 fn identity_slot(value &&[2]Node) &&[2]Node { return value }
 fn store_slot(value &&[2]Node, other &[2]Node) { unsafe { *value = other } }
 fn rebind(mut value Node, other &[2]Node) {

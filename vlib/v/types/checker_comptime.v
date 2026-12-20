@@ -1,5 +1,6 @@
 module types
 
+import orm.schema as orm_schema
 import strconv
 import strings
 import v.errors as compiler_errors
@@ -581,8 +582,13 @@ fn comptime_static_metadata_type_id(loop_kind string) u32 {
 }
 
 fn (tc &TypeChecker) comptime_static_metadata_member_type(member string, loop_kind string) ?Type {
-	// Narrowed schema fields take precedence over VAttribute metadata.
 	if loop_kind == 'attributes' {
+		// A narrowed schema method takes precedence over fields and the
+		// VAttribute view (vlang/rfcs#35).
+		if typ := tc.comptime_attribute_narrowed_method_type(member) {
+			return typ
+		}
+		// Narrowed schema fields take precedence over VAttribute metadata.
 		if typ := tc.comptime_attribute_union_member_type(member) {
 			return typ
 		}
@@ -1088,7 +1094,7 @@ fn (tc &TypeChecker) comptime_static_enum_decl_value_cases(enum_name u32) []Comp
 fn (tc &TypeChecker) comptime_static_enum_decl_value_cases_resolving(enum_name u32, stop_at string, mut resolving map[string]bool) []ComptimeStaticValueCase {
 	mut cur_mod := ''
 	if tc.top_level_idx.len > 0 {
-		indexes := tc.top_level_check_decl_indexes()
+		indexes := unsafe { tc.top_level_check_decl_indexes() }
 		if !isnil(indexes) && indexes.enum_decls_complete {
 			decl := indexes.enum_decls[enum_name] or { return []ComptimeStaticValueCase{} }
 			// The indexed declaration has the spelling `enum_name`, so it matches.
@@ -1273,6 +1279,16 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 			}
 			left := tc.comptime_static_enum_field_value(tc.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
 			right := tc.comptime_static_enum_field_value(tc.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
+			if node.op in [.plus, .minus, .mul] {
+				// Same-typed sized integer operands wrap in their own type, like the
+				// run-time arithmetic, before any widening cast or wider outer operand.
+				left_typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(&node, 0), map[string]Type{})).source_type_id()
+				right_typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(&node, 1), map[string]Type{})).source_type_id()
+				if left_typ == right_typ && comptime_enum_arith_wraps_in_type(left_typ) {
+					result := comptime_enum_infix(node.op, left, right, 0) or { return none }
+					return comptime_enum_integer_cast(result, left_typ)
+				}
+			}
 			typ := if node.op in [.div, .mod, .right_shift, .right_shift_unsigned] {
 				type_expr := if node.op in [.div, .mod] { id } else { tc.a.child(&node, 0) }
 				unalias_type(tc.comptime_enum_local_expr_type(type_expr, map[string]Type{})).source_type_id()
@@ -1456,6 +1472,14 @@ pub fn comptime_enum_integer_cast(value i64, typ_id u32) i64 {
 	return value
 }
 
+// comptime_enum_arith_wraps_in_type reports whether `+`, `-` and `*` on two operands of the
+// sized integer type typ_id wrap in that type at run time (u8/i8/u16/i16/u32/i32).
+// typ_id is a process-wide source-spelling ID.
+pub fn comptime_enum_arith_wraps_in_type(typ_id u32) bool {
+	return typ_id in [flat.source_type_u8, comptime_source_type_byte, flat.source_type_i8,
+		flat.source_type_u16, flat.source_type_i16, flat.source_type_u32, flat.source_type_i32]
+}
+
 // comptime_enum_unsigned_right_shift shifts the bit pattern at the operand's storage width.
 // typ_id is a process-wide source-spelling ID.
 pub fn comptime_enum_unsigned_right_shift(value i64, shift i64, typ_id u32) i64 {
@@ -1544,19 +1568,10 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
 				.bit_not { ~value }
 				else { return none }
 			}
-			// C promotes narrow integer operands for unary arithmetic.
+			// A negation or complement keeps its operand type, so narrow results wrap,
+			// like the C backend's cast of the operation to its own type.
 			typ := unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id()
-			return comptime_enum_integer_cast(result, if typ in [
-				flat.source_type_i8,
-				flat.source_type_u8,
-				comptime_source_type_byte,
-				flat.source_type_i16,
-				flat.source_type_u16,
-			] {
-				flat.source_type_int
-			} else {
-				typ
-			})
+			return comptime_enum_integer_cast(result, typ)
 		}
 		.infix {
 			if node.children_count < 2 {
@@ -2194,11 +2209,10 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		}
 	}
 	node := tc.a.nodes[idx]
-	if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_value',
-		'__v3_comptime_type'] {
+	if node.kind == .paren && node.value in ['__v_comptime', '__v_comptime_value', '__v_comptime_type'] {
 		// Check every source expression normally, including its call arguments and
 		// generic instances, but do not make compile-time calls runtime dependencies.
-		if node.value == '__v3_comptime_value' && node.children_count == 2 {
+		if node.value == '__v_comptime_value' && node.children_count == 2 {
 			tc.check_node(tc.a.child(&node, 0))
 		}
 		if node.children_count > 0 {
@@ -2231,6 +2245,9 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 	if tc.shared_map_autolock_possible() {
 		if tc.lock_depth == 0 {
 			if autolock := tc.shared_map_autolock(id, node) {
+				$if ownership ? {
+					tc.ownership_check_read_lock(autolock.base, autolock.mode)
+				}
 				tc.enter_shared_map_autolock(autolock)
 				shared_map_autolock_key = autolock.key
 			}
@@ -2442,6 +2459,9 @@ fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node)
 		} else if unalias_type(expr_type) is Char {
 			tc.record_error_at(.call_arg_mismatch, 'expression returning type `char` cannot be used in string interpolation directly, print its address or cast it to an integer instead', expr_id, tc.string_interpolation_expr_pos(expr_id))
 		}
+		$if ownership ? {
+			tc.ownership_check_string_interp_part(expr_id)
+		}
 		if part.kind == .directive && part.value == 'string_interp_format' {
 			tc.check_string_interpolation_format(part_id, part, expr_id)
 		}
@@ -2453,7 +2473,7 @@ fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node)
 }
 
 fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node) {
-	if node.kind == .paren && node.value == '__v3_comptime_d' && node.children_count > 0 {
+	if node.kind == .paren && node.value == '__v_comptime_d' && node.children_count > 0 {
 		default_id := tc.a.child(&node, 0)
 		if tc.a.node(default_id).kind !in [.bool_literal, .char_literal, .float_literal,
 			.string_literal, .int_literal] {
@@ -2707,7 +2727,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		if !tc.ownership_aggregate_consumption_deferred(id) {
 			if node.kind == .array_literal {
 				for elem_id in tc.a.children_of(&node) {
-					tc.ownership_consume_expr(elem_id, 'array element', elem_id)
+					tc.ownership_consume_array_literal_element(elem_id)
 				}
 			} else if node.kind == .map_init {
 				for j := 0; j < node.children_count; j += 2 {
@@ -2726,7 +2746,11 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 				tc.ownership_mark_array_append_expr(array_id, tc.a.child(&node, 1), id)
 			}
 		} else if node.kind == .infix && node.op == .arrow && node.children_count >= 2 {
-			tc.ownership_consume_expr(tc.a.child(&node, 1), 'channel send', id)
+			rhs := tc.a.child(&node, 1)
+			if tc.ownership_checks_threads() {
+				tc.ownership_check_thread_expr(rhs, 'channel send')
+			}
+			tc.ownership_consume_expr(rhs, 'channel send', id)
 		}
 	}
 }
@@ -3147,7 +3171,8 @@ fn (mut tc TypeChecker) check_map_literal_element_types(id flat.NodeId, node fla
 			expected_value = declared_map.value_type
 		}
 	} else if expected := tc.expected_context_for_expr(id) {
-		if expected_map := map_type_from_receiver(expected) {
+		context_type := contextual_payload_type(expected) or { expected }
+		if expected_map := map_type_from_receiver(context_type) {
 			expected_key = expected_map.key_type
 			expected_value = expected_map.value_type
 		}
@@ -3222,11 +3247,15 @@ fn (mut tc TypeChecker) check_map_literal_slot_type(value_id flat.NodeId, expect
 }
 
 fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules[tc.cur_module] {
+		tc.check_isolated_spawn(id, node)
+	}
+
 	child_id := tc.first_child_id(node) or { return }
 	child := tc.a.node(child_id)
 	if child.kind == .or_expr && child.children_count >= 2 {
 		call_id := tc.a.child(child, 0)
-		if call := tc.node_of_kind(call_id, .call) {
+		if tc.node_of_kind(call_id, .call) != none {
 			tc.check_node(child_id)
 			fallback_id := tc.a.child(child, 1)
 			tc.record_error_at(.call_arg_mismatch, 'option handling cannot be done in `spawn` call. Do it when calling `.wait()`', child_id, tc.or_block_operator_pos(call_id, fallback_id))
@@ -3261,6 +3290,11 @@ fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
 					tc.record_error_at(.call_arg_mismatch, 'function in `spawn` statement cannot contain mutable non-reference arguments', arg_id, arg.pos)
 				}
 			}
+		}
+	}
+	$if ownership ? {
+		if child.kind == .call && tc.ownership_checks_threads() {
+			tc.ownership_check_spawn(child_id, *child)
 		}
 	}
 	tc.check_node(child_id)
@@ -3540,7 +3574,7 @@ fn (tc &TypeChecker) known_numeric_const_initializer(id flat.NodeId, typ Type) b
 	}
 	if elem !is Primitive || elem.props.has(.boolean)
 		|| (!elem.props.has(.integer) && !elem.props.has(.float))
-		|| (elem.size !in [u8(8), 16, 32, 64] && elem.size != 0) {
+		|| (elem.size !in [u16(8), 16, 32, 64] && elem.size != 0) {
 		return false
 	}
 	name_id := elem.source_type_id()
@@ -4062,7 +4096,7 @@ fn (mut tc TypeChecker) assert_side_effect(id flat.NodeId, certain_only bool) ?(
 					recv_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(fn_node, 0)))
 					if (recv_type is Array && checker_builtin_array_method_mutates(fn_node.value))
 						|| (recv_type is Map
-							&& fn_node.value in ['clear', 'delete', 'move', 'reserve']) {
+							&& fn_node.value in ['clear', 'delete', 'move', 'reserve', 'try_put']) {
 						return id, 'a call that modifies its receiver'
 					}
 				}
@@ -4311,6 +4345,7 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 	mut letters := []u8{}
 	mut paren_depth := 0
 	mut invalid_idx := -1
+	mut plus_pos := -1
 	for i, ch in fmt {
 		if ch == `(` {
 			paren_depth++
@@ -4326,6 +4361,9 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 		}
 		if paren_depth > 0 {
 			continue
+		}
+		if ch == `+` {
+			plus_pos = i
 		}
 		if (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) {
 			letters << ch
@@ -4357,6 +4395,17 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 	}
 	spec := letters[0]
 	spec_pos := token.new_span(node.pos.id, node.pos.end - 1, node.pos.end)
+	if plus_pos >= 0 && spec in [`b`, `o`, `x`, `X`] {
+		plus_span := token.new_span(node.pos.id, node.pos.offset + plus_pos, node.pos.offset +
+			plus_pos + 1)
+		base := match spec {
+			`b` { 'binary' }
+			`o` { 'octal' }
+			else { 'hexadecimal' }
+		}
+		tc.record_error_at(.call_arg_mismatch, '${base} interpolation does not support the `+` sign flag', id, plus_span)
+		return
+	}
 	known := spec in [`d`, `u`, `x`, `X`, `o`, `b`, `c`, `s`, `S`, `e`, `E`, `f`, `F`, `g`, `G`,
 		`r`, `R`, `p`]
 	if !known {
@@ -4425,6 +4474,13 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 		tc.record_error_at(.assignment_mismatch, 'unexpected `&`, expecting expression', id, node.pos)
 		return
 	}
+	if node.op == .amp && child.kind == .index && child.children_count > 0 {
+		base := unalias_type(tc.resolve_type(tc.a.child(child, 0)))
+		if base is ArrayFixed && base.is_packed {
+			tc.record_error_at(.assignment_mismatch, 'cannot take the address of a bit-packed array element', id, node.pos)
+			return
+		}
+	}
 	if node.op == .amp && child.kind == .nil_literal {
 		tc.record_error_at(.assignment_mismatch, 'invalid operation: cannot take address of nil', id, tc.address_operator_pos(id))
 		return
@@ -4452,6 +4508,11 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	tc.check_node(child_id)
+	$if ownership ? {
+		if node.op == .amp && child.kind == .struct_init {
+			tc.ownership_clone_heap_literal_param_fields(child_id)
+		}
+	}
 	child_type := unalias_type(tc.resolve_type(child_id))
 	if child_type is Unknown {
 		return
@@ -4537,13 +4598,21 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'cannot deference a `nil` pointer', child_id, child.pos)
 			return
 		}
-		if tc.pointer_diagnostic_binding_type_id(child_id, child_type) == flat.source_type_nil {
+		if tc.pointer_diagnostic_binding_type_id(child_id, child_type) == flat.source_type_nil
+			|| tc.expr_is_null_pointer_value(child_id) {
 			tc.record_error_at(.assignment_mismatch, 'cannot deference a `nil` pointer', id, tc.node_value_diagnostic_pos(child_id))
 			return
 		}
 		if unalias_type(child_type.base_type) is Void {
 			tc.record_error_at(.assignment_mismatch, 'cannot dereference to void', id, tc.prefix_operator_pos(id, '*'))
 			return
+		}
+		// A none check can narrow ?&T after *p cached the option wrapper.
+		// Ordinary dereferences must retain their resolved pointer depth.
+		if declared := tc.declared_smartcast_receiver_type(tc.unwrap_paren_expr_id(child_id)) {
+			if unalias_type(declared) is OptionType {
+				tc.register_synth_type(id, *child_type.base_type)
+			}
 		}
 	}
 	if node.op == .mul && child_type is OptionType {
@@ -4967,10 +5036,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		&& target is Primitive && !target.props.has(.boolean)
 		&& !tc.node_is_from_translated_file(node) {
 		canonical_numeric_target := if target.props.has(.integer) {
-			target.size in [u8(8), 16, 32, 64]
+			target.size in [u16(8), 16, 32, 64]
 				|| (target.size == 0 && !target.props.has(.unsigned))
 		} else {
-			target.props.has(.float) && target.size in [u8(32), 64]
+			target.props.has(.float) && target.size in [u16(32), 64]
 		}
 		if canonical_numeric_target && target.source_type_id() == node.source_value_id()
 			&& node.source_value_id() !in tc.sum_generic_params && node.source_value_id() !in tc.interface_generic_params {
@@ -5074,6 +5143,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	actual := tc.resolve_type(child_id)
+	if actual is ArrayFixed && actual.is_packed && (target is Array || target is ArrayFixed) {
+		tc.record_error(.assignment_mismatch, 'cannot cast a bit-packed array to an ordinary array', id)
+		return
+	}
 	if actual is Void {
 		tc.record_error_at(.assignment_mismatch, 'expression does not return a value so it cannot be cast', child_id, tc.a.nodes[int(child_id)].pos)
 		return
@@ -5217,9 +5290,18 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		}
 		target_name := flat.source_type_name(target_name_id)
 		target_base := unalias_type(target_pointer.base_type)
-		if target_base is SumType && !fn_param_is_voidptr_type(actual)
-			&& tc.sum_type_contains_variant(target_base, unalias_type(actual)) {
-			return
+		if target_base is SumType && !fn_param_is_voidptr_type(actual) {
+			actual_base := unalias_type(actual)
+			// &Sum(value) would point to a copy when value is already a Sum.
+			// A distinct sum can itself be a variant of the target.
+			if actual_base is SumType && actual_base.name_id == target_base.name_id
+				&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id) {
+				tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target.name()}`', id, node.pos)
+				return
+			}
+			if tc.sum_type_contains_variant(target_base, actual_base) {
+				return
+			}
 		}
 		alias_name_id := flat.source_type_syntax(target_name_id).pointer_raw_base()
 		alias_target_id := tc.type_aliases.type_id(alias_name_id) or {
@@ -5263,6 +5345,22 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 					'cannot cast a number to `${target_name}` outside `unsafe`'
 				}
 				tc.record_error_at(.assignment_mismatch, message, id, node.pos)
+				return
+			}
+		}
+		if !fn_param_is_voidptr_type(target)
+			&& target_name_id !in [flat.source_type_byteptr, flat.source_type_charptr]
+			&& !tc.translated_files[tc.cur_file]
+			&& !tc.cur_file.ends_with('.c.v') {
+			if tc.cast_operand_is_null_pointer(child_id) && tc.unsafe_depth == 0
+				&& !tc.expr_is_inside_unsafe_block(id)
+				&& !tc.expr_is_explicit_unsafe_value(child_id) {
+				kind := if struct_type_from_type(target_base) != none {
+					'a struct pointer'
+				} else {
+					'a pointer'
+				}
+				tc.record_error_at(.assignment_mismatch, 'cannot null cast ${kind}, use ${target_name}(unsafe { nil })', id, tc.cast_expression_diagnostic_pos(node, target_name))
 				return
 			}
 		}
@@ -5313,6 +5411,12 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	}
 	clean_target := unalias_type(target)
 	clean_actual := unalias_type(actual)
+	if (clean_target is Primitive && clean_target.size > 64 && clean_target.is_custom_integer()
+		&& clean_actual.is_float()) || (clean_actual is Primitive && clean_actual.size > 64
+		&& clean_actual.is_custom_integer() && clean_target.is_float()) {
+		tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target.name()}`: floating-point conversions for custom integers wider than 64 bits are unsupported', id, node.pos)
+		return
+	}
 	if clean_actual is Map && clean_target is Pointer {
 		tc.record_error_at(.assignment_mismatch, 'cannot cast map `${actual.name()}` to `${target.name()}`', id, node.pos)
 		return
@@ -5679,6 +5783,56 @@ fn (tc &TypeChecker) container_cast_reinterprets_elems(child_id flat.NodeId, act
 	return !tc.type_compatible(clean_actual, clean_target)
 }
 
+// check_embedded_interface_method_conflicts validates all declarations that supply
+// a method, before method lookup collapses them to a single name.
+fn (mut tc TypeChecker) check_embedded_interface_method_conflicts(id flat.NodeId, node flat.Node, iface_id u32) {
+	if tc.interface_embeds.type_ids(iface_id) == none {
+		return
+	}
+	mut pending := [iface_id]
+	mut seen := map[u32]bool{}
+	mut owners := map[string]u32{}
+	for pending.len > 0 {
+		candidate := pending.pop()
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		metadata := tc.interface_metadata_name(candidate)
+		for method in tc.interface_abstract_methods[metadata] or { []string{} } {
+			if owner := owners[method] {
+				if !tc.embedded_interface_method_signatures_match(owner, candidate, method) {
+					tc.record_error_at(.duplicate_decl, 'interface `${node.value}` has conflicting signatures for embedded method `${method}`', id, tc.source_line_declaration_pos(id))
+					return
+				}
+			} else {
+				owners[method] = candidate
+			}
+		}
+		pending << (tc.interface_embeds.type_ids(metadata) or { []u32{} })
+	}
+}
+
+fn (tc &TypeChecker) embedded_interface_method_signatures_match(left u32, right u32, method string) bool {
+	left_key := tc.interface_method_signature_key(left, method) or { return true }
+	right_key := tc.interface_method_signature_key(right, method) or { return true }
+	left_params, left_ret := tc.specialized_interface_method_signature(left, left_key)
+	right_params, right_ret := tc.specialized_interface_method_signature(right, right_key)
+	if left_params.len != right_params.len
+		|| (tc.fn_variadic[left_key] or { false }) != (tc.fn_variadic[right_key] or { false })
+		|| (tc.declaration_param_mutability[left_key] or { []bool{} }) != (tc.declaration_param_mutability[right_key] or { []bool{} })
+		|| (tc.fn_shared_params[left_key] or { []bool{} }) != (tc.fn_shared_params[right_key] or { []bool{} })
+		|| !semantic_types_equal(unalias_type(left_ret), unalias_type(right_ret)) {
+		return false
+	}
+	for i in 1 .. left_params.len {
+		if !semantic_types_equal(unalias_type(left_params[i]), unalias_type(right_params[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 fn (tc &TypeChecker) interface_embedding_exceeds(iface_name_id u32, depth int, mut path map[u32]bool) bool {
 	if depth > 100 {
 		return true
@@ -6002,6 +6156,10 @@ fn (mut tc TypeChecker) record_interface_implementation_error_with_mut_receiver(
 	expected_name_id := tc.interface_metadata_name(expected.source_type_id())
 	expected_name := flat.source_type_name(expected_name_id)
 	expected_display := expected_name.all_after_last('.')
+	if !tc.spec_interface_accepts(actual_name_id, expected_name_id) {
+		tc.record_error_at(kind, 'specification interface requires an explicit same-file checked implementation', id, pos)
+		return true
+	}
 	mut missing_methods := false
 	for method in tc.interface_abstract_method_names(expected_name_id) {
 		expected_key := tc.interface_method_signature_key(expected_name_id, method) or {
@@ -6179,7 +6337,58 @@ fn (mut tc TypeChecker) warn_invalid_enum_cast(id flat.NodeId, node flat.Node, c
 	}
 }
 
+fn (tc &TypeChecker) cast_null_expr_has_runtime_ident(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value.len > 0 {
+		// `C` in `C.NULL` names a module, not a runtime value.
+		if node.value == 'C' {
+			return false
+		}
+		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(node.value)) {
+			if !tc.binding_owner_is_global(owner) {
+				return true
+			}
+		}
+		return false
+	}
+	for i in 0 .. node.children_count {
+		if tc.cast_null_expr_has_runtime_ident(tc.a.child(node, i)) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (tc &TypeChecker) cast_operand_is_zero(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	// A parameter or local shadowing a same-named global const must not fold
+	// as that const: `offset - 1` with `fn address(offset u64)` is a runtime
+	// address, not the const `offset`. Such operands skip the const folds
+	// below, but a local initialized with a literal zero (`b := 0`) still
+	// counts as a null cast through the source-text fallback.
+	has_runtime_ident := tc.cast_null_expr_has_runtime_ident(id)
+	// Compile-time zero expressions such as `1 - 1` are null too, while a
+	// computed address like `u64(buf) + offset` involves a runtime value and
+	// stays allowed for struct pointer targets.
+	if !has_runtime_ident {
+		if value := tc.const_int_expr(id, tc.cur_module, []) {
+			if value != 0 {
+				return false
+			}
+			// The signed fold ignores integer cast widths and signedness, so
+			// `u64(~u32(0)) + 1` wrongly folds to zero. Only treat the operand
+			// as null when wrapping 64-bit evaluation agrees.
+			if unsigned_value := tc.const_uint_expr(id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
+			return false
+		}
+	}
 	node := tc.checked_node(id) or { return false }
 	if node.kind == .int_literal {
 		return numeric_literal_is_zero(node.value)
@@ -6190,14 +6399,81 @@ fn (tc &TypeChecker) cast_operand_is_zero(id flat.NodeId) bool {
 	if node.kind != .ident || node.value.len == 0 {
 		return false
 	}
-	if value := tc.const_int_value(node.value, []string{}) {
-		return value == 0
+	if !has_runtime_ident {
+		if value := tc.const_int_value(node.value, []string{}) {
+			if value != 0 {
+				return false
+			}
+			// As above, a named const may hold a mistyped nonzero address such as
+			// `u64(~u32(0)) + 1`; confirm with wrapping 64-bit evaluation.
+			if unsigned_value := tc.const_uint_expr(id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
+			return false
+		}
 	}
 	source := tc.source_for_file(node.pos.id) or { return false }
 	end := int_min(int_max(node.pos.offset, 0), source.len)
 	for needle in ['${node.value} := 0', '${node.value} = 0'] {
 		if source[..end].last_index(needle) != none {
 			return true
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) cast_operand_is_null_pointer(id flat.NodeId) bool {
+	value_id := tc.unwrap_paren_expr_id(id)
+	if !tc.valid_node_id(value_id) {
+		return false
+	}
+	// As above, a runtime identifier shadowing a same-named const must not
+	// fold as that const when deciding a null cast.
+	if tc.cast_null_expr_has_runtime_ident(value_id) {
+		return false
+	}
+	value := tc.a.node(value_id)
+	if value.kind == .selector && value.value == 'NULL' && value.children_count == 1 {
+		base := tc.a.child_node(value, 0)
+		if base.kind == .ident && base.value == 'C' {
+			return true
+		}
+	}
+	if value.kind == .cast_expr && value.children_count == 1
+		&& value.source_value_id() == flat.source_type_voidptr {
+		inner_id := tc.unwrap_paren_expr_id(tc.a.child(value, 0))
+		if !tc.valid_node_id(inner_id) {
+			return false
+		}
+		if tc.is_zero_literal(inner_id) {
+			return true
+		}
+		inner := tc.a.node(inner_id)
+		if inner.kind == .selector && inner.value == 'NULL' && inner.children_count == 1 {
+			base := tc.a.child_node(inner, 0)
+			if base.kind == .ident && base.value == 'C' {
+				return true
+			}
+		}
+		if inner.kind == .ident && inner.value.len > 0 {
+			if const_value := tc.const_int_value(inner.value, []string{}) {
+				if const_value != 0 {
+					return false
+				}
+				if unsigned_value := tc.const_uint_expr(inner_id, tc.cur_module, []) {
+					return unsigned_value == 0
+				}
+				return false
+			}
+		}
+		if const_value := tc.const_int_expr(inner_id, tc.cur_module, []) {
+			if const_value != 0 {
+				return false
+			}
+			if unsigned_value := tc.const_uint_expr(inner_id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
+			return false
 		}
 	}
 	return false
@@ -6499,27 +6775,8 @@ fn (mut tc TypeChecker) check_integer_literal_cast_overflow(id flat.NodeId, node
 	is_negative := literal[0] == `-`
 	bit_size := if clean_target.size == 0 { platform_int_bits() } else { int(clean_target.size) }
 	target_name := target.name()
-	radix := integer_literal_radix(magnitude)
-	if bit_size > 64 {
-		// strconv stops at 64 bits, so the digits are compared against the largest
-		// value the type holds. The limit is decimal while the literal may be
-		// written in any base, so the magnitude is converted first: comparing the
-		// source text by length let `0x100000000000000000000000000000000` (2^128)
-		// through and rejected a valid 65-bit binary literal.
-		// The negative limit is the magnitude of the minimum, because that is the
-		// one value whose positive counterpart does not exist.
-		limit := if clean_target.props.has(.unsigned) {
-			'340282366920938463463374607431768211455'
-		} else if is_negative {
-			'170141183460469231731687303715884105728'
-		} else {
-			'170141183460469231731687303715884105727'
-		}
-		digits := decimal_magnitude_of_base(magnitude, radix) or {
-			tc.record_error_at(.assignment_mismatch, 'value `${literal}` overflows `${target_name}`', id, node.pos)
-			return
-		}
-		if decimal_magnitude_exceeds(digits, limit) {
+	if bit_size > 64 || is_custom_integer(clean_target) {
+		if util.integer_bits(literal, bit_size, !clean_target.props.has(.unsigned)) == none {
 			tc.record_error_at(.assignment_mismatch, 'value `${literal}` overflows `${target_name}`', id, node.pos)
 		}
 		return
@@ -6546,99 +6803,11 @@ fn (mut tc TypeChecker) check_integer_literal_cast_overflow(id flat.NodeId, node
 	}
 }
 
-// integer_literal_radix returns the base a magnitude is written in. The sign has
-// already been stripped by the caller.
-fn integer_literal_radix(magnitude string) int {
-	if magnitude.len >= 2 && magnitude[0] == `0` {
-		match magnitude[1] {
-			`x`, `X` { return 16 }
-			`o`, `O` { return 8 }
-			`b`, `B` { return 2 }
-			else {}
-		}
-	}
-	return 10
-}
-
-// decimal_magnitude_of_base renders a magnitude written in `radix` as decimal
-// digits, so a decimal limit can be compared with it whatever base the source
-// used. strconv parses 64 bits at most and this exists for the widths above
-// that, so the conversion is a digit at a time and needs no wide arithmetic. A
-// value with more digits than a 128-bit one has cannot fit the target either,
-// and none comes back for it.
-fn decimal_magnitude_of_base(magnitude string, radix int) ?string {
-	start := if radix != 10 && magnitude.len >= 2 { 2 } else { 0 }
-	digits := magnitude[start..]
-	if digits.len == 0 {
-		return none
-	}
-	// One byte per decimal digit, least significant first. 128 bits need 39
-	// digits; the room above that is for a value too large to be a concern here.
-	mut out := []u8{len: 48, init: 0}
-	mut out_len := 0
-	for ch in digits {
-		digit := if ch >= `0` && ch <= `9` {
-			int(ch - `0`)
-		} else if ch >= `a` && ch <= `f` {
-			int(ch - `a`) + 10
-		} else if ch >= `A` && ch <= `F` {
-			int(ch - `A`) + 10
-		} else {
-			return none
-		}
-		if digit >= radix {
-			return none
-		}
-		mut carry := digit
-		for i in 0 .. out_len {
-			scaled := int(out[i]) * radix + carry
-			out[i] = u8(scaled % 10)
-			carry = scaled / 10
-		}
-		for carry > 0 {
-			if out_len >= out.len {
-				return none
-			}
-			out[out_len] = u8(carry % 10)
-			carry /= 10
-			out_len++
-		}
-	}
-	if out_len == 0 {
-		return '0'
-	}
-	mut text := []u8{len: out_len}
-	for i in 0 .. out_len {
-		text[out_len - 1 - i] = out[i] + `0`
-	}
-	return text.bytestr()
-}
-
-// Compares a literal's digits against a limit too large for u64. Leading zeros go
-// first, then the shorter number is the smaller one, and equal lengths compare
-// digit by digit through the string ordering.
-fn decimal_magnitude_exceeds(magnitude string, limit string) bool {
-	mut start := 0
-	for start < magnitude.len && magnitude[start] == `0` {
-		start++
-	}
-	digits := magnitude[start..]
-	mut limit_start := 0
-	for limit_start < limit.len && limit[limit_start] == `0` {
-		limit_start++
-	}
-	trimmed := limit[limit_start..]
-	if digits.len != trimmed.len {
-		return digits.len > trimmed.len
-	}
-	return digits > trimmed
-}
-
 fn (tc &TypeChecker) integer_literal_source(id flat.NodeId) ?string {
 	node := *(tc.checked_node(id) or { return none })
 	if node.kind == .int_literal {
 		text := tc.source_text_for_node(id)
-		return if text.len > 0 { text } else { node.value }
+		return if text.len > 0 && !text.starts_with('bitsof') { text } else { node.value }
 	}
 	if node.kind == .prefix && node.op in [.plus, .minus] && node.children_count == 1 {
 		if tc.a.nodes[int(tc.a.child(&node, 0))].kind == .int_literal {
@@ -6707,7 +6876,10 @@ fn (mut tc TypeChecker) check_untyped_integer_literal_overflow(id flat.NodeId) {
 
 fn (tc &TypeChecker) implicit_int_literal_overflows(id flat.NodeId) bool {
 	literal := tc.integer_literal_source(id) or { return false }
-	return integer_literal_exceeds(literal.replace('_', ''), 32, 2_147_483_647, 2_147_483_648, false)
+	// Translated files retain the 32-bit C int range.
+	bits := if tc.node_is_in_translated_file(id) { 32 } else { platform_int_bits() }
+	limit := u64(1) << u64(bits - 1)
+	return integer_literal_exceeds(literal.replace('_', ''), bits, limit - 1, limit, false)
 }
 
 struct IntegerTypeRange {
@@ -6751,6 +6923,10 @@ fn integer_type_range(typ Type) ?IntegerTypeRange {
 }
 
 fn (mut tc TypeChecker) warn_if_integer_literal_outside_known_type_range(id flat.NodeId, expected Type, warning_pos token.Pos) {
+	if is_custom_integer(expected) {
+		tc.check_integer_literal_cast_overflow(id, tc.a.nodes[int(id)], id, expected)
+		return
+	}
 	if expected is Alias {
 		return
 	}
@@ -6951,6 +7127,8 @@ fn (mut tc TypeChecker) check_as_expr(id flat.NodeId, node flat.Node) {
 			declared_type = tc.cur_scope.lookup_id(child.name_id()) or { Type(Unknown{}) }
 		} else if child.kind == .selector {
 			declared_type = tc.selector_declared_value_type(*child) or { Type(Unknown{}) }
+		} else if child.kind in [.index, .paren] {
+			declared_type = tc.declared_receiver_expr_type(child_id) or { Type(Unknown{}) }
 		}
 		declared_type = unalias_type(unwrap_pointer(declared_type))
 		if declared_type is SumType || declared_type is Interface {
@@ -6959,7 +7137,8 @@ fn (mut tc TypeChecker) check_as_expr(id flat.NodeId, node flat.Node) {
 	}
 	if clean_child !is SumType && clean_child !is Interface {
 		target := unalias_type(tc.parse_type(node.source_value_id()))
-		if clean_child.source_type_id() == target.source_type_id() {
+		// A no-op cast must preserve pointer indirection as well as the value type.
+		if unalias_type(as_child_type).source_type_id() == target.source_type_id() {
 			return
 		}
 		suffix := if target is SumType {
@@ -7442,7 +7621,7 @@ fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
 		tc.meta_comptime_branches[int(id)] = -1
 	}
 	metadata := node.generic_params()
-	if metadata.len > 0 && metadata[0] == '__v3_comptime_match' {
+	if metadata.len > 0 && metadata[0] == '__v_comptime_match' {
 		if tc.check_comptime_match_diagnostics(id, node) {
 			return
 		}
@@ -7587,7 +7766,7 @@ fn comptime_cond_has_type_metadata(cond string) bool {
 
 fn (mut tc TypeChecker) check_comptime_match_diagnostics(id flat.NodeId, node flat.Node) bool {
 	metadata := node.generic_params()
-	if metadata.len < 7 || metadata[0] != '__v3_comptime_match' {
+	if metadata.len < 7 || metadata[0] != '__v_comptime_match' {
 		return false
 	}
 	subject := metadata[1]
@@ -8260,10 +8439,50 @@ fn comptime_condition_scalar_value(raw string) ?string {
 	return none
 }
 
+// comptime_condition_type_operand resolves a type parameter's immediate pointee.
+// It returns none while the operand is still unknown, and 0 when a known type has
+// no pointee (it is not a pointer), so that the comparison is false.
+fn (tc &TypeChecker) comptime_condition_type_operand(id u32) ?u32 {
+	clean := trimmed_source_type_id(id)
+	name := flat.source_type_name(clean)
+	suffix := '.pointee_type'
+	if !name.ends_with(suffix) {
+		return tc.instance_type_text(clean)
+	}
+	base := tc.comptime_condition_type_operand(flat.source_type_id(name[..name.len - suffix.len]))?
+	if base == 0 {
+		return u32(0)
+	}
+	if flat.source_type_syntax(base).bare_generic() && !tc.type_name_known(base) {
+		return none
+	}
+	mut pointee := unalias_type(tc.parse_type(base))
+	if pointee is Unknown {
+		return none
+	}
+	if pointee is OptionType {
+		pointee = unalias_type(pointee.base_type)
+	}
+	if pointee is Pointer {
+		return pointee.base_type.source_type_id()
+	}
+	return u32(0)
+}
+
+fn comptime_is_pointee_operand(id u32) bool {
+	return flat.source_type_name(trimmed_source_type_id(id)).ends_with('.pointee_type')
+}
+
 // comptime_type_matches decides `actual is expected` in a `$if` for the spellings
 // of its two sides; `expected` can be a type group such as `$int`.
 fn (tc &TypeChecker) comptime_type_matches(actual_source_id u32, expected_source_id u32) ?bool {
-	mut actual_id := tc.instance_type_text(trimmed_source_type_id(actual_source_id))
+	mut actual_id := tc.comptime_condition_type_operand(actual_source_id) or { return none }
+	clean_expected := tc.comptime_condition_type_operand(expected_source_id) or { return none }
+	// A known type without a pointee never matches a `.pointee_type` operand.
+	if (actual_id == 0 && comptime_is_pointee_operand(actual_source_id))
+		|| (clean_expected == 0 && comptime_is_pointee_operand(expected_source_id)) {
+		return false
+	}
 	// The left side can also name a value: smartcasts and scopes are keyed by text.
 	actual_symbol := flat.source_type_name(actual_id)
 	if smartcast := tc.smartcasts[actual_symbol] {
@@ -8274,7 +8493,6 @@ fn (tc &TypeChecker) comptime_type_matches(actual_source_id u32, expected_source
 		}
 		actual_id = semantic_type.source_type_id()
 	}
-	clean_expected := trimmed_source_type_id(expected_source_id)
 	if actual_id == 0 || clean_expected == 0
 		|| (flat.source_type_syntax(actual_id).bare_generic() && !tc.type_name_known(actual_id)) {
 		return none
@@ -8507,6 +8725,14 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 		|| (rhs_node.kind == .paren && tc.branch_tail_is_none_literal(rhs_id))
 	mut lhs_type := tc.infix_read_type(lhs_id)
 	mut rhs_type := tc.infix_read_type(rhs_id)
+	if node.op in [.plus, .minus, .mul, .div, .mod, .xor, .amp, .pipe, .eq, .ne, .lt, .gt, .le,
+		.ge] {
+		if is_custom_integer(lhs_type) && rhs_node.kind in [.int_literal, .prefix, .paren] {
+			tc.check_integer_literal_cast_overflow(rhs_id, *rhs_node, rhs_id, lhs_type)
+		} else if is_custom_integer(rhs_type) && lhs_node.kind in [.int_literal, .prefix, .paren] {
+			tc.check_integer_literal_cast_overflow(lhs_id, *lhs_node, lhs_id, rhs_type)
+		}
+	}
 	if node.op in [.eq, .ne] {
 		lhs_type = enum_comparison_read_type(lhs_type, rhs_node, rhs_type)
 		rhs_type = enum_comparison_read_type(rhs_type, lhs_node, lhs_type)
@@ -8542,6 +8768,9 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	}
 	if info := tc.c_struct_infix_operator_call_info(node.op, lhs_type) {
 		tc.remember_resolved_call(id, info.name)
+	}
+	$if ownership ? {
+		tc.ownership_after_operator_infix(lhs_id, rhs_id, node.op, lhs_type)
 	}
 	if (lhs_type is Void && tc.expr_subtree_has_undefined_variable_error(lhs_id))
 		|| (rhs_type is Void && tc.expr_subtree_has_undefined_variable_error(rhs_id)) {
@@ -8654,6 +8883,10 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			&& tc.type_compatible(raw_rhs_type, lhs_type) {
 			rhs_type = raw_rhs_type
 		}
+	}
+	if tc.distinct_mismatch(lhs_type, rhs_type) {
+		tc.record_error_at(.assignment_mismatch, 'cannot mix `${lhs_type.name()}` and `${rhs_type.name()}` without explicit conversion', id, node.pos)
+		return
 	}
 	lhs_clean := unalias_type(lhs_type)
 	rhs_clean := unalias_type(rhs_type)
@@ -8773,7 +9006,7 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	}
 	if pointer_arithmetic {
 		if tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file] {
-			tc.record_warning_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', id, node.pos)
+			tc.record_error_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', id, node.pos)
 		}
 		return
 	}
@@ -10489,7 +10722,7 @@ fn (mut tc TypeChecker) warn_uninitialized_array(id flat.NodeId, node flat.Node,
 	} else {
 		'arrays of ${category} need to be initialized right away, therefore `len:` cannot be used (unless inside `unsafe`, or if you also use `init:`)'
 	}
-	tc.record_warning_at(.assignment_mismatch, message, id, pos)
+	tc.record_error_at(.assignment_mismatch, message, id, pos)
 }
 
 fn (tc &TypeChecker) node_is_from_translated_file(node flat.Node) bool {
@@ -10523,7 +10756,14 @@ fn (tc &TypeChecker) array_uninitialized_element_category(typ Type, mut seen map
 		SumType {
 			'sumtypes'
 		}
-		Array, ArrayFixed {
+		FnType {
+			'functions'
+		}
+		Array {
+			// A zero dynamic array is a valid empty array, not a nil pointer.
+			''
+		}
+		ArrayFixed {
 			tc.array_uninitialized_element_category(typ.elem_type, mut seen)
 		}
 		Map {
@@ -10648,6 +10888,10 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	}
 	fallback_id := tc.a.child(&node, 1)
 	outer_expected := tc.expected_context_for_expr(id) or { builtin_void_type }
+	mut or_scope_slot_mark := 0
+	$if ownership ? {
+		or_scope_slot_mark = tc.ownership_scope_slot_mark()
+	}
 	tc.push_scope()
 	if tc.has_ierror_interface() && (tc.failure_has_error(inner_id)
 		|| int(id) == tc.channel_send_or_expr_id) {
@@ -10668,6 +10912,9 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	tc.expected_expr_id = saved_expected_expr_id
 	tc.expected_expr_type = saved_expected_expr_type
 	tc.pop_scope()
+	$if ownership ? {
+		tc.ownership_record_or_body_scope_slots(fallback_id, or_scope_slot_mark)
+	}
 	mut unsafe_alias_paths := [unsafe_alias_success]
 	mut pointer_alias_paths := [
 		snapshot_pointer_binding_value_keys(pointer_alias_success),
@@ -10855,10 +11102,10 @@ fn (mut tc TypeChecker) check_option_propagation(id flat.NodeId, source_id flat.
 	}
 	if source.kind == .ident {
 		// A narrowing that V 0.5.2 did not have keeps the declared Option rules.
-		mut is_v3_only_unwrap := false
+		mut is_v_only_unwrap := false
 		if smart_type := tc.smartcast_type(source_id) {
-			is_v3_only_unwrap = !tc.is_legacy_redundant_option_unwrap(source_id, *source)
-			if !is_v3_only_unwrap {
+			is_v_only_unwrap = !tc.is_legacy_redundant_option_unwrap(source_id, *source)
+			if !is_v_only_unwrap {
 				parent_id := tc.direct_parent_id(id)
 				if tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .return_stmt
 					&& clean_return_type is OptionType {
@@ -10871,7 +11118,7 @@ fn (mut tc TypeChecker) check_option_propagation(id flat.NodeId, source_id flat.
 				return
 			}
 		}
-		if clean_source_type is OptionType || is_v3_only_unwrap {
+		if clean_source_type is OptionType || is_v_only_unwrap {
 			parent_id := tc.direct_parent_id(id)
 			if tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .return_stmt
 				&& clean_return_type !is OptionType && !main_allows_propagation {
@@ -11685,6 +11932,7 @@ fn (mut tc TypeChecker) check_sql_expr(id flat.NodeId, node flat.Node) {
 	}
 	tokens := node.value.split(' ')
 	tc.check_sql_orm_constraints(id, node, tokens)
+	tc.check_sql_orm_database_schema(id, node, tokens)
 	if tokens.len > 0 && tokens[0] == 'dynamic'
 		&& tc.check_dynamic_sql_query_data_fields(id, tokens) {
 		return
@@ -11778,6 +12026,401 @@ fn (mut tc TypeChecker) check_sql_orm_constraints(id flat.NodeId, node flat.Node
 		}
 		if field_count == 0 {
 			tc.record_error_at(.assignment_mismatch, 'ORM: select: empty fields in `${table_name}`', id, tc.sql_expr_text_pos(node, ' ${table_name}', 1, table_name.len))
+		}
+	}
+}
+
+// SqlOrmSchemaValueKind is the family of a V field type, for comparing it with
+// the columns of a database schema snapshot.
+enum SqlOrmSchemaValueKind {
+	integer
+	float
+	boolean
+	string
+	time
+	enum
+	array
+	struct_
+	unknown
+}
+
+// SqlOrmSchemaField is one ORM model field and the database column it maps to.
+struct SqlOrmSchemaField {
+	field_name  string
+	column_name string
+	typ         Type
+	is_option   bool
+	// is_plain is set for scalar columns; relation and foreign key fields are
+	// mapped differently and only checked for the column's existence.
+	is_plain bool
+}
+
+// SqlOrmSchemaFieldRef is a field name used by a statement. is_read is set when
+// the value is selected into the result struct, where a NULL can be dropped.
+struct SqlOrmSchemaFieldRef {
+	name    string
+	is_read bool
+}
+
+// check_sql_orm_database_schema compares a statement with the database schema
+// snapshot given by `-orm-schema`: its table and columns must exist, a nullable
+// column should be an option field, and column and V types should agree.
+fn (mut tc TypeChecker) check_sql_orm_database_schema(id flat.NodeId, node flat.Node, tokens []string) {
+	snapshot := tc.orm_schema or { return }
+	if tokens.len == 0 || tokens[0] == 'dynamic' {
+		// A dynamic statement carries its table and fields in a QueryData variable.
+		return
+	}
+	for table_name in sql_orm_table_names(tokens) {
+		creates := sql_orm_schema_statement_has(tokens, table_name, 'create')
+		if sql_orm_schema_statement_has(tokens, table_name, 'drop') {
+			continue
+		}
+		db_table_name := tc.sql_orm_schema_table_name(table_name)
+		table := snapshot.table(db_table_name) or {
+			if !creates {
+				tc.record_sql_error_at(.unknown_field,
+					'ORM: table `${db_table_name}` does not exist in the database schema',
+					id, tc.sql_expr_text_pos(node, ' ${table_name}', 1, table_name.len))
+			}
+			continue
+		}
+		fields := tc.sql_orm_schema_fields(table_name)
+		mut known := []string{cap: fields.len}
+		mut by_name := map[string]SqlOrmSchemaField{}
+		for field in fields {
+			known << field.field_name
+			if field.field_name !in by_name {
+				by_name[field.field_name] = field
+			}
+			if field.column_name !in by_name {
+				by_name[field.column_name] = field
+			}
+		}
+		refs := if creates {
+			// `create table` does nothing when the table already exists, so every
+			// model field must already be a column, or the table has drifted.
+			known.map(SqlOrmSchemaFieldRef{ name: it, is_read: true })
+		} else {
+			sql_orm_schema_field_refs(tokens, known)
+		}
+		for reference in refs {
+			field := by_name[reference.name] or { continue }
+			column := table.column(field.column_name) or {
+				tc.record_sql_error_at(.unknown_field,
+					'ORM: column `${db_table_name}.${field.column_name}` (field `${field.field_name}`) does not exist in the database schema',
+					id, tc.sql_expr_text_pos(node, ' ${reference.name} ', 1, reference.name.len))
+				continue
+			}
+			if !field.is_plain {
+				continue
+			}
+			if reference.is_read && column.nullable && !field.is_option {
+				tc.record_warning_at(.condition_mismatch,
+					'ORM: column `${db_table_name}.${column.name}` is nullable, but `${field.field_name}` is not an option; a NULL value is dropped and keeps its zero value',
+					id, tc.sql_expr_text_pos(node, ' ${reference.name} ', 1, reference.name.len))
+			}
+			tc.check_sql_orm_schema_column_type(id, node, reference, field, column, snapshot.dialect)
+		}
+	}
+}
+
+// sql_orm_schema_statement_has reports whether tokens contain
+// `<keyword> table <table_name>`.
+fn sql_orm_schema_statement_has(tokens []string, table_name string, keyword string) bool {
+	for i := 0; i + 2 < tokens.len; i++ {
+		if tokens[i] != keyword || tokens[i + 1] != 'table' {
+			continue
+		}
+		name, _ := sql_checker_table_type_token_from(tokens, i + 2) or { continue }
+		if name == table_name {
+			return true
+		}
+	}
+	return false
+}
+
+// sql_orm_schema_table_name returns the database table name of an ORM model,
+// following `@[table]` and the runtime's lowercase unqualified default.
+fn (tc &TypeChecker) sql_orm_schema_table_name(table_name string) string {
+	table_name_id := flat.source_type_id(table_name)
+	decl_id := tc.source_struct_decl_id_for_name(table_name_id) or {
+		return table_name.to_lower()
+	}
+	if name := tc.declaration_attribute_value(decl_id, 'table') {
+		return name
+	}
+	return flat.source_type_name(flat.source_type_syntax(table_name_id).unqualified()).to_lower()
+}
+
+// sql_orm_schema_fields returns the model fields that are stored as columns.
+fn (tc &TypeChecker) sql_orm_schema_fields(table_name string) []SqlOrmSchemaField {
+	mut fields := []SqlOrmSchemaField{}
+	decl := tc.source_struct_decl_for_name(flat.source_type_id(table_name)) or { return fields }
+	for i in 0 .. decl.children_count {
+		field := tc.a.child_node(&decl, i)
+		if field.kind != .field_decl || orm_field_is_skipped(field) {
+			continue
+		}
+		info := sql_orm_field_type_info(field.typ)
+		if info.is_array || sql_orm_field_is_embedded(field) {
+			// Arrays are stored as relations, and embedded fields flatten into
+			// the table under names this check does not reconstruct.
+			continue
+		}
+		parsed := tc.parse_type(field.typ)
+		clean := unalias_type(parsed)
+		mut field_typ := parsed
+		mut is_option := false
+		if clean is OptionType {
+			is_option = true
+			field_typ = clean.base_type
+		}
+		// A sub-struct field stores the child's primary key in a column named
+		// after the field itself (or its `@[sql: 'name']` override).
+		column_name := sql_orm_schema_field_column_name(field)
+		if tc.sql_orm_field_is_sub_struct(info.base_name) {
+			fields << SqlOrmSchemaField{
+				field_name:  field.value
+				column_name: column_name
+				typ:         field_typ
+				is_option:   is_option
+			}
+			continue
+		}
+		fields << SqlOrmSchemaField{
+			field_name:  field.value
+			column_name: column_name
+			typ:         field_typ
+			is_option:   is_option
+			is_plain:    true
+		}
+	}
+	return fields
+}
+
+// sql_orm_schema_field_column_name returns the `@[sql: 'name']` override of a
+// field, or its V name.
+fn sql_orm_schema_field_column_name(field flat.Node) string {
+	meta := field.generic_params()
+	if meta.len > 1 {
+		for attr in meta[1..] {
+			if attr.all_before(':').trim_space() != 'sql' || !attr.contains(':') {
+				continue
+			}
+			raw := attr.all_after(':').trim_space()
+			// `@[sql: serial]` sets the SQL type; only a quoted value names the column.
+			if raw.len < 2 || (raw[0] != `'` && raw[0] != `"`) {
+				continue
+			}
+			value := raw.trim('\'"')
+			if value != '' && value != '-' {
+				return value
+			}
+		}
+	}
+	return field.value
+}
+
+// sql_orm_schema_field_refs collects the model field names a statement reads or
+// writes: the select list, comparison left sides, order by, and update targets.
+fn sql_orm_schema_field_refs(tokens []string, known []string) []SqlOrmSchemaFieldRef {
+	mut refs := []SqlOrmSchemaFieldRef{}
+	for i := 0; i < tokens.len; i++ {
+		if tokens[i] != 'select' {
+			continue
+		}
+		mut j := i + 1
+		if j < tokens.len && tokens[j] == 'distinct' {
+			j++
+		}
+		if j < tokens.len && tokens[j] == 'from' {
+			for name in known {
+				refs << SqlOrmSchemaFieldRef{
+					name:    name
+					is_read: true
+				}
+			}
+			break
+		}
+		mut depth := 0
+		for j < tokens.len {
+			tok := tokens[j]
+			if depth == 0 && tok == 'from' {
+				break
+			}
+			if tok in ['(', '[', '{'] {
+				depth++
+			} else if tok in [')', ']', '}'] {
+				depth--
+			} else if tok in known && (j == 0 || tokens[j - 1] != '.')
+				&& (j + 1 >= tokens.len || tokens[j + 1] != '(') {
+				// Inside an aggregate call the value is not assigned to the field.
+				refs << SqlOrmSchemaFieldRef{
+					name:    tok
+					is_read: depth == 0
+				}
+			}
+			j++
+		}
+		break
+	}
+	for i := 0; i + 1 < tokens.len; i++ {
+		if tokens[i + 1] !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is', 'like',
+			'ilike'] {
+			continue
+		}
+		if tokens[i] in known {
+			refs << SqlOrmSchemaFieldRef{
+				name: tokens[i]
+			}
+		}
+	}
+	for i := 0; i + 1 < tokens.len; i++ {
+		if tokens[i] != 'order' || tokens[i + 1] != 'by' {
+			continue
+		}
+		for j := i + 2; j < tokens.len; j++ {
+			tok := tokens[j]
+			if tok in ['limit', 'offset', ';'] {
+				break
+			}
+			if tok in known && (j == 0 || tokens[j - 1] != '.') {
+				refs << SqlOrmSchemaFieldRef{
+					name: tok
+				}
+			}
+		}
+		break
+	}
+	for update_idx := 0; update_idx + 3 < tokens.len; update_idx++ {
+		if tokens[update_idx] != 'update' {
+			continue
+		}
+		_, table_end := sql_checker_table_type_token_from(tokens, update_idx + 1) or { continue }
+		if table_end >= tokens.len || tokens[table_end] != 'set' {
+			continue
+		}
+		mut end := table_end + 1
+		mut depth := 0
+		for end < tokens.len {
+			if depth == 0 && tokens[end] in ['where', ';'] {
+				break
+			}
+			if tokens[end] in ['{', '(', '['] {
+				depth++
+			} else if tokens[end] in ['}', ')', ']'] {
+				depth--
+			}
+			end++
+		}
+		for name in sql_update_assignment_fields(tokens[table_end + 1..end]) {
+			if name in known {
+				refs << SqlOrmSchemaFieldRef{
+					name: name
+				}
+			}
+		}
+	}
+	mut seen := map[string]bool{}
+	mut unique := []SqlOrmSchemaFieldRef{}
+	for reference in refs {
+		key := '${reference.name}\n${int(reference.is_read)}'
+		if key in seen {
+			continue
+		}
+		seen[key] = true
+		unique << reference
+	}
+	return unique
+}
+
+// check_sql_orm_schema_column_type warns when a column's database type cannot
+// represent the V field type that the ORM maps it to.
+fn (mut tc TypeChecker) check_sql_orm_schema_column_type(id flat.NodeId, node flat.Node, reference SqlOrmSchemaFieldRef, field SqlOrmSchemaField, column orm_schema.Column, dialect orm_schema.Dialect) {
+	column_kind := orm_schema.classify(dialect, column.sql_type)
+	if column_kind == .unknown {
+		return
+	}
+	value_kind := sql_orm_schema_value_kind(field.typ)
+	if value_kind == .unknown || sql_orm_schema_kinds_compatible(value_kind, column_kind, dialect) {
+		return
+	}
+	tc.record_warning_at(.assignment_mismatch,
+		'ORM: column `${column.name}` has type `${column.sql_type}`, which does not match `${field.typ.name()}`',
+		id, tc.sql_expr_text_pos(node, ' ${reference.name} ', 1, reference.name.len))
+}
+
+// sql_orm_schema_value_kind classifies a V field type.
+fn sql_orm_schema_value_kind(typ Type) SqlOrmSchemaValueKind {
+	clean := unalias_type(typ)
+	if clean is OptionType {
+		return sql_orm_schema_value_kind(clean.base_type)
+	}
+	if clean is Primitive {
+		primitive := clean as Primitive
+		if primitive.props.has(.boolean) {
+			return .boolean
+		}
+		if primitive.props.has(.float) {
+			return .float
+		}
+		if primitive.props.has(.integer) {
+			return .integer
+		}
+		return .unknown
+	}
+	if clean is String {
+		return .string
+	}
+	if clean is Enum {
+		return .enum
+	}
+	if clean is Array || clean is ArrayFixed {
+		return .array
+	}
+	if clean is Struct {
+		st := clean as Struct
+		if st.source_type_id() == comptime_source_type_time {
+			return .time
+		}
+		return .struct_
+	}
+	return .unknown
+}
+
+// sql_orm_schema_kinds_compatible reports whether a V type can be stored in and
+// read from a column of column_kind. It is deliberately loose: only clear
+// mismatches are reported, never a database's unusual but usable type.
+fn sql_orm_schema_kinds_compatible(value_kind SqlOrmSchemaValueKind, column_kind orm_schema.ColumnKind, dialect orm_schema.Dialect) bool {
+	return match value_kind {
+		.integer {
+			column_kind == .integer || (column_kind == .boolean && dialect != .pg)
+				|| (column_kind == .decimal && dialect == .sqlite)
+		}
+		.float {
+			column_kind in [.float, .integer, .decimal]
+		}
+		.boolean {
+			column_kind == .boolean || (column_kind == .integer && dialect != .pg)
+		}
+		.string {
+			column_kind in [.text, .json, .uuid, .time]
+		}
+		.time {
+			column_kind == .time || (column_kind == .integer && dialect == .sqlite)
+		}
+		.enum {
+			column_kind in [.integer, .text]
+		}
+		.array {
+			column_kind in [.text, .json]
+		}
+		.struct_ {
+			column_kind in [.text, .json]
+		}
+		else {
+			true
 		}
 	}
 }
@@ -12481,8 +13124,8 @@ fn (mut tc TypeChecker) check_sql_where_constraints(id flat.NodeId, node flat.No
 	field_names.sort()
 	mut has_comparison := false
 	for i := where_idx + 1; i + 1 < tokens.len; i++ {
-		if tokens[i + 1] !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is', 'like',
-			'ilike'] {
+		if tokens[i + 1] !in ['==', '=', '!=', '<>', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is',
+			'like', 'ilike'] {
 			continue
 		}
 		has_comparison = true
@@ -12500,7 +13143,7 @@ fn (mut tc TypeChecker) check_sql_where_constraints(id flat.NodeId, node flat.No
 	}
 	for i := where_idx + 1; i + 2 < tokens.len; i++ {
 		op := tokens[i + 1]
-		if op !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is'] {
+		if op !in ['==', '=', '!=', '<>', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is'] {
 			continue
 		}
 		rhs := tokens[i + 2]
@@ -13015,6 +13658,16 @@ fn (mut tc TypeChecker) check_sql_order_by_constraint(id flat.NodeId, node flat.
 			}
 		}
 		if field_name in field_names {
+			continue
+		}
+		// A no-arg SQL function such as `random()` is a valid ORDER BY
+		// expression; it is not a struct field.
+		if field_name.ends_with('()') && field_name.len > 2 {
+			continue
+		}
+		// Tokens may be split as `random ( )` instead of `random()`.
+		// Calls with arguments are not lowered, so they stay an error.
+		if i + 4 < tokens.len && tokens[i + 3] == '(' && tokens[i + 4] == ')' {
 			continue
 		}
 		message :=
@@ -14341,7 +14994,7 @@ fn (mut tc TypeChecker) check_block(id flat.NodeId, node flat.Node) {
 		}
 	} else {
 		value_tail := (is_unsafe && !tc.is_statement_node(id))
-			|| tc.block_is_comptime_expression_value(id)
+			|| node.value == 'comptime' || tc.block_is_comptime_expression_value(id)
 		tc.check_statement_sequence(node, 0, value_tail)
 		if value_tail && node.children_count > 0 {
 			// Preserve lexical smartcasts on expression-block tails. The parser's
@@ -14679,6 +15332,9 @@ fn (mut tc TypeChecker) check_lock_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, '`${tc.source_text_for_node(object_id)}` must be declared as `shared` ${object_type} to be locked', object_id, object.pos)
 		}
 		if is_shared {
+			$if ownership ? {
+				tc.ownership_check_read_lock(object_id, mode)
+			}
 			if unstable_id := tc.lock_object_unstable_dependency(object_id) {
 				tc.record_error_at(.assignment_mismatch, 'cannot lock `${tc.source_text_for_node(object_id)}`: selector bases and indices must be stable expressions', unstable_id, tc.a.node(unstable_id).pos)
 			}
@@ -15192,7 +15848,7 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 			if info := tc.iterator_for_in_next_call_info(clean) {
 				if info.is_unsafe_interface_method && tc.unsafe_depth == 0
 					&& !tc.current_fn_declared_unsafe() && !tc.node_is_in_translated_file(container_id) {
-					tc.record_warning_at(.call_arg_mismatch, 'method `${info.name}` must be called from an `unsafe` block', container_id, container_node.pos)
+					tc.record_error_at(.call_arg_mismatch, 'method `${info.name}` must be called from an `unsafe` block', container_id, container_node.pos)
 				}
 				symbol_id, _ := tc.intern_symbol(info.name)
 				tc.record_direct_dependency(symbol_id)
@@ -15229,7 +15885,10 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		}
 		$if ownership ? {
 			if node.op != .amp {
-				tc.check_for_in_binding_clones(clean, key_id, val_id, has_val)
+				// Only a named container records the loan that keeps an interface view
+				// binding from being copied out; a temporary container has no owner.
+				views_named_storage := tc.ownership_expr_ident_name(container_id).len > 0
+				tc.check_for_in_binding_clones(clean, key_id, val_id, has_val, views_named_storage)
 			}
 			if clean is Map && tc.for_in_body_contains_map_delete(node, header, container_id) {
 				tc.check_map_delete_snapshot_clones(clean, container_id)
@@ -15432,6 +16091,10 @@ fn (mut tc TypeChecker) check_for_in_mutable_container(loop flat.Node, key_id fl
 		return
 	}
 	binding_id := if tc.valid_node_id(val_id) { val_id } else { key_id }
+	if container_type is ArrayFixed && container_type.is_packed {
+		tc.record_error(.assignment_mismatch, 'cannot iterate by reference over a bit-packed array', binding_id)
+		return
+	}
 	if unalias_type(container_type) is String {
 		tc.record_error_at(.assignment_mismatch, 'string type is immutable, it cannot be changed', binding_id, tc.for_in_mut_keyword_pos(binding_id))
 		return
@@ -15447,8 +16110,34 @@ fn (mut tc TypeChecker) check_for_in_mutable_container(loop flat.Node, key_id fl
 	}
 	mut diagnostic_id := container_id
 	mut container := tc.a.node(diagnostic_id)
-	for container.kind in [.paren, .or_expr, .postfix] && container.children_count > 0 {
-		diagnostic_id = tc.a.child(container, 0)
+	mut direct_slice := true
+	mut shared_row := false
+	for container.children_count > 0 {
+		base_id := tc.a.child(container, 0)
+		if container.kind == .index && tc.resolved_call_sym(diagnostic_id) == none {
+			if container.value == 'range' {
+				// An inner fixed-array slice copies its elements, but nested
+				// dynamic arrays and maps still share their backing storage.
+				if !direct_slice && !shared_row && tc.for_in_iterable_type(base_id) is ArrayFixed {
+					return
+				}
+				direct_slice = false
+			} else {
+				// A slice of an indexed row writes through to the outer array.
+				if direct_slice {
+					break
+				}
+				row_source := tc.for_in_iterable_type(base_id)
+				if row_source !is Array && row_source !is ArrayFixed && row_source !is Map {
+					break
+				}
+				row := tc.for_in_iterable_type(diagnostic_id)
+				shared_row = shared_row || row is Array || row is Map
+			}
+		} else if container.kind !in [.paren, .or_expr, .postfix] {
+			break
+		}
+		diagnostic_id = base_id
 		container = tc.a.node(diagnostic_id)
 	}
 	if container.kind == .ident {
@@ -15669,29 +16358,29 @@ fn (mut tc TypeChecker) check_map_delete_snapshot_clones(map_type Map, pos flat.
 	tc.record_error(.call_arg_mismatch, 'cannot snapshot map values for iteration with delete: `${bad_type}` requires ownership destruction but has no `clone()` method', pos)
 }
 
-fn (mut tc TypeChecker) check_for_in_binding_clones(container Type, key_id flat.NodeId, val_id flat.NodeId, has_val bool) {
+fn (mut tc TypeChecker) check_for_in_binding_clones(container Type, key_id flat.NodeId, val_id flat.NodeId, has_val bool, views_named_storage bool) {
 	match container {
 		Array {
 			target_id := if has_val { val_id } else { key_id }
-			tc.check_for_in_binding_clone(target_id, container.elem_type, 'array element')
+			tc.check_for_in_binding_clone(target_id, container.elem_type, 'array element', views_named_storage)
 		}
 		ArrayFixed {
 			target_id := if has_val { val_id } else { key_id }
-			tc.check_for_in_binding_clone(target_id, container.elem_type, 'fixed-array element')
+			tc.check_for_in_binding_clone(target_id, container.elem_type, 'fixed-array element', views_named_storage)
 		}
 		Map {
 			if has_val {
-				tc.check_for_in_binding_clone(key_id, container.key_type, 'map key')
-				tc.check_for_in_binding_clone(val_id, container.value_type, 'map value')
+				tc.check_for_in_binding_clone(key_id, container.key_type, 'map key', views_named_storage)
+				tc.check_for_in_binding_clone(val_id, container.value_type, 'map value', views_named_storage)
 			} else {
-				tc.check_for_in_binding_clone(key_id, container.value_type, 'map value')
+				tc.check_for_in_binding_clone(key_id, container.value_type, 'map value', views_named_storage)
 			}
 		}
 		else {}
 	}
 }
 
-fn (mut tc TypeChecker) check_for_in_binding_clone(target_id flat.NodeId, typ Type, role string) {
+fn (mut tc TypeChecker) check_for_in_binding_clone(target_id flat.NodeId, typ Type, role string, views_named_storage bool) {
 	if !tc.valid_node_id(target_id) || tc.a.nodes[int(target_id)].value == '_' {
 		return
 	}
@@ -15699,6 +16388,14 @@ fn (mut tc TypeChecker) check_for_in_binding_clone(target_id flat.NodeId, typ Ty
 	// cloned. The ownership transformer already leaves those bindings out of
 	// cleanup; rejecting them here would break existing autofree-compatible V.
 	if tc.autofree_mode {
+		return
+	}
+	// Interface values have no compiler-default clone, so the transformer emits no
+	// clone for an interface loop binding: the binding only views the shared heap
+	// box owned by the container. Rejecting it would make every interface
+	// container impossible to iterate, even when the body only reads the value.
+	// A temporary container has no name to borrow from, so its views stay rejected.
+	if views_named_storage && unalias_type(typ) is Interface {
 		return
 	}
 	bad_type := tc.ownership_default_clone_missing_method(typ) or { return }
@@ -15710,7 +16407,7 @@ fn (mut tc TypeChecker) check_storage_path_base_node(id flat.NodeId) {
 		return
 	}
 	$if ownership ? {
-		if tc.a.nodes[int(id)].kind in [.ident, .selector, .index] {
+		if tc.storage_path_has_ident_root(id) {
 			tc.ownership_begin_suppressed_checks()
 			tc.check_node(id)
 			tc.ownership_end_suppressed_checks()
@@ -15718,6 +16415,32 @@ fn (mut tc TypeChecker) check_storage_path_base_node(id flat.NodeId) {
 		}
 	}
 	tc.check_node(id)
+}
+
+// storage_path_has_ident_root reports whether `id` is a variable, or fields and indexes
+// of one. The base of another path (such as `f()!.a`) is an expression with its own
+// ownership effects (a `!` takes a cleanup slot), so its check must not be
+// suppressed.
+fn (tc &TypeChecker) storage_path_has_ident_root(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.nodes[int(cur)]
+		match node.kind {
+			.ident {
+				return true
+			}
+			.selector, .index {
+				if node.children_count == 0 {
+					return false
+				}
+				cur = tc.a.child(&node, 0)
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // check_multi_return_decl_lhs_name_conflicts reports variables of a multi-return
@@ -15828,6 +16551,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		} $else {
 			tc.check_node(rhs_id)
 		}
+		tc.track_prealloc_scope_decl(lhs_node.value, rhs_id)
 		tc.fn_context.undefined_variable_context_depth--
 		tc.mut_binding_value_id = saved_mut_binding_value_id
 		tc.expected_expr_id = saved_expected_expr_id
@@ -16888,7 +17612,7 @@ fn (mut tc TypeChecker) restore_return_alias_for_in_bindings(node flat.Node) {
 }
 
 fn (mut tc TypeChecker) return_alias_decl_binding_type(node flat.Node, index int) Type {
-	cached_type_ref0 := tc.cached_expr_type_ref(tc.multi_assign_lhs_id(node, index))
+	cached_type_ref0 := unsafe { tc.cached_expr_type_ref(tc.multi_assign_lhs_id(node, index)) }
 	if !isnil(cached_type_ref0) && cached_type_ref0 !is Unknown && cached_type_ref0 !is Void {
 		return *cached_type_ref0
 	}
@@ -17825,6 +18549,20 @@ fn (mut tc TypeChecker) check_multi_return_assign(id flat.NodeId, node flat.Node
 			|| (rhs_type is MultiReturn && rhs_type.types.len == 0)
 			|| rhs_type.source_type_id() == flat.source_type_unknown
 		if invalid_return_count {
+			// A generic receiver's method may only have a return type after
+			// specialization. Do not mark the declared values as invalid here.
+			if tc.cur_fn_is_generic_template() && rhs.kind == .call {
+				if callee := tc.nonempty_child_of_kind(&rhs, 0, .selector) {
+					receiver_type := tc.resolve_type(tc.a.child(callee, 0))
+					if receiver_type is Unknown && receiver_type.generic
+						&& tc.active_generic_param_id(receiver_type.placeholder) {
+						for lhs_id in lhs_ids {
+							tc.insert_decl_lhs(lhs_id, unknown_type('generic method return'), tc.decl_lhs_is_mut(node, lhs_id))
+						}
+						return true
+					}
+				}
+			}
 			if call_name := tc.assignment_rhs_call_name(rhs_id) {
 				if tc.should_diagnose(id) {
 					tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} variables but `${call_name}()` returns 0 values', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
@@ -18896,6 +19634,12 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		lhs_id := tc.a.child(&node, i)
 		rhs_id := tc.a.child(&node, i + 1)
 		lhs_node := tc.a.nodes[int(lhs_id)]
+		if tc.ident_is_global_binding(lhs_node.value) {
+			rhs_node := tc.a.nodes[int(rhs_id)]
+			if rhs_node.kind == .ident {
+				tc.warn_prealloc_scope_escape(.assignment_mismatch, rhs_node.value, rhs_id, rhs_node.pos)
+			}
+		}
 		effective_lhs_id := tc.unwrap_paren_expr_id(lhs_id)
 		effective_lhs_node := tc.a.node(effective_lhs_id)
 		if tc.record_invalid_literal_assign_lhs(lhs_id, node.op) {
@@ -19019,6 +19763,7 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 			tc.check_node_with_expected_context(rhs_id, expected_type)
 		}
 		tc.mut_binding_value_id = saved_mut_binding_value_id
+		tc.track_prealloc_scope_assign(lhs_id, rhs_id, node.op)
 		if node.op == .assign {
 			tc.record_null_constant_reference_error(.assignment_mismatch, rhs_id, expected_type)
 		}
@@ -19661,7 +20406,7 @@ fn (mut tc TypeChecker) pointer_binding_state_after_loop_post(loop_node flat.Nod
 	if post.kind == .postfix && post.op in [.inc, .dec] && post.children_count == 1 {
 		target_id := tc.a.child(post, 0)
 		if tc.a.node(target_id).kind == .ident {
-			cached_type_ref1 := tc.cached_expr_type_ref(target_id)
+			cached_type_ref1 := unsafe { tc.cached_expr_type_ref(target_id) }
 			if !isnil(cached_type_ref1) {
 				// Rechecking a scalar counter cannot change pointer identities. The
 				// post has already been checked for diagnostics above the loop body.
@@ -20074,7 +20819,7 @@ fn (mut tc TypeChecker) record_compound_assignment_operand_errors(op flat.Op, lh
 			&& lhs.value in tc.fn_context.mut_param_base_types
 		if tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file]
 			&& !is_implicitly_dereferenced_mut_param {
-			tc.record_warning_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', lhs_id, tc.compound_assignment_operator_pos(lhs_id, rhs_id, op_text))
+			tc.record_error_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', lhs_id, tc.compound_assignment_operator_pos(lhs_id, rhs_id, op_text))
 		}
 		return
 	}

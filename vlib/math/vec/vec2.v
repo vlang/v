@@ -217,7 +217,7 @@ pub fn (v Vec2[T]) magnitude_x() T {
 	return T(math.sqrt(v.x * v.x))
 }
 
-// magnitude_x returns the magnitude, also known as the length, of the 1D vector field y, x is ignored.
+// magnitude_y returns the magnitude, also known as the length, of the 1D vector field y, x is ignored.
 pub fn (v Vec2[T]) magnitude_y() T {
 	return T(math.sqrt(v.y * v.y))
 }

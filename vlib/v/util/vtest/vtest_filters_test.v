@@ -130,7 +130,7 @@ fn test_is_ownership_autofree_test_ignores_flags_outside_the_directives() {
 	}
 	path := os.join_path(root, 'a_test.v')
 	for source in [
-		"fn test_x() {\n\tos.exec([v3_bin, '-ownership', '-d', 'ownership', source])\n}\n",
+		"fn test_x() {\n\tos.exec([v_bin, '-ownership', '-d', 'ownership', source])\n}\n",
 		"fn test_x() {\n\tos.execute('\${vexe} -autofree -o out main.v')\n}\n",
 		"fn test_x() {\n\tfor mode in ['-ownership', '-autofree'] {}\n}\n",
 		'fn t() {\n\tx := 1 // -gc boehm\n\ty := 2 /* -ownership */\n}\n',
@@ -247,4 +247,11 @@ fn test_other_processes_are_not_redis_servers() {
 	assert !is_default_port_redis_server('  PID TTY      STAT   TIME COMMAND')
 	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 mysqld --port 6379')
 	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 nc -l 127.0.0.1:6379')
+}
+
+fn test_session_flags_preserve_literal_arguments() {
+	args := ['-cc', r'\\server\build tools\cc.exe', '-cflags', '-DNAME="two words"', "it's", '',
+		'trailing\\']
+	assert os.split_args(session_flags(args))! == args
+	assert os.split_args(session_flags([]string{}))! == []string{}
 }

@@ -1047,10 +1047,18 @@ fn main() {
 fn test_ordinary_map_callbacks_match_enum_and_alias_key_storage() ! {
 	prefs := pref.new_preferences()
 	c_source := generate(ordinary_alias_keys_source, 'ordinary_map_key_storage.v', prefs) or { panic(err) }
-	for key_type in ['Color', 'Shade', 'Identifier', 'Counter'] {
+	// Enum keys select the helpers of the enum's storage size; Shade is an alias of Color.
+	for key_type, enum_type in {
+		'Color':  'Color'
+		'Shade':  'Color'
+		'Access': 'Access'
+	} {
+		assert c_source.contains('builtin__new_map(sizeof(${key_type}), sizeof(${fastc_platform_int_c_type}), &${fastc_enum_map_helper('hash', enum_type)}, &${fastc_enum_map_helper('eq', enum_type)}, &${fastc_enum_map_helper('clone', enum_type)},'), c_source
+	}
+	for key_type in ['Identifier', 'Counter'] {
 		assert c_source.contains('builtin__new_map(sizeof(${key_type}), sizeof(${fastc_platform_int_c_type}), &builtin__map_hash_int_4, &builtin__map_eq_int_4, &builtin__map_clone_int_4,'), c_source
 	}
-	assert c_source.contains('builtin__new_map(sizeof(Access), sizeof(${fastc_platform_int_c_type}), &builtin__map_hash_int_8, &builtin__map_eq_int_8, &builtin__map_clone_int_8,'), c_source
+	assert c_source.contains('typedef u64 Access;'), c_source
 	output := ordinary_collection_output('alias_keys')!
 	assert output == 'true\n30\n20\n0\ntrue\n2\n50\ntrue\ntrue\n80\n0\ntrue\ntrue\n2\n100\ntrue\ntrue\n120\ntrue\n', output
 }

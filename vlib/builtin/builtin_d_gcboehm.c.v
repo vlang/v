@@ -1,8 +1,21 @@
 module builtin
 
+$if windows && !msvc {
+	// On Windows GCC/TCC, Boehm's WRAP_MARK_SOME path calls signal() while the
+	// world is stopped, which can deadlock with the C heap (#31518).
+	#flag -DNO_WRAP_MARK_SOME=1
+}
+
 $if musl ?|| (linux && no_system_libc ?) {
 	// Save registers through the collector's portable backend on these runtimes.
 	#flag -DNO_GETCONTEXT=1
+}
+
+$if gc_proportional_growth ? {
+	// Opt-in mitigation for #32272: grow the Boehm heap in proportion to its
+	// size when free space runs low, instead of one full collection per 8 MiB
+	// increment. Costs up to ~2x the live heap.
+	#flag -DV_GC_PROPORTIONAL_GROWTH=1
 }
 
 $if macos || linux {
@@ -369,6 +382,15 @@ fn C.GC_get_heap_usage_safe(pheap_size &uint, pfree_bytes &uint, punmapped_bytes
 	ptotal_bytes &uint)
 fn C.GC_get_memory_use() uint
 
+// Heap statistics and growth, used by servers that tune the collector (viltrum).
+// Declared here, next to the linked collector, so that they get prototypes also
+// where the program uses system headers (always on Windows).
+fn C.GC_get_heap_size() uint
+fn C.GC_get_free_bytes() uint
+fn C.GC_get_unmapped_bytes() uint
+fn C.GC_get_gc_no() uint
+fn C.GC_expand_hp(n uint) int
+
 pub struct C.GC_stack_base {
 	mem_base voidptr
 	// reg_base voidptr
@@ -500,5 +522,16 @@ fn gc_restore_roots_after_debugger_init(use_manual_roots bool) {
 	$if linux {
 		C.v__gc_register_main_data_roots_linux()
 		C.GC_set_no_dls(0)
+	}
+}
+
+$if gc_proportional_growth ? {
+	fn C.v_gc_expansion_count() u64
+
+	// v_gc_expansion_count_report returns how many proportional heap
+	// expansions the Boehm helper has performed. Only present with
+	// `-d gc_proportional_growth`; used by the regression test.
+	fn v_gc_expansion_count_report() u64 {
+		return C.v_gc_expansion_count()
 	}
 }

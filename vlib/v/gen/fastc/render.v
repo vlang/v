@@ -501,7 +501,7 @@ fn (g &Parser) render_embedded_map_reads(tokens []FastcExpressionToken) ?FastcRe
 							rewritten << FastcExpressionToken{
 								tok:    .name
 								lit:    read.source
-								source: fastc_token_source(read.source)
+								source: unsafe { fastc_token_source(read.source) }
 								typ:    read.typ
 							}
 							i = close + 1
@@ -516,7 +516,7 @@ fn (g &Parser) render_embedded_map_reads(tokens []FastcExpressionToken) ?FastcRe
 						rewritten << FastcExpressionToken{
 							tok:    .name
 							lit:    array_read.source
-							source: fastc_token_source(array_read.source)
+							source: unsafe { fastc_token_source(array_read.source) }
 							typ:    array_read.typ
 						}
 						i = close + 1
@@ -3283,7 +3283,9 @@ fn (g &Parser) struct_equality_is_supported_visit(typ u32, mut visited map[u32]b
 	if type_key in g.declared_kinds && g.declared_kinds[type_key] == .enum_ {
 		return true
 	}
-	if type_key !in g.declared_kinds || g.declared_kinds[type_key] != .struct_ || flat.source_type_name(layout_type) !in g.struct_field_info {
+	if (type_key !in g.declared_kinds || g.declared_kinds[type_key] != .struct_
+		|| flat.source_type_name(layout_type) !in g.struct_field_info)
+		&& !g.is_c_struct_with_fields(layout_type) {
 		return false
 	}
 	for field in g.struct_field_info[flat.source_type_name(layout_type)] {
@@ -3293,6 +3295,18 @@ fn (g &Parser) struct_equality_is_supported_visit(typ u32, mut visited map[u32]b
 		}
 	}
 	return true
+}
+
+// is_c_struct_with_fields reports whether `layout_type` is a C struct whose fields V declares
+// (`struct C.rect { x f64 }`); V compares such structs field by field, like its own structs.
+fn (g &Parser) is_c_struct_with_fields(layout_type u32) bool {
+	name := flat.source_type_name(layout_type)
+	if name !in g.struct_field_info || g.struct_field_info[name].len == 0 {
+		return false
+	}
+	bare := name.trim_string_left('struct ')
+	return fastc_source_type_key_exists(g.declared_types, '#Cstruct#${bare}')
+		|| fastc_source_type_key_exists(g.declared_types, '#Ctypedef#${bare}')
 }
 
 // stored_equality_source compares two values held as an array holds its elements: a fixed
@@ -3400,7 +3414,8 @@ fn (g &Parser) struct_equality_source(left string, right string, typ u32, seen [
 	if type_key in g.declared_kinds && g.declared_kinds[type_key] == .enum_ {
 		return '((${left}) == (${right}))'
 	}
-	if type_key !in g.declared_kinds || g.declared_kinds[type_key] != .struct_ || layout_type in seen {
+	if (type_key !in g.declared_kinds || g.declared_kinds[type_key] != .struct_
+		|| layout_type in seen) && !(layout_type !in seen && g.is_c_struct_with_fields(layout_type)) {
 		return '((${left}) == (${right}))'
 	}
 	mut nested_seen := seen.clone()
@@ -3568,7 +3583,9 @@ fn (g &Parser) render_struct_comparison_expression_impl(tokens []FastcExpression
 				}
 			}
 			left_key := g.semantic_type_key(left_layout_id)
-			if left_layout != right_layout || left_key !in g.declared_kinds || g.declared_kinds[left_key] != .struct_ || !g.struct_equality_is_supported(left_type, []u32{}) {
+			is_v_struct := left_key in g.declared_kinds && g.declared_kinds[left_key] == .struct_
+			if left_layout != right_layout || !(is_v_struct || g.is_c_struct_with_fields(left_layout_id))
+				|| !g.struct_equality_is_supported(left_type, []u32{}) {
 				return none
 			}
 			mut left := g.render_comparison_operand(left_tokens, left_type) or { return none }
@@ -3870,7 +3887,7 @@ fn (g &Parser) rewrite_embedded_as_casts(tokens []FastcExpressionToken) ?[]Fastc
 			mut next := result[..start].clone()
 			next << FastcExpressionToken{
 				tok:    .name
-				source: fastc_token_source(rendered.source)
+				source: unsafe { fastc_token_source(rendered.source) }
 				typ:    rendered.typ
 			}
 			next << result[end..]
@@ -4163,7 +4180,13 @@ fn (g &Parser) render_option_value_comparison(tokens []FastcExpressionToken) ?Fa
 		g.option_success_expression(fastc_type_option, payload, value)
 	}
 	c_type := fastc_output_c_type(flat.source_type_name(payload))
-	value_equal := g.struct_equality_source('(*(${c_type} *)__vf_opt_left.data)', '(*(${c_type} *)__vf_opt_right.data)', payload, []u32{}, 0)
+	// Fixed arrays in option payloads use the wrapper, unlike raw struct fields.
+	storage := if fastc_fixed_array_element_type(g.underlying_alias_type(payload)) != none {
+		'.data'
+	} else {
+		''
+	}
+	value_equal := g.struct_equality_source('(*(${c_type} *)__vf_opt_left.data)${storage}', '(*(${c_type} *)__vf_opt_right.data)${storage}', payload, []u32{}, 0)
 	equal := '(__vf_opt_left.state == __vf_opt_right.state && (__vf_opt_left.state != 0 || (${value_equal})))'
 	return FastcRenderedExpression{
 		typ:    flat.source_type_bool
@@ -4210,7 +4233,7 @@ fn (g &Parser) render_nil_comparison(tokens []FastcExpressionToken) ?FastcRender
 						literal := g.render_struct_literal_expression(value_tokens[..literal_end + 1]) or { return none }
 						mut member_tokens := [FastcExpressionToken{
 							tok:    .name
-							source: fastc_token_source('(${literal.source})')
+							source: unsafe { fastc_token_source('(${literal.source})') }
 							typ:    literal.typ
 						}]
 						member_tokens << value_tokens[literal_end + 1..]
@@ -4926,6 +4949,21 @@ fn (g &Parser) render_call_argument_expression(tokens []FastcExpressionToken, ex
 			return '*(${pointer})'
 		}
 	}
+	if expected_type_source_id != 0 && !fastc_is_pointer_type(expected_type_source_id)
+		&& g.declared_kinds[g.semantic_type_key(expected_type_source_id)] in [
+			.struct_,
+			.union_,
+		] {
+		actual := g.infer_expression_type(tokens) or { u32(0) }
+		// A reference passed to a struct parameter is dereferenced, as the C backend does
+		// (`select_word(pin, ...)` with `pin &Pin`).
+		if fastc_is_pointer_type(actual) && flat.source_type_syntax(actual).c_pointer_depth() == 1
+			&& (g.semantic_type_key(fastc_trim_pointer_type(actual)) == g.semantic_type_key(expected_type_source_id)
+				|| g.underlying_alias_type(fastc_trim_pointer_type(actual)) == g.underlying_alias_type(expected_type_source_id)) {
+			pointer := g.render_call_argument_expression(tokens, actual) or { return none }
+			return '(*(${pointer}))'
+		}
+	}
 	if g.declared_kinds[g.semantic_type_key(expected_type_source_id)] == .alias_ {
 		if enum_key := g.underlying_enum_type_key(g.semantic_type_key(expected_type_source_id)) {
 			base := flat.source_type_id(fastc_c_declared_type_name(flat.source_type_name(enum_key)))
@@ -4940,7 +4978,7 @@ fn (g &Parser) render_call_argument_expression(tokens []FastcExpressionToken, ex
 			if path := fastc_indexed_member_chain_path(tokens) {
 				if cast := g.member_smartcasts[path] {
 					if cast.variants.ids.len <= 1 {
-						return g.render_call_argument_expression([FastcExpressionToken{ tok: .name, source: fastc_token_source(cast.source), typ: cast.typ }], expected_type_source_id)
+						return g.render_call_argument_expression([FastcExpressionToken{ tok: .name, source: unsafe { fastc_token_source(cast.source) }, typ: cast.typ }], expected_type_source_id)
 					}
 				}
 			}
@@ -5111,7 +5149,9 @@ fn (g &Parser) render_call_argument_expression(tokens []FastcExpressionToken, ex
 		if operand.len == 1 && operand[0].tok == .name && !operand[0].has_source() {
 			if local := g.locals[operand[0].lit] {
 				if local.is_reference && (tokens.len == 2 || local.is_heap_value) {
-					if expected_type_source_id != 0 && !fastc_is_pointer_type(expected_type_source_id) {
+					// A pointer alias (`type StateRef = &State`) still expects the address.
+					if expected_type_source_id != 0 && !fastc_is_pointer_type(expected_type_source_id)
+						&& !fastc_is_pointer_type(g.underlying_alias_type(expected_type_source_id)) {
 						return g.render_call_argument_expression(operand, expected_type_source_id)
 					}
 					return g.resolved_expression_name(operand[0].lit, .unknown)
@@ -5133,8 +5173,10 @@ fn (g &Parser) render_call_argument_expression(tokens []FastcExpressionToken, ex
 			// caller's value itself, so the callee's mutations reach it (never a boxed copy).
 			actual_type := fastc_normalize_inferred_type(g.infer_expression_type(tokens[1..]) or { u32(0) })
 			actual_key := g.semantic_type_key(actual_type)
+			// An alias with methods, such as `strings.Builder` (`[]u8`), implements the
+			// interface itself.
 			if actual_type != u32(0) && !fastc_is_pointer_type(actual_type)
-				&& g.declared_kinds[actual_key] == .struct_ {
+				&& g.declared_kinds[actual_key] in [.struct_, .alias_] {
 				target := g.render_call_argument_expression(tokens[1..], actual_type) or {
 					return none
 				}
@@ -5525,7 +5567,7 @@ fn (g &Parser) render_function_value_expression(tokens []FastcExpressionToken) ?
 		}
 	}
 	name := g.c_function_name_for_key(function_key)
-	if function_key.starts_with('C.') && name == 'v3_native_bridge_' + function_key[2..] {
+	if function_key.starts_with('C.') && name == 'v_native_bridge_' + function_key[2..] {
 		return name
 	}
 	return '&${name}'
@@ -5722,6 +5764,10 @@ fn (g &Parser) should_box_variant(expected_type u32, actual_type u32) bool {
 		return false
 	}
 	resolved_actual := g.underlying_alias_type(actual_type)
+	if g.declared_kinds[g.semantic_type_key(expected_type)] == .interface_
+		&& g.declared_kinds[g.semantic_type_key(fastc_trim_pointer_type(resolved_actual))] == .interface_ {
+		return expected_type != fastc_trim_pointer_type(resolved_actual)
+	}
 	if g.declared_kinds[g.semantic_type_key(resolved_actual)] == .struct_ {
 		return true
 	}
@@ -5733,6 +5779,21 @@ fn (g &Parser) should_box_variant(expected_type u32, actual_type u32) bool {
 		return fastc_primitive_c_type_id(normalized_id) != none || g.declared_kinds[g.semantic_type_key(normalized_id)] == .enum_ || flat.source_type_query(normalized_id).has(.c_array_prefix) || flat.source_type_query(normalized_id).has(.c_map_prefix) || g.sumtype_has_variant(expected_type, normalized_id)
 	}
 	return false
+}
+
+// array_types_share_elements reports whether two array types hold the same elements, also when
+// one spells the element through an alias (`[]Diagnostic` with `type Diagnostic = d.Diagnostic`).
+fn (g &Parser) array_types_share_elements(a u32, b u32) bool {
+	if a == b {
+		return true
+	}
+	if a == 0 || b == 0 || !flat.source_type_query(a).has(.c_array_prefix)
+		|| !flat.source_type_query(b).has(.c_array_prefix) {
+		return false
+	}
+	a_element := g.array_element_type(a) or { return false }
+	b_element := g.array_element_type(b) or { return false }
+	return g.underlying_alias_type(fastc_normalize_inferred_type(a_element)) == g.underlying_alias_type(fastc_normalize_inferred_type(b_element))
 }
 
 // render_map_index_inc_dec_expression lowers `m[k]++` / `m[k]--`. A map value is not a C
@@ -6076,6 +6137,14 @@ fn (g &Parser) render_array_lookup_option_expression(tokens []FastcExpressionTok
 	}
 }
 
+// fastc_enum_map_helper names the map key helper for an enum key: the integer helper of the
+// enum's storage size, which follows its backing type (`enum Key as u8`). Callers take its
+// address, so the selection is a dereferenced function pointer; it names every helper so each
+// C unit declares them.
+fn fastc_enum_map_helper(helper string, enum_c_name string) string {
+	return '(*(sizeof(${enum_c_name}) == 1 ? &builtin__map_${helper}_int_1 : sizeof(${enum_c_name}) == 2 ? &builtin__map_${helper}_int_2 : sizeof(${enum_c_name}) == 8 ? &builtin__map_${helper}_int_8 : &builtin__map_${helper}_int_4))'
+}
+
 fn fastc_map_runtime_functions(key_type_source_id u32, pointer_bits int) (string, string, string, string) {
 	if key_type_source_id == flat.source_type_string {
 		return 'builtin__map_hash_string', 'builtin__map_eq_string', 'builtin__map_clone_string', 'builtin__map_free_string'
@@ -6101,11 +6170,8 @@ fn fastc_map_runtime_functions(key_type_source_id u32, pointer_bits int) (string
 fn (g &Parser) map_runtime_functions(key_type_source_id u32) (string, string, string, string) {
 	mut resolved_type := g.underlying_alias_type(key_type_source_id)
 	if enum_key := g.underlying_enum_type_key(g.semantic_type_key(resolved_type)) {
-		resolved_type = if g.enum_flags[enum_key] {
-			flat.source_type_u64
-		} else {
-			flat.source_type_int
-		}
+		enum_c_name := fastc_c_declared_type_name(flat.source_type_name(enum_key))
+		return fastc_enum_map_helper('hash', enum_c_name), fastc_enum_map_helper('eq', enum_c_name), fastc_enum_map_helper('clone', enum_c_name), 'builtin__map_free_nop'
 	} else if key_type_source_id == flat.source_type_int {
 		// Only bare int is emitted at platform width. Enum and alias typedefs
 		// retain their declared C storage width, which the key callbacks must use.
@@ -6232,7 +6298,7 @@ fn (g &Parser) render_append_expression(tokens []FastcExpressionToken, rendered_
 	// before selecting push-many (see vlib/v/gen/c/infix.v).
 	propagated_array := right_tokens.len > 1 && right_tokens.last().tok in [.not, .question]
 		&& !fastc_trailing_not_marks_fixed_array_literal(right_tokens)
-	is_array_append := normalized_right == left_array_type
+	is_array_append := g.array_types_share_elements(normalized_right, left_array_type)
 		&& (!g.sumtype_has_variant(element_type, normalized_right) || propagated_array)
 	separator := rendered_expression.index('<<') or { return none }
 	left_tokens := tokens[..operator_index]
@@ -6586,12 +6652,16 @@ fn (g &Parser) render_option_propagation(inner_tokens []FastcExpressionToken) ?F
 		inner_source = array_expression.source
 	} else if defaulted_call := g.render_missing_call_arguments(inner_tokens) {
 		inner_source = defaulted_call.source
+	} else if sum_field := g.render_sumtype_common_field_access(inner_tokens) {
+		// `r.err?` on a field that every variant of the sum type declares.
+		inner_source = sum_field.source
 	}
 	if pointer_members := g.render_pointer_member_access_expression(inner_tokens, inner_source) {
 		inner_source = pointer_members.source
 	}
 	value_type := g.option_value_type_for_expression(inner_tokens)
 	temporary := '__vf_op'
+	container := g.option_container_c_type(inner_tokens, inner_source)
 	failure := if g.in_main {
 		deferred := g.deferred_scopes_source()
 		message := if (g.infer_expression_type(inner_tokens) or { u32(0) }) == fastc_type_result {
@@ -6604,6 +6674,10 @@ fn (g &Parser) render_option_propagation(inner_tokens []FastcExpressionToken) ?F
 		// Checked indexing is represented by an Option lookup, but `!` reports
 		// a missing key or index as an error from a Result-returning function.
 		'${g.deferred_scopes_source()} return (__v_result){.err=${lookup_error}, .state=1};'
+	} else if g.return_type == fastc_type_result && container == 'Option' {
+		// An option propagated from a Result-returning function, such as a test function,
+		// fails with V's `none` error; Option has no error to return.
+		'${g.deferred_scopes_source()} return (__v_result){.err=builtin__error(_S("none")), .state=1};'
 	} else if g.return_type in [fastc_type_option, fastc_type_result] {
 		'return ${temporary};'
 	} else if g.prefs.is_test {
@@ -6617,7 +6691,7 @@ fn (g &Parser) render_option_propagation(inner_tokens []FastcExpressionToken) ?F
 		g.option_value_expression(value_type, temporary)
 	}
 	return FastcRenderedExpression{
-		source: '({ ${g.option_container_c_type(inner_tokens, inner_source)} ${temporary} = (${inner_source}); if (${temporary}.state) { ${failure} } ${value}; })'
+		source: '({ ${container} ${temporary} = (${inner_source}); if (${temporary}.state) { ${failure} } ${value}; })'
 		typ:    value_type
 	}
 }
@@ -6635,7 +6709,7 @@ fn (g &Parser) render_propagation_before_member(tokens []FastcExpressionToken) ?
 				value := g.render_option_propagation(inner[..inner.len - 1]) or { return none }
 				mut chained := [FastcExpressionToken{
 					tok:    .name
-					source: fastc_token_source('(${value.source})')
+					source: unsafe { fastc_token_source('(${value.source})') }
 					typ:    value.typ
 				}]
 				chained << tokens[close + 1..]
@@ -6663,7 +6737,7 @@ fn (g &Parser) render_propagation_before_member(tokens []FastcExpressionToken) ?
 					}
 					synth := FastcExpressionToken{
 						tok:    .name
-						source: fastc_token_source('(${unwrapped.source})')
+						source: unsafe { fastc_token_source('(${unwrapped.source})') }
 						typ:    unwrapped.typ
 					}
 					mut chained := [synth]
@@ -6828,11 +6902,19 @@ fn (g &Parser) render_method_receiver_expression(tokens []FastcExpressionToken) 
 	return none
 }
 
-// render_sumtype_common_field_access lowers `x.f` where `x` is a boxed sum type and `f`
-// is a field common to every variant (V's "common sum-type field"). FastC boxes only a
-// `void*` payload, so the field is read through a runtime switch on the type tag that
-// casts the payload to the matched variant. Returns none unless `tokens` is exactly such
-// a member chain.
+// A grouped match arm exposes a concrete view for method calls. Common field
+// dispatch needs the original sum tag and object, not that concrete pointer.
+fn (g &Parser) sum_field_receiver(tokens []FastcExpressionToken) ?string {
+	if path := fastc_member_chain_path(tokens, 0, tokens.len) {
+		if cast := g.member_smartcasts[path] {
+			if cast.subject_source != '' && cast.variants.ids.len > 0 {
+				return cast.subject_source
+			}
+		}
+	}
+	return g.render_member_receiver(tokens)
+}
+
 // fastc_sumtype_field_switch_source renders the `({ … switch(_typ) … })` statement-expression
 // that reads the common field `field_name` (type `field_type`) from the boxed sum type
 // `receiver_type` (already rendered as `receiver_source`).
@@ -6897,6 +6979,11 @@ fn (g &Parser) fastc_interface_field_switch_source(receiver_type_source_id u32, 
 	return '(*({ ${receiver_type} ${subject} = (${receiver_source}); ${storage_type} *${result_var}; switch (${subject}${access}_typ) { ${cases.join(' ')} default: ${failure} } ${result_var}; }))'
 }
 
+// render_sumtype_common_field_access lowers `x.f` where `x` is a boxed sum type and `f`
+// is a field common to every variant (V's "common sum-type field"). FastC boxes only a
+// `void*` payload, so the field is read through a runtime switch on the type tag that
+// casts the payload to the matched variant. Returns none unless `tokens` is exactly such
+// a member chain.
 fn (g &Parser) render_sumtype_common_field_access(tokens []FastcExpressionToken) ?FastcRenderedExpression {
 	if tokens.len < 3 || tokens.last().tok != .name || tokens[tokens.len - 2].tok != .dot {
 		return none
@@ -6921,7 +7008,7 @@ fn (g &Parser) render_sumtype_common_field_access(tokens []FastcExpressionToken)
 
 				// A plain member chain renders through render_member_receiver; a call/index
 				// receiver is rendered as a general expression.
-				receiver_source := if member := g.render_member_receiver(receiver_tokens) {
+				receiver_source := if member := g.sum_field_receiver(receiver_tokens) {
 					member
 				} else {
 					g.render_call_argument_expression(receiver_tokens, receiver_type) or {
@@ -6973,7 +7060,7 @@ fn (g &Parser) render_sumtype_common_field_access(tokens []FastcExpressionToken)
 	}
 	mid_receiver_tokens := tokens[..split]
 	mid_receiver_type := g.infer_expression_type(mid_receiver_tokens) or { return none }
-	receiver_source := g.render_member_receiver(mid_receiver_tokens) or { return none }
+	receiver_source := g.sum_field_receiver(mid_receiver_tokens) or { return none }
 	switch_source := g.fastc_sumtype_field_switch_source(mid_receiver_type, receiver_source, common_field, field_type) or { return none }
 	mut suffix := ''
 	mut suffix_type := field_type

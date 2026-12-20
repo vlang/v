@@ -61,7 +61,7 @@ fn (mut t Transport) h2_select_dial(key string, rejected &H2MuxConn) H2DialSelec
 		return H2DialSelection{ is_h1: true }
 	}
 	pooled := t.h2_conns[key] or { &H2MuxConn(unsafe { nil }) }
-	if pooled != unsafe { nil } && pooled != rejected {
+	if pooled != nil && pooled != rejected {
 		return H2DialSelection{ pooled: pooled }
 	}
 	// Only reserve a new dial if there is no pool, or the current pool is
@@ -84,7 +84,7 @@ fn (mut t Transport) h2_round_trip(req &Request, key string, raw string, method 
 		t.mu.lock()
 		mut conn := t.h2_conns[key] or { &H2MuxConn(unsafe { nil }) }
 		t.mu.unlock()
-		if conn != unsafe { nil } && conn.is_idle_expired(t.idle_timeout) {
+		if conn != nil && conn.is_idle_expired(t.idle_timeout) {
 			// Mirrors Transport.checkout's h1_idle expiry check: a pooled h2
 			// connection that has sat idle past idle_timeout must be retired
 			// even though it still has stream capacity, matching h1's own
@@ -112,7 +112,7 @@ fn (mut t Transport) h2_round_trip(req &Request, key string, raw string, method 
 			}
 			return t.h2_dial_and_do(req, key, raw, method, host, port, path, data, header)!
 		}
-		if conn != unsafe { nil } && conn.can_take_new_request() {
+		if conn != nil && conn.can_take_new_request() {
 			// Fast path only: do()/do_on_stream re-check closed/goaway/
 			// shutting_down/the stream limit under their own smu right before
 			// registering the stream, closing the TOCTOU window between this
@@ -252,7 +252,7 @@ fn (mut t Transport) h2_dial_and_do(req &Request, key string, raw string, method
 	// normal unusable-pool -> new-dial transition.
 	for _ in 0 .. h2_round_trip_attempts + 1 {
 		selected := t.h2_select_dial(key, rejected)
-		if selected.call != unsafe { nil } {
+		if selected.call != nil {
 			call = selected.call
 			if selected.dialer {
 				break
@@ -277,7 +277,7 @@ fn (mut t Transport) h2_dial_and_do(req &Request, key string, raw string, method
 		}
 		rejected = pooled
 	}
-	if call == unsafe { nil } {
+	if call == nil {
 		return h2_retryable_error('pooled connection changed repeatedly before dial')
 	}
 
@@ -328,7 +328,7 @@ fn (mut t Transport) h2_dial_and_do(req &Request, key string, raw string, method
 			t.maybe_checkin(mut conn, header, reusable, resp)
 			return resp
 		}
-		if probe.ssl_probe == unsafe { nil } {
+		if probe.ssl_probe == nil {
 			// No reusable probe connection at all -- pre-Windows-8.1 SChannel
 			// reports h1-only without ever dialing (see
 			// h2_dial_probe_vschannel). Complete this caller's own request
@@ -415,20 +415,20 @@ fn (mut t Transport) h2_dial_and_do(req &Request, key string, raw string, method
 	call.conn = mux
 	call.mu.unlock()
 	call.cv.broadcast()
-	if orphan != unsafe { nil } {
+	if orphan != nil {
 		// Let an idle reader stop on its next timeout instead of repeatedly
 		// taking the TLS I/O lock while release() waits to close the transport.
 		orphan.shutdown_when_idle()
 		orphan.release()
 	}
-	if evicted.h1 != unsafe { nil } {
+	if evicted.h1 != nil {
 		evicted.h1.close_conn()
 	}
-	if evicted.h3 != unsafe { nil } {
+	if evicted.h3 != nil {
 		evicted.h3.shutdown_when_idle()
 		evicted.h3.release()
 	}
-	if evicted.h2 != unsafe { nil } {
+	if evicted.h2 != nil {
 		evicted.h2.shutdown_when_idle()
 		evicted.h2.release()
 	}
@@ -508,7 +508,7 @@ fn (mut t Transport) h2_await_dial(mut call H2DialCall, req &Request, key string
 // pullrequestreview-4631763931, discussion 3525390892).
 fn (mut t Transport) h2_use_h1_pool_or_dial(req &Request, key string, raw string, method Method, host string, port int, path string, data string, header Header) !Response {
 	mut h1conn := t.checkout(key)
-	if h1conn == unsafe { nil } {
+	if h1conn == nil {
 		return t.tls_fresh_round_trip(req, key, raw, method, host, port, path, data, header)
 	}
 	h1conn.refresh_timeouts(req)
@@ -543,12 +543,12 @@ fn do_h2(req &Request, mut conn H2MuxConn, method Method, host string, port int,
 	on_progress := req.on_progress
 	on_progress_body := req.on_progress_body
 	mut on_data := H2DataFn(unsafe { nil })
-	if on_progress != unsafe { nil } || on_progress_body != unsafe { nil } {
+	if on_progress != nil || on_progress_body != nil {
 		on_data = fn [req, on_progress, on_progress_body] (chunk []u8, body_so_far u64, body_expected u64, status int) ! {
-			if on_progress != unsafe { nil } {
+			if on_progress != nil {
 				on_progress(req, chunk, body_so_far)!
 			}
-			if on_progress_body != unsafe { nil } {
+			if on_progress_body != nil {
 				on_progress_body(req, chunk, body_so_far, body_expected, status)!
 			}
 		}
@@ -566,7 +566,7 @@ fn do_h2(req &Request, mut conn H2MuxConn, method Method, host string, port int,
 		read_timeout:         req.read_timeout
 	}
 	h2resp := conn.do(h2req)!
-	if req.on_finish != unsafe { nil } {
+	if req.on_finish != nil {
 		req.on_finish(req, u64(h2resp.body.len))!
 	}
 	return h2_response_to_http(h2resp,

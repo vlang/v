@@ -30,6 +30,16 @@ fn escape_node_text(text string, reverse_entities map[string]string) string {
 	return builder.str()
 }
 
+// escape_attribute_value escapes an attribute value. Tab, LF and CR are written as character
+// references, as a parser reads them as spaces when they appear literally (XML 1.0 3.3.3).
+fn escape_attribute_value(value string) string {
+	escaped := escape_text(value)
+	if !escaped.contains_any('\t\n\r') {
+		return escaped
+	}
+	return escaped.replace_each(['\t', '&#9;', '\n', '&#10;', '\r', '&#13;'])
+}
+
 fn write_pretty_xml_node(mut builder strings.Builder, node XMLNode, original_indent string, depth int, reverse_entities map[string]string) {
 	write_indent(mut builder, original_indent, depth)
 	builder.write_u8(`<`)
@@ -39,7 +49,7 @@ fn write_pretty_xml_node(mut builder strings.Builder, node XMLNode, original_ind
 		builder.write_u8(` `)
 		builder.write_string(key)
 		builder.write_string('="')
-		builder.write_string(escape_text(value))
+		builder.write_string(escape_attribute_value(value))
 		builder.write_u8(`"`)
 	}
 	if node.children.len > 0 {

@@ -27,7 +27,9 @@ A deadline applies where an operation waits before its system call: the
 `wait_for_read`/`wait_for_write`/`wait_for_accept` methods, and in the default build TCP reads and
 accepts and UDP reads. In the default build, writes (TCP, UDP and Unix) and Unix stream reads and
 accepts call `send`/`recv`/`accept` first and block there, where no deadline reaches them. Builds
-with `-d net_nonblocking_sockets` or `-use-coroutines` take other paths.
+with `-d net_nonblocking_sockets` or `-use-coroutines` wait first instead, so deadlines apply
+there too. `-use-coroutines` builds enable `net_nonblocking_sockets` from the driver: sockets
+are nonblocking and waits run in 1 ms coroutine slices, so sibling coroutines keep running.
 
 Networking APIs support `-autofree`. Invalid-port and timeout results own their error values,
 while preserving the messages and codes of the corresponding `net.err_*` constants.
@@ -61,6 +63,38 @@ address read off a socket with `peer_addr()` stays usable as a dial target.
 bracketed IPv6, and results omit brackets and ports. Pass only a host name: `host:port` inputs,
 malformed brackets, empty names, and names containing NUL bytes return errors. DNS results depend
 on the host's resolver configuration and can contain more than one address.
+
+## TLS trust stores
+
+TLS clients that do not receive an explicit CA bundle use the operating system
+trust store: `SSL_CERT_FILE` when set, then `SSL_CERT_DIR` (a platform-separated
+list of OpenSSL `c_rehash`-style directories), otherwise the Windows ROOT store
+on Windows and the well-known bundle paths on Unix-like systems. An existing but
+empty or unreadable store is an error; it is never replaced with public roots.
+An explicitly configured CA bundle always replaces the default store, and a
+bundle containing any unparseable certificate is rejected rather than partially
+trusted. `default_ca_store()` returns a `CaTrustStore` whose `description()`
+names the selected source for diagnostics.
+
+Applications that need roots on a system with no trust store can opt in to the
+embedded Mozilla snapshot. Only binaries that import this module contain the
+embedded bundle:
+
+```v
+import net.mbedtls.fallback
+
+fn main() {
+	fallback.install()
+}
+```
+
+On Windows, the mbedTLS/HTTP-3 path reads the administrator-managed ROOT
+certificate store through CryptoAPI. A ROOT certificate mbedTLS cannot parse is
+omitted from the bundle, so one unusable OS entry cannot break the whole store;
+when no certificate is usable the store is reported as empty, not available.
+`SSL_CERT_FILE` remains authoritative when set, and the opt-in fallback is used
+only when no store exists. HTTP/1.1 and HTTP/2 keep using SChannel there. macOS
+Keychain integration is follow-up work.
 
 ## IPv4 subnets
 

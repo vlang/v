@@ -108,8 +108,9 @@ mut:
 // To ensure thread safety, this is created per top-level API call.
 pub struct Machine {
 mut:
-	stack    []int // Backtracking stack stores: [capture_states..., string_ptr, next_pc]
-	captures []int // Flat array of [start, end] byte indices for groups
+	stack      []int // Backtracking stack stores: [capture_states..., string_ptr, next_pc]
+	captures   []int // Flat array of [start, end] byte indices for groups
+	anchor_end bool  // Accept a match only at the end of the text (used by fullmatch).
 }
 
 // Regex is the compiled regular expression object.
@@ -754,6 +755,10 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 			`*`, `+`, `?`, `{` {
 				return error('Quantifier must follow a token')
 			}
+			`)` {
+				// only reached when no group is open: an open group stops at its terminator above
+				return error('Unmatched closing parenthesis')
+			}
 			`(` {
 				pos += char_len
 				mut idx := -1
@@ -1028,6 +1033,9 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 		current_sequence << parsed_nodes
 	}
 
+	if terminator == `)` {
+		return error('Missing closing parenthesis')
+	}
 	if alternatives.len > 0 {
 		if current_sequence.len == 0 {
 			return error('Empty alternative at end of pattern')
@@ -1087,6 +1095,11 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 
 			match inst_ptr.typ {
 				.match {
+					// A full match backtracks into the other paths when it ends early, so
+					// `a|ab` matches all of `ab`.
+					if m.anchor_end && sp != str_len {
+						goto backtrack
+					}
 					// Only allocate result strings on successful match
 					mut s_groups := []string{cap: r.total_groups}
 					for i := 0; i < r.total_groups; i++ {
@@ -1423,12 +1436,8 @@ pub fn (r &Regex) replace(text string, repl string) string {
 // fullmatch returns a Match only if the pattern matches the entire text.
 pub fn (r &Regex) fullmatch(text string) ?Match {
 	mut m := r.new_machine()
-	if res := r.vm_match(text, 0, mut m) {
-		if res.end == text.len {
-			return res
-		}
-	}
-	return none
+	m.anchor_end = true
+	return r.vm_match(text, 0, mut m)
 }
 
 // group_by_name retrieves text captured by a named group.

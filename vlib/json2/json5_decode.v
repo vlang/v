@@ -451,7 +451,9 @@ pub fn parse_file(path string, params DecoderOptions) !Doc {
 @[manualfree]
 pub fn decode_file[T](path string, params DecoderOptions) !T {
 	text := os.read_file(path)!
-	defer { unsafe { text.free() } }
+	defer {
+		unsafe { text.free() }
+	}
 	if params.json5 {
 		return decode_json5[T](text, params)
 	}

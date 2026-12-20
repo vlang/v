@@ -250,7 +250,9 @@ fn parse_unknown_reason(output SolverOutput) !string {
 }
 
 fn run_solver(executable string, query string, config SolverConfig) !SolverOutput {
-	directory := os.join_path(os.temp_dir(), 'v_verify_${rand.uuid_v4()}')
+	// Processes started together can draw the same random name; the process id
+	// keeps parallel runs apart.
+	directory := os.join_path(os.temp_dir(), 'v_verify_${os.getpid()}_${rand.uuid_v4()}')
 	os.mkdir(directory, mode: 0o700)!
 	defer {
 		os.rmdir_all(directory) or {}

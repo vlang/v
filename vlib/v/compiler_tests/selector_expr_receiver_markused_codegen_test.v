@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_selector_receiver_or_expr_roots_string_methods() {
-	root := os.join_path(os.vtmp_dir(), 'v3_selector_expr_receiver_markused_input_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_selector_expr_receiver_markused_input_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -40,7 +40,7 @@ fn main() {
 }
 
 fn test_top_level_selector_receiver_or_expr_roots_string_methods() {
-	root := os.join_path(os.vtmp_dir(), 'v3_top_level_selector_expr_receiver_markused_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_top_level_selector_expr_receiver_markused_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -77,7 +77,7 @@ for i := 0; i < 1; i++ {
 }
 
 fn test_result_selector_receiver_or_expr_roots_string_methods() {
-	root := os.join_path(os.vtmp_dir(), 'v3_result_selector_expr_receiver_markused_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_result_selector_expr_receiver_markused_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}

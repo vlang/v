@@ -102,7 +102,7 @@ fn main() {
 
 // write_program writes `source` as the main.v of a new directory and returns its path.
 fn write_program(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_check_warnings_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_check_warnings_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	path := os.join_path(dir, 'main.v')
 	os.write_file(path, source) or { panic(err) }
@@ -134,7 +134,7 @@ fn check_and_build_notices(name string, source string) ([]string, []string) {
 // check_library_output checks `source` as the only file of a module that no
 // program imports, the way an editor checks it: on its own, as a library.
 fn check_library_output(name string, source string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_check_warnings_${name}_${os.getpid()}', name)
+	dir := os.join_path(os.vtmp_dir(), 'v_check_warnings_${name}_${os.getpid()}', name)
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(os.dir(dir)) or {}
@@ -168,6 +168,40 @@ fn main() {
 	assert res.output.contains('warning: unused variable: `unused`'), res.output
 	assert res.output.contains('notice: unused constant: `limit`'), res.output
 	assert res.output.contains('notice: unused function: `helper`'), res.output
+}
+
+fn test_check_counts_private_constant_references_in_the_declaring_module_only() ! {
+	root := os.join_path(os.vtmp_dir(), 'private_constant_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'helper'))!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "notice_probe" }')!
+	os.write_file(os.join_path(root, 'helper', 'helper.v'), 'module helper
+
+pub fn echo(probe_threshold int) int {
+	return probe_threshold
+}
+')!
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+import helper
+
+const probe_threshold = 1
+const used_in_peer = 2
+
+fn main() {
+	println(helper.echo(read_peer()))
+}
+')!
+	os.write_file(os.join_path(root, 'peer.v'), 'module main
+
+fn read_peer() int {
+	return used_in_peer
+}
+')!
+	res := os.exec([@VEXE, '-check', '-nocolor', root])
+	assert res.exit_code == 0, res.output
+	assert res.output.contains('notice: unused constant: `probe_threshold`'), res.output
+	assert !res.output.contains('notice: unused constant: `used_in_peer`'), res.output
 }
 
 fn test_check_prints_warnings_next_to_errors() {
@@ -357,7 +391,7 @@ fn test_compile_notice_rejects_nonliteral_messages() ! {
 // on its own: the omitted test file names it. A helper no test file names is
 // still reported. See #34193.
 fn test_unused_notice_for_if_test_helper_in_partial_test_build() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_check_warnings_partial_test_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_check_warnings_partial_test_${os.getpid()}')
 	pkg := os.join_path(dir, 'pkg')
 	os.mkdir_all(pkg) or { panic(err) }
 	defer {

@@ -5,7 +5,7 @@ import v.pref
 import v.workers
 
 fn test_release_source_texts_preserves_borrowed_parallel_sources() {
-	root := os.join_path(os.vtmp_dir(), 'v3_source_storage_release_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_source_storage_release_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	mut paths := []string{}
@@ -52,7 +52,7 @@ fn test_kept_batch_sources_distinguish_owned_from_borrowed_texts() {
 	$if windows {
 		return
 	}
-	path := os.join_path(os.vtmp_dir(), 'v3_source_owner_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_source_owner_${os.getpid()}.v')
 	os.write_file(path, 'module main\nfn owned() {}\n')!
 	defer { os.rm(path) or {} }
 	borrowed := 'module main\nfn borrowed() {}\n'.clone()

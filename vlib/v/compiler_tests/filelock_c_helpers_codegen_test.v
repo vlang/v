@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_direct_filelock_c_helpers_emit_inline_runtime_defs() {
-	root := os.join_path(os.vtmp_dir(), 'v3_filelock_helpers_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_filelock_helpers_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_filelock_helpers_input.v')
+	src := os.join_path(root, 'v_filelock_helpers_input.v')
 	os.write_file(src, 'module main
 
 fn C.v_filelock_lock(i32, i32, i32, u64, u64) int
@@ -27,7 +27,7 @@ fn main() {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'v3_filelock_helpers_input')
+	bin := os.join_path(root, 'v_filelock_helpers_input')
 	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
@@ -43,7 +43,7 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '47'
 
-	method_src := os.join_path(root, 'v3_filelock_helpers_method_input.v')
+	method_src := os.join_path(root, 'v_filelock_helpers_method_input.v')
 	os.write_file(method_src, 'module main
 
 import os.filelock
@@ -56,13 +56,13 @@ fn use(mut file_lock filelock.FileLock) bool {
 }
 
 fn main() {
-	mut file_lock := filelock.new("v3_filelock_helpers_method_input.lock")
+	mut file_lock := filelock.new("v_filelock_helpers_method_input.lock")
 	println(use(mut file_lock))
 }
 	') or {
 		panic(err)
 	}
-	method_bin := os.join_path(root, 'v3_filelock_helpers_method_input')
+	method_bin := os.join_path(root, 'v_filelock_helpers_method_input')
 	method_compile := os.exec([@VEXE, '${method_src}', '-b', 'c', '-o', method_bin])
 	assert method_compile.exit_code == 0, method_compile.output
 	assert !method_compile.output.contains('C compilation failed'), method_compile.output

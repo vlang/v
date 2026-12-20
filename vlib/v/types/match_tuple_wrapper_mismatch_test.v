@@ -21,7 +21,7 @@ fn test_none_error_pair_keeps_option_constraint_until_concrete_type() {
 }
 
 fn test_match_tuple_branches_reject_optional_slot_mismatch_in_both_orders() {
-	path := os.join_path(os.vtmp_dir(), 'v3_match_tuple_wrapper_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_match_tuple_wrapper_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	for arms in [
 		'true { wrapped() } else { 2, "x" }',
@@ -41,7 +41,7 @@ fn test_match_tuple_branches_reject_optional_slot_mismatch_in_both_orders() {
 }
 
 fn test_invalid_all_none_match_slot_keeps_other_bindings() {
-	path := os.join_path(os.vtmp_dir(), 'v3_match_all_none_slot_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_match_all_none_slot_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, 'fn pick(flag bool) { a, b := match flag { true { none, 1 } else { none, 2 } }; _ = a; _ = b }\n')!
 	mut p := parser.Parser.new(pref.new_preferences())

@@ -71,3 +71,9 @@ fn is_valid_number(input string) bool {
 	}
 	return true
 }
+
+// has_leading_zero reports whether input is a numeric identifier with a
+// leading zero, which SemVer 2.0.0 (items 2 and 9) forbids, e.g. `01`.
+fn has_leading_zero(input string) bool {
+	return input.len > 1 && input[0] == `0` && is_valid_number(input)
+}

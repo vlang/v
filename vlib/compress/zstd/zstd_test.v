@@ -27,6 +27,11 @@ fn test_zstd() {
 	assert decompress(compressed)! == roundtrip_input
 }
 
+fn test_zstd_empty_roundtrip() {
+	compressed := compress([]u8{})!
+	assert decompress(compressed)! == []u8{}
+}
+
 fn test_zstd_builds_with_cstrict_on_linux() {
 	$if linux {
 		root := os.join_path(os.vtmp_dir(), 'zstd_cstrict_${os.getpid()}')
@@ -254,6 +259,14 @@ fn test_zstd_store_load_array() {
 	assert load_array[MemoryTrace](fname)! == traces
 }
 
+fn test_zstd_store_load_empty_array() {
+	fname := os.join_path(os.vtmp_dir(), 'zstd_empty_${os.getpid()}.zst')
+	defer { os.rm(fname) or {} }
+	empty := []MemoryTrace{}
+	store_array[MemoryTrace](fname, empty)!
+	assert load_array[MemoryTrace](fname)!.len == 0
+}
+
 fn assert_decompress_error(data []u8, reason string) ! {
 	decompress(data) or {
 		assert err.msg() == reason
@@ -278,6 +291,54 @@ fn test_zstd_invalid_compression() {
 	data[1] = 0x8b
 	assert_decompress_error(data,
 		'An error occurred (e.g. invalid magic number, srcSize too small)')!
+}
+
+fn test_zstd_rejects_huge_declared_content_size() {
+	// A 13-byte frame header declaring 2^63-1 bytes of content.
+	huge := [u8(0x28), 0xb5, 0x2f, 0xfd, 0xe0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]
+	if _ := decompress(huge) {
+		assert false, 'decompress accepted a frame declaring 2^63-1 bytes'
+	} else {
+		assert err.msg().contains('exceeds the maximum')
+	}
+	// The same header declaring 2^63 bytes, which is negative when cast to int.
+	negative := [u8(0x28), 0xb5, 0x2f, 0xfd, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80]
+	if _ := decompress(negative) {
+		assert false, 'decompress accepted a frame declaring 2^63 bytes'
+	} else {
+		assert err.msg().contains('exceeds the maximum')
+	}
+}
+
+fn test_zstd_decompress_short_input() {
+	// Only one byte of magic: the frame header size must come from data.len,
+	// not from a fixed maximum, otherwise the library reads past the buffer.
+	if _ := decompress([u8(0x28)]) {
+		assert false, 'decompress accepted a 1-byte input'
+	} else {
+		assert err.msg() == 'An error occurred (e.g. invalid magic number, srcSize too small)'
+	}
+}
+
+fn test_zstd_load_array_rejects_huge_declared_length() {
+	fname := os.join_path(os.vtmp_dir(), 'zstd_bad_len_${os.getpid()}.zst')
+	defer {
+		os.rm(fname) or {}
+	}
+	// Valid frames whose first 8 decoded bytes are an absurd array length:
+	// 2^64-1 (does not fit in int) and 2^40 (fits, but exceeds the byte cap).
+	for payload in [
+		[u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+		[u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00],
+	] {
+		compressed := compress(payload)!
+		os.write_file_array(fname, compressed)!
+		if _ := load_array[u8](fname) {
+			assert false, 'load_array accepted a huge declared length'
+		} else {
+			assert err.msg().contains('exceeds the maximum') || err.msg().contains('does not fit')
+		}
+	}
 }
 
 fn test_zstd_with_corruption() {

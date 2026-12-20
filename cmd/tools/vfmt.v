@@ -76,7 +76,7 @@ fn main() {
 	// exit(1)
 	// }
 	toolexe := os.executable()
-	util.set_vroot_folder(os.dir(os.dir(os.dir(toolexe))))
+	util.set_vroot_folder(os.dir(os.dir(os.dir(toolexe.clone()))))
 	args := vflags.join_env_vflags_and_os_args()
 	backend := formatter_backend(args) or {
 		eprintln(err.msg())
@@ -172,7 +172,7 @@ fn main() {
 			continue
 		}
 		mut worker_command_array := cli_args_no_files.clone()
-		worker_command_array << ['-worker', fpath]
+		worker_command_array << ['-worker', fpath.clone()]
 		if foptions.is_verbose {
 			eprintln('vfmt worker_cmd: ${worker_command_array.join(' ')}')
 		}
@@ -224,8 +224,12 @@ fn main() {
 
 fn (foptions &FormatOptions) verify_file(fpath string) bool {
 	content := os.read_file(fpath) or { return false }
-	fcontent := foptions.formatted_content_from_file(fpath, false, content) or { return false }
-	return fcontent == content
+	fcontent := foptions.formatted_content_from_file(fpath, false, content.clone()) or { return false }
+	return formatted_text_matches(content, fcontent)
+}
+
+fn formatted_text_matches(content string, formatted string) bool {
+	return content == formatted || content.replace('\r\n', '\n') == formatted.replace('\r\n', '\n')
 }
 
 // list_file_in_process formats `fpath` like a `-l` worker does, and reports whether that
@@ -238,8 +242,10 @@ fn (foptions &FormatOptions) list_file_in_process(fpath string) bool {
 		eprintln('File ${fpath} could not be read')
 		return false
 	}
-	formatted := foptions.formatted_content_from_file(fpath, true, content) or { return false }
-	if formatted != content {
+	formatted := foptions.formatted_content_from_file(fpath.clone(), true, content.clone()) or {
+		return false
+	}
+	if !formatted_text_matches(content, formatted) {
 		eprintln('File needs formatting: ${fpath}')
 	}
 	return true
@@ -274,7 +280,7 @@ fn (foptions &FormatOptions) resolves_project_json_module(file string) bool {
 		// Like `module_dir_belongs_to_other_project`, a parent directory's `json` only
 		// counts when it belongs to the importer's project, or declares `json` itself.
 		mut roots := foptions.module_search_paths.clone()
-		importer_vmod_root := util.nearest_vmod_root(file) or { '' }
+		importer_vmod_root := util.nearest_vmod_root(file.clone()) or { '' }
 		for dir in importer_and_parent_dirs(file) {
 			if json_dir_belongs_to_importer(os.join_path(dir, 'json'), importer_vmod_root) {
 				roots << dir
@@ -308,11 +314,11 @@ fn importer_and_parent_dirs(file string) []string {
 	mut dirs := []string{}
 	mut dir := os.dir(os.real_path(file))
 	for {
-		dirs << dir
-		if compiler_pref.is_module_search_stop_dir(dir) {
+		dirs << dir.clone()
+		if compiler_pref.is_module_search_stop_dir(dir.clone()) {
 			break
 		}
-		parent := os.dir(dir)
+		parent := os.dir(dir.clone())
 		if parent == dir {
 			break
 		}
@@ -322,7 +328,7 @@ fn importer_and_parent_dirs(file string) []string {
 }
 
 fn (foptions &FormatOptions) formatted_content_from_file(file string, report_diagnostics bool, source ?string) !string {
-	return foptions.formatted_content_with_imports_from(file, report_diagnostics, file, source)
+	return foptions.formatted_content_with_imports_from(file, report_diagnostics, file.clone(), source)
 }
 
 fn new_formatter_preferences(migrate_json2 bool) &compiler_pref.Preferences {
@@ -341,7 +347,7 @@ fn (foptions &FormatOptions) formatted_content_with_imports_from(file string, re
 	if foptions.is_verbose {
 		eprintln('vfmt running v.gen.v over file: ${file}')
 	}
-	migrate_json2 := foptions.should_migrate_json2(file)
+	migrate_json2 := foptions.should_migrate_json2(file.clone())
 	prefs := if base := foptions.parser_preferences {
 		&compiler_pref.Preferences{
 			...*base
@@ -352,7 +358,7 @@ fn (foptions &FormatOptions) formatted_content_with_imports_from(file string, re
 	}
 	mut p := compiler_parser.Parser.new(prefs)
 	if content := source {
-		p.preload_source(file, content)
+		p.preload_source(file.clone(), content)
 	}
 	mut a := p.parse_file(file)
 	if a.formatter_migrate_json2 && imports_json(a)
@@ -408,9 +414,10 @@ fn (foptions &FormatOptions) format_file(file string) {
 		}
 		exit(2)
 	}
+	formatted_len := formatted_content.len
 	os.write_file(vfmt_output_path, formatted_content) or { panic(err) }
 	if foptions.is_verbose {
-		eprintln('vfmt wrote ${formatted_content.len} bytes to ${vfmt_output_path}.')
+		eprintln('vfmt wrote ${formatted_len} bytes to ${vfmt_output_path}.')
 	}
 	eprintln('${formatted_file_token}${vfmt_output_path}')
 }
@@ -427,10 +434,11 @@ fn (foptions &FormatOptions) format_pipe() {
 	}
 	formatted_content := foptions.formatted_content_with_imports_from(stdin_path, true,
 		os.join_path(os.getwd(), 'vfmt_stdin.v'), none) or { exit(1) }
+	formatted_len := formatted_content.len
 	print(formatted_content)
 	flush_stdout()
 	if foptions.is_verbose {
-		eprintln('vfmt wrote ${formatted_content.len} bytes to stdout.')
+		eprintln('vfmt wrote ${formatted_len} bytes to stdout.')
 	}
 }
 
@@ -442,11 +450,16 @@ fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_pa
 		eprintln('File ${file} could not be read')
 		return
 	}
-	formatted_fc := os.read_file(formatted_file_path) or {
+	mut formatted_fc := os.read_file(formatted_file_path) or {
 		eprintln('File ${formatted_file_path} could not be read')
 		return
 	}
-	is_formatted_different := fc != formatted_fc
+	// Keep the source's consistent CRLF style in rewritten files and diffs.
+	if fc.contains('\r\n') && !fc.replace('\r\n', '').contains('\n') {
+		formatted_fc = formatted_fc.replace('\r\n', '\n').replace('\n', '\r\n')
+		os.write_file(formatted_file_path.clone(), formatted_fc.clone())!
+	}
+	is_formatted_different := !formatted_text_matches(fc, formatted_fc.clone())
 	if foptions.is_diff {
 		if !is_formatted_different {
 			return
@@ -478,16 +491,16 @@ fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_pa
 		if is_formatted_different {
 			if foptions.is_backup {
 				file_bak := '${file}.bak'
-				os.cp(file, file_bak) or {}
+				os.cp(file.clone(), file_bak) or {}
 			}
 			mut perms_to_restore := u32(0)
 			$if !windows {
-				fm := os.inode(file)
+				fm := os.inode(file.clone())
 				perms_to_restore = fm.bitmask()
 			}
-			os.mv_by_cp(formatted_file_path, file) or { panic(err) }
+			os.mv_by_cp(formatted_file_path, file.clone()) or { panic(err) }
 			$if !windows {
-				os.chmod(file, int(perms_to_restore)) or { panic(err) }
+				os.chmod(file.clone(), int(perms_to_restore)) or { panic(err) }
 			}
 			eprintln('Reformatted file: ${file}')
 		} else {

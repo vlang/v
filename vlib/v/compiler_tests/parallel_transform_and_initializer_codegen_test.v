@@ -12,7 +12,7 @@ fn test_reflection_data_is_not_in_one_function() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import v.reflection
 
-@[marked]
+@["marked"]
 fn marked(a int, b string) !string { return b + a.str() }
 
 struct Part { x int @[json: "y"] }
@@ -181,7 +181,7 @@ fn test_soa_companion_is_generated_once_for_every_job_count() {
 }
 
 fn test_generic_codegen_after_scoped_transform_with_two_workers() {
-	root := os.join_path(os.vtmp_dir(), 'v3_scoped_smartcast_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_scoped_smartcast_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -218,8 +218,8 @@ const lmsr_vexe = @VEXE
 // "array with the flag `.nogrow` cannot grow in size".
 fn test_dense_matches_fit_their_transform_regions() {
 	pid := os.getpid()
-	src := os.join_path(os.temp_dir(), 'v3_large_match_shared_region_${pid}.v')
-	out := os.join_path(os.temp_dir(), 'v3_large_match_shared_region_program_${pid}')
+	src := os.join_path(os.temp_dir(), 'v_large_match_shared_region_${pid}.v')
+	out := os.join_path(os.temp_dir(), 'v_large_match_shared_region_program_${pid}')
 	defer {
 		os.rm(src) or {}
 		os.rm(out) or {}
@@ -391,7 +391,7 @@ fn first_line_difference(expected string, actual string) string {
 }
 
 fn test_building_v_parallel_transform_lowers_like_the_serial_one() {
-	root := os.join_path(os.vtmp_dir(), 'v3_building_v_inplace_transform_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_building_v_inplace_transform_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}

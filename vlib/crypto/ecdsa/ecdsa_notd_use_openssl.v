@@ -274,7 +274,7 @@ pub fn (pv PrivateKey) bytes() ![]u8 {
 	defer {
 		C.mbedtls_mpi_free(&d)
 	}
-	ret := C.mbedtls_ecp_export(pv.ctx, unsafe { nil }, &d, unsafe { nil })
+	ret := C.mbedtls_ecp_export(pv.ctx, nil, &d, nil)
 	if ret != 0 {
 		return error_with_code('crypto.ecdsa: mbedtls_ecp_export failed', ret)
 	}
@@ -301,7 +301,7 @@ pub fn (pv PrivateKey) public_key() !PublicKey {
 	defer {
 		C.mbedtls_ecp_point_free(&q)
 	}
-	ret := C.mbedtls_ecp_export(pv.ctx, unsafe { nil }, unsafe { nil }, &q)
+	ret := C.mbedtls_ecp_export(pv.ctx, nil, nil, &q)
 	if ret != 0 {
 		return error_with_code('crypto.ecdsa: mbedtls_ecp_export failed', ret)
 	}
@@ -345,11 +345,11 @@ pub fn (pv PrivateKey) derive_shared_secret(peer PublicKey) ![]u8 {
 		C.mbedtls_ecp_point_free(&peer_q)
 		C.mbedtls_mpi_free(&z)
 	}
-	eret := C.mbedtls_ecp_export(pv.ctx, &grp, &d, unsafe { nil })
+	eret := C.mbedtls_ecp_export(pv.ctx, &grp, &d, nil)
 	if eret != 0 {
 		return error_with_code('crypto.ecdsa: mbedtls_ecp_export (own key) failed', eret)
 	}
-	peret := C.mbedtls_ecp_export(peer.ctx, unsafe { nil }, unsafe { nil }, &peer_q)
+	peret := C.mbedtls_ecp_export(peer.ctx, nil, nil, &peer_q)
 	if peret != 0 {
 		return error_with_code('crypto.ecdsa: mbedtls_ecp_export (peer key) failed', peret)
 	}
@@ -431,10 +431,10 @@ pub fn (pub_key PublicKey) equal(other PublicKey) bool {
 		C.mbedtls_ecp_point_free(&qa)
 		C.mbedtls_ecp_point_free(&qb)
 	}
-	if C.mbedtls_ecp_export(pub_key.ctx, unsafe { nil }, unsafe { nil }, &qa) != 0 {
+	if C.mbedtls_ecp_export(pub_key.ctx, nil, nil, &qa) != 0 {
 		return false
 	}
-	if C.mbedtls_ecp_export(other.ctx, unsafe { nil }, unsafe { nil }, &qb) != 0 {
+	if C.mbedtls_ecp_export(other.ctx, nil, nil, &qb) != 0 {
 		return false
 	}
 	return C.mbedtls_ecp_point_cmp(&qa, &qb) == 0
@@ -460,7 +460,7 @@ pub fn (pb PublicKey) uncompressed_bytes() ![]u8 {
 		C.mbedtls_ecp_group_free(&grp)
 		C.mbedtls_ecp_point_free(&q)
 	}
-	eret := C.mbedtls_ecp_export(pb.ctx, &grp, unsafe { nil }, &q)
+	eret := C.mbedtls_ecp_export(pb.ctx, &grp, nil, &q)
 	if eret != 0 {
 		return error_with_code('crypto.ecdsa: mbedtls_ecp_export failed', eret)
 	}
@@ -534,7 +534,7 @@ pub fn PublicKey.from_uncompressed_bytes(bytes []u8, opt CurveOptions) !PublicKe
 fn init_rng(mut ctr_drbg C.mbedtls_ctr_drbg_context, mut entropy C.mbedtls_entropy_context) ! {
 	C.mbedtls_ctr_drbg_init(&ctr_drbg)
 	C.mbedtls_entropy_init(&entropy)
-	ret := C.mbedtls_ctr_drbg_seed(&ctr_drbg, C.mbedtls_entropy_func, voidptr(&entropy), unsafe { nil }, 0)
+	ret := C.mbedtls_ctr_drbg_seed(&ctr_drbg, C.mbedtls_entropy_func, voidptr(&entropy), nil, 0)
 	if ret != 0 {
 		C.mbedtls_ctr_drbg_free(&ctr_drbg)
 		C.mbedtls_entropy_free(&entropy)
@@ -573,7 +573,7 @@ fn calc_digest(nid Nid, message []u8, opt SignerOpts) !(int, []u8) {
 			if !cfg.allow_custom_hash {
 				return error('custom hash was not allowed, set it into true')
 			}
-			if cfg.custom_hash == unsafe { nil } {
+			if cfg.custom_hash == nil {
 				return error('Custom hasher was not defined')
 			}
 			key_size := nid.byte_size()

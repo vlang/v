@@ -62,10 +62,15 @@ fn test_method_resolution_across_files_and_failed_dependencies() ! {
 				fn (b Box) recurse() { b.recurse() }'
 		},
 	], 64)!
-	assert program.functions == 2, program.skipped.str()
-	assert program.skipped.len == 4
-	assert program.skipped.any(it.function_name == 'app.bad' && it.reason.contains('Other.get'))
-	assert program.obligations.last().dependencies == ['app.Box.get']
+	// Calls to the skipped methods are abstract, so their callers are checked
+	// without depending on them.
+	assert program.functions == 4, program.skipped.str()
+	assert program.skipped.len == 2
+	assert program.skipped.all(it.function_name in ['app.Other.get', 'app.Box.recurse'])
+	assert program.obligations.filter(it.function_name == 'app.good').all(it.dependencies == [
+		'app.Box.get',
+	])
+	assert program.obligations.filter(it.function_name == 'app.bad').all(it.dependencies.len == 0)
 }
 
 fn test_unsupported_loops_and_struct_operations() {
@@ -75,11 +80,11 @@ fn test_unsupported_loops_and_struct_operations() {
 		"fn f() { for false { assert 1, 'invariant' } }",
 		"fn f() { for false { assert true, 'invariant'; x := 1 }; assert x == 1 }",
 		"fn f() { for false { assert true, 'other' } }",
-		'struct Box { x int = 3 }\nfn f() { assert Box{}.x == 0 }',
+		'struct Box { x int = 1 + 2 }\nfn f() { assert Box{}.x == 0 }',
 		'struct Box { x int }\nfn f() { mut b := Box{}; b.x = 2 }',
 		'struct Box { x int }\nfn f(b Box) { assert b.y == 0 }',
 		'struct Box { x int }\nfn f(b Box) { assert b == b }',
-		'struct Box { x int }\nfn (mut b Box) update() { assert true }',
+		'struct Box { x int }\nfn (mut b Box) update(mut c Box) { assert true }',
 		'struct Box { x int }\nstruct Other { x int }\nfn f(b Box) Other { return b }',
 	] {
 		_ := generate('unsupported.v', source, 64) or { continue }
@@ -155,8 +160,9 @@ fn test_method_expansion_budget_and_partial_rollback() ! {
 		fn exact(b Box) { for _ in 0 .. 64 { assert b.get() == b.x } }
 		fn over(b Box) { for _ in 0 .. 64 { assert b.get() == b.x }; assert b.get() == b.x }
 		fn caller(b Box) { over(b) }', 64)!
-	assert program.functions == 2, program.skipped.str()
-	assert program.skipped.len == 2
+	// `caller` makes an abstract call to the skipped `over`.
+	assert program.functions == 3, program.skipped.str()
+	assert program.skipped.len == 1
 	assert program.skipped.any(it.function_name == 'over' && it.reason.contains('expansion budget'))
 	assert program.obligations.len == 64
 	assert program.obligations.all(it.function_name == 'exact')

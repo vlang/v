@@ -17,9 +17,9 @@ fn escaped_c_field_test_node(mut a flat.FlatAst, kind flat.NodeKind, value strin
 fn test_escaped_c_field_names_follow_the_resolved_owner() {
 	g := FlatGen.new()
 	c_struct := types.Type(types.Struct{ name_id: flat.source_type_id('C.EscapedFields') })
-	alias := types.Type(types.Alias{ name_id: flat.source_type_id('Fields'), base_type: &types.Type(c_struct) })
-	pointer := types.Type(types.Pointer{ base_type: &types.Type(alias) })
-	pointer_alias := types.Type(types.Alias{ name_id: flat.source_type_id('FieldsPtr'), base_type: &types.Type(pointer) })
+	alias := types.Type(types.Alias{ name_id: flat.source_type_id('Fields'), base_type: types.new_type_reference(c_struct) })
+	pointer := types.Type(types.Pointer{ base_type: types.new_type_reference(alias) })
+	pointer_alias := types.Type(types.Alias{ name_id: flat.source_type_id('FieldsPtr'), base_type: types.new_type_reference(pointer) })
 	for owner in [c_struct, alias, pointer, pointer_alias] {
 		assert g.field_c_name(owner, '@type') == 'type'
 		assert g.field_c_name(owner, '@module') == 'module'
@@ -35,8 +35,8 @@ fn test_escaped_c_field_names_follow_the_resolved_owner() {
 fn test_escaped_v_field_names_keep_their_existing_spelling() {
 	g := FlatGen.new()
 	v_struct := types.Type(types.Struct{ name_id: flat.source_type_id('EscapedFields') })
-	alias := types.Type(types.Alias{ name_id: flat.source_type_id('Fields'), base_type: &types.Type(v_struct) })
-	pointer := types.Type(types.Pointer{ base_type: &types.Type(alias) })
+	alias := types.Type(types.Alias{ name_id: flat.source_type_id('Fields'), base_type: types.new_type_reference(v_struct) })
+	pointer := types.Type(types.Pointer{ base_type: types.new_type_reference(alias) })
 	for owner in [v_struct, alias, pointer] {
 		for field in ['@type', '@struct', '@select', '_v_type', 'type', 'index', 'select', 'malloc',
 			'exit', 'byte', 'int_str', 'complex'] {

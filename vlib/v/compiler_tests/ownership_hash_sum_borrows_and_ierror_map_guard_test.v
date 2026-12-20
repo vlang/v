@@ -277,6 +277,7 @@ fn test_borrowed_error_copy_and_map_move_are_rejected() {
 	source := ownership_ierror_const_source('borrowed_rejections', 'struct DetailError {
 	Error
 	detail string
+	tags   map[string]string
 }
 
 fn (e DetailError) msg() string {
@@ -331,11 +332,74 @@ fn borrowed_map_guard() {
 	for flags in ['-autofree -check', '-ownership -d ownership -check'] {
 		out := ownership_ierror_const_compile(flags, root)
 		assert out.exit_code != 0, '${flags}: ${out.output}'
-		assert out.output.contains('main.v:20:9: error: cannot copy borrowed `IError` value: `DetailError` requires ownership destruction but has no compatible `clone()` method'), '${flags}: ${out.output}'
+		// A map field cannot be copied field by field.
+		assert out.output.contains('main.v:21:9: error: cannot copy borrowed `IError` value: `DetailError` requires ownership destruction but has no compatible `clone()` method'), '${flags}: ${out.output}'
 		// `err_busy` comes from builtin `error_with_code()` and always holds a MessageError.
-		assert !out.output.contains('main.v:24:'), '${flags}: ${out.output}'
+		assert !out.output.contains('main.v:25:'), '${flags}: ${out.output}'
 		// Under -autofree an if guard borrows its source instead of moving it.
 		has_move_error := out.output.contains('map_guard.v:10:20: error: cannot move `t[a]` because it borrows `m[a]`; attempted move to `val`')
 		assert has_move_error == flags.starts_with('-ownership'), '${flags}: ${out.output}'
+	}
+}
+
+// A borrowed copy of an error constant is never copied field by field. A union in an error
+// payload needs no destruction (#33054), so such an error is copied field by field.
+fn test_error_field_clone_rejects_constants_and_copies_unions() {
+	source := ownership_ierror_const_source('field_clone_rejections', 'struct ListError {
+	Error
+	items []string
+}
+
+fn (e ListError) msg() string {
+	return e.items.join(",")
+}
+
+fn new_list_error() IError {
+	return ListError{
+		items: ["a".repeat(2)]
+	}
+}
+
+const err_list = new_list_error()
+
+fn listed() ! {
+	return err_list
+}
+
+union Payload {
+	text string
+	num  i64
+}
+
+struct Wrapped {
+	payload Payload
+}
+
+struct UnionError {
+	Error
+	name  string
+	inner Wrapped
+}
+
+fn main() {
+	listed() or { println(err.msg()) }
+	mut errors := []IError{}
+	errors << UnionError{
+		name: "x".repeat(2)
+	}
+	saved := errors.clone()
+	println(saved.len)
+}
+') or {
+		panic(err)
+	}
+	defer {
+		ownership_ierror_const_cleanup(source)
+	}
+	for flags in ['-autofree -check', '-ownership -d ownership -check'] {
+		out := ownership_ierror_const_compile(flags, source)
+		assert out.exit_code != 0, '${flags}: ${out.output}'
+		assert out.output.contains('main.v:19:9: error: cannot copy borrowed `IError` value: `ListError` requires ownership destruction but has no compatible `clone()` method'), '${flags}: ${out.output}'
+		assert !out.output.contains('main.v:43:'), '${flags}: ${out.output}'
 	}
 }

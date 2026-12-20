@@ -28,7 +28,7 @@ fn (mut w Worker) h2_st_open(mut c Conn, id u32, send_win i64) {
 	mut s := &h.streams[i]
 	s.st = hd
 	s.st_sse = sse
-	s.st_data = unsafe { nil }
+	s.st_data = nil
 	s.st_last = time.ticks()
 	h.streaming++
 	if !isnil(hd.on_open) {
@@ -136,7 +136,7 @@ fn (mut w Worker) h2_st_end(mut c Conn, i int) {
 		}
 	}
 	slot.st = unsafe { nil }
-	slot.st_data = unsafe { nil }
+	slot.st_data = nil
 	h.streaming--
 	for slot.subs.len > 0 {
 		w.leave_topic(mut c, slot.id, mut slot.subs, slot.subs.len - 1)

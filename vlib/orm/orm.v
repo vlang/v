@@ -356,6 +356,15 @@ mut:
 	orm_release_savepoint(name string) !
 }
 
+// TransactionStateConnection is implemented by drivers that can report whether a
+// transaction is already open on the connection. The ORM wraps a parent insert and
+// its child inserts in one transaction only on such connections, and only when no
+// transaction is open, so it never nests a BEGIN inside a transaction that the caller
+// opened with the driver's own API (e.g. `db.begin()` or `db.exec('BEGIN')`).
+pub interface TransactionStateConnection {
+	orm_in_transaction() bool
+}
+
 // configure_tenant_filter configures the global ORM tenant filter behavior.
 @[deprecated: 'use `orm.DataScope` and `orm.new_db()` for per-instance request-level filtering']
 @[deprecated_after: '2027-06-08']

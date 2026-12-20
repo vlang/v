@@ -213,7 +213,7 @@ Struct fields are encoded under their names or `@[json: '...']` keys, including 
 named after builtin types such as `i64` and `string`. Embedded structs contribute their fields.
 
 Enums encode as strings by default. Use `@[json_as_number]` on an enum to emit
-its integer value instead.
+its integer value instead. Aliases of that enum also use its numeric representation.
 
 Integer encoding preserves the width of the input type, including `int` and its aliases.
 An `int` is not narrowed to `i32` when written as a value, struct field, or collection element.
@@ -417,11 +417,12 @@ fn main() {
 	raw_product := json2.decode[json2.Any](resp.body)!
 
 	product := raw_product.as_map()
-	data := product['data'] as map[string]json2.Any
+	// Indexing a map of `Any` values needs an `or {}` block for a missing key.
+	data := (product['data'] or { json2.null }).as_map()
 
-	id := data['id'].int() // 1
-	name := data['name'].str() // cerulean
-	year := data['year'].int() // 2000
+	id := (data['id'] or { json2.null }).int() // 1
+	name := (data['name'] or { json2.null }).str() // cerulean
+	year := (data['year'] or { json2.null }).int() // 2000
 }
 ```
 

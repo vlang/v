@@ -2,8 +2,8 @@ module driver
 
 fn test_c_standard_options_require_and_consume_values() {
 	for option in ['-std', '-c-extensions', '-cxx-std'] {
-		assert v3_driver_option_requires_value(option)
-		assert v3_driver_option_consumes_value(option)
+		assert v_driver_option_requires_value(option)
+		assert v_driver_option_consumes_value(option)
 	}
 }
 
@@ -25,10 +25,10 @@ fn test_c_standard_flags_survive_module_cache_refresh() {
 fn test_c_standard_flags_survive_live_rebuild_without_program_arguments() {
 	flags := ['-std', 'c11', '-c-extensions', 'iso', '-cxx-std', 'c++20', '-strict-c',
 		'-error-c-std-downgrade']
-	options := v3_live_rebuild_options([...flags, 'run', 'example.v', '--program-option'],
+	options := v_live_rebuild_options([...flags, 'run', 'example.v', '--program-option'],
 		'cc', []string{})
 	assert options == [...flags, '-cc', 'cc'], options.str()
 	joined := ['-std=c17', '-c-extensions=iso', '-cxx-std=gnu++20']
-	joined_options := v3_live_rebuild_options([...joined, 'run', 'example.v', '--program-option'], 'cc', []string{})
+	joined_options := v_live_rebuild_options([...joined, 'run', 'example.v', '--program-option'], 'cc', []string{})
 	assert joined_options == [...joined, '-cc', 'cc'], joined_options.str()
 }

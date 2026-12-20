@@ -16,7 +16,7 @@ fn atou_common_check(s string) !int {
 	mut start_idx := 0
 
 	if s[0] == `-` {
-		return error('strconv.atou: parsing "{s}" : negative value')
+		return error('strconv.atou: parsing "${s}": negative value')
 	}
 
 	if s[0] == `+` {

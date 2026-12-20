@@ -65,7 +65,7 @@ fn main() {
 '
 
 fn test_alias_str_method_is_used_for_a_local_from_another_module() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_alias_str_cross_module_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_alias_str_cross_module_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(os.join_path(dir, 'm')) or { panic(err) }
 	defer {

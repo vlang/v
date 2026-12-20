@@ -1,11 +1,26 @@
-diff --git a/kernel/socket/inet/inet.v b/kernel/socket/inet/inet.v
---- a/kernel/socket/inet/inet.v
-+++ b/kernel/socket/inet/inet.v
-@@ -643,7 +643,6 @@
- 		family:   family
- 		socktype: socktype
- 		protocol: protocol
--		family: family
- 	}
- 	socket.stat.mode = stat.ifsock | 0o777
- 	if !register(mut socket) {
+diff --git a/kernel/pagecache/pagecache.v b/kernel/pagecache/pagecache.v
+index 382fc2ce..75bc0c2e 100644
+--- a/kernel/pagecache/pagecache.v
++++ b/kernel/pagecache/pagecache.v
+@@ -141,7 +141,7 @@ mut:
+ 	// Recorded by register_cache so a descriptor-less flush -- sync(2), or the
+ 	// reboot path -- can reach the backing store and its completion barrier.
+ 	writeback_context voidptr
+-	writeback         IO
++	writeback         IO = unsafe { nil }
+ 	writeback_flush   Flush = unsafe { nil }
+ pub:
+ 	capacity int = default_capacity
+diff --git a/kernel/proc/workload.v b/kernel/proc/workload.v
+index 799147d7..4f98ed6c 100644
+--- a/kernel/proc/workload.v
++++ b/kernel/proc/workload.v
+@@ -18,7 +18,7 @@ pub mut:
+ 	parent &WorkloadLease = unsafe { nil }
+ 	depth int
+ 	payload voidptr
+-	retire fn (&WorkloadLease)
++	retire fn (&WorkloadLease) = unsafe { nil }
+ mut:
+ 	refs int = 1
+ 	charge kbudget.Charge

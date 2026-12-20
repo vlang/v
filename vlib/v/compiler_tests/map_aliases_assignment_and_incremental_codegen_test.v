@@ -8,7 +8,7 @@ import v.tempname
 // `error: no member named 'len' in 'struct map'`.
 
 fn map_alias_len_build_and_run(name string, source string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v3_map_alias_len_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_map_alias_len_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	main_v := os.join_path(root, 'main.v')
@@ -306,7 +306,7 @@ fn check_map_clone_alias_batch(root string, header string, cases map[string]stri
 // that field and writing to it was rejected.
 
 fn fresh_builtin_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_fresh_builtin_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fresh_builtin_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -711,11 +711,11 @@ fn main() {
 }
 
 fn test_pointer_map_index_is_preserved_in_multi_return_lvalue() {
-	root := os.join_path(os.vtmp_dir(), 'v3_pointer_map_lvalue_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_pointer_map_lvalue_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_pointer_map_lvalue.v')
-	bin := os.join_path(root, 'v3_pointer_map_lvalue_program')
+	src := os.join_path(root, 'v_pointer_map_lvalue.v')
+	bin := os.join_path(root, 'v_pointer_map_lvalue_program')
 
 	os.write_file(src, "fn pair() ([]int, int) {
 	return [7], 9
@@ -853,8 +853,8 @@ fn test_a_shipped_native_input_restarts_only_the_first_build() {
 	$if macos || linux {
 		// This header is shipped with V and has no module-cache ownership contract.
 		first, second := build_native_input_fixture('fallback', '#include "@VEXEROOT/vlib/v/compiler_tests/testdata/vexeroot_insert.h"
-fn C.v3_vexeroot_insert_value() int
-fn main() { println(C.v3_vexeroot_insert_value()) }
+fn C.v_vexeroot_insert_value() int
+fn main() { println(C.v_vexeroot_insert_value()) }
 ', '37', [])
 		assert first.contains(fallback_reason), first
 		assert first.contains('vexeroot_insert.h'), first
