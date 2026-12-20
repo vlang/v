@@ -130,6 +130,7 @@ fn test_server_tls_round_trip() {
 	}
 	mut srv := &http.Server{
 		worker_num:             1
+		pool_channel_slots:     1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -262,6 +263,7 @@ fn test_server_tls_rejects_oversized_and_malformed_http1_framing() {
 	}
 	mut srv := &http.Server{
 		worker_num:                  1
+		pool_channel_slots:          1
 		addr:                        '127.0.0.1:${port}'
 		cert:                        server_tls_cert
 		cert_key:                    server_tls_key
@@ -323,6 +325,7 @@ fn test_default_fetch_rejects_the_untrusted_server_certificate() {
 	}
 	mut srv := &http.Server{
 		worker_num:             1
+		pool_channel_slots:     1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -437,6 +440,7 @@ fn test_server_tls_close_waits_for_active_request() {
 	done := chan string{cap: 1}
 	mut srv := &http.Server{
 		worker_num:             1
+		pool_channel_slots:     1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -487,7 +491,9 @@ fn test_server_tls_close_waits_for_active_request() {
 		assert false, start_failure
 		return
 	}
-	srv.close()
+	// Wake accept while the handler is still blocked so shutdown can reach
+	// the worker before we release the request.
+	close_and_wake_tls_server(mut srv)
 	time.sleep(50 * time.millisecond)
 	release <- true
 	assert (<-done) == 'released'
@@ -506,6 +512,7 @@ fn test_server_tls_close_during_silent_handshake() {
 	}
 	mut srv := &http.Server{
 		worker_num:             1
+		pool_channel_slots:     1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -676,7 +683,7 @@ fn test_server_tls_close_interrupts_idle_keep_alive() {
 	}
 
 	sw := time.new_stopwatch()
-	srv.close()
+	close_and_wake_tls_server(mut srv)
 	t.wait()
 	assert sw.elapsed() < 2 * time.second
 	assert srv.status() == .closed
@@ -744,7 +751,7 @@ fn test_server_tls_close_interrupts_idle_h2() {
 	assert resp.body.bytestr() == 'tls hello /h2-idle'
 
 	sw := time.new_stopwatch()
-	srv.close()
+	close_and_wake_tls_server(mut srv)
 	t.wait()
 	assert sw.elapsed() < 2 * time.second
 	assert srv.status() == .closed
@@ -849,7 +856,7 @@ fn test_server_tls_close_interrupts_incomplete_h2_request() {
 	}
 
 	sw := time.new_stopwatch()
-	srv.close()
+	close_and_wake_tls_server(mut srv)
 	t.wait()
 	assert sw.elapsed() < time.second
 	assert srv.status() == .closed
@@ -1056,6 +1063,7 @@ fn test_server_tls_sets_remote_addr() {
 	}
 	mut srv := &http.Server{
 		worker_num:             1
+		pool_channel_slots:     1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
