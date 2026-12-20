@@ -646,7 +646,10 @@ field and write through it, and any callee can hand a pointer to C code.
 A local escapes when a call receives its address or buffer, or when a cast or an opaque
 field takes it, and so does `s` after `s.str` or `a` after `a.data`. Code that is not seen can
 keep the pointer, so every escaped local gets a fresh value after every later abstract call,
-even one without arguments; a string keeps its length. A checked function that can write
+even one without arguments; a string keeps its length. A caller can have handed out such a
+pointer too, so array parameters, `mut` parameters, interface values and reference targets
+also get fresh values after every abstract call, keeping array lengths. A checked function
+that can write
 memory it shares with its caller, by passing it to such a call, has the same effects on its
 caller's arguments. One that lets an argument escape, or calls code that is not seen, makes
 the caller's arguments escape or refreshes the caller's escaped locals.
