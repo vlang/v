@@ -1,9 +1,15 @@
+// vtest vflags: -enable-globals
 // A frame whose only Result unwrap is a zero-argument narrow scalar call must
 // still move a local to the heap when a callee keeps its address through a
 // `mut` receiver, a `mut` parameter, a local alias, a wrapper value, an append,
 // a dereferenced out-parameter, an interface method, a spawned thread, or a
-// channel send (plain or as a `select` send arm).
+// channel send (plain or as a `select` send arm), or an address stored as a
+// pointer-sized integer (cast in the callee or passed as an integer argument).
 import time
+
+__global narrow_result_uint_addr = uint(0)
+__global narrow_result_u64_addr = u64(0)
+__global narrow_result_u64_arg_addr = u64(0)
 
 struct Val {
 mut:
@@ -83,6 +89,18 @@ fn select_send_ptr(ch chan &Val, p &Val) {
 		ch <- p {
 		}
 	}
+}
+
+fn keep_uint(p &Val) {
+	narrow_result_uint_addr = uint(p)
+}
+
+fn keep_u64(p &Val) {
+	narrow_result_u64_addr = u64(voidptr(p))
+}
+
+fn keep_u64_arg(a u64) {
+	narrow_result_u64_arg_addr = a
 }
 
 fn read() !u8 {
@@ -180,6 +198,39 @@ fn w13(seed int, ch chan &Val) u8 {
 	local := Val{seed}
 	select_send_ptr(ch, &local)
 	return read() or { 0 }
+}
+
+@[noinline]
+fn w14(seed int) ! {
+	mut local := Val{seed}
+	keep_uint(&local)
+	assert read()! == 7
+}
+
+@[noinline]
+fn w15(seed int) ! {
+	mut local := Val{seed}
+	keep_u64(&local)
+	assert read()! == 7
+}
+
+@[noinline]
+fn w16(seed int) ! {
+	mut local := Val{seed}
+	keep_u64_arg(u64(voidptr(&local)))
+	assert read()! == 7
+}
+
+fn test_narrow_result_frame_keeps_integer_encoded_addresses_on_heap() {
+	w14(34)!
+	churn(5)
+	assert unsafe { &Val(voidptr(narrow_result_uint_addr)) }.v == 34
+	w15(35)!
+	churn(5)
+	assert unsafe { &Val(voidptr(narrow_result_u64_addr)) }.v == 35
+	w16(36)!
+	churn(5)
+	assert unsafe { &Val(voidptr(narrow_result_u64_arg_addr)) }.v == 36
 }
 
 fn test_narrow_result_frame_keeps_retained_locals_on_heap() {

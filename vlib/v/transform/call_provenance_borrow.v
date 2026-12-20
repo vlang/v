@@ -92,7 +92,12 @@ fn (mut t Transformer) call_definitely_retains_any(id NodeId, call Node) bool {
 	}
 	for i in 1 .. call.children_count {
 		arg_type := types.unalias_type(t.tc.resolve_type(t.child(call, i)))
-		if arg_type !is types.Unknown && escape_type_is_scalar_value(arg_type) { continue }
+		// An integer wide enough to hold an address (e.g. `u64(voidptr(&x))`)
+		// can still carry the pointer into the callee.
+		if arg_type !is types.Unknown && escape_type_is_scalar_value(arg_type)
+			&& !escape_scalar_result_can_encode_address(arg_type) {
+			continue
+		}
 		index := t.call_argument_param_index(call, i, offset, param_types.len, is_variadic)
 		if index < 0 || t.call_definitely_retains_param(id, index, 0) {
 			return true
@@ -222,12 +227,13 @@ fn (t &Transformer) call_provenance_body_retains(id NodeId, param string, depth 
 
 // call_provenance_value_can_carry_param reports whether the value of the
 // expression may hold the parameter's address: it mentions the parameter and
-// its type is not a plain scalar (a field read such as `p.v` copies a number).
+// its type is not a scalar too narrow to encode an address. A narrow field read
+// such as `p.flag` copies a number, but `usize(p)` or `u64(voidptr(p))` keeps it.
 fn (t &Transformer) call_provenance_value_can_carry_param(id NodeId, param string) bool {
 	if !t.fixed_array_expr_mentions_param(id, param) { return false }
 	typ := types.unalias_type(t.tc.resolve_type(id))
 	if typ is types.Unknown { return true }
-	return !escape_type_is_scalar_value(typ)
+	return !escape_type_is_scalar_value(typ) || escape_scalar_result_can_encode_address(typ)
 }
 
 // call_provenance_call_hands_param follows a call inside a callee body: the
