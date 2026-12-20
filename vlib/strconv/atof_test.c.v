@@ -312,6 +312,89 @@ fn test_atof_rounds_once_with_guard_and_sticky_bits() {
 		u64(0x44b52d02c7e14af6)
 }
 
+fn test_atof_rounds_long_digit_strings_correctly() {
+	// Inputs with more significant digits than the 18 digit mantissa holds:
+	// the dropped digits decide the rounding for these (from #34880).
+	cases := {
+		'0.045717618637287311296265962094964':                                 u64(0x3fa7684cb9cbda33)
+		'0.75927519486452127470188399280002170':                               u64(0x3fe84bfb7e536dbe)
+		'0.287039874859535443807861019842315603374':                           u64(0x3fd25edc7ecadb57)
+		'0.106457126829817873363596079763230269':                              u64(0x3fbb40c636290257)
+		'1234567890123456789012':                                              u64(0x4450bb448ec2f608)
+		'0.00000000000000000000000000000000000000000123456789012345678901234': u64(0x373b8822fe28e680)
+		'9007199254740993.0000000000000000001':                                u64(0x4340000000000001)
+		'2.2250738585072011e-308':                                             u64(0x000fffffffffffff)
+	}
+	for input, expected in cases {
+		assert math.f64_bits(strconv.atof64(input)!) == expected, input
+		assert math.f64_bits(strconv.atof64('-' + input)!) == expected | (u64(1) << 63), input
+	}
+}
+
+fn test_atof_rounds_exactly_at_a_midpoint_with_many_digits() {
+	// 1 + 2^-53 is exactly halfway between 1.0 and the next f64 up, and needs
+	// more digits than the mantissa holds to write it down. Ties round to even,
+	// and one extra digit on either side decides the other two cases.
+	midpoint := '1.00000000000000011102230246251565404236316680908203125'
+	assert math.f64_bits(strconv.atof64(midpoint)!) == u64(0x3ff0000000000000)
+	assert math.f64_bits(strconv.atof64(midpoint + '1')!) == u64(0x3ff0000000000001)
+	assert math.f64_bits(strconv.atof64(midpoint[..midpoint.len - 1] + '4')!) == u64(0x3ff0000000000000)
+}
+
+// The exact value of 2^-1075, halfway between zero and the smallest subnormal f64.
+const smallest_subnormal_half_digits = '24703282292062327208828439643411068618252990130716238221279284125033775363510437' +
+	'59326499181808179961898982823477228588654633283551779698981993873980053909390631' +
+	'50356595155702263922908583924491051844359318028499365361525003193704576782492193' +
+	'65623669863658480757001585769269903706311928279558551332927834338409351978015531' +
+	'24659726357957462276646527282722005637400648549997709659947045402082816622623785' +
+	'73934507363390079677619305775067401763246736009689513405355374585166611342237666' +
+	'78604162159680461914467291840300530057530849048765391711386591646239524912623653' +
+	'88187963623937328042389101867234849766823508986338858792562830275599565752445550' +
+	'72551893136908362547791869486679949683240497058210285131854513962138377228261454' +
+	'37693412532098591327667236328125'
+
+fn test_atof_rounds_long_subnormal_midpoints() {
+	d := smallest_subnormal_half_digits
+	midpoint := d[..1] + '.' + d[1..] + 'e-324'
+	assert math.f64_bits(strconv.atof64(midpoint)!) == u64(0)
+	assert math.f64_bits(strconv.atof64(midpoint.replace('e', '1e'))!) == u64(1)
+	below := d[..1] + '.' + d[1..d.len - 1] + '4e-324'
+	assert math.f64_bits(strconv.atof64(below)!) == u64(0)
+	assert math.f64_bits(strconv.atof64('1.23456789012345678901234567890123456789e-320')!) == u64(0x9c3)
+}
+
+fn test_atof_rounds_digits_past_the_exact_prefix() {
+	// More than 800 significant digits: the digits past the kept prefix only
+	// decide whether the number is above an exact midpoint.
+	midpoint := '1.00000000000000011102230246251565404236316680908203125'
+	zeros := '0'.repeat(900)
+	assert math.f64_bits(strconv.atof64(midpoint + zeros)!) == u64(0x3ff0000000000000)
+	assert math.f64_bits(strconv.atof64(midpoint + zeros + '1')!) == u64(0x3ff0000000000001)
+	// The same with the dropped digits in the integer part: 2^53 + 1 is halfway
+	// between 2^53 and 2^53 + 2.
+	int_mid := '9007199254740993'
+	assert math.f64_bits(strconv.atof64(int_mid + zeros + 'e-900')!) == u64(0x4340000000000000)
+	assert math.f64_bits(strconv.atof64(int_mid + zeros + '1e-901')!) == u64(0x4340000000000001)
+	assert math.f64_bits(strconv.atof64(int_mid + '0'.repeat(899) + '100000e-905')!) == u64(0x4340000000000001)
+}
+
+fn test_atof_long_digit_inputs_stay_cheap() {
+	// The exact rounding check runs for every input with more than 18 significant
+	// digits, which can come from untrusted text (string.f64(), json2). Building
+	// the midpoint one digit multiplication at a time took about 6 ms per parse
+	// in a debug build for these inputs; this loop would then take minutes.
+	cases := {
+		'1.23456789012345678901234567890e-310': u64(0x16b9f4d3cd48)
+		'1.23456789012345678901234567890e-300': u64(0x1aa74fe1c1e8908)
+		'1.23456789012345678901234567890e300':  u64(0x7e3d7ee8bcbbd352)
+	}
+	for _ in 0 .. 10000 {
+		for input, expected in cases {
+			assert math.f64_bits(strconv.atof64(input)!) == expected
+		}
+	}
+}
+
 fn test_atof_round_trips_shortest_format_near_decimal_ties() {
 	// 1e23 is exactly halfway between adjacent f64 values before ties-to-even rounding.
 	// Test the formatter/parser pair as well as neighboring values on both sides.

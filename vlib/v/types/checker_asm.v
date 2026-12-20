@@ -80,7 +80,9 @@ const inline_asm_arm64_operand_keywords = ['lsl', 'lsr', 'asr', 'ror', 'msl', 'u
 
 // check_inline_asm_block reports the assembly diagnostics that only need the block's
 // preserved source: unsupported operand constraints in structured `intel` blocks, and
-// register names that were probably misspelled.
+// register names that were probably misspelled. It also reports a raw amd64 block whose
+// operands and clobbers need more registers at once than there are, which reads the integer
+// literals among the block's input operands as well.
 fn (mut tc TypeChecker) check_inline_asm_block(id flat.NodeId, node flat.Node, source string, start int, end int) {
 	if start >= end {
 		return
@@ -136,6 +138,11 @@ fn (mut tc TypeChecker) check_inline_asm_block(id flat.NodeId, node flat.Node, s
 			&& !tc.declaration_has_attribute(flat.NodeId(tc.fn_context.node_id), '_naked') {
 			tc.check_inline_asm_raw_clobbers(id, node, block, start, sections, header.arch, types)
 		}
+	}
+	// The register limits hold for amd64 operands of either syntax.
+	if header.is_raw && inline_asm_att_arch_bits(header.arch) == 64 {
+		tc.check_inline_asm_raw_register_pressure(id, node, block, start, block[..open].trim_right(' \t\r\n').len,
+			sections)
 	}
 	if registers.len == 0 {
 		// Without a register table for this instruction set every name looks unknown.

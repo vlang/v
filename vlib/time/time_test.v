@@ -586,6 +586,16 @@ fn test_strftime() {
 	assert '1980 July 11' == utc_time_to_test.strftime('%Y %B %d')
 }
 
+fn test_strftime_uses_fields_when_unix_is_not_cached() {
+	t := time.Time{
+		year:  2024
+		month: 1
+		day:   2
+		hour:  3
+	}
+	assert t.strftime('%Y-%m-%d %H:%M:%S') == '2024-01-02 03:00:00'
+}
+
 fn test_add_seconds_to_time() {
 	now_tm := time.now()
 	future_tm := now_tm.add_seconds(60)

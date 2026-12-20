@@ -121,6 +121,8 @@ fn test_handshake_options_select_initial_key_share() ! {
 	assert h.config.client_share.group == .secp256r1
 	assert h.config.client_share.key_exchange.len == 65
 	_ = h.create_client_hello()!
+	// the handshake does not finish: free the C memory of its P-256 key
+	h.release_ephemeral_keys()
 }
 
 fn test_handshake_options_reject_unoffered_initial_group() ! {
@@ -558,6 +560,8 @@ fn test_reset_key_share_clears_old_ephemeral_on_group_change() ! {
 	h.reset_key_share(.secp256r1)!
 	assert h.priv_x25519 == unsafe { nil }
 	assert h.priv_p256 != none
+	// the handshake does not finish: free the C memory of its P-256 key
+	h.release_ephemeral_keys()
 }
 
 // test_class_b_parse_failure_zeroizes_and_reports_decode_error locks the Phase-2

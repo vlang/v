@@ -6,10 +6,11 @@ import v.pref
 import v.verify
 
 struct VerificationProject {
-	sources            []verify.SourceFile
-	root_modules       []string
-	module_directories map[string]string
-	import_directories map[string]string
+	experimental_ranges bool
+	sources             []verify.SourceFile
+	root_modules        []string
+	module_directories  map[string]string
+	import_directories  map[string]string
 }
 
 // inputs returns the project's own sources, without signature-only files.
@@ -70,7 +71,6 @@ fn load_verification_project(paths []string) !VerificationProject {
 	if pending.len == 0 { return error('no V source files found') }
 	mut sources := []verify.SourceFile{}
 	mut seen := map[string]bool{}
-	mut signature_directories := map[string]string{}
 	mut cursor := 0
 	for cursor < pending.len {
 		file := pending[cursor]
@@ -97,14 +97,9 @@ fn load_verification_project(paths []string) !VerificationProject {
 				module_directories[module_name] = directory
 			}
 			aliases[imported.alias] = module_name
-			// Imports used only for their types supply method signatures for
-			// abstract calls, without requesting their proofs.
-			if imported.functions.len == 0 {
-				if directory !in signature_directories {
-					signature_directories[directory] = module_name
-				}
-				continue
-			}
+			// Imports used only for their types are loaded too: they supply
+			// struct layouts and method signatures. Only reachable functions of
+			// a dependency are checked.
 			for input in pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c',
 				prefs.target).filter(c_backend_source(it)) {
 				dependency := os.real_path(input)
@@ -119,22 +114,6 @@ fn load_verification_project(paths []string) !VerificationProject {
 			module_name:   file_modules[file]
 			imports:       aliases
 			is_dependency: file !in root_files
-		}
-	}
-	for directory, module_name in signature_directories {
-		if directory in import_directories.values() && module_name in file_modules.values() {
-			continue
-		}
-		for input in pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c',
-			prefs.target).filter(c_backend_source(it)) {
-			file := os.real_path(input)
-			if file in seen || file in file_modules { continue }
-			sources << verify.SourceFile{
-				file:            file
-				source:          os.read_file(file)!
-				module_name:     module_name
-				signatures_only: true
-			}
 		}
 	}
 	// Builtin functions and methods are never proved here, but their declared
@@ -153,7 +132,7 @@ fn load_verification_project(paths []string) !VerificationProject {
 			}
 		}
 	}
-	return VerificationProject{sources, root_modules, module_directories, import_directories}
+	return VerificationProject{false, sources, root_modules, module_directories, import_directories}
 }
 
 fn check_project_sources(project VerificationProject) ! {
@@ -219,7 +198,7 @@ fn compile_project_snapshot(project VerificationProject, backend_function string
 		} else {
 			root_paths[module_name]
 		}
-		output = compile_snapshot(root, directory, search_paths, copied, backend_function)!
+		output = compile_snapshot(root, directory, search_paths, copied, backend_function, project.experimental_ranges)!
 		if backend_function != '' { break }
 	}
 	for input in in_place {

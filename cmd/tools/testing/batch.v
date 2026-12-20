@@ -92,9 +92,10 @@ fn test_file_exercises_compiler_cache(source string, test_count int) bool {
 		&& source.contains_any_substr(["'V3_CACHE_TRACE'", '"V3_CACHE_TRACE"'])
 }
 
-// test_file_starts_autofree_compiler identifies nested compiler calls that pass -autofree.
+// test_file_starts_autofree_compiler identifies nested calls that launch the ownership compiler.
 pub fn test_file_starts_autofree_compiler(source string) bool {
-	if !source.contains("'-autofree'") && !source.contains('"-autofree"') {
+	if !source.contains_any_substr(["'-autofree'", '"-autofree"', "'-ownership'", '"-ownership"',
+		"'--ownership'", '"--ownership"', "'-downership'", '"-downership"']) {
 		return false
 	}
 	code := test_code_text(source)

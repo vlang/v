@@ -122,80 +122,76 @@ fn test_utf8_str_visible_length() {
 	assert utf8_str_visible_length('👩🏽‍💻') == 2
 }
 
-fn utf8_bytes_to_utf32(bytes []u8) rune {
-	// The decoder takes a raw byte pointer; the slice keeps that storage alive.
-	return unsafe { impl_utf8_to_utf32(&u8(bytes.data), bytes.len) }
+fn decode_utf8_literal(s string) rune {
+	return impl_utf8_to_utf32(s.str, s.len)
 }
 
 fn test_utf8_to_utf32_cases() {
-	test_case1 := 'A'.bytes()
-	assert utf8_bytes_to_utf32(test_case1) == rune(`A`)
+	assert decode_utf8_literal('A') == rune(`A`)
 
-	test_case2 := 'é'.bytes()
-	assert utf8_bytes_to_utf32(test_case2) == rune(`é`)
+	assert decode_utf8_literal('é') == rune(`é`)
 
-	test_case3 := '€'.bytes()
-	assert utf8_bytes_to_utf32(test_case3) == rune(`€`)
+	assert decode_utf8_literal('€') == rune(`€`)
 
-	test_case4 := '𐍈'.bytes()
-	assert utf8_bytes_to_utf32(test_case4) == rune(0x10348)
-	assert utf8_bytes_to_utf32(test_case4) == rune(`𐍈`)
+	decoded4 := decode_utf8_literal('𐍈')
+	assert decoded4 == rune(0x10348)
+	assert decoded4 == rune(`𐍈`)
 
-	test_case5 := '中'.bytes()
-	assert utf8_bytes_to_utf32(test_case5) == rune(0x4E2D)
-	assert utf8_bytes_to_utf32(test_case5) == rune(`中`)
+	decoded5 := decode_utf8_literal('中')
+	assert decoded5 == rune(0x4E2D)
+	assert decoded5 == rune(`中`)
 
 	// emoji, 4-byte UTF-8
-	test_case6 := '😀'.bytes()
-	assert utf8_bytes_to_utf32(test_case6) == rune(0x1F600)
-	assert utf8_bytes_to_utf32(test_case6) == `😀`
+	decoded6 := decode_utf8_literal('😀')
+	assert decoded6 == rune(0x1F600)
+	assert decoded6 == `😀`
 
-	test_case7 := 'Ж'.bytes()
-	assert utf8_bytes_to_utf32(test_case7) == rune(`Ж`)
+	decoded7 := decode_utf8_literal('Ж')
+	assert decoded7 == rune(`Ж`)
 
-	test_case8 := 'م'.bytes()
-	assert utf8_bytes_to_utf32(test_case8) == rune(`م`)
+	decoded8 := decode_utf8_literal('م')
+	assert decoded8 == rune(`م`)
 
-	test_case9 := '߿'.bytes()
-	assert utf8_bytes_to_utf32(test_case9) == rune(0x07FF)
-	assert utf8_bytes_to_utf32(test_case9) == rune(`߿`)
+	decoded9 := decode_utf8_literal('߿')
+	assert decoded9 == rune(0x07FF)
+	assert decoded9 == rune(`߿`)
 
-	test_case10 := 'ࠀ'.bytes()
-	assert utf8_bytes_to_utf32(test_case10) == rune(0x0800)
-	assert utf8_bytes_to_utf32(test_case10) == rune(`ࠀ`)
+	decoded10 := decode_utf8_literal('ࠀ')
+	assert decoded10 == rune(0x0800)
+	assert decoded10 == rune(`ࠀ`)
 
-	test_case11 := '￿'.bytes()
-	assert utf8_bytes_to_utf32(test_case11) == rune(0xFFFF)
-	assert utf8_bytes_to_utf32(test_case11) == rune(`￿`)
+	decoded11 := decode_utf8_literal('￿')
+	assert decoded11 == rune(0xFFFF)
+	assert decoded11 == rune(`￿`)
 
-	test_case12 := '𐀀'.bytes()
-	assert utf8_bytes_to_utf32(test_case12) == rune(0x10000)
-	assert utf8_bytes_to_utf32(test_case12) == rune(`𐀀`)
+	decoded12 := decode_utf8_literal('𐀀')
+	assert decoded12 == rune(0x10000)
+	assert decoded12 == rune(`𐀀`)
 
-	test_case13 := '􏿿'.bytes()
-	assert utf8_bytes_to_utf32(test_case13) == rune(0x10FFFF)
-	assert utf8_bytes_to_utf32(test_case13) == rune(`􏿿`)
+	decoded13 := decode_utf8_literal('􏿿')
+	assert decoded13 == rune(0x10FFFF)
+	assert decoded13 == rune(`􏿿`)
 }
 
 fn test_utf8_to_utf32_invalid_length() {
 	// More than 4 bytes is invalid
-	invalid := [u8(0xF0), 0x9F, 0x98, 0x80, 0x00]
-	assert utf8_bytes_to_utf32(invalid) == 0
+	invalid := '\xf0\x9f\x98\x80\x00'
+	assert decode_utf8_literal(invalid) == 0
 }
 
 fn test_utf8_to_utf32_invalid_sequences() {
 	replacement := rune(0xfffd)
-	overlong := [u8(0xc1), 0xa1]
-	surrogate := [u8(0xed), 0xa0, 0x80]
-	above_max := [u8(0xf4), 0x90, 0x80, 0x80]
-	incomplete := [u8(0xc3)]
-	lone_continuation := [u8(0x80)]
+	overlong := '\xc1\xa1'
+	surrogate := '\xed\xa0\x80'
+	above_max := '\xf4\x90\x80\x80'
+	incomplete := '\xc3'
+	lone_continuation := '\x80'
 
-	assert utf8_bytes_to_utf32(overlong) == replacement
-	assert utf8_bytes_to_utf32(surrogate) == replacement
-	assert utf8_bytes_to_utf32(above_max) == replacement
-	assert utf8_bytes_to_utf32(incomplete) == replacement
-	assert utf8_bytes_to_utf32(lone_continuation) == replacement
+	assert decode_utf8_literal(overlong) == replacement
+	assert decode_utf8_literal(surrogate) == replacement
+	assert decode_utf8_literal(above_max) == replacement
+	assert decode_utf8_literal(incomplete) == replacement
+	assert decode_utf8_literal(lone_continuation) == replacement
 }
 
 fn test_invalid_utf8_string_runes_use_replacement_character() {
@@ -221,7 +217,7 @@ fn test_invalid_utf8_string_runes_use_replacement_character() {
 }
 
 fn test_utf8_to_utf32_empty() {
-	assert utf8_bytes_to_utf32([]u8{}) == 0
+	assert decode_utf8_literal('') == 0
 }
 
 // trim, trim_left and trim_right with a non-ASCII cutset must return a substring of

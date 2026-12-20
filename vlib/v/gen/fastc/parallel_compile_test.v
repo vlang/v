@@ -26,7 +26,7 @@ fn test_separate_c_files_compile_concurrently_and_link() ! {
 	flags := ['-B' + os.dir(tcc), '-std=gnu11']
 	paths := [first, second]
 	prepared := fastc_prepare_c_units(wrapper, flags, paths, false)
-	objects := fastc_compile_c_units(wrapper, flags, paths, prepared)!
+	objects := fastc_compile_c_units(wrapper, flags, paths, prepared, FastcUnitObjectCache{})!
 	assert objects.len == 2
 	// TinyCC's external macOS codesign command needs an output without spaces.
 	program := os.join_path(os.vtmp_dir(), 'fastc_parallel_link_${os.getpid()}')

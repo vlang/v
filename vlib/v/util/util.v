@@ -368,9 +368,11 @@ fn highlight_suggestion(message string) string {
 // embed_pattern_prefix returns the literal path before the first wildcard
 // element of an `$embed_dir`/`$embed_files` pattern, using `/` as separator.
 // The parser and the module cache both use it, so they agree on which
-// directory a pattern reads.
+// directory a pattern reads. A backslash is a separator only on Windows; on
+// other systems it is an ordinary file name byte (or a `path.match` escape).
 pub fn embed_pattern_prefix(pattern string) string {
-	parts := pattern.replace('\\', '/').split('/')
+	normalized := if os.path_separator == '\\' { pattern.replace('\\', '/') } else { pattern }
+	parts := normalized.split('/')
 	for i, part in parts {
 		for c in part {
 			if c in [`*`, `?`, `[`] {
@@ -379,4 +381,46 @@ pub fn embed_pattern_prefix(pattern string) string {
 		}
 	}
 	return parts.join('/')
+}
+
+// EmbedWalk is what a walk of an embedded tree found.
+pub struct EmbedWalk {
+pub mut:
+	files []string
+	dirs  []string
+}
+
+// embed_walk lists the regular files and directories below root without
+// following symbolic links or junctions, skipping names that start with `.` or
+// `_` unless include_all is set. The parser, the module cache and the
+// unchanged-build receipt share it, so they agree on the tree. Junctions are
+// skipped because on Windows `os.lstat` follows them and a cycle would never end.
+pub fn embed_walk(root string, include_all bool) EmbedWalk {
+	mut result := EmbedWalk{}
+	if !os.is_dir(root) {
+		return result
+	}
+	mut pending := [root]
+	for pending.len > 0 {
+		dir := pending.pop()
+		result.dirs << dir
+		for name in os.ls(dir) or { continue } {
+			if !include_all && (name.starts_with('.') || name.starts_with('_')) {
+				continue
+			}
+			full := os.join_path_single(dir, name)
+			if os.is_link(full) {
+				continue
+			}
+			attr := os.lstat(full) or { continue }
+			match attr.get_filetype() {
+				.directory { pending << full }
+				.regular { result.files << full }
+				else {}
+			}
+		}
+	}
+	result.files.sort()
+	result.dirs.sort()
+	return result
 }

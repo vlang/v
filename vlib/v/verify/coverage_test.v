@@ -60,11 +60,13 @@ fn forward(names map[string]int, x i32) i32 { return scale(names, x) }
 fn reads(names map[string]int) int { return names.len }
 fn rebuilds(x i32) i32 { return scale(map[string]int{}, x) }
 ', 64)!
-	assert program.functions == 2, program.skipped.str()
+	assert program.functions == 3, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'scale')
 	assert skip_reason(program, 'forward') == ''
-	assert skip_reason(program, 'reads').contains('outside the verification model')
-	assert skip_reason(program, 'rebuilds').contains('unmodeled parameter')
+	// The length of an unmodeled map is a fresh nonnegative int.
+	assert skip_reason(program, 'reads') == ''
+	// A map literal cannot become an unmodeled value.
+	assert skip_reason(program, 'rebuilds').contains('map')
 }
 
 fn test_struct_fields_of_unmodeled_types_are_opaque() ! {
@@ -78,9 +80,11 @@ fn make(n int) Item { return Item{ count: n } }
 fn name(item Item) bool { return item.name.len > 0 }
 fn named() Item { return Item{ name: ['x'] } }
 ", 64)!
-	assert program.functions == 2, program.skipped.str()
-	assert skip_reason(program, 'name').contains('outside the verification model')
-	assert skip_reason(program, 'named').contains('outside the verification model')
+	assert program.functions == 4, program.skipped.str()
+	// Reads of `len` are fresh values; the field's elements stay unmodeled,
+	// and a literal `['x']` stored in it is checked and forgotten.
+	assert skip_reason(program, 'name') == ''
+	assert skip_reason(program, 'named') == ''
 }
 
 fn test_mut_parameters_are_mutable_locals_of_the_callee() ! {
@@ -106,12 +110,15 @@ fn swap(mut a int, mut b int) { a, b = b, a }
 fn same(mut a []u8, b []u8) { a[0] = 1 }
 fn caller() { mut c := Counter{}; c.bump() }
 ', 64)!
-	assert program.functions == 4, program.skipped.str()
+	assert program.functions == 5, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'Counter.bump'
 		&& it.description.contains('c.n++'))
 	assert program.obligations.any(it.function_name == 'inc')
 	assert program.obligations.any(it.function_name == 'clear')
-	assert skip_reason(program, 'grow').contains('range bounds')
+	// V reads `buf.len` again on every iteration, so `grow` never stops: the
+	// expansion goal is generated and cannot hold.
+	assert program.obligations.any(it.function_name == 'grow'
+		&& it.description.starts_with('symbolic loop expansion is sufficient'))
 	assert skip_reason(program, 'swap').contains('alias')
 	assert skip_reason(program, 'same').contains('alias')
 	// The caller's `c` gets a fresh value after the call.

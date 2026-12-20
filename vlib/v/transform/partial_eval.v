@@ -46,6 +46,7 @@ pub mut:
 	folded_calls       int
 	folded_expressions int
 	pruned_branches    int
+	seen_ifs           int
 }
 
 // partial_eval runs the pass over every file root of `a`.
@@ -556,6 +557,7 @@ fn fold_call(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, scope
 // the if is a statement. In expression position the if is left intact.
 fn fold_if(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, scope &PartialEvalScope, mut result PartialEvalResult) flat.NodeId {
 	node := a.node(id)
+	result.seen_ifs++
 	kids := a.children_of(node)
 	if kids.len < 2 {
 		return id
