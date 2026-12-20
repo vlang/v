@@ -245,7 +245,7 @@ fn check_encode(mut e Encoder, prefix string, idx Index) {
 			k := f.index(': ') or { panic(f) }
 			e.field(mut out, f[..k], f[k + 2..], idx)
 		}
-		assert hex.encode(out) == v.hex, v.id
+		assert out.hex() == v.hex, v.id
 		assert e.t.size == v.size, v.id
 	}
 }
