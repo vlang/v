@@ -1,0 +1,21 @@
+vlib/v/checker/tests/narrowing_int_cast_warn.vv:3:7: warning: casting `u64` to `int` can lose information: not all `u64` values fit in `int`
+    1 | fn main() {
+    2 |     count := u64(5000000000)
+    3 |     _ := int(count)
+      |          ~~~~~~~~~~
+    4 |     pid := i64(70000)
+    5 |     _ := u32(pid)
+vlib/v/checker/tests/narrowing_int_cast_warn.vv:5:7: warning: casting `i64` to `u32` can lose information: not all `i64` values fit in `u32`
+    3 |     _ := int(count)
+    4 |     pid := i64(70000)
+    5 |     _ := u32(pid)
+      |          ~~~~~~~~
+    6 |     _ := u64(pid)
+    7 |     small := u32(7)
+vlib/v/checker/tests/narrowing_int_cast_warn.vv:6:7: warning: casting `i64` to `u64` can lose information: not all `i64` values fit in `u64`
+    4 |     pid := i64(70000)
+    5 |     _ := u32(pid)
+    6 |     _ := u64(pid)
+      |          ~~~~~~~~
+    7 |     small := u32(7)
+    8 |     _ := i64(small)

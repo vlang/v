@@ -1,3 +1,17 @@
+vlib/v/checker/tests/asm_raw_att_width_ok.vv:50:47: warning: casting `int` to `u64` can lose information: not all `int` values fit in `u64`
+   48 |         ; ; rax rcx rdx xmm0 cc
+   49 |     }
+   50 |     return out + u64(narrow) + u64(byte_value) + u64(total) + u64(kind) + undefined_total
+      |                                                  ~~~~~~~~~~
+   51 | }
+   52 |
+vlib/v/checker/tests/asm_raw_att_width_ok.vv:74:15: warning: casting `int` to `u32` can lose information: not all `int` values fit in `u32`
+   72 |         ; eax cc
+   73 |     }
+   74 |     return out + u32(total)
+      |                  ~~~~~~~~~~
+   75 | }
+   76 |
 vlib/v/checker/tests/asm_raw_att_width_ok.vv:50:72: error: undefined ident: `undefined_total`
    48 |         ; ; rax rcx rdx xmm0 cc
    49 |     }

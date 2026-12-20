@@ -5393,6 +5393,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		}
 	}
 	tc.check_integer_literal_cast_overflow(id, node, child_id, target)
+	tc.warn_narrowing_integer_cast(id, node, child_id, actual, target)
 	if tc.container_cast_reinterprets_elems(child_id, actual, target) {
 		mut alias_target := target
 		mut pos := node.pos
@@ -6801,6 +6802,40 @@ fn (mut tc TypeChecker) check_integer_literal_cast_overflow(id flat.NodeId, node
 	if overflows_sign_bit {
 		tc.record_warning_at(.assignment_mismatch, 'value `${literal}` overflows `${target_name}`, this will be considered hard error soon', id, node.pos)
 	}
+}
+
+// warn_narrowing_integer_cast warns about a cast between integer types where
+// the target cannot represent every value of the source type, because it has
+// fewer bits, or the same number of bits but a different signedness: such a
+// cast silently wraps or truncates at run time. Literal operands are skipped,
+// since check_integer_literal_cast_overflow already reports their exact range
+// errors and warnings.
+fn (mut tc TypeChecker) warn_narrowing_integer_cast(id flat.NodeId, node flat.Node, child_id flat.NodeId, actual Type, target Type) {
+	if tc.node_is_in_translated_file(id) {
+		return
+	}
+	// A literal wrapped in casts, e.g. `u8(int(1))` or `u8(`x`)`, is still a
+	// compile time constant: the literal range checks cover it, not this one.
+	mut operand_id := child_id
+	for tc.a.node(operand_id).kind == .cast_expr {
+		operand_id = tc.first_child_id(tc.a.node(operand_id)) or { return }
+	}
+	if tc.a.node(operand_id).kind in [.int_literal, .float_literal, .char_literal] {
+		return
+	}
+	if _ := tc.integer_literal_source(operand_id) {
+		return
+	}
+	if is_custom_integer(actual) || is_custom_integer(target) {
+		return
+	}
+	actual_bits, actual_signed := integer_precision(actual) or { return }
+	target_bits, target_signed := integer_precision(target) or { return }
+	if target_bits > actual_bits
+		|| (target_bits == actual_bits && target_signed == actual_signed) {
+		return
+	}
+	tc.record_warning_at(.assignment_mismatch, 'casting `${actual.name()}` to `${target.name()}` can lose information: not all `${actual.name()}` values fit in `${target.name()}`', id, node.pos)
 }
 
 fn (tc &TypeChecker) integer_literal_source(id flat.NodeId) ?string {

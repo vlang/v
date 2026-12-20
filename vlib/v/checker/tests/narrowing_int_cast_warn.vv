@@ -1,0 +1,11 @@
+fn main() {
+	count := u64(5000000000)
+	_ := int(count)
+	pid := i64(70000)
+	_ := u32(pid)
+	_ := u64(pid)
+	small := u32(7)
+	_ := i64(small)
+	b := u8(1)
+	_ := int(b)
+}

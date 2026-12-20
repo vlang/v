@@ -1,0 +1,7 @@
+vlib/v/checker/tests/with_check_option/const_int_overflow_silent.vv:7:44: warning: casting `int` to `i8` can lose information: not all `int` values fit in `i8`
+    5 | fn (a Sat) + (b Sat) Sat {
+    6 |     s := int(a) + int(b)
+    7 |     return if s > 127 { Sat(127) } else { Sat(i8(s)) }
+      |                                               ~~~~~
+    8 | }
+    9 |

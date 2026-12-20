@@ -1,3 +1,10 @@
+vlib/v/checker/tests/pointer_number_pointee_mismatch_err.vv:78:30: warning: casting `int` to `u64` can lose information: not all `int` values fit in `u64`
+   76 |         println(*p)
+   77 |     }
+   78 |     println(*q + *h.p + *h2.p + u64(ptrs.len))
+      |                                 ~~~~~~~~~~~~~
+   79 |     // C calls also reject incompatible explicitly sized numeric pointees. Unsafe
+   80 |     // blocks, explicit casts, `voidptr` and numbers of the same size stay accepted.
 vlib/v/checker/tests/pointer_number_pointee_mismatch_err.vv:39:9: error: cannot use `&u8` as type `&u64` in return argument
    37 | 
    38 | fn as_u64(p &u8) &u64 {

@@ -1,3 +1,17 @@
+vlib/v/checker/tests/asm_raw_att_width_mismatch.vv:27:29: warning: casting `int` to `u64` can lose information: not all `int` values fit in `u64`
+   25 |         ; ; rax rcx cc
+   26 |     }
+   27 |     return out + u64(narrow) + u64(total)
+      |                                ~~~~~~~~~~
+   28 | }
+   29 |
+vlib/v/checker/tests/asm_raw_att_width_mismatch.vv:43:15: warning: casting `int` to `u32` can lose information: not all `int` values fit in `u32`
+   41 |         ; eax cc
+   42 |     }
+   43 |     return out + u32(total)
+      |                  ~~~~~~~~~~
+   44 | }
+   45 |
 vlib/v/checker/tests/asm_raw_att_width_mismatch.vv:50:2: warning: duplicate of a const name `answer`
    48 | @[noinline]
    49 | fn shadowed_const_is_a_variable() u32 {
