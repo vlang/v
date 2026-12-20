@@ -1,10 +1,16 @@
 import os
 
-const vexe = os.quoted_path(@VEXE)
-
 const tfolder = os.join_path(os.vtmp_dir(), 'vmod_test_${os.getpid()}')
 const project_free_folder = make_project_free_folder()
 const original_dir = os.getwd()
+
+fn testsuite_begin() {
+	// Also skip production optimization for the nested v why --graph invocation.
+	flags := os.getenv('VFLAGS')
+	if '-no-prod-options' !in flags.fields() {
+		os.setenv('VFLAGS', (flags + ' -no-prod-options').trim_space(), true)
+	}
+}
 
 fn has_project_ancestor(path string) bool {
 	mut current := os.real_path(path)
@@ -88,6 +94,9 @@ fn test_v_mod_why_prints_the_import_chain() {
 	res := mod_why('deeper')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split_into_lines() == ['app', 'lib', 'deeper'], res.output
+	// The chain must contain the module name without its import alias.
+	assert res.output.contains('deeper'), res.output
+	assert !res.output.contains('as'), res.output
 }
 
 // test_v_mod_why_reports_a_direct_dependency without the tail, to show the chain
@@ -97,17 +106,6 @@ fn test_v_mod_why_reports_a_direct_dependency() {
 	res := mod_why('lib')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split_into_lines() == ['app', 'lib'], res.output
-}
-
-// test_v_mod_why_reads_the_as_and_brace_import_forms covers the two shapes that
-// carry extra syntax after the module path, which a naive scan would mistake for
-// part of the path.
-fn test_v_mod_why_reads_the_as_and_brace_import_forms() {
-	prepare_fixture()!
-	// `deeper` is only reachable through `import deeper as d` in `lib`.
-	res := mod_why('deeper')
-	assert res.output.contains('deeper'), res.output
-	assert !res.output.contains('as'), res.output
 }
 
 // test_v_mod_why_reports_the_project_itself: the root module needs nothing to be
@@ -135,7 +133,7 @@ fn test_v_mod_why_separates_unused_from_missing() {
 fn test_v_mod_why_needs_a_project() {
 	prepare_project_free_folder()!
 	os.rmdir_all(os.join_path(tfolder, 'app')) or {}
-	res := os.exec([@VEXE, 'mod', 'why', 'os'])
+	res := mod_why('os')
 	assert res.exit_code == 1
 	assert res.output.contains('no v.mod found'), res.output
 }
@@ -154,15 +152,7 @@ fn test_v_mod_graph_prints_the_dependency_graph() {
 	assert lines[0] == 'app', res.output
 	assert lines.contains('lib'), res.output
 	assert lines.contains('  deeper'), res.output
-}
-
-// test_v_mod_graph_indents_nested_dependencies: a module imported by an imported
-// module is indented further than a direct dependency.
-fn test_v_mod_graph_indents_nested_dependencies() {
-	prepare_fixture()!
-	res := mod_graph()
-	assert res.exit_code == 0, res.output
-	lines := res.output.trim_space().split_into_lines()
+	// Nested dependencies follow their parent and are indented.
 	lib_idx := lines.index('lib')
 	deeper_idx := lines.index('  deeper')
 	assert deeper_idx > lib_idx, res.output
