@@ -3,58 +3,58 @@ import math.bits
 import rand.wyrand
 import strings
 
-// reference_join_path_single is os.join_path_single as it was before it got a
-// short way for two parts that join unchanged, with the three functions that it
-// calls: what it returns for a pair is what os.join_path_single has to return.
-@[manualfree]
-fn reference_join_path_single(mut sb strings.Builder, base string, elem string) string {
-	// The result borrows the builder until the next pair.
+// Use the original join and normalization rules even when the parts join
+// unchanged. The result borrows the builder until the next pair.
+fn reference_join_path_single(mut sb strings.Builder, base string, elem string) (string, bool) {
+	// Reuse the trimmed views to classify the pair after normalization.
+	mut end := base.len
+	for end > 0 && base[end - 1] in [`/`, `\\`] {
+		end--
+	}
+	mut start := 0
+	for start < elem.len && elem[start] in [`/`, `\\`] {
+		start++
+	}
+	left := base.substr_unsafe(0, end)
+	right := elem.substr_unsafe(start, elem.len)
 	sb.clear()
-	reference_write_path_base(mut sb, base)
-	reference_append_path_component(mut sb, elem)
+	reference_write_path_base(mut sb, base, left)
+	reference_append_path_component(mut sb, elem, right)
 	reference_normalize_path_in_builder(mut sb)
 	mut res := path_view(mut sb)
-	if base == '' && res.starts_with('.${os.path_separator}') {
-		res = if res.len == 2 { '.' } else { res[2..] }
+	if base == '' && res.len >= 2 && res[0] == `.` && res[1] == os.path_separator[0] {
+		res = if res.len == 2 { '.' } else { res.substr_unsafe(2, res.len) }
 	}
-	return res
+	unchanged := res.len == left.len + 1 + right.len && res[left.len] == os.path_separator[0]
+		&& res.starts_with(left) && res.ends_with(right)
+	return res, unchanged
 }
 
-@[manualfree]
-fn reference_write_path_base(mut sb strings.Builder, base string) {
-	sbase := base.trim_right('\\/')
-	defer {
-		unsafe { sbase.free() }
-	}
+fn reference_write_path_base(mut sb strings.Builder, base string, sbase string) {
 	sb.write_string(sbase)
 	if sbase == '' && base != '' {
-		sb.write_string(os.path_separator)
+		sb.write_u8(os.path_separator[0])
 		$if windows {
 			if base.len == 2 {
-				sb.write_string(os.path_separator)
+				sb.write_u8(os.path_separator[0])
 			}
 		}
 	}
 	$if windows {
 		// A drive root, including a device-prefixed drive, needs its separator.
 		if sbase.ends_with(':') && sbase.len < base.len {
-			sb.write_string(os.path_separator)
+			sb.write_u8(os.path_separator[0])
 		}
 	}
 }
 
-@[manualfree]
-fn reference_append_path_component(mut sb strings.Builder, component string) {
+fn reference_append_path_component(mut sb strings.Builder, component string, trimmed string) {
 	if component == '' {
 		return
 	}
 	if sb.len > 0 {
 		if sb[sb.len - 1] !in [`/`, `\\`] {
-			sb.write_string(os.path_separator)
-		}
-		trimmed := component.trim_left('\\/')
-		defer {
-			unsafe { trimmed.free() }
+			sb.write_u8(os.path_separator[0])
 		}
 		sb.write_string(trimmed)
 		return
@@ -166,21 +166,6 @@ fn path_view(mut sb strings.Builder) string {
 	return unsafe { tos(sb.data, sb.len - 1) }
 }
 
-// Compare the trimmed parts and separator without building a second path.
-fn joined_unchanged_path(base string, elem string, expected string) bool {
-	mut end := base.len
-	for end > 0 && base[end - 1] in [`/`, `\\`] {
-		end--
-	}
-	mut start := 0
-	for start < elem.len && elem[start] in [`/`, `\\`] {
-		start++
-	}
-	return expected.len == end + 1 + elem.len - start && expected[end] == os.path_separator[0]
-		&& expected.starts_with(base.substr_unsafe(0, end))
-		&& expected.ends_with(elem.substr_unsafe(start, elem.len))
-}
-
 const reference_seed = [u32(26), 3]
 
 const pairs_of_special_bytes = 60_000
@@ -205,11 +190,11 @@ fn test_join_path_single_returns_what_it_returned_for_generated_pairs() {
 		}
 		base := path_view(mut base_buf)
 		elem := path_view(mut elem_buf)
-		expected := reference_join_path_single(mut reference, base, elem)
+		expected, unchanged := reference_join_path_single(mut reference, base, elem)
 		assert os.join_path_single(base, elem) == expected, 'pair ${i}, base: `${base}`, elem: `${elem}`'
 		// Both kinds of results have to be among the generated ones: the two parts
 		// with one separator between them, and anything else.
-		if joined_unchanged_path(base, elem, expected) {
+		if unchanged {
 			joined_unchanged++
 		} else {
 			changed++
@@ -227,7 +212,8 @@ fn test_join_path_single_returns_what_it_returned_for_chosen_pairs() {
 	mut reference := strings.new_builder(64)
 	for base in parts {
 		for elem in parts {
-			assert os.join_path_single(base, elem) == reference_join_path_single(mut reference, base, elem), 'base: `${base}`, elem: `${elem}`'
+			expected, _ := reference_join_path_single(mut reference, base, elem)
+			assert os.join_path_single(base, elem) == expected, 'base: `${base}`, elem: `${elem}`'
 		}
 	}
 }
