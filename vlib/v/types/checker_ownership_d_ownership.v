@@ -348,21 +348,25 @@ mut:
 	owned_sum_drop_reads           map[int]bool
 	receiver_alias_clone_reads     map[int]bool
 	borrowed_projection_actions    map[int]OwnershipBorrowedProjectionAction
-	multi_return_owned_slots       map[u64]bool
-	multi_return_clone_slots       map[u64]bool
-	pointer_index_aliases          map[string]string
-	borrowed_storage_clone_reads   map[int]bool
-	guard_move_reads               map[int]bool
-	guard_call_slots               map[int]OwnershipGuardCallSlots
-	map_fallbacks                  map[int]int
-	skip_drop_before_assign        map[int]bool
-	autofree_guard_sources         map[string]string
-	autofree_closure_captures      map[string]bool
-	autofree_unsafe_aliases        map[string]bool
-	autofree_static_locals         map[string]bool
-	scope_frames                   []OwnershipScopeFrame
-	suppressed_checks              int
-	path_active                    bool
+	// append_element_move_sources records, per append RHS node, the source
+	// storage whose elements the append moved into the destination. Lowering
+	// empties that source so its cleanup cannot release the transferred elements.
+	append_element_move_sources  map[int]string
+	multi_return_owned_slots     map[u64]bool
+	multi_return_clone_slots     map[u64]bool
+	pointer_index_aliases        map[string]string
+	borrowed_storage_clone_reads map[int]bool
+	guard_move_reads             map[int]bool
+	guard_call_slots             map[int]OwnershipGuardCallSlots
+	map_fallbacks                map[int]int
+	skip_drop_before_assign      map[int]bool
+	autofree_guard_sources       map[string]string
+	autofree_closure_captures    map[string]bool
+	autofree_unsafe_aliases      map[string]bool
+	autofree_static_locals       map[string]bool
+	scope_frames                 []OwnershipScopeFrame
+	suppressed_checks            int
+	path_active                  bool
 	// borrowed_branch_depth counts the conditionals being collected whose branches only
 	// borrow names or yield literals (see ownership_conditional_branches_only_borrow).
 	borrowed_branch_depth int
@@ -543,6 +547,7 @@ fn new_ownership_state() &OwnershipState {
 		owned_sum_drop_reads:             map[int]bool{}
 		receiver_alias_clone_reads:       map[int]bool{}
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
+		append_element_move_sources:      map[int]string{}
 		multi_return_owned_slots:         map[u64]bool{}
 		multi_return_clone_slots:         map[u64]bool{}
 		pointer_index_aliases:            map[string]string{}
@@ -726,6 +731,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		owned_sum_drop_reads:             map[int]bool{}
 		receiver_alias_clone_reads:       map[int]bool{}
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
+		append_element_move_sources:      map[int]string{}
 		multi_return_owned_slots:         map[u64]bool{}
 		multi_return_clone_slots:         map[u64]bool{}
 		pointer_index_aliases:            map[string]string{}
@@ -1015,6 +1021,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.moved_assoc_base_owners = ownership_clone_assoc_base_moves(src.moved_assoc_base_owners)
 	result.receiver_alias_clone_reads = src.receiver_alias_clone_reads.clone()
 	result.borrowed_projection_actions = src.borrowed_projection_actions.clone()
+	result.append_element_move_sources = src.append_element_move_sources.clone()
 	result.multi_return_owned_slots = src.multi_return_owned_slots.clone()
 	result.multi_return_clone_slots = src.multi_return_clone_slots.clone()
 	result.pointer_index_aliases = src.pointer_index_aliases.clone()
@@ -1519,6 +1526,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	for id, action in src.borrowed_projection_actions {
 		dst.borrowed_projection_actions[id] = action
+	}
+	for id, source in src.append_element_move_sources {
+		dst.append_element_move_sources[id] = source
 	}
 	for slot, owned in src.multi_return_owned_slots {
 		dst.multi_return_owned_slots[slot] = owned
@@ -14244,31 +14254,46 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 
 fn (mut tc TypeChecker) ownership_mark_array_append_expr(array_id flat.NodeId, elem_id flat.NodeId, pos flat.NodeId) {
 	array_name := tc.ownership_expr_ident_name(array_id)
+	// `dst << ...src` appends the elements of `src`, so the source analysis
+	// below applies to the spread operand, not to the `...` wrapper.
+	source_id := tc.ownership_spread_source_id(elem_id)
 	if array_name.len == 0 {
 		if tc.autofree_mode {
-			if rhs_type := tc.ownership_append_many_source_type(array_id, elem_id) {
-				if tc.ownership_clone_autofree_owned_array_append(elem_id, rhs_type) {
+			if rhs_type := tc.ownership_append_many_source_type(array_id, source_id) {
+				if tc.ownership_clone_autofree_owned_array_append(source_id, rhs_type) {
 					return
 				}
 			}
 		}
-		tc.ownership_consume_expr(elem_id, 'array append', pos)
+		tc.ownership_consume_expr(source_id, 'array append', pos)
 		return
 	}
 	tc.ownership_check_reassign(array_name, pos)
-	rhs_type := unwrap_pointer(tc.resolve_type(elem_id))
+	rhs_type := unwrap_pointer(tc.resolve_type(source_id))
 	elem_type := tc.ownership_array_append_elem_type(array_id, elem_id)
 	// `[]T << []T` appends many `T` values, while `[][]T << []T` appends one
 	// array value. Distinguish those cases before deciding whether to transfer
 	// the RHS array itself or its elements.
 	if rhs_type is Array && !semantic_types_equal(rhs_type, elem_type) {
-		if tc.ownership_clone_autofree_owned_array_append(elem_id, rhs_type) {
+		if tc.ownership_clone_autofree_owned_array_append(source_id, rhs_type) {
 			return
 		}
-		tc.ownership_mark_array_append_array(array_name, elem_id, pos)
+		tc.ownership_mark_array_append_array(array_name, source_id, pos, elem_id)
 		return
 	}
 	tc.ownership_mark_array_append_element(array_name, array_id, elem_id, pos)
+}
+
+// ownership_spread_source_id returns the array operand of a `...src` spread.
+fn (tc &TypeChecker) ownership_spread_source_id(id flat.NodeId) flat.NodeId {
+	if !tc.valid_node_id(id) {
+		return id
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind == .prefix && node.value == '...' && node.children_count > 0 {
+		return tc.a.child(&node, 0)
+	}
+	return id
 }
 
 // ownership_autofree_element_clone makes `a << b[i]`, `a << m[k]`,
@@ -14572,7 +14597,7 @@ fn ownership_pop_left_shifted_array_storage_key(name string, array_name string) 
 	return '${array_name}[${idx - 1}]${rest}'
 }
 
-fn (mut tc TypeChecker) ownership_mark_array_append_array(array_name string, rhs_id flat.NodeId, pos flat.NodeId) bool {
+fn (mut tc TypeChecker) ownership_mark_array_append_array(array_name string, rhs_id flat.NodeId, pos flat.NodeId, record_id flat.NodeId) bool {
 	if array_name == '' {
 		return false
 	}
@@ -14623,6 +14648,27 @@ fn (mut tc TypeChecker) ownership_mark_array_append_array(array_name string, rhs
 		if tc.ownership_move_var_result(source, target_key, pos, false, '', true) {
 			tc.ownership_mark_owned_name(target_key, type_name, pos)
 			marked = true
+		}
+	}
+	// A source root that the function drops, but whose elements were not tracked
+	// individually (an array literal owns only its root), still owns the
+	// elements the destination now holds. Lowering empties that source before
+	// its cleanup runs, so the transferred elements are released once. Tracked
+	// elements were moved one by one above, which the cleanup already respects.
+	// Plain data needs no transfer: both arrays may keep sharing it. -autofree
+	// keeps V's aliasing semantics, so the source must stay readable there: its
+	// elements could not be cloned (see ownership_clone_autofree_owned_array_append),
+	// so the destination becomes their single cleanup owner and the source is
+	// left to leak, still readable, instead of releasing them a second time.
+	rhs_type := unwrap_pointer(tc.resolve_type(rhs_id))
+	needs_transfer := !marked && rhs_type is Array
+		&& tc.ownership_type_requires_destruction(rhs_type.elem_type)
+	if needs_transfer && source_name in tc.ownership_state().owned_vars
+		&& tc.ownership_live_drop_entry(source_name) != none {
+		if tc.autofree_mode {
+			tc.ownership_consume_expr(rhs_id_unwrapped, 'array append', pos)
+		} else {
+			tc.ownership_state().append_element_move_sources[int(record_id)] = source_name
 		}
 	}
 	tc.ownership_update_array_length_after_array_append(array_name, dst_len, source_len)
@@ -19981,6 +20027,17 @@ pub fn (tc &TypeChecker) ownership_expr_moves_storage(source_id flat.NodeId, tar
 		return false
 	}
 	return tc.ownership_expr_moves_named_storage(source_id, target)
+}
+
+// ownership_append_moved_source returns the source storage whose elements the
+// append at `id` moved into its destination. Lowering empties that source so its
+// cleanup cannot release the transferred elements a second time.
+pub fn (tc &TypeChecker) ownership_append_moved_source(id flat.NodeId) ?string {
+	if tc.ownership == unsafe { nil } {
+		return none
+	}
+	source := tc.ownership.append_element_move_sources[int(id)] or { return none }
+	return source
 }
 
 // ownership_rhs_borrows_indexed_storage reports whether the assignment RHS at `rhs_id`
