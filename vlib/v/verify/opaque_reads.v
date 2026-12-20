@@ -442,7 +442,12 @@ fn (g &Generator) cache_root(id flat.NodeId) ?string {
 	node := g.a.node(id)
 	return match node.kind {
 		.ident {
-			if node.children_count == 0 { node.value } else { none }
+			// A global can change between any two reads, by another thread too.
+			if node.children_count == 0 && g.global_kind(node, node.value) == '' {
+				node.value
+			} else {
+				none
+			}
 		}
 		.paren, .selector {
 			if node.children_count == 1 { g.cache_root(g.a.child(node, 0)) } else { none }

@@ -1565,3 +1565,26 @@ fn test_c_style_loops_globals_and_escaped_literals() ! {
 	assert statuses(program, 'global_twice', config)! == [Status.disproved]
 	assert statuses(program, 'escapes', config)!.all(it == .proved)
 }
+
+fn test_reads_of_unmodeled_globals_are_never_shared() ! {
+	// Another thread can change a global between two reads.
+	program := generate_partial('globals.v', 'struct Point {
+	x int
+}
+__global g_arr []int
+__global g_pt Point
+fn check_len() {
+	assert g_arr.len == g_arr.len
+}
+fn check_field() {
+	a := g_pt.x
+	b := g_pt.x
+	assert a == b
+}
+', 64)!
+	config := opaque_reads_config() or { return }
+	for name in ['check_len', 'check_field'] {
+		if program.skipped.any(it.function_name == name) { continue }
+		assert !statuses(program, name, config)!.all(it == .proved), name
+	}
+}
