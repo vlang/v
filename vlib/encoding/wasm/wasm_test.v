@@ -2,11 +2,7 @@ module wasm
 
 import os
 
-const module_prefix = wasm_header()
-
-fn wasm_header() []u8 {
-	return [u8(0x00), 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
-}
+const module_prefix = [u8(0x00), 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
 
 fn tleb_u32(mut b []u8, v u32) {
 	mut val := v
@@ -32,23 +28,26 @@ fn tsection(mut b []u8, id u8, payload []u8) {
 	b << payload
 }
 
+fn tsection_literal(mut b []u8, id u8, payload string) {
+	b << id
+	tname(mut b, payload) // same length-prefixed byte encoding as a name
+}
+
 // minimal_module builds a realistic module: custom section, two types, a
 // function and a memory import, two functions, table/memory/global sections,
 // two exports, a start function, one element segment, a data count, two code
 // bodies and one data segment. The data count section sits before code, as the
 // spec allows.
 fn minimal_module() []u8 {
-	mut b := wasm_header()
+	// Reserve 128 bytes of sections plus a byte for the trailing garbage test.
+	mut b := module_buffer(129)
 	// custom section "producers" with payload 1, 2, 3
 	mut custom := []u8{cap: 13}
 	tname(mut custom, 'producers')
 	custom << '\x01\x02\x03'.bytes()
 	tsection(mut b, 0, custom)
 	// type section: two empty function types
-	mut types := []u8{cap: 7}
-	tleb_u32(mut types, 2)
-	types << '\x60\x00\x00\x60\x00\x00'.bytes()
-	tsection(mut b, 1, types)
+	tsection_literal(mut b, 1, '\x02\x60\x00\x00\x60\x00\x00')
 	// imports: env.log (function type 0), env.memory (memory 1..2)
 	mut imports := []u8{cap: 26}
 	tleb_u32(mut imports, 2)
@@ -63,17 +62,13 @@ fn minimal_module() []u8 {
 	tleb_u32(mut imports, 2)
 	tsection(mut b, 2, imports)
 	// functions: two defined functions of types 0 and 1
-	mut functions := []u8{cap: 3}
-	tleb_u32(mut functions, 2)
-	tleb_u32(mut functions, 0)
-	tleb_u32(mut functions, 1)
-	tsection(mut b, 3, functions)
+	tsection_literal(mut b, 3, '\x02\x00\x01')
 	// table: one funcref table, min 1
-	tsection(mut b, 4, [u8(0x01), 0x70, 0x00, 0x01])
+	tsection_literal(mut b, 4, '\x01\x70\x00\x01')
 	// memory: one memory, min 1
-	tsection(mut b, 5, [u8(0x01), 0x00, 0x01])
+	tsection_literal(mut b, 5, '\x01\x00\x01')
 	// global: one immutable i32 with an init expression
-	tsection(mut b, 6, [u8(0x01), 0x7F, 0x00, 0x41, 0x00, 0x0B])
+	tsection_literal(mut b, 6, '\x01\x7f\x00\x41\x00\x0b')
 	// exports: "run" (function 1), "mem" (memory 1)
 	mut exports := []u8{cap: 13}
 	tleb_u32(mut exports, 2)
@@ -85,11 +80,11 @@ fn minimal_module() []u8 {
 	tleb_u32(mut exports, 1)
 	tsection(mut b, 7, exports)
 	// start function 1
-	tsection(mut b, 8, [u8(0x01)])
+	tsection_literal(mut b, 8, '\x01')
 	// one active element segment
-	tsection(mut b, 9, [u8(0x01), 0x00, 0x41, 0x00, 0x0B, 0x01, 0x01])
+	tsection_literal(mut b, 9, '\x01\x00\x41\x00\x0b\x01\x01')
 	// data count says one data segment
-	tsection(mut b, 12, [u8(0x01)])
+	tsection_literal(mut b, 12, '\x01')
 	// two code bodies
 	mut code := []u8{cap: 9}
 	tleb_u32(mut code, 2)
@@ -99,7 +94,7 @@ fn minimal_module() []u8 {
 	code << '\x00\x0b'.bytes()
 	tsection(mut b, 10, code)
 	// one active data segment "abc"
-	tsection(mut b, 11, [u8(0x01), 0x00, 0x41, 0x00, 0x0B, 0x03, `a`, `b`, `c`])
+	tsection_literal(mut b, 11, '\x01\x00\x41\x00\x0b\x03abc')
 	return b
 }
 
