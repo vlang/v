@@ -2628,6 +2628,180 @@ fn (mut tc TypeChecker) track_prealloc_scope_call(name string, id flat.NodeId) {
 	}
 }
 
+// PreallocScopeState snapshots the allocation-epoch lint state at a branch or
+// loop boundary, so every path is checked from the same state and the join can
+// merge the states of the paths that reach it.
+//
+// The analysis stays a prototype: joins are conservative (an epoch dead on any
+// path is dead), a loop body is closed with one pass instead of a fixed point,
+// and aliases through aggregates, other functions, `or` blocks and gotos are
+// not followed.
+struct PreallocScopeState {
+mut:
+	alloc_locals   map[string]int
+	epoch_stack    []int
+	retired_epochs []int
+	dead_epochs    map[int]string
+	epoch_counter  int
+}
+
+// is_empty reports whether the snapshot carries no epoch state.
+fn (state PreallocScopeState) is_empty() bool {
+	return state.alloc_locals.len == 0 && state.epoch_stack.len == 0
+		&& state.retired_epochs.len == 0 && state.dead_epochs.len == 0 && state.epoch_counter == 0
+}
+
+// prealloc_scope_active reports whether the epoch lint has any state to save.
+fn (tc &TypeChecker) prealloc_scope_active() bool {
+	return tc.fn_context.scope_epoch_counter > 0 || tc.fn_context.scope_alloc_locals.len > 0
+		|| tc.fn_context.scope_epoch_stack.len > 0 || tc.fn_context.scope_retired_epochs.len > 0
+		|| tc.fn_context.scope_dead_epochs.len > 0
+}
+
+// prealloc_scope_state snapshots the epoch lint state. It allocates nothing
+// while the lint is inactive, which is the common case.
+fn (tc &TypeChecker) prealloc_scope_state() PreallocScopeState {
+	if !tc.prealloc_scope_active() {
+		return PreallocScopeState{}
+	}
+	return PreallocScopeState{
+		alloc_locals:   tc.fn_context.scope_alloc_locals.clone()
+		epoch_stack:    tc.fn_context.scope_epoch_stack.clone()
+		retired_epochs: tc.fn_context.scope_retired_epochs.clone()
+		dead_epochs:    tc.fn_context.scope_dead_epochs.clone()
+		epoch_counter:  tc.fn_context.scope_epoch_counter
+	}
+}
+
+// restore_prealloc_scope_state rewinds the epoch lint state to a snapshot. The
+// epoch counter never goes back, so a later path cannot reuse the number of an
+// epoch that an earlier path already invalidated.
+fn (mut tc TypeChecker) restore_prealloc_scope_state(state PreallocScopeState) {
+	if !tc.prealloc_scope_active() && state.is_empty() {
+		return
+	}
+	tc.fn_context.scope_alloc_locals = state.alloc_locals.clone()
+	tc.fn_context.scope_epoch_stack = state.epoch_stack.clone()
+	tc.fn_context.scope_retired_epochs = state.retired_epochs.clone()
+	tc.fn_context.scope_dead_epochs = state.dead_epochs.clone()
+	if state.epoch_counter > tc.fn_context.scope_epoch_counter {
+		tc.fn_context.scope_epoch_counter = state.epoch_counter
+	}
+}
+
+// merge_prealloc_scope_paths joins the epoch states of the paths that can
+// reach a branch join. It is conservative for warnings: an epoch is dead when
+// it is dead on any path, and a name stays tracked when any path tracks it,
+// preferring a dead epoch so its read is reported. The stack only routes later
+// allocations and matches later resets; when the paths disagree the longest
+// stack is kept, so a later reset still invalidates an epoch that was open on
+// at least one path.
+fn merge_prealloc_scope_paths(base PreallocScopeState, paths []PreallocScopeState) PreallocScopeState {
+	if paths.len == 0 {
+		return base
+	}
+	mut any_active := !base.is_empty()
+	for path in paths {
+		if !path.is_empty() {
+			any_active = true
+			break
+		}
+	}
+	if !any_active {
+		return PreallocScopeState{}
+	}
+	mut merged := PreallocScopeState{
+		alloc_locals:   base.alloc_locals.clone()
+		epoch_stack:    base.epoch_stack.clone()
+		retired_epochs: base.retired_epochs.clone()
+		dead_epochs:    base.dead_epochs.clone()
+		epoch_counter:  base.epoch_counter
+	}
+	for path in paths {
+		if path.epoch_counter > merged.epoch_counter {
+			merged.epoch_counter = path.epoch_counter
+		}
+		for epoch, invalidator in path.dead_epochs {
+			merged.dead_epochs[epoch] = invalidator
+		}
+		for epoch in path.retired_epochs {
+			if epoch !in merged.retired_epochs {
+				merged.retired_epochs << epoch
+			}
+		}
+	}
+	for path in paths {
+		for name, epoch in path.alloc_locals {
+			existing := merged.alloc_locals[name] or { -1 }
+			if existing == -1 || (epoch in merged.dead_epochs && existing !in merged.dead_epochs) {
+				merged.alloc_locals[name] = epoch
+			}
+		}
+	}
+	first := paths[0].epoch_stack
+	mut stacks_agree := true
+	for path in paths[1..] {
+		if path.epoch_stack != first {
+			stacks_agree = false
+			break
+		}
+	}
+	if stacks_agree {
+		merged.epoch_stack = first.clone()
+	} else {
+		merged.epoch_stack = []int{}
+		for path in paths {
+			if path.epoch_stack.len > merged.epoch_stack.len {
+				merged.epoch_stack = path.epoch_stack.clone()
+			}
+		}
+	}
+	return merged
+}
+
+// report_prealloc_scope_loop_reads closes one conservative loop pass: an epoch
+// that was live at the loop head and is dead after the body is treated as dead
+// at the start of the next iteration, so reads that are only reached again on
+// that iteration are reported. There is no fixed point and no branch history.
+fn (mut tc TypeChecker) report_prealloc_scope_loop_reads(base PreallocScopeState, node flat.Node, walk_start int) {
+	if base.alloc_locals.len == 0 || tc.fn_context.scope_dead_epochs.len == 0 {
+		return
+	}
+	mut next_iteration_names := map[string]bool{}
+	for name, epoch in base.alloc_locals {
+		if epoch in tc.fn_context.scope_dead_epochs && epoch !in base.dead_epochs {
+			next_iteration_names[name] = true
+		}
+	}
+	if next_iteration_names.len == 0 {
+		return
+	}
+	// The condition and the post statement run again before the body, so they
+	// are walked too; the init runs once and is skipped.
+	for i in walk_start .. node.children_count {
+		tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, i), next_iteration_names)
+	}
+}
+
+// warn_prealloc_scope_loop_reads reports reads of a name in a loop body whose
+// allocation epoch is dead at the end of the body. A warning already reported
+// on the first pass is deduplicated by record_warning_at.
+fn (mut tc TypeChecker) warn_prealloc_scope_loop_reads(id flat.NodeId, names map[string]bool) {
+	node := tc.a.node(id)
+	match node.kind {
+		.fn_decl, .fn_literal, .lambda_expr { return }
+		.ident {
+			if node.value in names {
+				tc.warn_prealloc_scope_dead_read(id, *node)
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		tc.warn_prealloc_scope_loop_reads(tc.a.child(node, i), names)
+	}
+}
+
 // warn_prealloc_scope_escape emits the shared diagnostic for a scope-derived
 // value that is about to outlive its function. A value from a dead epoch is
 // reported at its read instead, which names the call that invalidated it.
@@ -20646,6 +20820,8 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	$if ownership ? {
 		tc.ownership_note_guard_call_slots(cond_id)
 	}
+	prealloc_base := tc.prealloc_scope_state()
+	mut prealloc_paths := []PreallocScopeState{}
 	tc.check_branch_node(then_id, value_context)
 	tc.pop_scope()
 	$if ownership ? {
@@ -20654,12 +20830,14 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	if !condition_is_false && !tc.stmt_definitely_returns(then_id) {
 		unsafe_alias_paths << tc.share_unsafe_alias_owners()
 		pointer_alias_paths << tc.share_pointer_binding_value_keys()
+		prealloc_paths << tc.prealloc_scope_state()
 	}
 	tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base
 	tc.fn_context.unsafe_alias_owners_shared = true
 	// Every update detaches shared maps, so restoring the base needs no copy or comparison.
 	tc.fn_context.pointer_binding_value_keys = pointer_alias_base
 	tc.fn_context.pointer_binding_values_shared = true
+	tc.restore_prealloc_scope_state(prealloc_base)
 	if had_saved_smartcasts {
 		tc.smartcasts = clone_smartcasts(saved_smartcasts)
 	} else {
@@ -20683,6 +20861,7 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 		if !condition_is_true && !tc.stmt_definitely_returns(else_id) {
 			unsafe_alias_paths << tc.share_unsafe_alias_owners()
 			pointer_alias_paths << tc.share_pointer_binding_value_keys()
+			prealloc_paths << tc.prealloc_scope_state()
 		}
 		if else_smartcasts.len > 0 {
 			if had_saved_smartcasts {
@@ -20695,6 +20874,7 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 		if !condition_is_true {
 			unsafe_alias_paths << unsafe_alias_base
 			pointer_alias_paths << pointer_alias_base
+			prealloc_paths << prealloc_base
 		}
 		$if ownership ? {
 			tc.ownership_add_branch_group_base()
@@ -20704,6 +20884,7 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	tc.fn_context.unsafe_alias_owners_shared = false
 	tc.fn_context.pointer_binding_value_keys = merge_pointer_binding_snapshots(pointer_alias_paths, pointer_alias_base)
 	tc.fn_context.pointer_binding_values_shared = false
+	tc.restore_prealloc_scope_state(merge_prealloc_scope_paths(prealloc_base, prealloc_paths))
 	$if ownership ? {
 		tc.ownership_end_branch_group()
 	}
@@ -20908,6 +21089,8 @@ fn (mut tc TypeChecker) check_valid_if_expr(id flat.NodeId, node flat.Node) {
 	}
 	tc.apply_smartcasts(smartcasts)
 	then_id := tc.a.child(&node, 1)
+	prealloc_base := tc.prealloc_scope_state()
+	mut prealloc_paths := []PreallocScopeState{}
 	tc.push_scope()
 	for binding in guard_bindings {
 		owner := tc.cur_scope.insert_with_owner_id(flat.source_type_id(binding.name), binding.name, binding.typ)
@@ -20922,6 +21105,10 @@ fn (mut tc TypeChecker) check_valid_if_expr(id flat.NodeId, node flat.Node) {
 		tc.branch_tail_type(then_id)
 	}
 	tc.pop_scope()
+	if !tc.stmt_definitely_returns(then_id) {
+		prealloc_paths << tc.prealloc_scope_state()
+	}
+	tc.restore_prealloc_scope_state(prealloc_base)
 	if had_saved_smartcasts {
 		tc.smartcasts = clone_smartcasts(saved_smartcasts)
 	} else {
@@ -20938,7 +21125,13 @@ fn (mut tc TypeChecker) check_valid_if_expr(id flat.NodeId, node flat.Node) {
 		if value_context {
 			tc.branch_tail_type(else_id)
 		}
+		if !tc.stmt_definitely_returns(else_id) {
+			prealloc_paths << tc.prealloc_scope_state()
+		}
+	} else {
+		prealloc_paths << prealloc_base
 	}
+	tc.restore_prealloc_scope_state(merge_prealloc_scope_paths(prealloc_base, prealloc_paths))
 	if had_saved_smartcasts {
 		tc.smartcasts = saved_smartcasts
 	} else {

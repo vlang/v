@@ -1,0 +1,126 @@
+import arena
+
+// A reset in one `if` branch must not leak into the other branch's check: the
+// read in `else` is on a path that never reset, so it is clean. The read after
+// the join is reported, because one path did reset the epoch.
+@[unsafe]
+fn branch_reset_one_path() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	p := malloc(16)
+	if cond {
+		a.pop()
+		a.reset()
+	} else {
+		unsafe {
+			println(p[0])
+		}
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// A reset on both paths is reported once, after the join.
+@[unsafe]
+fn branch_reset_both_paths() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	p := malloc(16)
+	if cond {
+		a.pop()
+		a.reset()
+	} else {
+		a.pop()
+		a.reset()
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// The same join for `match`: the branch checked after the resetting one starts
+// from the pre-match state, and the read after the join is reported.
+@[unsafe]
+fn match_reset_one_branch(cond bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	match cond {
+		true {
+			a.pop()
+			a.reset()
+		}
+		else {
+			unsafe {
+				println(p[0])
+			}
+		}
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// A value allocated before the loop is read at the top of the next iteration,
+// after the body reset its epoch: it is reported now.
+@[unsafe]
+fn loop_read_next_iteration() {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for _ in 0 .. 2 {
+		unsafe {
+			println(p[0])
+		}
+		a.pop()
+		a.reset()
+	}
+}
+
+// The same with the reset under an `if` in the body.
+@[unsafe]
+fn loop_conditional_reset() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	p := malloc(16)
+	for _ in 0 .. 2 {
+		unsafe {
+			println(p[0])
+		}
+		if cond {
+			a.pop()
+			a.reset()
+		}
+	}
+}
+
+// The common loop pattern push; work; reset stays clean: the allocation is
+// made and read inside the same iteration, after the push.
+@[unsafe]
+fn loop_push_work_reset() {
+	mut a := arena.new()
+	for _ in 0 .. 2 {
+		a.push()
+		p := malloc(16)
+		unsafe {
+			println(p[0])
+		}
+		a.pop()
+		a.reset()
+	}
+}
+
+fn main() {
+	unsafe {
+		branch_reset_one_path()
+		branch_reset_both_paths()
+		match_reset_one_branch(true)
+		loop_read_next_iteration()
+		loop_conditional_reset()
+		loop_push_work_reset()
+	}
+}

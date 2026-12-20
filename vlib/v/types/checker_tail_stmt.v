@@ -1603,6 +1603,8 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 	mut unsafe_alias_paths := []map[string]bool{}
 	pointer_alias_base := snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
 	mut pointer_alias_paths := []map[string][]string{}
+	prealloc_base := tc.prealloc_scope_state()
+	mut prealloc_paths := []PreallocScopeState{}
 	// One in-place scan for the whole match: the old per-condition
 	// source_text_for_node(...).contains(...) copied the entire match span
 	// (thousands of lines for dispatch tables) once per condition.
@@ -1620,8 +1622,12 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 		tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base.clone()
 		tc.fn_context.pointer_binding_value_keys =
 			snapshot_pointer_binding_value_keys(pointer_alias_base)
+		tc.restore_prealloc_scope_state(prealloc_base)
 		if branch.kind != .match_branch {
 			tc.check_node(branch_id)
+			if !tc.stmt_definitely_returns(branch_id) {
+				prealloc_paths << tc.prealloc_scope_state()
+			}
 			continue
 		}
 		n_conds := if branch.value == 'else' { 0 } else { branch.value.int() }
@@ -1757,6 +1763,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base.clone()
 				tc.fn_context.pointer_binding_value_keys =
 					snapshot_pointer_binding_value_keys(pointer_alias_base)
+				tc.restore_prealloc_scope_state(prealloc_base)
 				pattern_source_id_6 := tc.match_type_pattern(tc.a.node(tc.a.child(branch, j))) or { continue }
 
 				smartcast_type_source_id := tc.sum_variant_type_for_pattern(subject_type.source_type_id(), pattern_source_id_6) or {
@@ -1775,6 +1782,9 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				tc.pop_scope()
 				$if ownership ? {
 					tc.ownership_end_branch(branch_id)
+				}
+				if !tc.match_branch_definitely_returns(branch) {
+					prealloc_paths << tc.prealloc_scope_state()
 				}
 			}
 			tc.smartcasts = saved_smartcasts
@@ -1837,14 +1847,17 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 		if !tc.match_branch_definitely_returns(branch) {
 			unsafe_alias_paths << tc.fn_context.unsafe_reference_alias_owners.clone()
 			pointer_alias_paths << snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
+			prealloc_paths << tc.prealloc_scope_state()
 		}
 	}
 	if !tc.match_has_else_or_exhaustive_coverage(node) {
 		unsafe_alias_paths << unsafe_alias_base.clone()
 		pointer_alias_paths << snapshot_pointer_binding_value_keys(pointer_alias_base)
+		prealloc_paths << prealloc_base
 	}
 	tc.fn_context.unsafe_reference_alias_owners = intersect_unsafe_reference_alias_states(unsafe_alias_paths, unsafe_alias_base)
 	tc.fn_context.pointer_binding_value_keys = merge_pointer_binding_snapshots(pointer_alias_paths, pointer_alias_base)
+	tc.restore_prealloc_scope_state(merge_prealloc_scope_paths(prealloc_base, prealloc_paths))
 	if missing_non_else {
 		tc.record_match_requires_non_else(node)
 	}

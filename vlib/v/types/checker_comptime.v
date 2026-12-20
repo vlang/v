@@ -15050,6 +15050,7 @@ fn (mut tc TypeChecker) check_for_stmt(id flat.NodeId, node flat.Node) {
 	}
 	unsafe_alias_base := tc.fn_context.unsafe_reference_alias_owners.clone()
 	pointer_alias_base := snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
+	prealloc_base := tc.prealloc_scope_state()
 	loop_may_skip_body := node.children_count > 1 && tc.a.child_node(&node, 1).kind != .empty
 	$if ownership ? {
 		if node.children_count > 2 {
@@ -15093,6 +15094,7 @@ fn (mut tc TypeChecker) check_for_stmt(id flat.NodeId, node flat.Node) {
 	tc.fn_context.pointer_alias_break_states << []map[string][]string{}
 	tc.fn_context.pointer_alias_continue_states << []map[string][]string{}
 	unreachable_id := tc.check_loop_statements(node, 3)
+	tc.report_prealloc_scope_loop_reads(prealloc_base, node, 1)
 	unsafe_alias_break_states := tc.fn_context.unsafe_alias_break_states.pop()
 	pointer_alias_break_states := tc.fn_context.pointer_alias_break_states.pop()
 	pointer_alias_continue_states := tc.fn_context.pointer_alias_continue_states.pop()
@@ -15836,6 +15838,7 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 	}
 	unsafe_alias_base := tc.fn_context.unsafe_reference_alias_owners.clone()
 	pointer_alias_base := snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
+	prealloc_base := tc.prealloc_scope_state()
 	tc.fn_context.unsafe_alias_break_states << []map[string]bool{}
 	tc.fn_context.pointer_alias_break_states << []map[string][]string{}
 	tc.fn_context.pointer_alias_continue_states << []map[string][]string{}
@@ -15848,6 +15851,7 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		}
 	}
 	unreachable_id := tc.check_loop_statements(node, header)
+	tc.report_prealloc_scope_loop_reads(prealloc_base, node, header)
 	unsafe_alias_break_states := tc.fn_context.unsafe_alias_break_states.pop()
 	pointer_alias_break_states := tc.fn_context.pointer_alias_break_states.pop()
 	pointer_alias_continue_states := tc.fn_context.pointer_alias_continue_states.pop()
