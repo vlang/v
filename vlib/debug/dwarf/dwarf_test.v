@@ -33,41 +33,22 @@ fn abbrev_fixture() []u8 {
 }
 
 fn info_fixture() []u8 {
-	mut b := []u8{cap: 54}
-	// unit_length = 50
-	b << [u8(50), 0, 0, 0]
-	// version 4
-	b << [u8(4), 0]
-	// abbrev_offset 0
-	b << [u8(0), 0, 0, 0]
-	// addr_size 8
-	b << u8(8)
-	// CU DIE, abbrev code 1
-	b << u8(1)
-	// producer: strp 0
-	b << [u8(0), 0, 0, 0]
-	// comp_dir: "testdir"
-	b << 'testdir'.bytes()
-	b << u8(0)
-	// low_pc: addr 0x4000
-	b << [u8(0x00), 0x40, 0, 0, 0, 0, 0, 0]
-	// high_pc: udata 100
+	mut b := info_prefix(4, 42)
+	// Producer string offset 0 and compilation directory
+	b << '\x00\x00\x00\x00testdir\x00'.bytes()
+	// CU low_pc 0x4000, high_pc 100, stmt_list offset 0
+	b << '\x00\x40\x00\x00\x00\x00\x00\x00'.bytes()
 	b << u8(100)
-	// stmt_list: sec_offset 0
-	b << [u8(0), 0, 0, 0]
-	// subprogram DIE, abbrev code 2
+	b << '\x00\x00\x00\x00'.bytes()
+	// Subprogram DIE, low_pc 0x4010, high_pc 0x20
 	b << u8(2)
-	// name: "main"
-	b << 'main'.bytes()
-	b << u8(0)
-	// low_pc: addr 0x4010
-	b << [u8(0x10), 0x40, 0, 0, 0, 0, 0, 0]
-	// high_pc: udata 0x20
+	b << 'main\x00'.bytes()
+	b << '\x10\x40\x00\x00\x00\x00\x00\x00'.bytes()
 	b << u8(0x20)
-	// end of CU children
+	// End of CU children and top-level DIEs
 	b << u8(0)
-	// end of top-level DIE list
 	b << u8(0)
+	b[0] = u8(b.len - 4)
 	return b
 }
 
@@ -349,22 +330,17 @@ fn test_abbrev_implicit_const_keeps_following_decls() {
 }
 
 fn test_implicit_const_attr_value() {
-	mut b := []u8{cap: 25}
-	b << [u8(0), 0, 0, 0]
-	// version 5, unit_type compile, addr_size 8, abbrev_offset 0
-	b << [u8(5), 0, 0x01, 8, 0, 0, 0, 0]
-	// CU DIE: language takes no bytes, name "a.c"
+	mut b := []u8{len: 12, cap: 25}
+	b[4] = 5 // version
+	b[6] = 1 // compile unit
+	b[7] = 8 // address size, followed by abbreviation offset 0
+	// CU DIE: implicit language takes no bytes
 	b << u8(1)
-	b << 'a.c'.bytes()
-	b << u8(0)
-	// subprogram DIE: name "main"
+	b << 'a.c\x00'.bytes()
+	// Subprogram name, then end of CU children and top-level DIEs
 	b << u8(2)
-	b << 'main'.bytes()
-	b << u8(0)
-	// end of CU children, end of top-level DIEs
-	b << [u8(0), 0]
-	unit_len := b.len - 4
-	b[0] = u8(unit_len)
+	b << 'main\x00\x00\x00'.bytes()
+	b[0] = u8(b.len - 4)
 	units := parse_info(b, implicit_const_abbrev())!
 	assert units.len == 1
 	cu := units[0].die_by_tag(tag_compile_unit) or { panic('missing CU') }
