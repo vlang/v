@@ -495,12 +495,12 @@ fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_pa
 			}
 			mut perms_to_restore := u32(0)
 			$if !windows {
-				fm := os.inode(file)
+				fm := os.inode(file.clone())
 				perms_to_restore = fm.bitmask()
 			}
 			os.mv_by_cp(formatted_file_path, file.clone()) or { panic(err) }
 			$if !windows {
-				os.chmod(file, int(perms_to_restore)) or { panic(err) }
+				os.chmod(file.clone(), int(perms_to_restore)) or { panic(err) }
 			}
 			eprintln('Reformatted file: ${file}')
 		} else {
