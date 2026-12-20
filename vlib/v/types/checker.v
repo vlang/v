@@ -16148,6 +16148,10 @@ fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.N
 	decl_generic_mentions_error := tc.check_struct_or_interface_decl_generic_mentions(node_id, node)
 	mut invalid_generic_struct_alias := false
 	if node.kind == .type_decl {
+		bounds := node.integer_range()
+		if bounds != '' && bounds.all_before('..').int() > bounds.all_after('..').int() {
+			tc.record_error_at(.unknown_type, 'empty integer range `${bounds}`', node_id, node.pos)
+		}
 		invalid_generic_struct_alias = tc.check_type_alias_generic_struct_application(node_id, node)
 		if imported_name := tc.selective_imported_builtin_in_type(node.typ) {
 			base := 'unknown type `${imported_name}`'

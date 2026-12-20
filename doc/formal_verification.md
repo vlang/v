@@ -10,6 +10,38 @@ allowed by a function's preconditions, using an external SMT solver. This is exp
 supports the subset described below. Unsupported functions are listed with reasons;
 supported functions are still checked, and partial coverage is explicit.
 
+## Experimental integer range subtypes
+
+Compile a single file with `v -d experimental_ranges file.v`. Use
+`v verify --experimental-ranges file.v` to check the same file with the solver.
+
+```v ignore
+type Percent = int in 0..100
+
+fn bounded(p Percent) {
+	assert p >= Percent.min && p <= Percent.max
+}
+
+fn narrow(n int) Percent
+	requires n >= 0 && n <= 100
+{
+	return Percent(n)
+}
+```
+
+Both bounds are inclusive. Use signed decimal bounds that fit a 32-bit integer.
+The compiler rejects empty ranges and out-of-range positive decimal literals.
+A dynamic conversion evaluates the operand once and panics if it falls outside the range.
+The verifier assumes the bounds on entry to a function and checks conversions and arguments.
+Removing the precondition from `narrow` lets the solver find a counterexample.
+
+This prototype supports private `int` aliases, explicit conversions, simple reassignment
+of locals initialized by a conversion, and direct function calls and returns in one file.
+Use `p = Percent(int(p) + 1)` for updates. Compound assignments and increments on these
+locals are rejected. Keep the declaration and all uses in the same file. Cross-file uses,
+indirect calls, aggregate storage and writes through references can bypass checks.
+Do not rely on range guarantees for those cases.
+
 ## Specify a function
 
 ```v shared

@@ -4948,6 +4948,7 @@ fn (mut g Gen) type_decl(id flat.NodeId) {
 		g.sum_type_variants(variants)
 	} else if n.typ_text().len > 0 {
 		g.write(' = ${g.type_text(n.typ_text())}')
+		if n.integer_range() != '' { g.write(' in ${n.integer_range()}') }
 	}
 	if !g.on_newline {
 		g.writeln('')
