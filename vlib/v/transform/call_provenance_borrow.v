@@ -200,6 +200,11 @@ fn (t &Transformer) call_provenance_body_retains(id NodeId, param string, depth 
 			// A nested body is another frame: only a capture keeps the pointer.
 			return t.escape_fn_literal_capture_names(id).contains(param)
 		}
+		.spawn_expr {
+			// The new thread (`spawn`/`go`) outlives the callee's frame: any use of
+			// the parameter inside it keeps the pointer alive.
+			if t.fixed_array_expr_mentions_param(id, param) { return true }
+		}
 		.call {
 			if t.call_provenance_call_hands_param(id, param, depth) { return true }
 		}

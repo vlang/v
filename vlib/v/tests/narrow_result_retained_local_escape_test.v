@@ -1,7 +1,9 @@
 // A frame whose only Result unwrap is a zero-argument narrow scalar call must
 // still move a local to the heap when a callee keeps its address through a
 // `mut` receiver, a `mut` parameter, a local alias, a wrapper value, an append,
-// a dereferenced out-parameter, or an interface method.
+// a dereferenced out-parameter, an interface method, or a spawned thread.
+import time
+
 struct Val {
 mut:
 	v int
@@ -56,6 +58,19 @@ fn keep_deref(out &&Val, p &Val) {
 
 fn (mut k Keeper) store(p &Val) {
 	k.p = p
+}
+
+fn spawn_worker(p &Val, ch chan int) {
+	time.sleep(20 * time.millisecond)
+	ch <- p.v
+}
+
+fn spawner(p &Val, ch chan int) {
+	spawn spawn_worker(p, ch)
+}
+
+fn go_spawner(p &Val, ch chan int) {
+	go spawn_worker(p, ch)
 }
 
 fn read() !u8 {
@@ -127,6 +142,20 @@ fn w9(mut s Storer, seed int) u8 {
 	return read() or { 0 }
 }
 
+@[noinline]
+fn w10(seed int, ch chan int) u8 {
+	local := Val{seed}
+	spawner(&local, ch)
+	return read() or { 0 }
+}
+
+@[noinline]
+fn w11(seed int, ch chan int) u8 {
+	local := Val{seed}
+	go_spawner(&local, ch)
+	return read() or { 0 }
+}
+
 fn test_narrow_result_frame_keeps_retained_locals_on_heap() {
 	mut k := Keeper{}
 	w2(mut k, 22)
@@ -159,4 +188,13 @@ fn test_narrow_result_frame_keeps_retained_locals_on_heap() {
 	if mut s is Keeper {
 		assert s.p.v == 29
 	}
+	ch := chan int{cap: 1}
+	w10(30, ch)
+	churn(5)
+	got30 := <-ch
+	assert got30 == 30
+	w11(31, ch)
+	churn(5)
+	got31 := <-ch
+	assert got31 == 31
 }
