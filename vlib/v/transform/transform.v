@@ -25304,6 +25304,16 @@ fn (mut t Transformer) lower_gated_scalar_index(node Node) ?NodeId {
 
 fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
+	// A resolved generic method value such as ptr.items[int] uses index
+	// syntax. Keep its identity for monomorphization when the pointer
+	// selector would otherwise be rebuilt as a storage access.
+	if !isnil(t.tc) && t.first_child_node(node).kind == .selector {
+		if method := t.tc.resolved_call_name(id) {
+			if method in t.tc.fn_generic_params {
+				return id
+			}
+		}
+	}
 	index_smartcasts := t.smartcasts_for_expr(id)
 	if index_smartcasts.len > 0 {
 		plain := t.make_plain_expr_for_smartcast(id)
