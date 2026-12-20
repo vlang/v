@@ -88,6 +88,8 @@ pub mut:
 	prune_unused bool
 	// Enable private register entries for direct calls in a closed executable.
 	descriptor_args bool
+	// Use 32-bit literal loads for constants that otherwise take two moves.
+	pool_word_constants bool
 	// freestanding links the program's own runtime definitions of libc-named
 	// symbols (see Linker.freestanding).
 	freestanding bool
@@ -4892,8 +4894,9 @@ fn (mut g Gen) emit32(instr u32) {
 }
 
 struct LiteralUse {
-	word int
-	bits u64
+	word   int
+	bits   u64
+	narrow bool
 }
 
 // Place wide constants after the function so they move with its code. Retry
@@ -4906,23 +4909,27 @@ fn (mut g Gen) emit_literal_pool() bool {
 	if last != asm_ret() && last != asm_udf() && last >> 26 != 5 {
 		return false
 	}
-	if g.text_words.len % 2 != 0 {
-		g.emit32(asm_udf())
-	}
+	// Emit doublewords first so only the start of the pool needs padding.
 	mut offsets := map[u64]int{}
-	for use in g.literal_uses {
-		offset := offsets[use.bits] or {
-			pos := g.text_words.len
-			g.emit32(u32(use.bits))
-			g.emit32(u32(use.bits >> 32))
-			offsets[use.bits] = pos
-			pos
+	for narrow in [false, true] {
+		for use in g.literal_uses {
+			if use.narrow != narrow { continue }
+			offset := offsets[use.bits] or {
+				if !narrow && g.text_words.len % 2 != 0 {
+					g.emit32(asm_udf())
+				}
+				pos := g.text_words.len
+				g.emit32(u32(use.bits))
+				if !narrow { g.emit32(u32(use.bits >> 32)) }
+				offsets[use.bits] = pos
+				pos
+			}
+			delta := offset - use.word
+			if delta >= 1 << 18 {
+				return false
+			}
+			g.text_words[use.word] |= u32(delta) << 5
 		}
-		delta := offset - use.word
-		if delta >= 1 << 18 {
-			return false
-		}
-		g.text_words[use.word] |= u32(delta) << 5
 	}
 	return true
 }
@@ -4954,13 +4961,23 @@ fn (mut g Gen) emit_mov_imm(reg int, val i64) {
 			ones++
 		}
 	}
-	// An LDR literal replaces three or four move-wide instructions.
-	if g.collect_literals && zeros < 2 && ones < 2 {
+	// A word literal costs one load and one data word, the same space as
+	// two moves before deduplication. LDR W zero extends, LDRSW sign extends.
+	narrow := g.pool_word_constants && val >= -2147483648 && val <= 0xffffffff
+	if g.collect_literals && zeros < 3 && ones < 3 && (narrow || (zeros < 2 && ones < 2)) {
 		g.literal_uses << LiteralUse{
-			word: g.text_words.len
-			bits: bits
+			word:   g.text_words.len
+			bits:   bits
+			narrow: narrow
 		}
-		g.emit32(u32(0x58000000) | u32(reg))
+		op := if !narrow {
+			u32(0x58000000)
+		} else if val < 0 {
+			u32(0x98000000)
+		} else {
+			u32(0x18000000)
+		}
+		g.emit32(op | u32(reg))
 		return
 	}
 	invert := ones > zeros
