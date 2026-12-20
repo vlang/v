@@ -18,7 +18,9 @@ import v.flat
 // type parameters are `params`, when they all have a constraint. The body is
 // checked by forks of the checker, as workers of the parallel check with no
 // range of their own: all they learn stays in their private caches, and only
-// their errors come back. The checks against the constraints report what a
+// their errors come back. With ownership checking, the per-node decisions
+// recorded for the template are merged back for transform to lower its clones.
+// The checks against the constraints report what a
 // member or an operator of a type parameter does wrong
 // (checker_generic_constraints.v): a statement with one of those errors gets
 // no other. With a type parameter without a constraint, only the uses of what
@@ -265,8 +267,14 @@ struct GenericBodyDiagnostics {
 // check_generic_fn_body_as checks the body of the generic function `node` in a
 // fork of the checker, with each type parameter that `texts` names as the type
 // written there, or with its type parameters open when it names none.
-fn (tc &TypeChecker) check_generic_fn_body_as(node flat.Node, fn_idx int, texts map[u32]u32) GenericBodyDiagnostics {
+fn (mut tc TypeChecker) check_generic_fn_body_as(node flat.Node, fn_idx int, texts map[u32]u32) GenericBodyDiagnostics {
 	w := tc.checked_generic_fn_body(node, fn_idx, texts, false)
+	$if ownership ? {
+		// A generic template is lowered from its source nodes after transform clones it.
+		// Keep the ownership decisions recorded in this fork (index moves, projections,
+		// drops and summaries) with the checker that will lower those nodes.
+		tc.ownership_merge_parallel_check_worker(w)
+	}
 	return GenericBodyDiagnostics{
 		errors:  w.errors
 		notices: w.notices

@@ -549,9 +549,10 @@ mut:
 	values map[u64]u32
 }
 
-struct BorrowedProjectionCloneCopies {
+struct GeneratedOwnershipCopies {
 mut:
-	reads map[int]bool
+	borrowed_projection_reads map[int]bool
+	index_move_reads          map[int]bool
 }
 
 // TypeCache represents type cache data used by types.
@@ -571,21 +572,21 @@ mut:
 	base &TypeCache = unsafe { nil }
 	// Only ownership-enabled transforms allocate this worker-private overlay.
 	// Generated ids must never be read from the shared base cache.
-	borrowed_projection_clone_copies &BorrowedProjectionCloneCopies = unsafe { nil }
-	parse_enabled                    bool
-	parse_hits                       i64
-	parse_misses                     i64
-	c_hits                           i64
-	c_misses                         i64
-	parse_entries                    map[u64]ParseTypeCacheEntry
-	parse_context_file               string
-	parse_context_module             string
-	parse_context_generics           []u32
-	parse_context_resolution         bool
-	parse_context_hash               u64
-	parse_context_valid              bool
-	parse_last_entry                 ParseTypeCacheEntry
-	parse_last_valid                 bool
+	generated_ownership_copies &GeneratedOwnershipCopies = unsafe { nil }
+	parse_enabled              bool
+	parse_hits                 i64
+	parse_misses               i64
+	c_hits                     i64
+	c_misses                   i64
+	parse_entries              map[u64]ParseTypeCacheEntry
+	parse_context_file         string
+	parse_context_module       string
+	parse_context_generics     []u32
+	parse_context_resolution   bool
+	parse_context_hash         u64
+	parse_context_valid        bool
+	parse_last_entry           ParseTypeCacheEntry
+	parse_last_valid           bool
 	// Source IDs are immutable across workers and allocation arenas.
 	parse_value_recent_ids     [type_cache_recent_slots]u32
 	parse_value_recent_context [type_cache_recent_slots]u64
@@ -675,7 +676,7 @@ fn new_type_cache(parse_enabled bool) &TypeCache {
 	mut cache := unsafe { &TypeCache(malloc(int(sizeof(TypeCache)))) }
 	unsafe { vmemset(cache, 0, int(sizeof(TypeCache))) }
 	cache.parse_enabled = parse_enabled
-	cache.borrowed_projection_clone_copies = unsafe { nil }
+	cache.generated_ownership_copies = unsafe { nil }
 	cache.parse_entries = map[u64]ParseTypeCacheEntry{}
 	cache.parse_context_generics = []u32{}
 	cache.parse_text_id_context = []u64{}
@@ -2516,7 +2517,7 @@ pub fn (mut tc TypeChecker) set_fresh_type_cache(parse_enabled bool) {
 		tc.pre_transform_type_cache = unsafe { nil }
 		mut cache := tc.type_cache
 		cache.base = unsafe { nil }
-		cache.borrowed_projection_clone_copies = unsafe { nil }
+		cache.generated_ownership_copies = unsafe { nil }
 		cache.parse_enabled = parse_enabled
 		cache.checked_fn_name_node = -1
 		cache.checked_fn_name_source = ''
