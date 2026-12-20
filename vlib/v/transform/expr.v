@@ -922,10 +922,31 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 				t.pending_stmts << t.make_decl_assign_typed(lhs_tmp, lhs, lhs_type)
 				lhs = t.make_ident(lhs_tmp)
 			}
-			rhs := if ordered {
+			mut rhs := if ordered {
 				t.stable_expr_for_reuse(rhs_id)
 			} else {
 				t.transform_expr(t.a.children[node.children_start + 1])
+			}
+			// A by-value operator parameter is owned and dropped by the callee.
+			// When the operand reads storage that stays alive, give the callee an
+			// independent clone (the checker recorded the decision) instead of a
+			// shallow copy that would be freed twice.
+			params := t.call_param_types(call_info.name)
+			if params.len > 0 {
+				op_lhs_param := if call_info.reverse && params.len > 1 {
+					t.semantic_type_name(params[1])
+				} else {
+					t.semantic_type_name(params[0])
+				}
+				op_rhs_param := if call_info.reverse {
+					t.semantic_type_name(params[0])
+				} else if params.len > 1 {
+					t.semantic_type_name(params[1])
+				} else {
+					u32(0)
+				}
+				lhs = t.clone_borrowed_projection(lhs_id, lhs, op_lhs_param)
+				rhs = t.clone_borrowed_projection(rhs_id, rhs, op_rhs_param)
 			}
 			mut call_lhs := lhs
 			mut call_rhs := rhs

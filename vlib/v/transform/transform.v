@@ -8540,6 +8540,11 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
 		// independent storage so a returned formatted value cannot retain the array field.
 		transformed = t.make_compiler_default_clone_value(transformed, flat.source_type_string, false)
 	}
+	if !isnil(t.tc) && t.tc.ownership_expr_is_borrowed_projection(expr_id) {
+		// The auto-str conversion owns and drops a by-value copy of the part, so a
+		// borrowed aggregate must be cloned (or was already rejected) by the checker.
+		transformed = t.clone_borrowed_projection(expr_id, transformed, typ)
+	}
 	return t.wrap_formatted_string_conversion(transformed, typ, format)
 }
 

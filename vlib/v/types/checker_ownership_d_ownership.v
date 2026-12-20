@@ -12691,6 +12691,139 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
 }
 
+// ownership_reject_value_drop_interface_receiver rejects a value-receiver method
+// dispatched through an interface when a concrete implementer has an explicit Drop.
+// The dispatcher passes a shallow copy of the boxed payload, so the callee and the
+// interface box would both destroy it. Boxing does not move the payload out of the
+// box, so such a type needs a reference receiver instead.
+fn (mut tc TypeChecker) ownership_reject_value_drop_interface_receiver(recv_id flat.NodeId, recv_type Type, method string) bool {
+	clean := unalias_type(unwrap_all_pointers(recv_type))
+	if clean !is Interface {
+		return false
+	}
+	iface_id := clean.source_type_id()
+	for impl_id in tc.interface_impl_names(iface_id) {
+		if impl_id in tc.interface_names {
+			continue
+		}
+		method_key := tc.concrete_method_signature_key(impl_id, method) or { continue }
+		params := tc.fn_param_types[method_key] or { continue }
+		if params.len == 0 || params[0] is Pointer {
+			continue
+		}
+		receiver_type := params[0]
+		if tc.ownership_type_has_explicit_drop(receiver_type.source_type_id()) {
+			tc.record_error(.call_arg_mismatch, 'cannot call method `${method}` with a value receiver through interface `${clean.name()}`: `${receiver_type.name()}` implements `Drop`; declare the method with a reference receiver', recv_id)
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_after_operator_infix records how a user-defined operator overload
+// consumes its operands. The transform lowers `a.r < b.r` to a call of a method
+// whose by-value parameters are owned and dropped by the callee, but the infix
+// itself never goes through the call-argument ownership rules. An operand that
+// stays owned by its source is therefore marked for an independent clone, or
+// rejected when its type cannot provide one.
+fn (mut tc TypeChecker) ownership_after_operator_infix(lhs_id flat.NodeId, rhs_id flat.NodeId, op flat.Op, lhs_type Type) {
+	if tc.ownership_effects_disabled() || tc.autofree_mode {
+		return
+	}
+	// Operator overloads only exist for structs, aliases and sum types.
+	if lhs_type !is Alias {
+		clean_lhs := unalias_type(unwrap_pointer(lhs_type))
+		if clean_lhs !is Struct && clean_lhs !is SumType {
+			return
+		}
+	}
+	// The transform synthesizes `>`, `<=`, `>=` and `!=` from the operator of a
+	// sibling form, so the same fallback has to select the signature here.
+	signature := tc.infix_operator_signature(op, lhs_type) or {
+		fallback := match op {
+			.gt, .ge, .le { flat.Op.lt }
+			.ne { flat.Op.eq }
+			else { return }
+		}
+		tc.infix_operator_signature(fallback, lhs_type) or { return }
+	}
+	info := tc.call_info(signature.name, true)
+	if info.params.len < 2 {
+		return
+	}
+	// `>`, `<=` (and the alias forms lowered through `<`) swap the operands.
+	reverse := op in [.gt, .le]
+	if reverse {
+		tc.ownership_mark_operator_operand(lhs_id, 1, info.params[1], signature.name)
+		tc.ownership_mark_operator_operand(rhs_id, 0, info.params[0], signature.name)
+	} else {
+		tc.ownership_mark_operator_operand(lhs_id, 0, info.params[0], signature.name)
+		tc.ownership_mark_operator_operand(rhs_id, 1, info.params[1], signature.name)
+	}
+}
+
+// ownership_mark_operator_operand clones or rejects a destructible operand that is
+// passed to a by-value operator parameter while its source storage stays alive. The
+// callee must actually own the parameter: a type with a Drop implementation always
+// does, while for other types only the callee's ownership summary knows.
+fn (mut tc TypeChecker) ownership_mark_operator_operand(operand_id flat.NodeId, param_idx int, param Type, call_name string) {
+	if param is Pointer {
+		return
+	}
+	// A fresh value has no other owner: the callee keeps the only copy.
+	if tc.ownership_expr_creates_owned_value(operand_id) {
+		return
+	}
+	typ := tc.resolve_type(operand_id)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	if !tc.ownership_type_requires_drop(typ)
+		&& !tc.ownership_call_param_takes_ownership(call_name, param_idx, '', param) {
+		return
+	}
+	_ = tc.ownership_projection_action(operand_id, operand_id, true)
+}
+
+// ownership_check_string_interp_part marks a borrowed aggregate interpolation
+// part for cloning when its auto-str conversion takes the value by value. The
+// generated `str()` call owns and destroys its parameter, so the part must not be
+// a shallow copy of storage that its owner still drops. A Drop value without a
+// compatible `clone()` is rejected instead.
+fn (mut tc TypeChecker) ownership_check_string_interp_part(expr_id flat.NodeId) {
+	if tc.ownership_effects_disabled() || tc.autofree_mode {
+		return
+	}
+	typ := tc.resolve_type(expr_id)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	clean := unalias_type(typ)
+	if clean is Struct || clean is SumType {
+		// A fresh value has no other owner: the str() call keeps the only copy.
+		if tc.ownership_expr_creates_owned_value(expr_id) {
+			return
+		}
+		// A pointer-receiver str() borrows the part; only a by-value conversion
+		// makes the callee own a copy.
+		mut owns_param := tc.ownership_type_requires_drop(typ)
+		if method := tc.concrete_method_signature_key(clean.source_type_id(), 'str') {
+			params := tc.fn_param_types[method] or { []Type{} }
+			if params.len > 0 && params[0] is Pointer {
+				return
+			}
+			if !owns_param && params.len > 0 {
+				owns_param = tc.ownership_call_param_takes_ownership(method, 0, '',
+					params[0])
+			}
+		}
+		if !owns_param {
+			return
+		}
+		_ = tc.ownership_projection_action(expr_id, expr_id, true)
+	}
+}
+
 fn (mut tc TypeChecker) ownership_after_struct_compound_assign(lhs_id flat.NodeId, lhs_name string, lhs_type Type, op flat.Op, assign_id flat.NodeId) {
 	if !tc.autofree_mode || tc.a.node(lhs_id).kind != .ident
 		|| !tc.ownership_type_requires_destruction(lhs_type) {
@@ -16387,6 +16520,9 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 				if _ := tc.ownership_owned_global_type_name(recv_name) {
 					recv_requires_move = true
 				}
+			}
+			if tc.ownership_reject_value_drop_interface_receiver(recv_id, recv_type, fn_node.value) {
+				return
 			}
 			if !tc.ownership_method_keeps_receiver(fn_node.value)
 				&& !tc.ownership_array_builtin_keeps_receiver(recv_id, fn_node.value)
