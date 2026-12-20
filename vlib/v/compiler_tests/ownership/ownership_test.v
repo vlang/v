@@ -5118,3 +5118,50 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '9\n9\n9\nafter\nresource freed 9', run.output
 }
+
+// A factory closure that captures a heap-owning parameter must leave the caller's buffer alive
+// after the closure's scope ends, and the caller must free it exactly once (a second `free`
+// aborts in the system allocator, so the test builds with `-gc none`).
+fn test_returned_closure_keeps_borrowed_heap_parameter_capture() {
+	v_bin := ownership_compiler
+	code := r'
+struct Resource {
+mut:
+	data &u8
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	unsafe { free(r.data) }
+	println("resource freed")
+}
+
+fn make_closure(r Resource) fn () u8 {
+	return fn [r] () u8 {
+		return unsafe { r.data[0] }
+	}
+}
+
+fn main() {
+	r := Resource{
+		data: unsafe { malloc(16) }
+	}
+	unsafe {
+		r.data[0] = 42
+	}
+	{
+		f := make_closure(r)
+		println(f())
+	}
+	println(unsafe { r.data[0] })
+	println("after")
+}
+'
+	result := run_ownership_check_with_flags(v_bin, 'returned_closure_borrowed_heap_parameter',
+		code, ['-ownership', '-autofree', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, 'returned_closure_borrowed_heap_parameter',
+		'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '42\n42\nafter\nresource freed', run.output
+}
