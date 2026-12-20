@@ -13990,6 +13990,31 @@ alignment and symbol directives `.align`, `.p2align`, `.balign`, `.globl`, `.glo
 template, and so does a `{`, as in a `{att|intel}` alternative, or a `//` comment. Neither check
 runs in a generic function in a normal build.
 
+In amd64 raw blocks of either syntax, the compiler also reports a block whose operands and clobbers
+need more registers at once than a class has: more than 4 of `rax`, `rbx`, `rcx` and `rdx`, which
+`Q` allows, more than 7 of those and `rsi`, `rdi` and `rbp`, which `R` allows, or more than 15
+general-purpose registers, all but `rsp`. When the template ends, each output and each clobber holds
+a register of its own. When it starts, so do each clobber, each early-clobber (`&`) output, and each
+register that an input or an in-out (`+`) output is fixed to. Each distinct integer literal that an
+input binds needs a register then too, but may share one with a fixed input or in-out output, which
+may hold the same value. An in-out output that is neither fixed to one register nor early-clobber
+may share with a fixed input or a literal in the same way, and a plain output with any input, so
+both count only at the end: 15 outputs and 15 different literal inputs fit. Only an operand whose
+constraint holds nothing but the letters `r`, `q`, `Q`, `R`, `a`, `b`, `c`, `d`, `S` and `D`, with
+`=`, `+` and `&`, is counted, or one without a constraint. A constraint that also allows memory or a
+constant, such as `rm` or `g`, a match to an output, `A`, `U`, `l`, a braced register name, or a
+second alternative is not counted, nor is an input bound to a variable unless its constraint fixes
+it to one register, as its value may equal another input's, nor a clobber given by number. So no
+report does not prove that a block builds: without optimization, or with a frame pointer, `rbp` is
+not free and only 14 fit. Some builds accept a block that this check reports: GCC and clang with
+`-mapxf -mapx-inline-asm-use-gpr32` let `r` use `r16` to `r31` as well, and tcc lets `R` use any
+register. A C compiler also accepts one that it drops before it assigns registers: a block under `if
+false`, or, with optimization, a block without `volatile` whose outputs are never read. clang
+accepts too many outputs or literal inputs of a constraint that lists several pinned registers, such
+as `=abcd`, but puts them all in one register, where they overwrite each other. Like the checks
+above, this one covers a function that is never called, but does not run in a generic function in a
+normal build.
+
 For a loop over a V buffer, bind a pointer and a block count as read-write register operands, bump
 the pointer inside the template, and decrement the count until it reaches zero:
 
