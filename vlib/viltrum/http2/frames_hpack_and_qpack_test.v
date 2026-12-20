@@ -11,10 +11,12 @@ fn qfields(src []u8) ([]string, int) {
 	return list(out, fs), r
 }
 
+const qpack_rfc9204_b1 = [u8(0x00), 0x00, 0x51, 0x0b, 0x2f, 0x69, 0x6e, 0x64, 0x65, 0x78, 0x2e,
+	0x68, 0x74, 0x6d, 0x6c]
+
 fn test_qpack_rfc9204_b1() {
 	// RFC 9204 B.1: a literal with a static name reference
-	src := hex.decode('0000510b2f696e6465782e68746d6c') or { panic(err) }
-	got, r := qfields(src)
+	got, r := qfields(qpack_rfc9204_b1)
 	assert r == qpack_ok
 	assert got == [':path: /index.html']
 }
@@ -34,19 +36,31 @@ fn test_qpack_roundtrip() {
 		'content-length: 42', 'x-custom: v']
 }
 
+const qpack_huffman_and_static = [u8(0x00), 0x00, 0xd1, 0xd7, 0xc1, 0x50, 0x8c, 0xf1, 0xe3, 0xc2,
+	0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff]
+
 fn test_qpack_huffman_and_static() {
 	// :method GET, :scheme https, :path / , then www.example.com Huffman coded as :authority
-	src := hex.decode('0000d1d7c1508cf1e3c2e5f23a6ba0ab90f4ff') or { panic(err) }
-	got, r := qfields(src)
+	got, r := qfields(qpack_huffman_and_static)
 	assert r == qpack_ok
 	assert got == [':method: GET', ':scheme: https', ':path: /', ':authority: www.example.com']
 }
 
+const rejected_qpack_blocks = [
+	[u8(0x01), 0x00, 0xd1],
+	[u8(0x00), 0x00, 0x10],
+	[u8(0x00), 0x00, 0x00],
+	[u8(0x00), 0x00, 0x81],
+	[u8(0x00)],
+	[u8(0x00), 0x00, 0x5f],
+]!
+
 fn test_qpack_refuses_dynamic() {
-	for s in ['0100d1', '0000' + '10', '0000' + '00', '0000' + '81', '00', '0000' + '5f'] {
-		src := hex.decode(s) or { panic(err) }
-		_, r := qfields(src)
-		assert r == qpack_bad, s
+	mut out := []u8{}
+	mut fs := Fields{}
+	for src in rejected_qpack_blocks {
+		out.clear()
+		assert qpack_decode(src, mut out, mut fs, 1 << 20) == qpack_bad, src.hex()
 	}
 }
 
