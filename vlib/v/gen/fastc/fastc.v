@@ -2207,7 +2207,7 @@ mut:
 	// depends on; the file output cache checks them.
 	generic_sources []string
 	failed          bool
-	error_message     string
+	error_message   string
 }
 
 // fastc_constant_mono_requests_by_path groups the generic instances that constant
