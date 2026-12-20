@@ -2192,12 +2192,32 @@ fn test_pipe_write_waits_for_every_byte() {
 	done := chan PipeWriteResult{cap: 1}
 	spawn pipe_test_write(w, copy_fixture_bytes('abcdef'), started, done)
 	_ = <-started
-	pipe_test_expect_waiting(done)
-	mut prefix := []u8{len: 2}
+	// The writer releases the state lock when it waits for the first read.
+	watch := time.new_stopwatch()
+	for {
+		r.state.mu.lock()
+		pending := r.state.buf.len
+		r.state.mu.unlock()
+		if pending > 0 {
+			break
+		}
+		select {
+			result := <-done {
+				assert false, 'write returned before its bytes were read: ${result}'
+				return
+			}
+			time.millisecond {
+			}
+		}
+		if watch.elapsed() >= 5 * time.second {
+			panic('pipe writer did not publish its bytes')
+		}
+	}
+	mut prefix := [2]u8{}
 	assert r.read(mut prefix)! == 2
-	assert prefix == expected_bytes('ab')
+	assert prefix[..] == expected_bytes('ab')
 	pipe_test_expect_waiting(done)
-	mut suffix := []u8{len: 8}
+	mut suffix := [8]u8{}
 	assert r.read(mut suffix)! == 4
 	assert suffix[..4] == expected_bytes('cdef')
 	assert pipe_test_wait_write(done) == PipeWriteResult{ count: 6 }
@@ -2220,7 +2240,7 @@ fn test_pipe_writer_first_close_error_reaches_readers() {
 	w.close_with_error(error('first writer error'))
 	w.close_with_error(error('second writer error'))
 	w.close()
-	mut buf := []u8{len: 1}
+	mut buf := [1]u8{}
 	if _ := r.read(mut buf) {
 		assert false
 	} else {
@@ -2232,7 +2252,7 @@ fn test_pipe_writer_close_preserves_eof() {
 	r, w := pipe()
 	w.close()
 	w.close_with_error(error('later'))
-	mut buf := []u8{len: 1}
+	mut buf := [1]u8{}
 	if _ := r.read(mut buf) {
 		assert false
 	} else {
@@ -2246,7 +2266,7 @@ fn test_pipe_reader_close_releases_active_and_queued_writers() {
 	done := chan PipeWriteResult{cap: 2}
 	spawn pipe_test_write(w, copy_fixture_bytes('abcd'), started, done)
 	_ = <-started
-	mut prefix := []u8{len: 1}
+	mut prefix := [1]u8{}
 	assert r.read(mut prefix)! == 1
 	assert prefix[0] == `a`
 	spawn pipe_test_write(w, copy_fixture_bytes('ef'), started, done)
@@ -2268,7 +2288,7 @@ fn test_pipe_writer_close_releases_partial_write() {
 	done := chan PipeWriteResult{cap: 1}
 	spawn pipe_test_write(w, copy_fixture_bytes('abcd'), started, done)
 	_ = <-started
-	mut prefix := []u8{len: 1}
+	mut prefix := [1]u8{}
 	assert r.read(mut prefix)! == 1
 	w.close_with_error(error('writer stopped'))
 	assert pipe_test_wait_write(done).message == 'io: pipe closed'
@@ -2281,7 +2301,7 @@ fn test_pipe_writer_close_releases_partial_write() {
 
 fn pipe_test_read_until_close(r &PipeReader, started chan bool, done chan string) {
 	started <- true
-	mut buf := []u8{len: 1}
+	mut buf := [1]u8{}
 	if _ := r.read(mut buf) {
 		done <- 'unexpected data'
 	} else {
@@ -2331,13 +2351,13 @@ fn test_pipe_parallel_writes_do_not_interleave() {
 	done := chan PipeWriteResult{cap: 2}
 	spawn pipe_test_write(w, copy_fixture_bytes('ABCD'), started, done)
 	spawn pipe_test_write(w, copy_fixture_bytes('wxyz'), started, done)
-	mut all := []u8{}
-	mut byte := []u8{len: 1}
-	for _ in 0 .. 8 {
+	mut all := [8]u8{}
+	mut byte := [1]u8{}
+	for i in 0 .. all.len {
 		assert r.read(mut byte)! == 1
-		all << byte[0]
+		all[i] = byte[0]
 	}
-	assert all.bytestr() in ['ABCDwxyz', 'wxyzABCD']
+	assert all[..].bytestr() in ['ABCDwxyz', 'wxyzABCD']
 	for _ in 0 .. 2 {
 		assert pipe_test_wait_write(done) == PipeWriteResult{ count: 4 }
 	}
