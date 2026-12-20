@@ -22,12 +22,12 @@ fn assert_frames_at(req []u8, expected_total int) {
 }
 
 fn test_frame_simple_get() {
-	req := 'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n'.bytes()
+	req := frame_fixture_bytes('GET / HTTP/1.1\r\nHost: localhost\r\n\r\n')
 	assert_frames_at(req, req.len)
 }
 
 fn test_frame_get_no_headers() {
-	req := 'GET / HTTP/1.1\r\n\r\n'.bytes()
+	req := frame_fixture_bytes('GET / HTTP/1.1\r\n\r\n')
 	assert_frames_at(req, req.len)
 }
 
@@ -78,14 +78,14 @@ fn test_frame_chunked_body() {
 
 fn test_frame_incomplete_returns_neg1() {
 	// Header block not terminated yet.
-	assert frame_request_length_lim_idx('GET / HTTP/1.1\r\nHost: '.bytes(), 0, 0) == -1
+	assert frame_request_length_lim_idx(frame_fixture_bytes('GET / HTTP/1.1\r\nHost: '), 0, 0) == -1
 	// Content-Length declared but body not fully arrived.
-	partial := 'POST /a HTTP/1.1\r\nContent-Length: 10\r\n\r\nshort'.bytes()
+	partial := frame_fixture_bytes('POST /a HTTP/1.1\r\nContent-Length: 10\r\n\r\nshort')
 	assert frame_request_length_lim_idx(partial, 0, 0) == -1
 }
 
 fn test_frame_header_limit_431() {
-	req := 'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n'.bytes()
+	req := frame_fixture_bytes('GET / HTTP/1.1\r\nHost: localhost\r\n\r\n')
 	// A tiny max_header must trip the 431 sentinel.
 	assert frame_request_length_lim_idx(req, 8, 0) == frame_err_header
 	mut got_code := 0
@@ -111,14 +111,14 @@ fn test_frame_expected_total_hint() {
 	head_only := req[..req.len - body.len]
 	assert frame_expected_total(head_only) == head_only.len + body.len
 	// Chunked / bodyless requests are not pre-sizable.
-	assert frame_expected_total('GET / HTTP/1.1\r\n\r\n'.bytes()) == -1
+	assert frame_expected_total(frame_fixture_bytes('GET / HTTP/1.1\r\n\r\n')) == -1
 }
 
 fn test_frame_head_len() {
 	head := 'GET /x HTTP/1.1\r\nHost: h\r\n\r\n'
 	req := (head + 'BODYBYTES').bytes()
 	assert frame_head_len(req) == head.len
-	assert frame_head_len('GET / HTTP/1.1\r\nHost: '.bytes()) == -1
+	assert frame_head_len(frame_fixture_bytes('GET / HTTP/1.1\r\nHost: ')) == -1
 }
 
 fn test_frame_public_result_wrappers() {
@@ -308,7 +308,7 @@ fn test_decode_http_request_with_headers_and_body() {
 
 fn test_decode_http_request_no_body() {
 	// A GET request usually ends with \r\n\r\n and no body
-	buffer := 'GET /index.html HTTP/1.1\r\nUser-Agent: V\r\n\r\n'.bytes()
+	buffer := frame_fixture_bytes('GET /index.html HTTP/1.1\r\nUser-Agent: V\r\n\r\n')
 	req := decode_http_request(buffer) or { panic(err) }
 
 	assert req.header_fields.to_string(req.buffer) == 'User-Agent: V'
@@ -316,7 +316,7 @@ fn test_decode_http_request_no_body() {
 }
 
 fn test_decode_http_request_uses_framer_offsets_for_bare_lf_headers() {
-	buffer := 'POST /mixed HTTP/1.1\r\nHost: example.com\nContent-Length: 4\n\ntest'.bytes()
+	buffer := frame_fixture_bytes('POST /mixed HTTP/1.1\r\nHost: example.com\nContent-Length: 4\n\ntest')
 	req := decode_http_request(buffer) or { panic(err) }
 
 	assert req.header_fields.to_string(req.buffer) == 'Host: example.com\nContent-Length: 4'
@@ -581,7 +581,7 @@ fn test_frame_chunked_header_and_body_limits() {
 	assert frame_request_length_lim_idx(truncated_trailer.bytes(), head_len, 0) == frame_err_header
 
 	// Chunk body over max_body reports 413 through the Result wrapper.
-	chunked := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n'.bytes()
+	chunked := frame_fixture_bytes('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n')
 	assert frame_request_length_lim_idx(chunked, 0, 4) == frame_err_body
 	mut code := 0
 	frame_request_length_lim(chunked, 0, 4) or { code = err.code() }
