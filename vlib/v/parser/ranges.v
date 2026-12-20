@@ -76,6 +76,9 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 		child := p.a.child(n, i)
 		types << p.range_expr(child, file, mut locals, result)
 	}
+	if n.kind == .match_stmt && types.len > 0 && types[0] in file.bounds {
+		p.check_range_patterns(n, file.bounds[types[0]])
+	}
 	if n.kind == .cast_expr && n.children_count == 1 && n.value_text() in file.bounds {
 		name := n.value_text()
 		if !p.prefs.is_fmt { p.checked_operand(n, 0, name, file.bounds[name], false) }
@@ -146,4 +149,48 @@ fn (mut p Parser) checked_operand(parent flat.Node, index int, name string, boun
 		value = p.add_node(flat.Node{ kind: .cast_expr, value: name, children_start: p.add_child(value), children_count: 1, pos: n.pos })
 	}
 	p.a.children[slot] = value
+}
+
+struct CoveredInterval {
+	low  i64
+	high i64
+}
+
+fn (p &Parser) pattern_bound(n flat.Node) ?i64 {
+	if n.kind == .int_literal { return strconv.parse_int(n.value, 10, 32) or { return none } }
+	if n.kind == .prefix && n.op == .minus && n.children_count == 1 {
+		child := p.a.child_node(n, 0)
+		if child.kind == .int_literal {
+			return strconv.parse_int('-' + child.value, 10, 32) or { return none }
+		}
+	}
+	return none
+}
+
+fn (mut p Parser) check_range_patterns(n flat.Node, bounds string) {
+	mut intervals := []CoveredInterval{}
+	for i in 1 .. n.children_count {
+		branch := p.a.child_node(n, i)
+		if branch.value == 'else' { return }
+		for j in 0 .. branch.value.int() {
+			pattern := p.a.child_node(branch, j)
+			if pattern.kind == .range && pattern.children_count == 2 {
+				lo := p.pattern_bound(p.a.child_node(pattern, 0)) or { continue }
+				hi := p.pattern_bound(p.a.child_node(pattern, 1)) or { continue }
+				intervals << CoveredInterval{lo, hi}
+			} else {
+				single := p.pattern_bound(pattern) or { continue }
+				intervals << CoveredInterval{single, single}
+			}
+		}
+	}
+	intervals.sort(a.low < b.low)
+	mut next := bounds.all_before('..').i64()
+	for span in intervals {
+		if span.low > next { break }
+		if span.high >= next { next = span.high + 1 }
+	}
+	if next <= bounds.all_after('..').i64() {
+		p.record_diagnostic_span('range match does not cover ${next}; add a pattern or an else branch', n.pos.offset, n.pos.offset + 5)
+	}
 }
