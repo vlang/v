@@ -16,7 +16,8 @@ fn clear_map[F](field &F) {
 
 fn free_map[F](field &F) {
 	mut target := unsafe { field }
-	target.free()
+	// The caller relinquishes the backing storage through this pointer.
+	unsafe { target.free() }
 }
 
 fn check_string_clear() {
