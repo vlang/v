@@ -4904,6 +4904,51 @@ fn main() {
 	println(b)
 }
 ', 'b := arr[5]', 'use of moved value: `arr[*]`'},
+		OwnershipModuleRejection{'const_keys_with_different_spellings', '
+const ka = 1
+const kb = 0x1
+
+fn main() {
+	mut arr := map[int]string{}
+	arr[1] = "x".repeat(2)
+	a := arr[ka] or { "" }
+	b := arr[kb] or { "" }
+	println(a)
+	println(b)
+}
+', 'b := arr[kb] or { "" }', 'use of moved value: `arr[1]`'},
+		OwnershipModuleRejection{'const_key_and_hex_literal_key', '
+const ka = 1
+
+fn main() {
+	mut arr := map[int]string{}
+	arr[1] = "x".repeat(2)
+	a := arr[ka] or { "" }
+	b := arr[0x1] or { "" }
+	println(a)
+	println(b)
+}
+', 'b := arr[0x1] or { "" }', 'use of moved value: `arr[1]`'},
+		OwnershipModuleRejection{'literal_keys_with_different_spellings', '
+fn main() {
+	mut arr := map[int]string{}
+	arr[1] = "x".repeat(2)
+	a := arr[1] or { "" }
+	b := arr[0b0_1] or { "" }
+	println(a)
+	println(b)
+}
+', 'b := arr[0b0_1] or { "" }', 'use of moved value: `arr[1]`'},
+		OwnershipModuleRejection{'char_and_int_literal_keys', '
+fn main() {
+	mut arr := map[rune]string{}
+	arr[97] = "x".repeat(2)
+	a := arr[`a`] or { "" }
+	b := arr[97] or { "" }
+	println(a)
+	println(b)
+}
+', 'b := arr[97] or { "" }', 'use of moved value: `arr[97]`'},
 	])
 }
 

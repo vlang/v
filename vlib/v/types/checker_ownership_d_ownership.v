@@ -1,9 +1,11 @@
 module types
 
 import os
+import strconv
 import time
 import v.flat
 import v.gen.c.naming
+import v.util
 import v.vmod
 
 const ownership_source_iclone = flat.source_type_id('IClone')
@@ -20059,7 +20061,20 @@ fn (tc &TypeChecker) ownership_index_key_part_depth(id flat.NodeId, depth int) s
 	}
 	node := tc.a.nodes[int(id)]
 	match node.kind {
-		.int_literal, .bool_literal, .char_literal, .string_literal, .enum_val {
+		.int_literal {
+			return ownership_canonical_int_key(node.value)
+		}
+		.char_literal {
+			return ownership_canonical_char_key(node.value)
+		}
+		.string_literal {
+			// Escapes and raw strings can spell one value in several ways; only
+			// escape-free text is compared by its source spelling.
+			if node.value.len > 0 && valid_string_data(node.value) && !node.value.contains('\\') {
+				return node.value
+			}
+		}
+		.bool_literal, .enum_val {
 			if node.value.len > 0 && valid_string_data(node.value) {
 				return node.value
 			}
@@ -20092,6 +20107,32 @@ fn (tc &TypeChecker) ownership_index_key_part_depth(id flat.NodeId, depth int) s
 	}
 
 	return '*'
+}
+
+// ownership_canonical_int_key returns the decimal value of an integer literal, so
+// `1`, `0x1`, `0b1` and `0_1` name the same element; unparsable literals give `*`.
+fn ownership_canonical_int_key(value string) string {
+	clean := value.replace('_', '')
+	if clean.len == 0 || !valid_string_data(clean) {
+		return '*'
+	}
+	parsed := strconv.common_parse_uint(clean, util.v_literal_parse_base(clean), 64, true, true) or {
+		return '*'
+	}
+	return parsed.str()
+}
+
+// ownership_canonical_char_key returns the code point of a plain character literal
+// as a decimal string, so it matches the same integer key; escapes give `*`.
+fn ownership_canonical_char_key(value string) string {
+	if value.len == 0 || !valid_string_data(value) || value.contains('\\') {
+		return '*'
+	}
+	runes := value.runes()
+	if runes.len != 1 {
+		return '*'
+	}
+	return u32(runes[0]).str()
 }
 
 fn (tc &TypeChecker) ownership_lhs_name(id flat.NodeId) string {
