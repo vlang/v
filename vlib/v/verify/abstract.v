@@ -166,7 +166,7 @@ fn collect_interface_signatures(a &flat.FlatAst, node &flat.Node, module_name st
 fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
 	// Type parameters of a generic function name no type: every type that
 	// mentions one is unmodeled at an abstract call.
-	generics := node.generic_params()
+	generics := declared_generics(a, node)
 	mut parameters := []SignatureParameter{}
 	for child_id in a.children_of(node) {
 		child := a.node(child_id)
@@ -1014,4 +1014,24 @@ fn (g &Generator) contains_closure(id flat.NodeId) bool {
 // Free functions such as `vmemcpy` and C prototypes write raw memory.
 fn trusts_strings(name string, signature Signature) bool {
 	return signature.module_name == 'builtin' && name.contains('.') && !name.starts_with('C.')
+}
+
+// declared_generics lists the type parameters of a function: its own and,
+// for a method of a generic struct such as `fn (l List[T]) get() T`, the
+// names inside the receiver type's brackets.
+fn declared_generics(a &flat.FlatAst, node &flat.Node) []string {
+	mut names := node.generic_params().clone()
+	for child_id in a.children_of(node) {
+		child := a.node(child_id)
+		if child.kind != .param || child.op != .dot { continue }
+		text := child.typ_text().trim_left('&')
+		if !text.contains('[') { break }
+		for arg in split_type_arguments(text.all_after('[').all_before_last(']')) {
+			for name in type_names(arg) {
+				if name !in names { names << name }
+			}
+		}
+		break
+	}
+	return names
 }

@@ -169,6 +169,8 @@ mut:
 	// Type parameters of the generic function being checked, which never
 	// name a type.
 	current_generics []string
+	// Bare names of functions called without explicit type arguments.
+	inferred_calls map[string]bool
 	// Counts the writes and calls translated so far.
 	memory_writes  int
 	snapshots      map[string]Value

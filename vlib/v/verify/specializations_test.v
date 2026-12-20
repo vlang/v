@@ -210,3 +210,73 @@ fn wide[T](x T) T {
 	assert program.skipped.len == 0, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'count' && it.description.starts_with('assertion'))
 }
+
+// Programs from a soundness audit of generic functions. Each listed function
+// has an assertion that fails at run time for some instantiation.
+const generic_audit_cases = {
+	'receiver type parameter named like an alias': 'type T = u8
+struct List[T] {
+	x T
+}
+fn (l List[T]) get() T {
+	return l.x
+}
+fn check(l List[int]) {
+	r := l.get()
+	assert r <= 255
+}
+'
+	'array of a type parameter beside an array':   'fn check[T](mut items []T, a []i64) {
+	if a.len < 1 || items.len < 2 {
+		return
+	}
+	x := a[0]
+	items[0] = items[1]
+	assert a[0] == x
+}
+'
+	'template with an inferred call':              'fn check[T](x T) T {
+	assert x == x
+	return x
+}
+fn a() {
+	_ := check[int](1)
+}
+fn b(f f64) {
+	_ := check(f)
+}
+'
+	'template naming an alias of its parameter':   'type T = u8
+fn check[T](x T) T {
+	assert sizeof(T) == 1
+	return x
+}
+fn a() {
+	_ := check[int](5)
+}
+'
+}
+
+fn test_generic_type_parameters_never_resolve_or_alias_wrongly() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 5000
+	}
+	for label, source in generic_audit_cases {
+		program := generate_partial('generic_audit.v', source, 64)!
+		goals := program.obligations.filter(it.function_name == 'check'
+			&& it.description.starts_with('assertion'))
+		if goals.len == 0 { continue }
+		mut proved := 0
+		for goal in goals {
+			if check(goal, config)!.status == .proved { proved++ }
+		}
+		assert proved < goals.len, label
+	}
+}

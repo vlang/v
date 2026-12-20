@@ -58,6 +58,11 @@ fn (g &Generator) mentions_receiver(id flat.NodeId, name string) bool {
 }
 
 fn (g &Generator) collect_function(id flat.NodeId) !Function {
+	// A method of a generic struct uses the struct's type parameters; it is
+	// checked with them unmodeled.
+	if declared_generics(g.a, g.a.node(id)).len > g.a.node(id).generic_params().len {
+		return g.collect_function_mode(id, true)
+	}
 	return g.collect_function_mode(id, false) or {
 		generics := g.a.node(id).generic_params()
 		if generics.len == 0 { return err }
@@ -70,7 +75,7 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 
 fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !Function {
 	node := g.a.node(id)
-	generics := node.generic_params()
+	generics := if opaque_generics { declared_generics(g.a, node) } else { node.generic_params() }
 	template_name := if opaque_generics { '' } else { generics[0] or { '' } }
 	if (generics.len > 1 && !opaque_generics) || node.is_static_type_method() || node.is_mut {
 		return g.failure(node, 'unsupported function declaration')
@@ -1006,6 +1011,12 @@ fn (g &Generator) parameters_may_alias(first Parameter, second Parameter) bool {
 // region_contains reports whether the memory `outer` names can contain the
 // memory `inner` names.
 fn (g &Generator) region_contains(outer Parameter, inner Parameter) bool {
+	// An array of unmodeled elements, such as `[]T`, can share memory with any
+	// array or reference of an instantiation.
+	if (outer.typ == .array && outer.element_type == .opaque)
+		|| (inner.typ == .array && inner.element_type == .opaque) {
+		return true
+	}
 	outer_record := if outer.typ == .record {
 		outer.record_name
 	} else if outer.typ == .reference && outer.element_type == .record {

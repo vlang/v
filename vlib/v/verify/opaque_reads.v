@@ -868,17 +868,13 @@ fn (g &Generator) literal_runs_code(decl_id flat.NodeId, module_name string, tex
 			for i, param in params {
 				field_type = replace_type_names(field_type, [param], '__arg${i}__')
 			}
-			mut generic_arg := false
+			// The field type's own names belong to the declaring module and the
+			// arguments to the literal's module, so they are checked apart.
 			for i, arg in args {
 				if field_type.contains('__arg${i}__') {
-					field_type = field_type.replace('__arg${i}__', arg)
-					generic_arg = true
+					field_type = field_type.replace('__arg${i}__', 'int')
+					if g.type_runs_code(module_name, arg, 1) { return true }
 				}
-			}
-			// The argument is spelled in the literal's module.
-			if generic_arg {
-				if g.type_runs_code(module_name, field_type, 1) { return true }
-				continue
 			}
 		}
 		if g.type_runs_code(decl_module, field_type, 1) { return true }

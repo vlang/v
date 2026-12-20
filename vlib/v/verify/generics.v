@@ -63,7 +63,10 @@ fn (mut g Generator) function(function Function) ! {
 		return
 	}
 	types := g.generic_types[function.name]
-	if types.len == 0 {
+	// A proof for the explicit scalar instantiations says nothing about an
+	// inferred call such as `same(math.nan())`, so such templates are checked
+	// with the type parameter unmodeled instead.
+	if types.len == 0 || g.has_inferred_call(function.name) {
 		// Without scalar instantiations, check the body once with the type
 		// parameter unmodeled, which covers every instantiation.
 		opaque := g.collect_function_mode(function.node, true) or {
@@ -82,7 +85,12 @@ fn (mut g Generator) function(function Function) ! {
 	for typ in types {
 		g.current_writes_shared = false
 		g.current_calls_unseen = false
-		g.check_body(function.specialize(typ))!
+		// The body spells the type parameter, which must not name a type of
+		// the same name.
+		g.check_body(Function{
+			...function.specialize(typ)
+			generic_names: [function.template_name]
+		})!
 		writes = writes || g.current_writes_shared
 		unseen = unseen || g.current_calls_unseen
 		escapes = escapes || g.escaped.len > 0 || g.escaped_terms.len > 0
@@ -90,4 +98,18 @@ fn (mut g Generator) function(function Function) ! {
 	g.writes_shared[function.name] = writes
 	g.calls_unseen[function.name] = unseen
 	g.escapes[function.name] = escapes
+}
+
+// has_inferred_call reports whether the program calls the template `name`
+// without an explicit type argument, as `same(x)` or `mod.same(x)`.
+fn (mut g Generator) has_inferred_call(name string) bool {
+	if g.inferred_calls.len == 0 {
+		g.inferred_calls['\0'] = true
+		for node in g.a.nodes {
+			if node.kind != .call || node.children_count == 0 { continue }
+			callee := g.a.node(g.a.children_of(node)[0])
+			if callee.kind in [.ident, .selector] { g.inferred_calls[callee.value] = true }
+		}
+	}
+	return g.inferred_calls[name.all_after_last('.')]
 }
