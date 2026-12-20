@@ -113,6 +113,18 @@ fn collect_signatures(a &flat.FlatAst, modules map[string]string, unqualified bo
 				continue
 			}
 			signatures[name] = signature
+			// `List[T].push` is also found as `List.push` from a value whose
+			// type arguments differ.
+			if name.contains('[') && name.contains('].') {
+				plain := name.all_before('[') + '.' + name.all_after_last('].')
+				if plain != name {
+					if previous := signatures[plain] {
+						signatures[plain] = merge_signature(plain, previous, signature)
+					} else {
+						signatures[plain] = signature
+					}
+				}
+			}
 		}
 	}
 }
@@ -152,13 +164,19 @@ fn collect_interface_signatures(a &flat.FlatAst, node &flat.Node, module_name st
 }
 
 fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
-	if node.generic_params().len != 0 { return none }
+	// Type parameters of a generic function name no type: every type that
+	// mentions one is unmodeled at an abstract call.
+	generics := declared_generics(a, node)
 	mut parameters := []SignatureParameter{}
 	for child_id in a.children_of(node) {
 		child := a.node(child_id)
 		if child.kind != .param { continue }
 		if child.op !in [.none, .dot] || child.children_count != 0 { return none }
-		typ := child.typ_text()
+		typ := if generics.len > 0 {
+			replace_type_names(child.typ_text(), generics, unresolved_type)
+		} else {
+			child.typ_text()
+		}
 		parameters << SignatureParameter{
 			name:   child.value
 			typ:    if child.is_mut && typ.starts_with('&') { typ[1..] } else { typ }
@@ -167,7 +185,11 @@ fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
 	}
 	return Signature{
 		parameters: parameters
-		result:     node.typ_text()
+		result:     if generics.len > 0 {
+			replace_type_names(node.typ_text(), generics, unresolved_type)
+		} else {
+			node.typ_text()
+		}
 	}
 }
 
@@ -559,6 +581,11 @@ fn (g &Generator) record_name_for(node &flat.Node, typ string) ?string {
 fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 	if receiver.enum_name != '' && '${receiver.enum_name}.${method}' in g.signatures {
 		return '${receiver.enum_name}.${method}'
+	}
+	// A generic struct value, such as `List[int]`, uses `List.method`.
+	if receiver.typ == .opaque && receiver.type_name.contains('[')
+		&& '${receiver.type_name.all_before('[')}.${method}' in g.signatures {
+		return '${receiver.type_name.all_before('[')}.${method}'
 	}
 	if receiver.typ != .opaque && receiver.type_name != ''
 		&& '${receiver.type_name}.${method}' in g.signatures {
@@ -987,4 +1014,24 @@ fn (g &Generator) contains_closure(id flat.NodeId) bool {
 // Free functions such as `vmemcpy` and C prototypes write raw memory.
 fn trusts_strings(name string, signature Signature) bool {
 	return signature.module_name == 'builtin' && name.contains('.') && !name.starts_with('C.')
+}
+
+// declared_generics lists the type parameters of a function: its own and,
+// for a method of a generic struct such as `fn (l List[T]) get() T`, the
+// names inside the receiver type's brackets.
+fn declared_generics(a &flat.FlatAst, node &flat.Node) []string {
+	mut names := node.generic_params().clone()
+	for child_id in a.children_of(node) {
+		child := a.node(child_id)
+		if child.kind != .param || child.op != .dot { continue }
+		text := child.typ_text().trim_left('&')
+		if !text.contains('[') { break }
+		for arg in split_type_arguments(text.all_after('[').all_before_last(']')) {
+			for name in type_names(arg) {
+				if name !in names { names << name }
+			}
+		}
+		break
+	}
+	return names
 }
