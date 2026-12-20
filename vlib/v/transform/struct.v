@@ -547,7 +547,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id NodeId, defau
 	default_value := t.transform_expr_for_type(decl_value, struct_type_id)
 	t.cur_module = old_module
 	t.cur_file = old_file
-	tmp_name := t.new_temp('promoted_default')
+	tmp_name := t.new_temp('Pd')
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, default_value, struct_type_id)
 	for i in 0 .. init.children_count {
 		field := t.a.child_node(init, i)

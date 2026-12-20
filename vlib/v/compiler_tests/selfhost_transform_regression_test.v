@@ -73,7 +73,7 @@ fn main() {
 
 // A module-qualified callee (`os.abs_path(...)`) is a selector whose base names an import, not a
 // value. When a later argument hoists a value branch, the source-order guards used to snapshot
-// that base into a temp, emitting `unknown __order_snapshot_0 = os;`.
+// that base into a temp, emitting `unknown __Os_0 = os;`.
 fn test_module_qualified_call_with_branch_argument() {
 	out := selfhost_regression_run('module_qualified_branch_arg', 'import os
 
@@ -470,7 +470,7 @@ fn main() {
 // which names a type, not a value. `static_assoc_fn_name` recognizes that selector shape, so the
 // namespace guard must consult it for selector bases too — otherwise the call is classified as a
 // method and a value-branch argument makes the ordering guards snapshot the type name as a
-// receiver (`void __order_snapshot_0 = shapes__Box;`).
+// receiver (`void __Os_0 = shapes__Box;`).
 fn test_module_qualified_static_assoc_call_with_branch_argument() {
 	root := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_static_assoc')
 	os.mkdir_all(os.join_path(root, 'shapes')) or { panic(err) }
@@ -533,7 +533,7 @@ fn main() {
 // `strings.new_builder(if cond { a } else { b })` — the shape `strconv.format_es_old` uses — is a
 // module-qualified call whose argument is a value `if`. The ordering guards used to snapshot the
 // `strings` base into a temp typed by whatever the checker recorded for a module identifier,
-// emitting `strconv__unknown __order_snapshot_1 = strings;`.
+// emitting `strconv__unknown __Os_1 = strings;`.
 //
 // This pins the reported program against a regression in the namespace classifier, which is what
 // resolves this shape. The backstop behind the classifier is covered directly by

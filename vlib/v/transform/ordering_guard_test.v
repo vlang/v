@@ -45,7 +45,7 @@ fn ordering_snapshot_decl_count(t &Transformer) int {
 			continue
 		}
 		lhs := t.a.nodes[int(t.a.child(&node, 0))]
-		if lhs.kind == .ident && lhs.value.starts_with('__order_snapshot') {
+		if lhs.kind == .ident && lhs.value.starts_with('__Os_') {
 			n++
 		}
 	}
@@ -59,7 +59,7 @@ fn ordering_snapshot_decl_count(t &Transformer) int {
 // transform_call_expr fails this test.
 //
 // The guards must leave such a base inline rather than declare a temp at a name no C declaration
-// can use (`unknown __order_snapshot_0 = os;`, `void __order_snapshot_0 = shapes__Box;`).
+// can use (`unknown __Os_0 = os;`, `void __Os_0 = shapes__Box;`).
 fn test_untyped_callee_base_is_not_spilled_into_an_ordering_temp() {
 	for base_type in ['unknown', 'void'] {
 		mut a := flat.FlatAst.new()
@@ -150,7 +150,7 @@ fn test_callee_base_runtime_value_classification() {
 }
 
 // An omitted range bound is represented by an empty node. It has no side effects and must not
-// become an `unknown __order_snapshot` temp when the other bound hoists a value branch.
+// become an `unknown __Os_0` temp when the other bound hoists a value branch.
 fn test_empty_operand_does_not_need_an_ordering_snapshot() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)

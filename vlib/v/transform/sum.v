@@ -1705,7 +1705,7 @@ fn (mut t Transformer) checked_sum_variant(source NodeId, source_type u32, targe
 	if variants.len > 0 {
 		mut accepted_variants := t.sum_alias_equivalent_variants(sum_name, target)
 		if accepted_variants.len == 0 { accepted_variants << qv }
-		actual_name := t.new_temp('sum_as_type')
+		actual_name := t.new_temp('Sa')
 		mut mismatch_stmts := [t.make_decl_assign_typed(actual_name,
 			t.make_string_literal(t.sum_as_display_type(variants[0])), flat.source_type_string)]
 		for variant in variants {

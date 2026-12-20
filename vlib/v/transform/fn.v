@@ -3171,8 +3171,8 @@ fn (t &Transformer) selector_is_lexical_module_call(base_id NodeId, method strin
 // (`os.abs_path(...)`, `flat.node_payload(...)`), or a type in a static associated call
 // (`Type.make(...)`, `mod.Type.make(...)`). Such a base has no storage, so the call-operand
 // ordering guards must not stabilize or snapshot it — spilling it declares an undeclared
-// identifier at an unusable type (`unknown __order_snapshot_0 = os;`,
-// `void __order_snapshot_0 = mod__Type;`) — and must treat only the arguments as operands.
+// identifier at an unusable type (`unknown __Os_0 = os;`,
+// `void __Os_0 = mod__Type;`) — and must treat only the arguments as operands.
 fn (t &Transformer) call_selector_base_is_namespace(base_id NodeId, method string, call_name string) bool {
 	base := t.checked_node(base_id) or { return false }
 	// The module and `C` spellings are single identifiers, but a static associated call also

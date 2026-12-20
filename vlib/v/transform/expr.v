@@ -4132,7 +4132,7 @@ fn (mut t Transformer) snapshot_expr_for_reuse(id NodeId) NodeId {
 	t.pending_stmts = outer_pending
 	t.pending_stmts << expr_pending
 	if t.is_pure_constant_expr(expr) || t.is_ordering_snapshot_temp(expr) { return expr }
-	tmp_name := t.new_temp('order_snapshot')
+	tmp_name := t.new_temp('Os')
 	mut tmp_typ := (if borrowed_pointer_value {
 		raw_base(pointer_type)
 	} else if preserve_pointer_value {
@@ -4168,8 +4168,8 @@ fn (mut t Transformer) snapshot_transformed_expr_for_reuse(expr NodeId, typ_id u
 // call_selector_base_is_namespace failed to recognize (`os.abs_path(...)`,
 // `shapes.Box.make(...)`). Such a base has no storage, so a later branch prelude cannot change
 // what it observes and leaving it inline forfeits no ordering guarantee — whereas spilling it
-// declares a temp at a name no C declaration can use (`unknown __order_snapshot_0 = os;`,
-// `void __order_snapshot_0 = shapes__Box;`).
+// declares a temp at a name no C declaration can use (`unknown __Os_0 = os;`,
+// `void __Os_0 = shapes__Box;`).
 //
 // The test is deliberately positive rather than "the type text looks unusable". `node_type`
 // answers `unknown` for anything it cannot resolve, an ordinary runtime operand included, so that

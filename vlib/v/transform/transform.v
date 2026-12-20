@@ -19519,7 +19519,7 @@ fn (mut t Transformer) transform_match_expr_for_type(_id NodeId, node Node, targ
 	} else if t.is_sum_type_name(target_type_id) || t.sum_target_accepts_variant_type(target_type_id, actual_result_type) {
 		actual_result_type = target_type_id
 	}
-	tmp_name := t.new_temp('match_val')
+	tmp_name := t.new_temp('Mx')
 	outer_pending := t.take_pending()
 
 	mut prelude := []NodeId{}
@@ -24455,7 +24455,7 @@ fn (mut t Transformer) snapshot_implicit_reference_call_arg(id NodeId, node Node
 		t.pending_stmts << reference_pending
 	}
 	reference := t.transform_implicit_ref_arg(t.child(node, child_index), param_type)?
-	return t.snapshot_transformed_expr_for_reuse(reference, param_type, 'order_snapshot')
+	return t.snapshot_transformed_expr_for_reuse(reference, param_type, 'Os')
 }
 
 // mut_pointer_slot_arg_keeps_binding reports whether call operand `child_index` passes a plain
@@ -24541,7 +24541,7 @@ fn (mut t Transformer) snapshot_mut_pointer_slot_arg(id NodeId, node Node, child
 		}
 	}
 	storage := t.transform_expr_preserving_pointer_value(binding_id)
-	return t.snapshot_transformed_expr_for_reuse(storage, storage_type, 'order_snapshot')
+	return t.snapshot_transformed_expr_for_reuse(storage, storage_type, 'Os')
 }
 
 // transform_call_expr lowers a checked call and its argument conversions.

@@ -12464,7 +12464,7 @@ fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
 // sources of the callees of functions that call `.map()`, before transform runs.
 // Transform lowers bodies in place, in parallel workers, so a later query can read
 // a callee that is already lowered or being lowered: `chosen := match c { true {
-// callback } else { other } }` then reads `chosen := __match_val_1`, and the flow
+// callback } else { other } }` then reads `chosen := __Mx_1`, and the flow
 // from `callback` to `chosen(value)` is lost. Likewise a lowered helper that stores a
 // parameter through a rebound `mut` alias no longer shows that store, and lowering a
 // `.map()` then frees a source whose element address the helper kept. Only functions in
