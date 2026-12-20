@@ -75,6 +75,7 @@ pub enum NetpollResult {
 struct NetpollWaiter {
 mut:
 	fd        int
+	event     NetpollEvent
 	g         &Goroutine = unsafe { nil }
 	deadline  u64 // monotonic ns, 0 means no deadline
 	ready     bool
@@ -114,34 +115,41 @@ fn netpoll_wait_linux(fd int, event NetpollEvent, timeout time.Duration) Netpoll
 		return .not_supported
 	}
 	mut w := &NetpollWaiter{
-		fd: fd
-		g:  get_current_m().curg
+		fd:    fd
+		event: event
+		g:     get_current_m().curg
 	}
 	if timeout > 0 && timeout != time.infinite {
 		w.deadline = time.sys_mono_now() + u64(timeout)
 	}
 
 	netpoll_state.mu.acquire()
+	mut registered := false
 	for waiter in netpoll_state.waiters {
 		if waiter.fd == fd {
-			netpoll_state.mu.release()
-			unsafe { free(w) }
-			return .not_supported
+			if waiter.event == event {
+				// One waiter per direction: a second one would race for the wake.
+				netpoll_state.mu.release()
+				unsafe { free(w) }
+				return .not_supported
+			}
+			registered = true
 		}
 	}
-	mask := if event == .write { u32(C.EPOLLOUT) } else { u32(C.EPOLLIN) }
+	netpoll_state.waiters << w
 	mut ev := C.epoll_event{
-		events: mask
+		events: netpoll_fd_mask(fd)
 		data:   C.epoll_data_t{
 			fd: fd
 		}
 	}
-	if C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_ADD, fd, &ev) < 0 {
+	op := if registered { C.EPOLL_CTL_MOD } else { C.EPOLL_CTL_ADD }
+	if C.epoll_ctl(netpoll_state.epfd, op, fd, &ev) < 0 {
+		netpoll_state.waiters.delete(netpoll_state.waiters.len - 1)
 		netpoll_state.mu.release()
 		unsafe { free(w) }
 		return .not_supported
 	}
-	netpoll_state.waiters << w
 	netpoll_notify()
 	// The scheduler releases netpoll_state.mu after saving this context, so a
 	// poller that acquires it afterwards sees a parked goroutine.
@@ -174,23 +182,51 @@ pub fn netpoll_close(fd int) {
 		}
 		netpoll_state.mu.acquire()
 		if netpoll_state.started {
-			mut idx := -1
-			for i, waiter in netpoll_state.waiters {
+			mut i := 0
+			for i < netpoll_state.waiters.len {
+				mut waiter := netpoll_state.waiters[i]
 				if waiter.fd == fd {
-					idx = i
-					break
+					netpoll_state.waiters.delete(i)
+					waiter.closed = true
+					goready(waiter.g)
+					continue
 				}
+				i++
 			}
-			if idx >= 0 {
-				mut waiter := netpoll_state.waiters[idx]
-				netpoll_state.waiters.delete(idx)
-				C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_DEL, fd, unsafe { nil })
-				waiter.closed = true
-				goready(waiter.g)
-			}
+			netpoll_refresh_epoll(fd)
 		}
 		netpoll_state.mu.release()
 	}
+}
+
+// netpoll_fd_mask returns the epoll events the waiters of `fd` want. The caller
+// holds netpoll_state.mu.
+fn netpoll_fd_mask(fd int) u32 {
+	mut mask := u32(0)
+	for waiter in netpoll_state.waiters {
+		if waiter.fd == fd {
+			mask |= if waiter.event == .write { u32(C.EPOLLOUT) } else { u32(C.EPOLLIN) }
+		}
+	}
+	return mask
+}
+
+// netpoll_refresh_epoll updates the epoll registration of `fd` to what its
+// remaining waiters want, or removes it when none remain. The caller holds
+// netpoll_state.mu and has already removed the waiters it handled.
+fn netpoll_refresh_epoll(fd int) {
+	mask := netpoll_fd_mask(fd)
+	if mask == 0 {
+		C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_DEL, fd, unsafe { nil })
+		return
+	}
+	mut ev := C.epoll_event{
+		events: mask
+		data:   C.epoll_data_t{
+			fd: fd
+		}
+	}
+	C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_MOD, fd, &ev)
 }
 
 // netpoll_cancel removes a waiter that never parked.
@@ -199,7 +235,7 @@ fn netpoll_cancel(w &NetpollWaiter) {
 	for i, waiter in netpoll_state.waiters {
 		if voidptr(waiter) == voidptr(w) {
 			netpoll_state.waiters.delete(i)
-			C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_DEL, w.fd, unsafe { nil })
+			netpoll_refresh_epoll(w.fd)
 			break
 		}
 	}
@@ -301,27 +337,35 @@ fn netpoll_loop() {
 				C.read(netpoll_state.wake_fd, &drained, sizeof(drained))
 				continue
 			}
-			mut idx := -1
-			for j, waiter in netpoll_state.waiters {
+			ready_mask := events[i].events
+			mut j := 0
+			for j < netpoll_state.waiters.len {
+				mut waiter := netpoll_state.waiters[j]
 				if waiter.fd == fd {
-					idx = j
-					break
+					wanted := if waiter.event == .write {
+						u32(C.EPOLLOUT)
+					} else {
+						u32(C.EPOLLIN)
+					}
+					if ready_mask & wanted != 0
+						|| ready_mask & (u32(C.EPOLLERR) | u32(C.EPOLLHUP)) != 0 {
+						netpoll_state.waiters.delete(j)
+						waiter.ready = true
+						goready(waiter.g)
+						continue
+					}
 				}
+				j++
 			}
-			if idx >= 0 {
-				mut waiter := netpoll_state.waiters[idx]
-				netpoll_state.waiters.delete(idx)
-				C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_DEL, fd, unsafe { nil })
-				waiter.ready = true
-				goready(waiter.g)
-			}
+			// Re-register only what the remaining waiters still want.
+			netpoll_refresh_epoll(fd)
 		}
 		mut i := 0
 		for i < netpoll_state.waiters.len {
 			mut waiter := netpoll_state.waiters[i]
 			if waiter.deadline != 0 && waiter.deadline <= now {
 				netpoll_state.waiters.delete(i)
-				C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_DEL, waiter.fd, unsafe { nil })
+				netpoll_refresh_epoll(waiter.fd)
 				waiter.timed_out = true
 				goready(waiter.g)
 				continue
