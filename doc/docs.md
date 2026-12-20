@@ -11729,6 +11729,10 @@ and hardening builds. It composes with `-gc none` and with sanitizer flags
 (`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
 affect `C.` calls, which stay outside V's bounds information.
 
+With `-gc none`, indexing also validates the final address against the tracked
+allocation, so a corrupted or torn array or string header cannot turn the length
+check into an out-of-bounds access.
+
 > [!NOTE]
 > This is work in progress.
 

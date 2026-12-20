@@ -2154,7 +2154,7 @@ fn (mut g FlatGen) scalar_array_store_helper() {
 // avoiding a byte-copy helper on the successful scalar assignment path.
 fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Array, base_id flat.NodeId, idx_id flat.NodeId, c_elem string, is_ptr bool) bool {
 	if node.op != .assign || !array_elem_can_use_scalar_store(arr_type.elem_type)
-		|| g.array_assign_base_is_shared_value_selector(base_id) {
+		|| g.checked_unsafe || g.array_assign_base_is_shared_value_selector(base_id) {
 		return false
 	}
 	tmp := g.tmp_count

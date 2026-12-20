@@ -20306,7 +20306,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							&& (g.direct_array_access || g.unsafe_depth > 0)
 						// Honor forced checks on generated loop accesses even in unsafe blocks.
 						direct := if node.is_in_range_index() {
-							!g.force_bounds_checking
+							!g.force_bounds_checking && !g.checked_unsafe
 						} else {
 							skip_bounds_check
 						}
@@ -20367,7 +20367,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.write('))')
 						} else if unalias_type(base_type) is types.String {
 							if (g.checked_unsafe || (!g.direct_array_access && g.unsafe_depth == 0))
-								&& !(node.is_in_range_index() && !g.force_bounds_checking) {
+								&& !(node.is_in_range_index() && !g.force_bounds_checking && !g.checked_unsafe) {
 								index_id := g.a.child(node, 1)
 								helper := g.string_index_helper(index_id)
 								g.write('${helper}(')
