@@ -518,10 +518,14 @@ mut:
 	interface_boxed_impl_processed map[u64]bool
 	interface_boxed_types_done     bool
 	interface_boxed_types_frozen   bool
-	interface_impl_indexes         map[u32]&types.InterfaceImplIndex
-	interface_impl_spec_count      int
-	ierror_none_type_id            int
-	interface_var_concrete_types   flat.TypeTextBindings
+	// interface_type_pattern_names holds the type names `is`, `as` and `match`
+	// patterns spell; see collect_interface_type_pattern_names.
+	interface_type_pattern_names       map[u32]bool
+	interface_type_pattern_names_ready bool
+	interface_impl_indexes             map[u32]&types.InterfaceImplIndex
+	interface_impl_spec_count          int
+	ierror_none_type_id                int
+	interface_var_concrete_types       flat.TypeTextBindings
 	// alias_receiver_fns lists, by method name and in signature order, every signature
 	// whose receiver is a type alias, whether or not its parameters are known yet. It
 	// describes the checker tables while they hold alias_receiver_fns_signatures
@@ -6477,6 +6481,12 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		}
 		interface_boxed_types_done:             t.interface_boxed_types_done
 		interface_boxed_types_frozen:           t.interface_boxed_types_frozen
+		interface_type_pattern_names:           if t.interface_type_pattern_names_ready {
+			t.interface_type_pattern_names
+		} else {
+			map[u32]bool{}
+		}
+		interface_type_pattern_names_ready:     t.interface_type_pattern_names_ready
 		interface_impl_indexes:                 t.interface_impl_indexes
 		interface_impl_spec_count:              t.interface_impl_spec_count
 		ierror_none_type_id:                    t.ierror_none_type_id

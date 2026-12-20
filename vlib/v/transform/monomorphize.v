@@ -3092,18 +3092,24 @@ fn (mut t Transformer) mark_interface_boxed_type_key(key u64) {
 }
 
 // mark_generic_instance_boxed_for_other_interfaces treats a generic struct
-// instance boxed into one interface as boxed into every other interface it
-// implements. A non-generic implementer is already listed for all of them by
-// the checker; an instance is known only from its boxes, and an `is`/`as` from
-// one interface to another needs it in the target's implementers and methods.
+// instance boxed into one interface as boxed into the other interfaces it
+// implements that an `is`, `as` or `match` type pattern names. A non-generic
+// implementer is already listed for all of them by the checker; an instance is
+// known only from its boxes, and an `is`/`as` from one interface to another
+// needs it in the target's implementers and methods. Interfaces that no type
+// pattern names are skipped: their methods would be specialized for type
+// arguments the program never uses with them, and those bodies need not compile.
 fn (mut t Transformer) mark_generic_instance_boxed_for_other_interfaces(key u64) {
 	iface := u32(key >> 32)
 	concrete := u32(key)
 	if iface == 0 || concrete == 0 || isnil(t.tc) || !source_type_syntax(concrete).generic_app_valid() {
 		return
 	}
+	t.collect_interface_type_pattern_names()
+	if t.interface_type_pattern_names.len == 0 { return }
 	for other in t.tc.interface_names.keys() {
 		if other == iface || t.is_builtin_ierror_interface_name(other) { continue }
+		if !t.interface_named_by_type_pattern(other) { continue }
 		other_key := interface_boxed_type_key(other, concrete)
 		if t.interface_boxed_type_key_marked(other_key) { continue }
 		if !t.tc.named_type_implements_interface(concrete, other) { continue }
@@ -3113,6 +3119,46 @@ fn (mut t Transformer) mark_generic_instance_boxed_for_other_interfaces(key u64)
 			t.interface_boxed_types[other_key] = true
 		}
 	}
+}
+
+// collect_interface_type_pattern_names records, once, the type names that `is`,
+// `as` and `match` type patterns spell, with their generic bases and short
+// names. It reads only pattern nodes, so it is a cheap pass over the AST.
+@[direct_array_access]
+fn (mut t Transformer) collect_interface_type_pattern_names() {
+	if t.interface_type_pattern_names_ready { return }
+	t.interface_type_pattern_names_ready = true
+	mut names := map[u32]bool{}
+	for idx in 0 .. t.a.nodes.len {
+		kind := t.a.nodes[idx].kind
+		if kind == .is_expr || kind == .as_expr {
+			add_interface_type_pattern_name(mut names, t.trim_all_pointer_type(t.a.nodes[idx].source_value_id()))
+		} else if kind == .match_branch {
+			branch := t.a.nodes[idx]
+			for i in 0 .. t.count_conds(branch) {
+				add_interface_type_pattern_name(mut names, t.type_pattern_name(t.child(branch, i)))
+			}
+		}
+	}
+	t.interface_type_pattern_names = names.move()
+}
+
+fn add_interface_type_pattern_name(mut names map[u32]bool, pattern u32) {
+	if pattern == 0 { return }
+	names[pattern] = true
+	names[unqualified_type(pattern)] = true
+	syntax := source_type_syntax(pattern)
+	if syntax.generic_app_valid() {
+		base := syntax.generic_app_base()
+		names[base] = true
+		names[unqualified_type(base)] = true
+	}
+}
+
+// interface_named_by_type_pattern reports whether a type pattern may name `iface`.
+fn (t &Transformer) interface_named_by_type_pattern(iface u32) bool {
+	return t.interface_type_pattern_names[iface]
+		|| t.interface_type_pattern_names[unqualified_type(iface)]
 }
 
 // interface_boxed_type_key retains both complete source spelling IDs.
