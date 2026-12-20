@@ -4346,6 +4346,40 @@ pub fn (mut slot Slot[A, R]) drop() {
 	assert run.exit_code == 0, run.output
 }
 
+fn test_ownership_generic_array_default_keeps_module_scope() {
+	v_bin := ownership_compiler
+	name := 'generic_array_default_module_scope'
+	result := run_ownership_check_with_module(v_bin, name, r'
+import owner
+
+fn default_number() int {
+	return -1
+}
+
+fn main() {
+	count := 2
+	boxes := []owner.Box[int]{len: count}
+	assert boxes[0].value == 42
+	assert boxes[1].value == 42
+}
+', 'owner', r'
+module owner
+
+fn default_number() int {
+	return 42
+}
+
+pub struct Box[T] {
+pub:
+	value T = T(default_number())
+}
+')
+	assert result.exit_code == 0, result.output
+	binary := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
 fn test_ownership_retains_destructors_for_explicit_generic_drops() {
 	v_bin := ownership_compiler
 	name := 'explicit_generic_drop'
