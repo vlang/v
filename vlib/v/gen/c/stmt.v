@@ -7685,7 +7685,7 @@ fn (g &FlatGen) option_c_name_for_base(base &types.Type) string {
 	if inner_ct == 'int' {
 		return '__v_option'
 	}
-	return '__Vo_' + inner_ct.replace('*', 'ptr').replace(' ', '_')
+	return naming.optional_payload_name(inner_ct, false)
 }
 
 fn (g &FlatGen) expr_is_nil_pointer_payload(id flat.NodeId, base &types.Type) bool {

@@ -828,6 +828,12 @@ pub fn type_name_part(s string) string {
 	return b.bytestr()
 }
 
+// optional_payload_name keeps typed wrappers identical in callback signatures and definitions.
+pub fn optional_payload_name(inner_ct string, is_result bool) string {
+	safe_name := inner_ct.replace('*', 'ptr').replace(' ', '_')
+	return if is_result { '__Vr_' + safe_name } else { '__Vo_' + safe_name }
+}
+
 // fn_ptr_type_name returns the stable C typedef name for an encoded function-pointer signature.
 pub fn fn_ptr_type_name(encoded string) string {
 	mut hash := u64(1469598103934665603)

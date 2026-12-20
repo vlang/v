@@ -270,8 +270,7 @@ fn (mut g FlatGen) optional_result_type_name(clean_type &types.Type, base_type t
 	if inner_ct == 'int' {
 		return prefix
 	}
-	safe_name := inner_ct.replace('*', 'ptr').replace(' ', '_')
-	opt_name := if is_result { '__Vr_' + safe_name } else { '__Vo_' + safe_name }
+	opt_name := naming.optional_payload_name(inner_ct, is_result)
 	payload_id := flat.source_type_id(inner_ct)
 	g.needed_optional_types.set_id(opt_name, payload_id)
 	query.payload_id = payload_id
