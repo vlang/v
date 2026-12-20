@@ -15942,6 +15942,12 @@ fn (mut b Builder) build_selector_addr(node flat.Node) ValueID {
 		base_addr := b.build_selector_addr(base)
 		return b.get_field_ptr(base_addr, node.value_text())
 	}
+	// A lowered map lookup is a dereference of the entry pointer. Keep
+	// that address for field updates instead of copying the struct.
+	if base.kind == .prefix && base.op == .mul && base.children_count == 1 {
+		base_addr := b.build_lvalue_addr(base_id)
+		return b.get_field_ptr(base_addr, node.value_text())
+	}
 	if base.kind == .index {
 		base_addr := b.build_index_addr(base_id, base)
 		return b.get_field_ptr(base_addr, node.value_text())
