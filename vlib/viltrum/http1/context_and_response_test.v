@@ -1200,9 +1200,9 @@ fn test_binds() {
 	assert c.nq == 0 && c.qparams.len == 0 && !c.querying
 }
 
-fn rows_of(reply_literal string) (Queried, string) {
+fn rows_of(mut out []u8, reply_literal string) Queried {
 	mut r := replied_from(literal_bytes(reply_literal))
-	mut out := []u8{cap: reply_literal.len}
+	out.clear()
 	mut first := true
 	for r.next() {
 		if !first {
@@ -1216,7 +1216,7 @@ fn rows_of(reply_literal string) (Queried, string) {
 			append_str(mut out, if r.is_null(i) { '~' } else { r.col_text(i) })
 		}
 	}
-	return r, out.bytestr()
+	return r
 }
 
 const test_malformed_resp_frames = ['?x\r\n', '+a\rb\r\n', '$x\r\n', '$3\r\nabcde', '*z\r\n']!
@@ -1251,24 +1251,25 @@ fn test_resp_end() {
 }
 
 fn test_replies_as_rows() {
-	r1, s1 := rows_of('+OK\r\n')
-	assert r1.err == .none && s1 == 'OK'
-	r2, s2 := rows_of(':42\r\n')
-	assert r2.affected == 42 && s2 == '42'
-	_, s3 := rows_of('$5\r\nhe\r\no\r\n')
-	assert s3 == 'he\r\no'
-	_, s4 := rows_of('$-1\r\n')
-	assert s4 == ''
-	_, s5 := rows_of('*-1\r\n')
-	assert s5 == ''
+	mut out := []u8{cap: 16}
+	r1 := rows_of(mut out, '+OK\r\n')
+	assert r1.err == .none && output_view(out) == 'OK'
+	r2 := rows_of(mut out, ':42\r\n')
+	assert r2.affected == 42 && output_view(out) == '42'
+	rows_of(mut out, '$5\r\nhe\r\no\r\n')
+	assert output_view(out) == 'he\r\no'
+	rows_of(mut out, '$-1\r\n')
+	assert output_view(out) == ''
+	rows_of(mut out, '*-1\r\n')
+	assert output_view(out) == ''
 	// MGET with a missing key: a NULL column
-	_, s6 := rows_of('*3\r\n$1\r\na\r\n$-1\r\n:5\r\n')
-	assert s6 == 'a|~|5'
+	rows_of(mut out, '*3\r\n$1\r\na\r\n$-1\r\n:5\r\n')
+	assert output_view(out) == 'a|~|5'
 	// arrays inside the array are rows with a column each
-	_, s7 := rows_of('*2\r\n*2\r\n$2\r\nk1\r\n$2\r\nv1\r\n*3\r\n+k2\r\n*1\r\n:0\r\n$-1\r\n')
-	assert s7 == 'k1,v1|k2,~,~'
-	r8, s8 := rows_of('-WRONGTYPE wrong kind of value\r\n')
-	assert r8.err == .query && r8.message == 'WRONGTYPE wrong kind of value' && s8 == ''
+	rows_of(mut out, '*2\r\n*2\r\n$2\r\nk1\r\n$2\r\nv1\r\n*3\r\n+k2\r\n*1\r\n:0\r\n$-1\r\n')
+	assert output_view(out) == 'k1,v1|k2,~,~'
+	r8 := rows_of(mut out, '-WRONGTYPE wrong kind of value\r\n')
+	assert r8.err == .query && r8.message == 'WRONGTYPE wrong kind of value' && output_view(out) == ''
 	// columns read as numbers too
 	mut r := replied_from(literal_bytes('*1\r\n*2\r\n:7\r\n$4\r\n2.50\r\n'))
 	assert r.next()
@@ -1287,7 +1288,8 @@ fn test_reply_decode() {
 	for r.next() {
 		mut kv := KV{}
 		r.decode(mut kv)
-		got << KV{kv.key.clone(), kv.value}
+		// The decoded keys borrow the static reply literal.
+		got << kv
 	}
 	assert got == [KV{'a', 1}, KV{'b', 22}]
 }
