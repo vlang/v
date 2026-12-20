@@ -20834,7 +20834,11 @@ fn normalize_primitive_type_id(name u32) u32 {
 }
 
 fn (mut b Builder) option_type_id(base_name_id u32, is_result bool) TypeID {
-	base_typ := b.resolve_type(base_name_id)
+	base_typ := if b.is_fixed_array_type_name(base_name_id) {
+		b.resolve_struct_storage_type(base_name_id, b.cur_module)
+	} else {
+		b.resolve_type(base_name_id)
+	}
 	return b.option_type_id_with_payload(base_name_id, base_typ, is_result)
 }
 
