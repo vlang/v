@@ -606,6 +606,15 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		g.assign_field(node, lhs, mut state)!
 		return
 	}
+	if lhs.kind == .ident && lhs.value == '_' && lhs.children_count == 0 && node.op == .assign {
+		// `_ = x` or `_ := f()` evaluates the value and drops it.
+		rhs := g.a.child(node, 1)
+		if _ := g.opaque_operand(rhs, state) {
+		} else {
+			g.expression(rhs, mut state)!
+		}
+		return
+	}
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
 	}

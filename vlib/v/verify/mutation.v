@@ -294,6 +294,8 @@ fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut s
 		term:         g.fresh_array(value.element_type)
 		length:       length
 		fixed_length: if value.typ == .text { -1 } else { value.fixed_length }
+		// The element type of an array of unmodeled elements stays known.
+		type_name:    value.type_name
 	}
 }
 

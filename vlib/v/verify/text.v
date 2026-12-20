@@ -95,6 +95,14 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 // unsafe_value evaluates `unsafe { ...; value }` like a block whose last
 // expression is its value. Locals declared inside go out of scope.
 fn (mut g Generator) unsafe_value(node &flat.Node, mut state State) !Value {
+	// `unsafe { f(x) }` runs on the current path, unlike a branch.
+	children := g.a.children_of(node)
+	if children.len == 1 {
+		only := g.a.node(children[0])
+		if only.kind == .expr_stmt && only.children_count == 1 {
+			return g.expression(g.a.child(only, 0), mut state)
+		}
+	}
 	outer_names := state.bindings.keys()
 	value := g.value_statements(node, g.a.children_of(node), mut state)!
 	for name in state.bindings.keys() {

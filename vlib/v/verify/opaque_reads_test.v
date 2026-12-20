@@ -1387,3 +1387,117 @@ fn test_forwarded_results_nil_references_and_loops_over_values() ! {
 	assert statuses(program, 'user', config)! == [Status.proved]
 	assert statuses(program, 'literal_loop', config)! == [Status.proved]
 }
+
+const round16_source = 'struct Foo {
+	x int
+}
+fn takes(x ?int) int {
+	return 1
+}
+fn sizes() {
+	a := sizeof(int)
+	assert a == 8
+	b := sizeof(Foo)
+	_ = b
+	_ := takes(none)
+}
+fn order() {
+	mut a := [3, 1, 2]
+	a.sort()
+	assert a.len == 3
+	b := a.reverse()
+	assert b.len == 3
+}
+fn sorted_first() {
+	mut a := [3, 1, 2]
+	a.sort()
+	assert a[0] == 3
+}
+fn first_flag(attrs []string) bool {
+	for attr in attrs {
+		if attr.len > 0 && attr[0] == `-` {
+			return true
+		}
+	}
+	return false
+}
+'
+
+fn test_sizes_discards_none_arguments_and_reordering() ! {
+	program := generate_partial('round16.v', round16_source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'sizes', config)!.all(it == .proved)
+	assert statuses(program, 'order', config)!.all(it == .proved)
+	assert statuses(program, 'sorted_first', config)! == [Status.disproved]
+}
+
+// Programs from a soundness audit of comparators and strings that become
+// unmodeled. Each `check` has an assertion that fails at run time.
+const string_escape_cases = {
+	'closure comparator writing a capture': 'fn check() {
+	mut a := [3, 1, 2]
+	mut arr := [0, 0]
+	a.sort_with_compare(fn [mut arr] (x &int, y &int) int {
+		arr[0] = 9
+		return *x - *y
+	})
+	assert arr[0] == 0
+}
+'
+	'comparator built by a call':           'struct C {
+mut:
+	n int
+}
+fn cmpf(x &int, y &int) int {
+	return *x - *y
+}
+fn make_cmp(mut c C) fn (&int, &int) int {
+	c.n = 9
+	return cmpf
+}
+fn check() {
+	mut a := [3, 1, 2]
+	mut c := C{}
+	a.sort_with_compare(make_cmp(mut c))
+	assert c.n == 0
+}
+'
+	'string in a struct written by C':      'fn C.set_str_first(p voidptr, c u8)
+struct Box[T] {
+	v T
+}
+fn g(b Box[string]) {
+	C.set_str_first(&b.v, 88)
+}
+fn check(x string) {
+	t := x + "bc"
+	g(Box[string]{
+		v: t
+	})
+	assert t[0] == x[0]
+}
+'
+	'string bytes written by unseen code':  'fn g(s string) {
+	unsafe {
+		s.str[0] = 88
+	}
+}
+fn check(x string) {
+	t := x + "bc"
+	g(t)
+	assert t[0] == 98 || x.len > 0
+}
+'
+}
+
+fn test_comparators_and_unmodeled_strings_keep_their_effects() ! {
+	config := opaque_reads_config() or { return }
+	for label, source in string_escape_cases {
+		program := generate_partial('strings.c.v', source, 64)!
+		if program.skipped.any(it.function_name == 'check') { continue }
+		results := statuses(program, 'check', config)!
+		assert results.len > 0, label
+		assert !results.all(it == .proved), label
+	}
+}

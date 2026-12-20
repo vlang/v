@@ -284,6 +284,15 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					if g.carries_pointers(binding.value) { receives_opaque = true }
 					continue
 				}
+				if binding.value.typ == .text && signature.module_name != 'builtin' {
+					// Unseen code can write a string's bytes through `unsafe` or C;
+					// `builtin` is trusted not to. The length stays.
+					g.check_local_effect(node)!
+					g.escaped[argument.value] = true
+					if argument.value !in changed { changed << argument.value }
+					keep_length[argument.value] = true
+					continue
+				}
 				if binding.value.typ == .array && binding.value.fixed_length < 0 {
 					// The callee shares the buffer and V lets it write elements
 					// through a `mut` field it stores the array in.
@@ -612,6 +621,10 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		}, .boolean)
 	}
 	target := g.abstract_method_target(value, method)
+	if value.typ == .array && method in ['sort', 'sort_with_compare', 'reverse_in_place', 'sorted',
+		'sorted_with_compare', 'reverse'] {
+		return g.array_order_method(node, receiver, value, method, mut state)
+	}
 	if target == '' || !g.can_abstract(target) {
 		return g.failure(callee, 'unsupported method receiver')
 	}
@@ -903,4 +916,57 @@ fn (mut g Generator) call_effects(node &flat.Node, argument_ids []flat.NodeId, m
 		}
 	}
 	g.havoc_written(node, changed, keep_length, receives_opaque, writes_references, mut state)!
+}
+
+// array_order_method translates the builtin array methods that reorder the
+// elements, which V implements in the compiler: `sort`, `sort_with_compare`
+// and `reverse_in_place` give a mutable local array fresh contents of the same
+// length, and `sorted` and `reverse` return such a fresh array. A comparison
+// that can call code, such as `a.name() < b.name()` or an `<` overload of the
+// elements, runs like an abstract call.
+fn (mut g Generator) array_order_method(node &flat.Node, receiver &flat.Node, value Value, method string, mut state State) !Value {
+	arguments := g.a.children_of(node)[1..]
+	// A comparator must be a named function: a closure can capture and write
+	// locals, and a call could build one with effects.
+	for argument in arguments {
+		if g.contains_closure(argument) || (method.ends_with('with_compare')
+			&& g.a.node(argument).kind != .ident) {
+			return g.failure(node, 'sorting with a closure or computed comparator is unsupported')
+		}
+		if method.ends_with('with_compare') && g.a.node(argument).value in state.bindings {
+			return g.failure(node, 'sorting with a comparator variable is unsupported')
+		}
+	}
+	if arguments.any(g.contains_call(it)) || value.element_type == .opaque
+		|| method.ends_with('with_compare') {
+		g.unseen_effect(node, value.element_type == .opaque || method.ends_with('with_compare'), mut
+			state)!
+	}
+	if method in ['sorted', 'sorted_with_compare', 'reverse'] {
+		return g.loop_sequence('${g.source_text(node)}', value, false, mut state)
+	}
+	if receiver.kind != .ident || receiver.children_count != 0 {
+		return g.failure(node, 'sorting requires a mutable local array')
+	}
+	binding := state.bindings[receiver.value] or {
+		return g.failure(node, 'sorting requires a mutable local array')
+	}
+	if !binding.is_mut || binding.value.typ != .array || binding.value.fixed_length >= 0 {
+		return g.failure(node, 'sorting requires a mutable local array')
+	}
+	g.check_local_effect(node)!
+	g.havoc_written(node, [receiver.value], {
+		receiver.value: true
+	}, false, false, mut state)!
+	return Value{
+		typ: .void
+	}
+}
+
+// contains_closure reports whether an expression contains a function literal.
+fn (g &Generator) contains_closure(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.fn_literal, .lambda_expr] { return true }
+	return g.a.children_of(node).any(g.contains_closure(it))
 }
