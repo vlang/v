@@ -166,3 +166,30 @@ fn test_conditional_propagated_branch_keeps_argument() {
 	assert len_if_result([]Elem{})! == 2
 	assert len_if_option([]Elem{})? == 2
 }
+
+type ElemChoice = int | &Elem
+
+fn choose_elem(a &Elem, fresh bool) !ElemChoice {
+	if fresh {
+		return ElemChoice(&Elem{9})
+	}
+	return ElemChoice(a)
+}
+
+fn read_elem(a &Elem, fresh bool) !int {
+	value := choose_elem(a, fresh)!
+	alias := ElemChoice(value)
+	return (alias as &Elem).a
+}
+
+fn test_propagated_pointer_sum_drops_only_fresh_payload() {
+	a := Elem{7}
+	unsafe {
+		freed_count = 0
+	}
+	assert read_elem(&a, false)! == 7
+	assert unsafe { freed_count } == 0
+	assert read_elem(&a, true)! == 9
+	assert unsafe { freed_count } == 1
+	assert a.a == 7
+}

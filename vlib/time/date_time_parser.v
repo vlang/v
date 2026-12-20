@@ -196,10 +196,10 @@ fn extract_tokens(s string) ![]string {
 // dddd - day of week, Sunday..Saturday
 // H - hour, 0..23
 // HH - hour, 00..23
-// h - hour, 0..23
-// hh - hour, 0..23
-// k - hour, 0..23
-// kk - hour, 0..23
+// h - hour, 0..23 (1..12 with an A/a marker)
+// hh - hour, 00..23 (01..12 with an A/a marker)
+// k - hour, 0..24 (24 means midnight)
+// kk - hour, 00..24 (24 means midnight)
 // m - minute, 0..59
 // mm - minute, 0..59
 // s - second, 0..59
@@ -266,7 +266,7 @@ fn (mut p DateTimeParser) parse() !Time {
 			'DD' {
 				day_in_month = p.must_be_int(2) or {
 					return error_invalid_time(0,
-						'end of string reached before the month was specified')
+						'end of string reached before the day was specified')
 				}
 				if day_in_month < 1 || day_in_month > 31 {
 					return error_invalid_time(0, 'day must be  between 01 and 31')
@@ -328,8 +328,11 @@ fn (mut p DateTimeParser) parse() !Time {
 					return error_invalid_time(0,
 						'end of string reached before hours where specified')
 				}
-				if hour_ < 0 || hour_ > 23 {
-					return error_invalid_time(0, 'hour must be  between 0 and 23')
+				if hour_ < 0 || hour_ > 24 {
+					return error_invalid_time(0, 'hour must be  between 0 and 24')
+				}
+				if hour_ == 24 {
+					hour_ = 0
 				}
 			}
 			'kk' {
@@ -337,8 +340,11 @@ fn (mut p DateTimeParser) parse() !Time {
 					return error_invalid_time(0,
 						'end of string reached before hours where specified')
 				}
-				if hour_ < 0 || hour_ > 23 {
-					return error_invalid_time(0, 'hour must be  between 00 and 23')
+				if hour_ < 0 || hour_ > 24 {
+					return error_invalid_time(0, 'hour must be  between 00 and 24')
+				}
+				if hour_ == 24 {
+					hour_ = 0
 				}
 			}
 			'm' {

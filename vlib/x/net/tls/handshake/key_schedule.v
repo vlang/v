@@ -365,7 +365,7 @@ fn (k &TrafficKeys) is_ready() bool {
 // the .connected lifecycle and the failure path.
 fn (mut h HandshakeCore) release_ephemeral_keys() {
 	h.priv_x25519 = unsafe { nil }
-	h.priv_p256 = none
+	h.free_p256_key()
 }
 
 // traffic_keys returns the current traffic-key generation for the calling transport,

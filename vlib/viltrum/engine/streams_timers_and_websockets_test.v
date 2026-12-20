@@ -69,6 +69,9 @@ fn delay(mut c http1.Ctx) {
 	c.after(int(ms), delay_done, u64(ms))
 }
 
+// Each worker keeps its own match state while sharing the read-only routes.
+const shared_http1_router = make_router()
+
 fn make_router() &router.Router {
 	mut r := &router.Router{}
 	r.add(.get, '/baseline11', [http1.Handler(baseline)]) or { panic(err) }
@@ -114,7 +117,7 @@ const shapes = {
 }
 
 fn test_each_shape_is_answered() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c, shapes['get'])
 	assert response_view(c) == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\n55'
@@ -152,7 +155,7 @@ fn test_hot_path_allocates_nothing() {
 
 // Review Focus 1: a handler that never responds still produces a response.
 fn test_silent_handler_gets_500_and_close() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c,
 		'GET /silent HTTP/1.1\r\nHost: x\r\n\r\nGET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n')
@@ -163,7 +166,7 @@ fn test_silent_handler_gets_500_and_close() {
 }
 
 fn test_bad_request_mid_pipeline() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	ok := 'GET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n'
 	run(mut w, mut c, ok + ok + 'GET /pipeline HTTP/1.1\r\nHost : x\r\n\r\n' + ok)
@@ -174,7 +177,7 @@ fn test_bad_request_mid_pipeline() {
 }
 
 fn test_expect_continue_and_partial_requests() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c,
 		'POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n')
@@ -190,7 +193,7 @@ fn test_expect_continue_and_partial_requests() {
 }
 
 fn test_no_continue_for_http10() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c,
 		'POST /baseline11?a=1&b=2 HTTP/1.0\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n')
@@ -202,7 +205,7 @@ fn test_no_continue_for_http10() {
 }
 
 fn test_empty_lines_before_a_request_are_ignored() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	ok := 'GET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n'
 	// a CRLF after a POST body, and two before the next request
@@ -228,7 +231,7 @@ fn test_empty_lines_before_a_request_are_ignored() {
 }
 
 fn test_misses_and_missing_host() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c, 'GET /nope HTTP/1.1\r\nHost: x\r\n\r\n')
 	assert response_view(c).starts_with('HTTP/1.1 404 Not Found\r\n')
@@ -241,7 +244,7 @@ fn test_misses_and_missing_host() {
 }
 
 fn test_pipelining_pauses_at_max_pending() {
-	mut w := new_worker(make_router(), Options{
+	mut w := new_worker(shared_http1_router, Options{
 		send_date:   false
 		max_pending: 200
 	}, 0)
@@ -261,7 +264,7 @@ fn test_pipelining_pauses_at_max_pending() {
 }
 
 fn test_deferred_response_keeps_pipeline_order() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c,
 		'GET /delay/5 HTTP/1.1\r\nHost: x\r\n\r\nGET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n')
@@ -277,7 +280,7 @@ fn test_deferred_response_keeps_pipeline_order() {
 
 // Connection: close holds until the deferred response is written, then applies.
 fn test_deferred_response_with_close() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c, 'GET /rdelay/7 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
 	assert c.waiting && !c.close_after
@@ -287,7 +290,7 @@ fn test_deferred_response_with_close() {
 }
 
 fn test_deferred_zero_answers_at_once() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c, 'GET /delay/0 HTTP/1.1\r\nHost: x\r\n\r\n')
 	assert !c.waiting && response_view(c).ends_with('\r\n\r\n0') && w.timers.a.len == 0
@@ -361,40 +364,46 @@ fn test_file_answers_allocate_nothing() {
 	c.end_file()
 }
 
-// serve_lent is one event as the event loop handles it: buffers lent, the request
-// read and served, its response written out, the empty buffers taken back.
-fn serve_lent(mut w Worker, mut c Conn, req []u8, capture bool) string {
+// Request shapes live for the entire test and are only read by append_bytes.
+fn request_bytes(req string) []u8 {
+	return unsafe { req.str.vbytes(req.len) }
+}
+
+// Inspect the response before finish_lent returns the buffers to the pool.
+fn serve_lent(mut w Worker, mut c Conn, req []u8) {
 	w.lend(mut c)
-	unsafe { c.rbuf.push_many(req.data, req.len) }
+	http1.append_bytes(mut c.rbuf, req)
 	w.process(mut c)
-	out := if capture { c.wbuf.bytestr() } else { '' }
-	unsafe {
-		c.wbuf.len = 0
-	}
+}
+
+fn finish_lent(mut w Worker, mut c Conn) {
+	c.wbuf.clear()
 	w.settle(mut c)
-	return out
 }
 
 // A connection holds buffers only while something is in them: once its request is
 // answered and out it holds none, and the next event borrows them back.
 fn test_quiet_connection_holds_no_buffers() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := &Conn{}
 	assert c.rbuf.cap == 0 && c.wbuf.cap == 0
-	req := shapes['get'].bytes()
-	out := serve_lent(mut w, mut c, req, true)
-	assert out.ends_with('\r\n\r\n55')
+	req := request_bytes(shapes['get'])
+	serve_lent(mut w, mut c, req)
+	assert response_view(c).ends_with('\r\n\r\n55')
+	finish_lent(mut w, mut c)
 	assert c.rbuf.cap == 0 && c.wbuf.cap == 0 && w.rpool.n == 1 && w.wpool.n == 1
 	// a request cut short keeps its read buffer until the rest comes; the write buffer,
 	// empty, goes back
-	assert serve_lent(mut w, mut c, req[..10], true) == ''
+	serve_lent(mut w, mut c, req[..10])
+	assert response_view(c) == ''
+	finish_lent(mut w, mut c)
 	assert c.rbuf.len == 10 && c.rbuf.cap > 0 && c.wbuf.cap == 0 && w.rpool.n == 0
-	assert serve_lent(mut w, mut c, req[10..], true).ends_with('\r\n\r\n55')
+	serve_lent(mut w, mut c, req[10..])
+	assert response_view(c).ends_with('\r\n\r\n55')
+	finish_lent(mut w, mut c)
 	assert c.rbuf.cap == 0 && w.rpool.n == 1
 	// output the socket has not taken keeps the write buffer
-	w.lend(mut c)
-	unsafe { c.rbuf.push_many(req.data, req.len) }
-	w.process(mut c)
+	serve_lent(mut w, mut c, req)
 	c.out_armed = true
 	w.settle(mut c)
 	assert c.wbuf.len > 0 && c.wbuf.cap > 0 && c.rbuf.cap == 0
@@ -443,14 +452,16 @@ fn test_quiet_connection_holds_no_buffers() {
 // hold more than one pair between them.
 fn test_quiet_connections_share_the_pool() {
 	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
-	req := shapes['pipelined'].bytes()
+	req := request_bytes(shapes['pipelined'])
 	mut conns := []&Conn{cap: 100}
 	for _ in 0 .. 100 {
 		conns << &Conn{}
 	}
 	for _ in 0 .. 3 {
 		for mut c in conns {
-			assert serve_lent(mut w, mut c, req, true).count('\r\n\r\nok') == 16
+			serve_lent(mut w, mut c, req)
+			assert response_view(c).count('\r\n\r\nok') == 16
+			finish_lent(mut w, mut c)
 		}
 	}
 	assert w.rpool.n == 1 && w.wpool.n == 1
@@ -463,20 +474,16 @@ fn test_lent_buffers_allocate_nothing() {
 	mut a := &Conn{}
 	mut pair := [a, &Conn{}]
 	for name, raw in shapes {
-		req := raw.bytes()
+		req := request_bytes(raw)
 		for _ in 0 .. 200 {
-			serve_lent(mut w, mut a, req, false)
+			serve_lent(mut w, mut a, req)
+			finish_lent(mut w, mut a)
 		}
 		before := http1.allocated_bytes()
 		for _ in 0 .. 5000 {
 			for mut c in pair {
-				w.lend(mut c)
-				unsafe { c.rbuf.push_many(req.data, req.len) }
-				w.process(mut c)
-				unsafe {
-					c.wbuf.len = 0
-				}
-				w.settle(mut c)
+				serve_lent(mut w, mut c, req)
+				finish_lent(mut w, mut c)
 			}
 		}
 		assert http1.allocated_bytes() - before == 0, '${name} allocates'
@@ -485,7 +492,7 @@ fn test_lent_buffers_allocate_nothing() {
 
 // Limits.max_headers is enforced: more fields than that answer 431 and close.
 fn test_max_headers_limit() {
-	mut w := new_worker(make_router(), Options{
+	mut w := new_worker(shared_http1_router, Options{
 		send_date: false
 		limits:    http1.Limits{
 			max_headers: 4
@@ -583,6 +590,8 @@ fn h_plain(mut c http1.Ctx) {
 	c.text(200, 'after')
 }
 
+const shared_stream_router = stream_router()
+
 fn stream_router() &router.Router {
 	mut r := &router.Router{}
 	r.add(.get, '/sse', [http1.Handler(h_sse)]) or { panic(err) }
@@ -593,7 +602,7 @@ fn stream_router() &router.Router {
 }
 
 fn stream_worker(opts Options) &Worker {
-	return new_worker(stream_router(), Options{
+	return new_worker(shared_stream_router, Options{
 		...opts
 		send_date: false
 	}, 0)
@@ -779,17 +788,21 @@ fn test_bind_execute_sync() {
 	x.bind_int(7)
 	x.bind_null()
 	x.bind_str('ab')
-	mut b := []u8{}
-	pg_put_query(mut b, &x, 12)
 	// Bind: portal "", statement "v12", no formats, 3 parameters, no result formats
-	mut want := [u8(`B`), 0, 0, 0, 30, 0, `v`, `1`, `2`, 0, 0, 0, 0, 3]
-	want << [u8(0), 0, 0, 1, `7`]
-	want << [u8(0xff), 0xff, 0xff, 0xff]
-	want << [u8(0), 0, 0, 2, `a`, `b`]
-	want << [u8(0), 0]
-	// Execute: portal "", every row; Sync
-	want << [u8(`E`), 0, 0, 0, 9, 0, 0, 0, 0, 0]
-	want << [u8(`S`), 0, 0, 0, 4]
+	// vfmt off
+	want := [
+		u8(`B`), 0, 0, 0, 30, 0, `v`, `1`, `2`, 0, 0, 0, 0, 3,
+		0, 0, 0, 1, `7`,
+		0xff, 0xff, 0xff, 0xff,
+		0, 0, 0, 2, `a`, `b`,
+		0, 0,
+		// Execute: portal "", every row; Sync
+		`E`, 0, 0, 0, 9, 0, 0, 0, 0, 0,
+		`S`, 0, 0, 0, 4,
+	]
+	// vfmt on
+	mut b := []u8{cap: want.len}
+	pg_put_query(mut b, &x, 12)
 	assert b == want
 }
 
@@ -797,10 +810,11 @@ fn test_startup_message() {
 	spec := new_postgres('postgres://bench:pw@127.0.0.1:5433/hello', PgOptions{}) or { panic(err) }
 	assert spec.user == 'bench' && spec.password == 'pw' && spec.database == 'hello'
 	assert spec.addr.port() or { 0 } == 5433
-	mut b := []u8{}
+	want := 'user\0bench\0database\0hello\0client_encoding\0UTF8\0\0'
+	mut b := []u8{cap: 8 + want.len}
 	pg_put_startup(mut b, &spec)
 	assert http1.pg_be32(b, 0) == b.len && http1.pg_be32(b, 4) == 196608
-	assert b[8..].bytestr() == 'user\0bench\0database\0hello\0client_encoding\0UTF8\0\0'
+	assert b[8..].bytestr() == want
 	// the database defaults to the user's name
 	spec2 := new_postgres('postgresql://ann@localhost', PgOptions{}) or { panic(err) }
 	assert spec2.database == 'ann' && spec2.addr.port() or { 0 } == 5432
@@ -853,10 +867,10 @@ fn test_md5_password() {
 	mut peer := PgPeer{}
 	assert !(peer.login(mut p, `R`, [u8(0), 0, 0, 5, `s`, `a`, `l`, `t`]) or { panic(err) })
 	// md5(md5("pwbench") + "salt"), as Postgres computes it
-	assert peer.wbuf[0] == `p` && peer.wbuf[5..8].bytestr() == 'md5' && peer.wbuf.len == 5 + 35 + 1
+	assert peer.wbuf.len == 5 + 35 + 1 && peer.wbuf[0] == `p`
+		&& peer.wbuf[5] == `m` && peer.wbuf[6] == `d` && peer.wbuf[7] == `5`
 	assert peer.login(mut p, `Z`, [u8(`I`)]) or { panic(err) }
-	mut e := 'Mno such user'.bytes()
-	e << [u8(0), 0]
+	e := 'Mno such user\0\0'.bytes()
 	if _ := peer.login(mut p, `E`, e) {
 		assert false
 	}
@@ -953,10 +967,18 @@ fn up(h &http1.WsHandler) http1.Handler {
 	}
 }
 
-fn ws_router(mut seen Seen) &router.Router {
+const shared_echo_router = echo_router()
+
+fn echo_router() &router.Router {
 	mut r := &router.Router{}
 	r.add(.get, '/ws', [up(&http1.WsHandler{ on_message: echo_msg })]) or { panic(err) }
-	r.add(.get, '/room/:room', [up(full_handler(mut seen))]) or { panic(err) }
+	return r
+}
+
+const shared_ws_router = ws_router()
+
+fn ws_router() &router.Router {
+	mut r := echo_router()
 	r.add(.get, '/chat', [up(&http1.WsHandler{ on_message: chat_msg })]) or { panic(err) }
 	r.add(.get, '/small', [
 		up(&http1.WsHandler{ on_message: echo_msg, max_message: 100 }),
@@ -965,8 +987,7 @@ fn ws_router(mut seen Seen) &router.Router {
 }
 
 fn new_ws_worker(opts Options) &Worker {
-	mut seen := &Seen{}
-	return new_worker(ws_router(mut seen), opts, 0)
+	return new_worker(shared_ws_router, opts, 0)
 }
 
 const ws_test_key = 'dGhlIHNhbXBsZSBub25jZQ=='
@@ -1028,32 +1049,55 @@ fn (f SFrame) text() string {
 	return http1.str_view(f.data, 0, f.data.len)
 }
 
+// read_sframe returns the frame at i and the offset of the next frame.
+fn read_sframe(b []u8, i int) (SFrame, int) {
+	assert b[i + 1] & 0x80 == 0, 'server frames are not masked'
+	mut n := u64(b[i + 1] & 0x7f)
+	mut h := 2
+	if n == 126 {
+		n = u64(b[i + 2]) << 8 | u64(b[i + 3])
+		h = 4
+	} else if n == 127 {
+		n = 0
+		for k in 2 .. 10 {
+			n = n << 8 | u64(b[i + k])
+		}
+		h = 10
+	}
+	return SFrame{
+		op:   b[i] & 0x0f
+		fin:  b[i] & 0x80 != 0
+		data: b[i + h..i + h + int(n)]
+	}, i + h + int(n)
+}
+
+fn single_sframe(b []u8) SFrame {
+	f, end := read_sframe(b, 0)
+	assert end == b.len, 'expected exactly one server frame'
+	return f
+}
+
 // sframes splits server output after the 101 head into frames, checking each is unmasked.
 fn sframes(b []u8) []SFrame {
 	mut i := 0
 	mut out := []SFrame{}
 	for i < b.len {
-		assert b[i + 1] & 0x80 == 0, 'server frames are not masked'
-		mut n := u64(b[i + 1] & 0x7f)
-		mut h := 2
-		if n == 126 {
-			n = u64(b[i + 2]) << 8 | u64(b[i + 3])
-			h = 4
-		} else if n == 127 {
-			n = 0
-			for k in 2 .. 10 {
-				n = n << 8 | u64(b[i + k])
-			}
-			h = 10
-		}
-		out << SFrame{
-			op:   b[i] & 0x0f
-			fin:  b[i] & 0x80 != 0
-			data: b[i + h..i + h + int(n)]
-		}
-		i += h + int(n)
+		f, next := read_sframe(b, i)
+		out << f
+		i = next
 	}
 	return out
+}
+
+fn count_sframes(b []u8) int {
+	mut count := 0
+	mut i := 0
+	for i < b.len {
+		_, next := read_sframe(b, i)
+		i = next
+		count++
+	}
+	return count
 }
 
 fn after_head(b []u8) []u8 {
@@ -1088,22 +1132,26 @@ fn process_input(mut w Worker, mut c Conn) {
 	}
 }
 
-fn upgraded(path string) (&Worker, &Conn) {
-	mut w := new_ws_worker(Options{ send_date: false })
+const ws_upgrade = upgrade_req('/ws', '')
+const small_upgrade = upgrade_req('/small', '')
+const chat_upgrade = upgrade_req('/chat', '')
+
+fn upgraded_echo() (&Worker, &Conn) {
+	mut w := new_worker(shared_echo_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	c.fd = 3
-	feed(mut w, mut c, upgrade_req(path, '').bytes())
+	feed_request(mut w, mut c, ws_upgrade)
 	return w, c
 }
 
-fn fresh(path string) (&Worker, &Conn) {
-	w, mut c := upgraded(path)
+fn fresh_echo() (&Worker, &Conn) {
+	w, mut c := upgraded_echo()
 	c.wbuf.clear()
 	return w, c
 }
 
 fn test_handshake() {
-	_, c := upgraded('/ws')
+	_, c := upgraded_echo()
 	head := response_view(c)
 	assert head.starts_with('HTTP/1.1 101 Switching Protocols\r\n')
 	assert head.contains('Upgrade: websocket\r\n') && head.contains('Connection: Upgrade\r\n')
@@ -1113,7 +1161,7 @@ fn test_handshake() {
 }
 
 fn test_echo_text_binary_and_burst() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh_echo()
 	bin := []u8{len: 256, init: u8(index * 7)}
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'hello')
 	append_cframe(mut c.rbuf, http1.ws_binary, true, bin)
@@ -1134,15 +1182,15 @@ fn test_echo_text_binary_and_burst() {
 fn test_frames_behind_the_upgrade_in_one_read() {
 	mut w := new_ws_worker(Options{ send_date: false })
 	mut c := new_conn()
-	http1.append_str(mut c.rbuf, upgrade_req('/ws', ''))
+	http1.append_str(mut c.rbuf, ws_upgrade)
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'early')
 	process_input(mut w, mut c)
-	f := sframes(after_head(c.wbuf))
-	assert f.len == 1 && f[0].text() == 'early'
+	f := single_sframe(after_head(c.wbuf))
+	assert f.text() == 'early'
 }
 
 fn test_frames_split_across_reads() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh_echo()
 	msg := 'x'.repeat(300) // 16-bit length
 	b := ctext(msg)
 	for i in 0 .. b.len {
@@ -1151,21 +1199,21 @@ fn test_frames_split_across_reads() {
 			assert c.wbuf.len == 0
 		}
 	}
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].text() == msg
+	f := single_sframe(c.wbuf)
+	assert f.text() == msg
 }
 
 fn test_large_message_uses_64_bit_length() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh_echo()
 	bin := []u8{len: 70000, init: u8(index)}
 	feed_frame(mut w, mut c, http1.ws_binary, true, bin)
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].data == bin
+	f := single_sframe(c.wbuf)
+	assert f.data == bin
 	assert c.wbuf[1] == 127
 }
 
 fn test_fragments_with_ping_between() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh_echo()
 	append_cframe(mut c.rbuf, http1.ws_text, false, 'frag')
 	append_cframe(mut c.rbuf, 0, false, 'men')
 	append_cframe(mut c.rbuf, http1.ws_ping, true, 'p!')
@@ -1182,11 +1230,11 @@ fn test_fragments_with_ping_between() {
 // together; a message that would pass it closes with 1013, and what a connection held
 // is given back when it completes its message or goes away.
 fn test_fragments_share_a_budget() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh_echo()
 	feed_frame(mut w, mut c, http1.ws_text, false, 'abc')
 	assert w.ws_held == 3
 	feed_frame(mut w, mut c, 0, true, 'de')
-	assert w.ws_held == 0 && sframes(c.wbuf)[0].text() == 'abcde'
+	assert w.ws_held == 0 && single_sframe(c.wbuf).text() == 'abcde'
 	unsafe {
 		c.wbuf.len = 0
 	}
@@ -1194,81 +1242,106 @@ fn test_fragments_share_a_budget() {
 	feed_frame(mut w, mut c, http1.ws_text, false, 'abcd')
 	assert !c.close_after && w.ws_held == ws_held_max
 	feed_frame(mut w, mut c, 0, false, 'e')
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].op == http1.ws_close
+	f := single_sframe(c.wbuf)
+	assert f.op == http1.ws_close
 	assert c.close_after && c.ws_code == 1013
 }
 
 fn test_pong_is_absorbed() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh_echo()
 	feed_frame(mut w, mut c, http1.ws_pong, true, []u8{})
 	assert c.wbuf.len == 0 && !c.close_after
 }
 
 fn test_client_close_is_answered() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh_echo()
 	mut b := cclose(1000)
 	append_cframe(mut b, http1.ws_text, true, 'after close')
 	feed(mut w, mut c, b)
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].op == http1.ws_close && f[0].data == [u8(0x03), 0xe8]
+	f := single_sframe(c.wbuf)
+	assert f.op == http1.ws_close && f.data == [u8(0x03), 0xe8]
 	assert c.close_after && c.ws_code == 1000 && c.rbuf.len == 0
 	// a Close without a code is answered without one
-	mut w2, mut c2 := fresh('/ws')
+	mut w2, mut c2 := fresh_echo()
 	feed_frame(mut w2, mut c2, http1.ws_close, true, []u8{})
-	f2 := sframes(c2.wbuf)
-	assert f2.len == 1 && f2[0].data.len == 0 && c2.ws_code == 1005
+	f2 := single_sframe(c2.wbuf)
+	assert f2.data.len == 0 && c2.ws_code == 1005
 }
 
-fn fails_with(b []u8, code int) {
-	mut w, mut c := fresh('/small')
-	feed(mut w, mut c, b)
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].op == http1.ws_close, b.hex()
-	got := int(u16(f[0].data[0]) << 8 | u16(f[0].data[1]))
-	assert got == code && c.close_after && c.ws_code == code, b.hex()
+struct ProtocolErrorTest {
+mut:
+	worker &Worker = new_ws_worker(Options{ send_date: false })
+	conn   &Conn   = new_conn()
+	frame  []u8    = []u8{cap: 14 + 126}
+}
+
+// Each case starts with a new handshake on the reset connection.
+fn (mut t ProtocolErrorTest) open_small() {
+	t.conn.reset(3)
+	feed_request(mut t.worker, mut t.conn, small_upgrade)
+	t.conn.wbuf.clear()
+}
+
+fn (mut t ProtocolErrorTest) fails_with(b []u8, code int) {
+	t.open_small()
+	feed(mut t.worker, mut t.conn, b)
+	f := single_sframe(t.conn.wbuf)
+	assert f.op == http1.ws_close, b.hex()
+	got := int(u16(f.data[0]) << 8 | u16(f.data[1]))
+	assert got == code && t.conn.close_after && t.conn.ws_code == code, b.hex()
+	t.worker.ws_end(mut t.conn)
+}
+
+fn (mut t ProtocolErrorTest) start_frame[T](op u8, fin bool, payload T) {
+	t.frame.clear()
+	append_cframe(mut t.frame, op, fin, payload)
+}
+
+fn (mut t ProtocolErrorTest) frame_fails_with[T](op u8, fin bool, payload T, code int) {
+	t.start_frame(op, fin, payload)
+	t.fails_with(t.frame, code)
 }
 
 fn test_protocol_errors_close_the_connection() {
-	mut unmasked := ctext('hi')
-	unmasked[1] &= 0x7f
-	fails_with(unmasked, 1002)
-	mut rsv := ctext('hi')
-	rsv[0] |= 0x40
-	fails_with(rsv, 1002)
-	fails_with(cframe(3, true, []u8{}), 1002)
-	fails_with(cframe(0xb, true, []u8{}), 1002)
-	fails_with(cframe(http1.ws_ping, false, []u8{}), 1002)
-	fails_with(cframe(http1.ws_ping, true, []u8{len: 126}), 1002)
-	fails_with(cframe(0, true, 'x'), 1002)
-	mut two_starts := cframe(http1.ws_text, false, 'a')
-	append_cframe(mut two_starts, http1.ws_text, true, 'b')
-	fails_with(two_starts, 1002)
-	fails_with(cframe(http1.ws_close, true, [u8(3)]), 1002)
-	fails_with(cclose(1005), 1002)
-	fails_with(cclose(999), 1002)
-	fails_with(cframe(http1.ws_text, true, [u8(0xc3), 0x28]), 1007)
+	mut t := ProtocolErrorTest{}
+	t.start_frame(http1.ws_text, true, 'hi')
+	t.frame[1] &= 0x7f
+	t.fails_with(t.frame, 1002)
+	t.start_frame(http1.ws_text, true, 'hi')
+	t.frame[0] |= 0x40
+	t.fails_with(t.frame, 1002)
+	t.frame_fails_with(3, true, []u8{}, 1002)
+	t.frame_fails_with(0xb, true, []u8{}, 1002)
+	t.frame_fails_with(http1.ws_ping, false, []u8{}, 1002)
+	t.frame_fails_with(http1.ws_ping, true, []u8{len: 126}, 1002)
+	t.frame_fails_with(0, true, 'x', 1002)
+	t.start_frame(http1.ws_text, false, 'a')
+	append_cframe(mut t.frame, http1.ws_text, true, 'b')
+	t.fails_with(t.frame, 1002)
+	t.frame_fails_with(http1.ws_close, true, [u8(3)], 1002)
+	t.fails_with(cclose(1005), 1002)
+	t.fails_with(cclose(999), 1002)
+	t.frame_fails_with(http1.ws_text, true, [u8(0xc3), 0x28], 1007)
 	bad_reason := [u8(0x03), 0xe8, 0xff]
-	fails_with(cframe(http1.ws_close, true, bad_reason), 1007)
-	fails_with(ctext('y'.repeat(101)), 1009)
-	mut grown := cframe(http1.ws_binary, false, []u8{len: 60})
-	append_cframe(mut grown, 0, true, []u8{len: 41})
-	fails_with(grown, 1009)
+	t.frame_fails_with(http1.ws_close, true, bad_reason, 1007)
+	t.frame_fails_with(http1.ws_text, true, 'y'.repeat(101), 1009)
+	t.start_frame(http1.ws_binary, false, []u8{len: 60})
+	append_cframe(mut t.frame, 0, true, []u8{len: 41})
+	t.fails_with(t.frame, 1009)
 	// the size check comes from the header alone, before the payload arrives
-	mut w, mut c := fresh('/small')
-	mut header := []u8{cap: 14}
-	append_client_header(mut header, http1.ws_binary, true, 1 << 20)
-	feed(mut w, mut c, header)
-	assert c.close_after && c.ws_code == 1009
+	t.open_small()
+	append_client_header(mut t.conn.rbuf, http1.ws_binary, true, 1 << 20)
+	process_input(mut t.worker, mut t.conn)
+	assert t.conn.close_after && t.conn.ws_code == 1009
 }
 
 fn test_server_close_waits_for_the_client() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh_echo()
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'bye')
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'ignored')
 	process_input(mut w, mut c)
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].op == http1.ws_close && f[0].text()[2..] == 'done'
+	f := single_sframe(c.wbuf)
+	assert f.op == http1.ws_close && f.text()[2..] == 'done'
 	assert c.ws_closing && !c.close_after
 	unsafe {
 		c.wbuf.len = 0
@@ -1279,15 +1352,17 @@ fn test_server_close_waits_for_the_client() {
 
 fn test_open_close_params_and_subprotocol() {
 	mut seen := &Seen{}
-	mut w := new_worker(ws_router(mut seen), Options{ send_date: false }, 0)
+	mut r := ws_router()
+	r.add(.get, '/room/:room', [up(full_handler(mut seen))]) or { panic(err) }
+	mut w := new_worker(r, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	feed_request(mut w, mut c,
 		upgrade_req('/room/blue', 'Sec-WebSocket-Protocol: chat, v2.chat\r\n'))
 	assert response_view(c).contains('Sec-WebSocket-Protocol: v2.chat\r\n')
 	assert seen.opened == 1 && seen.room == 'blue'
 	// on_open's message follows the 101 in the same output
-	f := sframes(after_head(c.wbuf))
-	assert f.len == 1 && f[0].text() == 'hi blue'
+	f := single_sframe(after_head(c.wbuf))
+	assert f.text() == 'hi blue'
 	assert w.ws.protocol() == 'v2.chat'
 	unsafe {
 		c.wbuf.len = 0
@@ -1309,15 +1384,16 @@ fn test_open_close_params_and_subprotocol() {
 }
 
 fn test_bad_upgrades_are_refused() {
+	old_version := ws_upgrade.replace('Version: 13', 'Version: 8')
 	mut w := new_ws_worker(Options{ send_date: false })
 	mut c := new_conn()
 	cases := {
 		'GET /ws HTTP/1.1\r\nHost: x\r\n\r\n':                                                                                                                       '426'
-		upgrade_req('/ws', '').replace('Version: 13', 'Version: 8'):                                                                                                 '426'
-		upgrade_req('/ws', '').replace(ws_test_key, 'short'):                                                                                                        '400'
-		upgrade_req('/ws', '').replace('keep-alive, Upgrade', 'keep-alive'):                                                                                         '400'
+		old_version:                                                                                                                                                 '426'
+		ws_upgrade.replace(ws_test_key, 'short'):                                                                                                                    '400'
+		ws_upgrade.replace('keep-alive, Upgrade', 'keep-alive'):                                                                                                     '400'
 		upgrade_req('/ws', 'Content-Length: 2\r\n') + 'ab':                                                                                                          '400'
-		upgrade_req('/ws', '').replace('HTTP/1.1', 'HTTP/1.0'):                                                                                                      '400'
+		ws_upgrade.replace('HTTP/1.1', 'HTTP/1.0'):                                                                                                                  '400'
 		'GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade, close\r\nSec-WebSocket-Key: ${ws_test_key}\r\nSec-WebSocket-Version: 13\r\n\r\n': '400'
 	}
 	for raw, code in cases {
@@ -1335,7 +1411,7 @@ fn test_bad_upgrades_are_refused() {
 		c.wbuf.len = 0
 	}
 	c.reset(3)
-	feed_request(mut w, mut c, upgrade_req('/ws', '').replace('Version: 13', 'Version: 8'))
+	feed_request(mut w, mut c, old_version)
 	assert response_view(c).contains('Sec-WebSocket-Version: 13\r\n')
 }
 
@@ -1345,14 +1421,14 @@ fn test_backpressure_pauses_reading_frames() {
 		max_pending: 100
 	})
 	mut c := new_conn()
-	feed_request(mut w, mut c, upgrade_req('/ws', ''))
+	feed_request(mut w, mut c, ws_upgrade)
 	unsafe {
 		c.wbuf.len = 0
 	}
 	b := ctext('0123456789').repeat(20)
 	unsafe { c.rbuf.push_many(b.data, b.len) }
 	w.process(mut c)
-	first := sframes(c.wbuf).len
+	first := count_sframes(c.wbuf)
 	assert first > 0 && first < 20
 	mut total := first
 	for total < 20 {
@@ -1360,13 +1436,13 @@ fn test_backpressure_pauses_reading_frames() {
 			c.wbuf.len = 0
 		}
 		w.process(mut c)
-		total += sframes(c.wbuf).len
+		total += count_sframes(c.wbuf)
 	}
 	assert total == 20 && c.rbuf.len == 0
 }
 
 fn test_echo_allocates_nothing() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh_echo()
 	mut b := []u8{cap: 3 * 14 + 11 + 300 + 1}
 	append_cframe(mut b, http1.ws_text, true, 'hello there')
 	append_cframe(mut b, http1.ws_binary, true, []u8{len: 300})
@@ -1401,15 +1477,11 @@ fn joined(mut w Worker, fd int, mut conns []&Conn) &Conn {
 	w.gen++
 	c.gen = w.gen
 	conns[fd] = c
-	feed_request(mut w, mut c, upgrade_req('/chat', ''))
+	feed_request(mut w, mut c, chat_upgrade)
 	unsafe {
 		c.wbuf.len = 0
 	}
 	return c
-}
-
-fn texts(c &Conn) []string {
-	return sframes(c.wbuf).map(it.data.bytestr())
 }
 
 fn clear_out(cs []&Conn) {
@@ -1450,41 +1522,44 @@ fn test_publish_subscribe_and_direct_send() {
 	mut a := joined(mut w, 3, mut conns)
 	mut b := joined(mut w, 4, mut conns)
 	mut c := joined(mut w, 5, mut conns)
-	feed(mut w, mut a, ctext('sub:room'))
-	feed(mut w, mut b, ctext('sub:room'))
-	feed(mut w, mut b, ctext('sub:room')) // twice is once
+	clients := [a, b, c]
+	subscribe := ctext('sub:room')
+	feed(mut w, mut a, subscribe)
+	feed(mut w, mut b, subscribe)
+	feed(mut w, mut b, subscribe) // twice is once
 	assert topic_size(w, 'room') == 2 && b.subs.len == 1
-	clear_out([a, b, c])
-	feed(mut w, mut a, ctext('pub:room:hello'))
+	clear_out(clients)
+	feed_frame(mut w, mut a, http1.ws_text, true, 'pub:room:hello')
 	assert a.wbuf.len == 0 // nothing until the inbox is drained
 	touched := deliver_all(mut w, mut h, mut conns)
-	assert texts(b) == ['hello'] && texts(a).len == 0 && texts(c).len == 0
+	assert single_sframe(b.wbuf).text() == 'hello' && a.wbuf.len == 0 && c.wbuf.len == 0
 	assert touched.len == 1 && voidptr(touched[0]) == voidptr(b)
 	// from outside a callback every subscriber gets it, the publisher too
-	clear_out([a, b, c])
+	clear_out(clients)
 	h.post(http1.ws_post('room', http1.WsId{}, http1.WsId{}, http1.ws_binary, c'x', 1))
 	h.post(http1.ws_post('nobody', http1.WsId{}, http1.WsId{}, http1.ws_text, c'y', 1))
 	deliver_all(mut w, mut h, mut conns)
-	assert sframes(a.wbuf)[0].op == http1.ws_binary && texts(a) == ['x'] && texts(b) == ['x']
-	assert texts(c).len == 0
+	binary_frame := single_sframe(a.wbuf)
+	assert binary_frame.op == http1.ws_binary && binary_frame.text() == 'x' && single_sframe(b.wbuf).text() == 'x'
+	assert c.wbuf.len == 0
 	// direct send by id; a stale id (the connection was replaced) is dropped
-	clear_out([a, b, c])
-	feed(mut w, mut c, ctext('id'))
-	parts := texts(c)[0].split(' ')
+	clear_out(clients)
+	feed_frame(mut w, mut c, http1.ws_text, true, 'id')
+	parts := single_sframe(c.wbuf).text().split(' ')
 	id := http1.WsId{
 		worker: parts[0].int()
 		fd:     parts[1].int()
 		gen:    u32(parts[2].int())
 	}
 	assert id.fd == 5 && id.gen == c.gen
-	clear_out([c])
+	c.wbuf.clear()
 	h.post(http1.ws_post('', id, http1.WsId{}, http1.ws_text, c'dm', 2))
 	h.post(http1.ws_post('', http1.WsId{ fd: 5, gen: c.gen + 100 }, http1.WsId{}, http1.ws_text,
 		c'stale', 5))
 	deliver_all(mut w, mut h, mut conns)
-	assert texts(c) == ['dm']
+	assert single_sframe(c.wbuf).text() == 'dm'
 	// unsubscribe and close leave the topic, the last one out removes it
-	feed(mut w, mut b, ctext('unsub:room'))
+	feed_frame(mut w, mut b, http1.ws_text, true, 'unsub:room')
 	assert topic_size(w, 'room') == 1 && b.subs.len == 0
 	w.ws_end(mut a)
 	assert 'room' !in w.topics && a.subs.len == 0
@@ -1499,7 +1574,7 @@ fn test_publish_to_a_slow_client_closes_it() {
 	w.hub = h
 	mut conns := unsafe { []&Conn{len: 16} }
 	mut a := joined(mut w, 3, mut conns)
-	feed(mut w, mut a, ctext('sub:t'))
+	feed_frame(mut w, mut a, http1.ws_text, true, 'sub:t')
 	for _ in 0 .. 50 {
 		h.post(http1.ws_post('t', http1.WsId{}, http1.WsId{}, http1.ws_text, c'0123456789', 10))
 	}
@@ -1563,13 +1638,8 @@ fn upgrade(mut w Worker, mut c Conn, request []u8) {
 
 const fuzz_mask = [u8(0x5a), 0x01, 0xc3, 0x7e]
 
-fn fuzz_frame[T](op u8, fin bool, payload T) []u8 {
-	mut out := []u8{cap: 14 + payload.len}
-	append_fuzz_frame(mut out, op, fin, payload)
-	return out
-}
-
-fn append_fuzz_frame[T](mut out []u8, op u8, fin bool, payload T) {
+// Return the end offset so a seed can span several frames.
+fn append_fuzz_frame(mut out []u8, op u8, fin bool, payload string) int {
 	n := payload.len
 	out << u8((if fin { 0x80 } else { 0 }) | op)
 	if n < 126 {
@@ -1588,6 +1658,7 @@ fn append_fuzz_frame[T](mut out []u8, op u8, fin bool, payload T) {
 	for i, b in payload {
 		out << b ^ fuzz_mask[i & 3]
 	}
+	return out.len
 }
 
 // frame_size is the length of the frame at the start of b, 0 when its header is not
@@ -1613,9 +1684,12 @@ fn frame_size(b []u8) u64 {
 	return 14 + m
 }
 
-// server_frames checks that b is whole, unmasked server frames and reuses out.
-fn server_frames(b []u8, mut out []SFrameF) {
-	out.clear()
+// Check each server frame in place. A closing connection must end with exactly one Close.
+fn check_server_frames(c &Conn, input []u8) {
+	b := c.wbuf
+	mut closes := 0
+	mut close_start := 0
+	mut close_end := 0
 	mut i := 0
 	for i < b.len {
 		assert b.len - i >= 2, b.hex()
@@ -1635,17 +1709,25 @@ fn server_frames(b []u8, mut out []SFrameF) {
 			h = 10
 		}
 		assert u64(b.len - i - h) >= n, 'truncated server frame'
-		out << SFrameF{
-			op:   b[i] & 0x0f
-			data: b[i + h..i + h + int(n)]
+		op := b[i] & 0x0f
+		i += h
+		if !c.close_after {
+			assert op in [http1.ws_text, http1.ws_binary, http1.ws_pong], input.hex()
+		} else if op == http1.ws_close {
+			closes++
+			close_start = i
+			close_end = i + int(n)
 		}
-		i += h + int(n)
+		i += int(n)
 	}
-}
-
-struct SFrameF {
-	op   u8
-	data []u8
+	if c.close_after {
+		assert closes == 1 && close_end == b.len, input.hex()
+		if close_end - close_start >= 2 {
+			code := int(u16(b[close_start]) << 8 | u16(b[close_start + 1]))
+			assert code == c.ws_code, input.hex()
+			assert http1.ws_valid_close_code(code), input.hex()
+		}
+	}
 }
 
 const ws_fuzz_tokens = [[u8(0x81)], [u8(0x82)], [u8(0x80)], [u8(0x01)], [u8(0x88)], [u8(0x89)],
@@ -1654,24 +1736,27 @@ const ws_fuzz_tokens = [[u8(0x81)], [u8(0x82)], [u8(0x80)], [u8(0x01)], [u8(0x88
 	[u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]]
 
 fn ws_fuzz_seeds() [][]u8 {
-	mut seeds := [][]u8{}
-	seeds << fuzz_frame(http1.ws_text, true, 'hello')
-	seeds << fuzz_frame(http1.ws_binary, true, [u8(0), 1, 2, 0xff])
-	seeds << fuzz_frame(http1.ws_text, true, 'caf\xc3\xa9 \xf0\x9f\x98\x80')
-	seeds << fuzz_frame(http1.ws_text, true, []u8{len: 200, init: `a`})
-	// Each short masked frame has a six-byte header.
-	mut frag := []u8{cap: 3 * 6 + 3 + 1 + 2}
-	append_fuzz_frame(mut frag, http1.ws_text, false, 'hel')
-	append_fuzz_frame(mut frag, http1.ws_ping, true, 'p')
-	append_fuzz_frame(mut frag, 0, true, 'lo')
-	seeds << frag
-	seeds << fuzz_frame(http1.ws_ping, true, 'ping')
-	seeds << fuzz_frame(http1.ws_pong, true, []u8{})
-	seeds << fuzz_frame(http1.ws_close, true, [u8(0x03), 0xe8, `o`, `k`])
-	mut two := []u8{cap: 2 * (6 + 1)}
-	append_fuzz_frame(mut two, http1.ws_text, true, 'a')
-	append_fuzz_frame(mut two, http1.ws_binary, true, 'b')
-	seeds << two
+	mut data := []u8{cap: 320}
+	mut ends := []int{cap: 9}
+	ends << append_fuzz_frame(mut data, http1.ws_text, true, 'hello')
+	ends << append_fuzz_frame(mut data, http1.ws_binary, true, '\x00\x01\x02\xff')
+	ends << append_fuzz_frame(mut data, http1.ws_text, true, 'caf\xc3\xa9 \xf0\x9f\x98\x80')
+	ends << append_fuzz_frame(mut data, http1.ws_text, true, 'a'.repeat(200))
+	append_fuzz_frame(mut data, http1.ws_text, false, 'hel')
+	append_fuzz_frame(mut data, http1.ws_ping, true, 'p')
+	ends << append_fuzz_frame(mut data, 0, true, 'lo')
+	ends << append_fuzz_frame(mut data, http1.ws_ping, true, 'ping')
+	ends << append_fuzz_frame(mut data, http1.ws_pong, true, '')
+	ends << append_fuzz_frame(mut data, http1.ws_close, true, '\x03\xe8ok')
+	append_fuzz_frame(mut data, http1.ws_text, true, 'a')
+	ends << append_fuzz_frame(mut data, http1.ws_binary, true, 'b')
+	// Take the read-only slices after the buffer has finished growing.
+	mut seeds := [][]u8{cap: ends.len}
+	mut start := 0
+	for end in ends {
+		seeds << data[start..end]
+		start = end
+	}
 	return seeds
 }
 
@@ -1716,9 +1801,8 @@ fn test_fuzz_ws_frames() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
 	rand.seed([u32(0x5eed), 0x4])
 	seeds := ws_fuzz_seeds()
-	requests := [fuzz_upgrade_request('/ws'), fuzz_upgrade_request('/small')]
-	mut b := []u8{}
-	mut frames := []SFrameF{}
+	requests := [fuzz_upgrade_request('/ws'), fuzz_upgrade_request('/small')]!
+	mut b := []u8{cap: 256}
 	mut w := fuzz_worker()
 	mut c := new_conn()
 	for _ in 0 .. iters {
@@ -1731,22 +1815,11 @@ fn test_fuzz_ws_frames() {
 		mut at := 0
 		for at < b.len && !c.close_after {
 			step := 1 + (rand.intn(b.len - at) or { 0 })
-			fuzz_feed(mut w, mut c, b[at..at + step])
+			fuzz_feed(mut w, mut c, http1.view(b, at, step))
 			at += step
 		}
-		server_frames(c.wbuf, mut frames)
-		if c.close_after {
-			assert frames.count(it.op == http1.ws_close) == 1 && frames.last().op == http1.ws_close, b.hex()
-			cl := frames.last().data
-			if cl.len >= 2 {
-				code := int(u16(cl[0]) << 8 | u16(cl[1]))
-				assert code == c.ws_code, b.hex()
-				assert http1.ws_valid_close_code(code), b.hex()
-			}
-		} else {
-			for f in frames {
-				assert f.op in [http1.ws_text, http1.ws_binary, http1.ws_pong], b.hex()
-			}
+		check_server_frames(c, b)
+		if !c.close_after {
 			size := frame_size(c.rbuf)
 			assert size == 0 || size > u64(c.rbuf.len), b.hex()
 		}

@@ -21,9 +21,7 @@ fn test_literal_range_loop_generation() ! {
 
 fn test_literal_range_loop_unsupported_forms_fail_closed() {
 	cases := [
-		'fn f(n int) { mut end := n; for i in 0 .. end { end -= 1; assert i >= 0 } }',
 		'fn f() { for i in 0 .. 65 { assert i >= 0 } }',
-		'fn f(mut values []int) { for item in values { assert item == 0 } }',
 		'fn f(n u32) { for i in 0 .. n { assert i >= 0 } }',
 		'fn f() { for i in 0 .. 0 { defer { assert false } } }',
 		'fn f() { for i in 0 .. 8 { for j in 0 .. 8 { assert i == j } } }',
@@ -302,5 +300,104 @@ fn test_expanded_loop_control_and_coverage_solver_when_available() ! {
 			assert total == 3
 		}', bits)!
 		assert check(bad.obligations.last(), config)!.status == .disproved
+	}
+}
+
+fn test_loops_over_mutable_arrays_read_the_current_array() ! {
+	// V reads the array again on every iteration, so element writes and a
+	// reassignment of the same length are visible to later iterations.
+	program := generate('mutable_loop.v', 'fn f(mut values []int) {
+	for item in values {
+		assert item == 0
+	}
+}
+fn g() {
+	mut a := [1, 2, 3]
+	mut s := 0
+	for x in a {
+		if x == 1 {
+			a[1] = 50
+		}
+		s += x
+	}
+	assert s == 54
+}
+', 64)!
+	assert program.functions == 2
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 5000
+	}
+	f_goals := program.obligations.filter(it.function_name == 'f' && it.description.starts_with('assertion'))
+	assert f_goals.any(check(it, config)!.status == .disproved)
+	for goal in program.obligations.filter(it.function_name == 'g' && it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status == .proved
+	}
+}
+
+fn test_range_bounds_that_change_are_read_on_every_iteration() ! {
+	// Like V, `for i in 0 .. end` reads a variable bound again before every
+	// iteration: after `end = 1` the loop stops.
+	program := generate('dynamic_range.v', 'fn f() {
+	mut end := 3
+	mut c := 0
+	for i in 0 .. end {
+		end = 1
+		c++
+	}
+	assert c == 1
+}
+', 64)!
+	assert program.functions == 1
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	config := SolverConfig{
+		kind:       .z3
+		executable: solver
+		timeout_ms: 5000
+	}
+	for goal in program.obligations.filter(it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status == .proved
+	}
+}
+
+fn test_range_bounds_that_v_stores_are_evaluated_once() ! {
+	// V stores a bound such as `n - 1` or `a.len - 1` in a temporary before
+	// the loop, so changes in the body do not change the iteration count.
+	program := generate('stored_range.v', 'fn f() {
+	mut n := 3
+	mut count := 0
+	for _ in 0 .. n - 1 {
+		n = 10
+		count++
+	}
+	assert count == 2
+}
+fn g() {
+	mut a := [1, 2, 3]
+	mut count := 0
+	for _ in 0 .. a.len - 1 {
+		if a.len < 6 {
+			a << 0
+		}
+		count++
+	}
+	assert count == 2
+}
+', 64)!
+	assert program.functions == 2
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	config := SolverConfig{
+		kind:       .z3
+		executable: solver
+		timeout_ms: 5000
+	}
+	for goal in program.obligations.filter(it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status == .proved, goal.description
 	}
 }

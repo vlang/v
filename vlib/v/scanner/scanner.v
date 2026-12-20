@@ -516,8 +516,9 @@ pub fn (mut s Scanner) scan() token.Token {
 			&& s.lifetime_name_starts(s.lifetime_after(s.offset)) {
 			s.member_depth = -1
 		}
+		// `module` and `type` end a line only as identifiers (`owner := module`).
 		if tok in [.key_break, .key_continue, .key_nil, .key_none, .key_return, .key_false, .key_true,
-			.name]
+			.name, .key_module, .key_type]
 			|| (follows_dot && tok.is_keyword()) {
 			s.insert_semi = true
 		}

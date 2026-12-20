@@ -218,3 +218,64 @@ fn test_private_key_roundtrip() {
 		assert sk.equal(&sk2), 'roundtripped private key not equal for ${kind}'
 	}
 }
+
+fn has_nonzero_bytes(buf []u8) bool {
+	for b in buf {
+		if b != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+fn has_nonzero_ntt(elems []NttElement) bool {
+	for poly in elems {
+		for coeff in poly {
+			if coeff != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn test_private_key_zeroize() ! {
+	for kind in [Kind.ml_dsa_44, .ml_dsa_65, .ml_dsa_87] {
+		seed := []u8{len: 32, init: u8(index + 1)}
+		mut sk := PrivateKey.from_seed(seed, kind)!
+		msg := 'zeroize test'.bytes()
+		sig := sk.sign(msg, deterministic: true)!
+
+		// Also test keys constructed via from_bytes.
+		mut sk_from_bytes := PrivateKey.from_bytes(sk.bytes(), kind)!
+
+		assert has_nonzero_bytes(sk.seed[..])
+		assert has_nonzero_bytes(sk.k[..])
+		assert has_nonzero_ntt(sk.s1)
+		assert has_nonzero_ntt(sk.s2)
+		assert has_nonzero_ntt(sk.t0)
+
+		sk.zeroize()
+
+		assert !has_nonzero_bytes(sk.seed[..]), 'seed not zeroed for ${kind}'
+		assert !has_nonzero_bytes(sk.k[..]), 'k not zeroed for ${kind}'
+		assert !has_nonzero_ntt(sk.s1), 's1 not zeroed for ${kind}'
+		assert !has_nonzero_ntt(sk.s2), 's2 not zeroed for ${kind}'
+		assert !has_nonzero_ntt(sk.t0), 't0 not zeroed for ${kind}'
+
+		// Public key remains valid for verifying prior signatures, and zeroize is idempotent.
+		assert sk.public_key().verify(msg, sig)!
+		sk.zeroize()
+
+		sk_from_bytes.zeroize()
+		assert !has_nonzero_bytes(sk_from_bytes.seed[..])
+		assert !has_nonzero_bytes(sk_from_bytes.k[..])
+		assert !has_nonzero_ntt(sk_from_bytes.s1)
+		assert !has_nonzero_ntt(sk_from_bytes.s2)
+		assert !has_nonzero_ntt(sk_from_bytes.t0)
+	}
+
+	// Zero-value key with empty slices must not panic.
+	mut empty := PrivateKey{}
+	empty.zeroize()
+}

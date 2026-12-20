@@ -159,6 +159,18 @@ fn test_if_multiple_flags_get_set() {
 	assert assert_flags_called
 }
 
+fn test_flag_value_keeps_equals_signs_after_the_first_one() {
+	mut cmd := cli.Command{
+		name: 'command'
+	}
+	cmd.add_flag(cli.Flag{
+		flag: .string
+		name: 'name'
+	})
+	cmd.parse(['command', '-name=a=b'])
+	assert cmd.flags.get_string('name')! == 'a=b'
+}
+
 fn test_if_required_flags_get_set() {
 	assert_flags_called = false
 	mut cmd := cli.Command{

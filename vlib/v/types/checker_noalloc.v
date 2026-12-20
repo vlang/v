@@ -362,6 +362,23 @@ fn (s &NoAllocScan) type_name(id flat.NodeId, parameters map[string]u32) u32 {
 	if node.kind in [.struct_init, .cast_expr] && node.source_value_id() != 0 {
 		return node.source_value_id()
 	}
+	// An operator expression the checker recorded no type for: a comparison or
+	// a logical operation is a bool, and any other operator has the type its
+	// two operands share, so `a * b + c` is known by `a * b`. A number literal
+	// takes the type of the other operand (`2 * m` is an `m`). Operands of
+	// two different types stay unknown.
+	if node.kind == .infix && node.children_count >= 2 {
+		if node.op in [.eq, .ne, .lt, .gt, .le, .ge, .logical_and, .logical_or] {
+			return flat.source_type_bool
+		}
+		left_id := s.tc.a.child(node, 0)
+		right_id := s.tc.a.child(node, 1)
+		left := s.type_name(left_id, parameters)
+		right := s.type_name(right_id, parameters)
+		if s.tc.a.node(left_id).kind in [.int_literal, .float_literal] { return right }
+		if s.tc.a.node(right_id).kind in [.int_literal, .float_literal] { return left }
+		return if left == right { left } else { flat.source_type_unknown }
+	}
 	if node.kind in [.paren, .prefix, .postfix] && node.children_count > 0 {
 		child_id := s.tc.a.child(node, 0)
 		if node.kind == .postfix && node.op == .not && s.tc.a.node(child_id).kind == .array_literal {

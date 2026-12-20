@@ -45,6 +45,7 @@ pub:
 	functions int
 	// selected_functions excludes callees loaded only as dependencies.
 	selected_functions int
+	requires_coverage  bool
 	obligations        []Obligation
 	skipped            []SkippedFunction
 }
@@ -102,6 +103,18 @@ struct Value {
 	enum_name string
 	// An opaque value keeps its declared type, which resolves its methods.
 	type_name string
+	// An opaque value declared as a pointer, such as `&u8` or `voidptr`. Its
+	// comparisons and arithmetic run no code.
+	pointer bool
+	// The declared type of a function-typed parameter, as `fn (int) bool`,
+	// through which calls are abstract calls.
+	fn_type string
+	// The builtin scalar type a `&T` pointer points to, such as `u8` for
+	// `s.str`; empty for other pointers.
+	pointee string
+	// The alias an array was declared with, such as `strings.Builder`, whose
+	// methods take the place of the builtin array methods.
+	alias_name string
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted     bool
 	element_type Scalar
@@ -138,50 +151,98 @@ mut:
 	enums           map[string]EnumInfo
 	// Type aliases by qualified name, to the target type as written.
 	aliases map[string]string
+	// The declaration of each alias; its target is resolved in that module.
+	alias_nodes map[string]flat.NodeId
+	// Every struct declaration that is not declared twice, by qualified name.
+	struct_nodes map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
 	// Locals whose memory an abstract call received, by address or buffer.
 	escaped         map[string]bool
 	escaped_headers map[string]bool
+	// Whether the function being checked can write memory shared with its
+	// caller, and that summary for every checked function.
+	current_writes_shared bool
+	writes_shared         map[string]bool
+	// Whether the function being checked calls code whose body is not seen,
+	// which can write through pointers kept by earlier calls, and whether a
+	// local of it escapes; both summaries for every checked function.
+	current_calls_unseen bool
+	calls_unseen         map[string]bool
+	escapes              map[string]bool
+	// Terms of call results that can share memory with escaped locals.
+	escaped_terms map[string]bool
+	// Every statement and call starts a new epoch: memory that the proof does
+	// not model can only change between epochs. Snapshots of unmodeled arrays
+	// are shared by all reads in one epoch.
+	memory_epoch int
+	// Set while translating an abstract call into `builtin`, which is trusted
+	// not to write string bytes.
+	unseen_builtin bool
+	// Type parameters of the generic function being checked, which never
+	// name a type.
+	current_generics []string
+	// Bare names of functions called without explicit type arguments.
+	inferred_calls map[string]bool
+	// Counts the writes and calls translated so far.
+	memory_writes  int
+	snapshots      map[string]Value
+	snapshot_roots map[string]bool
+	// The array that the innermost `for x in array` loop iterates.
+	loop_array_owner string
+	// The array whose `.len` bounds the innermost range loop being expanded.
+	loop_bound_owner string
 	// The enum that a `.member` expression resolves against, if any.
 	expected_enum    string
 	return_enum      string
 	signatures       map[string]Signature
 	abstract_targets map[string]bool
 	// Method calls whose receiver type is known only during translation.
-	abstract_methods     map[int]string
-	in_induction         bool
-	uses_floats          bool
-	uses_reals           bool
-	generic_types        map[string][]Scalar
-	interfaces           map[string]map[string]Scalar
-	in_value_branch      bool
-	uses_arrays          bool
-	constants            map[string]flat.NodeId
-	constant_scopes      map[string]map[string]flat.NodeId
-	constant_values      map[string]Value
-	constant_stack       []string
-	function_name        string
-	return_mode          string
-	return_type          Scalar
-	return_element       Scalar
-	return_fixed         int = -1
-	return_bindings      []ReturnBinding
-	return_record        string
-	inline_exit          InlineExit
-	inline_steps_left    int
-	inputs               []Input
-	definitions          []string
-	next_symbol          int
-	obligations          []Obligation
-	functions            map[string]Function
-	order                []string
-	dependencies         []string
-	ensures              []flat.NodeId
-	entry_bindings       map[string]Binding
-	in_contract          bool
-	assume_safety        bool
-	range_steps_left     int
+	abstract_methods map[int]string
+	in_induction     bool
+	uses_floats      bool
+	uses_reals       bool
+	generic_types    map[string][]Scalar
+	interfaces       map[string]map[string]Scalar
+	in_value_branch  bool
+	uses_arrays      bool
+	constants        map[string]flat.NodeId
+	constant_scopes  map[string]map[string]flat.NodeId
+	// `__global` declarations by module and name.
+	global_decls      map[string]map[string]flat.NodeId
+	constant_values   map[string]Value
+	constant_stack    []string
+	function_name     string
+	return_mode       string
+	return_type       Scalar
+	return_element    Scalar
+	return_fixed      int = -1
+	return_bindings   []ReturnBinding
+	return_record     string
+	inline_exit       InlineExit
+	inline_steps_left int
+	inputs            []Input
+	definitions       []string
+	next_symbol       int
+	obligations       []Obligation
+	functions         map[string]Function
+	order             []string
+	dependencies      []string
+	ensures           []flat.NodeId
+	entry_bindings    map[string]Binding
+	in_contract       bool
+	assume_safety     bool
+	range_steps_left  int
+	// Set for the next abstract call when its receiver, evaluated by the
+	// caller, can carry a pointer.
+	receiver_carries_pointers bool
+	// Set while an abstract call is destructured, as `a, b := f()`; the call
+	// leaves one fresh value per result in `abstract_outputs`.
+	abstract_outputs_wanted bool
+	// Locals checked with `x is T` in the current function, which V can
+	// smart-cast to a variant with methods of its own.
+	smart_cast_roots     map[string]bool
+	abstract_outputs     []Value
 	deferred             []DeferredBlock
 	in_defer             bool
 	validating_defer     bool
@@ -352,6 +413,9 @@ fn (g &Generator) node_source(node &flat.Node) (string, string) {
 }
 
 fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
+	if g.current_generics.len > 0 && type_names(name).any(it in g.current_generics) {
+		return g.failure(node, 'type parameters are not modeled')
+	}
 	return match name {
 		'bool' { Scalar.boolean }
 		'f32' { Scalar.float32 }
@@ -372,9 +436,9 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 		'void' { Scalar.void }
 		else {
 			if info := g.enum_info(node, name) { return info.base }
-			if target := g.alias_target(node, name) {
-				if target !in ['string'] && !target.starts_with('[') {
-					return g.scalar(node, target)
+			if target, context := g.alias_resolution(node, name) {
+				if target != 'string' && !target.starts_with('[') {
+					return g.scalar(g.a.node(context), target)
 				}
 			}
 			return g.failure(node, 'unsupported verification type `${name}`')
@@ -421,6 +485,11 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		return error('${g.file}: missing or invalid verification statement')
 	}
 	node := g.a.node(id)
+	// Only writes and calls change memory, so a guard such as
+	// `if b.buf.len < 1 { return }` and the next statement share an epoch.
+	defer {
+		if g.may_write(id) { g.memory_write() }
+	}
 	match node.kind {
 		.index_assign {
 			if g.assigns_map_element(node, state) {
@@ -570,7 +639,24 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	lhs := g.a.child_node(node, 0)
 	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
+		if g.writes_unmodeled_memory(g.a.child(node, 0), state) {
+			// `p.x += 1` would also need the arithmetic checks of the update.
+			if node.op != .assign {
+				return g.failure(node, 'compound assignments into unmodeled memory are unsupported')
+			}
+			g.unmodeled_write(node, mut state)!
+			return
+		}
 		g.assign_field(node, lhs, mut state)!
+		return
+	}
+	if lhs.kind == .ident && lhs.value == '_' && lhs.children_count == 0 && node.op == .assign {
+		// `_ = x` or `_ := f()` evaluates the value and drops it.
+		rhs := g.a.child(node, 1)
+		if _ := g.opaque_operand(rhs, state) {
+		} else {
+			g.expression(rhs, mut state)!
+		}
 		return
 	}
 	if lhs.kind != .ident || lhs.value == '_' {
@@ -812,6 +898,11 @@ fn (mut g Generator) destructure_named_call(node &flat.Node, count int, mut stat
 		if lhs.value == '_' { continue }
 		if lhs.value in state.bindings {
 			return g.failure(lhs, 'variable `${lhs.value}` is already declared')
+		}
+		// A dynamic array result can share its buffer with another result or
+		// a constant, like any call result that becomes mutable.
+		if (node.is_mut || lhs.is_mut) && value.typ == .array && value.fixed_length < 0 {
+			return g.failure(lhs, 'mutable array aliases are unsupported, use .clone()')
 		}
 		state.bindings[lhs.value] = Binding{
 			value:  value

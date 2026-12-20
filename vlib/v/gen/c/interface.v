@@ -1910,7 +1910,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 			g.writeln('\tif (i->_typ == ${id}) return ${g.interface_method_call_cname(call.method_name)}(${recv});')
 		}
 		if panic_on_default {
-			g.writeln('\tv_panic(_str_${sid});')
+			g.writeln('\tv_panic(_s${sid});')
 		}
 		g.writeln('\treturn (${ret_ct}){0};')
 		g.writeln('}')
@@ -2103,7 +2103,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 		}
 		g.gen_interface_dispatch_export_lookup(cn, method, ret_ct, storage_cn, sig_params,
 			arg_names)
-		g.writeln('\tv_panic(_str_${sid});')
+		g.writeln('\tv_panic(_s${sid});')
 	} else if ret_ct == 'void' {
 		g.writeln('\treturn;')
 	}
@@ -2771,6 +2771,17 @@ fn (mut g FlatGen) interface_pointer_str_expr(base_type types.Type, expr string,
 	if use_custom {
 		if custom := g.interface_custom_str_expr(base_type.source_type_id(), ptr_type, tmp) {
 			inner = custom
+		}
+	}
+	// A blank field can be an opaque handle placeholder. Restrict this
+	// fallback to pointees so a C value still prints its actual member.
+	if inner.len == 0 && clean_base is types.Struct
+		&& flat.source_type_query(clean_base.source_type_id()).has(.c_prefix) {
+		if fields := g.struct_fields_for_type(clean_base.source_type_id()) {
+			if fields.len == 1 && fields[0].name == '_' {
+				name := flat.source_type_name(clean_base.source_type_id()).all_after_last('.')
+				inner = g.interface_str_lit('${name}{}')
+			}
 		}
 	}
 	if inner.len == 0 {

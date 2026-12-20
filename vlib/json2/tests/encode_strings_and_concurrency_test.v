@@ -74,16 +74,27 @@ fn escaped_single_byte(b u8, escape_unicode bool) string {
 	}
 }
 
+const escape_modes = [false, true]!
+
 fn test_every_byte_at_scan_boundaries_and_short_tails() {
-	for escape_unicode in [false, true] {
-		for offset in 0 .. 17 {
-			prefix := 'a'.repeat(offset)
-			for tail in [0, 1, 2, 7, 8, 9, 15, 16, 17, 31] {
-				suffix := 'z'.repeat(tail)
-				for value in 0 .. 256 {
-					byte := u8(value)
-					text := prefix + [byte].bytestr() + suffix
-					expected := '"' + prefix + escaped_single_byte(byte, escape_unicode) + suffix + '"'
+	mut escaped := [2][256]string{}
+	for mode, escape_unicode in escape_modes {
+		for value in 0 .. 256 {
+			escaped[mode][value] = escaped_single_byte(u8(value), escape_unicode)
+		}
+	}
+	for offset in 0 .. 17 {
+		prefix := 'a'.repeat(offset)
+		quoted_prefix := '"' + prefix
+		for tail in [0, 1, 2, 7, 8, 9, 15, 16, 17, 31]! {
+			suffix := 'z'.repeat(tail)
+			quoted_suffix := suffix + '"'
+			mut bytes := (prefix + 'x' + suffix).bytes()
+			for value in 0 .. 256 {
+				bytes[offset] = u8(value)
+				text := bytes.bytestr()
+				for mode, escape_unicode in escape_modes {
+					expected := quoted_prefix + escaped[mode][value] + quoted_suffix
 					assert json2.encode(text, escape_unicode: escape_unicode) == expected, 'byte=${value}, offset=${offset}, tail=${tail}, escape_unicode=${escape_unicode}'
 				}
 			}
@@ -102,14 +113,15 @@ fn test_unicode_and_adjacent_escapes_across_word_boundaries() {
 }
 
 fn test_unaligned_strings_and_exact_allocation_ends() {
-	for offset in 0 .. 8 {
-		for length in 0 .. 97 {
+	for length in 0 .. 97 {
+		expected := '"' + 'x'.repeat(length) + '"'
+		for offset in 0 .. 8 {
 			// A trailing NUL is the only readable byte beyond the string's length.
 			mut storage := []u8{len: offset + length + 1, init: `x`}
 			storage[storage.len - 1] = 0
 			text := unsafe { (&storage[offset]).vstring_with_len(length) }
-			for escape_unicode in [false, true] {
-				assert json2.encode(text, escape_unicode: escape_unicode) == '"' + 'x'.repeat(length) + '"'
+			for escape_unicode in escape_modes {
+				assert json2.encode(text, escape_unicode: escape_unicode) == expected
 			}
 			unsafe { storage.free() }
 		}
