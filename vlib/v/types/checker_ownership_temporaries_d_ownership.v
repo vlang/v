@@ -912,6 +912,31 @@ fn (tc &TypeChecker) ownership_param_strings_map_clone(node flat.Node, callee fl
 		&& tc.ownership_fn_declared_in_builtin('string.clone')
 }
 
+// ownership_param_array_map_copies reports `p.f.map(expr)`, where `p.f` is an array
+// of the parameter and `expr` does not let `it` (an element of `p.f`) escape, such
+// as `p.f.map(T{it.name.clone()})`. The result is a new array, and its elements
+// share no storage with the parameter.
+fn (tc &TypeChecker) ownership_param_array_map_copies(node flat.Node, callee flat.Node, parameter string, param_type Type, depth int) bool {
+	if depth >= 16 || node.children_count != 2 || callee.kind != .selector || callee.value != 'map'
+		|| callee.children_count != 1 || parameter == 'it' {
+		return false
+	}
+	typ := tc.ownership_param_projection_type(tc.a.child(&callee, 0), parameter, param_type) or {
+		return false
+	}
+	clean := unalias_type(typ)
+	if clean !is Array {
+		return false
+	}
+	mapped := tc.ownership_unwrap_expr(tc.a.child(&node, 1))
+	mapped_kind := tc.a.node(mapped).kind
+	if mapped_kind in [.fn_literal, .lambda_expr, .ident] {
+		return false
+	}
+	return tc.ownership_param_does_not_escape(mapped, 'it', *(clean as Array).elem_type,
+		depth + 1) && tc.ownership_param_does_not_escape(mapped, parameter, param_type, depth + 1)
+}
+
 // ownership_param_for_in_reads_elements returns where the body of the loop
 // `for k, v in parameter` starts, when the loop only reads the elements of the
 // array or map parameter: each loop variable is a string or a value that owns
@@ -1080,7 +1105,8 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 				}
 			}
 		}
-		if tc.ownership_param_strings_map_clone(node, callee, parameter, param_type) {
+		if tc.ownership_param_strings_map_clone(node, callee, parameter, param_type)
+			|| tc.ownership_param_array_map_copies(node, callee, parameter, param_type, depth) {
 			return true
 		}
 		mut receiver := flat.empty_node
@@ -1449,12 +1475,48 @@ fn ownership_primitive_string_receiver(name string) bool {
 		'uint', 'f32', 'f64', 'rune', 'bool', 'int_literal', 'float_literal']
 }
 
+// ownership_literal_fields_allocate reports whether every owning value inside the
+// literal `id` is built by the literal itself: a string literal, an interpolation, a
+// concatenation, a call or a nested literal. A projection such as `xs[0].s` or `it.s`
+// names storage that another value still owns, so it does not qualify.
+fn (tc &TypeChecker) ownership_literal_fields_allocate(id flat.NodeId, depth int) bool {
+	if !tc.valid_node_id(id) || depth >= 48 { return false }
+	node := tc.a.node(id)
+	match node.kind {
+		.paren, .expr_stmt, .field_init {
+			return node.children_count == 1
+				&& tc.ownership_literal_fields_allocate(tc.a.child(node, 0), depth + 1)
+		}
+		.struct_init, .array_literal, .array_init, .map_init {
+			for i in 0 .. node.children_count {
+				if !tc.ownership_literal_fields_allocate(tc.a.child(node, i), depth + 1) {
+					return false
+				}
+			}
+			return true
+		}
+		.string_literal, .string_interp, .infix, .call, .none_expr, .nil_literal {
+			return true
+		}
+		else {
+			return !tc.ownership_type_requires_destruction(tc.resolve_type(id))
+		}
+	}
+}
+
 // ownership_mapped_value_is_fresh determines whether the result array needs a copy.
 pub fn (mut tc TypeChecker) ownership_mapped_value_is_fresh(id flat.NodeId, input u32) bool {
 	source := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(source) { return false }
 	node := tc.a.node(source)
 	if node.kind == .string_literal || (node.kind != .call && tc.ownership_checked_fresh_string(source)) {
+		return true
+	}
+	// A struct literal whose fields own new storage, such as `T{it.name.clone()}`, is
+	// fresh. A clone of it would only copy that storage again. A field that projects
+	// an existing value, such as `T{xs[0].s}`, still shares that value's storage.
+	if node.kind == .struct_init && tc.ownership_literal_fields_allocate(source, 0)
+		&& tc.ownership_independent_literal(source, tc.resolve_type(source).source_type_id()) {
 		return true
 	}
 	if node.kind != .call { return tc.ownership_expr_creates_owned_value(source) }
