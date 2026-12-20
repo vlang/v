@@ -4,8 +4,10 @@ module quic
 import crypto.ecdsa
 import crypto.sha256
 import encoding.base64
+import math.bits
 import net.mbedtls
 import crypto.x25519
+import time
 
 // A compact real P-256 leaf/root chain used to exercise certificate-signature
 // selection. The leaf is ECDSA-with-SHA256 signed by the root; the root is
@@ -765,6 +767,59 @@ fn test_server_handshake_rejects_duplicate_key_share_groups() {
 	assert false, 'expected an error for duplicate key-share groups'
 }
 
+// The client chooses how long both lists are. Looking every key share up in
+// the list of groups took hundreds of times as long as reading the two lists.
+fn test_server_handshake_reads_long_group_lists_in_linear_time() {
+	mut groups := []u16{cap: 16000}
+	mut shares := []u8{}
+	for i in 0 .. 16000 {
+		group := u16(0x4000 + i)
+		groups << group
+		if i < 6500 {
+			shares << [u8(group >> 8), u8(group), 0, 1, 1]
+		}
+	}
+	mut key_share_data := [u8(shares.len >> 8), u8(shares.len)]
+	key_share_data << shares
+	supported_groups := build_test_supported_groups_extension(groups)!
+	body := build_test_client_hello_body_with_group_extensions(QuicTransportParameters{
+		initial_source_connection_id: []u8{len: 8}
+	}, supported_groups, encode_extension(ext_key_share, key_share_data)!)!
+	msg := HandshakeMessage{
+		typ:  .client_hello
+		body: body
+	}
+	framed := encode_handshake_message(.client_hello, body)!
+	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
+	mut fastest_read := i64(max_i64)
+	mut fastest_start := i64(max_i64)
+	for _ in 0 .. 5 {
+		mut watch := time.new_stopwatch()
+		// The extension data follows a 2-byte type and a 2-byte length.
+		read_groups := parse_supported_groups_extension_client(supported_groups[4..].clone())!
+		read_shares := parse_key_share_extension_client(key_share_data)!
+		read_time := watch.elapsed().nanoseconds()
+		assert read_groups.len == 16000
+		assert read_shares.len == 6500
+		watch.restart()
+		mut refusal := ''
+		Tls13ServerHandshake.start(msg, framed, server_params) or { refusal = err.msg() }
+		start_time := watch.elapsed().nanoseconds()
+		// Every share passed the check.
+		assert refusal.contains('no supported group in supported_groups'), refusal
+		if read_time < fastest_read {
+			fastest_read = read_time
+		}
+		if start_time < fastest_start {
+			fastest_start = start_time
+		}
+	}
+	assert fastest_start < 30 * fastest_read, 'reading the lists: ${fastest_read} ns, start: ${fastest_start} ns'
+}
+
 fn test_server_handshake_rejects_alpn_mismatch() {
 	client_hello := build_client_hello(
 		random:               []u8{len: 32}
@@ -1295,5 +1350,61 @@ fn test_server_handshake_requests_x25519_when_the_client_lists_both_groups() {
 				assert retry.selected_group? == named_group_x25519, 'groups: ${groups}'
 			}
 		}
+	}
+}
+
+// server_handshake_test_crowded_groups returns the first `count` group numbers
+// that V's map hash puts into its lowest buckets.
+fn server_handshake_test_crowded_groups(count int) []u16 {
+	mut groups := []u16{}
+	for k in 0 .. 65536 {
+		hi1, lo1 := bits.mul_64(u64(k) ^ u64(0x2d358dccaa6c78a5), u64(0xa0761d6478bd642f))
+		hi2, lo2 := bits.mul_64(u64(0) ^ u64(0x8bb84b93962eacc9), u64(0xe7037ed1a0b428db))
+		if ((hi1 ^ lo1) ^ (hi2 ^ lo2)) & 0x3FE < 6 {
+			groups << u16(k)
+			if groups.len == count {
+				break
+			}
+		}
+	}
+	return groups
+}
+
+// The client picks every number in supported_groups. Round 1 of the
+// adversarial review (2026-12-19) found a list of them that failed the server.
+fn test_server_handshake_accepts_any_group_numbers_the_client_lists() {
+	mut groups := server_handshake_test_crowded_groups(405)
+	assert groups.len == 405
+	groups << named_group_secp256r1
+	framed := ServerHandshakeTestHello{
+		groups: groups
+		share:  server_handshake_test_p256_share()!
+	}.encode()!
+	msg, _ := parse_handshake_message(framed)!
+	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
+	mut h, flight := Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params)!
+	defer {
+		h.free()
+	}
+	assert flight.server_hello.len > 0
+}
+
+// Each group number has a bit of its own: 0, 0xffff and the numbers beside a
+// byte boundary neither collide nor leak into a neighbour.
+fn test_group_set_keeps_every_group_number_apart() {
+	members := [u16(0), 7, 8, 0x00ff, 0x0100, 0xfffe, 0xffff]
+	mut set := GroupSet{}
+	for group in members {
+		assert !set.has(group), '0x${group:04x} before add'
+		set.add(group)
+	}
+	for group in members {
+		assert set.has(group), '0x${group:04x} after add'
+	}
+	for group in [u16(1), 6, 9, 0x00fe, 0x0101, 0x8000, 0xfffd] {
+		assert !set.has(group), '0x${group:04x} was never added'
 	}
 }
