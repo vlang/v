@@ -56,6 +56,15 @@ fn read_pair(p &Params, i int) int {
  right := p.vals[(i + 1) & 7]
  return left.start + right.len
 }
+fn matches_slot(start int, i int) bool { return start == i }
+fn compact(mut p Params, i int) int {
+ item := p.vals[i & 7]
+ if !matches_slot(item.start, i) { return -1 }
+ p.vals[i & 7] = Slice{}
+ p.vals[0] = item
+ saved := Slice{item.start, item.len}
+ return p.vals[0].start + saved.len
+}
 fn read_field(p &Params, i int) int {
  if i >= 0 {
   item := &p.vals[i & 7]
@@ -69,6 +78,7 @@ fn params_by_ref(i int) int { p := Params{}; return read_params(&p, i) }
 fn params_by_copy(i int) int { mut p := Params{}; p.set(i); return read_copy(&p, i) }
 fn params_by_alias(i int) int { mut p := Params{}; p.set(i); return read_alias(&p, i) }
 fn params_by_pair(i int) int { mut p := Params{}; p.set(i); return read_pair(&p, i) }
+fn params_by_compaction(i int) int { mut p := Params{}; p.set(i); return compact(mut p, i) }
 fn params_by_field(i int) int { mut p := Params{}; p.set(i); return read_field(&p, i) }
 fn params_by_unsafe_ref(i int) int {
  p := Params{}
@@ -100,6 +110,7 @@ fn main() {
  assert params_by_alias(4) == 5
  assert params_by_pair(4) == 4
  assert params_by_field(5) == 5
+ assert params_by_compaction(6) == 7
  assert params_by_unsafe_ref(3) == 0
  assert params_by_method(3) == 1
  assert params_retained(7)[0].start == 7
@@ -112,7 +123,7 @@ fn main() {
 ')!
 	source, binary := build_fixed_array_borrow_fixture(root, [])!
 	for name in ['params_by_mut', 'params_by_ref', 'params_by_unsafe_ref', 'params_by_method',
-		'params_by_copy', 'params_by_alias', 'params_by_pair', 'params_by_field'] {
+		'params_by_copy', 'params_by_alias', 'params_by_pair', 'params_by_field', 'params_by_compaction'] {
 		body := fixed_array_borrow_body(source, name)
 		assert body.len > 0, name
 		assert !body.contains('memdup('), body

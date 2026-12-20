@@ -792,7 +792,16 @@ fn (mut t Transformer) record_fixed_array_element_local(node Node, param string)
 	if base.elem_type !is types.Struct { return false }
 	// Copying a borrowed element can invoke a handwritten clone that
 	// retains its receiver before the local's first scalar read.
-	if element == rhs && t.tc.ownership_expr_is_borrowed_projection(rhs) { return false }
+	if element == rhs {
+		if t.tc.ownership_expr_is_borrowed_projection(rhs) { return false }
+		// Copying a plain scalar record creates independent local storage.
+		// Even writing this copy back into another slot or passing it on
+		// cannot retain a reference to the original array.
+		fields := t.tc.struct_fields_for_type(base.elem_type.source_type_id())
+		if fields.len > 0 && fields.all(autofree_receiver_builtin_scalar(it.typ)) {
+			return true
+		}
+	}
 	mut memo := t.borrow_param_mentions
 	if lhs.value in memo.element_locals { return false }
 	memo.element_locals[lhs.value] = t.first_child(node)
