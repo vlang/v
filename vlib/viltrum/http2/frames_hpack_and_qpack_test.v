@@ -143,10 +143,6 @@ fn list(out []u8, fs Fields) []string {
 	return r
 }
 
-fn vectors(prefix string) []RfcVector {
-	return rfc_vectors.filter(it.id.starts_with(prefix))
-}
-
 // huffman is the Huffman coding of s, for building test blocks.
 fn huffman(s []u8) []u8 {
 	mut out := []u8{}
@@ -213,9 +209,12 @@ fn test_integers() {
 fn check_decode(mut d Decoder, prefix string) {
 	d.reset()
 	mut out := []u8{}
-	for v in vectors(prefix) {
+	mut fs := Fields{}
+	for v in rfc_vectors {
+		if !v.id.starts_with(prefix) {
+			continue
+		}
 		out.clear()
-		mut fs := Fields{}
 		assert d.decode(hex.decode(v.hex) or { panic(err) }, mut out, mut fs, 1 << 20) == hpack_ok, v.id
 		assert list(out, fs) == v.fields, v.id
 		assert d.t.size == v.size, v.id
@@ -224,7 +223,7 @@ fn check_decode(mut d Decoder, prefix string) {
 
 fn test_rfc_decode() {
 	mut d := new_decoder(default_table_size)
-	for id in ['C.2.1', 'C.2.2', 'C.2.3', 'C.2.4'] {
+	for id in ['C.2.1', 'C.2.2', 'C.2.3', 'C.2.4']! {
 		check_decode(mut d, id)
 	}
 	check_decode(mut d, 'C.3.') // requests
@@ -238,7 +237,10 @@ fn test_rfc_decode() {
 // compares the bytes. idx is how the RFC encodes the fields it does not index.
 fn check_encode(mut e Encoder, prefix string, idx Index) {
 	mut out := []u8{}
-	for v in vectors(prefix) {
+	for v in rfc_vectors {
+		if !v.id.starts_with(prefix) {
+			continue
+		}
 		out.clear()
 		e.begin(mut out)
 		for f in v.fields {
