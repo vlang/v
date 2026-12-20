@@ -662,6 +662,8 @@ reach, whatever V's mutability says: V lets a callee store an immutable array in
 field and write through it, and any callee can hand a pointer to C code.
 
 - A local array argument shares its buffer: its elements get fresh values, its length stays.
+  So does a string argument, whose bytes unseen code can write through `unsafe` or C; calls
+  into `builtin` are trusted not to write strings.
 - An address argument such as `&x`, `&s.field` or `&s.items[i]` is checked like a read, and
   the local behind it gets a fresh value; `&a` of a whole array also refreshes its length.
 - The target of a reference argument gets a fresh value, and so does every other reference
@@ -696,7 +698,8 @@ a fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a fre
 an opaque parameter of a checked callee accepts any value, such as `none`, after checking it.
 `a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a mutable local array
 fresh elements of the same length, and `a.sorted()` and `a.reverse()` return such an array;
-a comparison that can call code runs like an abstract call. An enum shorthand argument such
+a comparison that can call code runs like an abstract call, and a `sort_with_compare`
+comparator must be a named function. An enum shorthand argument such
 as `.not_found` takes the enum of the
 parameter, and `x in [a, b]` compares `x` with each element.
 
