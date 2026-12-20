@@ -26010,7 +26010,10 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('\th *= 0x8ebc6af09c88c6e3ull; h ^= h >> 32; h *= 0x589965cc75374cc3ull; h ^= h >> 29;')
 	g.writeln('\treturn h;')
 	g.writeln('}')
+	// Profiling also needs the signal wrapper in programs that do not import os.
+	g.writeln('#ifndef v_signal_with_handler_cast')
 	g.writeln('#define v_signal_with_handler_cast(sig, handler) signal((sig), ((void (*)(int))(handler)))')
+	g.writeln('#endif')
 	g.writeln('string string__clone(string a);')
 	g.writeln('void string__free(string* s);')
 	g.writeln('string string__plus(string s, string a);')
@@ -28071,10 +28074,6 @@ fn (mut g FlatGen) test_failure_helpers() {
 		g.writeln('\twhile (s[len] != 0) len++;')
 		g.writeln('\tbare_eprint((u8*)s, len);')
 		g.writeln('}')
-		g.writeln('static void v_eprintln_string(string s) {')
-		g.writeln('\tbare_eprint(s.str, (u64)s.len);')
-		g.writeln('\tbare_eprint((u8*)"\\n", 1);')
-		g.writeln('}')
 		g.writeln('')
 		return
 	}
@@ -28089,9 +28088,6 @@ fn (mut g FlatGen) test_failure_helpers() {
 	g.writeln('#define v_eprintf(...) do { fprintf(v_eprint_begin(), __VA_ARGS__); v_eprint_end(); } while (0)')
 	g.writeln('static void v_eprint_lit(const char* s) {')
 	g.writeln('\tv_eprintf("%s", s);')
-	g.writeln('}')
-	g.writeln('static void v_eprintln_string(string s) {')
-	g.writeln('\tv_eprintf("%.*s\\n", s.len, (char*)s.str);')
 	g.writeln('}')
 	g.writeln('')
 }
