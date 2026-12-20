@@ -10,6 +10,7 @@ const max_u64_uleb128 = [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf
 const set_address_4000 = [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
 const set_address_5000 = [u8(0), 9, 2, 0x00, 0x50, 0, 0, 0, 0, 0, 0]
 const end_sequence_bytes = [u8(0), 1, 1]
+const copy_and_end_sequence = [u8(1), 0, 1, 1]
 
 // Reserve space for the full unit. The caller fills in the unit length.
 fn v4_line_header(capacity int) []u8 {
@@ -202,12 +203,8 @@ fn v5_zero_based_fixture() []u8 {
 	mut b := v5_line_header(76)
 	b << v5_dirs_and_file_formats
 	b << u8(2)
-	b << 'a.c'.bytes()
-	b << u8(0)
-	b << u8(0)
-	b << 'b.c'.bytes()
-	b << u8(0)
-	b << u8(1)
+	b << 'a.c\x00\x00'.bytes()
+	b << 'b.c\x00\x01'.bytes()
 	program_start := b.len
 	b << set_address_4000
 	b << v5_two_file_rows
@@ -279,12 +276,8 @@ fn v5_two_file_header(capacity int) []u8 {
 	mut b := v5_line_header(capacity)
 	b << v5_dirs_and_file_formats
 	b << u8(2)
-	b << 'main.c'.bytes()
-	b << u8(0)
-	b << u8(0)
-	b << 'helper.h'.bytes()
-	b << u8(0)
-	b << u8(1)
+	b << 'main.c\x00\x00'.bytes()
+	b << 'helper.h\x00\x01'.bytes()
 	return b
 }
 
@@ -292,11 +285,9 @@ fn test_line_v5_initial_file_is_one() {
 	mut b := v5_two_file_header(94)
 	program_start := b.len
 	b << set_address_4000
-	b << u8(1)
-	b << end_sequence_bytes
+	b << copy_and_end_sequence
 	b << set_address_5000
-	b << u8(1)
-	b << end_sequence_bytes
+	b << copy_and_end_sequence
 	finish_v5_line_unit(mut b, program_start)
 	t := parse_line_table(b, 8, [], [])!
 	assert t.rows.len == 4
@@ -314,8 +305,7 @@ fn test_line_v5_huge_set_file_is_unknown() {
 	b << set_address_4000
 	b << u8(4)
 	b << max_u64_uleb128
-	b << u8(1)
-	b << end_sequence_bytes
+	b << copy_and_end_sequence
 	finish_v5_line_unit(mut b, program_start)
 	t := parse_line_table(b, 8, [], [])!
 	assert t.rows.len == 2
@@ -326,8 +316,7 @@ fn test_line_v5_huge_dir_index_is_unknown() {
 	mut b := v5_line_header(74)
 	b << v5_dirs_and_file_formats
 	b << u8(1)
-	b << 'a.c'.bytes()
-	b << u8(0)
+	b << 'a.c\x00'.bytes()
 	b << max_u64_uleb128
 	program_start := b.len
 	b << set_address_4000
@@ -342,6 +331,10 @@ fn test_line_v5_huge_dir_index_is_unknown() {
 // One inline directory path, then file formats for path, directory index and MD5.
 const v5_md5_formats = [u8(1), 1, 0x08, 1, `d`, `0`, 0, 3, 1, 0x08, 2, 0x0f, 5, 0x1e]
 
+const first_file_md5 = []u8{len: 16, init: u8(index)}
+
+const second_file_md5 = []u8{len: 16, init: u8(0xf0 + index)}
+
 // v5_md5_fixture is a v5 line table whose file entries carry a
 // DW_LNCT_MD5 column in DW_FORM_data16, as clang always emits.
 fn v5_md5_fixture() []u8 {
@@ -350,13 +343,9 @@ fn v5_md5_fixture() []u8 {
 	// two files, each with a 16-byte checksum
 	b << u8(2)
 	b << 'a.c\x00\x00'.bytes()
-	for i in 0 .. 16 {
-		b << u8(i)
-	}
+	b << first_file_md5
 	b << 'b.h\x00\x00'.bytes()
-	for i in 0 .. 16 {
-		b << u8(0xf0 + i)
-	}
+	b << second_file_md5
 	program_start := b.len
 	b << set_address_4000
 	b << v5_two_file_rows
