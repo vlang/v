@@ -3,12 +3,13 @@ import os
 // A method with a value receiver that returns an array field returns a deep copy
 // of it. When the element type contains a type with its own free() but no
 // reference, or a clone() of its own, the caller frees the copy. When that free()
-// can reach a `&T` field, which the copy shares with the source, the caller must not
-// drop the copy.
+// can reach a `&T` field, which the copy shares with the source, or releases a
+// resource found through a handle that the copy shares, the caller must not drop the copy.
 const autofree_returned_field_copy_explicit_drop_source = "@[has_globals]
 module main
 
 __global ref_frees int
+__global handle_pool []&int
 
 struct Val {
 mut:
@@ -108,7 +109,44 @@ fn (o ClonedOp) columns() []ClonedCol {
 	return o.cols
 }
 
+// Handle has no reference, but its free() releases the resource that its id names,
+// which a copy shares with the source.
+struct Handle {
+	id int
+}
+
+@[unsafe]
+fn (mut h Handle) free() {
+	unsafe {
+		free(handle_pool[h.id])
+		handle_pool[h.id] = nil
+	}
+}
+
+struct HandleItem {
+	name string
+	h    Handle
+}
+
+struct HandleBox {
+	items []HandleItem
+}
+
+fn handle_count(b HandleBox) int {
+	items := b.items()
+	return items.len
+}
+
+fn (b HandleBox) items() []HandleItem {
+	return b.items
+}
+
 fn main() {
+	handle_pool << unsafe { &int(malloc(8)) }
+	unsafe {
+		*handle_pool[0] = 42
+	}
+	hb := HandleBox{[HandleItem{'h'.repeat(2), Handle{0}}]}
 	op := Op{[Col{'x'.repeat(3), Val{'y'.repeat(3)}}]}
 	target := &Target{'t'.repeat(2)}
 	rop := RefOp{[RefCol{'r'.repeat(2), RefVal{target}}]}
@@ -125,7 +163,13 @@ fn main() {
 	eprintln('BEGIN ref')
 	n += ref_count(rop)
 	eprintln('END ref')
-	assert n == 5
+	eprintln('BEGIN handle')
+	n += handle_count(hb)
+	eprintln('END handle')
+	assert n == 6
+	// The copy shares the handle, so its free() never releases the resource.
+	assert handle_pool[hb.items[0].h.id] != unsafe { nil }
+	assert unsafe { *handle_pool[hb.items[0].h.id] } == 42
 	assert op.cols[0].val.text == 'yyy'
 	assert rop.cols[0].val.target.text == 'tt'
 	assert cop.cols[0].val.target.text == 'uu'

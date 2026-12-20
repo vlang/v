@@ -2021,6 +2021,22 @@ fn (mut t Transformer) mark_owned_array_storage_value(value NodeId, typ_id u32) 
 	return owned
 }
 
+// owned_storage_option_payload_type returns the type C stores in the `value`
+// field of an option/result wrapper. An option whose base is an alias of
+// another option shares the inner option's C representation, so those alias
+// layers collapse before the payload is read.
+fn (t &Transformer) owned_storage_option_payload_type(typ_id u32) u32 {
+	mut payload := t.comptime_normalize_type_alias_chain(t.optional_base_type(typ_id))
+	if has_shape(typ_id, .option_type) {
+		for has_shape(payload, .option_type) {
+			next := t.comptime_normalize_type_alias_chain(t.optional_base_type(payload))
+			if next == payload { break }
+			payload = next
+		}
+	}
+	return payload
+}
+
 fn (mut t Transformer) clone_owned_array_storage_value(value NodeId, typ_id u32, clone_owned_value bool) NodeId {
 	return t.clone_owned_array_storage_value_with_pointer_borrow(value, typ_id, clone_owned_value, false)
 }
@@ -2059,11 +2075,17 @@ fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value
 	}
 	name := t.new_temp('owned_array_escape')
 	t.pending_stmts << t.make_decl_assign_typed(name, value, typ_id)
+	// The alias keeps its source's element representation. A bound-method array
+	// stores receivers instead of function pointers, so a call through the alias
+	// still has to be lowered as a method call.
+	if info := t.bound_method_array_expr_info(value) {
+		t.bound_method_arrays[t.bound_method_array_key(name)] = info
+	}
 	bound := t.make_ident_typed(name, resolved_type)
 	if resolved_type_shape.has(.optional) {
 		// Acquire only the active payload. A retained failed Result also needs
 		// an independent error owner, without reading its absent array value.
-		payload_type := t.optional_base_type(resolved_type)
+		payload_type := t.owned_storage_option_payload_type(resolved_type)
 
 		payload := t.make_selector(bound, 'value', payload_type)
 		pending_start := t.pending_stmts.len

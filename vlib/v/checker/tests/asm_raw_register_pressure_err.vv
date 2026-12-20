@@ -1,0 +1,324 @@
+// Raw amd64 blocks whose operands and clobbers need more registers of a class than it has.
+// Each block is over a limit: 15 general-purpose registers, 7 in `R` (`rax`, `rbx`, `rcx`,
+// `rdx`, `rsi`, `rdi`, `rbp`) or 4 in `Q` (`rax`, `rbx`, `rcx`, `rdx`).
+fn outputs_16_general() u64 {
+	mut o := [16]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+		  [o4] "=r" (o[4]) [o5] "=r" (o[5]) [o6] "=r" (o[6]) [o7] "=r" (o[7])
+		  [o8] "=r" (o[8]) [o9] "=r" (o[9]) [o10] "=r" (o[10]) [o11] "=r" (o[11])
+		  [o12] "=r" (o[12]) [o13] "=r" (o[13]) [o14] "=r" (o[14]) [o15] "=q" (o[15])
+	}
+	return o[0]
+}
+
+fn outputs_14_and_two_clobbers() u64 {
+	mut o := [14]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+		  [o4] "=r" (o[4]) [o5] "=r" (o[5]) [o6] "=r" (o[6]) [o7] "=r" (o[7])
+		  [o8] "=r" (o[8]) [o9] "=r" (o[9]) [o10] "=r" (o[10]) [o11] "=r" (o[11])
+		  [o12] "=r" (o[12]) [o13] "=r" (o[13])
+		;
+		; rbx
+		  r12
+	}
+	return o[0]
+}
+
+fn outputs_5_in_q() u64 {
+	mut o := [5]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+	}
+	return o[0]
+}
+
+fn outputs_fixed_and_clobbers_in_q() u64 {
+	mut o := [3]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=a" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2])
+		;
+		; ebx
+		  cl
+	}
+	return o[0]
+}
+
+fn outputs_8_in_r() u64 {
+	mut o := [8]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=R" (o[0]) [o1] "=R" (o[1]) [o2] "=R" (o[2]) [o3] "=R" (o[3])
+		  [o4] "=R" (o[4]) [o5] "=R" (o[5]) [o6] "=R" (o[6]) [o7] "=R" (o[7])
+	}
+	return o[0]
+}
+
+fn outputs_mixed_in_r() u64 {
+	mut o := [7]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3])
+		  [o4] "=S" (o[4]) [o5] "=D" (o[5]) [o6] "=R" (o[6])
+		;
+		; rbp
+	}
+	return o[0]
+}
+
+fn inputs_16_distinct_literals() {
+	asm amd64 raw {
+		""
+		;
+		; [i0] "r" (100) [i1] "r" (101) [i2] "r" (102) [i3] "r" (103)
+		  [i4] "r" (104) [i5] "r" (105) [i6] "r" (106) [i7] "r" (107)
+		  [i8] "r" (108) [i9] "r" (109) [i10] "r" (110) [i11] "r" (111)
+		  [i12] "r" (112) [i13] "r" (113) [i14] "r" (114) [i15] "r" (0x73)
+	}
+}
+
+fn early_clobbers_and_literals() u64 {
+	mut o := [8]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=&r" (o[0]) [o1] "=&r" (o[1]) [o2] "=&r" (o[2]) [o3] "=&r" (o[3])
+		  [o4] "=&r" (o[4]) [o5] "=&r" (o[5]) [o6] "=&r" (o[6]) [o7] "=&r" (o[7])
+		; [i0] "r" (100) [i1] "r" (101) [i2] "r" (102) [i3] "r" (103)
+		  [i4] "r" (104) [i5] "r" (105) [i6] "r" (106) [i7] "r" (107)
+	}
+	return o[0]
+}
+
+fn early_clobbers_fixed_input_and_clobber_in_q(x u64) u64 {
+	mut o := [3]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=&Q" (o[0]) [o1] "=&Q" (o[1]) [o2] "=&Q" (o[2])
+		; [x] "a" (x)
+		; rbx
+	}
+	return o[0]
+}
+
+fn inputs_5_literals_in_q() {
+	asm amd64 raw {
+		""
+		;
+		; [i0] "Q" (1) [i1] "Q" (2) [i2] "Q" (3) [i3] "Q" (4) [i4] "Q" (5)
+	}
+}
+
+fn intel_outputs_16_general() u64 {
+	mut o := [16]u64{}
+	asm amd64 raw intel {
+		""
+		; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+		  [o4] "=r" (o[4]) [o5] "=r" (o[5]) [o6] "=r" (o[6]) [o7] "=r" (o[7])
+		  [o8] "=r" (o[8]) [o9] "=r" (o[9]) [o10] "=r" (o[10]) [o11] "=r" (o[11])
+		  [o12] "=r" (o[12]) [o13] "=r" (o[13]) [o14] "=r" (o[14]) [o15] "=r" (o[15])
+	}
+	return o[0]
+}
+
+// An operand without a constraint is emitted as `+r` (an output) or `r` (an input).
+fn outputs_16_without_constraints() u64 {
+	mut o := [16]u64{}
+	asm amd64 raw {
+		""
+		; (o[0]) (o[1]) (o[2]) (o[3]) (o[4]) (o[5]) (o[6]) (o[7])
+		  (o[8]) (o[9]) (o[10]) (o[11]) (o[12]) (o[13]) (o[14]) (o[15])
+	}
+	return o[0]
+}
+
+// The literals come after a variable input, so each operand reads its own expression.
+fn inputs_5_literals_in_q_after_a_variable(v u64) {
+	asm amd64 raw {
+		""
+		;
+		; [v] "r" (v) [i0] "Q" (1) [i1] "Q" (2) [i2] "Q" (3) [i3] "Q" (4) [i4] "Q" (5)
+	}
+}
+
+// Over the `Q` and the `R` limits: the smaller class is named.
+fn outputs_8_in_q() u64 {
+	mut o := [8]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3])
+		  [o4] "=Q" (o[4]) [o5] "=Q" (o[5]) [o6] "=Q" (o[6]) [o7] "=Q" (o[7])
+	}
+	return o[0]
+}
+
+// A constraint may be written without quotes; V emits it quoted.
+fn outputs_5_unquoted_in_q() u64 {
+	mut o := [5]u64{}
+	asm amd64 raw {
+		""
+		; [o0] =Q (o[0]) [o1] =Q (o[1]) [o2] =Q (o[2]) [o3] =Q (o[3]) [o4] =Q (o[4])
+	}
+	return o[0]
+}
+
+// A function in a constant's initializer is checked too.
+const in_a_constant = fn () u64 {
+	mut o := [5]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+	}
+	return o[0]
+}
+
+// A C compiler drops this block, as it is never reached, but the check reports it all the same.
+fn outputs_5_under_if_false() u64 {
+	mut o := [5]u64{}
+	if false {
+		asm amd64 raw {
+			""
+			; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+		}
+	}
+	return o[0]
+}
+
+// An optimizing C compiler drops this block, as no output is read; it is reported too.
+fn outputs_5_never_read() {
+	mut o := [5]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+	}
+}
+
+// A function that is never called is checked as well.
+fn outputs_5_never_called() u64 {
+	mut o := [5]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+	}
+	return o[0]
+}
+
+// Early-clobber in-out outputs are written before the input in `rax` is read, so they share nothing.
+fn early_in_outs_and_a_fixed_input(x u64) u64 {
+	mut o := [4]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "+&Q" (o[0]) [o1] "+&Q" (o[1]) [o2] "+&Q" (o[2]) [o3] "+&Q" (o[3])
+		; [x] "a" (x)
+	}
+	return o[0]
+}
+
+// The in-out output in `rax` and the inputs in `rbx` and `rcx` hold three registers at the start.
+fn fixed_in_out_fixed_inputs_and_early_clobbers(x u64) u64 {
+	mut y := x
+	mut o := [2]u64{}
+	asm amd64 raw {
+		""
+		; [y] "+a" (y) [o0] "=&Q" (o[0]) [o1] "=&Q" (o[1])
+		; [b] "b" (x) [c] "c" (x)
+	}
+	return y + o[0]
+}
+
+// The in-out output in `rax` may hold one of the literals, not two.
+fn fixed_in_out_and_5_literals() u64 {
+	mut y := u64(100)
+	asm amd64 raw {
+		""
+		; [y] "+a" (y)
+		; [i0] "Q" (100) [i1] "Q" (101) [i2] "Q" (102) [i3] "Q" (103) [i4] "Q" (104)
+	}
+	return y
+}
+
+// The memory output is not counted, but the literals after it still read their own expressions.
+fn inputs_5_literals_in_q_after_memory() u64 {
+	mut o := [1]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=m" (o[0])
+		; [i0] "Q" (100) [i1] "Q" (101) [i2] "Q" (102) [i3] "Q" (103) [i4] "Q" (104)
+	}
+	return o[0]
+}
+
+fn inputs_16_literals_without_constraints() {
+	asm amd64 raw {
+		""
+		;
+		; (100) (101) (102) (103) (104) (105) (106) (107)
+		  (108) (109) (110) (111) (112) (113) (114) (115)
+	}
+}
+
+fn outputs_5_in_x64_spelling() u64 {
+	mut o := [5]u64{}
+	asm x64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+	}
+	return o[0]
+}
+
+fn outputs_5_in_x86_64_spelling() u64 {
+	mut o := [5]u64{}
+	asm x86_64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+	}
+	return o[0]
+}
+
+// The clobbers are the third section, also when a section of labels follows.
+fn goto_outputs_and_clobbers_in_q() u64 {
+	mut o := [3]u64{}
+	asm goto amd64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2])
+		;
+		; rbx
+		  rcx
+		; done
+	}
+	done:
+	return o[0]
+}
+
+fn main() {
+	println(outputs_16_general())
+	println(outputs_14_and_two_clobbers())
+	println(outputs_5_in_q())
+	println(outputs_fixed_and_clobbers_in_q())
+	println(outputs_8_in_r())
+	println(outputs_mixed_in_r())
+	inputs_16_distinct_literals()
+	println(early_clobbers_and_literals())
+	println(early_clobbers_fixed_input_and_clobber_in_q(1))
+	inputs_5_literals_in_q()
+	println(intel_outputs_16_general())
+	println(outputs_16_without_constraints())
+	inputs_5_literals_in_q_after_a_variable(1)
+	println(early_in_outs_and_a_fixed_input(1))
+	println(fixed_in_out_fixed_inputs_and_early_clobbers(1))
+	println(fixed_in_out_and_5_literals())
+	println(inputs_5_literals_in_q_after_memory())
+	inputs_16_literals_without_constraints()
+	println(outputs_5_in_x64_spelling())
+	println(outputs_5_in_x86_64_spelling())
+	println(goto_outputs_and_clobbers_in_q())
+	println(outputs_8_in_q())
+	println(outputs_5_unquoted_in_q())
+	println(in_a_constant())
+	println(outputs_5_under_if_false())
+	outputs_5_never_read()
+}

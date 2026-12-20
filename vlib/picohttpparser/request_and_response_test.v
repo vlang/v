@@ -67,20 +67,28 @@ fn test_parse_request_keeps_every_header_in_order() {
 	assert r.headers[2].value == '7'
 }
 
+fn header_test_view(bytes []u8) string {
+	// Each nonempty buffer stays live and unchanged until the current case finishes.
+	return unsafe { tos(bytes.data, bytes.len) }
+}
+
 fn test_parse_request_rejected_header_name_characters() {
 	// Probe header-name separators byte by byte over the
 	// printable ASCII range 33..126, as the middle byte of the name "A<c>B".
 	// NOTE: `:` cannot be probed this way — it terminates the name, so
 	// `A:B: v` parses as the header `A` and is accepted either way.
 	empty := Request{}
-	mut rejected := []u8{}
+	prefix := 'GET / HTTP/1.1\r\nA'
+	mut request := (prefix + '?B:v\r\n\r\n').bytes()
+	mut rejected := []u8{cap: 16}
 	for c in u8(33) .. u8(127) {
 		if c == `:` {
 			continue
 		}
 		mut r := empty
 		mut ok := true
-		r.parse_request('GET / HTTP/1.1\r\nA${c:c}B:v\r\n\r\n') or { ok = false }
+		request[prefix.len] = c
+		r.parse_request(header_test_view(request)) or { ok = false }
 		if !ok {
 			rejected << c
 		}
@@ -95,7 +103,7 @@ fn test_parse_request_rejected_header_name_characters() {
 
 fn test_parse_request_accepts_ordinary_header_names() {
 	empty := Request{}
-	for name in ['Host', 'Content-Length', 'User-Agent', 'Accept-Encoding', 'X-Forwarded-For'] {
+	for name in ['Host', 'Content-Length', 'User-Agent', 'Accept-Encoding', 'X-Forwarded-For']! {
 		mut r := empty
 		n := r.parse_request('GET / HTTP/1.1\r\n${name}: v\r\n\r\n') or {
 			assert false, 'unexpected error for ${name}: ${err}'
@@ -144,9 +152,9 @@ fn test_header_name_accepts_http_token_characters() {
 		name[1] = c
 		request[prefix.len] = c
 		mut req := empty
-		assert req.parse_request(request.bytestr())! == request.len
+		assert req.parse_request(header_test_view(request))! == request.len
 		assert req.num_headers == 1
-		assert req.headers[0].name == name.bytestr()
+		assert req.headers[0].name == header_test_view(name)
 		assert req.headers[0].value == 'value'
 	}
 }
@@ -164,7 +172,7 @@ fn test_header_name_rejects_non_token_bytes() {
 		}
 		request[prefix.len] = c
 		mut req := empty
-		if _ := req.parse_request(request.bytestr()) {
+		if _ := req.parse_request(header_test_view(request)) {
 			assert false, 'accepted byte ${i} in a header name'
 		}
 	}
@@ -562,7 +570,7 @@ fn test_request_with_one_leading_crlf() {
 }
 
 fn test_incomplete_leading_crlf() {
-	for input in ['\r', '\r\n'] {
+	for input in ['\r', '\r\n']! {
 		mut req := Request{}
 		assert req.parse_request(input)! == -2
 	}
@@ -980,8 +988,8 @@ fn test_parse_request_allows_an_empty_header_value() {
 
 fn test_parse_request_reads_the_headers_after_an_empty_value() {
 	blank := Request{}
-	for empty in ['Accept:', 'Accept: ', 'Accept: \t '] {
-		for line_end in ['\r\n', '\n'] {
+	for empty in ['Accept:', 'Accept: ', 'Accept: \t ']! {
+		for line_end in ['\r\n', '\n']! {
 			head := ['POST / HTTP/1.1', empty, 'Host: example', 'Content-Length: 4', '', ''].join(line_end)
 			mut r := blank
 			n := r.parse_request(head + 'body') or {
@@ -1009,7 +1017,7 @@ fn test_parse_request_reads_consecutive_empty_values() {
 	}
 	assert n == head.len, 'ret ${n}'
 	assert r.num_headers == 3, 'num_headers ${r.num_headers}'
-	for i, name in ['A', 'B', 'C'] {
+	for i, name in ['A', 'B', 'C']! {
 		assert r.headers[i].name == name
 		assert r.headers[i].value == '', 'value "${r.headers[i].value}"'
 	}

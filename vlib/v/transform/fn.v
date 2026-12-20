@@ -1866,7 +1866,9 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 				continue
 			}
 		}
-		if converted := t.transform_mut_optional_pointer_address_call_arg(arg_id, param_type) {
+		if const_ref := t.transform_returned_struct_const_ref(id, arg_id, param_type) {
+			new_children << const_ref
+		} else if converted := t.transform_mut_optional_pointer_address_call_arg(arg_id, param_type) {
 			new_children << converted
 		} else if converted := t.transform_mut_optional_value_call_arg(arg_id, param_type) {
 			new_children << converted.value
@@ -3934,6 +3936,19 @@ fn (mut t Transformer) builtin_addr_expr(arg_id NodeId, arg_type_id u32) NodeId 
 		return t.make_prefix(.amp, t.stable_transformed_expr_for_reuse(arg_id, arg_type_id, 'addr'))
 	}
 	return t.make_prefix(.amp, arg_id)
+}
+
+// transform_returned_struct_const_ref takes the same address as an explicit &constant
+// when an implicit reference could be returned by the call.
+fn (mut t Transformer) transform_returned_struct_const_ref(call_id NodeId, arg_id NodeId, param_type u32) ?NodeId {
+	if !t.in_return_expr || !is_pointer_type(param_type) || isnil(t.tc) { return none }
+	const_type := t.raw_const_type_name_for_expr(arg_id) or { return none }
+	if !escape_type_is_struct_value(t.tc.parse_type(const_type)) { return none }
+	if t.normalize_type_alias(const_type) != t.normalize_type_alias(raw_base(param_type))
+		|| t.normalize_type_alias(t.node_type(call_id)) != t.normalize_type_alias(param_type) {
+		return none
+	}
+	return t.make_address(t.transform_expr(arg_id), param_type)
 }
 
 fn (mut t Transformer) transform_implicit_ref_arg(arg_id NodeId, param_type_id u32) ?NodeId {

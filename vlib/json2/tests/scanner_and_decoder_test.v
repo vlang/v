@@ -893,49 +893,49 @@ fn test_surrogate() {
 // unreadable. A head surrogate directly followed by a trail surrogate escape
 // still decodes as one code point (see test_surrogate).
 fn test_lone_surrogate_decodes_as_wtf8() {
-	assert json.decode[string](r'"\ud800"')!.hex() == 'eda080'
-	assert json.decode[string](r'"\ud83d"')!.hex() == 'eda0bd'
-	assert json.decode[string](r'"\udc00"')!.hex() == 'edb080'
-	assert json.decode[string](r'"\ude00"')!.hex() == 'edb880'
-	assert json.decode[string](r'"a\udc00b"')!.hex() == '61edb08062'
+	assert json.decode[string](r'"\ud800"')! == '\xed\xa0\x80'
+	assert json.decode[string](r'"\ud83d"')! == '\xed\xa0\xbd'
+	assert json.decode[string](r'"\udc00"')! == '\xed\xb0\x80'
+	assert json.decode[string](r'"\ude00"')! == '\xed\xb8\x80'
+	assert json.decode[string](r'"a\udc00b"')! == 'a\xed\xb0\x80b'
 	// A head surrogate only joins a trail surrogate escape directly after it;
 	// otherwise each half is kept on its own, like JavaScript engines do.
-	assert json.decode[string](r'"\ud83d\ud83d\ude00"')!.hex() == 'eda0bdf09f9880'
-	assert json.decode[string](r'"\ud83d\ude00\ude00"')!.hex() == 'f09f9880edb880'
-	assert json.decode[string](r'"\ud83d\n\n\n\n"')!.hex() == 'eda0bd0a0a0a0a'
-	assert json.decode[string](r'"\ud83dx\ude00"')!.hex() == 'eda0bd78edb880'
-	assert json.decode[string](r'"\ud83d\u0041"')!.hex() == 'eda0bd41'
+	assert json.decode[string](r'"\ud83d\ud83d\ude00"')! == '\xed\xa0\xbd😀'
+	assert json.decode[string](r'"\ud83d\ude00\ude00"')! == '😀\xed\xb8\x80'
+	assert json.decode[string](r'"\ud83d\n\n\n\n"')! == '\xed\xa0\xbd\n\n\n\n'
+	assert json.decode[string](r'"\ud83dx\ude00"')! == '\xed\xa0\xbdx\xed\xb8\x80'
+	assert json.decode[string](r'"\ud83d\u0041"')! == '\xed\xa0\xbdA'
 	// The report in #32389, via the generic value type.
 	value := json.decode[json.Any]('["\\ud800", "a\\udc00b"]')!
-	assert value.as_array().map(it.str().hex()) == ['eda080', '61edb08062']
+	assert value.as_array().map(it.str()) == ['\xed\xa0\x80', 'a\xed\xb0\x80b']
 }
 
 // A preserved WTF-8 surrogate must encode as `\uXXXX` in both default and
 // `escape_unicode` modes, so decode/encode/decode round-trips instead of
 // emitting invalid UTF-8 (default) or three U+FFFD (escaped).
 fn test_lone_surrogate_encode_roundtrip() {
+	combo := json.decode[string](r'"\ud83d\ud83d\ude00"')!
+	pair := json.decode[string](r'"\ud83d\ude00"')!
 	for escape_unicode in [false, true] {
 		// Lone units keep their lowercase escape in both modes.
 		for raw in [r'"\ud800"', r'"\udc00"', r'"a\udc00b"'] {
 			decoded := json.decode[string](raw)!
 			encoded := json.encode(decoded, escape_unicode: escape_unicode)
 			assert encoded == raw
-			assert json.decode[string](encoded)!.hex() == decoded.hex()
+			assert json.decode[string](encoded)! == decoded
 		}
 		// A lone head before a valid pair escapes on its own; the pair stays
 		// one code point (raw emoji by default, surrogate pair when escaped).
-		combo := json.decode[string](r'"\ud83d\ud83d\ude00"')!
-		assert combo.hex() == 'eda0bdf09f9880'
+		assert combo == '\xed\xa0\xbd😀'
 		encoded_combo := json.encode(combo, escape_unicode: escape_unicode)
 		if escape_unicode {
 			assert encoded_combo == r'"\ud83d\uD83D\ude00"'
 		} else {
 			assert encoded_combo == '"\\ud83d😀"'
 		}
-		assert json.decode[string](encoded_combo)!.hex() == combo.hex()
+		assert json.decode[string](encoded_combo)! == combo
 		// Valid-pair control: no lone unit, so default keeps raw UTF-8.
-		pair := json.decode[string](r'"\ud83d\ude00"')!
-		assert pair.hex() == 'f09f9880'
+		assert pair == '😀'
 		encoded_pair := json.encode(pair, escape_unicode: escape_unicode)
 		if escape_unicode {
 			assert encoded_pair == r'"\uD83D\ude00"'
@@ -947,7 +947,7 @@ fn test_lone_surrogate_encode_roundtrip() {
 		any_value := json.decode[json.Any](r'"\ud800"')!
 		encoded_any := json.encode(any_value, escape_unicode: escape_unicode)
 		assert encoded_any == r'"\ud800"'
-		assert json.decode[json.Any](encoded_any)!.str().hex() == 'eda080'
+		assert json.decode[json.Any](encoded_any)!.str() == '\xed\xa0\x80'
 		// Map keys go through the same string encoder, so they round-trip too.
 		key_map := json.decode[map[string]string](r'{"\ud800":"v","a\udc00b":"w","ok":"x"}')!
 		assert key_map.keys().len == 3

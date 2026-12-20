@@ -1117,9 +1117,32 @@ pub fn zip_folder(folder string, zip_file string, opt ZipFolderOptions) ! {
 		}
 	}
 	mut zip := open(zip_file, .no_compression, .write)!
+	// A directory is only omitted when nothing beneath it is archived, so it is
+	// collected from the parents of every archived file rather than from the
+	// filesystem alone (a directory can hold only empty subdirectories).
+	mut archived_dirs := map[string]bool{}
+	if opt.omit_empty_folders {
+		for file in files {
+			if os.is_dir(file) {
+				continue
+			}
+			mut dir := os.dir(file)
+			for dir.starts_with(path) {
+				archived_dirs[dir] = true
+				if dir == path {
+					break
+				}
+				parent := os.dir(dir)
+				if parent == dir {
+					break
+				}
+				dir = parent
+			}
+		}
+	}
 	for file in files {
 		is_dir := os.is_dir(file)
-		if opt.omit_empty_folders && is_dir {
+		if opt.omit_empty_folders && is_dir && file !in archived_dirs {
 			continue
 		}
 		mut zip_file_entry := file.trim_string_left(path + os.path_separator)
