@@ -4349,7 +4349,7 @@ fn amd64_native_compile_flags(flags []string) []string {
 		}
 		ext := os.file_ext(flag).to_lower_ascii()
 		if ext in ['.o', '.obj', '.a', '.lib', '.so', '.dylib', '.dll', '.c', '.cc', '.cpp', '.m',
-			'.mm'] {
+			'.mm', '.s', '.asm'] {
 			continue
 		}
 		result << flag
