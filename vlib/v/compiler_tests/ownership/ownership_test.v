@@ -137,6 +137,33 @@ fn test_ownership_prescan_converges_for_long_acyclic_call_chains() {
 	}
 }
 
+// Every `!` in a chain used to resolve its whole source subtree twice, so the
+// work and memory doubled per link: a 21-link chain already peaked above 1.4 GB.
+// A 32-link chain must stay well below the limit.
+fn test_ownership_chained_result_calls_use_linear_memory() {
+	v_bin := ownership_compiler
+	mut code := '@[heap]
+struct Item {}
+
+fn (item &Item) next() !&Item {
+	return item
+}
+
+fn test_chain() ! {
+	mut item := Item{}
+	result := item.next()!'
+	for _ in 1 .. 32 {
+		code += '\n\t\t.next()!'
+	}
+	code += '\n\tassert result == &item\n}\n'
+	result := run_ownership_check_with_flags(v_bin, 'chained_result_memory', code, [
+		'-ownership',
+		'-memory-limit',
+		'384',
+	])
+	assert result.exit_code == 0, result.output
+}
+
 fn test_autofree_main_enum_symbols_are_namespaced() {
 	v_bin := ownership_compiler
 	name := 'main_enum_namespace'

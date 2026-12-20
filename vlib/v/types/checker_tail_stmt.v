@@ -20553,13 +20553,32 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			if aggregate_type := tc.sql_aggregate_or_expr_type(*node) {
 				return aggregate_type
 			}
-			if value_type := tc.match_trailing_or_value_type(tc.a.child(node, 0)) {
+			source_id := tc.a.child(node, 0)
+			if value_type := tc.match_trailing_or_value_type(source_id) {
 				return value_type
 			}
-			if payload := tc.or_expr_payload_type(tc.a.child(node, 0)) {
+			// For every source kind without a special case below (a call, a
+			// nested or, a conditional, a plain name), the payload is just the
+			// source's unwrapped type. Resolve it once: the generic path used to
+			// resolve the same subtree in or_expr_payload_type and again in the
+			// fallback, which doubles the work at each level of a chain like
+			// `item.next()!.next()!.next()!`.
+			source := tc.a.node(source_id)
+			if source.kind !in [.prefix, .match_stmt, .index, .selector] {
+				source_type := tc.resolve_type(source_id)
+				clean_source := unalias_type(source_type)
+				match clean_source {
+					OptionType, ResultType {
+						return *clean_source.base_type
+					}
+					else {}
+				}
+				return unwrap_option_or_result(source_type)
+			}
+			if payload := tc.or_expr_payload_type(source_id) {
 				return payload
 			}
-			return unwrap_option_or_result(tc.resolve_type(tc.a.child(node, 0)))
+			return unwrap_option_or_result(tc.resolve_type(source_id))
 		}
 		else {}
 	}
