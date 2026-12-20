@@ -34,9 +34,14 @@ const p = e.__v_alloc(1) >>> 0;
 assert.ok(p >= 1048576);
 assert.equal(p % 16, 0);
 const q = e.__v_alloc(0) >>> 0;
-assert.equal(q, p + 16);
-assert.equal(e.__v_alloc(16) >>> 0, q);
-assert.equal(e.__v_alloc(1) >>> 0, q + 16);
+assert.ok(q > p);
+assert.equal(q % 16, 0);
+const r = e.__v_alloc(16) >>> 0;
+assert.ok(r >= q + 16);
+assert.equal(r % 16, 0);
+const s = e.__v_alloc(1) >>> 0;
+assert.ok(s >= r + 16);
+assert.equal(s % 16, 0);
 ')
 }
 
@@ -1183,6 +1188,33 @@ pub fn result_void_err() int {
 	return 20
 }
 
+pub fn array_growth_keeps_values() int {
+	mut a := []int{}
+	for i in 0 .. 64 {
+		a << i
+	}
+	mut sum := 0
+	for i, x in a {
+		if x != i {
+			return -1
+		}
+		sum += x
+	}
+	return sum
+}
+
+pub fn array_alloc_free_cycles() int {
+	mut checksum := 0
+	for i in 0 .. 50 {
+		mut a := []int{}
+		for j in 0 .. 8 {
+			a << i + j
+		}
+		checksum += a[7]
+	}
+	return checksum
+}
+
 pub fn option_in_and_guard() int {
 	mut total := 0
 	for i in 0 .. 3 {
@@ -1204,19 +1236,21 @@ pub fn option_in_and_guard() int {
 	mut ta := a
 	transform.transform(mut ta, &tc)
 	exports := {
-		'struct_literal':           'struct_literal'
-		'struct_param_and_return':  'struct_param_and_return'
-		'struct_mut_method':        'struct_mut_method'
-		'struct_equality':          'struct_equality'
-		'nested_struct_and_string': 'nested_struct_and_string'
-		'option_or':                'option_or'
-		'option_struct':            'option_struct'
-		'result_ok':                'result_ok'
-		'result_i64_ok':            'result_i64_ok'
-		'result_err':               'result_err'
-		'result_void_ok':           'result_void_ok'
-		'result_void_err':          'result_void_err'
-		'option_in_and_guard':      'option_in_and_guard'
+		'struct_literal':            'struct_literal'
+		'struct_param_and_return':   'struct_param_and_return'
+		'struct_mut_method':         'struct_mut_method'
+		'struct_equality':           'struct_equality'
+		'nested_struct_and_string':  'nested_struct_and_string'
+		'option_or':                 'option_or'
+		'option_struct':             'option_struct'
+		'result_ok':                 'result_ok'
+		'result_i64_ok':             'result_i64_ok'
+		'result_err':                'result_err'
+		'result_void_ok':            'result_void_ok'
+		'result_void_err':           'result_void_err'
+		'array_growth_keeps_values': 'array_growth_keeps_values'
+		'array_alloc_free_cycles':   'array_alloc_free_cycles'
+		'option_in_and_guard':       'option_in_and_guard'
 	}
 	checks := '
 assert.equal(e.struct_literal(), 34);
@@ -1231,6 +1265,8 @@ assert.equal(e.result_i64_ok(), 9n);
 assert.equal(e.result_err(), -9);
 assert.equal(e.result_void_ok(), 10);
 assert.equal(e.result_void_err(), -2);
+assert.equal(e.array_growth_keeps_values(), 2016);
+assert.equal(e.array_alloc_free_cycles(), 1575);
 assert.equal(e.option_in_and_guard(), 84);
 '
 	mut modules := []string{cap: 2}
@@ -1249,6 +1285,82 @@ assert.equal(e.option_in_and_guard(), 84);
 		modules << path
 	}
 	assert_ssa_wasm_execution(modules, checks)
+}
+
+// The bump allocator reclaims a block only when it is the most recent
+// allocation: freeing the top block and allocating again reuses its address,
+// while freeing a block below the top leaves the heap pointer alone. The
+// C.malloc/C.free declarations reach the backend's allocator intrinsics with
+// the real allocation pointer, which array frees do not pass on wasm.
+fn test_ssa_wasm_malloc_free_reclaims_only_the_top_block() {
+	dir := ssa_wasm_test_dir('free_reuse')
+	defer { os.rmdir_all(dir) or {} }
+	m, config := ssa_wasm_emit('free_reuse_module', '
+fn C.malloc(n int) voidptr
+fn C.free(p voidptr)
+fn C.realloc(p voidptr, n int) voidptr
+
+pub fn alloc_free_reuses_top() int {
+	p := C.malloc(64)
+	C.free(p)
+	q := C.malloc(64)
+	r := if p == q { 1 } else { 0 }
+	C.free(q)
+	return r
+}
+
+pub fn alloc_free_below_top_keeps() int {
+	p := C.malloc(64)
+	q := C.malloc(64)
+	C.free(p)
+	r := C.malloc(64)
+	ok := if r != p && r != q { 1 } else { 0 }
+	C.free(q)
+	C.free(r)
+	return ok
+}
+
+pub fn realloc_keeps_prefix() int {
+	p := C.malloc(16)
+	mut ok := 1
+	unsafe {
+		mut b := &u8(p)
+		for i in 0 .. 16 {
+			b[i] = u8(i + 1)
+		}
+	}
+	q := C.realloc(p, 64)
+	unsafe {
+		mut c := &u8(q)
+		for i in 0 .. 16 {
+			if c[i] != u8(i + 1) {
+				ok = 0
+			}
+		}
+	}
+	r := C.realloc(q, 8)
+	unsafe {
+		mut d := &u8(r)
+		for i in 0 .. 8 {
+			if d[i] != u8(i + 1) {
+				ok = 0
+			}
+		}
+	}
+	C.free(r)
+	return ok
+}
+', false)
+	mut g := SSAGen.new(m)
+	g.configure(config.exports, config.init_fns, config.main_fn)
+	g.gen() or { panic(err) }
+	path := os.join_path(dir, 'free_reuse.wasm')
+	g.write(path) or { panic(err) }
+	assert_ssa_wasm_execution([path], '
+assert.equal(e.alloc_free_reuses_top(), 1);
+assert.equal(e.alloc_free_below_top_keeps(), 1);
+assert.equal(e.realloc_keeps_prefix(), 1);
+')
 }
 
 // Each expectation is a value measured from a native build of the same

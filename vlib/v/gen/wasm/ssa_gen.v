@@ -1177,7 +1177,45 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 			g.cur.call(g.alloc_index)
 			g.result(id)
 		}
-		'free' {}
+		'free' {
+			// LIFO reclaim only: the bump allocator can take a block back when
+			// it is the most recent one, so the header is validated and the
+			// heap pointer is rolled back for the top block. Any other free is
+			// a no-op, exactly as before.
+			ptr_l := g.temp(.i32)
+			g.intrinsic_arg(ops[1])!
+			g.cur.local_set(ptr_l)
+			g.cur.local_get(ptr_l)
+			g.cur.if_void()
+			g.cur.local_get(ptr_l)
+			g.cur.i32_const(16)
+			g.cur.raw(0x6b)
+			g.cur.i32_load(4)
+			g.cur.i32_const(wasm_alloc_magic)
+			g.cur.raw(0x46) // i32.eq
+			g.cur.if_void()
+			// align16(ptr + size) == heap end means this is the top block.
+			g.cur.local_get(ptr_l)
+			g.cur.local_get(ptr_l)
+			g.cur.i32_const(16)
+			g.cur.raw(0x6b)
+			g.cur.i32_load(0)
+			g.cur.raw(0x6a)
+			g.cur.i32_const(15)
+			g.cur.raw(0x6a)
+			g.cur.i32_const(-16)
+			g.cur.raw(0x71)
+			g.cur.global_get(g.heap_global)
+			g.cur.raw(0x46) // i32.eq
+			g.cur.if_void()
+			g.cur.local_get(ptr_l)
+			g.cur.i32_const(16)
+			g.cur.raw(0x6b)
+			g.cur.global_set(g.heap_global)
+			g.cur.end()
+			g.cur.end()
+			g.cur.end()
+		}
 		'memcpy', 'memmove' {
 			g.intrinsic_arg(ops[1])!
 			g.intrinsic_arg(ops[2])!
@@ -1199,14 +1237,16 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 			}
 		}
 		'realloc' {
-			// realloc(ptr, size) as malloc + copy. Sound only because the
-			// bump allocator grows (zeroed) memory first and never frees:
-			// every read lands in-bounds, and a null input skips the copy
-			// (C semantics: realloc(NULL, n) == malloc(n)), leaving the
+			// realloc(ptr, size) as malloc + copy of the smaller of the old and
+			// new sizes. The old size comes from the allocation header, so a
+			// shrink never reads past the old block. A null input skips the
+			// copy (C semantics: realloc(NULL, n) == malloc(n)), leaving the
 			// allocator-zeroed buffer intact.
 			ptr_l := g.temp(.i32)
 			size_l := g.temp(.i32)
 			new_l := g.temp(.i32)
+			old_l := g.temp(.i32)
+			copy_l := g.temp(.i32)
 			g.intrinsic_arg(ops[1])!
 			g.cur.local_set(ptr_l)
 			g.intrinsic_arg(ops[2])!
@@ -1216,9 +1256,22 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 			g.cur.local_set(new_l)
 			g.cur.local_get(ptr_l)
 			g.cur.if_void()
+			g.cur.local_get(ptr_l)
+			g.cur.i32_const(16)
+			g.cur.raw(0x6b)
+			g.cur.i32_load(0)
+			g.cur.local_set(old_l)
+			// copy = min(old, new)
+			g.cur.local_get(old_l)
+			g.cur.local_get(size_l)
+			g.cur.local_get(old_l)
+			g.cur.local_get(size_l)
+			g.cur.raw(0x49) // i32.lt_u
+			g.cur.raw(0x1b) // select
+			g.cur.local_set(copy_l)
 			g.cur.local_get(new_l)
 			g.cur.local_get(ptr_l)
-			g.cur.local_get(size_l)
+			g.cur.local_get(copy_l)
 			g.memory_copy()
 			g.cur.end()
 			g.cur.local_get(new_l)
@@ -1348,15 +1401,23 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 	}
 }
 
+// wasm_alloc_magic marks an allocation header, so free and realloc can trust
+// the size word they read in front of a pointer.
+const wasm_alloc_magic = 0x5741534d // "WASM", little-endian
+
 fn (mut g SSAGen) emit_allocator() {
 	mut c := Code{}
-	// malloc(size): align the bump pointer, grow memory, and zero the allocation.
+	// __v_alloc(size) -> ptr. Every block starts with a 16 byte header: the
+	// requested size at offset 0 and wasm_alloc_magic at offset 4. The returned
+	// pointer is the header end, so realloc recovers the old size and free can
+	// validate the block. The caller region is zeroed, as before.
 	c.global_get(g.heap_global)
 	c.local_set(1)
 	// Check before adding or rounding: a wrapped size must never allocate a
-	// smaller buffer than the caller requested. Keep room for alignment too.
+	// smaller buffer than the caller requested. Keep room for the header and
+	// alignment too.
 	c.local_get(0)
-	c.i32_const(-16)
+	c.i32_const(-32)
 	c.local_get(1)
 	c.raw(0x6b)
 	c.raw(0x4b)
@@ -1366,7 +1427,7 @@ fn (mut g SSAGen) emit_allocator() {
 	c.local_get(1)
 	c.local_get(0)
 	c.raw(0x6a)
-	c.i32_const(15)
+	c.i32_const(31)
 	c.raw(0x6a)
 	c.i32_const(-16)
 	c.raw(0x71)
@@ -1403,13 +1464,24 @@ fn (mut g SSAGen) emit_allocator() {
 	c.end()
 	c.local_get(2)
 	c.global_set(g.heap_global)
+	// Zero the caller region only; the header is written next.
 	c.local_get(1)
+	c.i32_const(16)
+	c.raw(0x6a)
 	c.i32_const(0)
 	c.local_get(0)
 	c.raw(0xfc)
 	c.raw(0x0b)
 	c.raw(0x00)
 	c.local_get(1)
+	c.local_get(0)
+	c.i32_store(0)
+	c.local_get(1)
+	c.i32_const(wasm_alloc_magic)
+	c.i32_store(4)
+	c.local_get(1)
+	c.i32_const(16)
+	c.raw(0x6a)
 	c.end()
 	ti := g.mod.add_type([valtype_i32], [valtype_i32])
 	g.mod.add_func(ti, [valtype_i32, valtype_i32, valtype_i32], c.bytes)
