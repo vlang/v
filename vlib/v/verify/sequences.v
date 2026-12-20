@@ -239,6 +239,9 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 			return g.unmodeled_array_literal(node, fixed, mut state)
 		}
 		value := g.expression(child, mut state)!
+		if value.typ in [.dictionary, .channel, .worker] {
+			return g.failure(node, 'a map or handle cannot become an unmodeled value')
+		}
 		if index == 0 && !value.typ.is_integer() && value.typ != .boolean {
 			// The first element was evaluated; the others are forgotten too.
 			g.escape_value(value, state)

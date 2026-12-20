@@ -284,7 +284,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					if g.carries_pointers(binding.value) { receives_opaque = true }
 					continue
 				}
-				if binding.value.typ == .text && signature.module_name != 'builtin' {
+				if binding.value.typ == .text && !trusts_strings(name, signature) {
 					// Unseen code can write a string's bytes through `unsafe` or C;
 					// `builtin` is trusted not to. The length stays.
 					g.check_local_effect(node)!
@@ -395,7 +395,14 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		|| changed_fields.len > 0) {
 		g.share_result(node, result, state)!
 	}
-	g.havoc_written(node, changed, keep_length, receives_opaque, writes_references, mut state)!
+	// Only the call's own effects trust `builtin`; its arguments were done.
+	saved_builtin := g.unseen_builtin
+	g.unseen_builtin = trusts_strings(name, signature)
+	g.havoc_written(node, changed, keep_length, receives_opaque, writes_references, mut state) or {
+		g.unseen_builtin = saved_builtin
+		return err
+	}
+	g.unseen_builtin = saved_builtin
 	for field in changed_fields {
 		g.havoc_field(field, mut state)
 	}
@@ -789,6 +796,10 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 	for binding_name, binding in state.bindings {
 		exposed := if binding.value.typ == .reference {
 			binding.value.target
+		} else if binding.value.typ == .text && !g.unseen_builtin {
+			// A pointer to any string's bytes, as kept from `s.str`, lets
+			// unseen code write them; `builtin` is trusted not to.
+			binding_name
 		} else if binding_name in g.entry_bindings && (binding.value.typ == .array
 			|| binding.is_mut || binding.value.interface_name != ''
 			|| binding.value.record_name in g.interfaces) {
@@ -969,4 +980,11 @@ fn (g &Generator) contains_closure(id flat.NodeId) bool {
 	node := g.a.node(id)
 	if node.kind in [.fn_literal, .lambda_expr] { return true }
 	return g.a.children_of(node).any(g.contains_closure(it))
+}
+
+// trusts_strings reports whether an abstract call is a method of `builtin`,
+// such as `string.contains`, which is trusted not to write string bytes.
+// Free functions such as `vmemcpy` and C prototypes write raw memory.
+fn trusts_strings(name string, signature Signature) bool {
+	return signature.module_name == 'builtin' && name.contains('.') && !name.starts_with('C.')
 }

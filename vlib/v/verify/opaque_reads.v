@@ -807,10 +807,8 @@ fn (mut g Generator) c_global_comparison(node &flat.Node, mut state State) ?Valu
 	right_c := g.is_c_global(right, state)
 	if left_c == right_c { return none }
 	other := g.expression(if left_c { right } else { left }, mut state) or { return none }
-	if !other.typ.is_integer() && other.typ != .boolean { return none }
-	constant := g.fresh_scalar(g.source_text(g.a.node(if left_c { left } else { right })),
-		other.typ)
-	lhs := if left_c { constant } else { other }
-	rhs := if left_c { other } else { constant }
-	return g.binary(node, node.op, lhs, rhs, mut state) or { return none }
+	if !other.typ.is_integer() && other.typ != .boolean && !other.typ.is_float() { return none }
+	// C compares in the constant's own type, which can be wider, unsigned or
+	// floating point, so the result is unknown.
+	return g.fresh_scalar(g.source_text(node), .boolean)
 }
