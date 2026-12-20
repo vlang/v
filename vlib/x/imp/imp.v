@@ -1258,9 +1258,17 @@ fn excluded_keys(f Flow, cache_dir string) []string {
 // are sorted, so the order the flow declares its inputs in does not matter.
 fn input_lines(f Flow, cache_dir string) []string {
 	mut lines := []string{}
-	excluded := excluded_keys(f, cache_dir)
+	// Only directory walks need absolute paths to exclude outputs and state.
+	mut excluded := []string{}
 	for path in all_inputs(f, cache_dir) {
-		hash_path(path, path_key(path), excluded, mut lines)
+		if !is_real_dir(path) {
+			lines << file_input_line(path)
+			continue
+		}
+		if excluded.len == 0 {
+			excluded = excluded_keys(f, cache_dir)
+		}
+		hash_dir(path, path_key(path), excluded, mut lines)
 	}
 	lines.sort()
 	return lines
@@ -1287,23 +1295,26 @@ fn (c &Context) digest(f Flow) string {
 	return hash.sum64_string(lines.join('\n'), 0).hex_full()
 }
 
-// hash_path appends a line for `path`, and when it is a directory, for every
-// file, directory or link under it, to `lines`. `key` is the `path_key` of
-// `path`.
-fn hash_path(path string, key string, excluded []string, mut lines []string) {
-	if is_real_dir(path) {
-		lines << 'dir ${path}'
-		for entry in os.ls(path) or { []string{} } {
-			child_key := os.join_path(key, entry)
-			if child_key !in excluded {
-				hash_path(os.join_path(path, entry), child_key, excluded, mut lines)
-			}
+// file_input_line records a file or a link without following directory links.
+fn file_input_line(path string) string {
+	bytes := os.read_bytes(path) or { return 'other ${path}' }
+	return 'file ${path} ${hash.sum64(bytes, 0).hex_full()}'
+}
+
+// hash_dir records a directory and its non-excluded descendants.
+fn hash_dir(path string, key string, excluded []string, mut lines []string) {
+	lines << 'dir ${path}'
+	for entry in os.ls(path) or { []string{} } {
+		child_key := os.join_path(key, entry)
+		if child_key in excluded {
+			continue
 		}
-	} else if bytes := os.read_bytes(path) {
-		lines << 'file ${path} ${hash.sum64(bytes, 0).hex_full()}'
-	} else {
-		// a dangling link, or a link to a directory
-		lines << 'other ${path}'
+		child := os.join_path(path, entry)
+		if is_real_dir(child) {
+			hash_dir(child, child_key, excluded, mut lines)
+		} else {
+			lines << file_input_line(child)
+		}
 	}
 }
 

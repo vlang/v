@@ -3631,6 +3631,28 @@ fn test_dependencies_follow_directories() {
 	assert trace.ran == ['gen', 'zip', 'site', 'page']
 }
 
+fn test_hash_mixed_inputs_exclude_nested_outputs() {
+	sandbox('hash_mixed')
+	os.mkdir_all('src/sub')!
+	os.write_file('config', '1')!
+	os.write_file('src/sub/in', '1')!
+	f := Flow{
+		id:    'build'
+		takes: ['config', 'src']
+		gives: ['src/sub/out']
+		flow:  noop
+	}
+	c := fixture_context()
+	initial := c.digest(f)
+	os.write_file('src/sub/out', 'result')!
+	assert c.digest(f) == initial
+	os.write_file('src/sub/in', '2')!
+	changed := c.digest(f)
+	assert changed != initial
+	os.write_file('config', '2')!
+	assert c.digest(f) != changed
+}
+
 // test_hash_flow_over_own_state_dir checks a hash flow taking the directory
 // holding `.imp` does not see its own stamp as a change.
 fn test_hash_flow_over_own_state_dir() {
