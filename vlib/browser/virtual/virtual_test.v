@@ -4,6 +4,7 @@ fn test_config_defaults() {
 	config := VmConfig{}
 	assert config.architecture == 'x86'
 	assert config.backend == 'auto'
+	assert config.wasm_path == ''
 	assert config.memory_mb == 128
 	assert config.disk_kind == 'cdrom'
 	assert !config.autostart

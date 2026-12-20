@@ -10,6 +10,7 @@ pub:
 	machine      string
 	bios_url     string
 	vga_bios_url string
+	wasm_path    string
 	kernel_url   string
 	initrd_url   string
 	disk_url     string

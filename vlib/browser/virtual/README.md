@@ -6,13 +6,16 @@ Control adapter for running an operating system in the browser.
 
 | Architecture | Backend | Status |
 | --- | --- | --- |
-| `x86` / `i686` | [v86](https://github.com/copy/v86) | Adapter implemented |
+| `x86` / `i686` | [v86](https://github.com/copy/v86) | Boots 32-bit Linux |
 | `x86_64` / `amd64` | QEMU-WASM contract | Adapter implemented; needs a QEMU-WASM build |
 | `arm` / `arm64` | QEMU-WASM contract | Adapter implemented; needs a QEMU-WASM build |
 | `riscv64` | QEMU-WASM contract | Adapter implemented; needs a QEMU-WASM build |
 
 `backend_for_arch` selects `v86` for 32-bit x86 and `qemu_wasm` for everything
 else. `is_64_bit` recognizes AMD64, ARM64, and RISC-V 64.
+
+`VmConfig.wasm_path` points v86 at its `v86.wasm`. v86 loads that module
+asynchronously, so `vm_start` queues the start until its `emulator-ready` event.
 
 ## QEMU-WASM contract
 
