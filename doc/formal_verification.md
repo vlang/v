@@ -588,7 +588,8 @@ it can pass an opaque value on to an opaque parameter of a call, copy it to a ne
 return it. Literals leave opaque fields at their defaults.
 
 A few reads of an opaque value give a fresh value of the declared type: `.len` of an array,
-map or string, a comparison with `nil`, `key in m` for a map or array, and an integer,
+map or string, a comparison with `nil` or `0`, an integer cast such as `u64(p)`, a comparison
+of two opaque values, `key in m` for a map or array, and an integer,
 Boolean or float field of its struct type, as in `list.count` for a generic `List[T]`. An
 opaque dynamic array, such as a field `buf []u8`, reads as an array, so `b.buf[i]` is checked
 against `b.buf.len`; elements of other types are opaque and keep their type, as in
@@ -599,10 +600,13 @@ Reads of one path without an index agree until the next call or write that can c
 such as an element or field assignment, an append or an interpolation of a struct, whose
 `str` method can run any code; each loop iteration starts over. Operator overloads, `in` on
 opaque arrays or maps of struct elements, reads of missing struct values and `str` methods
-run like abstract calls. A literal or `[]T{len: n}` is skipped when a default it creates, also
-inside nested, embedded or generic field types, can run code. Union fields and promoted
-fields of embedded structs stay unread; an enum field is a fresh value of its backing type,
-which can lie outside the members, and an opaque field of an opaque value is opaque.
+run like abstract calls, and so does a comparison of opaque values that are not both
+pointers. `p + i` and `p - i` of an opaque pointer are opaque pointers again; a write through
+them reaches only memory that already escaped. A literal or `[]T{len: n}` is skipped when a
+default it creates, also inside nested, embedded or generic field types, can run code. Union
+fields and promoted fields of embedded structs stay unread; an enum field is a fresh value of
+its backing type, which can lie outside the members, and an opaque field of an opaque value
+is opaque.
 Methods of opaque
 values and struct fields, such as `b.timer.stop()` or
 `m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh field values. So are
@@ -1059,11 +1063,12 @@ array of opaque elements, which can alias any array or reference parameter. A me
 generic struct, such as `fn (l List[T]) get() T`, is checked this way too. A type parameter
 never names a type, even when a type of the same name exists. Calls to such functions, and
 to generic methods such as `l.push(x)` on a
-`List[int]`, are abstract calls, and so are explicit calls with any other type argument,
-such as `decode[Config](s)`. A scalar template called that way, used as a function value,
-or public in a module verified on its own, whose importers can instantiate any type, is
-checked with its type parameter opaque, like one with inferred calls. Inferred calls of
-scalar templates and generic contracts are unsupported.
+`List[int]`, are abstract calls, and so are inferred calls such as `same(x)`, whose result
+`T` takes the type of the first non-literal scalar argument of type `T`, and explicit calls
+with any other type argument, such as `decode[Config](s)`. A scalar template called that way,
+used as a function value, or public in a module verified on its own, whose importers can
+instantiate any type, is checked with its type parameter opaque, like one with inferred
+calls. Generic contracts are unsupported.
 
 A parameter can use a local interface containing only immutable integer and Boolean fields.
 Its body is checked for arbitrary values of those fields. For an interface with methods,
