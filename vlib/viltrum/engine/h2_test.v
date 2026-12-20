@@ -898,7 +898,8 @@ fn test_rapid_reset_ends_the_connection() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	mut cl := Client{}
-	mut batch := FrameBatch{ frames: []Frame{cap: 2 * 6 * h2_cancels} }
+	requests := 6 * h2_cancels
+	mut batch := frame_batch_with_capacity(2 * requests, 24 * requests)
 	for made in [false, true] {
 		exchange_settings(mut w, mut c, [], mut batch.data, mut batch.frames)
 		b.clear()
@@ -922,7 +923,7 @@ fn test_rapid_reset_ends_the_connection() {
 	// a client that cancels now and then is served
 	exchange_settings(mut w, mut c, [], mut batch.data, mut batch.frames)
 	b.clear()
-	for i in 0 .. 6 * h2_cancels {
+	for i in 0 .. requests {
 		id := cl.append_repeated_get(mut b, i, '/baseline2?a=1&b=1')
 		if i % 3 == 0 {
 			append_frame(mut b, http2.frame_rst_stream, 0, id, cancel_payload)
@@ -1024,7 +1025,7 @@ fn test_unsendable_status() {
 
 fn test_flow_control_holds_and_releases() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 4} }
+	mut batch := frame_batch_with_capacity(4, http2.default_window)
 	mut c := batch.open(mut w, small_stream_window)
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/big')
@@ -1090,7 +1091,7 @@ fn test_grpc_call() {
 // control held the body back.
 fn test_trailers_follow_the_body() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 9} }
+	mut batch := frame_batch_with_capacity(9, big_body.len + 128)
 	mut c := batch.open(mut w, small_stream_window)
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/tr')
@@ -1134,7 +1135,7 @@ fn test_file_answer_streams() {
 		os.rm(h2_file_path) or {}
 	}
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 6} }
+	mut batch := frame_batch_with_capacity(6, data.len - http2.default_window + 6 * http2.frame_header_len)
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	append_window_update(mut c.rbuf, 0, 1 << 20)
@@ -1285,10 +1286,10 @@ fn test_connection_errors() {
 
 fn test_ping_and_flood() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: h2_flood + 1} }
-	mut c := batch.open(mut w, [])
 	payload := literal_bytes('abcdefgh')
 	ping := frame(http2.frame_ping, 0, 0, payload)
+	mut batch := frame_batch_with_capacity(h2_flood + 1, (h2_flood + 1) * ping.len)
+	mut c := batch.open(mut w, [])
 	feed(mut w, mut c, ping)
 	batch.read(mut w, mut c)
 	assert batch.frames.len == 1 && batch.frames[0].typ == http2.frame_ping && batch.frames[0].flags == http2.flag_ack
@@ -1406,7 +1407,8 @@ fn test_deferred_stream_reset() {
 // timer (or fetch) it started is still out, and counts until it is due.
 fn test_reset_streams_keep_counting_until_due() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 150 - h2_max_streams} }
+	resets := 150 - h2_max_streams
+	mut batch := frame_batch_with_capacity(resets, resets * reset_frame_len)
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	// 150 cancels and refusals in all: under h2_cancels, so the connection stays
@@ -1649,6 +1651,8 @@ fn (mut batch FrameBatch) read_ticks(mut w Worker, mut c Conn) {
 	batch.parse_frames()
 }
 
+const reset_frame_len = http2.frame_header_len + 4
+const goaway_frame_len = http2.frame_header_len + 8
 const cancel_payload = [u8(0), 0, 0, 8] // CANCEL
 
 fn feed_reset(mut w Worker, mut c Conn, stream u32) {
@@ -1685,7 +1689,7 @@ fn test_h2_sse_stream() {
 // them answered at once.
 fn test_h2_streams_share_the_connection() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 7} }
+	mut batch := frame_batch_with_capacity(7, 256)
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/sse?n=1')
@@ -1835,7 +1839,8 @@ fn test_h2_slow_stream_is_reset() {
 		send_date:   false
 		max_pending: 1000
 	}, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 3 * 2 + 1} }
+	big := []u8{len: 1500}
+	mut batch := frame_batch_with_capacity(3 * 2 + 1, 6 * (http2.frame_header_len + big.len) + reset_frame_len)
 	mut c := batch.open(mut w, closed_stream_window)
 	mut cl := Client{}
 	closed := h2_counts.closed
@@ -1847,7 +1852,6 @@ fn test_h2_slow_stream_is_reset() {
 	process_pending(mut w, mut c)
 	flow(mut w, mut c)
 	mut conns := [c]
-	big := []u8{len: 1500}
 	mut touched := []&Conn{}
 	batch.data.clear()
 	for _ in 0 .. 3 {
@@ -1963,7 +1967,7 @@ fn test_bodies_at_once_are_bounded() {
 fn test_small_bodies_at_once_are_served() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	n := 100
-	mut batch := FrameBatch{ frames: []Frame{cap: 2 * n} }
+	mut batch := frame_batch_with_capacity(2 * n, 32 * n)
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	payload := literal_bytes('ninebytes')
@@ -2002,7 +2006,7 @@ fn test_flood_counts_every_idle_frame() {
 		'data, closed stream':    frame(http2.frame_data, 0, 1, literal_bytes('x'))
 	}
 	// A priority flood can trigger h2_cancels + 1 resets followed by GOAWAY.
-	mut batch := FrameBatch{ frames: []Frame{cap: h2_cancels + 2} }
+	mut batch := frame_batch_with_capacity(h2_cancels + 2, (h2_cancels + 1) * reset_frame_len + goaway_frame_len)
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	mut cl := Client{}
