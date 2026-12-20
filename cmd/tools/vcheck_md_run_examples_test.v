@@ -21,6 +21,11 @@ fn check(name string, markdown string, flags []string, env map[string]string) os
 	os.write_file(path, markdown) or { panic(err) }
 	mut all_env := env.clone()
 	all_env['VEXE'] = @VEXE
+	// check-md launches v fmt for each formatted example. Skip optimizing the helper.
+	flags_env := all_env['VFLAGS'] or { os.getenv('VFLAGS') }
+	if '-no-prod-options' !in flags_env.fields() {
+		all_env['VFLAGS'] = (flags_env + ' -no-prod-options').trim_space()
+	}
 	mut args := ['check-md', '-silent']
 	args << flags
 	args << path
