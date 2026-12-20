@@ -6,11 +6,8 @@ import strings
 // short way for two parts that join unchanged, with the three functions that it
 // calls: what it returns for a pair is what os.join_path_single has to return.
 @[manualfree]
-fn reference_join_path_single(base string, elem string) string {
-	mut sb := strings.new_builder(base.len + elem.len + 1)
-	defer {
-		unsafe { sb.free() }
-	}
+fn reference_join_path_single(mut sb strings.Builder, base string, elem string) string {
+	// str() empties the builder for the next pair.
 	reference_write_path_base(mut sb, base)
 	reference_append_path_component(mut sb, elem)
 	reference_normalize_path_in_builder(mut sb)
@@ -119,35 +116,41 @@ fn path_draw(bound int) int {
 
 // path_of_special_bytes is a text of up to `max` of the bytes that
 // os.join_path_single treats in a way of their own, and of two letters.
-fn path_of_special_bytes(max int) string {
+fn path_of_special_bytes(mut sb strings.Builder, max int) {
 	alphabet := 'ab../\\:'
-	mut bytes := []u8{}
+	sb.clear()
 	for _ in 0 .. path_draw(max + 1) {
-		bytes << alphabet[path_draw(alphabet.len)]
+		sb.write_u8(alphabet[path_draw(alphabet.len)])
 	}
-	return bytes.bytestr()
 }
+
+const path_names = ['usr', 'include', 'x86_64-linux-gnu', 'v', 'thirdparty', 'mbedtls', 'ssl.h',
+	'.', '..', '.git', 'a b', 'C:', '']
+
+const path_separators = ['/', '/', '/', '/', '/', '/', '\\', '//', '/./', '\\\\']
 
 // path_of_names is a path as programs write them: names with a separator
 // between them, and now and then a part or a separator of another kind.
-fn path_of_names(max_names int) string {
-	names := ['usr', 'include', 'x86_64-linux-gnu', 'v', 'thirdparty', 'mbedtls', 'ssl.h', '.',
-		'..', '.git', 'a b', 'C:', '']
-	separators := ['/', '/', '/', '/', '/', '/', '\\', '//', '/./', '\\\\']
-	mut sb := strings.new_builder(80)
+fn path_of_names(mut sb strings.Builder, max_names int) {
+	sb.clear()
 	if path_draw(3) == 0 {
-		sb.write_string(separators[path_draw(separators.len)])
+		sb.write_string(path_separators[path_draw(path_separators.len)])
 	}
 	for i in 0 .. path_draw(max_names + 1) {
 		if i > 0 {
-			sb.write_string(separators[path_draw(separators.len)])
+			sb.write_string(path_separators[path_draw(path_separators.len)])
 		}
-		sb.write_string(names[path_draw(names.len)])
+		sb.write_string(path_names[path_draw(path_names.len)])
 	}
 	if path_draw(4) == 0 {
-		sb.write_string(separators[path_draw(separators.len)])
+		sb.write_string(path_separators[path_draw(path_separators.len)])
 	}
-	return sb.str()
+}
+
+// The caller consumes the view before the next pair reuses the builder.
+fn path_view(mut sb strings.Builder) string {
+	sb.write_u8(0)
+	return unsafe { tos(sb.data, sb.len - 1) }
 }
 
 // Compare the trimmed parts and separator without building a second path.
@@ -175,13 +178,20 @@ fn test_join_path_single_returns_what_it_returned_for_generated_pairs() {
 	rand.seed(reference_seed)
 	mut joined_unchanged := 0
 	mut changed := 0
+	mut base_buf := strings.new_builder(160)
+	mut elem_buf := strings.new_builder(80)
+	mut reference := strings.new_builder(240)
 	for i in 0 .. pairs_of_special_bytes + pairs_of_names {
-		base, elem := if i < pairs_of_special_bytes {
-			path_of_special_bytes(8), path_of_special_bytes(8)
+		if i < pairs_of_special_bytes {
+			path_of_special_bytes(mut base_buf, 8)
+			path_of_special_bytes(mut elem_buf, 8)
 		} else {
-			path_of_names(8), path_of_names(4)
+			path_of_names(mut base_buf, 8)
+			path_of_names(mut elem_buf, 4)
 		}
-		expected := reference_join_path_single(base, elem)
+		base := path_view(mut base_buf)
+		elem := path_view(mut elem_buf)
+		expected := reference_join_path_single(mut reference, base, elem)
 		assert os.join_path_single(base, elem) == expected, 'pair ${i}, base: `${base}`, elem: `${elem}`'
 		// Both kinds of results have to be among the generated ones: the two parts
 		// with one separator between them, and anything else.
@@ -200,9 +210,10 @@ fn test_join_path_single_returns_what_it_returned_for_chosen_pairs() {
 		'\\a', 'a/.', './a', 'a/./b', 'a//b', 'a\\b', 'a/b', '/a/b/', 'C:', 'C:\\', 'C:/', 'C:a',
 		'\\\\server\\share', '//server/share', '\\\\.\\C:', '\\\\?\\C:\\', 'a.', '.a', 'a/..',
 		'../a', 'a/.b', 'a./b', '/.a', 'a./', ' ', 'a b/c d']
+	mut reference := strings.new_builder(64)
 	for base in parts {
 		for elem in parts {
-			assert os.join_path_single(base, elem) == reference_join_path_single(base, elem), 'base: `${base}`, elem: `${elem}`'
+			assert os.join_path_single(base, elem) == reference_join_path_single(mut reference, base, elem), 'base: `${base}`, elem: `${elem}`'
 		}
 	}
 }
