@@ -28,6 +28,7 @@ fn (mut g Parser) drain_pending_mono() ! {
 		req := g.pending_mono[0]
 		g.pending_mono = g.pending_mono[1..].clone()
 		src := g.generic_method_sources[req.source_key] or { continue }
+		g.used_generic_sources << req.source_key
 		mut instance := g.render_mono_method(src, req.concrete)
 		if instance.source == '' {
 			continue

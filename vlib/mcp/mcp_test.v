@@ -2,6 +2,7 @@ module mcp
 
 import net.http
 import os
+import strings
 import time
 
 const stdio_listen_probe = '--vtest-mcp-stdio-listen'
@@ -170,17 +171,23 @@ fn test_stdio_messages_skip_blank_lines() {
 	assert framer.next()! == ''
 }
 
+fn stdio_chunk_bytes(text string) []u8 {
+	// The framer only reads chunks and the test strings outlive their views.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_stdio_messages_flush_a_final_frame_without_a_delimiter() {
 	payload := new_notification('ping', empty).encode()
 	mut framer := new_stdio_framer(0)
-	framer.chunk = payload[..10].bytes()
+	data := stdio_chunk_bytes(payload)
+	framer.chunk = data[..10]
 	assert framer.next()! == ''
-	framer.chunk = payload[10..].bytes()
+	framer.chunk = data[10..]
 	assert framer.next()! == ''
 	assert framer.flush() == payload
 	assert framer.flush() == ''
 	// a frame that holds only whitespace is not a message
-	framer.chunk = ' \t\r'.bytes()
+	framer.chunk = stdio_chunk_bytes(' \t\r')
 	assert framer.next()! == ''
 	assert framer.flush() == ''
 }
@@ -193,15 +200,15 @@ fn test_stdio_messages_flush_discards_an_oversized_frame() {
 }
 
 fn test_stdio_messages_accept_a_large_frame_at_the_byte_limit() {
-	payload := '{"jsonrpc":"2.0","method":"ping","params":{"padding":"${'x'.repeat(256 * 1024)}"}}'
-	data := payload.bytes()
+	payload := '{"jsonrpc":"2.0","method":"ping","params":{"padding":"${strings.repeat(`x`, 256 * 1024)}"}}'
+	data := stdio_chunk_bytes(payload)
 	mut framer := new_stdio_framer(payload.len)
 	for start := 0; start < payload.len; start += 4096 {
 		end := if start + 4096 < payload.len { start + 4096 } else { payload.len }
 		framer.chunk = data[start..end]
 		assert framer.next()! == ''
 	}
-	framer.chunk = '\n'.bytes()
+	framer.chunk = stdio_chunk_bytes('\n')
 	assert framer.next()! == payload
 }
 
@@ -209,7 +216,7 @@ fn test_stdio_messages_count_whitespace_and_discard_oversized_frames() {
 	mut framer := new_stdio_framer(64)
 	framer.chunk = []u8{len: 64, init: `x`}
 	assert framer.next()! == ''
-	framer.chunk = ' '.bytes()
+	framer.chunk = stdio_chunk_bytes(' ')
 	framer.next() or { assert err.code() == invalid_request.code }
 	assert framer.pending.len == 0
 	capacity := framer.pending.cap
@@ -219,14 +226,14 @@ fn test_stdio_messages_count_whitespace_and_discard_oversized_frames() {
 		assert framer.next()! == ''
 		assert framer.pending.cap == capacity
 	}
-	framer.chunk = '\r\n{}\n'.bytes()
+	framer.chunk = stdio_chunk_bytes('\r\n{}\n')
 	assert framer.next()! == '{}'
 
 	mut whitespace := new_stdio_framer(4)
-	whitespace.chunk = ' \t \t'.bytes()
+	whitespace.chunk = stdio_chunk_bytes(' \t \t')
 	assert whitespace.next()! == ''
 	assert whitespace.pending.len == 0
-	whitespace.chunk = ' \n{}\n'.bytes()
+	whitespace.chunk = stdio_chunk_bytes(' \n{}\n')
 	whitespace.next() or { assert err.code() == invalid_request.code }
 	assert whitespace.next()! == '{}'
 }

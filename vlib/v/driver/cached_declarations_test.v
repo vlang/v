@@ -280,6 +280,20 @@ fn collect_stage_literal_words_and_names(source string, mut words map[string]boo
 		if quote !in [`'`, `"`] {
 			continue
 		}
+		// A standalone C include argument such as '<sys/random.h>' cannot
+		// generate a reference to strings.random. Keep scanning mixed literals.
+		if i < source.len && source[i] == `<` {
+			mut end := i + 1
+			for end < source.len && (source[end].is_letter() || source[end].is_digit()
+				|| source[end] in [`_`, `.`, `/`, `-`]) {
+				end++
+			}
+			if end + 1 < source.len && source[end] == `>` && source[end + 1] == quote
+				&& source[i..end].ends_with('.h') {
+				i = end + 2
+				continue
+			}
+		}
 		mut word := []u8{}
 		mut name := []u8{}
 		for i < source.len && source[i] != quote && source[i] != `\n` {
@@ -319,6 +333,17 @@ fn collect_stage_literal_words_and_names(source string, mut words map[string]boo
 		}
 		i++
 	}
+}
+
+fn test_stage_literal_names_exclude_standalone_system_headers() {
+	mut words := map[string]bool{}
+	mut names := map[string]bool{}
+	collect_stage_literal_words_and_names("'<sys/random.h>', " + '"<errno.h>"', mut words, mut names)
+	assert words.len == 0 && names.len == 0
+	collect_stage_literal_words_and_names("'<errno.h>', 'strings.random(8)'", mut words, mut names)
+	assert words['random'] && names['strings.random']
+	collect_stage_literal_words_and_names("'<errno.h> panic()'", mut words, mut names)
+	assert words['panic']
 }
 
 const always_loaded_module_dirs = ['builtin', 'builtin/closure', 'strconv', 'strings', 'hash',

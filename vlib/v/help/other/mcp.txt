@@ -20,6 +20,7 @@ Options:
   --http <addr>    serve over Streamable HTTP instead of stdio
   --root <dir>     resolve relative paths against <dir> (default: cwd)
   --read-only      register no tool that writes a file
+  --compact        expose only v_check and v_stdlib_doc
   --instructions   print the model instructions and exit
   -h, --help       show this help and exit
 

@@ -544,6 +544,10 @@ fn unwrap_to_tx(mut conn Connection) TransactionalConnection {
 
 // orm_begin begins a transaction on the underlying connection.
 // Returns an error if the underlying connection does not support transactions.
+// The transaction methods are `@[markused]`: the ORM opens transactions from
+// generic code through `TransactionalConnection`, and markused must keep the
+// dispatch cases of the concrete connections for that to work.
+@[markused]
 pub fn (mut db DB) orm_begin() ! {
 	if db.conn is TransactionalConnection {
 		mut tc := unwrap_to_tx(mut db.conn)
@@ -555,6 +559,7 @@ pub fn (mut db DB) orm_begin() ! {
 
 // orm_commit commits the current transaction on the underlying connection.
 // Returns an error if the underlying connection does not support transactions.
+@[markused]
 pub fn (mut db DB) orm_commit() ! {
 	if db.conn is TransactionalConnection {
 		mut tc := unwrap_to_tx(mut db.conn)
@@ -566,6 +571,7 @@ pub fn (mut db DB) orm_commit() ! {
 
 // orm_rollback rolls back the current transaction on the underlying connection.
 // Returns an error if the underlying connection does not support transactions.
+@[markused]
 pub fn (mut db DB) orm_rollback() ! {
 	if db.conn is TransactionalConnection {
 		mut tc := unwrap_to_tx(mut db.conn)
@@ -577,6 +583,7 @@ pub fn (mut db DB) orm_rollback() ! {
 
 // orm_savepoint creates a savepoint with the given name on the underlying connection.
 // Returns an error if the underlying connection does not support transactions.
+@[markused]
 pub fn (mut db DB) orm_savepoint(name string) ! {
 	if db.conn is TransactionalConnection {
 		mut tc := unwrap_to_tx(mut db.conn)
@@ -588,6 +595,7 @@ pub fn (mut db DB) orm_savepoint(name string) ! {
 
 // orm_rollback_to rolls back to the named savepoint on the underlying connection.
 // Returns an error if the underlying connection does not support transactions.
+@[markused]
 pub fn (mut db DB) orm_rollback_to(name string) ! {
 	if db.conn is TransactionalConnection {
 		mut tc := unwrap_to_tx(mut db.conn)
@@ -599,6 +607,7 @@ pub fn (mut db DB) orm_rollback_to(name string) ! {
 
 // orm_release_savepoint releases the named savepoint on the underlying connection.
 // Returns an error if the underlying connection does not support transactions.
+@[markused]
 pub fn (mut db DB) orm_release_savepoint(name string) ! {
 	if db.conn is TransactionalConnection {
 		mut tc := unwrap_to_tx(mut db.conn)

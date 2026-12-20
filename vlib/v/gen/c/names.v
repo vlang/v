@@ -98,10 +98,10 @@ fn c_name_is_pre_sanitized(name string) bool {
 
 @[direct_array_access; inline]
 fn c_name_is_string_literal_symbol(name string) bool {
-	if name.len <= 5 || !name.starts_with('_str_') {
+	if name.len <= 2 || !name.starts_with('_s') {
 		return false
 	}
-	for i in 5 .. name.len {
+	for i in 2 .. name.len {
 		if name[i] < `0` || name[i] > `9` {
 			return false
 		}

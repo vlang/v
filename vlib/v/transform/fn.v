@@ -518,17 +518,17 @@ fn (t &Transformer) resolve_receiver_method_for_type_uncached(receiver_type_id u
 		// `main.Context.not_found`.
 		if !clean_shape.has(.dotted) && t.cur_module.len > 0
 			&& t.cur_module !in ['main', 'builtin'] {
-			qualified_type := '${t.cur_module}.${clean_type}'
+			module_type := '${t.cur_module}.${clean_type}'
 			qualified_type_known := if isnil(t.tc) {
 				true
-			} else if qualified_id := flat.source_type_existing_id(qualified_type) {
+			} else if qualified_id := flat.source_type_existing_id(module_type) {
 				qualified_id in t.tc.structs || qualified_id in t.tc.interface_names
 					|| t.tc.type_aliases.contains(qualified_id)
 			} else {
 				false
 			}
 			if qualified_type_known {
-				qualified_method := '${qualified_type}.${method}'
+				qualified_method := '${module_type}.${method}'
 				if t.is_known_fn_name(qualified_method) { return qualified_method }
 			}
 		}
@@ -1866,7 +1866,9 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 				continue
 			}
 		}
-		if converted := t.transform_mut_optional_pointer_address_call_arg(arg_id, param_type) {
+		if const_ref := t.transform_returned_struct_const_ref(id, arg_id, param_type) {
+			new_children << const_ref
+		} else if converted := t.transform_mut_optional_pointer_address_call_arg(arg_id, param_type) {
 			new_children << converted
 		} else if converted := t.transform_mut_optional_value_call_arg(arg_id, param_type) {
 			new_children << converted.value
@@ -3934,6 +3936,19 @@ fn (mut t Transformer) builtin_addr_expr(arg_id NodeId, arg_type_id u32) NodeId 
 		return t.make_prefix(.amp, t.stable_transformed_expr_for_reuse(arg_id, arg_type_id, 'addr'))
 	}
 	return t.make_prefix(.amp, arg_id)
+}
+
+// transform_returned_struct_const_ref takes the same address as an explicit &constant
+// when an implicit reference could be returned by the call.
+fn (mut t Transformer) transform_returned_struct_const_ref(call_id NodeId, arg_id NodeId, param_type u32) ?NodeId {
+	if !t.in_return_expr || !is_pointer_type(param_type) || isnil(t.tc) { return none }
+	const_type := t.raw_const_type_name_for_expr(arg_id) or { return none }
+	if !escape_type_is_struct_value(t.tc.parse_type(const_type)) { return none }
+	if t.normalize_type_alias(const_type) != t.normalize_type_alias(raw_base(param_type))
+		|| t.normalize_type_alias(t.node_type(call_id)) != t.normalize_type_alias(param_type) {
+		return none
+	}
+	return t.make_address(t.transform_expr(arg_id), param_type)
 }
 
 fn (mut t Transformer) transform_implicit_ref_arg(arg_id NodeId, param_type_id u32) ?NodeId {
@@ -11802,7 +11817,8 @@ fn (mut t Transformer) lower_owned_array_accessor_call(base_id NodeId, base_type
 		t.annotate(array_value, clean_base_type)
 	}
 	empty := t.make_infix(.eq, t.make_selector(array_value, 'len', flat.source_type_int), t.make_int_literal(0))
-	t.pending_stmts << t.make_if(empty, t.make_block([
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(empty, t.make_block_skip_scope_drops([
 		t.make_panic_stmt('array.${method}: array is empty'),
 	]), t.make_empty())
 	index := if method == 'first' {
@@ -16400,9 +16416,24 @@ fn (t &Transformer) resolved_call_uses_receiver_type(base_id NodeId, receiver_ty
 	return false
 }
 
-// receiver_base_for_resolved_method
-// supports helper handling in transform.
+// receiver_base_for_resolved_method lowers the receiver of a resolved method call. A
+// by-value receiver that the checker marked as a copy of borrowed storage (for example
+// `h.r.m()` through `h &Holder`) is cloned, because the callee owns and drops it.
 fn (mut t Transformer) receiver_base_for_resolved_method(base_id NodeId, method_name string, params []types.Type, receiver_param_type u32) NodeId {
+	base := t.receiver_base_for_resolved_method_value(base_id, method_name, params,
+		receiver_param_type)
+	if receiver_param_type == u32(0) || source_type_shape(receiver_param_type).has(.pointer) {
+		return base
+	}
+	if t.trim_pointer_type(t.node_type(base_id)) != t.trim_pointer_type(receiver_param_type) {
+		// An embedded receiver was already projected to the receiver type.
+		if !t.borrowed_projection_clone_required(base_id, receiver_param_type) { return base }
+		return t.make_compiler_default_borrowed_clone_value(base, receiver_param_type, true)
+	}
+	return t.clone_borrowed_projection(base_id, base, receiver_param_type)
+}
+
+fn (mut t Transformer) receiver_base_for_resolved_method_value(base_id NodeId, method_name string, params []types.Type, receiver_param_type u32) NodeId {
 	method_receiver_id := t.trim_pointer_type(source_type_id(owner_name_view(method_name)))
 	base_node := t.a.node(base_id)
 	if base_node.kind == .ident && base_node.value in t.heaped_amp_locals
@@ -17584,12 +17615,15 @@ fn (mut t Transformer) add_spread_length_guard(base NodeId, needed int) {
 		t.make_string_literal(' elements but ${needed} ${needed_word} needed'),
 	], flat.source_type_string)
 	singular := t.make_infix(.eq, t.make_selector(base, 'len', flat.source_type_int), t.make_int_literal(1))
-	report := t.make_if(singular, t.make_block([
+	// The checker did not see these `if`s, so they must not take the drops of a source scope.
+	report := t.make_if_with_skip_ownership_drops(singular, t.make_block_skip_scope_drops([
 		t.make_expr_stmt(t.make_call('panic', [singular_message])),
-	]), t.make_block([
+	]), t.make_block_skip_scope_drops([
 		t.make_expr_stmt(t.make_call('panic', [plural_message])),
 	]))
-	t.pending_stmts << t.make_if(too_short, t.make_block([report]), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(too_short, t.make_block_skip_scope_drops([
+		report,
+	]), t.make_empty())
 }
 
 fn (mut t Transformer) make_spread_index_for_expected_param(base NodeId, offset int, typ_id u32) NodeId {
@@ -18340,7 +18374,7 @@ fn (t &Transformer) resolved_call_declared_return_slot(name string, node Node) i
 		cache.ret_states = [1024]i8{}
 		cache.ret_generation++
 	}
-	return ((resolved_name_cache_slot(name, 1023) + form * 341) & 1023) | (form << 16)
+	return ((resolved_name_cache_slot(name, 1023) + form * 341) & 1023) | int(u32(form) << 16)
 }
 
 // resolved_call_checked_return_type is the return type the checker recorded for

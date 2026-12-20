@@ -63,6 +63,7 @@ const max_skip = 64 // Max non-prefix bytes to skip when resynchronizing
 // size of a bulk string, so lengths are not capped. Only preallocation is bounded: a header can
 // not make the client allocate memory for data the server has not actually sent.
 const max_payload_prealloc = 64 * 1024 // Max bytes reserved up front for a bulk payload
+const read_ahead_len = 16 * 1024 // Bytes read from the connection at once for the RESP parser
 const max_aggregate_prealloc = 4096 // Max elements reserved up front for an aggregate frame
 
 // DB represents a Redis database connection
@@ -85,6 +86,12 @@ pub mut:
 	pipeline_mode        bool
 	pipeline_buffer      []u8
 	pipeline_cmd_count   int
+mut:
+	// The RESP parser reads a frame a few bytes at a time; it reads them from here, so that
+	// a reply of many small frames does not take one system call per byte.
+	read_ahead     []u8
+	read_ahead_pos int
+	read_ahead_end int
 }
 
 // Config controls connection, authentication, timeouts, and TLS settings.
@@ -231,16 +238,40 @@ fn (mut db DB) write_data(data []u8) ! {
 }
 
 fn (mut db DB) read_data(mut buf []u8) !int {
-	if db.closed { return ConnectionError{ message: 'connection is closed' } }
-	if db.tls {
-		db.ssl_conn.set_read_timeout(db.config.read_timeout)
-		return db.ssl_conn.read(mut buf) or { return ConnectionError{ message: err.msg(), eof: err is io.Eof } }
-	}
-	return db.conn.read(mut buf) or { return ConnectionError{ message: err.msg(), eof: err is io.Eof } }
+	return db.read_ptr_data(buf.data, buf.len)
 }
 
+// read_ptr_data reads up to len bytes into ptr: what the read-ahead buffer holds, or else
+// what one read of the connection returns. A read at least as large as the buffer goes
+// straight into ptr.
 fn (mut db DB) read_ptr_data(ptr &u8, len int) !int {
 	if db.closed { return ConnectionError{ message: 'connection is closed' } }
+	if db.read_ahead_pos == db.read_ahead_end {
+		if len >= read_ahead_len {
+			return db.read_connection(ptr, len)
+		}
+		if db.read_ahead.len == 0 {
+			db.read_ahead = []u8{len: read_ahead_len}
+		}
+		db.read_ahead_pos = 0
+		db.read_ahead_end = db.read_connection(db.read_ahead.data, db.read_ahead.len)!
+		if db.read_ahead_end == 0 {
+			return 0
+		}
+	}
+	n := if len < db.read_ahead_end - db.read_ahead_pos {
+		len
+	} else {
+		db.read_ahead_end - db.read_ahead_pos
+	}
+	// ptr has room for len >= n bytes, and the buffer holds n unread bytes at read_ahead_pos
+	unsafe { vmemcpy(ptr, &db.read_ahead[db.read_ahead_pos], n) }
+	db.read_ahead_pos += n
+	return n
+}
+
+// read_connection reads up to len bytes from the connection into ptr.
+fn (mut db DB) read_connection(ptr &u8, len int) !int {
 	if db.tls {
 		db.ssl_conn.set_read_timeout(db.config.read_timeout)
 		return db.ssl_conn.socket_read_into_ptr(ptr, len) or { return ConnectionError{ message: err.msg(), eof: err is io.Eof } }
@@ -683,8 +714,7 @@ fn (mut db DB) read_response_bulk_string() !RedisValue {
 		return ProtocolError{ message: '`read_response_bulk_string()`: bulk string header too short' }
 	}
 
-	data_length := resp_length('read_response_bulk_string', db.resp_buf[0..db.resp_buf.len -
-		2].bytestr().i64())!
+	data_length := resp_length('read_response_bulk_string', db.resp_buf_line(db.resp_buf.len - 2).i64())!
 
 	// -1 -> NULL bulk string
 	if data_length == -1 {
@@ -692,6 +722,14 @@ fn (mut db DB) read_response_bulk_string() !RedisValue {
 	}
 
 	return db.read_exact_payload(int(data_length))!
+}
+
+// resp_buf_line returns the first `end` bytes of resp_buf as a string. It trims the buffer
+// instead of slicing it: after a slice, clear() drops the buffer, and each frame would
+// allocate a new one.
+fn (mut db DB) resp_buf_line(end int) string {
+	db.resp_buf.trim(end)
+	return db.resp_buf.bytestr()
 }
 
 // read_header reads a CRLF-terminated header (returns content without trailing CRLF)
@@ -713,7 +751,7 @@ fn (mut db DB) read_header() !string {
 	if db.resp_buf.len < 2 {
 		return ProtocolError{ message: '`read_header()`: header too short' }
 	}
-	return db.resp_buf[0..db.resp_buf.len - 2].bytestr()
+	return db.resp_buf_line(db.resp_buf.len - 2)
 }
 
 // read_exact_payload reads exactly n bytes + trailing CRLF and return the data bytes (without CRLF).
@@ -955,7 +993,7 @@ fn (mut db DB) read_response_i64() !i64 {
 			return ProtocolError{ message: '`read_response_i64()`: incomplete data: read ${total_read} bytes' }
 		}
 	}
-	ret_val := db.resp_buf[0..total_read - 2].bytestr().i64()
+	ret_val := db.resp_buf_line(total_read - 2).i64()
 	return ret_val
 }
 
@@ -982,7 +1020,7 @@ fn (mut db DB) read_response_simple_string() !string {
 			return ProtocolError{ message: '`read_response_simple_string()`: incomplete data: read ${total_read} bytes' }
 		}
 	}
-	return db.resp_buf[0..total_read - 2].bytestr()
+	return db.resp_buf_line(total_read - 2)
 }
 
 // read_response_array handles Redis array responses (format: *<length>\r\n<elements>)
@@ -1011,7 +1049,7 @@ fn (mut db DB) read_response_array() !RedisValue {
 		return ProtocolError{ message: '`read_response_array()`: array header too short' }
 	}
 
-	array_len := resp_length('read_response_array', db.resp_buf[0..db.resp_buf.len - 2].bytestr().i64())!
+	array_len := resp_length('read_response_array', db.resp_buf_line(db.resp_buf.len - 2).i64())!
 
 	if array_len == -1 {
 		return RedisNull{}

@@ -46,15 +46,15 @@ fn fake_decode_config(mut r PeekReader) !Config {
 }
 
 fn test_match_with_wildcard() {
-	assert match_magic('V?MG', 'VIMG'.bytes())
-	assert match_magic('V?MG', 'VXMG'.bytes())
-	assert !match_magic('V?MG', 'VIM'.bytes())
-	assert !match_magic('V?MG', 'WIMG'.bytes())
+	assert match_magic('V?MG', peek_fixture_bytes('VIMG'))
+	assert match_magic('V?MG', peek_fixture_bytes('VXMG'))
+	assert !match_magic('V?MG', peek_fixture_bytes('VIM'))
+	assert !match_magic('V?MG', peek_fixture_bytes('WIMG'))
 }
 
 fn test_buffered_reader_delivers_bytes_before_pending_eof() {
 	mut reader := BufferedPeekReader{
-		reader: BytesReader{ data: 'abc'.bytes() }
+		reader: BytesReader{ data: peek_fixture_bytes('abc') }
 	}
 	if _ := reader.peek(4) {
 		assert false, 'accepted an incomplete peek'
@@ -75,7 +75,7 @@ fn test_register_decode_and_decode_config() {
 	register_format('vtest', 'VIMG?', fake_decode, fake_decode_config)
 
 	mut reader := BytesReader{
-		data: 'VIMG1payload'.bytes()
+		data: peek_fixture_bytes('VIMG1payload')
 	}
 	img, name := decode(reader)!
 	assert name == 'vtest'
@@ -88,7 +88,7 @@ fn test_register_decode_and_decode_config() {
 	})
 
 	mut config_reader := BytesReader{
-		data: 'VIMG1payload'.bytes()
+		data: peek_fixture_bytes('VIMG1payload')
 	}
 	config, config_name := decode_config(config_reader)!
 	assert config_name == 'vtest'
@@ -96,7 +96,7 @@ fn test_register_decode_and_decode_config() {
 	assert config.height == 1
 
 	mut unknown_reader := BytesReader{
-		data: 'NOPE'.bytes()
+		data: peek_fixture_bytes('NOPE')
 	}
 	if _, _ := decode(unknown_reader) {
 		assert false, 'decode should reject unknown formats'
@@ -354,7 +354,7 @@ fn test_decode_reports_an_unknown_format_for_an_empty_reader() {
 
 fn test_decode_reports_an_unknown_format_for_a_short_reader() {
 	mut reader := FixedSrc{
-		data: 'AB'.bytes()
+		data: peek_fixture_bytes('AB')
 	}
 	if _, _ := decode(reader) {
 		assert false, 'decode accepted a reader shorter than every magic'
@@ -367,7 +367,7 @@ fn test_decode_propagates_the_decoder_error() {
 	register_format('boom', 'BOOM', exploding_decode, payload_decode_config)
 
 	mut reader := FixedSrc{
-		data: 'BOOM!'.bytes()
+		data: peek_fixture_bytes('BOOM!')
 	}
 	if _, _ := decode(reader) {
 		assert false, 'decode swallowed the decoder error'

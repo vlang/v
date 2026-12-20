@@ -57,7 +57,8 @@ fn test_multilevel_embeds_and_partial_nesting() {
 	assert value.a == 3
 	assert value.m == 'x'
 	assert value.z
-	assert cbor.decode[Deep](cbor.encode(value, cbor.EncodeOpts{})!, cbor.DecodeOpts{})! == value
+	encoded := cbor.encode(value, cbor.EncodeOpts{ initial_cap: 26 })!
+	assert cbor.decode[Deep](encoded, cbor.DecodeOpts{})! == value
 	// A nested Inner is also visible through the flattened Middle.
 	assert cbor.decode[Deep](partial_deep_embed_wire, cbor.DecodeOpts{ deny_unknown_fields: true })! == value
 }
@@ -137,7 +138,7 @@ fn test_flat_embedded_attributes_options_and_collections() {
 			maybe:     optional
 			b:         4
 		}
-		bytes := cbor.encode(flat, cbor.EncodeOpts{})!
+		bytes := cbor.encode(flat, cbor.EncodeOpts{ initial_cap: 57 })!
 		value := cbor.decode[Detailed](bytes, cbor.DecodeOpts{ deny_unknown_fields: true })!
 		assert value.long_name == 'name'
 		assert value.count == 7
@@ -176,7 +177,8 @@ fn test_nonembedded_and_skipped_fields_are_not_flattened() {
 	assert decoded.b == 2
 
 	ordinary := OrdinaryNested{Inner{3}, 5}
-	assert cbor.decode[OrdinaryNested](cbor.encode(ordinary, cbor.EncodeOpts{})!, cbor.DecodeOpts{})! == ordinary
+	encoded := cbor.encode(ordinary, cbor.EncodeOpts{ initial_cap: 14 })!
+	assert cbor.decode[OrdinaryNested](encoded, cbor.DecodeOpts{})! == ordinary
 }
 
 const indefinite_flat_embed_wire = borrow_embed_wire('\xbf\x61\x61\x01\x61\x62\x02\xff')
