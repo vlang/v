@@ -1433,6 +1433,35 @@ fn ownership_primitive_string_receiver(name string) bool {
 		'uint', 'f32', 'f64', 'rune', 'bool', 'int_literal', 'float_literal']
 }
 
+// ownership_literal_fields_allocate reports whether every owning value inside the
+// literal `id` is built by the literal itself: a string literal, an interpolation, a
+// concatenation, a call or a nested literal. A projection such as `xs[0].s` or `it.s`
+// names storage that another value still owns, so it does not qualify.
+fn (tc &TypeChecker) ownership_literal_fields_allocate(id flat.NodeId, depth int) bool {
+	if !tc.valid_node_id(id) || depth >= 48 { return false }
+	node := tc.a.node(id)
+	match node.kind {
+		.paren, .expr_stmt, .field_init {
+			return node.children_count == 1
+				&& tc.ownership_literal_fields_allocate(tc.a.child(node, 0), depth + 1)
+		}
+		.struct_init, .array_literal, .array_init, .map_init {
+			for i in 0 .. node.children_count {
+				if !tc.ownership_literal_fields_allocate(tc.a.child(node, i), depth + 1) {
+					return false
+				}
+			}
+			return true
+		}
+		.string_literal, .string_interp, .infix, .call, .none_expr, .nil_literal {
+			return true
+		}
+		else {
+			return !tc.ownership_type_requires_destruction(tc.resolve_type(id))
+		}
+	}
+}
+
 // ownership_mapped_value_is_fresh determines whether the result array needs a copy.
 pub fn (mut tc TypeChecker) ownership_mapped_value_is_fresh(id flat.NodeId, input u32) bool {
 	source := tc.ownership_unwrap_expr(id)
@@ -1442,8 +1471,9 @@ pub fn (mut tc TypeChecker) ownership_mapped_value_is_fresh(id flat.NodeId, inpu
 		return true
 	}
 	// A struct literal whose fields own new storage, such as `T{it.name.clone()}`, is
-	// fresh. A clone of it would only copy that storage again.
-	if node.kind == .struct_init
+	// fresh. A clone of it would only copy that storage again. A field that projects
+	// an existing value, such as `T{xs[0].s}`, still shares that value's storage.
+	if node.kind == .struct_init && tc.ownership_literal_fields_allocate(source, 0)
 		&& tc.ownership_independent_literal(source, tc.resolve_type(source).source_type_id()) {
 		return true
 	}
