@@ -935,22 +935,27 @@ fn test_render_does_not_allocate() {
 	assert out.len > 200 * 40
 }
 
-fn fill_noise(mut out []u8, n int, seed u32) {
-	out.clear()
+fn fill_noise(mut out []u8, seed u32) {
 	mut x := seed
-	for _ in 0 .. n {
+	for mut byte in out {
 		x = x * 1664525 + 1013904223
-		out << u8(x >> 16)
+		byte = u8(x >> 16)
 	}
 }
 
 fn test_sha1_matches_the_standard_library() {
-	mut src := []u8{cap: 120}
-	for n in 0 .. 120 {
-		fill_noise(mut src, n, u32(n + 1))
+	storage := []u8{len: 120}
+	mut reference := vsha1.new()
+	mut expected := []u8{len: vsha1.size}
+	for n in 0 .. storage.len {
+		mut src := view(storage, 0, n)
+		fill_noise(mut src, u32(n + 1))
 		mut d := [20]u8{}
 		sha1(src.data, n, mut d)
-		assert d[..] == vsha1.sum(src), 'length ${n}'
+		reference.reset()
+		reference.write(src) or { panic(err) }
+		reference.checksum_into(mut expected)
+		assert d[..] == expected, 'length ${n}'
 	}
 }
 
@@ -1043,17 +1048,19 @@ fn test_valid_utf8_rejects_malformed() {
 
 fn test_unmask_round_trips_every_length() {
 	mask := [u8(0x12), 0x34, 0x56, 0x78]!
-	mut src := []u8{cap: 40}
-	mut b := []u8{len: 40}
-	for n in 0 .. 40 {
-		fill_noise(mut src, n, u32(n + 7))
+	original := []u8{len: 40}
+	masked := []u8{len: 40}
+	for n in 0 .. original.len {
+		mut src := view(original, 0, n)
+		mut b := view(masked, 0, n)
+		fill_noise(mut src, u32(n + 7))
 		copy(mut b, src)
 		ws_unmask(b.data, n, &mask[0])
 		for i in 0 .. n {
 			assert b[i] == src[i] ^ mask[i & 3]
 		}
 		ws_unmask(b.data, n, &mask[0])
-		assert b[..n] == src
+		assert b == src
 	}
 }
 
@@ -1063,10 +1070,10 @@ fn test_frame_header_lengths() {
 	mut out := []u8{}
 	for n in [0, 125, 126, 65535, payload.len]! {
 		out.clear()
-		if n >= 126 {
+		if n == 126 {
 			out.ensure_cap(payload.len + 10)
 		}
-		p := payload[..n]
+		p := view(payload, 0, n)
 		ws_frame(mut out, ws_binary, p.data, n)
 		assert out[0] == 0x82
 		h := if n < 126 {
@@ -1077,7 +1084,7 @@ fn test_frame_header_lengths() {
 			10
 		}
 		assert out.len == h + n, 'length ${n}'
-		assert out[h..] == p
+		assert view(out, h, n) == p
 	}
 	mut close_out := []u8{}
 	ws_close_frame(mut close_out, 1000, 'r'.repeat(200))
