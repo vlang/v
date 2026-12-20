@@ -1,7 +1,7 @@
 module fasthttp
 
 fn frame_fixture_bytes(request string) []u8 {
-	// These fixtures are string literals and the framing and request parsers only read them.
+	// Borrow the string only for read-only checks while the source is in scope.
 	return unsafe { request.str.vbytes(request.len) }
 }
 
@@ -131,7 +131,8 @@ fn test_frame_public_result_wrappers() {
 fn test_frame_content_length_overflow_rejected() {
 	// A Content-Length beyond the active int width must be rejected (400), not
 	// wrapped to a negative length that frames the request as body-less.
-	req := ('POST /a HTTP/1.1\r\nContent-Length: ' + max_int.str() + '0\r\n\r\n').bytes()
+	raw := 'POST /a HTTP/1.1\r\nContent-Length: ' + max_int.str() + '0\r\n\r\n'
+	req := frame_fixture_bytes(raw)
 	assert frame_request_length_lim_idx(req, 0, 0) == frame_err_malformed
 	mut code := 0
 	frame_request_length_lim(req, 0, 0) or { code = err.code() }
@@ -140,20 +141,20 @@ fn test_frame_content_length_overflow_rejected() {
 
 fn test_frame_chunked_size_overflow_rejected() {
 	// A hexadecimal size beyond the active int width must be rejected.
-	req := ('POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + i64(max_int).hex() + '0\r\nx').bytes()
-	assert frame_request_length_lim_idx(req, 0, 0) == frame_err_malformed
+	req := 'POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + i64(max_int).hex() + '0\r\nx'
+	assert frame_request_length_lim_idx(frame_fixture_bytes(req), 0, 0) == frame_err_malformed
 }
 
 fn test_frame_content_length_offset_overflow_rejected() {
 	// The numeral itself fits, but adding the nonzero head offset does not.
-	req := ('POST /a HTTP/1.1\r\nContent-Length: ' + max_int.str() + '\r\n\r\n').bytes()
-	assert frame_request_length_lim_idx(req, 0, 0) == frame_err_malformed
+	req := 'POST /a HTTP/1.1\r\nContent-Length: ' + max_int.str() + '\r\n\r\n'
+	assert frame_request_length_lim_idx(frame_fixture_bytes(req), 0, 0) == frame_err_malformed
 }
 
 fn test_frame_chunk_offset_overflow_rejected() {
 	// No enormous body is required: the declared size plus data_start overflows.
-	req := ('POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + i64(max_int).hex() + '\r\n').bytes()
-	assert frame_request_length_lim_idx(req, 0, 0) == frame_err_malformed
+	req := 'POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + i64(max_int).hex() + '\r\n'
+	assert frame_request_length_lim_idx(frame_fixture_bytes(req), 0, 0) == frame_err_malformed
 }
 
 fn test_frame_conflicting_content_lengths_rejected() {
@@ -561,24 +562,24 @@ fn test_frame_chunked_extensions_and_malformed_lines() {
 
 fn test_frame_chunked_header_and_body_limits() {
 	head := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
-	head_len := frame_head_len(head.bytes())
+	head_len := frame_head_len(frame_fixture_bytes(head))
 	assert head_len > 0
 
 	// A chunk size line longer than max_header hits the 431 sentinel.
 	long_size := head + '4;' + 'x'.repeat(head_len) + '\r\nWiki\r\n0\r\n\r\n'
-	assert frame_request_length_lim_idx(long_size.bytes(), head_len, 0) == frame_err_header
+	assert frame_request_length_lim_idx(frame_fixture_bytes(long_size), head_len, 0) == frame_err_header
 
 	// A truncated chunk size line at the header cap hits 431, not -1.
 	truncated := head + 'x'.repeat(head_len)
-	assert frame_request_length_lim_idx(truncated.bytes(), head_len, 0) == frame_err_header
+	assert frame_request_length_lim_idx(frame_fixture_bytes(truncated), head_len, 0) == frame_err_header
 
 	// A trailer line over max_header hits 431 as well.
 	long_trailer := head + '0\r\nX: ' + 'y'.repeat(head_len) + '\r\n\r\n'
-	assert frame_request_length_lim_idx(long_trailer.bytes(), head_len, 0) == frame_err_header
+	assert frame_request_length_lim_idx(frame_fixture_bytes(long_trailer), head_len, 0) == frame_err_header
 
 	// An incomplete trailer line at the header cap also hits 431.
 	truncated_trailer := head + '0\r\n' + 'y'.repeat(head_len)
-	assert frame_request_length_lim_idx(truncated_trailer.bytes(), head_len, 0) == frame_err_header
+	assert frame_request_length_lim_idx(frame_fixture_bytes(truncated_trailer), head_len, 0) == frame_err_header
 
 	// Chunk body over max_body reports 413 through the Result wrapper.
 	chunked := frame_fixture_bytes('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n')
@@ -626,8 +627,8 @@ fn test_request_head_validation_edge_cases() {
 	assert frame_expected_total(frame_fixture_bytes('GET / HTTP/1.1\r\nHost:')) == -1
 
 	// A huge Content-Length is not pre-sized by the hint.
-	overflow := 'POST / HTTP/1.1\r\nContent-Length: ${max_int}\r\n\r\n'.bytes()
-	assert frame_expected_total(overflow) == -1
+	overflow := 'POST / HTTP/1.1\r\nContent-Length: ${max_int}\r\n\r\n'
+	assert frame_expected_total(frame_fixture_bytes(overflow)) == -1
 }
 
 fn test_decode_http_request_malformed_framing_and_headerless() ! {
