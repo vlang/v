@@ -530,11 +530,19 @@ fn test_many_streams_in_one_read() {
 	}
 }
 
+// The low byte of index * step repeats every 256 bytes.
+fn patterned_body(size int, step int) []u8 {
+	pattern := []u8{len: 256, init: u8(index * step)}
+	mut body := pattern.repeat((size + pattern.len - 1) / pattern.len)
+	body.trim(size)
+	return body
+}
+
 fn test_body_across_frames_and_trailers() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	body := []u8{len: 40000, init: u8(index)}
+	body := patterned_body(40000, 1)
 	mut b := []u8{cap: body.len}
 	cl.append_echo(mut b, 1, '40000')
 	append_frame(mut b, http2.frame_data, 0, 1, body[..15000])
@@ -615,33 +623,34 @@ fn test_parallel_uploads_finish() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := new_conn()
 	c.h2_ok = true
-	mut b := client_preface(2 * http2.frame_header_len + 6 + 4)
+	mut sent := [10]int{}
+	n := sent.len
+	mut b := client_preface(request_headers_capacity(n))
 	// the echoes come back whole: our windows for them are wide open
 	append_settings(mut b, [[u32(http2.settings_initial_window_size), u32(http2.max_window)]])
 	append_window_update(mut b, 0, u32(http2.max_window - http2.default_window))
 	feed(mut w, mut c, b)
 	mut u := Uploader{}
 	u.apply(parse(take(mut w, mut c)))
-	n := 10
 	size := 900000
-	body := []u8{len: size, init: u8(index * 31)}
-	mut sent := []int{len: n}
-	mut open := []u8{cap: request_headers_capacity(n)}
+	body := patterned_body(size, 31)
+	b.clear()
 	length := size.str()
 	for k in 0 .. n {
 		id := u32(2 * k + 1)
-		u.cl.append_echo(mut open, id, length)
+		u.cl.append_echo(mut b, id, length)
 		u.win[id] = u.init_win
 		u.resp[id] = Response{ body: []u8{cap: size} }
 	}
-	feed(mut w, mut c, open)
+	feed(mut w, mut c, b)
 	mut round := []u8{cap: n * (http2.frame_header_len + http2.default_frame_size)}
 	for _ in 0 .. 10000 {
 		round.clear()
 		for k in 0 .. n {
 			id := u32(2 * k + 1)
 			mut amount := i64(size - sent[k])
-			for lim in [i64(http2.default_frame_size), u.win[id] or { 0 }, u.conn_win] {
+			stream_win := u.win[id] or { 0 }
+			for lim in [i64(http2.default_frame_size), stream_win, u.conn_win]! {
 				if lim < amount {
 					amount = lim
 				}
@@ -656,7 +665,7 @@ fn test_parallel_uploads_finish() {
 				u8(0)
 			}, id, body[sent[k]..sent[k] + int(amount)])
 			sent[k] += int(amount)
-			u.win[id] = (u.win[id] or { 0 }) - amount
+			u.win[id] = stream_win - amount
 			u.conn_win -= amount
 		}
 		if round.len > 0 {
@@ -702,7 +711,7 @@ fn test_window_given_during_the_body_reaches_the_response() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
 	mut cl := Client{}
-	body := []u8{len: 40000, init: u8(index)}
+	body := patterned_body(40000, 1)
 	mut b := []u8{cap: request_headers_capacity(1) + 4 * http2.frame_header_len + 4 + body.len}
 	cl.append_echo(mut b, 1, '')
 	append_window_update(mut b, 1, 100000)
@@ -962,7 +971,7 @@ fn test_trailers_follow_the_body() {
 }
 
 fn test_file_answer_streams() {
-	data := []u8{len: 150000, init: u8(index * 13)}
+	data := patterned_body(150000, 13)
 	os.write_file_array(h2_file_path, data) or { panic(err) }
 	defer {
 		os.rm(h2_file_path) or {}
@@ -970,14 +979,17 @@ fn test_file_answer_streams() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := window_update(0, 1 << 20)
+	mut b := []u8{cap: http2.frame_header_len + 4 + request_headers_capacity(1)}
+	append_window_update(mut b, 0, 1 << 20)
 	cl.append_get(mut b, 1, '/file')
 	feed(mut w, mut c, b)
 	mut r := cl.responses(parse(take(mut w, mut c)))
 	mut got := []u8{cap: data.len}
 	got << r[1].body
 	assert r[1].headers['content-length'] == '150000' && !r[1].ended
-	feed(mut w, mut c, window_update(1, 1 << 20))
+	b.clear()
+	append_window_update(mut b, 1, 1 << 20)
+	feed(mut w, mut c, b)
 	r = cl.responses(parse(take(mut w, mut c)))
 	got << r[1].body
 	assert r[1].ended && got == data
