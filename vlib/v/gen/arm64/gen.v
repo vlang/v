@@ -3419,7 +3419,27 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 	off := g.descriptor_slot(arr) or { return false }
 	size_off := off + g.m.struct_field_offset(typ, 5)
 	sp_off := g.stack_size + g.transient_stack_size + size_off
-	idx := g.load_val(instr.operands[2], 8)
+	index := g.m.values[instr.operands[2]]
+	mut shift := -1
+	if index.kind == .constant && g.m.type_store.types[index.typ].kind == .int_t {
+		n := parse_arm64_int(index.name)
+		if n == 0 {
+			// The caller checked bounds. Element zero needs only the data pointer.
+			if g.value_home_reg(arr) == indirect_arg_home {
+				src := g.m.instrs[g.m.values[arr].index].operands[0]
+				base := g.load_val(src, 9)
+				g.emit32(asm_ldr(Reg(8), Reg(base)))
+			} else {
+				g.emit_load_fp(8, off)
+			}
+			g.store_val(8, val_id)
+			return true
+		}
+		if n > 0 && n & (n - 1) == 0 {
+			shift = mathbits.trailing_zeros_64(u64(n))
+		}
+	}
+	idx := if shift < 0 { g.load_val(instr.operands[2], 8) } else { 0 }
 	if g.value_home_reg(arr) == indirect_arg_home {
 		src := g.m.instrs[g.m.values[arr].index].operands[0]
 		base := g.load_val(src, 9)
@@ -3430,20 +3450,22 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 			asm_ldr_imm_w(Reg(10), Reg(base), offset)
 		})
 		g.emit32(asm_ldr(Reg(9), Reg(base)))
-		g.emit32(asm_madd(Reg(8), Reg(idx), Reg(10), Reg(9)))
-		g.store_val(8, val_id)
-		return true
-	}
-	g.emit_load_fp(9, off)
-	if size_width == 8 {
-		g.emit_load_fp(10, size_off)
-	} else if sp_off >= 0 && sp_off < 16384 && sp_off % 4 == 0 {
-		g.emit32(asm_ldr_imm_w(Reg(10), sp, u32(sp_off / 4)))
 	} else {
-		g.emit_lea_fp(10, size_off)
-		g.emit32(asm_ldr_w(Reg(10), Reg(10)))
+		g.emit_load_fp(9, off)
+		if size_width == 8 {
+			g.emit_load_fp(10, size_off)
+		} else if sp_off >= 0 && sp_off < 16384 && sp_off % 4 == 0 {
+			g.emit32(asm_ldr_imm_w(Reg(10), sp, u32(sp_off / 4)))
+		} else {
+			g.emit_lea_fp(10, size_off)
+			g.emit32(asm_ldr_w(Reg(10), Reg(10)))
+		}
 	}
-	g.emit32(asm_madd(Reg(8), Reg(idx), Reg(10), Reg(9)))
+	if shift >= 0 {
+		g.emit32(asm_add_reg_lsl(8, 9, 10, u32(shift)))
+	} else {
+		g.emit32(asm_madd(Reg(8), Reg(idx), Reg(10), Reg(9)))
+	}
 	g.store_val(8, val_id)
 	return true
 }
