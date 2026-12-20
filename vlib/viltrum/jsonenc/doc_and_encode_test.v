@@ -7,10 +7,15 @@ import os
 import rand
 import viltrum.jsondoc
 
+// Doc keeps views of unescaped strings, so keep s alive through the last use of the value.
+fn json_input(s string) []u8 {
+	return unsafe { s.str.vbytes(s.len) }
+}
+
 fn round_trip(src string) ?string {
 	mut d := jsondoc.Doc{}
-	root := d.parse(src.bytes())?
-	mut out := []u8{}
+	root := d.parse(json_input(src))?
+	mut out := []u8{cap: src.len}
 	encode_into(mut out, root)
 	return out.bytestr()
 }
@@ -58,7 +63,7 @@ fn test_doc_round_trips_values_as_they_came() {
 	// exponents (printed with two digits by glibc, three by msvcrt) and past i64, a float
 	mut d := jsondoc.Doc{}
 	back := round_trip('[-1.5e-7,18446744073709551616,5e-324]')?
-	root := d.parse(back.bytes())?
+	root := d.parse(json_input(back))?
 	assert root.at(0).as_f64() == -1.5e-7
 	assert root.at(1).kind() == .float
 	assert root.at(1).as_f64() == 18446744073709551616.0
@@ -69,7 +74,7 @@ fn test_doc_decodes_strings() {
 	assert round_trip(r'["Arena","\"\\\/\b\f\n\r\t","é价","🚀","\u0000"]')? == '["Arena","\\"\\\\/\\b\\f\\n\\r\\t","é价","🚀","\\u0000"]'
 	assert round_trip(r'{"\\u0041":"\\u0041"}')? == r'{"\\u0041":"\\u0041"}'
 	mut d := jsondoc.Doc{}
-	root := d.parse('{"Name":1,"name":"\\u0041"}'.bytes())?
+	root := d.parse(json_input('{"Name":1,"name":"\\u0041"}'))?
 	assert root.len() == 2
 	assert root.key(0) == 'Name'
 	assert root.get('name')?.as_string() == 'A'
@@ -96,12 +101,14 @@ fn test_doc_strings_at_every_offset() {
 			expected := decoded_lead + a
 			for esc, want in escapes {
 				src := prefix + esc + z + '"]'
-				got := d.parse(src.bytes()) or { panic('refused ${src}') }
+				got := d.parse(json_input(src)) or { panic('refused ${src}') }
 				assert got.at(0).as_string() == expected + want + z
 			}
-			plain := d.parse((prefix + '"]').bytes()) or { panic('refused plain') }
+			plain_src := prefix + '"]'
+			plain := d.parse(json_input(plain_src)) or { panic('refused plain') }
 			assert plain.at(0).as_string() == expected
-			if _ := d.parse((prefix + '\x01' + z + '"]').bytes()) {
+			invalid := prefix + '\x01' + z + '"]'
+			if _ := d.parse(json_input(invalid)) {
 				assert false, 'took a control byte at ${at}'
 			}
 		}
@@ -114,7 +121,7 @@ fn test_doc_refuses_what_is_not_json() {
 		r'["\u12"]', r'["\ud800"]', r'["\udc00"]', r'["\ud800A"]', '[tru]', '[1]x', '[1e999]',
 		'[] []', '\xef\xbb\xbf[]', '/* c */ []'] {
 		mut d := jsondoc.Doc{}
-		if _ := d.parse(s.bytes()) {
+		if _ := d.parse(json_input(s)) {
 			assert false, 'took ${s}'
 		}
 	}
@@ -128,12 +135,12 @@ fn test_doc_refuses_what_is_not_json() {
 fn test_doc_reorders_arrays_by_k() {
 	mut d := jsondoc.Doc{}
 	src := '{"version":4,"tags":["a","b","c","d"],"orders":[{"uid":482913077,"lines":[1,2,3]},{"uid":731004512,"lines":[]}]}'
-	root := d.parse(src.bytes())?
+	root := d.parse(json_input(src))?
 	reorder(root, 2)
 	mut out := []u8{cap: src.len}
 	encode_into(mut out, root)
 	assert out.bytestr() == '{"version":4,"tags":["b","a","d","c"],"orders":[{"uid":731004512,"lines":[]},{"uid":482913077,"lines":[2,1,3]}]}'
-	root1 := d.parse('[1,2,3,4]'.bytes())?
+	root1 := d.parse(json_input('[1,2,3,4]'))?
 	reorder(root1, 1)
 	out.clear()
 	encode_into(mut out, root1)
