@@ -43,7 +43,8 @@ fn test_frame_body_larger_than_declared_still_frames_at_declared_end() {
 	// body, NOT swallow the second request's bytes.
 	first := 'POST /a HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc'
 	second := 'GET /b HTTP/1.1\r\n\r\n'
-	combined := (first + second).bytes()
+	raw := first + second
+	combined := frame_fixture_bytes(raw)
 	first_len := first.len
 	got := frame_request_length_lim_idx(combined, 0, 0)
 	assert got == first_len, 'first pipelined request should frame at ${first_len}, got ${got}'
@@ -55,7 +56,8 @@ fn test_frame_body_larger_than_declared_still_frames_at_declared_end() {
 
 fn test_frame_pipelined_three_gets() {
 	one := 'GET /1 HTTP/1.1\r\nHost: h\r\n\r\n'
-	buf := (one + one + one).bytes()
+	raw := one + one + one
+	buf := frame_fixture_bytes(raw)
 	mut pos := 0
 	mut count := 0
 	for pos < buf.len {
@@ -95,7 +97,8 @@ fn test_frame_header_limit_431() {
 
 fn test_frame_body_limit_413() {
 	body := '0123456789'
-	req := 'POST /a HTTP/1.1\r\nContent-Length: ${body.len}\r\n\r\n${body}'.bytes()
+	raw := 'POST /a HTTP/1.1\r\nContent-Length: ${body.len}\r\n\r\n${body}'
+	req := frame_fixture_bytes(raw)
 	// max_body smaller than the declared Content-Length trips 413 before buffering.
 	assert frame_request_length_lim_idx(req, 0, 3) == frame_err_body
 	mut got_code := 0
@@ -105,7 +108,8 @@ fn test_frame_body_limit_413() {
 
 fn test_frame_expected_total_hint() {
 	body := 'hello world'
-	req := 'POST /a HTTP/1.1\r\nContent-Length: ${body.len}\r\n\r\n${body}'.bytes()
+	raw := 'POST /a HTTP/1.1\r\nContent-Length: ${body.len}\r\n\r\n${body}'
+	req := frame_fixture_bytes(raw)
 	assert frame_expected_total(req) == req.len
 	// Even with only the head present, the hint knows the final size.
 	head_only := req[..req.len - body.len]
@@ -116,14 +120,15 @@ fn test_frame_expected_total_hint() {
 
 fn test_frame_head_len() {
 	head := 'GET /x HTTP/1.1\r\nHost: h\r\n\r\n'
-	req := (head + 'BODYBYTES').bytes()
-	assert frame_head_len(req) == head.len
+	req := head + 'BODYBYTES'
+	assert frame_head_len(frame_fixture_bytes(req)) == head.len
 	assert frame_head_len(frame_fixture_bytes('GET / HTTP/1.1\r\nHost: ')) == -1
 }
 
 fn test_frame_public_result_wrappers() {
 	incomplete := 'GET / HTTP/1.1\r\nHost:'
-	req := (incomplete + ' h\r\n\r\n').bytes()
+	raw := incomplete + ' h\r\n\r\n'
+	req := frame_fixture_bytes(raw)
 	assert frame_request_length(req)! == req.len
 	assert frame_request_length(req[..incomplete.len])! == -1
 }
@@ -166,7 +171,8 @@ fn test_frame_conflicting_content_lengths_rejected() {
 
 fn test_frame_content_length_accepts_tab_ows_and_waits_for_body() {
 	head := 'POST / HTTP/1.1\r\nContent-Length:\t5\r\n\r\n'
-	complete := (head + 'abcde').bytes()
+	raw := head + 'abcde'
+	complete := frame_fixture_bytes(raw)
 	partial := complete[..head.len + 3]
 	assert frame_request_length_lim_idx(partial, 0, 0) == -1
 	assert frame_request_length_lim_idx(complete, 0, 0) == complete.len
@@ -208,8 +214,8 @@ fn test_frame_chunk_data_requires_crlf() {
 fn test_frame_chunk_body_limit_ignores_pipelined_suffix() {
 	first := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n'
 	second := 'GET /next HTTP/1.1\r\n\r\n'
-	combined := (first + second).bytes()
-	assert frame_request_length_lim_idx(combined, 0, 1) == first.len
+	combined := first + second
+	assert frame_request_length_lim_idx(frame_fixture_bytes(combined), 0, 1) == first.len
 }
 
 fn test_frame_head_limit_covers_request_line_and_final_blank_line() {
@@ -231,15 +237,15 @@ fn test_frame_bare_lf_content_length() {
 	// Headers terminated with bare LF (no CR): Content-Length must be measured
 	// correctly so the body is framed at its true end, not one byte short.
 	body := 'abcdef'
-	req := ('POST /a HTTP/1.1\nContent-Length: ${body.len}\n\n' + body).bytes()
-	assert frame_request_length_lim_idx(req, 0, 0) == req.len
+	req := 'POST /a HTTP/1.1\nContent-Length: ${body.len}\n\n' + body
+	assert frame_request_length_lim_idx(frame_fixture_bytes(req), 0, 0) == req.len
 }
 
 fn test_frame_content_length_trailing_ows() {
 	// Trailing whitespace around a Content-Length value must be tolerated.
 	body := 'hello'
-	req := 'POST /a HTTP/1.1\r\nContent-Length: ${body.len}  \r\n\r\n${body}'.bytes()
-	assert frame_request_length_lim_idx(req, 0, 0) == req.len
+	req := 'POST /a HTTP/1.1\r\nContent-Length: ${body.len}  \r\n\r\n${body}'
+	assert frame_request_length_lim_idx(frame_fixture_bytes(req), 0, 0) == req.len
 }
 
 fn test_parse_http1_request_line_valid_request() {
