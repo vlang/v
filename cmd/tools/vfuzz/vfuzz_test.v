@@ -315,6 +315,14 @@ fn test_minimize_shrinks_a_crash_and_refuses_a_clean_input() {
 	assert false, 'a clean input must be refused'
 }
 
+fn test_coverage_build_args_inserts_coverage_flags() {
+	args := vfuzzlib.coverage_build_args('v', 'demo_fuzz.v', 'demo.exe', '', '/tmp/cov')!
+	assert args[0] == 'v'
+	assert args[1] == '-coverage'
+	assert args[2] == '/tmp/cov'
+	assert args.contains('demo_fuzz.v')
+}
+
 fn test_cover_counts_replayed_inputs() {
 	root := case_dir('cover')!
 	harness := write_demo_harness(root)!

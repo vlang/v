@@ -532,6 +532,14 @@ fn cmd_cover(args []string) int {
 	return 0
 }
 
+// coverage_build_args inserts `-coverage <dir>` into the harness build arguments.
+pub fn coverage_build_args(v_exe string, harness string, output_exe string, vflags string, cover_dir string) ![]string {
+	mut args := harness_build_args(v_exe, harness, output_exe, vflags, false)!
+	args.insert(1, '-coverage')
+	args.insert(2, cover_dir)
+	return args
+}
+
 // build_coverage_harness builds the harness with `-coverage`, so that running it
 // records which lines the corpus reaches.
 fn build_coverage_harness(harness string, build_dir string, vflags string, cover_dir string) !string {
@@ -542,9 +550,7 @@ fn build_coverage_harness(harness string, build_dir string, vflags string, cover
 		exe_name += '.exe'
 	}
 	output_exe := os.join_path(build_dir, exe_name)
-	mut args := harness_build_args(v_executable(), harness, output_exe, vflags, false)!
-	args.insert(1, '-coverage')
-	args.insert(2, cover_dir)
+	args := coverage_build_args(v_executable(), harness, output_exe, vflags, cover_dir)!
 	res := os.exec(args)
 	if res.exit_code != 0 {
 		return error('cannot build `${harness}` with -coverage:\n${res.output}')

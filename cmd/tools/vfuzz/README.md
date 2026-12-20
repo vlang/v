@@ -39,7 +39,7 @@ vfuzz repro <harness.v> <crashfile> [--timeout seconds] [--vflags "..."]
 vfuzz minimize <harness.v> <crashfile> [--timeout seconds] [--vflags "..."]
 vfuzz to-test <harness.v> <crashfile> --call <callee> [--arg string|bytes] [--result]
     [--output file]
-vfuzz cover <harness.v> <corpus-dir> [--timeout seconds] [--vflags "..."]
+vfuzz cover <harness.v> <corpus-dir> [--coverage] [--timeout seconds] [--vflags "..."]
 ```
 
 ### init
@@ -66,7 +66,8 @@ Defaults: `--engine afl`, `--corpus fuzzdata/<name>`, `--out fuzz-out/<name>`,
 engine owns its per-input timeout, so `--timeout` only applies to radamsa (and
 to `repro`, `minimize` and `cover`). `--san` adds
 `-cflags "-fsanitize=address -fno-omit-frame-pointer"`; it needs a C toolchain
-with an ASan runtime.
+with an ASan runtime (gcc inside WSL ships one; the msys gcc on some Windows
+hosts does not).
 
 ### repro
 
@@ -97,11 +98,13 @@ argument, e.g. `json.decode`. The default output file is
 ### cover
 
 Replays every file in the corpus through the harness once and reports clean
-exits, crashes and timeouts. These are replay counts, not line coverage:
-`cmd/tools/vcover` reads coverage data produced by a `-coverage <dir>` build,
-which `vfuzz` does not create automatically. For line coverage, build the
-harness with `v -coverage <dir> harness.v`, replay the corpus, then run
-`v cover <dir>`.
+exits, crashes and timeouts. These are replay counts, not line coverage.
+
+With `--coverage`, the harness is built with `-coverage <dir>` instead, the
+same corpus is replayed, and `v cover <dir>` prints the per-file line coverage
+of everything the corpus reached. This needs a compiler that ships the vcover
+tool (normal V builds do). A crashing input can leave its coverage data
+incomplete, so prefer a corpus of valid inputs for a coverage report.
 
 ## Layout
 
@@ -134,10 +137,10 @@ injected predicate.
 
 ## Limitations
 
-- `vfuzz` does not collect coverage and does not guide mutations itself; use
-  afl or honggfuzz for coverage-guided fuzzing.
+- `vfuzz` does not guide mutations with coverage; use afl or honggfuzz for
+  coverage-guided fuzzing. `cover --coverage` reports coverage after the fact.
 - `--san` depends on a C toolchain that ships an ASan runtime; the msys gcc
-  used on some Windows hosts does not.
+  used on some Windows hosts does not. Use WSL there.
 - On a timeout the child process is killed, but output already written to a
   pipe is only read after it exits.
 - Crash files are named `crash_<unix>_<pid>_<n>`; they are unique within a run,
