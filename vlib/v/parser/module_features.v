@@ -131,9 +131,11 @@ pub fn (mut p Parser) lower_imported_features() {
 					decl := p.a.node(id)
 					if decl.op != .arrow { continue }
 					key := alias + '.' + decl.value
-					if decl.kind == .fn_decl && !decl.value.contains('.') && !decl.is_static_type_method() {
+					if decl.kind == .fn_decl && !decl.is_static_type_method() {
 						if named { scope.functions[key] = *decl }
-						if constrained[dir] { ranges.functions[key] = *decl }
+						if constrained[dir] && !decl.value.contains('.') {
+							ranges.functions[key] = *decl
+						}
 					} else if decl.kind == .enum_decl && named {
 						scope.enums[key] = *decl
 					} else if decl.kind == .type_decl && decl.integer_range() != '' {

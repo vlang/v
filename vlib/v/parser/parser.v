@@ -16235,8 +16235,12 @@ fn (p &Parser) amp_after_array_brackets_is_infix() bool {
 	return detached_left && detached_right
 }
 
-fn (p &Parser) fixed_array_size_text(size_node flat.NodeId, size_start int, size_end int) string {
+fn (mut p Parser) fixed_array_size_text(size_node flat.NodeId, size_start int, size_end int) string {
 	node := p.a.nodes[int(size_node)]
+	if node.kind in [.ident, .selector] && node.value.len > 0 && node.value[0].is_capital() {
+		p.module_features |= association_feature
+		if node.kind == .selector { p.module_features |= qualified_feature }
+	}
 	if node.kind in [.int_literal, .ident] && node.value_text().len > 0 {
 		return node.value_text()
 	}
