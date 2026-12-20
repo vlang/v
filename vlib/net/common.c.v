@@ -110,7 +110,6 @@ pub fn close(handle int) ! {
 }
 
 // Select waits for an io operation (specified by parameter `test`) to be available
-@[unsafe]
 fn select(handle int, test Select, timeout time.Duration) !bool {
 	$if is_coroutine ? {
 		if goroutines.in_local_scheduler() {

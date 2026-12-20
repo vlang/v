@@ -102,7 +102,7 @@ fn new_block() voidptr {
 }
 
 // misaligned_slot keeps a block only at an odd offset of a stack buffer.
-@[noinline; unsafe]
+@[noinline]
 fn misaligned_slot() bool {
 	mut slot := [24]u8{}
 	mut p := new_block()

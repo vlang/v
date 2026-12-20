@@ -18,7 +18,6 @@ import stbi
 /******************************************************************************
 * Texture functions
 ******************************************************************************/
-@[unsafe]
 pub fn create_texture(w int, h int, buf &u8) (gfx.Image, gfx.Sampler) {
 	sz := w * h * 4
 	mut img_desc := gfx.ImageDesc{

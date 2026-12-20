@@ -1,7 +1,6 @@
 import os
 import v.tempname
 
-@[unsafe]
 fn c_pointer_null_write_source(root string) string {
 	src := os.join_path(root, 'v_c_pointer_null.v')
 	os.write_file(src, 'module main

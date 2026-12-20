@@ -56,7 +56,6 @@ fn null_of[T]() &T {
 	return unsafe { nil }
 }
 
-@[unsafe]
 fn test_explicit_unsafe_null_references() {
 	assert isnil(unsafe { null_node() })
 	assert isnil(unsafe { null_node_in_unsafe_block() })
@@ -83,7 +82,6 @@ fn test_explicit_unsafe_null_references() {
 	assert isnil(h.node)
 }
 
-@[unsafe]
 fn test_comparisons_with_null_constants() {
 	n := &Node{
 		x: 3

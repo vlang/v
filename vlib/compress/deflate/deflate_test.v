@@ -401,7 +401,6 @@ fn test_stored_block_after_huffman_block_with_short_end_of_block_code() {
 	unsafe { payloads.free() }
 }
 
-@[unsafe]
 fn test_gzip_callback_abort_does_not_validate_unread_trailer() {
 	data := literal_bytes('partial decoding')
 	mut compressed := compress_gzip(data)!

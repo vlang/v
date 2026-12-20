@@ -400,7 +400,6 @@ typedef struct {
 	return os.read_file(bin_out + '.c') or { panic(err) }
 }
 
-@[unsafe]
 fn directive_order_gen_c_unresolved_system_include() string {
 	root := directive_order_fixture_dir('v_c_directive_order_unresolved_system_include_project')
 	defer { os.rmdir_all(root) or {} }
@@ -555,7 +554,6 @@ fn main() {
 	return os.read_file(c_out) or { panic(err) }
 }
 
-@[unsafe]
 fn directive_order_gen_c_sdk_timerfd_header() string {
 	root := directive_order_fixture_dir('v_c_directive_order_timerfd_project')
 	defer { os.rmdir_all(root) or {} }

@@ -10,7 +10,6 @@ $if !native && !no_segfault_handler ?&& !freestanding && !vinix {
 	}
 }
 
-@[unsafe]
 fn C.v_install_segfault_handler(fallback voidptr, main_argv voidptr)
 
 fn C.v_segfault_set_printing_backtrace(active i32)

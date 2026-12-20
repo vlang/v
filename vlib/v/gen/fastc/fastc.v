@@ -2227,7 +2227,6 @@ fn fastc_constant_mono_requests_by_path(requests []FastcMonoRequest, generic_met
 	return by_path
 }
 
-@[unsafe]
 fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceFile) FastcFileGenOutput {
 	file := token.File.unindexed(source_file.path, source_file.source.len)
 	prefs := ctx.prefs

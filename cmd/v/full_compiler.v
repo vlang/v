@@ -30,17 +30,23 @@ fn full_compiler_is_required(args []string) bool {
 		}
 		'riscv64', 'riscv', 'rv64' {
 			$if skip_riscv64 ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
 		'loongarch64', 'loongarch', 'la64' {
 			$if skip_loongarch64 ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
 		'arm32', 'arm', 'aarch32' {
 			$if skip_arm32 ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
 		'wasm' {

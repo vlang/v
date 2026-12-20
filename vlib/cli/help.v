@@ -27,7 +27,6 @@ fn help_cmd() Command {
 }
 
 // print_help_for_command outputs the help message of `help_cmd`.
-@[unsafe]
 pub fn print_help_for_command(cmd Command) ! {
 	if cmd.args.len > 0 {
 		if sub_cmd := cmd.resolve_sub_command(cmd.args[0]) {

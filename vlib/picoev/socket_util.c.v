@@ -18,7 +18,7 @@ $if windows {
 	#include <sys/resource.h>
 }
 
-@[inline; unsafe]
+@[inline]
 fn get_time() i64 {
 	// time.now() is slow
 	return i64(C.time(nil))

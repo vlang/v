@@ -6631,7 +6631,6 @@ fn ownership_checker_compiled() bool {
 }
 
 // prealloc_scope_begin_for_v3 starts a disposable prealloc scope when available.
-@[unsafe]
 fn prealloc_scope_begin_for_v3() voidptr {
 	$if prealloc {
 		return unsafe { prealloc_scope_begin() }
@@ -6672,7 +6671,6 @@ fn prealloc_block_pool_limit_for_v3(bytes i64) {
 // free_retained_scopes releases the stage arenas kept alive
 // through code generation. Unmapping multi-gigabyte arenas is slow enough to be
 // worth overlapping with the C compiler, which reads only the generated file.
-@[unsafe]
 fn free_retained_scopes(transform_scope voidptr, prepare_scope voidptr) {
 	if transform_scope != unsafe { nil } {
 		prealloc_scope_free_for_v3(transform_scope)
@@ -9894,12 +9892,11 @@ fn clone_flat_node_owned(node flat.Node) flat.Node {
 	return node.clone_owned()
 }
 
-@[unsafe]
 fn clone_flat_ast_after_transform(ast &flat.FlatAst) &flat.FlatAst {
 	return clone_flat_ast_after_transform_from_scope(ast, unsafe { nil })
 }
 
-@[manualfree; unsafe]
+@[manualfree]
 fn clone_flat_ast_after_transform_from_scope(ast &flat.FlatAst, scope voidptr) &flat.FlatAst {
 	mut nodes := []flat.Node{cap: ast.nodes.len}
 	if scope == unsafe { nil } {
@@ -14130,8 +14127,8 @@ pub fn run(args []string) {
 	for requested in compile_backends {
 		for name in requested.split(',') {
 			if name.trim_space() !in ['c', 'fastc', 'arm64', 'aarch64', 'amd64', 'x64', 'x86_64',
-				'x86-64', 'riscv64', 'riscv', 'rv64', 'loongarch64', 'loongarch', 'la64',
-				'arm32', 'arm', 'aarch32', 'ppc64le', 's390x', 'wasm', 'wasm32', 'eval'] {
+				'x86-64', 'riscv64', 'riscv', 'rv64', 'loongarch64', 'loongarch', 'la64', 'arm32',
+				'arm', 'aarch32', 'ppc64le', 's390x', 'wasm', 'wasm32', 'eval'] {
 				eprintln('unknown compile backend `${name.trim_space()}`')
 				exit(1)
 			}
@@ -16807,7 +16804,8 @@ pub fn run(args []string) {
 		trivial_literal_output = !require_allocator && !prefs.output_cross_c && !is_trace_calls && !no_skip_unused
 			&& !is_debug && coverage_dir.len == 0
 			&& (!native_ssa_backend || minimal_literal_output)
-			&& backend !in ['arm64', 'amd64', 'x64', 'riscv64', 'loongarch64']
+			&& backend !in ['arm64', 'amd64', 'x64', 'riscv64', 'loongarch64', 'ppc64le', 'arm32',
+				's390x']
 			&& test_files.len == 0 && !is_checker_fixture
 			&& (effective_c_compiler != 'msvc' || (target.os == 'windows' && minimal_literal_output))
 			&& !cache_state.manager.enabled
@@ -18664,7 +18662,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ssa ? && !skip_riscv64 ? {
+		$if !skip_ssa ?&& !skip_riscv64 ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -18708,7 +18706,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ssa ? && !skip_loongarch64 ? {
+		$if !skip_ssa ?&& !skip_loongarch64 ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -18750,7 +18748,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ssa ? && !skip_ppc64le ? {
+		$if !skip_ssa ?&& !skip_ppc64le ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -18793,7 +18791,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ssa ? && !skip_arm32 ? {
+		$if !skip_ssa ?&& !skip_arm32 ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -18836,7 +18834,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ssa ? && !skip_s390x ? {
+		$if !skip_ssa ?&& !skip_s390x ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -22570,7 +22568,6 @@ fn prepare_v_module_cache(generated_source string, cache_used_fns &map[string]bo
 // cache_record_closure_dependencies preserves the runtime imports of compiled
 // bodies, which declaration-only headers cannot rediscover by scanning syntax.
 // It returns the declaration header of `prefix` when it had to make it.
-@[unsafe]
 fn cache_record_closure_dependencies(bodies map[string]string, prefix string, scope voidptr, mut state V3ModuleCacheState) ?string {
 	closure_module := cache_state_module_name(state, 'builtin.closure') or { return none }
 	closure_prefix := naming.c_name(closure_module) + '__'
@@ -29672,7 +29669,6 @@ struct TypeCheckerConfig {
 	missing_imports             int
 }
 
-@[unsafe]
 fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg TypeCheckerConfig) {
 	tc.compiler_vroot = prefs.vroot
 	tc.module_search_paths = prefs.module_search_paths.clone()
@@ -30370,14 +30366,12 @@ mut:
 	identity string
 }
 
-@[unsafe]
 fn eager_selfhost_scan_thread(arg voidptr) voidptr {
 	mut scan := unsafe { &EagerSelfhostScanArgs(arg) }
 	scan.scan()
 	return unsafe { nil }
 }
 
-@[unsafe]
 fn eager_selfhost_resolve_thread(arg voidptr) voidptr {
 	mut result := unsafe { &EagerSelfhostResolveArgs(arg) }
 	prefs := unsafe { &pref.Preferences(result.prefs) }
@@ -31054,7 +31048,6 @@ fn discover_eager_selfhost_modules(a &flat.FlatAst, prefs &pref.Preferences, fir
 
 // resolve_imports parses the modules that the parsed code imports, wave by wave.
 // It continues `implicit_imports`, the scan of seed_implicit_imports.
-@[unsafe]
 fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferences, initial_files []string, allow_parallel bool, skip_closure_runtime bool, check_overflow bool, mut cache_state V3ModuleCacheState, mut parse_timing V3ParseTiming, mut implicit_imports ImplicitImportScan, mut prepared PreparedImports) bool {
 	if 'is_coroutine' in prefs.user_defines && !prepared.ready {
 		a.add_node(flat.Node{

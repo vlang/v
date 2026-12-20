@@ -4,7 +4,6 @@ $if darwin {
 	import macos
 	import math
 
-	@[unsafe]
 	fn C.strlen(s &char) uint
 	fn C.calloc(n uint, size uint) voidptr
 	fn C.memcpy(dest voidptr, src voidptr, n uint) voidptr
@@ -47,7 +46,7 @@ $if darwin {
 		return int(math.round(value))
 	}
 
-	@[export: 'v_multiwindow_appkit_copy_cstring'; unsafe]
+	@[export: 'v_multiwindow_appkit_copy_cstring']
 	fn v_multiwindow_appkit_copy_cstring(value &char) &char {
 		if value == unsafe { nil } {
 			return unsafe { nil }

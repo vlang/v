@@ -6772,7 +6772,6 @@ fn test_cached_native_root_uses_generated_pre_and_postinclude_order() {
 	assert out == '74'
 }
 
-@[unsafe]
 fn test_cached_native_parameter_name_does_not_suppress_c_type() {
 	v_bin := build_v3()
 	out := run_good_project(v_bin, 'cached_native_parameter_type_name', {

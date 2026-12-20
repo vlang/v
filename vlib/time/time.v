@@ -57,7 +57,7 @@ mut:
 	local_offset_seconds i32  @[json: '-']
 }
 
-@[inline; unsafe]
+@[inline]
 fn (t Time) has_location() bool {
 	// V requires unsafe to construct the nil reference used by loc's sentinel.
 	return t.loc != nil

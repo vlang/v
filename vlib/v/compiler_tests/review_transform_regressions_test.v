@@ -6434,7 +6434,6 @@ fn test_json2_encode_keeps_independent_array_element_specializations() {
 	assert out == '42'
 }
 
-@[unsafe]
 fn test_json2_callback_field_keeps_declaring_module_and_pointer_depth() {
 	v_bin := build_v_review_transform()
 	out := run_good_project(v_bin, 'json2_callback_field_module', {

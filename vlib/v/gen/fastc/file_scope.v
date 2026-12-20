@@ -11,7 +11,6 @@ mut:
 	scope voidptr
 }
 
-@[unsafe]
 fn (mut scratch FastcFileScratch) generate(ctx &FastcFileGenContext, source FastcSourceFile) FastcFileGenOutput {
 	if ctx.file_cache != unsafe { nil } {
 		if cached := ctx.file_cache.load(ctx, &source) {
@@ -41,7 +40,6 @@ fn (mut scratch FastcFileScratch) generate_uncached(ctx &FastcFileGenContext, so
 	return fastc_generate_single_file(ctx, source)
 }
 
-@[unsafe]
 fn (mut scratch FastcFileScratch) free() {
 	$if prealloc {
 		if scratch.scope != unsafe { nil } {

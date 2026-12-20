@@ -1186,7 +1186,6 @@ pub mut:
 }
 
 // close_workers stops the compilation-owned persistent worker pool.
-@[unsafe]
 pub fn (mut a FlatAst) close_workers() {
 	if !isnil(a.worker_pool) {
 		mut pool := a.worker_pool
