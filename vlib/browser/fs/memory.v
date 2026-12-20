@@ -43,6 +43,24 @@ pub fn (mut m MemoryFileSystem) remove(path string) ! {
 	m.files.delete(key)
 }
 
+// remove_dir_all deletes a file or every file below a directory.
+pub fn (mut m MemoryFileSystem) remove_dir_all(path string) ! {
+	key := clean_path(path)
+	prefix := if key.len > 0 { key + '/' } else { '' }
+	mut doomed := []string{}
+	for file in m.files.keys() {
+		if file == key || file.starts_with(prefix) {
+			doomed << file
+		}
+	}
+	if doomed.len == 0 && key.len > 0 {
+		return error('fs: ${path} not found')
+	}
+	for file in doomed {
+		m.files.delete(file)
+	}
+}
+
 // list returns the immediate children of a directory, sorted by name.
 pub fn (m &MemoryFileSystem) list(path string) []string {
 	mut prefix := clean_path(path)

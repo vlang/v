@@ -25,3 +25,14 @@ fn test_memory_list_is_immediate_and_sorted() {
 	assert m.list('src') == ['a.v', 'b.v', 'nested']
 	assert m.list('') == ['src']
 }
+
+fn test_memory_remove_dir_all() {
+	mut m := new_memory()
+	m.write_text('root/a.txt', 'a')!
+	m.write_text('root/nested/b.txt', 'b')!
+	m.write_text('other.txt', 'o')!
+	m.remove_dir_all('root')!
+	assert !m.exists('root/a.txt')
+	assert !m.exists('root/nested/b.txt')
+	assert m.exists('other.txt')
+}

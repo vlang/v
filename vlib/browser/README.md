@@ -20,7 +20,7 @@ The browser target is a family, not a single code generator:
 | `browser.codec` | WebCodecs audio/video wrappers |
 | `browser.network` | Fetch, WebSocket, and WebTransport helpers |
 | `browser.hybrid` | JS runtime connecting WASM memory, JS, and WebGPU |
-| `browser.container` | OCI metadata, WASI shim, worker controller |
+| `browser.container` | OCI metadata/layers, WASI shim, worker controller |
 | `browser.virtual` | v86 OS VM control adapter |
 
 ## Surface selection
