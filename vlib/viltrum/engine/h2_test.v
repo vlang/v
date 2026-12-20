@@ -295,12 +295,6 @@ fn literal_bytes(s string) []u8 {
 
 const preface_bytes = http2.preface.bytes()
 
-fn client_preface(extra int) []u8 {
-	mut b := []u8{cap: preface_bytes.len + extra}
-	b << preface_bytes
-	return b
-}
-
 // open is a fresh h2 connection: its preface and SETTINGS already read, our
 // SETTINGS and its ACK taken off the output.
 fn open(mut w Worker, params [][]u32) &Conn {
@@ -1087,53 +1081,42 @@ fn test_stream_limit() {
 	assert c.h2.open == h2_max_streams - 1
 }
 
+const zero_payload = []u8{len: 8}
+
+struct ConnectionErrorCase {
+	name string
+	data []u8
+	code u32
+}
+
 fn test_connection_errors() {
 	mut cl := Client{}
-	cases := {
-		'first frame not SETTINGS': frame(http2.frame_ping, 0, 0, []u8{len: 8})
-		'DATA on stream 0':         frame(http2.frame_data, 0, 0, []u8{})
-		'even stream':              cl.get(2, '/baseline2')
-		'frame too large':          frame(http2.frame_data, 0, 1, []u8{len: http2.default_frame_size + 1})
-		'bad HPACK':                frame(http2.frame_headers, http2.flag_end_headers, 1, [
-			u8(0x80),
-		])
-		'window overflow':          window_update(0, 0x7fffffff)
-		'zero increment':           window_update(0, 0)
-		'push promise':             frame(http2.frame_push_promise, 0, 1, []u8{len: 4})
-		'DATA on idle stream':      frame(http2.frame_data, 0, 9, literal_bytes('x'))
-		'bad SETTINGS length':      frame(http2.frame_settings, 0, 0, []u8{len: 5})
-		'stray CONTINUATION':       frame(http2.frame_continuation, http2.flag_end_headers, 1,
-			[]u8{})
-	}
-	codes := {
-		'first frame not SETTINGS': http2.err_protocol
-		'DATA on stream 0':         http2.err_protocol
-		'even stream':              http2.err_protocol
-		'frame too large':          http2.err_frame_size
-		'bad HPACK':                http2.err_compression
-		'window overflow':          http2.err_flow_control
-		'zero increment':           http2.err_protocol
-		'push promise':             http2.err_protocol
-		'DATA on idle stream':      http2.err_protocol
-		'bad SETTINGS length':      http2.err_frame_size
-		'stray CONTINUATION':       http2.err_protocol
-	}
-	for name, b in cases {
+	cases := [
+		ConnectionErrorCase{'first frame not SETTINGS', frame(http2.frame_ping, 0, 0, zero_payload), http2.err_protocol},
+		ConnectionErrorCase{'DATA on stream 0', frame(http2.frame_data, 0, 0, []u8{}), http2.err_protocol},
+		ConnectionErrorCase{'even stream', cl.get(2, '/baseline2'), http2.err_protocol},
+		ConnectionErrorCase{'frame too large', frame(http2.frame_data, 0, 1, []u8{len: http2.default_frame_size + 1}), http2.err_frame_size},
+		ConnectionErrorCase{'bad HPACK', frame(http2.frame_headers, http2.flag_end_headers, 1, literal_bytes('\x80')), http2.err_compression},
+		ConnectionErrorCase{'window overflow', window_update(0, 0x7fffffff), http2.err_flow_control},
+		ConnectionErrorCase{'zero increment', window_update(0, 0), http2.err_protocol},
+		ConnectionErrorCase{'push promise', frame(http2.frame_push_promise, 0, 1, zero_payload[..4]), http2.err_protocol},
+		ConnectionErrorCase{'DATA on idle stream', frame(http2.frame_data, 0, 9, literal_bytes('x')), http2.err_protocol},
+		ConnectionErrorCase{'bad SETTINGS length', frame(http2.frame_settings, 0, 0, zero_payload[..5]), http2.err_frame_size},
+		ConnectionErrorCase{'stray CONTINUATION', frame(http2.frame_continuation, http2.flag_end_headers, 1, []u8{}), http2.err_protocol},
+	]!
+	for tc in cases {
 		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
-		mut c := if name == 'first frame not SETTINGS' {
+		mut c := if tc.name == 'first frame not SETTINGS' {
 			mut x := new_conn()
 			x.h2_ok = true
-			mut pre := client_preface(b.len)
-			pre << b
-			feed(mut w, mut x, pre)
+			x.rbuf << preface_bytes
 			x
 		} else {
-			mut x := open(mut w, [])
-			feed(mut w, mut x, b)
-			x
+			open(mut w, [])
 		}
-		assert goaway_code(parse(take(mut w, mut c))) == codes[name], name
-		assert c.close_after, name
+		feed(mut w, mut c, tc.data)
+		assert goaway_code(parse(take(mut w, mut c))) == tc.code, tc.name
+		assert c.close_after, tc.name
 	}
 }
 
@@ -1782,11 +1765,11 @@ fn test_small_bodies_at_once_are_served() {
 // PING ACKs, SETTINGS ACKs, GOAWAYs and WINDOW_UPDATEs on closed streams included.
 fn test_flood_counts_every_idle_frame() {
 	kinds := {
-		'ping ack':               frame(http2.frame_ping, http2.flag_ack, 0, []u8{len: 8})
+		'ping ack':               frame(http2.frame_ping, http2.flag_ack, 0, zero_payload)
 		'settings ack':           frame(http2.frame_settings, http2.flag_ack, 0, []u8{})
-		'goaway':                 frame(http2.frame_goaway, 0, 0, []u8{len: 8})
+		'goaway':                 frame(http2.frame_goaway, 0, 0, zero_payload)
 		'window update, closed':  window_update(1, 1)
-		'priority, wrong length': frame(http2.frame_priority, 0, 3, []u8{len: 4})
+		'priority, wrong length': frame(http2.frame_priority, 0, 3, zero_payload[..4])
 		'data, closed stream':    frame(http2.frame_data, 0, 1, literal_bytes('x'))
 	}
 	for name, f in kinds {
