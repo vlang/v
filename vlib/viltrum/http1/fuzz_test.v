@@ -14,7 +14,7 @@ const pieces = ['\r\n', '\r', '\n', ':', ': ', ' ', '\t', 'a', 'X', 'c', 'T', 'e
 
 const request_line_prefix = 'GET / HTTP/1.1\r\n'
 
-// The scan fixtures use small positive bounds. Draw directly from the same
+// The fuzz fixtures use small positive bounds. Draw directly from the same
 // generator as rand.intn without forwarding a second result on every byte.
 @[inline]
 fn scan_draw(bound int) int {
@@ -344,7 +344,7 @@ fn test_valid_value_matches_the_byte_scan() {
 			b << u8(32 + scan_draw(95))
 		}
 		if b.len > 0 && r % 2 == 0 {
-			b[rand.intn(b.len) or { 0 }] = special[r % special.len]
+			b[scan_draw(b.len)] = special[r % special.len]
 		}
 		s := str_view(b, 0, b.len)
 		ref := !b.any(it == `\r` || it == `\n` || it == 0)
@@ -556,12 +556,10 @@ fn test_fuzz_reply() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int() / 4
 	rand.seed([u32(0x5eed), 0x4])
 	mut b := []u8{cap: 192}
-	// Chunked decoding edits each input in place. Keep the two copies independent.
-	mut whole := []u8{cap: 192}
 	mut prefix := []u8{cap: 192}
 	for _ in 0 .. iters {
 		mutate_seed(mut b, reply_seeds)
-		eof := rand.intn(2) or { 0 } == 1
+		eof := scan_draw(2) == 1
 		mut f := ReplyFrame{}
 		n := frame_reply(b, mut f, false, eof, 4096) or { continue }
 		if n < 0 {
@@ -582,11 +580,10 @@ fn test_fuzz_reply() {
 		assert m == n, b.bytestr()
 		assert g.status == f.status && g.interim == f.interim
 		if !f.interim {
-			whole.clear()
-			whole << b
+			// Copy the prefix before chunked decoding edits the full reply in place.
 			prefix.clear()
 			prefix << view(b, 0, n)
-			b1 := reply_body(whole, &f, n)
+			b1 := reply_body(b, &f, n)
 			b2 := reply_body(prefix, &g, n)
 			assert b1 == b2
 			assert b1.len <= n - f.head_end
@@ -596,19 +593,19 @@ fn test_fuzz_reply() {
 
 fn mutate_seed(mut b []u8, seeds []string) {
 	b.clear()
-	append_str(mut b, seeds[rand.intn(seeds.len) or { 0 }])
-	for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
+	append_str(mut b, seeds[scan_draw(seeds.len)])
+	for _ in 0 .. 1 + scan_draw(4) {
 		mutate(mut b)
 	}
 }
 
 fn mutate(mut out []u8) {
-	pos := if out.len == 0 { 0 } else { rand.intn(out.len) or { 0 } }
-	op := rand.intn(5) or { 0 }
+	pos := if out.len == 0 { 0 } else { scan_draw(out.len) }
+	op := scan_draw(5)
 	match op {
 		0 {
 			if out.len > 0 {
-				out[pos] = u8(rand.intn(256) or { 0 })
+				out[pos] = u8(scan_draw(256))
 			}
 		}
 		1 {
@@ -619,11 +616,11 @@ fn mutate(mut out []u8) {
 		2 {
 			// a local, not inline: V 0.5.2 emits the argument twice for insert_many (data
 			// and len), so an inline rand call took data from one token and len from another
-			tok := fixture_bytes(fuzz_tokens[rand.intn(fuzz_tokens.len) or { 0 }])
+			tok := fixture_bytes(fuzz_tokens[scan_draw(fuzz_tokens.len)])
 			out.insert(pos, tok)
 		}
 		3 {
-			n := rand.intn(16) or { 0 }
+			n := scan_draw(16)
 			out.delete_many(pos, if n < out.len - pos { n } else { out.len - pos })
 		}
 		else {
