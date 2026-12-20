@@ -333,8 +333,9 @@ fn (mut r Resolver) candidate(id string, version string, revision string) !Modul
 	if revision != '' || is_git_commit_hash(version) {
 		vcs.checkout(path, if revision == '' { version } else { revision })!
 	}
-	manifest := vmod.from_file(os.join_path(path, 'v.mod')) or {
-		if m.is_external {
+	manifest_path := os.join_path(path, 'v.mod')
+	manifest := vmod.from_file(manifest_path) or {
+		if m.is_external || os.exists(manifest_path) {
 			return error('`${m.url}@${version}` has no valid v.mod: ${err.msg()}')
 		}
 		vmod.Manifest{}

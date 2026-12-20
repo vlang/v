@@ -237,7 +237,14 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 			p.errors++
 			return
 		}
-		manifest := vmod.from_file(os.join_path(tmp_path, 'v.mod')) or {
+		manifest_path := os.join_path(tmp_path, 'v.mod')
+		manifest := vmod.from_file(manifest_path) or {
+			if os.exists(manifest_path) {
+				p.module_error('invalid `v.mod` for `${m}`: ${err.msg()}')
+				rmdir_all(tmp_path) or {}
+				p.errors++
+				return
+			}
 			// Add link with issue template requesting to add a manifest.
 			mut details := ''
 			new_issue_url := '${info.url}/issues/new'
