@@ -20010,6 +20010,11 @@ fn (tc &TypeChecker) ownership_pointer_alias_target(id flat.NodeId) ?string {
 	mut cur := id
 	for tc.valid_node_id(cur) {
 		n := tc.a.nodes[int(cur)]
+		// An unsafe lookup still points into the original map slot.
+		if n.kind == .block && n.value == 'unsafe' && n.children_count == 1 {
+			cur = tc.a.child(&n, 0)
+			continue
+		}
 		if n.kind in [.paren, .cast_expr, .expr_stmt] && n.children_count > 0 {
 			cur = tc.a.child(&n, 0)
 			continue
