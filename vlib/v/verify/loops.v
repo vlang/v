@@ -99,8 +99,21 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 		return g.failure(node, 'missing range bounds or unexpected value binding')
 	}
 	body := children[header..]
-	low := g.stable_range_bound(low_id, body, state)!
-	high := g.stable_range_bound(high_id, body, state)!
+	low := g.stable_range_bound(low_id, body, state) or {
+		// V evaluates the low bound once.
+		value := g.expression(low_id, mut state)!
+		if value.typ != .integer { return g.failure(node, 'range bounds must be ints') }
+		value
+	}
+	high := g.stable_range_bound(high_id, body, state) or {
+		// V reads a variable or field bound again on every iteration and
+		// evaluates a call once; only call-free bounds are re-read here.
+		if g.contains_call(high_id) {
+			return g.failure(node, 'symbolic range bounds require immutable int locals or immutable array lengths')
+		}
+		g.dynamic_iterations(node, key, body, low, high_id, mut state)!
+		return
+	}
 	// V re-reads an `a.len` bound on every iteration, so a call in the body
 	// must not change that array's length.
 	high_node := g.a.node(high_id)
@@ -326,4 +339,43 @@ fn (mut g Generator) join_range_exit(node &flat.Node, exited State, mut state St
 	if exited.path == 'false' { return }
 	fallthrough := State{ bindings: state.bindings.clone(), path: state.path }
 	g.merge_states(node, exited.path, exited, fallthrough, mut state)!
+}
+
+// dynamic_iterations expands `for i in low .. high` whose `high` the body can
+// change, such as a mutable local or a field: like V, every iteration reads
+// `high` again before comparing.
+fn (mut g Generator) dynamic_iterations(node &flat.Node, key string, body []flat.NodeId, low Value, high_id flat.NodeId, mut state State) ! {
+	steps := g.range_steps_left
+	if steps == 0 {
+		return g.failure(node, 'symbolic range loop expansion budget exceeded')
+	}
+	g.range_steps_left = 0
+	mut index := low.term
+	mut active := 'true'
+	mut breaks := []State{}
+	for _ in 0 .. steps {
+		high := g.expression(high_id, mut state)!
+		if high.typ != .integer { return g.failure(node, 'range bounds must be ints') }
+		guard := g.define('(bvslt ${index} ${high.term})', .boolean).term
+		active = g.path_and(active, guard)
+		mut iteration := State{
+			bindings: state.bindings.clone()
+			path:     g.path_and(state.path, active)
+		}
+		skipped := State{
+			bindings: state.bindings.clone()
+			path:     g.path_and(state.path, negate(active))
+		}
+		breaks << g.range_iteration(node, key, '', Value{}, body, index, mut iteration)!
+		g.merge_states(node, active, iteration, skipped, mut state)!
+		index = g.define('(bvadd ${index} (_ bv1 ${g.word_bits}))', .integer).term
+	}
+	high := g.expression(high_id, mut state)!
+	next_guard := g.define('(bvslt ${index} ${high.term})', .boolean).term
+	finished := negate(g.path_and(active, next_guard))
+	g.obligation(node, 'symbolic loop expansion is sufficient: ${g.source_text(node)}', finished, state.path)
+	state.path = g.path_and(state.path, finished)
+	for exited in breaks {
+		g.join_range_exit(node, exited, mut state)!
+	}
 }

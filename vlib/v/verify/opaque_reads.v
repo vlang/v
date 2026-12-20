@@ -13,6 +13,7 @@ import v.flat
 struct OpaqueField {
 	typ       Scalar
 	type_name string
+	enum_name string
 }
 
 // opaque_operand returns the unmodeled value that `id` names: a local, a
@@ -51,10 +52,12 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 	if key == '' || key in g.interfaces { return none }
 	if fields := g.structs[key] {
 		field := fields[name] or { return none }
-		if field.enum_name == '' && (field.typ.is_integer() || field.typ == .boolean
-			|| field.typ.is_float()) {
+		if field.typ.is_integer() || field.typ == .boolean || field.typ.is_float() {
+			// An enum value read from memory can be any value of its backing
+			// type; matches over it already allow values outside the members.
 			return OpaqueField{
-				typ: field.typ
+				typ:       field.typ
+				enum_name: field.enum_name
 			}
 		}
 		if field.typ == .opaque && field.type_text != '' {
@@ -88,7 +91,16 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 				text
 			})
 		}
-		if g.enum_key(field, text) != '' || generic { return opaque }
+		if generic { return opaque }
+		enum_name := g.enum_key(field, text)
+		if enum_name != '' {
+			typ := g.scalar(field, text) or { return opaque }
+			if !typ.is_integer() { return opaque }
+			return OpaqueField{
+				typ:       typ
+				enum_name: enum_name
+			}
+		}
 		typ := g.scalar(field, text) or { return opaque }
 		if typ.is_integer() || typ == .boolean || typ.is_float() {
 			return OpaqueField{
@@ -150,11 +162,19 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 		return g.failure(node, 'field `${node.value}` of an unmodeled value has a type outside the verification model')
 	}
 	if field.typ == .opaque {
-		return g.failure(node, 'field `${node.value}` has a type outside the verification model')
+		// A field of another unmodeled type, such as `state.tx`, is itself an
+		// unmodeled value.
+		return Value{
+			typ:       .opaque
+			type_name: field.type_name
+		}
 	}
 	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
 	if cached := g.snapshots[key] { return cached }
-	value := g.fresh_scalar(g.source_text(node), field.typ)
+	value := Value{
+		...g.fresh_scalar(g.source_text(node), field.typ)
+		enum_name: field.enum_name
+	}
 	if root := g.cache_root(g.a.child(node, 0)) {
 		g.snapshot_root(root, state)
 		g.snapshots[key] = value

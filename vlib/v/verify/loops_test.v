@@ -21,7 +21,6 @@ fn test_literal_range_loop_generation() ! {
 
 fn test_literal_range_loop_unsupported_forms_fail_closed() {
 	cases := [
-		'fn f(n int) { mut end := n; for i in 0 .. end { end -= 1; assert i >= 0 } }',
 		'fn f() { for i in 0 .. 65 { assert i >= 0 } }',
 		'fn f(n u32) { for i in 0 .. n { assert i >= 0 } }',
 		'fn f() { for i in 0 .. 0 { defer { assert false } } }',
@@ -338,6 +337,31 @@ fn g() {
 	f_goals := program.obligations.filter(it.function_name == 'f' && it.description.starts_with('assertion'))
 	assert f_goals.any(check(it, config)!.status == .disproved)
 	for goal in program.obligations.filter(it.function_name == 'g' && it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status == .proved
+	}
+}
+
+fn test_range_bounds_that_change_are_read_on_every_iteration() ! {
+	// Like V, `for i in 0 .. end` reads a variable bound again before every
+	// iteration: after `end = 1` the loop stops.
+	program := generate('dynamic_range.v', 'fn f() {
+	mut end := 3
+	mut c := 0
+	for i in 0 .. end {
+		end = 1
+		c++
+	}
+	assert c == 1
+}
+', 64)!
+	assert program.functions == 1
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	config := SolverConfig{
+		kind:       .z3
+		executable: solver
+		timeout_ms: 5000
+	}
+	for goal in program.obligations.filter(it.description.starts_with('assertion')) {
 		assert check(goal, config)!.status == .proved
 	}
 }
