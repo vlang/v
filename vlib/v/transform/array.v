@@ -2350,8 +2350,12 @@ fn (mut t Transformer) clone_owned_rvalue_slice_projection(value NodeId, source_
 	}
 	stable_slice := t.copy_node_with_children(slice_node, children)
 	cloned := t.make_compiler_default_borrowed_clone_value(stable_slice, typ_id, true)
+	// The clone reads the slice's view of the base storage, so it must run before
+	// the base temporary is destroyed.
+	owned_name := t.new_temp('owned_slice_clone')
+	t.pending_stmts << t.make_decl_assign_typed(owned_name, cloned, typ_id)
 	t.pending_stmts << t.make_call_stmt('drop_owned', [stable_base])
-	return cloned
+	return t.make_ident(owned_name)
 }
 
 fn (t &Transformer) borrowed_projection_clone_required(source_id NodeId, typ_id u32) bool {
