@@ -239,6 +239,16 @@ independently check a proof certificate.
 
 Check the number of obligations and skipped functions before reporting coverage.
 
+## Required module coverage
+
+With `@[verify: 'silver']` before the module declaration, a skipped function still gives
+exit 3 under `v verify --allow-skips`. Run verification on the whole module for CI.
+
+Under `--allow-skips`, Stone permits skipping a public function with a checked peer.
+Bronze requires public coverage. Gold requires postconditions on public functions returning
+values and Platinum also requires them on private functions returning values. For example,
+a function returning its integer parameter can specify `ensures result == n`.
+
 ## Experimental struct predicates
 
 For a single-file scalar struct with `} invariant lo <= hi`, the verifier assumes the

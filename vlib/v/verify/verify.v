@@ -45,6 +45,7 @@ pub:
 	functions int
 	// selected_functions excludes callees loaded only as dependencies.
 	selected_functions int
+	requires_coverage  bool
 	obligations        []Obligation
 	skipped            []SkippedFunction
 }
