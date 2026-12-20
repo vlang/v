@@ -823,8 +823,10 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	// checked here and not earlier: a required pre hook or a dependency may
 	// have just removed or rebuilt the outputs
 	digest := if f.check == .hash { c.digest(f) } else { '' }
-	skip := !os.exists(dirty_path(f, c.cache_dir)) && deps_state_available(f, c.cache_dir)
-		&& !all_inputs(f, c.cache_dir).any(pass.plans_input(it)) && !f.gives.any(pass.plans_input(it))
+	dirty := if f.check == .none { '' } else { dirty_path(f, c.cache_dir) }
+	skip := f.check != .none && !os.exists(dirty) && deps_state_available(f, c.cache_dir)
+		&& (pass.planned.len == 0 || (!all_inputs(f, c.cache_dir).any(pass.plans_input(it))
+			&& !f.gives.any(pass.plans_input(it))))
 		&& match f.check {
 			.mtime {
 				!f.flags.any(it.id in c.enabled) && mtime_can_skip(f, c.cache_dir) && c.identity_unchanged(f)
@@ -856,7 +858,7 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	}
 	println('>> ${f.display_name()}')
 	pass.ran++
-	c.run_body(f, digest) or {
+	c.run_body(f, digest, dirty) or {
 		pass.failed++
 		return err
 	}
@@ -864,7 +866,7 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 }
 
 // run_body includes the state changes so their failures count in the summary.
-fn (c &Context) run_body(f Flow, digest string) ! {
+fn (c &Context) run_body(f Flow, digest string, dirty string) ! {
 	stamps := if f.restat { snapshot_outputs(f.gives) } else { []OutputStamp{} }
 	// taken before the body, which may rewrite its own inputs
 	input_identity := if f.restat && f.check == .mtime && f.depfile == '' {
@@ -875,8 +877,8 @@ fn (c &Context) run_body(f Flow, digest string) ! {
 	if f.check != .none {
 		// marked first, so that a failed or interrupted run, which may have left
 		// newer or partial outputs, is never mistaken for a good one
-		os.mkdir_all(os.dir(dirty_path(f, c.cache_dir)))!
-		os.write_file(dirty_path(f, c.cache_dir), '')!
+		os.mkdir_all(os.dir(dirty))!
+		os.write_file(dirty, '')!
 		if f.restat {
 			os.rm(restat_path(f, c.cache_dir)) or {}
 		}
@@ -926,7 +928,7 @@ fn (c &Context) run_body(f Flow, digest string) ! {
 		os.write_file(identity_path(f, c.cache_dir), c.identity(f))!
 	}
 	if f.check != .none {
-		os.rm(dirty_path(f, c.cache_dir))!
+		os.rm(dirty)!
 	}
 }
 
