@@ -17,22 +17,6 @@ fn name_and_quoted_value(line string) ![]string {
 	return [line[..at], line[at + 1..]]
 }
 
-fn test_env_reports_the_vroot_of_the_running_compiler() {
-	res := os.exec([@VEXE, ...env_args, 'VROOT'])
-	assert res.exit_code == 0, res.output
-	vroot := res.output.trim_space()
-	assert vroot != ''
-	assert os.is_dir(os.join_path(vroot, 'vlib', 'v')), vroot
-}
-
-fn test_env_prints_one_setting_without_quotes_or_other_lines() {
-	res := os.exec([@VEXE, ...env_args, 'VMODULES'])
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space() == os.vmodules_dir()
-	assert res.output.count('\n') == 1, res.output
-	assert !res.output.contains('"')
-}
-
 fn test_env_rejects_an_unknown_setting() {
 	res := os.exec([@VEXE, ...env_args, 'VNOT_A_REAL_SETTING'])
 	assert res.exit_code == 1
@@ -70,7 +54,16 @@ fn test_env_json_values_match_the_single_setting_output() {
 	for name in ['VROOT', 'VMODULES', 'VTMP', 'VOS', 'VARCH'] {
 		one := os.exec([@VEXE, ...env_args, '${name}'])
 		assert one.exit_code == 0, one.output
-		assert reported[name] == one.output.trim_space(), name
+		value := one.output.trim_space()
+		assert reported[name] == value, name
+		if name == 'VROOT' {
+			assert value != ''
+			assert os.is_dir(os.join_path(value, 'vlib', 'v')), value
+		} else if name == 'VMODULES' {
+			assert value == os.vmodules_dir()
+			assert one.output.count('\n') == 1, one.output
+			assert !one.output.contains('"')
+		}
 	}
 }
 
