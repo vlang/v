@@ -916,18 +916,22 @@ fn test_flow_control_holds_and_releases() {
 	assert c.h2.open == 0 && c.h2.sending == 0
 }
 
-fn (mut cl Client) grpc(stream u32, msg []u8) []u8 {
-	mut b := frame(http2.frame_headers, http2.flag_end_headers, stream, cl.block([
-		':method: POST',
-		':scheme: http',
-		':path: /bench.Svc/GetSum',
-		':authority: x',
-		'content-type: application/grpc',
-		'te: trailers',
-	]))
-	append_frame(mut b, http2.frame_data, http2.flag_end_stream, stream, msg)
-	return b
+fn (mut cl Client) feed_grpc(mut w Worker, mut c Conn, stream u32, msg []u8) {
+	cl.begin_request('POST', '/bench.Svc/GetSum')
+	cl.enc.field(mut cl.header_block, 'content-type', 'application/grpc', .incremental)
+	cl.enc.field(mut cl.header_block, 'te', 'trailers', .incremental)
+	append_frame(mut c.rbuf, http2.frame_headers, http2.flag_end_headers, stream, cl.header_block)
+	append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, stream, msg)
+	process_pending(mut w, mut c)
 }
+
+// SumRequest{a: 2, b: -5}
+const grpc_sum_request = [u8(0), 0, 0, 0, 13, 0x08, 0x02, 0x10, 0xfb, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0x01]
+const grpc_compressed = [u8(1), 0, 0, 0, 2, 0x08, 0x02]
+const grpc_bad_length = [u8(0), 0, 0, 0, 3, 0x08, 0x02]
+const grpc_missing_value = [u8(0), 0, 0, 0, 1, 0x08]
+const grpc_empty = [u8(0), 0, 0, 0, 0]
 
 // c.grpc_read and c.grpc_reply: a framed protobuf message in, one out, the status in
 // a trailer; a compressed or malformed message answered with its status and no body.
@@ -935,14 +939,11 @@ fn test_grpc_call() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	// SumRequest{a: 2, b: -5}
-	mut msg := [u8(0), 0, 0, 0, 13, 0x08, 0x02, 0x10]
-	msg << [u8(0xfb), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]
-	feed(mut w, mut c, cl.grpc(1, msg))
-	feed(mut w, mut c, cl.grpc(3, [u8(1), 0, 0, 0, 2, 0x08, 0x02])) // compressed
-	feed(mut w, mut c, cl.grpc(5, [u8(0), 0, 0, 0, 3, 0x08, 0x02])) // length says 3
-	feed(mut w, mut c, cl.grpc(7, [u8(0), 0, 0, 0, 1, 0x08])) // value missing
-	feed(mut w, mut c, cl.grpc(9, [u8(0), 0, 0, 0, 0])) // empty: every field zero
+	cl.feed_grpc(mut w, mut c, 1, grpc_sum_request)
+	cl.feed_grpc(mut w, mut c, 3, grpc_compressed)
+	cl.feed_grpc(mut w, mut c, 5, grpc_bad_length)
+	cl.feed_grpc(mut w, mut c, 7, grpc_missing_value)
+	cl.feed_grpc(mut w, mut c, 9, grpc_empty)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '200' && r[1].headers['content-type'] == 'application/grpc'
 	// SumReply{result: -3}: ten-byte varint
