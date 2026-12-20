@@ -40,8 +40,10 @@ $if !gcboehm ?&& !vgc ?&& !prealloc {
 			wd_at_startup.free()
 			(&array(&windows_temp_env_names)).free()
 			(&array(&executable_suffixes)).free()
-			for arg in args {
-				arg.free()
+			// An index, because with -autofree the value of a for-in loop is a
+			// copy, and freeing it would not free the argument.
+			for i in 0 .. args.len {
+				args[i].free()
 			}
 			(&array(&args)).free()
 		}

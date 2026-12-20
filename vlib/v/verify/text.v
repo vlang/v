@@ -55,6 +55,10 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 // obligations and returns a fresh string. The formatted text, including calls
 // to `str()` methods, is not modeled; a panic in them only removes paths.
 fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Value {
+	// Interpolating a struct, an unmodeled value or an array of them calls its
+	// `str` method, which can be user code, like an abstract call.
+	mut runs_code := false
+	mut receives_opaque := false
 	for child_id in g.a.children_of(node) {
 		child := g.a.node(child_id)
 		if child.kind == .string_literal { continue }
@@ -64,11 +68,22 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 		} else {
 			child_id
 		}
-		if _ := g.forwarded_opaque(expr_id, state) { continue }
+		if _ := g.forwarded_opaque(expr_id, state) {
+			runs_code = true
+			receives_opaque = true
+			continue
+		}
 		value := g.expression(expr_id, mut state)!
 		if value.typ in [.channel, .worker, .reference, .dictionary] {
 			return g.failure(child, 'interpolating maps, handles or references is unsupported')
 		}
+		if value.typ in [.record, .opaque] || (value.typ == .array && value.element_type == .opaque) {
+			runs_code = true
+			if g.carries_pointers(value) { receives_opaque = true }
+		}
+	}
+	if runs_code {
+		g.unseen_effect(node, receives_opaque, mut state)!
 	}
 	line, column := source_position(g.source, node.pos.offset)
 	return g.loop_sequence('interpolation at ${line}:${column}', Value{

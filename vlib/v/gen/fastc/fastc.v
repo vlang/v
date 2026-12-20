@@ -1044,7 +1044,7 @@ fn fastc_bool_types_equal(left []bool, right []bool) bool {
 }
 
 struct FastcLocal {
-	packed_elem u32
+	packed_elem  u32
 	is_mut       bool
 	is_reference bool
 	// A value local of an `@[heap]` struct uses pointer storage, but expressions
@@ -1119,7 +1119,7 @@ struct FastcFunctionDeferBlock {
 
 struct FastcExpressionToken {
 	source               &FastcTokenSource = unsafe { nil }
-	unsafe_depth         int
+	unsafe_depth         i32
 	tok                  token.Token
 	chan_element_type    u32
 	option_value_type    u32
@@ -1717,7 +1717,7 @@ mut:
 	indent               int
 	in_main              bool
 	has_main             bool
-	unsafe_depth         int
+	unsafe_depth         i32
 	// Set while generating a `@[direct_array_access]` function body, so string
 	// and array indexing skip the bounds-checked runtime accessors.
 	direct_array_access         bool

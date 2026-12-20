@@ -21,6 +21,7 @@ fn C.v_test_arm64_helper() int
 
 fn main() {
 	assert int(C.SIGSTOP) == 19
+	assert int(C.BRKINT) == 2
 	assert int(C.WNOHANG) == 1
 	assert voidptr(C.SIG_ERR) == voidptr(-1)
 	assert u64(C.TIOCGWINSZ) == 0x5413
@@ -71,7 +72,7 @@ fn test_arm64_reports_unresolved_c_constants() {
 		os.write_file(source, 'fn unused() { println(int(C.UNUSED_MACRO)) }
 fn C.getpid() int
 fn main() {
-    println([int(C.F_SETFD), int(C.FD_CLOEXEC), int(C.SIGKILL), int(C.SIGTERM)])
+    println([int(C.F_SETFD), int(C.FD_CLOEXEC), int(C.SIGKILL), int(C.SIGTERM), int(C.SIGSTOP), int(C.BRKINT)])
     assert C.getpid() > 0
 }
 ')!
@@ -79,7 +80,7 @@ fn main() {
 		assert compiled.exit_code == 0, compiled.output
 		run := cmdexec.run(output, []string{})
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '[2, 1, 9, 15]', run.output
+		assert run.output.trim_space() == '[2, 1, 9, 15, 17, 2]', run.output
 	}
 }
 

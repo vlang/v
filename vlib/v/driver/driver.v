@@ -12899,6 +12899,7 @@ pub fn run(args []string) {
 	mut ownership_mode := false
 	mut meta_limit := u64(1_000_000)
 	mut verbose := false
+	mut partial_eval := false
 	mut show_timings := false
 	mut show_instructions := false
 	mut show_regalloc_stats := false
@@ -13433,6 +13434,9 @@ pub fn run(args []string) {
 			if 'autofree' !in user_defines {
 				user_defines << 'autofree'
 			}
+			i++
+		} else if args[i] == '-partial-eval' {
+			partial_eval = true
 			i++
 		} else if args[i] == '-v' {
 			verbose = true
@@ -14692,6 +14696,7 @@ pub fn run(args []string) {
 	prefs.no_builtin = no_builtin
 	prefs.no_preludes = no_preludes
 	prefs.verbose = verbose
+	prefs.partial_eval = partial_eval
 	if verbose {
 		eprintln('v.pref.lookup_path: ${os.join_path(prefs.vroot, 'vlib')}')
 	}
@@ -17527,6 +17532,16 @@ pub fn run(args []string) {
 		if incremental_cache_hit {
 			skip_transform_generics = true
 		}
+		// Run before transform lowers structured control flow: after it, `if`
+		// statements are no longer `if_expr` nodes, and const declarations may no
+		// longer be reachable from the file roots.
+		if partial_eval {
+			pe_config := transform.collect_partial_eval_config(a)
+			pe_result := transform.partial_eval(mut a, pe_config)
+			if verbose {
+				eprintln('  [partial_eval] ifs: ${pe_result.seen_ifs}, pruned: ${pe_result.pruned_branches}, folded: ${pe_result.folded_expressions} exprs, ${pe_result.folded_calls} calls, ${pe_result.folded_idents} idents')
+			}
+		}
 		mut transform_used_fns := map[string]bool{}
 		pre_transform_node_count := a.nodes.len
 		if ownership_checker_compiled() && (ownership_mode || 'ownership' in prefs.user_defines) {
@@ -18226,6 +18241,21 @@ pub fn run(args []string) {
 		b.step('finalize')
 	}
 	mut cg_pre_sw := time.new_stopwatch()
+	// Optimizer fallbacks are notes for -stats / -v; they never affect codegen.
+	// They are copied to plain data here because v.ssa is only imported when the
+	// SSA-consuming backends are compiled in.
+	// The log is only recorded when it will be printed, and only builds that
+	// ran the SSA optimizer print a report.
+	report_native_fallbacks := show_test_stats || verbose
+	mut native_optimizer_ran := false
+	mut native_fallback_lines := []string{}
+	mut native_fallback_counts := map[string]int{}
+	defer {
+		if native_optimizer_ran {
+			print_native_fallbacks(native_fallback_lines, native_fallback_counts, show_test_stats,
+				verbose)
+		}
+	}
 	if backend == 'wasm' {
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
 			eprintln(msg)
@@ -18251,7 +18281,13 @@ pub fn run(args []string) {
 			b.step('ssa build')
 			if is_prod {
 				wasmgen.mark_noinline_intrinsics(mut m, config.bits_intrinsics)
+				m.fallbacks.enabled = report_native_fallbacks
 				optimize.optimize(mut m)
+				native_optimizer_ran = true
+				if report_native_fallbacks {
+					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
+						native_fallback_counts)
+				}
 				b.step('optimize')
 			}
 			m.release_codegen_analysis_metadata()
@@ -18348,7 +18384,13 @@ pub fn run(args []string) {
 
 			run_ssa_optimizer := is_prod && m.values.len <= amd64_prod_ssa_optimizer_max_values
 			if run_ssa_optimizer {
+				m.fallbacks.enabled = report_native_fallbacks
 				optimize.optimize(mut m)
+				native_optimizer_ran = true
+				if report_native_fallbacks {
+					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
+						native_fallback_counts)
+				}
 				b.step('optimize')
 			} else if is_prod && verbose {
 				eprintln('amd64: skipping global SSA optimizer for ${m.values.len} values to bound compiler memory')
@@ -18624,7 +18666,13 @@ pub fn run(args []string) {
 			b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
 
 			if is_prod {
+				m.fallbacks.enabled = report_native_fallbacks
 				optimize.optimize(mut m)
+				native_optimizer_ran = true
+				if report_native_fallbacks {
+					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
+						native_fallback_counts)
+				}
 				b.step('optimize')
 				b.metric('SSA values after optimize', m.values.len, 'values')
 				b.metric('SSA instructions after optimize', m.instrs.len, 'instructions')
@@ -26289,6 +26337,8 @@ fn wasm_supported_struct(tc &types.TypeChecker, type_id u32) bool {
 	if shape.has(.option_type) || shape.has(.result_type) {
 		inner := flat.source_type_syntax(name_id).raw_base()
 		if inner == 0 { return false }
+		// A void payload carries no value: `!void` is the SSA struct `{ok, err}`.
+		if inner == flat.source_type_void { return true }
 		if inner in [flat.source_type_id('int'), flat.source_type_id('i8'), flat.source_type_id('i16'),
 			flat.source_type_id('i32'), flat.source_type_id('i64'), flat.source_type_id('u8'),
 			flat.source_type_id('u16'), flat.source_type_id('u32'), flat.source_type_id('u64'),
@@ -32505,4 +32555,40 @@ fn module_subdir_has_v_sources(module_root string, dir string, prefs &pref.Prefe
 		}
 	}
 	return false
+}
+
+// print_native_fallbacks reports the SSA optimizer fallbacks collected while
+// building a native backend. -stats always prints the summary; -v lists every
+// entry too. Nothing is printed for a clean build unless -stats asked for it.
+fn print_native_fallbacks(lines []string, counts map[string]int, show_stats bool, verbose bool) {
+	if !show_stats && !verbose {
+		return
+	}
+	if lines.len == 0 && !show_stats {
+		return
+	}
+	println('native fallbacks: ${lines.len}')
+	mut pass_names := counts.keys()
+	pass_names.sort()
+	for pass_name in pass_names {
+		println('  ${pass_name}: ${counts[pass_name]}')
+	}
+	if verbose {
+		for line in lines {
+			println('  ${line}')
+		}
+	}
+}
+
+$if !skip_ssa ? {
+	// record_native_fallbacks copies the optimizer's notes into plain data the
+	// driver report can print after the SSA module is gone.
+	fn record_native_fallbacks(log &ssa.FallbackLog, mut lines []string, mut counts map[string]int) {
+		for entry in log.entries {
+			lines << entry.str()
+		}
+		for pass_name, count in log.summary() {
+			counts[pass_name] += count
+		}
+	}
 }

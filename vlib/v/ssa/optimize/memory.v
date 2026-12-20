@@ -206,12 +206,16 @@ fn optimize_memory(mut m ssa.Module) {
 	mut pending := []MemoryEntry{cap: memory_tracked_addresses}
 	mut dead := []ssa.ValueID{}
 	mut dead_flag := []bool{len: m.values.len}
+	// One flag per fallback reason, so each is recorded once per function.
+	mut reported := []bool{len: 2}
 	for fi in 0 .. m.funcs.len {
 		if m.funcs[fi].blocks.len == 0 {
 			continue
 		}
 		memory_roots(m, fi, mut roots)
 		outgoing.clear()
+		reported[0] = false
+		reported[1] = false
 		// A block inherits what all its predecessors know at their ends, so
 		// visit blocks in reverse postorder, not in layout order (which can
 		// place a successor first). A loop header's back edge comes later and
@@ -223,7 +227,8 @@ fn optimize_memory(mut m ssa.Module) {
 				memory_join_known(m, blk_id, &outgoing, mut known)
 			}
 			pending.clear()
-			optimize_memory_block(mut m, blk_id, &roots, mut known, mut pending, mut dead, mut dead_flag)
+			optimize_memory_block(mut m, fi, blk_id, &roots, mut known, mut pending, mut dead, mut
+				dead_flag, mut reported)
 			if m.target.arch == 'arm64' {
 				outgoing[blk_id] = known.clone()
 			}
@@ -316,17 +321,25 @@ fn memory_lookup(entries []MemoryEntry, address int) ?ssa.ValueID {
 	return none
 }
 
-fn memory_remember(mut entries []MemoryEntry, address int, value ssa.ValueID) {
+// memory_remember adds an entry and reports whether the table overflowed and
+// was cleared first.
+fn memory_remember(mut entries []MemoryEntry, address int, value ssa.ValueID) bool {
+	mut overflowed := false
 	if entries.len >= memory_tracked_addresses {
 		entries.clear()
+		overflowed = true
 	}
 	entries << MemoryEntry{
 		address: address
 		value:   value
 	}
+	return overflowed
 }
 
-fn memory_forget_escaping(roots &MemoryRoots, mut entries []MemoryEntry) {
+// memory_forget_escaping drops the entries a call may overwrite and returns
+// how many were dropped.
+fn memory_forget_escaping(roots &MemoryRoots, mut entries []MemoryEntry) int {
+	before := entries.len
 	mut out := 0
 	for entry in entries {
 		base := if entry.address > 0 && entry.address < roots.root.len {
@@ -340,9 +353,28 @@ fn memory_forget_escaping(roots &MemoryRoots, mut entries []MemoryEntry) {
 		}
 	}
 	entries.trim(out)
+	return before - out
 }
 
-fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut known []MemoryEntry, mut pending []MemoryEntry, mut dead []ssa.ValueID, mut dead_flag []bool) {
+const memory_fallback_overflow = 0
+const memory_fallback_may_write = 1
+
+// record_memory_fallback notes a memory-pass bail-out once per function and
+// reason, so a large function cannot flood the log.
+fn record_memory_fallback(mut m ssa.Module, fi int, kind int, mut reported []bool) {
+	if !m.fallbacks.enabled || reported[kind] {
+		return
+	}
+	reported[kind] = true
+	reason := if kind == memory_fallback_overflow {
+		'tracked address table overflow'
+	} else {
+		'may-write invalidation'
+	}
+	m.fallbacks.record('memory', reason, m.funcs[fi].name, '', 0)
+}
+
+fn optimize_memory_block(mut m ssa.Module, fi int, blk_id int, roots &MemoryRoots, mut known []MemoryEntry, mut pending []MemoryEntry, mut dead []ssa.ValueID, mut dead_flag []bool, mut reported []bool) {
 	for val_id in m.blocks[blk_id].instrs {
 		val := m.values[val_id]
 		if val.kind != .instruction {
@@ -376,7 +408,9 @@ fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut k
 						}
 					}
 				}
-				memory_remember(mut known, address, val_id)
+				if memory_remember(mut known, address, val_id) {
+					record_memory_fallback(mut m, fi, memory_fallback_overflow, mut reported)
+				}
 			}
 			.store {
 				stored := instr.operands[0]
@@ -397,16 +431,24 @@ fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut k
 					}
 				}
 				memory_forget(roots, mut pending, address, false)
-				memory_remember(mut pending, address, val_id)
-				memory_remember(mut known, address, stored)
+				mut overflowed := memory_remember(mut pending, address, val_id)
+				if memory_remember(mut known, address, stored) {
+					overflowed = true
+				}
+				if overflowed {
+					record_memory_fallback(mut m, fi, memory_fallback_overflow, mut reported)
+				}
 			}
 			else {
 				if memory_operation_may_write(instr.op) {
 					if _ := m.arm64_bit_count(instr) {
 						continue
 					}
-					memory_forget_escaping(roots, mut known)
-					memory_forget_escaping(roots, mut pending)
+					mut dropped := memory_forget_escaping(roots, mut known)
+					dropped += memory_forget_escaping(roots, mut pending)
+					if dropped > 0 {
+						record_memory_fallback(mut m, fi, memory_fallback_may_write, mut reported)
+					}
 				}
 			}
 		}
