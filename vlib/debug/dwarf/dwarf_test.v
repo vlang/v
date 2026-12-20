@@ -131,11 +131,8 @@ fn test_rejects_truncated_abbrev_leb() {
 	} else {
 		assert err.msg().contains('truncated') || err.msg().contains('LEB128')
 	}
-	mut ov := []u8{}
-	for _ in 0 .. 11 {
-		ov << u8(0x80)
-	}
-	ov << u8(0x01)
+	mut ov := []u8{len: 12, init: u8(0x80)}
+	ov[11] = 0x01
 	if _ := parse_abbrev_table(ov, 0) {
 		assert false, 'expected overflowing LEB error'
 	} else {
@@ -158,20 +155,14 @@ fn info_prefix(version u8, remaining int) []u8 {
 }
 
 fn test_ref_addr_v4_is_4_bytes() {
-	mut b := info_prefix(4, 5)
-	b << [u8(0x78), 0x56, 0x34, 0x12]
-	b << u8(0)
-	unit_len := b.len - 4
-	b[0] = u8(unit_len)
-	units := parse_info(b, abbrev_refaddr_fixture())!
+	abbr := abbrev_refaddr_fixture()
+	b := info_with_payload(4, '\x78\x56\x34\x12\x00')
+	units := parse_info(b, abbr)!
 	assert units.len == 1
 	assert units[0].dies[0].attrs[0].value == AttrValue(u64(0x12345678))
 	// truncated 3-byte ref_addr must fail
-	mut t := info_prefix(4, 3)
-	t << [u8(0x78), 0x56, 0x34]
-	unit_len2 := t.len - 4
-	t[0] = u8(unit_len2)
-	if _ := parse_info(t, abbrev_refaddr_fixture()) {
+	t := info_with_payload(4, '\x78\x56\x34')
+	if _ := parse_info(t, abbr) {
 		assert false, 'expected truncated ref_addr error'
 	} else {
 		assert err.msg().contains('truncated')
@@ -179,11 +170,7 @@ fn test_ref_addr_v4_is_4_bytes() {
 }
 
 fn test_ref_addr_v2_is_addr_sized() {
-	mut b := info_prefix(2, 9)
-	b << [u8(0x00), 0x40, 0, 0, 0, 0, 0, 0]
-	b << u8(0)
-	unit_len := b.len - 4
-	b[0] = u8(unit_len)
+	b := info_with_payload(2, '\x00\x40\x00\x00\x00\x00\x00\x00\x00')
 	units := parse_info(b, abbrev_refaddr_fixture())!
 	assert units[0].dies[0].attrs[0].value == AttrValue(u64(0x4000))
 }
@@ -205,10 +192,10 @@ fn block_abbr_fixture() []u8 {
 	return [u8(1), 0x11, 0x00, 0x03, 0x09, 0x00, 0x00, 0x00]
 }
 
-fn info_with_block_payload(payload []u8) []u8 {
-	mut info := info_prefix(4, payload.len + 1)
-	info << payload
-	info << u8(0)
+// Include the terminating zero in the payload only for complete units.
+fn info_with_payload(version u8, payload string) []u8 {
+	mut info := info_prefix(version, payload.len)
+	info << payload.bytes()
 	unit_len := info.len - 4
 	info[0] = u8(unit_len)
 	info[1] = u8(unit_len >> 8)
@@ -218,8 +205,7 @@ fn info_with_block_payload(payload []u8) []u8 {
 }
 
 fn test_block_valid_two_bytes() {
-	units := parse_info(info_with_block_payload([u8(2), 0xaa, 0xbb]),
-		block_abbr_fixture())!
+	units := parse_info(info_with_payload(4, '\x02\xaa\xbb\x00'), block_abbr_fixture())!
 	assert units.len == 1
 	val := units[0].dies[0].attrs[0].value
 	if val is []u8 {
@@ -230,12 +216,7 @@ fn test_block_valid_two_bytes() {
 }
 
 fn test_block_truncated_returns_error() {
-	mut info := info_prefix(4, 3)
-	info << u8(5)
-	info << u8(0xaa)
-	info << u8(0xbb)
-	unit_len := info.len - 4
-	info[0] = u8(unit_len)
+	info := info_with_payload(4, '\x05\xaa\xbb')
 	if _ := parse_info(info, block_abbr_fixture()) {
 		assert false, 'expected truncated block error'
 	} else {
@@ -245,18 +226,7 @@ fn test_block_truncated_returns_error() {
 
 fn test_block_wrapping_length_returns_error() {
 	// Ten-byte ULEB128 encoding of u64 maximum; u64(nn) + v wraps.
-	mut payload := []u8{}
-	for _ in 0 .. 9 {
-		payload << u8(0xff)
-	}
-	payload << u8(0x01)
-	mut info := info_prefix(4, payload.len)
-	info << payload
-	unit_len := info.len - 4
-	info[0] = u8(unit_len)
-	info[1] = u8(unit_len >> 8)
-	info[2] = u8(unit_len >> 16)
-	info[3] = u8(unit_len >> 24)
+	info := info_with_payload(4, '\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01')
 	if _ := parse_info(info, block_abbr_fixture()) {
 		assert false, 'expected truncated block error'
 	} else {
@@ -279,9 +249,10 @@ fn indirect_high_pc_info(resolved u8, payload []u8) []u8 {
 }
 
 fn test_indirect_form_keeps_effective_form() {
+	abbr := indirect_high_pc_abbrev()
+	payload := [u8(0x20), 0x10, 0, 0, 0, 0, 0, 0]
 	for resolved in [u8(form_addr), u8(form_data8)] {
-		payload := [u8(0x20), 0x10, 0, 0, 0, 0, 0, 0]
-		units := parse_info(indirect_high_pc_info(resolved, payload), indirect_high_pc_abbrev())!
+		units := parse_info(indirect_high_pc_info(resolved, payload), abbr)!
 		assert units.len == 1
 		cu := units[0].die_by_tag(tag_compile_unit) or { panic('missing CU') }
 		high := cu.attr(at_high_pc) or { panic('missing high_pc') }
