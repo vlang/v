@@ -306,6 +306,11 @@ fn open(mut w Worker, params [][]u32) &Conn {
 
 fn open_into(mut w Worker, params [][]u32, mut out []u8, mut fs []Frame) &Conn {
 	mut c := new_conn()
+	exchange_settings(mut w, mut c, params, mut out, mut fs)
+	return c
+}
+
+fn exchange_settings(mut w Worker, mut c Conn, params [][]u32, mut out []u8, mut fs []Frame) {
 	c.h2_ok = true
 	c.rbuf << preface_bytes
 	append_settings(mut c.rbuf, params)
@@ -315,7 +320,6 @@ fn open_into(mut w Worker, params [][]u32, mut out []u8, mut fs []Frame) &Conn {
 	parse_into(out, mut fs, false)
 	assert fs.len >= 2 && fs[0].typ == http2.frame_settings && fs[0].flags == 0
 	assert fs.any(it.typ == http2.frame_settings && it.flags == http2.flag_ack)
-	return c
 }
 
 fn feed(mut w Worker, mut c Conn, b []u8) {
@@ -1152,19 +1156,21 @@ fn test_connection_errors() {
 	]!
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut batch := FrameBatch{}
+	mut c := new_conn()
 	for tc in cases {
-		mut c := if tc.name == 'first frame not SETTINGS' {
-			mut x := new_conn()
-			x.h2_ok = true
-			x.rbuf << preface_bytes
-			x
+		c.reset(-1)
+		if tc.name == 'first frame not SETTINGS' {
+			c.h2_ok = true
+			c.rbuf << preface_bytes
 		} else {
-			open_into(mut w, [], mut batch.data, mut batch.frames)
+			exchange_settings(mut w, mut c, [], mut batch.data, mut batch.frames)
 		}
 		feed(mut w, mut c, tc.data)
 		batch.read(mut w, mut c)
 		assert goaway_code(batch.frames) == tc.code, tc.name
 		assert c.close_after, tc.name
+		w.h2_end_streams(mut c)
+		c.h2.close_streams()
 	}
 }
 
