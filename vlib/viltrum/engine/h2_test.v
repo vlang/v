@@ -588,7 +588,7 @@ fn test_content_length_must_match() {
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].reset == http2.err_protocol && r[1].status == ''
 	// the connection goes on
-	feed(mut w, mut c, cl.get(3, '/baseline2?a=1&b=1'))
+	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
 	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
 }
 
@@ -711,7 +711,7 @@ fn test_body_past_the_limit() {
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
-	feed(mut w, mut c, cl.get(3, '/baseline2?a=1&b=1'))
+	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
 	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
 	assert c.h2.buffered == 0
 }
@@ -885,7 +885,7 @@ fn test_flow_control_holds_and_releases() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
 	mut cl := Client{}
-	feed(mut w, mut c, cl.get(1, '/big'))
+	cl.feed_get(mut w, mut c, 1, '/big')
 	mut fs := parse(take(mut w, mut c))
 	mut r := cl.responses(fs)
 	assert r[1].status == '200' && r[1].body.len == 1000 && !r[1].ended
@@ -947,7 +947,7 @@ fn test_trailers_follow_the_body() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
 	mut cl := Client{}
-	feed(mut w, mut c, cl.get(1, '/tr'))
+	cl.feed_get(mut w, mut c, 1, '/tr')
 	mut fs := parse(take(mut w, mut c))
 	assert fs.map(it.typ) == [http2.frame_headers, http2.frame_data, http2.frame_headers]
 	assert fs.map(it.flags & http2.flag_end_stream) == [u8(0), 0, http2.flag_end_stream]
@@ -955,7 +955,7 @@ fn test_trailers_follow_the_body() {
 	assert r[1].body_text() == 'body' && r[1].ended
 	assert r[1].headers['grpc-status'] == '0' && r[1].headers['grpc-message'] == 'ok'
 	// held back: the trailers wait for the last DATA
-	feed(mut w, mut c, cl.get(3, '/bigtr'))
+	cl.feed_get(mut w, mut c, 3, '/bigtr')
 	r = cl.responses(parse(take(mut w, mut c)))
 	assert r[3].body.len == 1000 && !r[3].ended && 'grpc-status' !in r[3].headers
 	mut got := []u8{cap: big_body.len}
@@ -972,7 +972,7 @@ fn test_trailers_follow_the_body() {
 	assert fs.last().typ == http2.frame_headers
 	assert c.h2.open == 0 && c.h2.sending == 0
 	// the next response on the stream's slot carries none
-	feed(mut w, mut c, cl.get(5, '/big'))
+	cl.feed_get(mut w, mut c, 5, '/big')
 	mut all := take(mut w, mut c)
 	feed(mut w, mut c, window_update(5, 200000))
 	take_into(mut w, mut c, mut all)
@@ -1213,7 +1213,7 @@ fn test_deferred_follows_window() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 0]])
 	mut cl := Client{}
-	feed(mut w, mut c, cl.get(1, '/defer'))
+	cl.feed_get(mut w, mut c, 1, '/defer')
 	take(mut w, mut c)
 	mut b := settings([[u32(http2.settings_initial_window_size), 1]])
 	append_window_update(mut b, 1, 2)
@@ -1242,7 +1242,7 @@ fn test_deferred_stream_reset() {
 	assert fire(mut w, mut c) == 0
 	assert take(mut w, mut c).len == 0
 	// a closing connection answers no deferred stream either
-	feed(mut w, mut c, cl.get(3, '/defer'))
+	cl.feed_get(mut w, mut c, 3, '/defer')
 	w.h2_fail(mut c, http2.err_no_error)
 	assert fire(mut w, mut c) == 0
 }
@@ -1461,7 +1461,7 @@ fn test_h2_sse_stream() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	closed := h2_counts.closed
-	feed(mut w, mut c, cl.get(1, '/sse?n=2'))
+	cl.feed_get(mut w, mut c, 1, '/sse?n=2')
 	r := cl.responses(parse(flow(mut w, mut c)))
 	assert r[1].status == '200' && !r[1].ended
 	assert r[1].headers['content-type'] == 'text/event-stream'
@@ -1513,7 +1513,7 @@ fn test_h2_generated_stream_follows_the_window() {
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 7]])
 	mut cl := Client{}
 	closed := h2_counts.closed
-	feed(mut w, mut c, cl.get(1, '/gen'))
+	cl.feed_get(mut w, mut c, 1, '/gen')
 	r := cl.responses(parse(flow(mut w, mut c)))
 	// a piece, then two bytes of the next; the next waits for the rest to go
 	assert r[1].status == '200' && r[1].body_text() == 'chunkch' && !r[1].ended
