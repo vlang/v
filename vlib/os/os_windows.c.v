@@ -1644,7 +1644,12 @@ pub fn link(origin string, target string) ! {
 	}
 }
 
-fn C._open_osfhandle(osfhandle voidptr, flags int) int
+// The CRT declares the handle as intptr_t; V `int` has the pointer width.
+fn C._open_osfhandle(osfhandle int, flags int) int
+
+// windows_errno_eloop is ELOOP as the MSVC and MinGW CRTs define it. TinyCC's
+// errno.h has no ELOOP, so it cannot be read from C.
+const windows_errno_eloop = 114
 
 fn C.SetEndOfFile(handle voidptr) int
 
@@ -1691,10 +1696,20 @@ fn windows_open_no_follow(path string, flags int) !int {
 			return error_posix()
 		}
 		mut information := WindowsFileInformation{}
-		if C.GetFileInformationByHandle(handle, voidptr(&information)) != 0
-			&& information.file_attributes & windows_file_attribute_reparse_point != 0 {
+		// When the information cannot be read, the handle is kept, as with _wopen.
+		has_information := C.GetFileInformationByHandle(handle, voidptr(&information)) != 0
+		if has_information && information.file_attributes & windows_file_attribute_reparse_point != 0 {
 			C.CloseHandle(handle)
-			return error_with_code('os.open_file_opts: "${path}" is a symbolic link', int(C.ELOOP))
+			return error_with_code('os.open_file_opts: "${path}" is a symbolic link',
+				windows_errno_eloop)
+		}
+		// FILE_FLAG_BACKUP_SEMANTICS also opens a plain directory, which _wopen
+		// refuses with EACCES. Refuse it the same way, so no_follow does not change
+		// what can be opened.
+		if has_information && information.file_attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+			C.CloseHandle(handle)
+			C.errno = int(C.EACCES)
+			return error_posix()
 		}
 		if flags & o_trunc != 0 {
 			if C.SetEndOfFile(handle) == 0 {
@@ -1704,7 +1719,7 @@ fn windows_open_no_follow(path string, flags int) !int {
 			}
 		}
 	}
-	fd := C._open_osfhandle(handle, flags & (o_append | o_binary | o_wronly | o_rdwr))
+	fd := C._open_osfhandle(int(handle), flags & (o_append | o_binary | o_wronly | o_rdwr))
 	if fd == -1 {
 		C.CloseHandle(handle)
 		return error('Failed to open or create file "${path}"')

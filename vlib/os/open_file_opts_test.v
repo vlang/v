@@ -91,6 +91,27 @@ fn test_open_file_opts_no_follow_rejects_a_directory_link() {
 	}
 }
 
+// no_follow only changes how a link is treated: a plain directory opens, or fails to
+// open, the same way with and without it (on Windows, _wopen refuses a directory).
+fn test_open_file_opts_no_follow_treats_a_plain_directory_like_open_file() {
+	dir := in_opts_root('plain_dir')
+	os.mkdir_all(dir)!
+	mut plain_opened := false
+	if mut f := os.open_file_opts(dir, os.OpenOptions{}) {
+		f.close()
+		plain_opened = true
+	}
+	mut no_follow_opened := false
+	if mut f := os.open_file_opts(dir, os.OpenOptions{ no_follow: true }) {
+		f.close()
+		no_follow_opened = true
+	}
+	assert no_follow_opened == plain_opened
+	$if windows {
+		assert !no_follow_opened
+	}
+}
+
 fn test_open_file_opts_no_follow_rejects_a_file_link_and_follows_it_without() {
 	$if windows {
 		// A file symlink needs a privilege, so the directory link test above covers
