@@ -642,16 +642,18 @@ whenever the callee fails, whatever the callee is. A fallback for an opaque payl
 itself be opaque.
 
 A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
-own proof. A call passes a mutable local variable of the same type, which gets a fresh value
-of the same shape after the call; such calls are never expanded. A function is skipped when a
-`mut` parameter can share memory with another `mut`, reference, array or interface parameter:
-a struct with a field or nested struct of the other's type, a reference to a scalar of an
-array or field, or arrays of the same element type. Parameters whose types rule out sharing
-are checked. Functions with `mut` parameters cannot have contracts. A range loop over `.len`
-of an array is skipped when its body can change that array's length, and a loop over an
-array's elements reads them again on every iteration, also for a mutable array that the body
-writes or reassigns, as V does. `for x in [a, b]` loops over the literal, and `for x in f()`
-over a call result when the body writes nothing. `r == nil` for a reference is unknown.
+own proof. A call passes a mutable local variable of the same type, which gets a fresh value of
+the same shape after the call; such calls are never expanded. A function is skipped when a
+`mut` parameter can share memory with another `mut`, reference, array or interface parameter: a
+struct with a field or nested struct of the other's type, a reference to a scalar of an array
+or field, or arrays of the same element type. Parameters whose types rule out sharing are
+checked, and so is an immutable array of unmodeled elements, such as `args []string`: its
+elements read as fresh values and its length is a copy. Functions with `mut` parameters cannot
+have contracts. A range loop over `.len` of an array is skipped when its body can change that
+array's length, and a loop over an array's elements reads them again on every iteration, also
+for a mutable array that the body writes or reassigns, as V does. `for x in [a, b]` loops over
+the literal, and `for x in f()` over a call result when the body writes nothing. `r == nil` for
+a reference is unknown.
 
 Functions can return strings and scalar arrays, including fixed arrays of the declared length.
 Calls to them are never expanded: the caller receives a fresh sequence of the declared type,
@@ -720,7 +722,10 @@ value of type `Foo`. A write to a field or element of an opaque value, such as `
 checks the value and runs like an abstract call, since that memory can alias any exposed
 local; an element write is checked against the array's length, and a compound assignment
 such as `p.x += 1` is skipped. A comparison with a C constant such as `ch == C.EOF` is unknown,
-since C compares in the constant's own type.
+since C compares in the constant's own type. A constant of an imported module, as
+`time.second`, is evaluated from its initializer in its own module. The pseudo variables `@FN`,
+`@METHOD`, `@MOD`, `@STRUCT`, `@FILE`, `@LINE`, `@COLUMN`, `@FILE_LINE`, `@LOCATION` and `@DIR`
+are strings of unknown bytes.
 A read of a `__global` with a declared type is a fresh value each time, since any thread or
 call can change it. A C global or macro such as `C.stdout` is an opaque value, and a cast
 such as `int(C.EOF)` is
