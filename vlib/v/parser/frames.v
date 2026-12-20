@@ -51,23 +51,48 @@ fn (mut p Parser) check_write_frame(contracts []flat.NodeId, params []flat.NodeI
 		allowed << path
 	}
 	if allowed.len == 0 { return }
-	for id in body { p.check_frame_stmt(id, allowed) }
+	mut locals := []string{}
+	for id in body { p.check_frame_stmt(id, allowed, mut locals) }
 }
 
-fn (mut p Parser) check_frame_stmt(id flat.NodeId, allowed []string) {
+fn (mut p Parser) check_frame_stmt(id flat.NodeId, allowed []string, mut locals []string) {
 	if int(id) < 0 { return }
 	n := p.a.node(id)
-	if n.kind in [.assign, .selector_assign, .postfix] && n.children_count > 0 {
+	if n.kind == .decl_assign && n.children_count == 2 {
 		lhs := p.a.child_node(n, 0)
-		path := p.frame_path(lhs)
-		if !allowed.any(path == it || path.starts_with(it + '.')) {
-			p.record_diagnostic('write to `${path}` outside modifies clause', lhs.pos.offset)
+		if lhs.kind == .ident { locals << lhs.value }
+	}
+	if n.kind in [.assign, .selector_assign, .index_assign, .postfix] && n.children_count > 0 {
+		// Multiple assignment stores alternating target/value pairs.
+		for i := 0; i < n.children_count; i += 2 {
+			p.check_frame_target(p.a.child_node(n, i), allowed, locals)
+		}
+	}
+	if n.kind == .expr_stmt && n.children_count == 1 {
+		expr := p.a.child_node(n, 0)
+		if expr.kind == .infix && expr.op == .left_shift && expr.children_count == 2 {
+			p.check_frame_target(p.a.child_node(expr, 0), allowed, [])
 		}
 	}
 	if n.kind == .call || (n.kind == .block && n.value == 'unsafe') {
 		p.record_diagnostic('calls and unsafe code are unsupported in modifies functions', n.pos.offset)
 	}
-	for i in 0 .. n.children_count { p.check_frame_stmt(p.a.child(n, i), allowed) }
+	start := locals.len
+	for i in 0 .. n.children_count { p.check_frame_stmt(p.a.child(n, i), allowed, mut locals) }
+	locals.trim(start)
+}
+
+fn (mut p Parser) check_frame_target(lhs flat.Node, allowed []string, locals []string) {
+	// Only a direct rebind is local. An indexed or field write can follow an alias.
+	if lhs.kind == .ident && lhs.value in locals { return }
+	mut target := lhs
+	for target.kind == .index && target.children_count > 0 {
+		target = *p.a.child_node(target, 0)
+	}
+	path := p.frame_path(target)
+	if !allowed.any(path == it || path.starts_with(it + '.')) {
+		p.record_diagnostic('write to `${path}` outside modifies clause', lhs.pos.offset)
+	}
 }
 
 // Snapshot each selected scalar field before the first user statement.

@@ -192,5 +192,7 @@ Use `decreases n` to select the integer parameter for a recursive proof.
 In an `ensures` clause, `old(x)` can refer to an immutable input.
 For a simple mutable method, `modifies self.len` allows a direct write to
 `self.len` and rejects a direct write to another field such as `self.cap`.
+Local reassignments need no frame entry. Indexed writes and appends to other mutable
+parameters are rejected.
 A void method can follow the frame with `ensures self.len >= old(self.len)` to check
 the final scalar field against its entry value.

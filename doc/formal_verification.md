@@ -1196,8 +1196,9 @@ container snapshots, which would retain references to mutable storage.
 
 On a method with a mutable receiver, `modifies self.len` restricts direct writes
 to that field. A frame can also name a mutable parameter or a global in the same module.
-The compiler
-rejects calls and unsafe blocks in the body. The solver does not model globals or
+A local variable can be reassigned without appearing in the frame. The compiler checks
+indexed writes, appends and each destination in a multiple assignment against the frame.
+Calls and unsafe blocks are rejected. The solver does not model globals or
 indirect writes, and a frame alone does not establish a postcondition.
 These checks are not a whole-language guarantee against panics.
 
