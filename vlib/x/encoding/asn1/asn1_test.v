@@ -502,7 +502,7 @@ const string_data = [
 	TwoFormTest{'-128', '\x80'},
 	TwoFormTest{'-129', '\xff\x7f'},
 	TwoFormTest{'-127', '\x81'},
-]
+]!
 
 fn test_integer_pack_n_unpack_from_n_into_2form() ! {
 	for i, c in string_data {
@@ -539,7 +539,7 @@ const unpack_data = [
 	UnpackTest{-256, [u8(0x02), 0x02, 0xff, 0x00]},
 	UnpackTest{-32768, [u8(0x02), 0x02, 0x80, 0x00]},
 	UnpackTest{-32769, [u8(0x02), 0x03, 0xff, 0x7f, 0xff]},
-]
+]!
 
 fn test_asn1_integer_unencode() ! {
 	for i, c in unpack_data {
@@ -585,7 +585,7 @@ const integer_test_data = [
 	ASNIntegerTest{[u8(0x80), 0x00, 0x00, 0x00, 0x00], none, Integer.from_i64(-549755813888)},
 	ASNIntegerTest{[u8(0x00), 0x7f], error('Integer: check return false'), Integer.from_i64(0)},
 	ASNIntegerTest{[u8(0xff), 0xf0], error('Integer: check return false'), Integer.from_i64(0)}, // not minimally
-]
+]!
 
 // from golang encoding/asn1 test
 fn test_asn1_unpack_and_validate() {
@@ -964,7 +964,7 @@ fn test_write_oid() ! {
 		OidWriteTest{[1, 2, 840], [u8(0x2a), 0x86, 0x48], none},
 		OidWriteTest{[1, 2, 840, 113549], [u8(0x2a), 0x86, 0x48, 0x86, 0xF7, 0x0D], none},
 		OidWriteTest{[1, 2, 840, 113549, 1], [u8(0x2a), 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01], none},
-	]
+	]!
 
 	for item in dt {
 		oid := ObjectIdentifier.from_ints(item.inp) or {
@@ -1028,7 +1028,7 @@ fn test_oid_from_ints() ! {
 		BuildOidTest{[2], ObjectIdentifier{
 			value: [2]
 		}, error('ObjectIdentifier: bad oid int array')},
-	]
+	]!
 	for c in td {
 		s := ObjectIdentifier.from_ints(c.inp) or {
 			assert err == c.err
@@ -1077,7 +1077,7 @@ fn test_oid_from_string() ! {
 		OidStrTest{'2', ObjectIdentifier{
 			value: [2]
 		}, error('ObjectIdentifier: bad string oid length')},
-	]
+	]!
 	for s in td {
 		v := ObjectIdentifier.new(s.inp) or {
 			assert err == s.err
@@ -1123,7 +1123,7 @@ fn test_serialize_decode_oid() {
 		OidSerializeTest{[2, 100, 3], [u8(0x06), 0x03, 0x81, 0x34, 0x03], none},
 		OidSerializeTest{[1, 100, 3], [u8(0x06), 0x03, 0x81, 0x34, 0x03], error('ObjectIdentifier: bad oid int array')},
 		OidSerializeTest{[4, 100, 3], [u8(0x06), 0x03, 0x81, 0x34, 0x03], error('ObjectIdentifier: bad oid int array')},
-	]
+	]!
 	for t in td {
 		// dump(t.inp)
 		oid := ObjectIdentifier.from_ints(t.inp) or {
@@ -1469,7 +1469,7 @@ const tlv_cases = [
 		tag_class:  .private
 		payload:    [u8(0x07)]
 	},
-]
+]!
 
 struct LengthCase {
 	bytes []u8
@@ -1503,7 +1503,7 @@ const length_cases = [
 		want:  256
 		rest:  []u8{}
 	},
-]
+]!
 
 fn test_read_tlv_reads_a_built_entry_and_exhausts_the_parser() {
 	for c in tlv_cases {
@@ -2033,7 +2033,7 @@ fn test_wrapping_functionality() ! {
 			0x01,
 			0xff,
 		]},
-	]
+	]!
 	for i, item in data {
 		out := encode_with_options(elem, item.attr) or {
 			assert err == item.err
