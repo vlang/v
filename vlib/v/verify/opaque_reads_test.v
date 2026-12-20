@@ -1431,3 +1431,73 @@ fn test_sizes_discards_none_arguments_and_reordering() ! {
 	assert statuses(program, 'order', config)!.all(it == .proved)
 	assert statuses(program, 'sorted_first', config)! == [Status.disproved]
 }
+
+// Programs from a soundness audit of comparators and strings that become
+// unmodeled. Each `check` has an assertion that fails at run time.
+const string_escape_cases = {
+	'closure comparator writing a capture': 'fn check() {
+	mut a := [3, 1, 2]
+	mut arr := [0, 0]
+	a.sort_with_compare(fn [mut arr] (x &int, y &int) int {
+		arr[0] = 9
+		return *x - *y
+	})
+	assert arr[0] == 0
+}
+'
+	'comparator built by a call':           'struct C {
+mut:
+	n int
+}
+fn cmpf(x &int, y &int) int {
+	return *x - *y
+}
+fn make_cmp(mut c C) fn (&int, &int) int {
+	c.n = 9
+	return cmpf
+}
+fn check() {
+	mut a := [3, 1, 2]
+	mut c := C{}
+	a.sort_with_compare(make_cmp(mut c))
+	assert c.n == 0
+}
+'
+	'string in a struct written by C':      'fn C.set_str_first(p voidptr, c u8)
+struct Box[T] {
+	v T
+}
+fn g(b Box[string]) {
+	C.set_str_first(&b.v, 88)
+}
+fn check(x string) {
+	t := x + "bc"
+	g(Box[string]{
+		v: t
+	})
+	assert t[0] == x[0]
+}
+'
+	'string bytes written by unseen code':  'fn g(s string) {
+	unsafe {
+		s.str[0] = 88
+	}
+}
+fn check(x string) {
+	t := x + "bc"
+	g(t)
+	assert t[0] == 98 || x.len > 0
+}
+'
+}
+
+fn test_comparators_and_unmodeled_strings_keep_their_effects() ! {
+	config := opaque_reads_config() or { return }
+	for label, source in string_escape_cases {
+		program := generate_partial('strings.c.v', source, 64)!
+		if program.skipped.any(it.function_name == 'check') { continue }
+		results := statuses(program, 'check', config)!
+		assert results.len > 0, label
+		assert !results.all(it == .proved), label
+	}
+}

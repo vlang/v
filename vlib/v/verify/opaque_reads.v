@@ -246,9 +246,10 @@ fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 	if value.typ == .reference {
 		g.escaped[value.target] = true
 	}
-	if value.typ == .array && value.fixed_length < 0 {
+	// An array or a string shares its bytes; code can write them later.
+	if (value.typ == .array && value.fixed_length < 0) || value.typ == .text {
 		for name, binding in state.bindings {
-			if binding.value.typ == .array && binding.value.term == value.term {
+			if binding.value.typ == value.typ && binding.value.term == value.term {
 				g.escaped[name] = true
 			}
 		}
