@@ -207,13 +207,15 @@ fn test_validate_reports_every_problem() {
 		}
 		linker_script: '/etc/passwd'
 		platform_dir:  '../outside'
+		preludes:      ['../escape.v', 'ok.v']
 	}
 	problems := invalid.validate('boards/cortex_m7')
-	assert problems.len == 13, problems.str()
+	assert problems.len == 14, problems.str()
 	for expected in ['schema must be 1', 'name must not be empty', 'os must not be empty',
 		'arch must not be empty', 'endian must be', 'float_abi must be', 'libc must be',
 		'object_format must be', 'data_model.pointer', 'data_model.long', 'data_model.int',
-		'`linker_script` must be relative', '`platform_dir` path `../outside` escapes'] {
+		'`linker_script` must be relative', '`platform_dir` path `../outside` escapes',
+		'`preludes` path `../escape.v` escapes'] {
 		assert problems.any(it.contains(expected)), 'missing `${expected}` in ${problems}'
 	}
 }

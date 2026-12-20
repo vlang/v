@@ -3461,16 +3461,28 @@ fn v_target_spec_from_target(t pref.Target) target_spec.TargetSpec {
 // v_manifest_target resolves the pref.Target of a manifest target the compiler
 // does not know. The manifest states the platform facts; the host supplies what
 // it leaves unset, and a platform module paired with it supplies the runtime.
+// Names are canonicalized as `-os`/`-arch` are, so a manifest may spell an
+// alias such as `aarch64`.
 fn v_manifest_target(manifest target_spec.TargetSpec, host pref.Target) pref.Target {
 	resolved := manifest.with_defaults(v_target_spec_from_target(host))
 	return pref.Target{
-		os:            resolved.os
-		arch:          resolved.arch
-		abi:           if resolved.family != '' { resolved.family } else { 'gnu' }
+		os:            pref.normalized_os(resolved.os.trim_space().to_lower())
+		arch:          pref.normalized_arch(resolved.arch.trim_space().to_lower())
+		abi:           resolved.family
 		endian:        resolved.endian
 		pointer_bits:  resolved.data_model.pointer * 8
 		object_format: resolved.object_format
 	}
+}
+
+// manifest_profile returns the runtime profile a manifest selects. `libc: none`
+// states the freestanding profile without requiring the flag; the dump and the
+// build ask this one function so their answers cannot drift.
+fn manifest_profile(manifest target_spec.TargetSpec) string {
+	if manifest.libc == 'none' {
+		return 'freestanding'
+	}
+	return manifest.profile
 }
 
 // v_target_link_flags returns the C link options a target manifest asks for:
@@ -7991,9 +8003,9 @@ fn publish_v_program_executable(manager &modulecache.Manager, input V3CgenCacheI
 // build bypasses the caches. Headers shipped with V and system headers are
 // versioned with the compiler and the platform; their direct paths, like
 // `$embed_file` resources, still take part in every cache key.
-fn v_native_inputs(a &flat.FlatAst, prefs &pref.Preferences, user_files []string, user_c_flags []string) cgen.CacheNativeInputs {
+fn v_native_inputs(a &flat.FlatAst, prefs &pref.Preferences, program_files []string, user_c_flags []string) cgen.CacheNativeInputs {
 	return cgen.cache_native_inputs(a, prefs.vroot, prefs.target, user_c_flags, prefs.compile_values,
-		cgen.cache_program_file_set(a, user_files))
+		cgen.cache_program_file_set(a, program_files))
 }
 
 // v_program_supplies_native_inputs reports whether the program's own files, or
@@ -13630,20 +13642,13 @@ pub fn run(args []string) {
 				resolved = v_target_spec_from_target(known)
 			}
 		}
-		// After the built-in description, so -platform and -freestanding are
-		// shown also without a manifest.
+		// After the built-in description, so -platform is shown also without a
+		// manifest. The profile is the manifest's own: -freestanding and
+		// -syscalls are command-line flags, not resolved target data.
 		if manifest_platform_dir.len > 0 {
 			resolved.platform_dir = manifest_platform_dir
 		}
-		if resolved.libc == 'none' {
-			// `libc: none` is the freestanding profile.
-			resolved.profile = 'freestanding'
-		}
-		if 'freestanding' in user_defines {
-			resolved.profile = 'freestanding'
-		} else if 'syscalls' in user_defines && resolved.profile == '' {
-			resolved.profile = 'syscalls'
-		}
+		resolved.profile = manifest_profile(resolved)
 		println(resolved.to_json())
 		exit(0)
 	}
@@ -13680,8 +13685,8 @@ pub fn run(args []string) {
 			// custom bare directory.
 			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
 		}
-		if target_manifest.libc == 'none' {
-			if manifest_platform_dir.len == 0 {
+		if manifest_profile(target_manifest) == 'freestanding' {
+			if target_manifest.libc == 'none' && manifest_platform_dir.len == 0 {
 				eprintln('v: target `${target_manifest.name}` declares `libc: none`, which needs a platform directory')
 				eprintln('v: pass `-platform <dir>`, or set `platform_dir` in the manifest')
 				exit(1)
@@ -13689,7 +13694,6 @@ pub fn run(args []string) {
 			// The freestanding profile: the same internal defines as
 			// `-freestanding`, without requiring the flag.
 			record_user_define(mut user_defines, mut compile_values, 'freestanding')
-			no_cache = true
 		}
 		for define in target_manifest.defines {
 			record_user_define(mut user_defines, mut compile_values, define)
@@ -13717,11 +13721,11 @@ pub fn run(args []string) {
 	// -platform is the general spelling of -bare-builtin-dir; the two name the
 	// same runtime directory, so accepting both would silently pick one.
 	if platform_dir.len > 0 && bare_builtin_dir.len > 0 {
-		eprintln('`-platform` and `-bare-builtin-dir` cannot be used together')
+		eprintln('`-platform` (or a manifest `platform_dir`) and `-bare-builtin-dir` cannot be used together')
 		exit(1)
 	}
 	if platform_dir.len > 0 && 'freestanding' !in user_defines && 'syscalls' !in user_defines {
-		eprintln('`-platform` (or `-bare-builtin-dir`) must be used with `-freestanding` or `-syscalls`')
+		eprintln('a platform directory (`-platform`, `-bare-builtin-dir`, or a manifest `platform_dir`) must be used with `-freestanding` or `-syscalls`')
 		exit(1)
 	}
 	if backend == 'native' {
@@ -14144,11 +14148,10 @@ pub fn run(args []string) {
 			}
 		}
 	}
-	mut target := pref.Target{}
-	if custom_target {
-		target = v_manifest_target(target_manifest, pref.host_target())
+	target := if custom_target {
+		v_manifest_target(target_manifest, pref.host_target())
 	} else {
-		target = pref.target_from(target_os, target_arch) or {
+		pref.target_from(target_os, target_arch) or {
 			eprintln(err.msg())
 			exit(1)
 		}
@@ -15708,10 +15711,13 @@ pub fn run(args []string) {
 	if prepared_imports.ready && prefs.is_test != prepared_imports.is_test {
 		rerun_as_one_shot_check('a test file came or went since the preparation', served.question)
 	}
+	// The sources of the program for the build caches. A manifest's preludes are
+	// program files too, so their contents must take part in the cache identity.
+	program_source_files := [...user_files, ...manifest_preludes]
 	// What the files of the program are before they are read: the executable of a
 	// build is only kept, or restored, for files that are those files still.
-	user_file_identities := if persistent_program_cache {
-		user_files.map(modulecache.file_metadata_signature(it))
+	program_file_identities := if persistent_program_cache {
+		program_source_files.map(modulecache.file_metadata_signature(it))
 	} else {
 		[]string{}
 	}
@@ -16218,7 +16224,7 @@ pub fn run(args []string) {
 		unchanged_build_preparation << spawn v_unchanged_build_prepare(unchanged_build_inputs)
 	}
 	native_inputs := if cache_state.manager.enabled || crun_may_reuse {
-		v_native_inputs(a, prefs, user_files, native_c_flags)
+		v_native_inputs(a, prefs, program_source_files, native_c_flags)
 	} else {
 		cgen.CacheNativeInputs{}
 	}
@@ -16233,7 +16239,7 @@ pub fn run(args []string) {
 	// A build that started without the cache because of the marker checks that
 	// the program still has native inputs; otherwise the next build uses the cache.
 	if native_input_marker_found && !cache_state.manager.enabled {
-		current_native_inputs := v_native_inputs(a, prefs, user_files, native_c_flags)
+		current_native_inputs := v_native_inputs(a, prefs, program_source_files, native_c_flags)
 		if !v_native_inputs_keep_build_uncached(&current_native_inputs) {
 			os.rm(native_input_marker) or {}
 		}
@@ -16377,9 +16383,9 @@ pub fn run(args []string) {
 	mut program_executable_input_ready := false
 	if program_executable_enabled && !cache_state.force_source
 		&& cache_state.parsed_from_source.len == 0
-		&& v_files_keep_identities(user_files, user_file_identities)
+		&& v_files_keep_identities(program_source_files, program_file_identities)
 		&& prepare_v_cache_external_inputs(mut cache_state, &native_inputs, &native_closure) {
-		program_executable_input = v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+		program_executable_input = v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 			prefs.vroot)
 		program_executable_input_ready = true
 		if cached_executable := cache_state.manager.valid_program_executable(program_executable_input.source_files,
@@ -16430,7 +16436,7 @@ pub fn run(args []string) {
 		input := if program_executable_input_ready {
 			program_executable_input
 		} else {
-			v_cgen_cache_input(a, cache_state, user_files, cache_c_flags, prefs.vroot)
+			v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags, prefs.vroot)
 		}
 		cgen_cache_commit_exists = cache_state.manager.has_cgen_commit(input.source_files)
 		if entry := cache_state.manager.valid_cgen(input.source_files, input.generation_signature, input.dependency_inputs) {
@@ -16447,7 +16453,7 @@ pub fn run(args []string) {
 		}
 		if !cgen_cache_hit && incremental_cache_enabled {
 			if !incremental_snapshot_ready {
-				incremental_snapshot = incremental_program_snapshot(a, user_files)
+				incremental_snapshot = incremental_program_snapshot(a, program_source_files)
 				incremental_snapshot_ready = true
 				if os.getenv('V3_CACHE_TRACE') != '' {
 					eprintln('  V3 incremental snapshot: declarations=${incremental_snapshot.declaration_signature} functions=${incremental_snapshot.functions.len}')
@@ -16515,8 +16521,8 @@ pub fn run(args []string) {
 			}
 		}
 		if !cgen_cache_hit && !incremental_cache_hit && use_macos_dev_program_cache {
-			generic_cache_signature = monomorph_cache_semantic_signature(a, user_files)
-			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, user_files)
+			generic_cache_signature = monomorph_cache_semantic_signature(a, program_source_files)
+			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, program_source_files)
 			generic_cache_inputs_ready = true
 			if entry := cache_state.manager.valid_generic_program(input.source_files, generic_cache_signature, input.generation_signature, input.dependency_inputs) {
 				spec_text := os.read_file(entry.specs) or { '' }
@@ -16576,11 +16582,11 @@ pub fn run(args []string) {
 	// them for publishing a fresh development cache after a cold build.
 	if !cgen_cache_hit && use_macos_dev_program_cache {
 		if !generic_cache_hit && !generic_cache_inputs_ready {
-			generic_cache_signature = monomorph_cache_semantic_signature(a, user_files)
-			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, user_files)
+			generic_cache_signature = monomorph_cache_semantic_signature(a, program_source_files)
+			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, program_source_files)
 		}
 		if incremental_cache_enabled && !incremental_snapshot_ready {
-			incremental_snapshot = incremental_program_snapshot(a, user_files)
+			incremental_snapshot = incremental_program_snapshot(a, program_source_files)
 			incremental_snapshot_ready = true
 			if os.getenv('V3_CACHE_TRACE') != '' {
 				eprintln('  V3 incremental snapshot: declarations=${incremental_snapshot.declaration_signature} functions=${incremental_snapshot.functions.len}')
@@ -18894,7 +18900,7 @@ pub fn run(args []string) {
 		mut embed_incbin_assembler := ''
 		if (is_prod || prefs.output_cross_c)
 			&& v_embed_incbin_supported(prefs.normalized_target_os(), host_os, effective_c_compiler, backend, c_only, is_o, macos_linux_cross_compile, reusable_c_output, prefs.user_defines) {
-			candidates := cgen.embed_incbin_payloads(a, cgen.cache_program_file_set(a, user_files),
+			candidates := cgen.embed_incbin_payloads(a, cgen.cache_program_file_set(a, program_source_files),
 				cache_state.manager.enabled)
 			if candidates.len > 0 {
 				if assembler := v_embed_incbin_assembler(c_compiler, effective_tcc, prefs.target,
@@ -19104,7 +19110,7 @@ pub fn run(args []string) {
 			g.set_embed_incbin(use_embed_incbin)
 			g.set_cache_native_input_paths(cache_scoped_native_input_paths(cache_state))
 			g.set_program_body_only(generic_cache_hit)
-			g.set_cache_program_files(a, user_files)
+			g.set_cache_program_files(a, program_source_files)
 			g.set_cache_pruned_functions(pruned_declarations.names, pruned_declarations.modules)
 			g.set_incremental_fn_names(incremental_changed_names)
 			g.set_cached_support_declarations(incremental_known_declarations)
@@ -19228,7 +19234,7 @@ pub fn run(args []string) {
 			g.set_embed_incbin(use_embed_incbin)
 			g.set_cache_native_input_paths(cache_scoped_native_input_paths(cache_state))
 			g.set_program_body_only(generic_cache_hit)
-			g.set_cache_program_files(a, user_files)
+			g.set_cache_program_files(a, program_source_files)
 			g.set_cache_pruned_functions(pruned_declarations.names, pruned_declarations.modules)
 			g.set_incremental_fn_names(incremental_changed_names)
 			g.set_cached_support_declarations(incremental_known_declarations)
@@ -20069,7 +20075,7 @@ pub fn run(args []string) {
 				// The three plans below are published for the same inputs: hash the
 				// interfaces and the native inputs of the modules once.
 				published_cache_input := if program_cache_enabled {
-					v_cgen_cache_input(a, cache_state, user_files, cache_c_flags, prefs.vroot)
+					v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags, prefs.vroot)
 				} else {
 					V3CgenCacheInput{}
 				}
@@ -20149,7 +20155,7 @@ pub fn run(args []string) {
 			newly_cached_module_count = prepared_cache.newly_cached_modules
 			mut project_flags := refresh_project_flags.clone()
 			for group in cgen.cache_project_flag_groups(a, prefs.vroot, prefs.target, prefs.compile_values,
-				cgen.cache_program_file_set(a, user_files)) {
+				cgen.cache_program_file_set(a, program_source_files)) {
 				project_flags << cache_refresh.FlagGroup{
 					...group
 					flags:    c_object_compile_flags(group.flags)
@@ -20205,7 +20211,7 @@ pub fn run(args []string) {
 				prefix_object := compile_v_program_object('prefix', prepared_cache.program_prefix_source, prefix_source_identity, v_program_external_input_paths(&cache_state), &cache_state.manager, c_standard, opt_flag, pic_flag, warning_flags, cached_object_c_flags, needs_objective_c, target_args, prefs.target, c_compiler, mut c_object_cache_stats) or {
 					message := err.msg()
 					restart_v_without_restored_incremental_program(incremental_cache_restored, &cache_state.manager,
-						v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+						v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 							prefs.vroot).source_files, cc_dir, 'program prefix')
 					eprintln(message)
 					cleanup_c_build_dir(cc_dir)
@@ -20270,7 +20276,7 @@ pub fn run(args []string) {
 			cached_program_main_object = compile_v_program_object('main', program_main_source, program_main_identity, v_program_external_input_paths(&cache_state), &cache_state.manager, c_standard, macos_main_opt_flag, pic_flag, warn_args.join(' '), cached_object_c_flags, needs_objective_c, target_args, prefs.target, c_compiler, mut c_object_cache_stats) or {
 				message := err.msg()
 				restart_v_without_restored_incremental_program(incremental_cache_restored, &cache_state.manager,
-					v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+					v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 						prefs.vroot).source_files, cc_dir, 'program main')
 				eprintln(message)
 				cleanup_c_build_dir(cc_dir)
@@ -20851,7 +20857,7 @@ Please install the corresponding development package/libraries and make sure the
 		// The executable is kept from the directory of this build, before it gets the
 		// name of the output: another build may write that name at the same moment.
 		if program_executable_enabled && program_link_inputs.taken
-			&& v_files_keep_identities(user_files, user_file_identities)
+			&& v_files_keep_identities(program_source_files, program_file_identities)
 			&& prepare_v_cache_external_inputs(mut cache_state, &native_inputs, &native_closure) {
 			// A build-local object has no reusable dependency manifest and is
 			// deleted with the staging directory. It cannot certify a later link.
@@ -20865,7 +20871,7 @@ Please install the corresponding development package/libraries and make sure the
 				program_link_inputs.unknown = 'an input is named relative to the directory of the output'
 			}
 			if !program_executable_input_ready {
-				program_executable_input = v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+				program_executable_input = v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 					prefs.vroot)
 			}
 			// A build that took its C from the plan of an earlier one did not check

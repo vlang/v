@@ -12,8 +12,9 @@ module and backend contracts are later phases. Tracking issue:
 Status: experimental (Phase B). A manifest supplies the OS and architecture and
 pairs with a platform module: `platform_dir` (or `-platform`) supplies the
 runtime, `libc: none` selects the freestanding profile, and `defines`,
-`preludes`, `linker_script`, `entry` and `threads` reach the build. The data
-model, endian and suffixes are still printed only.
+`preludes`, `linker_script`, `entry` and `threads` reach the build. The pointer
+width of the data model and `endian` reach it too; `long`, `int`, `char_signed`
+and `suffixes` are still printed only.
 
 ## CLI
 
@@ -85,8 +86,9 @@ The data model is a nested object:
   `object_format` is `elf`, `macho`, `coff` or `raw`; `float_abi` is `hard`,
   `soft` or `softfp`.
 - The widths of a given `data_model` must be greater than 0.
-- `linker_script` and `platform_dir` must be relative paths that stay inside
-  the manifest's directory. Absolute paths and `..` escapes are rejected.
+- `linker_script`, `platform_dir` and every `preludes` entry must be relative
+  paths that stay inside the manifest's directory. Absolute paths and `..`
+  escapes are rejected.
 
 ## Resolution order
 
@@ -168,6 +170,8 @@ What each field does in a build:
 | Field | Applied as |
 | --- | --- |
 | `os`, `arch` | The resolved target; an unknown pair needs a platform directory |
+| `data_model.pointer` | The pointer width of the resolved target |
+| `endian` | The byte order of the resolved target |
 | `platform_dir` | The runtime directory, overridden by `-platform` |
 | `libc: none` | The freestanding profile (like `-freestanding`); needs a platform directory |
 | `defines` | Added to the user defines, like `-d` |
@@ -189,14 +193,30 @@ equivalent.
 
 - A custom C toolchain and sysroot: #32356 owns triples, toolchains and
   sysroots; this integration only consumes the host C compiler.
-- The data model, endianness and suffix families: validated, defaulted and
-  printed by `-dump-target`, but not yet applied to code generation.
+- The rest of the data model and the suffix families: `long`, `int`,
+  `char_signed` and `suffixes` are validated, defaulted and printed by
+  `-dump-target`, but not yet applied to code generation.
 - A contract test for the required platform declarations: a missing hook is
   reported by the linker today, not by the compiler.
 
+## Known limits
+
+- `libc: custom` selects no runtime by itself: without a platform directory it
+  builds like `hosted`, and with one it still needs `-freestanding` or
+  `-syscalls`. Only the `hosted` and `none` modes are wired.
+- `libc: hosted` does not disable the platform directory: the platform module
+  supplies the runtime when a profile flag is given, and that flag decides
+  whether the C library is linked (`-syscalls` links it, plain
+  `-freestanding` does not).
+- `threads: false` only records the `no_threads` define (see above).
+- `data_model.long`, `data_model.int` and `char_signed` are not consumed: the C
+  backend keeps its own target tables. `data_model.pointer` and `endian` are.
+- `$if unix` and `$if posix` answer from `os != windows`, so a manifest OS such
+  as `none` counts as unix.
+
 ## Limitation
 
-`data_model`, `endian` and `suffixes` are not consumed yet: they are
-validated, defaulted and printed, while the C backend keeps its own target
-tables. Follow [vlang/v#35055](https://github.com/vlang/v/issues/35055) for
-progress.
+`data_model.long`, `data_model.int`, `char_signed` and `suffixes` are not
+consumed yet: they are validated, defaulted and printed, while the C backend
+keeps its own target tables. Follow
+[vlang/v#35055](https://github.com/vlang/v/issues/35055) for progress.

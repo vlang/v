@@ -232,17 +232,20 @@ v -target myboard/target.json -dump-target
 The manifest selects the runtime: `platform/` replaces the per-OS bare runtime
 exactly as `-platform` does, and `-platform` on the command line wins over
 `platform_dir`. `libc: none` turns on the freestanding profile without an extra
-`-freestanding` (the same internal defines, the same `_start` ownership rules),
-and requires a platform directory. `defines` and `preludes` are applied;
-`linker_script` and `entry` become `-Wl,-T` and `-Wl,-e` at the final link, and
-`threads: false` adds the `no_threads` define. `-dump-target` prints the
-resolved manifest, platform directory and profile.
+`-freestanding` (the same internal defines) and requires a platform directory.
+A platform directory always records `v_bare_custom_startup`, so the C backend
+never emits `_start` beside it: the platform module owns the entry, as described
+in [vlang/v#34320](https://github.com/vlang/v/issues/34320). `defines` and
+`preludes` are applied; `linker_script` and `entry` become `-Wl,-T` and
+`-Wl,-e` at the final link, and `threads: false` adds the `no_threads` define.
+`-dump-target` prints the resolved manifest, platform directory and profile.
 
 ## Status
 
 `-target` and `-dump-target` are implemented, and a manifest now pairs with
 `-platform` (see above). The `provides` list and the contract test for the
-required declarations are still planned; the data model, endianness and suffix
-families are printed, not applied. A custom C toolchain comes from #32356.
+required declarations are still planned; the pointer width and endianness are
+applied, while `long`, `int`, `char_signed` and the suffix families are printed,
+not applied. A custom C toolchain comes from #32356.
 Follow [vlang/v#35055](https://github.com/vlang/v/issues/35055) for the
 remaining phases.

@@ -1,4 +1,8 @@
+module driver
+
 import os
+import v.pref
+import v.target as target_spec
 
 const target_platform_vexe = @VEXE
 
@@ -35,13 +39,27 @@ fn target_platform_program(root string) !string {
 }
 
 // target_platform_manifest writes a manifest with an OS and architecture this
-// compiler does not know, and returns its path. `extra` is spliced into the
-// JSON object as additional fields.
-fn target_platform_manifest(root string, name string, extra string) !string {
+// compiler does not know, carrying the fields of `spec`, and returns its path.
+fn target_platform_manifest(root string, name string, spec target_spec.TargetSpec) !string {
 	path := os.join_path(root, '${name}.target.json')
-	fields := if extra == '' { '' } else { ', ${extra}' }
-	os.write_file(path, '{ "schema": 1, "name": "${name}", "os": "noos", "arch": "arm32"${fields} }')!
+	mut manifest := spec
+	manifest.schema = 1
+	manifest.name = name
+	manifest.os = 'noos'
+	manifest.arch = 'arm32'
+	os.write_file(path, manifest.to_json())!
 	return path
+}
+
+fn test_manifest_target_canonicalizes_architecture_aliases() {
+	resolved := v_manifest_target(target_spec.TargetSpec{
+		schema: 1
+		name:   'board'
+		os:     'noos'
+		arch:   'aarch64'
+	}, pref.host_target())
+	assert resolved.os == 'noos'
+	assert resolved.arch == 'arm64'
 }
 
 fn test_manifest_with_platform_dir_compiles_an_unknown_target_to_c() ! {
@@ -49,8 +67,10 @@ fn test_manifest_with_platform_dir_compiles_an_unknown_target_to_c() ! {
 	defer { os.rmdir_all(root) or {} }
 	target_platform_module(root, 'platform', 'target_platform_marker')!
 	program := target_platform_program(root)!
-	manifest := target_platform_manifest(root, 'board',
-		'"libc": "none", "platform_dir": "platform"')!
+	manifest := target_platform_manifest(root, 'board', target_spec.TargetSpec{
+		libc:         'none'
+		platform_dir: 'platform'
+	})!
 	out := os.join_path(root, 'main.c')
 	res := os.exec([target_platform_vexe, '-cc', 'gcc', '-target', manifest, '-o', out, program])
 	assert res.exit_code == 0, res.output
@@ -62,7 +82,9 @@ fn test_manifest_without_platform_dir_is_still_refused() ! {
 	root := target_platform_root('no_platform')
 	defer { os.rmdir_all(root) or {} }
 	program := target_platform_program(root)!
-	manifest := target_platform_manifest(root, 'board', '"libc": "none"')!
+	manifest := target_platform_manifest(root, 'board', target_spec.TargetSpec{
+		libc: 'none'
+	})!
 	res := os.exec([target_platform_vexe, '-cc', 'gcc', '-target', manifest, '-o',
 		os.join_path(root, 'main.c'), program])
 	assert res.exit_code != 0, 'an unknown target without a platform module must be refused'
@@ -74,8 +96,10 @@ fn test_libc_none_enables_the_freestanding_profile() ! {
 	root := target_platform_root('profile')
 	defer { os.rmdir_all(root) or {} }
 	platform := target_platform_module(root, 'platform', 'target_platform_marker')!
-	manifest := target_platform_manifest(root, 'board',
-		'"libc": "none", "platform_dir": "platform"')!
+	manifest := target_platform_manifest(root, 'board', target_spec.TargetSpec{
+		libc:         'none'
+		platform_dir: 'platform'
+	})!
 	res := os.exec([target_platform_vexe, '-target', manifest, '-dump-target'])
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('"libc": "none"'), res.output
@@ -89,8 +113,10 @@ fn test_cli_platform_overrides_manifest_platform_dir() ! {
 	target_platform_module(root, 'manifest_platform', 'target_platform_manifest_marker')!
 	cli_platform := target_platform_module(root, 'cli_platform', 'target_platform_cli_marker')!
 	program := target_platform_program(root)!
-	manifest := target_platform_manifest(root, 'board',
-		'"libc": "none", "platform_dir": "manifest_platform"')!
+	manifest := target_platform_manifest(root, 'board', target_spec.TargetSpec{
+		libc:         'none'
+		platform_dir: 'manifest_platform'
+	})!
 	out := os.join_path(root, 'main.c')
 	res := os.exec([target_platform_vexe, '-cc', 'gcc', '-target', manifest, '-platform', cli_platform,
 		'-o', out, program])
@@ -125,8 +151,13 @@ fn test_manifest_defines_preludes_and_threads_reach_the_build() ! {
 	}
 }
 ")!
-	manifest := target_platform_manifest(root, 'board',
-		'"libc": "none", "platform_dir": "platform", "threads": false, "defines": ["target_platform_define"], "preludes": ["prelude.v"]')!
+	manifest := target_platform_manifest(root, 'board', target_spec.TargetSpec{
+		libc:         'none'
+		platform_dir: 'platform'
+		threads:      false
+		defines:      ['target_platform_define']
+		preludes:     ['prelude.v']
+	})!
 	defines_out := os.join_path(root, 'defines.txt')
 	out := os.join_path(root, 'main.c')
 	res := os.exec([target_platform_vexe, '-cc', 'gcc', '-target', manifest, '-dump-defines',
@@ -148,8 +179,12 @@ fn test_target_link_flags_only_apply_to_a_link() ! {
 	os.write_file(os.join_path(root, 'link.ld'), 'ENTRY(_start)
 SECTIONS { . = 0x10000; .text : { *(.text*) } }
 ')!
-	manifest := target_platform_manifest(root, 'board',
-		'"libc": "none", "platform_dir": "platform", "linker_script": "link.ld", "entry": "_start"')!
+	manifest := target_platform_manifest(root, 'board', target_spec.TargetSpec{
+		libc:          'none'
+		platform_dir:  'platform'
+		linker_script: 'link.ld'
+		entry:         '_start'
+	})!
 	link_script := os.join_path(root, 'link.ld')
 	// The link of a foreign target cannot succeed with the host toolchain, but
 	// -showcc prints the command before it runs.
