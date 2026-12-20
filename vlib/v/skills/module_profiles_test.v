@@ -39,6 +39,13 @@ fn main() {
 }")!
 	indirect := os.exec([@VEXE, '-check', path])
 	assert indirect.exit_code != 0 && indirect.output.contains('direct worker'), indirect.output
+	os.write_file(path, "@[profile: 'ravenscar']
+module main
+fn worker(c chan []int) { c <- [3] }
+fn main(){ c := chan []int{cap:1} t := spawn worker(c) t.wait() }
+")!
+	channel := os.exec([@VEXE, '-check', path])
+	assert channel.exit_code != 0 && channel.output.contains('channel payloads'), channel.output
 	solver := os.find_abs_path_of_executable('z3') or { return }
 	os.write_file(path, "@[verify: 'silver']
 module sample

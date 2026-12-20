@@ -1,17 +1,21 @@
 # Named arguments, enum indices and range matches
 
-Compile a single main file with `-d experimental_associations`. For direct calls to functions
-declared in that file, name every argument. For example, `move(y: 2, x: 1)` passes 1 to
+For a direct call, you can name every argument. This works for public functions
+in imported modules too. With `import units as u`, write `u.move(y: 2, x: 1)`.
+Use the same qualifier for enum array types and members, as in `[u.Color]int{}`
+and `counts[u.Color.green]`.
+For example, `move(y: 2, x: 1)` passes 1 to
 `x` and 2 to `y`. Expressions are evaluated in parameter order. Bind side effects to
-locals before the call. Single-argument struct shorthand retains its existing meaning
-when the field name differs from the parameter.
+locals before the call. When the first name is a field of a trailing
+struct and all earlier parameters are optional, V keeps the short struct syntax.
+This also applies when the field and the final parameter have the same name.
 
 For `enum Color { red green blue }`, declare `mut counts := [Color]int{}` and use
-`counts[Color.green]` or `counts[.green]`. This prototype handles dense enums with implicit
+`counts[Color.green]` or `counts[.green]`. Use dense enums with implicit
 values on directly initialized local arrays. Index with members, enum parameters or locals
 initialized by an enum member.
 
-With `-d experimental_ranges`, a match on a range parameter or a local initialized by
+A match on a range parameter or a local initialized by
 conversion must cover its inclusive bounds or include an else branch. For a 0 through 100
 range, `0...49` and `50...100` cover all values. Only decimal patterns count toward coverage.
 

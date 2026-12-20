@@ -10,10 +10,9 @@ allowed by a function's preconditions, using an external SMT solver. This is exp
 supports the subset described below. Unsupported functions are listed with reasons;
 supported functions are still checked, and partial coverage is explicit.
 
-## Experimental integer range subtypes
+## Integer range subtypes
 
-Compile a single file with `v -d experimental_ranges file.v`. Use
-`v verify --experimental-ranges file.v` to check the same file with the solver.
+Compile with `v .` and use `v verify .` to check the module with the solver.
 
 ```v ignore
 type Percent = int in 0..100
@@ -35,12 +34,19 @@ A dynamic conversion evaluates the operand once and panics if it falls outside t
 The verifier assumes the bounds on entry to a function and checks conversions and arguments.
 Removing the precondition from `narrow` lets the solver find a counterexample.
 
-This prototype supports private `int` aliases, explicit conversions, simple reassignment
-of locals initialized by a conversion, and direct function calls and returns in one file.
-Use `p = Percent(int(p) + 1)` for updates. Compound assignments and increments on these
-locals are rejected. Keep the declaration and all uses in the same file. Cross-file uses,
-indirect calls, aggregate storage and writes through references can bypass checks.
-Do not rely on range guarantees for those cases.
+Use `pub type Percent = int in 0..100` to export the range. With `import units as u`,
+use `u.Percent(n)` for a checked conversion and `u.Percent.max` for the upper bound.
+The compiler checks explicit conversions, direct arguments, returns, reassignment
+of locals initialized by a conversion and direct record fields. Both named and positional
+record literals check field values. An omitted range field needs a declared default
+if zero falls outside its bounds. Record updates inherit omitted fields from the base
+and check replacement values.
+It also checks named range parameters at entry so calls through function variables
+cannot supply an out-of-range value unnoticed.
+
+Use `p = Percent(int(p) + 1)` for updates. Compound assignments and increments on
+these locals are rejected. Other implicit zero values, container elements and writes through
+references can bypass checks. Check the verifier's coverage for indirect calls.
 
 ## Specify a function
 
@@ -1192,9 +1198,10 @@ method body but does not propagate this postcondition to callers. Avoid pointer 
 container snapshots, which would retain references to mutable storage.
 
 On a method with a mutable receiver, `modifies self.len` restricts direct writes
-to that field. A frame can also name a mutable parameter or a global declared earlier in the file.
-The initial implementation
-rejects calls and unsafe blocks in the body. The solver does not model globals or
+to that field. A frame can also name a mutable parameter or a global in the same module.
+A local variable can be reassigned without appearing in the frame. The compiler checks
+indexed writes, appends and each destination in a multiple assignment against the frame.
+Calls and unsafe blocks are rejected. The solver does not model globals or
 indirect writes, and a frame alone does not establish a postcondition.
 These checks are not a whole-language guarantee against panics.
 

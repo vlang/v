@@ -37,6 +37,14 @@ ${contract_check}
 	os.write_file(src, frame_program.replace('b.len++', 'b.cap++'))!
 	bad := os.exec([@VEXE, '-check', src])
 	assert bad.exit_code != 0 && bad.output.contains('outside modifies clause'), bad.output
+	os.write_file(src, frame_program.replace('b.len++', 'mut n := b.len n++ b.len = n'))!
+	local := os.exec([@VEXE, 'run', src])
+	assert local.exit_code == 0, local.output
+	for write in ['other[0] = 3', 'other << 3', 'allowed[0], other[0] = 1, 2'] {
+		os.write_file(src, 'fn change(mut allowed []int, mut other []int) modifies allowed { ${write} }\nfn main() {}')!
+		blocked := os.exec([@VEXE, '-check', src])
+		assert blocked.exit_code != 0 && blocked.output.contains('outside modifies clause'), blocked.output
+	}
 	solver := os.find_abs_path_of_executable('z3') or { return }
 	os.write_file(src, frame_program.replace('assert b.len == 1', ''))!
 	snapshot := os.exec([@VEXE, 'verify', '--solver', solver, src])
