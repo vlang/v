@@ -13145,12 +13145,12 @@ fn (mut t Transformer) type_text_has_generic_placeholder(typ_id u32, module_name
 	}
 	if clean_id == 0 { return false }
 	if clean_id == flat.source_type_generic { return true }
-	clean_query := if clean_id == typ_id { input_query } else { flat.source_type_query(clean_id) }
-	if clean_query.has(.generic_fn_name) && !t.concrete_type_name_known_id(clean_id, module_name) {
-		return true
-	}
 	shape := if clean_id == typ_id { input_shape } else { source_type_shape(clean_id) }
 	syntax := source_type_syntax(clean_id)
+	// A wrapper's genericity comes from the types it wraps: `[]main.T` is concrete
+	// when `main.T` is a declared type, even though the final `T` alone reads as a
+	// placeholder. Checking the wrapper first keeps a concrete single-letter type
+	// from being erased as a generic template.
 	if shape.has(.pointer) || shape.has(.mutable_type) || shape.has(.optional)
 		|| shape.has(.variadic) || shape.has(.array_type) {
 		return t.type_text_has_generic_placeholder(syntax.raw_base(), module_name)
@@ -13161,6 +13161,10 @@ fn (mut t Transformer) type_text_has_generic_placeholder(typ_id u32, module_name
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
 		return t.type_text_has_generic_placeholder(syntax.bracket_suffix(), module_name)
+	}
+	clean_query := if clean_id == typ_id { input_query } else { flat.source_type_query(clean_id) }
+	if clean_query.has(.generic_fn_name) && !t.concrete_type_name_known_id(clean_id, module_name) {
+		return true
 	}
 	if syntax.generic_app_valid() {
 		for arg in syntax.generic_app_args() {
