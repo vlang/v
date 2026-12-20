@@ -3035,6 +3035,55 @@ fn main() {
 	assert fail_param.output.contains('unconsumed value `handle` of type `Handle`; types implementing `MustConsume` must be consumed before they leave scope'), fail_param.output
 }
 
+fn test_ownership_must_consume_option_payload() {
+	v_bin := ownership_compiler
+
+	ok := run_ownership_check(v_bin, 'must_consume_option_payload_ok', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn consume(handle Handle) {
+	println(handle.value)
+}
+
+fn maybe(flag bool) ?Handle {
+	if flag {
+		return Handle{value: "hello".to_owned()}
+	}
+	return none
+}
+
+fn main() {
+	if handle := maybe(true) {
+		consume(handle)
+	}
+}
+')
+	assert ok.exit_code == 0, ok.output
+
+	fail := run_ownership_check(v_bin, 'must_consume_option_payload_dropped', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn maybe(flag bool) ?Handle {
+	if flag {
+		return Handle{value: "hello".to_owned()}
+	}
+	return none
+}
+
+fn main() {
+	if handle := maybe(true) {
+		println(handle.value)
+	}
+}
+')
+	assert fail.exit_code != 0
+	assert fail.output.contains('unconsumed value `handle`'), fail.output
+}
+
 fn test_autofree_literal_only_program_keeps_ierror_destructors() {
 	v_bin := ownership_compiler
 	ok_multi := run_autofree_check(v_bin, 'literal_only_mixed_output', "
