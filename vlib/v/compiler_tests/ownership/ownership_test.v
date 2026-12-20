@@ -5165,3 +5165,100 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '42\n42\nafter\nresource freed', run.output
 }
+
+// Reassigning a closure local lowers to a synthetic destroy block. It must not take the
+// scope-exit cleanup slot of a later sibling block, which would free that block's locals
+// before they are declared.
+fn test_reassigned_closure_keeps_sibling_block_cleanup() {
+	v_bin := ownership_compiler
+	factory_code := r'
+fn make() fn () int {
+	r := [1, 2, 3]
+	return fn [r] () int {
+		return r.len
+	}
+}
+
+fn main() {
+	{
+		mut f := make()
+		println(f())
+		f = make()
+		println(f())
+	}
+	{
+		s := "abc".repeat(2)
+		println(s)
+	}
+}
+'
+	literal_code := r'
+fn main() {
+	a := [1, 2, 3]
+	b := [4, 5]
+	{
+		mut f := fn [a] () int {
+			return a.len
+		}
+		println(f())
+		f = fn [b] () int {
+			return b.len
+		}
+		println(f())
+	}
+	{
+		s := "abc".repeat(2)
+		println(s)
+	}
+}
+'
+	resource_code := r'
+struct Resource {
+	id int
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	println("resource freed")
+}
+
+fn make() fn () int {
+	r := [1, 2, 3]
+	return fn [r] () int {
+		return r.len
+	}
+}
+
+fn main() {
+	{
+		mut f := make()
+		println(f())
+		f = make()
+		println(f())
+	}
+	{
+		x := Resource{id: 7}
+		println(x.id)
+	}
+	println("after")
+}
+'
+	for name, result in {
+		'reassigned_closure_factory':  run_ownership_check_with_flags(v_bin, 'reassigned_closure_factory',
+			factory_code, ['-autofree'])
+		'reassigned_closure_literal':  run_ownership_check_with_flags(v_bin, 'reassigned_closure_literal',
+			literal_code, ['-autofree'])
+		'reassigned_closure_resource': run_autofree_check(v_bin, 'reassigned_closure_resource',
+			resource_code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		expected := match name {
+			'reassigned_closure_factory' { '3\n3\nabcabc' }
+			'reassigned_closure_literal' { '3\n2\nabcabc' }
+			else { '3\n3\n7\nresource freed\nafter' }
+		}
+		assert run.output.trim_space() == expected, run.output
+	}
+}

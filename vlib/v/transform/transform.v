@@ -16689,7 +16689,9 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		tmp_name := t.new_temp('closure_assign')
 		result << t.make_decl_assign_typed(tmp_name, new_children[1], closure_type_id)
 		destroy_condition := t.make_infix(.ne, t.make_ident(tmp_name), t.make_ident(cleanup_name))
-		result << t.make_if(destroy_condition, t.make_block([
+		// The synthetic block has no source scope: it must not consume the scope-drop slot
+		// of a later source block (cgen hands out those slots in block order).
+		result << t.make_if(destroy_condition, t.make_block_skip_scope_drops([
 			t.make_local_closure_destroy_stmt(cleanup_name),
 		]), t.make_empty())
 		result << t.make_assign(new_children[0], t.make_ident(tmp_name))
