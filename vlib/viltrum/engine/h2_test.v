@@ -1150,16 +1150,16 @@ fn test_connection_errors() {
 		ConnectionErrorCase{'bad SETTINGS length', frame(http2.frame_settings, 0, 0, zero_payload[..5]), http2.err_frame_size},
 		ConnectionErrorCase{'stray CONTINUATION', frame(http2.frame_continuation, http2.flag_end_headers, 1, []u8{}), http2.err_protocol},
 	]!
+	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut batch := FrameBatch{}
 	for tc in cases {
-		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 		mut c := if tc.name == 'first frame not SETTINGS' {
 			mut x := new_conn()
 			x.h2_ok = true
 			x.rbuf << preface_bytes
 			x
 		} else {
-			open(mut w, [])
+			open_into(mut w, [], mut batch.data, mut batch.frames)
 		}
 		feed(mut w, mut c, tc.data)
 		batch.read(mut w, mut c)
