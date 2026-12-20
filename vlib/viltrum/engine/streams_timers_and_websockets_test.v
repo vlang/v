@@ -361,18 +361,21 @@ fn test_file_answers_allocate_nothing() {
 	c.end_file()
 }
 
-// serve_lent is one event as the event loop handles it: buffers lent, the request
-// read and served, its response written out, the empty buffers taken back.
-fn serve_lent(mut w Worker, mut c Conn, req []u8, capture bool) string {
+// Request shapes live for the entire test and are only read by append_bytes.
+fn request_bytes(req string) []u8 {
+	return unsafe { req.str.vbytes(req.len) }
+}
+
+// Inspect the response before finish_lent returns the buffers to the pool.
+fn serve_lent(mut w Worker, mut c Conn, req []u8) {
 	w.lend(mut c)
-	unsafe { c.rbuf.push_many(req.data, req.len) }
+	http1.append_bytes(mut c.rbuf, req)
 	w.process(mut c)
-	out := if capture { c.wbuf.bytestr() } else { '' }
-	unsafe {
-		c.wbuf.len = 0
-	}
+}
+
+fn finish_lent(mut w Worker, mut c Conn) {
+	c.wbuf.clear()
 	w.settle(mut c)
-	return out
 }
 
 // A connection holds buffers only while something is in them: once its request is
@@ -381,20 +384,23 @@ fn test_quiet_connection_holds_no_buffers() {
 	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
 	mut c := &Conn{}
 	assert c.rbuf.cap == 0 && c.wbuf.cap == 0
-	req := shapes['get'].bytes()
-	out := serve_lent(mut w, mut c, req, true)
-	assert out.ends_with('\r\n\r\n55')
+	req := request_bytes(shapes['get'])
+	serve_lent(mut w, mut c, req)
+	assert response_view(c).ends_with('\r\n\r\n55')
+	finish_lent(mut w, mut c)
 	assert c.rbuf.cap == 0 && c.wbuf.cap == 0 && w.rpool.n == 1 && w.wpool.n == 1
 	// a request cut short keeps its read buffer until the rest comes; the write buffer,
 	// empty, goes back
-	assert serve_lent(mut w, mut c, req[..10], true) == ''
+	serve_lent(mut w, mut c, req[..10])
+	assert response_view(c) == ''
+	finish_lent(mut w, mut c)
 	assert c.rbuf.len == 10 && c.rbuf.cap > 0 && c.wbuf.cap == 0 && w.rpool.n == 0
-	assert serve_lent(mut w, mut c, req[10..], true).ends_with('\r\n\r\n55')
+	serve_lent(mut w, mut c, req[10..])
+	assert response_view(c).ends_with('\r\n\r\n55')
+	finish_lent(mut w, mut c)
 	assert c.rbuf.cap == 0 && w.rpool.n == 1
 	// output the socket has not taken keeps the write buffer
-	w.lend(mut c)
-	unsafe { c.rbuf.push_many(req.data, req.len) }
-	w.process(mut c)
+	serve_lent(mut w, mut c, req)
 	c.out_armed = true
 	w.settle(mut c)
 	assert c.wbuf.len > 0 && c.wbuf.cap > 0 && c.rbuf.cap == 0
@@ -443,14 +449,16 @@ fn test_quiet_connection_holds_no_buffers() {
 // hold more than one pair between them.
 fn test_quiet_connections_share_the_pool() {
 	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
-	req := shapes['pipelined'].bytes()
+	req := request_bytes(shapes['pipelined'])
 	mut conns := []&Conn{cap: 100}
 	for _ in 0 .. 100 {
 		conns << &Conn{}
 	}
 	for _ in 0 .. 3 {
 		for mut c in conns {
-			assert serve_lent(mut w, mut c, req, true).count('\r\n\r\nok') == 16
+			serve_lent(mut w, mut c, req)
+			assert response_view(c).count('\r\n\r\nok') == 16
+			finish_lent(mut w, mut c)
 		}
 	}
 	assert w.rpool.n == 1 && w.wpool.n == 1
@@ -463,20 +471,16 @@ fn test_lent_buffers_allocate_nothing() {
 	mut a := &Conn{}
 	mut pair := [a, &Conn{}]
 	for name, raw in shapes {
-		req := raw.bytes()
+		req := request_bytes(raw)
 		for _ in 0 .. 200 {
-			serve_lent(mut w, mut a, req, false)
+			serve_lent(mut w, mut a, req)
+			finish_lent(mut w, mut a)
 		}
 		before := http1.allocated_bytes()
 		for _ in 0 .. 5000 {
 			for mut c in pair {
-				w.lend(mut c)
-				unsafe { c.rbuf.push_many(req.data, req.len) }
-				w.process(mut c)
-				unsafe {
-					c.wbuf.len = 0
-				}
-				w.settle(mut c)
+				serve_lent(mut w, mut c, req)
+				finish_lent(mut w, mut c)
 			}
 		}
 		assert http1.allocated_bytes() - before == 0, '${name} allocates'
