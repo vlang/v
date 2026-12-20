@@ -56,8 +56,12 @@ println(database.exec_one('select name from users')!.val(0))
 ```
 
 `PoolConfig` sets `max_open_conns` (zero means unlimited), `max_idle_conns` (default two),
-and `conn_max_lifetime` (zero disables expiration). The limits can also be changed on
-`DB` with `set_max_open_conns`, `set_max_idle_conns`, and `set_conn_max_lifetime`.
+`conn_max_lifetime`, and `conn_max_idle_time` (zero disables either expiration). The limits
+can also be changed on `DB` with `set_max_open_conns`, `set_max_idle_conns`,
+`set_conn_max_lifetime`, and `set_conn_max_idle_time`. A connection that has been idle for
+longer than `conn_max_idle_time` is closed instead of reused; lowering either expiration
+limit on a live pool closes already-expired idle connections. Expiration is also checked
+when a connection is acquired, so idle connections are not closed without traffic.
 `stats()` reports open, idle, in-use, and waiting connections. Negative count limits
 are normalized to zero.
 
