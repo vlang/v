@@ -961,17 +961,26 @@ fn test_hamming_distance() {
 	assert strings.hamming_distance('a'.repeat(481), flipped.bytestr()) == 25
 }
 
+// Build one nine-byte string per byte value, including embedded NULs.
+fn byte_variants_at(fill u8, pos int) []string {
+	mut bytes := []u8{len: 9, init: fill}
+	mut variants := []string{cap: 256}
+	for value in 0 .. 256 {
+		bytes[pos] = u8(value)
+		variants << bytes.bytestr()
+	}
+	return variants
+}
+
 fn test_hamming_distance_every_byte_pair_in_a_word() {
-	// Every byte value pair, at every position of an 8-byte word and in the tail.
-	for x in 0 .. 256 {
-		for y in 0 .. 256 {
-			for pos in [0, 3, 7, 8] {
-				mut a := []u8{len: 9, init: `q`}
-				mut b := a.clone()
-				a[pos] = u8(x)
-				b[pos] = u8(y)
+	// Exercise the start, interior and end of an eight-byte word and its tail.
+	for pos in [0, 3, 7, 8]! {
+		left := byte_variants_at(`q`, pos)
+		right := byte_variants_at(`q`, pos)
+		for x, a in left {
+			for y, b in right {
 				want := if x == y { 0 } else { 1 }
-				assert strings.hamming_distance(a.bytestr(), b.bytestr()) == want
+				assert strings.hamming_distance(a, b) == want, '${x} ${y} ${pos}'
 			}
 		}
 	}
@@ -1420,18 +1429,15 @@ fn test_equal_fold() {
 }
 
 fn test_equal_fold_every_byte_pair_in_a_word() {
-	// Every byte value pair, at every position of an 8-byte word and in the tail,
-	// must fold exactly like the byte loop: only 'A'..'Z' map to 'a'..'z'.
-	for x in 0 .. 256 {
-		for y in 0 .. 256 {
+	// Only 'A'..'Z' fold to 'a'..'z'. All other positions differ only in case.
+	for pos in [0, 4, 7, 8]! {
+		left := byte_variants_at(`Q`, pos)
+		right := byte_variants_at(`q`, pos)
+		for x, a in left {
 			fx := if x >= `A` && x <= `Z` { x + 32 } else { x }
-			fy := if y >= `A` && y <= `Z` { y + 32 } else { y }
-			for pos in [0, 4, 7, 8] {
-				mut a := []u8{len: 9, init: `Q`}
-				mut b := []u8{len: 9, init: `q`}
-				a[pos] = u8(x)
-				b[pos] = u8(y)
-				assert equal_fold(a.bytestr(), b.bytestr()) == (fx == fy), '${x} ${y} ${pos}'
+			for y, b in right {
+				fy := if y >= `A` && y <= `Z` { y + 32 } else { y }
+				assert equal_fold(a, b) == (fx == fy), '${x} ${y} ${pos}'
 			}
 		}
 	}
