@@ -14,9 +14,9 @@ const frame_feature = u8(8)
 // The verifier supplies a batch of in-memory snapshots instead of compiler input paths.
 pub fn (mut p Parser) lower_modules(first_file int) {
 	if p.a.file_index_incomplete || (p.prefs.is_fmt && !p.prefs.preserve_fn_contracts) { return }
-	files := p.a.file_node_ids[first_file..]
 	mut features := map[string]u8{}
-	for raw in files {
+	for index in first_file .. p.a.file_node_ids.len {
+		raw := p.a.file_node_ids[index]
 		file := p.a.nodes[raw]
 		if file.children_count == 0 || file.flags == 0 { continue }
 		dir := os.dir(file.value)
@@ -26,7 +26,8 @@ pub fn (mut p Parser) lower_modules(first_file int) {
 	mut groups := map[string][]int{}
 	mut starts := map[int]int{}
 	mut start := 0
-	for raw in files {
+	for index in first_file .. p.a.file_node_ids.len {
+		raw := p.a.file_node_ids[index]
 		file := p.a.nodes[raw]
 		if file.children_count == 0 {
 			start = int(raw)
