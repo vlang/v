@@ -382,7 +382,20 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		return g.failure(node, 'call to `${name}` cannot be abstracted')
 	}
 	matched := g.abstract_arguments(node, name, signature, argument_ids)!
-	shared_result := signature.result.starts_with('[]') || signature.result == 'string'
+	// `a, b := f()` of a function with several results. Calls in the
+	// arguments are not destructured.
+	wanted := g.abstract_outputs_wanted
+	g.abstract_outputs_wanted = false
+	results := if wanted && signature.result.starts_with('(')
+		&& signature.result.ends_with(')') {
+		split_type_arguments(signature.result[1..signature.result.len - 1])
+	} else {
+		[signature.result]
+	}
+	if wanted && results.len < 2 {
+		return g.failure(node, 'call to `${name}` does not return several results')
+	}
+	shared_result := results.any(it.starts_with('[]') || it == 'string')
 	if shared_result {
 		g.check_array_result_sharing(node, matched.map(it.id), state)!
 	}
@@ -563,7 +576,29 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		// carry a pointer that an earlier call kept.
 		if g.carries_pointers(value) { receives_opaque = true }
 	}
-	result := if signature.result_unknown {
+	if results.len > 1 {
+		mut outputs := []Value{}
+		for typ in results {
+			output := if signature.result_unknown {
+				Value{
+					typ: .opaque
+				}
+			} else {
+				g.abstract_value(node, name, typ, mut state)!
+			}
+			if shared_result && (receives_opaque || writes_references || changed.len > 0
+				|| changed_fields.len > 0) {
+				g.share_result(node, output, state)!
+			}
+			outputs << output
+		}
+		g.abstract_outputs = outputs
+	}
+	result := if results.len > 1 {
+		Value{
+			typ: .void
+		}
+	} else if signature.result_unknown {
 		Value{ typ: .opaque }
 	} else if has_inferred {
 		// `abs(x)` for `fn abs[T](a T) T` returns a fresh value of `x`'s type.
@@ -575,8 +610,8 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	} else {
 		g.abstract_value(node, name, signature.result, mut state)!
 	}
-	if shared_result && (receives_opaque || writes_references || changed.len > 0
-		|| changed_fields.len > 0) {
+	if results.len == 1 && shared_result && (receives_opaque || writes_references
+		|| changed.len > 0 || changed_fields.len > 0) {
 		g.share_result(node, result, state)!
 	}
 	// Only the call's own effects trust `builtin`; its arguments were done.
@@ -679,6 +714,7 @@ fn (mut g Generator) builtin_abstract_value(node &flat.Node, name string, typ st
 		typ:       .opaque
 		type_name: g.type_name_in(g.signatures[name].module_name, typ)
 		pointer:   is_pointer_type(typ)
+		pointee:   scalar_pointee(typ)
 	}
 }
 
@@ -755,6 +791,7 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 		typ:       .opaque
 		type_name: g.type_name_in(g.signatures[name].module_name, typ)
 		pointer:   is_pointer_type(typ)
+		pointee:   scalar_pointee(typ)
 	}
 	scalar := g.scalar(context, typ) or { return opaque }
 	if scalar.is_integer() || scalar == .boolean || scalar.is_float() {
@@ -826,6 +863,11 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	receiver_id := g.a.child(callee, 0)
 	receiver := g.a.node(receiver_id)
+	if root := g.address_root(receiver_id) {
+		if g.smart_cast_roots[root] {
+			return g.failure(node, 'methods of a value checked with `is` are unsupported')
+		}
+	}
 	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
 	mut peeked := true
 	value := if opaque := g.opaque_operand(receiver_id, state) {
@@ -909,6 +951,7 @@ fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 				typ:       .opaque
 				type_name: field.type_name
 				pointer:   field.pointer
+				pointee:   field.pointee
 			}
 		}
 		layout := if owner.interface_name != '' { owner.interface_name } else { owner.record_name }
@@ -922,6 +965,7 @@ fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 				g.type_name_in(field.module_name, field.type_text)
 			}
 			pointer:   is_pointer_type(field.type_text)
+			pointee:   scalar_pointee(field.type_text)
 		}
 	}
 	if node.kind != .ident || node.children_count != 0 || node.is_mut { return none }
