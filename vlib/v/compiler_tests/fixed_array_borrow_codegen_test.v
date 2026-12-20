@@ -128,6 +128,33 @@ fn main() {
 	assert warnings.output.contains('local moved to the heap: its fixed array storage may escape'), warnings.output
 }
 
+fn test_fixed_array_element_local_with_implicit_clone_promotes_storage() {
+	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_clone_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source_path := os.join_path(root, 'main.v')
+	c_path := os.join_path(root, 'main.c')
+	os.write_file(source_path, 'struct Entry implements IClone {
+ n int
+ text string
+}
+fn (e &Entry) clone() Entry { return Entry{n: e.n, text: e.text.clone()} }
+struct Params { items [4]Entry }
+fn read_copy(p &Params, i int) int { item := p.items[i & 3]; return item.n }
+fn read_alias(p &Params, i int) int { item := &p.items[i & 3]; return item.n }
+fn via_copy(i int) int { p := Params{}; return read_copy(&p, i) }
+fn via_alias(i int) int { p := Params{}; return read_alias(&p, i) }
+fn main() { println(via_copy(1) + via_alias(2)) }
+')!
+	built := os.exec([@VEXE, '-no-parallel', '-autofree', '-gc', 'none', '-o', c_path, source_path])
+	assert built.exit_code == 0, built.output
+	source := os.read_file(c_path)!
+	copy_body := fixed_array_borrow_body(source, 'main__read_copy')
+	assert copy_body.contains('Entry_clone('), copy_body
+	assert fixed_array_borrow_body(source, 'main__via_copy').contains('memdup(')
+	assert !fixed_array_borrow_body(source, 'main__via_alias').contains('memdup(')
+}
+
 fn test_fixed_array_borrow_summary_does_not_follow_shadowed_function_names() {
 	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_shadow_${os.getpid()}')
 	os.mkdir_all(root)!

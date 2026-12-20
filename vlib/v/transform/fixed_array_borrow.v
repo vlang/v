@@ -790,6 +790,9 @@ fn (mut t Transformer) record_fixed_array_element_local(node Node, param string)
 	base := t.fixed_array_borrow_type(t.first_child(index)) or { return false }
 	if base !is types.ArrayFixed { return false }
 	if base.elem_type !is types.Struct { return false }
+	// Copying a borrowed element can invoke a handwritten clone that
+	// retains its receiver before the local's first scalar read.
+	if element == rhs && t.tc.ownership_expr_is_borrowed_projection(rhs) { return false }
 	mut memo := t.borrow_param_mentions
 	if lhs.value in memo.element_locals { return false }
 	memo.element_locals[lhs.value] = t.first_child(node)
