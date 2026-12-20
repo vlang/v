@@ -3108,14 +3108,19 @@ fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id NodeId, par
 }
 
 // comptime_method_subst_child_is_optional reports whether child `i` of `node` may be
-// dropped when its method specialization yields nothing: a block keeps the statements
-// that were specialized successfully, and the else branch of an `if`/`$if` (for example
-// an elided `else if method.name == 'x' {}`) is optional.
-fn comptime_method_subst_child_is_optional(node Node, i int) bool {
+// dropped when its method specialization yields nothing. Every statement slot is
+// optional: block children (which also hold `unsafe`/`defer`/`or`/`lock` bodies) and
+// the statements held directly by `for`, `for in`, `match` branches and closures. The
+// else branch of an `if`/`$if` (for example an elided `else if method.name == 'x' {}`)
+// is optional too. A missing expression operand makes the parent yield nothing.
+fn (t &Transformer) comptime_method_subst_child_is_optional(node Node, i int) bool {
 	return match node.kind {
-		.block { true }
+		.block, .fn_literal { true }
 		.if_expr { i >= 2 && i == int(node.children_count) - 1 }
 		.comptime_if { i >= 1 && i == int(node.children_count) - 1 }
+		.for_stmt { i >= 3 }
+		.for_in_stmt { i >= node.value.int() }
+		.match_branch { i >= if node.value_text() == 'else' { 0 } else { t.count_conds(node) } }
 		else { false }
 	}
 }
@@ -3133,7 +3138,7 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_nam
 		}
 		if child := t.clone_method_subst_scoped(child_id, var_name, method, child_inner_vars) {
 			children << child
-		} else if !comptime_method_subst_child_is_optional(node, i) {
+		} else if !t.comptime_method_subst_child_is_optional(node, i) {
 			skipped = true
 		}
 	}
