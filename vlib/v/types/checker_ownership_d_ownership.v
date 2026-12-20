@@ -14650,16 +14650,26 @@ fn (mut tc TypeChecker) ownership_mark_array_append_array(array_name string, rhs
 			marked = true
 		}
 	}
-	// The destination now owns these elements. Lowering empties the source
-	// before its cleanup runs, so the transferred elements are released once.
-	// A source root that the function drops transfers its elements even when
-	// they were not tracked individually (an array literal owns only its root).
-	// Plain data needs no transfer: both arrays may keep sharing it.
+	// A source root that the function drops, but whose elements were not tracked
+	// individually (an array literal owns only its root), still owns the
+	// elements the destination now holds. Lowering empties that source before
+	// its cleanup runs, so the transferred elements are released once. Tracked
+	// elements were moved one by one above, which the cleanup already respects.
+	// Plain data needs no transfer: both arrays may keep sharing it. -autofree
+	// keeps V's aliasing semantics, so the source must stay readable there: its
+	// elements could not be cloned (see ownership_clone_autofree_owned_array_append),
+	// so the destination becomes their single cleanup owner and the source is
+	// left to leak, still readable, instead of releasing them a second time.
 	rhs_type := unwrap_pointer(tc.resolve_type(rhs_id))
-	needs_transfer := rhs_type is Array && tc.ownership_type_requires_destruction(rhs_type.elem_type)
-	if needs_transfer && (marked || (source_name in tc.ownership_state().owned_vars
-		&& tc.ownership_live_drop_entry(source_name) != none)) {
-		tc.ownership_state().append_element_move_sources[int(record_id)] = source_name
+	needs_transfer := !marked && rhs_type is Array
+		&& tc.ownership_type_requires_destruction(rhs_type.elem_type)
+	if needs_transfer && source_name in tc.ownership_state().owned_vars
+		&& tc.ownership_live_drop_entry(source_name) != none {
+		if tc.autofree_mode {
+			tc.ownership_consume_expr(rhs_id_unwrapped, 'array append', pos)
+		} else {
+			tc.ownership_state().append_element_move_sources[int(record_id)] = source_name
+		}
 	}
 	tc.ownership_update_array_length_after_array_append(array_name, dst_len, source_len)
 	return marked

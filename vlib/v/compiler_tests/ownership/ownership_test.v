@@ -5053,6 +5053,84 @@ fn main() {
 	assert run.exit_code == 0, run.output
 }
 
+fn run_append_source_program(name string, code string, flags []string) {
+	build := run_ownership_check_with_flags(ownership_compiler, name, code, flags)
+	assert build.exit_code == 0, build.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_append_keeps_source_with_tracked_elements() {
+	// Elements tracked one by one are moved individually, so the append must not
+	// also empty the source array: its length stays observable.
+	for op in ['...values', 'values'] {
+		code := '
+struct Item {
+	name string
+}
+
+fn strings() {
+	values := ["a".repeat(2), "b".repeat(2)]
+	mut params := []string{}
+	params << ${op}
+	assert params == ["aa", "bb"]
+	assert values.len == 2
+}
+
+fn items() {
+	values := [Item{"a".repeat(2)}, Item{"b".repeat(2)}]
+	mut params := []Item{}
+	params << ${op}
+	assert params.len == 2
+	assert params[1].name == "bb"
+	assert values.len == 2
+}
+
+fn main() {
+	strings()
+	items()
+}
+'
+		name := if op == 'values' {
+			'append_tracked_source_plain'
+		} else {
+			'append_tracked_source_spread'
+		}
+		run_append_source_program(name, code, ['-ownership', '-gc', 'none'])
+	}
+}
+
+fn test_autofree_append_interface_values_keeps_source_readable() {
+	// -autofree keeps V aliasing semantics: appending interface values, which
+	// have no default clone, must leave the source readable and must not
+	// release the shared boxed payloads twice.
+	for op in ['...values', 'values'] {
+		code := '
+interface Value {}
+
+fn f() {
+	values := [Value("IT"), Value("US")]
+	mut params := []Value{}
+	params << ${op}
+	assert values.len == 2
+	assert "\${values}" == "[Value(\'IT\'), Value(\'US\')]"
+	assert "\${params}" == "[Value(\'IT\'), Value(\'US\')]"
+}
+
+fn main() {
+	f()
+}
+'
+		name := if op == 'values' {
+			'autofree_append_interface_plain'
+		} else {
+			'autofree_append_interface_spread'
+		}
+		run_append_source_program(name, code, ['-autofree', '-gc', 'none'])
+	}
+}
+
 fn test_ownership_accepts_params_struct_aggregate_fields() {
 	check_ownership_module_acceptances('params_struct_aggregate_acceptances', [
 		OwnershipModuleCase{'owning_struct_field', '
