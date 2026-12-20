@@ -1,6 +1,11 @@
 import io
 import json2 as json
 
+fn scanner_bytes(text string) []u8 {
+	// The scanners only read these bytes, and the fixtures outlive the scanners.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 struct ChunkedReader {
 	data       []u8
 	chunk_size int
@@ -55,7 +60,7 @@ fn test_public_scanner_iterates_tokens() {
 
 fn test_reader_scanner_iterates_tokens() {
 	mut reader := ChunkedReader{
-		data:       '[10,true,"chunked",null]'.bytes()
+		data:       scanner_bytes('[10,true,"chunked",null]')
 		chunk_size: 2
 	}
 	mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 3)
@@ -86,7 +91,7 @@ fn test_reader_scanner_iterates_tokens() {
 
 fn test_reader_scanner_reports_errors() {
 	mut reader := ChunkedReader{
-		data:       r'["\z"]'.bytes()
+		data:       scanner_bytes(r'["\z"]')
 		chunk_size: 1
 	}
 	mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 1)
@@ -101,98 +106,99 @@ fn test_reader_scanner_reports_errors() {
 	assert false
 }
 
-const replacement = 'efbfbd'
+const replacement = '\ufffd'
 
 struct StringCase {
 	json string
-	hex  string
+	want string
 }
 
 const string_cases = [
 	StringCase{
 		json: r'"\ud83d\ude00"'
-		hex:  'f09f9880'
+		want: '😀'
 	},
 	StringCase{
 		json: r'"\uD83D\uDE00"'
-		hex:  'f09f9880'
+		want: '😀'
 	},
 	StringCase{
 		json: r'"\ud800\udc00"'
-		hex:  'f0908080'
+		want: '\U00010000'
 	},
 	StringCase{
 		json: r'"\udbff\udfff"'
-		hex:  'f48fbfbf'
+		want: '\U0010ffff'
 	},
 	StringCase{
 		json: r'"abc\ud83d\ude00"'
-		hex:  '616263f09f9880'
+		want: 'abc😀'
 	},
 	StringCase{
 		json: r'"\ud83d\ude00abc"'
-		hex:  'f09f9880616263'
+		want: '😀abc'
 	},
 	StringCase{
 		json: r'"\ud83d\ude00\ud83d\ude01"'
-		hex:  'f09f9880f09f9881'
+		want: '😀😁'
 	},
 	StringCase{
 		json: r'"\ud83d"'
-		hex:  replacement
+		want: replacement
 	},
 	StringCase{
 		json: r'"\ude00"'
-		hex:  replacement
+		want: replacement
 	},
 	StringCase{
 		json: r'"a\ud83db"'
-		hex:  '61' + replacement + '62'
+		want: 'a' + replacement + 'b'
 	},
 	StringCase{
 		json: r'"\ude00\ud83d"'
-		hex:  replacement + replacement
+		want: replacement + replacement
 	},
 	StringCase{
 		json: r'"\ud83d\ud83d\ude00"'
-		hex:  replacement + 'f09f9880'
+		want: replacement + '😀'
 	},
 	StringCase{
 		json: r'"\ud83d\ude00\ude00"'
-		hex:  'f09f9880' + replacement
+		want: '😀' + replacement
 	},
 	StringCase{
 		json: r'"\ud83dx\ude00"'
-		hex:  replacement + '78' + replacement
+		want: replacement + 'x' + replacement
 	},
 	StringCase{
 		json: r'"\ud83d\n\ude00"'
-		hex:  replacement + '0a' + replacement
+		want: replacement + '\n' + replacement
 	},
 	StringCase{
 		json: r'"\ud83d\u0041"'
-		hex:  replacement + '41'
+		want: replacement + 'A'
 	},
 	StringCase{
 		json: r'"\u0041\u00e9\u20ac\ud7ff\ue000\uffff"'
-		hex:  '41c3a9e282aced9fbfee8080efbfbf'
+		want: 'Aé€\ud7ff\ue000\uffff'
 	},
 	StringCase{
 		json: '"plain é € 😀"'
-		hex:  'plain é € 😀'.bytes().hex()
+		want: 'plain é € 😀'
 	},
 ]
 
 fn test_scanner_joins_surrogate_pair_escapes() {
 	for c in string_cases {
+		want := scanner_bytes(c.want)
 		mut scanner := json.new_scanner(c.json)
 		token := scanner.next()!
 		assert token.kind == .str, c.json
-		assert token.lit.hex() == c.hex, c.json
+		assert token.lit == want, c.json
 		assert scanner.next()!.is_eof(), c.json
 
-		mut from_bytes := json.new_scanner_from_bytes(c.json.bytes())
-		assert from_bytes.next()!.lit.hex() == c.hex, c.json
+		mut from_bytes := json.new_scanner_from_bytes(scanner_bytes(c.json))
+		assert from_bytes.next()!.lit == want, c.json
 	}
 }
 
@@ -200,13 +206,13 @@ fn test_reader_scanner_joins_surrogate_pair_escapes() {
 	for chunk_size in [1, 5, 4096] {
 		for c in string_cases {
 			mut reader := ChunkedReader{
-				data:       c.json.bytes()
+				data:       scanner_bytes(c.json)
 				chunk_size: chunk_size
 			}
 			mut scanner := json.new_reader_scanner(reader: reader, buffer_size: chunk_size)
 			token := scanner.next()!
 			assert token.kind == .str, '${c.json} in chunks of ${chunk_size}'
-			assert token.lit.hex() == c.hex, '${c.json} in chunks of ${chunk_size}'
+			assert token.lit == scanner_bytes(c.want), '${c.json} in chunks of ${chunk_size}'
 			assert scanner.next()!.is_eof(), '${c.json} in chunks of ${chunk_size}'
 			scanner.free()
 		}
@@ -232,7 +238,7 @@ fn test_scanner_goes_on_after_a_surrogate_pair() {
 
 fn test_reader_scanner_goes_on_after_a_surrogate_pair() {
 	mut reader := ChunkedReader{
-		data:       array_json.bytes()
+		data:       scanner_bytes(array_json)
 		chunk_size: 3
 	}
 	mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 3)
@@ -270,7 +276,7 @@ fn test_scanner_still_reports_malformed_escapes() {
 fn test_reader_scanner_still_reports_malformed_escapes() {
 	for text, message in error_cases {
 		mut reader := ChunkedReader{
-			data:       text.bytes()
+			data:       scanner_bytes(text)
 			chunk_size: 1
 		}
 		mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 1)
