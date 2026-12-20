@@ -847,13 +847,10 @@ fn test_float_exp_positive() {
 }
 
 fn test_number_with_space() {
-	mut sc := Scanner{
-		text: ' 4'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(' 4')
 	assert tok.kind == .int
 	assert tok.lit.len == 1
-	assert tok.lit.bytestr() == '4'
+	assert tok.lit == scanner_fixture_bytes('4')
 }
 
 fn check_number_error(input string, skip_tokens int, message string) {
@@ -911,49 +908,35 @@ fn test_number_invalid_double_exp() {
 }
 
 fn test_null() {
-	mut sc := Scanner{
-		text: 'null'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('null')
 	assert tok.kind == .null
 	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == 'null'
+	assert tok.lit == scanner_fixture_bytes('null')
 }
 
 fn test_bool_true() {
-	mut sc := Scanner{
-		text: 'true'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('true')
 	assert tok.kind == .bool
 	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == 'true'
+	assert tok.lit == scanner_fixture_bytes('true')
 }
 
 fn test_bool_false() {
-	mut sc := Scanner{
-		text: 'false'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('false')
 	assert tok.kind == .bool
 	assert tok.lit.len == 5
-	assert tok.lit.bytestr() == 'false'
+	assert tok.lit == scanner_fixture_bytes('false')
 }
 
 fn test_json_with_whitespace_start() {
-	mut sc := Scanner{
-		text: ' \n  \n\t {'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(' \n  \n\t {')
 	eprintln(tok)
 	assert tok.kind == .lcbr
 	assert tok.lit.len == 0
 }
 
 fn test_json_with_whitespace_end() {
-	mut sc := Scanner{
-		text: '}  \n\t'.bytes()
-	}
+	mut sc := new_scanner_from_bytes(scanner_fixture_bytes('}  \n\t'))
 	tok := sc.scan()
 	assert tok.kind == .rcbr
 	tok2 := sc.scan()
