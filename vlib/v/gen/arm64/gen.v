@@ -3030,7 +3030,7 @@ fn (mut g Gen) redirect_eq_shortcut(val_id int, pos int, equal bool) bool {
 
 // Use the largest power-of-two load that fits. A second load ending at
 // the last byte can overlap the first without reading outside the string.
-fn (mut g Gen) compare_short_literal(literal string) {
+fn (mut g Gen) compare_short_literal(val_id int, literal string) {
 	width := if literal.len >= 8 {
 		8
 	} else if literal.len >= 4 {
@@ -3041,35 +3041,32 @@ fn (mut g Gen) compare_short_literal(literal string) {
 		1
 	}
 	tail := literal.len - width
-	if tail > 0 {
-		g.emit32(match width {
-			2 { asm_ldur_h(Reg(2), Reg(0), i32(tail)) }
-			4 { asm_ldur_w(Reg(2), Reg(0), i32(tail)) }
-			else { asm_ldur(Reg(2), Reg(0), i32(tail)) }
-		})
-	}
-	g.emit32(match width {
-		1 { asm_ldr_imm_b(Reg(0), Reg(0), 0) }
-		2 { asm_ldr_imm_h(Reg(0), Reg(0), 0) }
-		4 { asm_ldr_imm_w(Reg(0), Reg(0), 0) }
-		else { asm_ldr(Reg(0), Reg(0)) }
-	})
+	// Keep the pointer in x0 until the first word matches.
+	g.emit_integer_load(2, 0, width, 0, false)
 	mut first := u64(0)
 	mut last := u64(0)
 	for i in 0 .. width {
 		first |= u64(literal[i]) << (8 * i)
 		last |= u64(literal[tail + i]) << (8 * i)
 	}
-	if tail > 0 { g.emit_mov_imm(3, i64(last)) }
 	if first < 4096 {
-		g.emit32(asm_cmp_imm(Reg(0), u32(first)))
+		g.emit32(asm_cmp_imm(Reg(2), u32(first)))
 	} else {
 		g.emit_mov_imm(1, i64(first))
-		g.emit32(asm_cmp_reg(Reg(0), Reg(1)))
+		g.emit32(asm_cmp_reg(Reg(2), Reg(1)))
 	}
 	if tail > 0 {
-		// CCMP x2, x3, #0, EQ leaves Z clear when the first comparison failed.
-		g.emit32(0xfa430040)
+		mismatch := g.text_words.len
+		g.emit32(0)
+		g.emit32(match width {
+			2 { asm_ldur_h(Reg(2), Reg(0), i32(tail)) }
+			4 { asm_ldur_w(Reg(2), Reg(0), i32(tail)) }
+			else { asm_ldur(Reg(2), Reg(0), i32(tail)) }
+		})
+		g.emit_mov_imm(3, i64(last))
+		g.emit32(asm_cmp_reg(Reg(2), Reg(3)))
+		g.text_words[mismatch] = asm_b_cond(cond_ne, i32(g.text_words.len - mismatch))
+		g.redirect_eq_shortcut(val_id, mismatch, false)
 	}
 }
 
@@ -3143,7 +3140,7 @@ fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
 			g.emit32(0)
 			if load_data { g.emit_load_fp(0, off) }
 			if length > 0 && length <= 16 && length == literal.len {
-				g.compare_short_literal(literal)
+				g.compare_short_literal(val_id, literal)
 			} else {
 				g.emit_string_address(init.operands[0], 1)
 				g.compare_bytes_libc()
@@ -3182,7 +3179,7 @@ fn (mut g Gen) emit_bytes_equal(val_id int, nonempty bool) {
 	// Only expand a branched-on string comparison. All three shortcuts now
 	// target successor blocks directly, so their local skips need no fixups.
 	if nonempty && redirected {
-		g.compare_short_strings()
+		g.compare_short_strings(val_id)
 	} else {
 		g.compare_bytes_libc()
 	}
@@ -3199,7 +3196,7 @@ fn (mut g Gen) compare_bytes_libc() {
 
 // Both strings have the same nonzero length in x2. Compare the first
 // and last words, overlapping when needed without reading past either end.
-fn (mut g Gen) compare_short_strings() {
+fn (mut g Gen) compare_short_strings(val_id int) {
 	g.emit32(asm_cmp_imm(Reg(2), 16))
 	g.emit32(asm_b_cond(cond_ls, 4))
 	g.compare_bytes_libc()
@@ -3207,22 +3204,25 @@ fn (mut g Gen) compare_short_strings() {
 	done[0] = g.text_words.len
 	g.emit32(0)
 	for i, width in [8, 4, 2] {
-		g.emit32(asm_cmp_imm(Reg(2), u32(width)))
+		// SUBS checks the width and leaves the tail offset in x5.
+		g.emit32(asm_subs_imm(Reg(5), Reg(2), u32(width)))
 		smaller := g.text_words.len
 		g.emit32(0)
 		g.emit_integer_load(3, 0, width, 0, false)
 		g.emit_integer_load(4, 1, width, 0, false)
-		g.emit32(asm_sub_imm(Reg(2), Reg(2), u32(width)))
-		// LDR X/W/H with an unscaled byte index in x2.
-		load := match width {
-			8 { u32(0xf8626800) }
-			4 { u32(0xb8626800) }
-			else { u32(0x78626800) }
-		}
-		g.emit32(load | 5) // [x0, x2]
-		g.emit32(load | (1 << 5) | 6) // [x1, x2]
 		g.emit32(asm_cmp_reg(Reg(3), Reg(4)))
-		g.emit32(0xfa4600a0) // ccmp x5, x6, #0, eq
+		// Skip both tail loads and the comparison on a prefix mismatch.
+		g.emit32(asm_b_cond(cond_ne, 4))
+		g.redirect_eq_shortcut(val_id, g.text_words.len - 1, false)
+		// LDR X/W/H with an unscaled byte index in x5.
+		load := match width {
+			8 { u32(0xf8656800) }
+			4 { u32(0xb8656800) }
+			else { u32(0x78656800) }
+		}
+		g.emit32(load | 3) // [x0, x5]
+		g.emit32(load | (1 << 5) | 4) // [x1, x5]
+		g.emit32(asm_cmp_reg(Reg(3), Reg(4)))
 		done[i + 1] = g.text_words.len
 		g.emit32(0)
 		g.text_words[smaller] = asm_b_cond(cond_lo, i32(g.text_words.len - smaller))
