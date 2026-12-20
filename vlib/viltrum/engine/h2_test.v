@@ -1041,7 +1041,9 @@ fn test_continuation() {
 	append_frame(mut c.rbuf, http2.frame_continuation, 0, 1, blk[5..9])
 	append_frame(mut c.rbuf, http2.frame_continuation, http2.flag_end_headers, 1, blk[9..])
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[1].body_text() == 'example.org'
 	assert r[1].headers['x-cookie'] == 'a=1; b=2; c=3'
 	assert r[1].headers['set-cookie'] == 'k=v'
@@ -1051,7 +1053,8 @@ fn test_continuation() {
 	]))
 	append_settings(mut c.rbuf, [])
 	process_pending(mut w, mut c)
-	assert goaway_code(parse(take(mut w, mut c))) == http2.err_protocol && c.close_after
+	batch.read(mut w, mut c)
+	assert goaway_code(batch.frames) == http2.err_protocol && c.close_after
 }
 
 fn test_malformed_requests_reset_the_stream() {
@@ -1069,9 +1072,11 @@ fn test_malformed_requests_reset_the_stream() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	mut id := u32(1)
+	mut batch := FrameBatch{}
 	for name, fields in cases {
 		feed_headers(mut w, mut c, id, cl.block(fields))
-		r := cl.responses(parse(take(mut w, mut c)))
+		batch.read(mut w, mut c)
+		r := cl.responses(batch.frames)
 		assert r[id].reset == http2.err_protocol, name
 		id += 2
 	}
@@ -1080,10 +1085,12 @@ fn test_malformed_requests_reset_the_stream() {
 	mut blk := cl.block([':method: GET', ':scheme: http', ':path: /baseline2'])
 	blk << [u8(0x00), 4, `X`, `-`, `U`, `p`, 1, `1`]
 	feed_headers(mut w, mut c, id, blk)
-	assert cl.responses(parse(take(mut w, mut c)))[id].reset == http2.err_protocol
+	batch.read(mut w, mut c)
+	assert cl.responses(batch.frames)[id].reset == http2.err_protocol
 	id += 2
 	cl.feed_get(mut w, mut c, id, '/baseline2?a=2&b=2')
-	assert cl.responses(parse(take(mut w, mut c)))[id].body_text() == '4'
+	batch.read(mut w, mut c)
+	assert cl.responses(batch.frames)[id].body_text() == '4'
 }
 
 fn test_stream_limit() {
@@ -1131,6 +1138,7 @@ fn test_connection_errors() {
 		ConnectionErrorCase{'bad SETTINGS length', frame(http2.frame_settings, 0, 0, zero_payload[..5]), http2.err_frame_size},
 		ConnectionErrorCase{'stray CONTINUATION', frame(http2.frame_continuation, http2.flag_end_headers, 1, []u8{}), http2.err_protocol},
 	]!
+	mut batch := FrameBatch{}
 	for tc in cases {
 		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 		mut c := if tc.name == 'first frame not SETTINGS' {
@@ -1142,7 +1150,8 @@ fn test_connection_errors() {
 			open(mut w, [])
 		}
 		feed(mut w, mut c, tc.data)
-		assert goaway_code(parse(take(mut w, mut c))) == tc.code, tc.name
+		batch.read(mut w, mut c)
+		assert goaway_code(batch.frames) == tc.code, tc.name
 		assert c.close_after, tc.name
 	}
 }
@@ -1153,11 +1162,13 @@ fn test_ping_and_flood() {
 	payload := literal_bytes('abcdefgh')
 	ping := frame(http2.frame_ping, 0, 0, payload)
 	feed(mut w, mut c, ping)
-	fs := parse(take(mut w, mut c))
-	assert fs.len == 1 && fs[0].typ == http2.frame_ping && fs[0].flags == http2.flag_ack
-	assert fs[0].payload == payload
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	assert batch.frames.len == 1 && batch.frames[0].typ == http2.frame_ping && batch.frames[0].flags == http2.flag_ack
+	assert batch.frames[0].payload == payload
 	feed(mut w, mut c, ping.repeat(h2_flood + 1))
-	assert goaway_code(parse(take(mut w, mut c))) == http2.err_enhance_your_calm
+	batch.read(mut w, mut c)
+	assert goaway_code(batch.frames) == http2.err_enhance_your_calm
 }
 
 fn test_large_header_list_answers_431() {
@@ -1171,12 +1182,15 @@ fn test_large_header_list_answers_431() {
 	mut cl := Client{}
 	feed_headers(mut w, mut c, 1, cl.block([':method: GET', ':scheme: http', ':path: /baseline2?a=1&b=1',
 		':authority: x', 'x-big: ${'y'.repeat(2000)}']))
-	r := cl.responses(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[1].status == '431'
 	// the decoder kept the table in step: the client's next block refers to entries
 	// the refused one added
 	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
-	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
+	batch.read(mut w, mut c)
+	assert cl.responses(batch.frames)[3].body_text() == '2'
 }
 
 // fire answers every deferred response on c, as the event loop does once each is due,
