@@ -77,3 +77,58 @@ fn test_unbalanced_parentheses_are_rejected() {
 		pcre.compile(pattern) or { assert false, '${pattern}: ${err}' }
 	}
 }
+
+// Exhausting the backtracking stack is reported by the checked API instead of
+// silently looking like a non match.
+fn test_checked_api_reports_stack_overflow() {
+	mut re := pcre.compile('^(a)*b$') or { panic(err) }
+	re.max_stack_depth = 16
+	if _, _ := re.find_checked('aaaaab') {
+		assert false, 'expected a StackOverflowError'
+	} else {
+		assert err is pcre.StackOverflowError
+		if err is pcre.StackOverflowError {
+			assert err.max_stack_depth == 16
+		}
+	}
+	// The legacy method keeps backtracking and returns no match.
+	assert re.find('aaaaab') == none
+	re.max_stack_depth = 64
+	m, ok := re.find_checked('aaaaab') or { panic(err) }
+	assert ok
+	assert m.text == 'aaaaab'
+}
+
+// Checked matching aborts on overflow instead of exploring the alternate branch.
+fn test_checked_api_does_not_fall_back_to_an_alternate_branch() {
+	mut re := pcre.compile('^(a)*b|a') or { panic(err) }
+	re.max_stack_depth = 16
+	if _, _ := re.find_checked('aaaaab') {
+		assert false, 'expected a StackOverflowError'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+	// Legacy behavior still explores the alternate branch.
+	m := re.find('aaaaab') or { panic('no match') }
+	assert m.text == 'a'
+}
+
+// A genuine non match is not an error, and the checked variants mirror the
+// plain ones when the stack is large enough.
+fn test_checked_api_non_match_and_find_all() {
+	re := pcre.compile('z+') or { panic(err) }
+	m, ok := re.find_checked('abc') or { panic(err) }
+	assert !ok
+	assert m.text == ''
+
+	all := pcre.compile('a+') or { panic(err) }
+	matches := all.find_all_checked('aa b aaa') or { panic(err) }
+	assert matches.len == 2
+	assert matches[0].text == 'aa'
+	assert matches[1].text == 'aaa'
+
+	fm_re := pcre.compile('abc') or { panic(err) }
+	fm, fm_ok := fm_re.fullmatch_checked('abc') or { panic(err) }
+	assert fm_ok
+	assert fm.text == 'abc'
+}

@@ -31,12 +31,19 @@ Configuration:
  - `max_stack_depth`: Controls the capacity of the backtracking stack.
     Default is 2048. Increase this value if you encounter complex patterns failing
     on deep recursions/backtracking, or decrease it to limit memory usage.
+ - The `*_checked` functions fail closed: when the backtracking stack is exhausted
+    they return a `StackOverflowError` instead of silently returning no match.
+    The plain `?Match` / `[]Match` functions keep the legacy backtracking behavior.
 
 Functions:
  - `compile(pattern) !Regex` -> Compiles a pattern into a Regex object.
  - `(r Regex) find(text) ?Match` -> Finds the first match in a string.
  - `(r Regex) find_all(text) []Match` -> Finds all non-overlapping matches.
  - `(r Regex) find_from(text, start_index) ?Match` -> Finds the first match starting from a specific index.
+ - `(r Regex) find_checked(text) !(Match, bool)` -> Checked variant of find.
+ - `(r Regex) find_from_checked(text, start_index) !(Match, bool)` -> Checked variant of find_from.
+ - `(r Regex) find_all_checked(text) ![]Match` -> Checked variant of find_all.
+ - `(r Regex) fullmatch_checked(text) !(Match, bool)` -> Checked variant of fullmatch.
  - `(r Regex) replace(text, repl) string` -> Finds and replaces the first match.
  - `(r Regex) fullmatch(text string) ?Match` -> Match exact strings.
  - `(r Regex) group_by_name(m Match, name string) string` -> Get text of a named group.
@@ -108,9 +115,11 @@ mut:
 // To ensure thread safety, this is created per top-level API call.
 pub struct Machine {
 mut:
-	stack      []int // Backtracking stack stores: [capture_states..., string_ptr, next_pc]
-	captures   []int // Flat array of [start, end] byte indices for groups
-	anchor_end bool  // Accept a match only at the end of the text (used by fullmatch).
+	stack                  []int // Backtracking stack stores: [capture_states..., string_ptr, next_pc]
+	captures               []int // Flat array of [start, end] byte indices for groups
+	anchor_end             bool  // Accept a match only at the end of the text (used by fullmatch).
+	fail_on_stack_overflow bool  // Abort with an overflow marker instead of backtracking.
+	stack_overflow         bool  // Set when fail_on_stack_overflow aborted a match.
 }
 
 // Regex is the compiled regular expression object.
@@ -126,6 +135,22 @@ pub:
 	anchored     bool           // True if pattern starts with '^' (optimization hint)
 pub mut:
 	max_stack_depth int // User-defined stack limit hint
+}
+
+// StackOverflowError is returned by the checked matching functions when the
+// backtracking stack is exhausted. The legacy ?Match / []Match functions keep
+// backtracking silently for backward compatibility.
+pub struct StackOverflowError {
+pub:
+	max_stack_depth int
+}
+
+pub fn (e StackOverflowError) msg() string {
+	return 'backtracking stack exhausted (max_stack_depth: ${e.max_stack_depth})'
+}
+
+pub fn (e StackOverflowError) code() int {
+	return 1
 }
 
 // Match contains the results of a successful regex match.
@@ -1236,6 +1261,10 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 				}
 				.split {
 					if stack_max - stack_ptr < frame_size {
+						if m.fail_on_stack_overflow {
+							m.stack_overflow = true
+							return none
+						}
 						goto backtrack
 					}
 
@@ -1340,10 +1369,15 @@ pub fn (r &Regex) find(text string) ?Match {
 // find_from returns the first match starting from start_index.
 // Optimized with fast prefix skipping and anchor checks.
 pub fn (r &Regex) find_from(text string, start_index int) ?Match {
+	mut m := r.new_machine()
+	return r.find_from_m(text, start_index, mut m)
+}
+
+// find_from_m is the shared implementation of find_from and the checked variants.
+fn (r &Regex) find_from_m(text string, start_index int, mut m Machine) ?Match {
 	if start_index < 0 || start_index > text.len {
 		return none
 	}
-	mut m := r.new_machine()
 
 	// Optimization: Anchored pattern (^) only checks the start
 	if r.anchored {
@@ -1352,7 +1386,7 @@ pub fn (r &Regex) find_from(text string, start_index int) ?Match {
 		}
 		// If multiline mode is NOT enabled, ^ only matches index 0.
 		// If multiline is enabled, we need to check every newline, handled by logic below.
-		// Note: The compiler sets anchored=true only for ^ at start.
+		// Note: the compiler sets anchored=true only for ^ at start.
 		// If multiline flag is set dynamically inside pattern, strict anchoring logic might differ,
 		// but standard ^ usage benefits here.
 	}
@@ -1363,6 +1397,9 @@ pub fn (r &Regex) find_from(text string, start_index int) ?Match {
 		for i != -1 {
 			if res := r.vm_match(text, i, mut m) {
 				return res
+			}
+			if m.stack_overflow {
+				return none
 			}
 			i = text.index_after(r.prefix_lit, i + 1) or { -1 }
 		}
@@ -1378,14 +1415,22 @@ pub fn (r &Regex) find_from(text string, start_index int) ?Match {
 		if res := r.vm_match(text, i, mut m) {
 			return res
 		}
+		if m.stack_overflow {
+			return none
+		}
 	}
 	return none
 }
 
 // find_all returns all non-overlapping matches in text.
 pub fn (r &Regex) find_all(text string) []Match {
-	mut matches := []Match{}
 	mut m := r.new_machine()
+	return r.find_all_m(text, mut m)
+}
+
+// find_all_m is the shared implementation of find_all and find_all_checked.
+fn (r &Regex) find_all_m(text string, mut m Machine) []Match {
+	mut matches := []Match{}
 	mut i := 0
 	for i <= text.len {
 		if i > 0 && i < text.len && (text[i] & 0xC0) == 0x80 {
@@ -1402,7 +1447,44 @@ pub fn (r &Regex) find_all(text string) []Match {
 				i += if rune_len > 0 { rune_len } else { 1 }
 			}
 		} else {
+			if m.stack_overflow {
+				return matches
+			}
 			i++
+		}
+	}
+	return matches
+}
+
+// find_checked returns the first match, or a StackOverflowError if the
+// backtracking stack is exhausted. The bool is false on a genuine non-match.
+pub fn (r &Regex) find_checked(text string) !(Match, bool) {
+	return r.find_from_checked(text, 0)
+}
+
+// find_from_checked is the checked variant of find_from.
+pub fn (r &Regex) find_from_checked(text string, start_index int) !(Match, bool) {
+	mut m := r.new_machine()
+	m.fail_on_stack_overflow = true
+	if res := r.find_from_m(text, start_index, mut m) {
+		return res, true
+	}
+	if m.stack_overflow {
+		return StackOverflowError{
+			max_stack_depth: r.max_stack_depth
+		}
+	}
+	return Match{}, false
+}
+
+// find_all_checked is the checked variant of find_all.
+pub fn (r &Regex) find_all_checked(text string) ![]Match {
+	mut m := r.new_machine()
+	m.fail_on_stack_overflow = true
+	matches := r.find_all_m(text, mut m)
+	if m.stack_overflow {
+		return StackOverflowError{
+			max_stack_depth: r.max_stack_depth
 		}
 	}
 	return matches
@@ -1438,6 +1520,22 @@ pub fn (r &Regex) fullmatch(text string) ?Match {
 	mut m := r.new_machine()
 	m.anchor_end = true
 	return r.vm_match(text, 0, mut m)
+}
+
+// fullmatch_checked is the checked variant of fullmatch.
+pub fn (r &Regex) fullmatch_checked(text string) !(Match, bool) {
+	mut m := r.new_machine()
+	m.anchor_end = true
+	m.fail_on_stack_overflow = true
+	if res := r.vm_match(text, 0, mut m) {
+		return res, true
+	}
+	if m.stack_overflow {
+		return StackOverflowError{
+			max_stack_depth: r.max_stack_depth
+		}
+	}
+	return Match{}, false
 }
 
 // group_by_name retrieves text captured by a named group.
