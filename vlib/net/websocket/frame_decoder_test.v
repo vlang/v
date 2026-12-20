@@ -371,10 +371,9 @@ fn test_frame_unmask_all_alignments_lengths_and_masks() {
 			for i in 0 .. size {
 				expected_bytes[i] = pattern[alignment + i] ^ mask[i % 4]
 			}
-			expected := expected_bytes[..size]
 			mut payload := unsafe { buffer[alignment..alignment + size] }
 			frame_unmask(mut payload, mask)
-			assert payload == expected
+			assert payload == expected_bytes[..size]
 			assert buffer[..alignment] == original[..alignment]
 			assert buffer[alignment + size..original.len] == original[alignment + size..]
 			frame_unmask(mut payload, mask)
@@ -384,14 +383,15 @@ fn test_frame_unmask_all_alignments_lengths_and_masks() {
 }
 
 fn test_frame_unmask_large_boundaries_and_known_masks() {
-	sizes := [511, 512, 513, 1023, 1024, 1025, 4095, 4096, 4097, 65535, 65536, 65537]
+	sizes := [511, 512, 513, 1023, 1024, 1025, 4095, 4096, 4097, 65535, 65536, 65537]!
+	max_size := sizes[sizes.len - 1]
 	alignment_count := 8
 	trailing_bytes := 16
-	pattern := []u8{len: sizes.last() + alignment_count - 1 + trailing_bytes, init: u8(index % 251)}
+	pattern := []u8{len: max_size + alignment_count - 1 + trailing_bytes, init: u8(index % 251)}
 	mut buffer := pattern.clone()
-	mut expected_bytes := []u8{len: sizes.last()}
+	mut expected_bytes := []u8{len: max_size}
 	for mask in [[u8(0), 0, 0, 0], [u8(255), 255, 255, 255], [u8(0), 255, 0, 255],
-		[u8(0x37), 0xfa, 0x21, 0x3d]] {
+		[u8(0x37), 0xfa, 0x21, 0x3d]]! {
 		for alignment in 0 .. alignment_count {
 			// The shorter cases use prefixes of the largest expected payload.
 			for i in 0 .. expected_bytes.len {
@@ -399,10 +399,9 @@ fn test_frame_unmask_large_boundaries_and_known_masks() {
 			}
 			for size in sizes {
 				original := pattern[..alignment + size + trailing_bytes]
-				expected := expected_bytes[..size]
 				mut payload := unsafe { buffer[alignment..alignment + size] }
 				frame_unmask(mut payload, mask)
-				assert payload == expected
+				assert payload == expected_bytes[..size]
 				assert buffer[..alignment] == original[..alignment]
 				assert buffer[alignment + size..original.len] == original[alignment + size..]
 				frame_unmask(mut payload, mask)
@@ -625,12 +624,16 @@ fn test_parse_frame_header_short_frame_still_parses() ! {
 	assert frame.has_mask == false
 }
 
+const length_header_mask = [u8(1), 2, 3, 4]
+
 fn frame_length_header(length u64, masked bool) []u8 {
-	mut wire := [u8(0x82), if masked { u8(0xff) } else { u8(0x7f) }]
+	mut wire := []u8{cap: 14}
+	wire << u8(0x82)
+	wire << if masked { u8(0xff) } else { u8(0x7f) }
 	for shift := 56; shift >= 0; shift -= 8 {
 		wire << u8(length >> shift)
 	}
-	if masked { wire << [u8(1), 2, 3, 4] }
+	if masked { wire << length_header_mask }
 	return wire
 }
 
@@ -705,9 +708,8 @@ fn header_test_frame(payload []u8, masked bool, opcode u8) []u8 {
 }
 
 fn header_test_declared_frame(payload_len int, masked bool, opcode u8) []u8 {
-	mut wire := [opcode]
-	unsafe { wire.flags.set(.noslices) }
-	defer { unsafe { wire.flags.clear(.noslices) } }
+	mut wire := []u8{cap: 14}
+	wire << opcode
 	mask_bit := if masked { u8(0x80) } else { u8(0) }
 	if payload_len < 126 {
 		wire << (u8(payload_len) | mask_bit)
@@ -720,7 +722,7 @@ fn header_test_declared_frame(payload_len int, masked bool, opcode u8) []u8 {
 		}
 	}
 	if masked {
-		wire << [u8(0x37), 0xfa, 0x21, 0x80]
+		wire << header_test_mask
 	}
 	return wire
 }
@@ -835,7 +837,7 @@ fn (mut t SplitHeaderTransport) close() ! {
 }
 
 fn test_header_reads_with_split_and_coalesced_frames() ! {
-	lengths := [0, 1, 124, 125, 126, 127, 255, 256, 65535, 65536, 0, 1]
+	lengths := [0, 1, 124, 125, 126, 127, 255, 256, 65535, 65536, 0, 1]!
 	mut expected := [][]u8{cap: lengths.len}
 	for length in lengths {
 		expected << []u8{len: length, init: u8((index * 31 + 7) % 251)}
@@ -892,7 +894,7 @@ fn test_header_reads_with_fragmented_text_and_empty_control_frames() ! {
 fn test_header_reads_propagate_eof_and_timeouts_in_each_field() ! {
 	// Partial base header, 16/64-bit length, and each form of masking key.
 	for partial in [[u8(0x82)], [u8(0x82), 126, 0], [u8(0x82), 127, 0, 0, 0], [u8(0x82), 0x80,
-		1, 2], [u8(0x82), 0xfe, 0, 126, 1, 2], [u8(0x82), 0xff, 0, 0, 0, 0, 0, 1, 0, 0, 1, 2]] {
+		1, 2], [u8(0x82), 0xfe, 0, 126, 1, 2], [u8(0x82), 0xff, 0, 0, 0, 0, 0, 1, 0, 0, 1, 2]]! {
 		for close_sender in sender_close_modes {
 			mut client, mut sender := header_test_pair(partial.len > 1 && partial[1] & 0x80 != 0)!
 			written := sender.write(partial)!
