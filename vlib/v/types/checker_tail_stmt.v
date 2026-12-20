@@ -16708,7 +16708,7 @@ fn (mut tc TypeChecker) record_promoted_method_value(owner_id u32, method string
 // embedded_method_value_owner is the embedded struct whose method a struct promotes,
 // `Base` for `Plain.describe` or `Holder[int]` for `IntHolder.get`, found as
 // embedded_method_call_info finds it. An ambiguous method has none, as its call.
-fn (tc &TypeChecker) embedded_method_value_owner(struct_name_id u32, method string) ?u32 {
+pub fn (tc &TypeChecker) embedded_method_value_owner(struct_name_id u32, method string) ?u32 {
 	if tc.embedded_method_candidates(struct_name_id, method).len > 1 {
 		return none
 	}
