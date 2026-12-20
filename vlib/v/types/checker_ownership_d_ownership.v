@@ -19490,23 +19490,33 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 // resource twice (see ownership_type_drop_without_clone for the diagnostic). A
 // `@[manualfree]` body gets no implicit cleanup, so its reads keep their move semantics.
 fn (mut tc TypeChecker) ownership_autofree_clone_index_read(id flat.NodeId) bool {
-	if tc.ownership_cur_fn_is_manualfree() {
+	if tc.ownership_autofree_index_read_moves(tc.resolve_type(id)) {
 		return false
 	}
-	typ := tc.resolve_type(id)
-	mut seen := map[u32]bool{}
-	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
-		return false
-	}
-	mut resources := map[u64]bool{}
-	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut resources) {
-		return false
-	}
-	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
+	if _ := tc.ownership_borrowed_copy_missing_clone(id, tc.resolve_type(id)) {
 		return false
 	}
 	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+// ownership_autofree_index_read_moves reports whether an autofree read of a container
+// element of type `typ` moves the element out of its slot instead of cloning it: in a
+// `@[manualfree]` body, for a pointer sum, and for a type with its own `free()` but no
+// `clone()`, where a structural copy would release the same resource twice.
+fn (tc &TypeChecker) ownership_autofree_index_read_moves(typ Type) bool {
+	if tc.ownership_cur_fn_is_manualfree() {
+		return true
+	}
+	mut seen := map[u32]bool{}
+	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
+		return true
+	}
+	mut resources := map[u64]bool{}
+	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut resources) {
+		return true
+	}
+	return false
 }
 
 // ownership_autofree_clone_elem_copy marks the container element read `id` (whose
@@ -20406,8 +20416,13 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 	// In autofree a map keeps owning its slots, so a value read from one is a copy of
 	// storage that the map still destroys: it must be cloned or rejected, never released
 	// twice. Strict ownership keeps move semantics for map reads.
+	// A value that can't be cloned (see ownership_autofree_index_read_moves) keeps moving
+	// out of its slot instead; ownership_mark_index_move_read_in reports the types that
+	// can't move either, with a container-specific diagnostic.
 	if tc.autofree_mode && is_index && unalias_type(tc.resolve_type(tc.a.child(&node, 0))) is Map {
-		return tc.ownership_type_requires_destruction(tc.ownership_projection_value_type(clean_id))
+		value_type := tc.ownership_projection_value_type(clean_id)
+		return tc.ownership_type_requires_destruction(value_type)
+			&& !tc.ownership_autofree_index_read_moves(value_type)
 	}
 	// A sum-type/interface cast from retained named storage copies its payload. An owned
 	// rvalue such as `make_entry() as T` instead transfers the projected payload.

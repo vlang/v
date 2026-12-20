@@ -2995,6 +2995,21 @@ fn test_autofree_custom_free_iteration_runs_cleanly() {
 	assert map_iter.exit_code == 0, map_iter.output
 }
 
+// A custom free() type without clone() keeps moving out of its map slot under
+// -autofree (the map read is not a borrowed copy), so it compiles and frees once.
+fn test_autofree_custom_free_map_read_moves_out() {
+	v_bin := ownership_compiler
+	res := run_autofree_program(v_bin, 'custom_free_map_or_moves', custom_free_resource + r"fn main() {
+	mut m := map[string]Resource{}
+	m['x'] = Resource{id: 7, ptr: unsafe { malloc(64) }}
+	got := m['x'] or { return }
+	println(got.id)
+}
+")
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '7', res.output
+}
+
 fn test_autofree_struct_container_reads_run_cleanly() {
 	v_bin := ownership_compiler
 	child := r"struct Child {
