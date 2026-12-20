@@ -3,7 +3,7 @@ module http1
 import time
 import crypto.sha1 as vsha1
 
-// Only borrow static literals for read-only inputs. Chunked replies need writable storage.
+// Only borrow static literals for read-only inputs. Decoding a chunked body needs writable storage.
 fn literal_bytes(s string) []u8 {
 	return unsafe { s.str.vbytes(s.len) }
 }
@@ -167,16 +167,13 @@ const test_bodyless_replies = ['HTTP/1.1 204 No Content\r\n\r\n',
 	'HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n']!
 
 fn test_reply_without_body() {
-	mut buf := []u8{cap: 64}
 	for s in test_bodyless_replies {
-		set_reply(mut buf, s)
-		n, f := reply_of(buf, false, false)!
+		n, f := reply_of(literal_bytes(s), false, false)!
 		assert n == s.len
 		assert f.keep
 	}
 	s := 'HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n'
-	set_reply(mut buf, s)
-	n, _ := reply_of(buf, true, false)!
+	n, _ := reply_of(literal_bytes(s), true, false)!
 	assert n == s.len
 }
 
@@ -197,50 +194,53 @@ struct KeepAliveCase {
 	keep  bool
 }
 
+const test_keep_alive_cases = [
+	KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', false},
+	KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: x, Close\r\nContent-Length: 0\r\n\r\n', false},
+	KeepAliveCase{'HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n', false},
+	KeepAliveCase{'HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n', true},
+	KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n', true},
+]!
+
 fn test_reply_keep_alive_rules() {
-	cases := [
-		KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', false},
-		KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: x, Close\r\nContent-Length: 0\r\n\r\n', false},
-		KeepAliveCase{'HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n', false},
-		KeepAliveCase{'HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n', true},
-		KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n', true},
-	]!
-	mut buf := []u8{cap: 64}
-	for c in cases {
-		set_reply(mut buf, c.reply)
-		_, f := reply_of(buf, false, false)!
+	for c in test_keep_alive_cases {
+		_, f := reply_of(literal_bytes(c.reply), false, false)!
 		assert f.keep == c.keep, c.reply
 	}
 }
 
+struct RefusedReplyCase {
+	reply string
+	code  int
+}
+
+const test_refused_replies = [
+	RefusedReplyCase{'HTTP/2 200 OK\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 2x0 OK\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200OK\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 101 Switching\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n', 502},
+	// a bare LF or CR, or a NUL, in the head: a handler could copy it into its response
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Type: a\nSet-Cookie: x\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Type: a\rb\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nX: a\x00b\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Length: 2000000\r\n\r\n', 413},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n', 413},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200000\r\nxxxxxxxx', 413},
+]!
+
 fn test_reply_refused() {
-	cases := {
-		'HTTP/2 200 OK\r\n\r\n':                                                                        502
-		'HTTP/1.1 2x0 OK\r\n\r\n':                                                                      502
-		'HTTP/1.1 200OK\r\n\r\n':                                                                       502
-		'HTTP/1.1 101 Switching\r\n\r\n':                                                               502
-		'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n':                   502
-		'HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n':                                           502
-		'HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n':                                                502
-		// a bare LF or CR, or a NUL, in the head: a handler could copy it into its response
-		'HTTP/1.1 200 OK\r\nContent-Type: a\nSet-Cookie: x\r\n\r\n':                                    502
-		'HTTP/1.1 200 OK\r\nContent-Type: a\rb\r\n\r\n':                                                502
-		'HTTP/1.1 200 OK\r\nX: a\x00b\r\n\r\n':                                                         502
-		'HTTP/1.1 200 OK\r\nContent-Length: 2000000\r\n\r\n':                                           413
-		'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab':                          502
-		'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n': 502
-		'HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n':                                           413
-		'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n':                                  502
-		'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200000\r\n${'x'.repeat(8)}':              413
-	}
-	mut buf := []u8{cap: 96}
-	for s, code in cases {
-		set_reply(mut buf, s)
-		reply_of(buf, false, false) or {
-			assert err.code() == code, s
+	for c in test_refused_replies {
+		reply_of(literal_bytes(c.reply), false, false) or {
+			assert err.code() == c.code, c.reply
 			continue
 		}
-		assert false, s
+		assert false, c.reply
 	}
 }
 
