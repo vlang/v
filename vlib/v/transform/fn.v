@@ -6585,6 +6585,15 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 					t.mark_fn_used_name(str_fn)
 					return t.make_call_typed(str_fn, [expr], flat.source_type_string)
 				}
+				// An opaque C handle can have a single blank placeholder field.
+				// Avoid passing the incomplete pointee by value to a printer.
+				if flat.source_type_query(aggregate_type_id).has(.c_prefix) {
+					if info := t.lookup_struct_info(aggregate_type_id) {
+						if info.fields.len == 0 || (info.fields.len == 1 && info.fields[0].name == '_') {
+							return t.make_string_literal('${qualified}{}')
+						}
+					}
+				}
 				if t.building_v && t.auto_str_synthesis_type != aggregate_type_id {
 					return t.request_auto_str_helper(expr, aggregate_type_id)
 				}

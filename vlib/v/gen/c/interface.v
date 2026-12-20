@@ -2873,7 +2873,10 @@ fn (mut g FlatGen) interface_struct_str_expr(struct_name_id u32, expr string, mu
 		return g.interface_str_lit(empty_struct)
 	}
 	fields := g.struct_fields_for_type(struct_name_id) or { return none }
-	if fields.len == 0 {
+	// Like the transform printer, never copy an opaque C handle just to
+	// print its blank placeholder field.
+	if fields.len == 0 || (fields.len == 1 && fields[0].name == '_'
+		&& flat.source_type_query(struct_name_id).has(.c_prefix)) {
 		return g.interface_str_lit(empty_struct)
 	}
 	stack << visit
