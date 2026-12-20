@@ -5122,6 +5122,25 @@ fn (tc &TypeChecker) ownership_type_returns_string(typ Type) bool {
 	}
 }
 
+// ownership_return_type_carries_string reports whether the success value of a return type
+// is a string, including when it is stored in an Option or Result wrapper: `string`,
+// `?string` or `!string`. A returned by-value string parameter is copied for all of them,
+// because the caller keeps and frees its argument either way.
+fn (tc &TypeChecker) ownership_return_type_carries_string(typ Type) bool {
+	clean := unalias_type(typ)
+	match clean {
+		String {
+			return true
+		}
+		OptionType, ResultType {
+			return unalias_type(clean.base_type) is String
+		}
+		else {
+			return false
+		}
+	}
+}
+
 // ownership_prescan_fresh_string_returns reports whether a function returns, and whether each
 // of its returns is a literal or a string that the return expression itself allocates: a
 // concatenation or an interpolation. A literal's free is a no-op, so such a result can be
@@ -6133,7 +6152,7 @@ fn (tc &TypeChecker) ownership_autofree_returns_string_param_copy(fn_name string
 		return false
 	}
 	return_type := tc.fn_ret_types[fn_name] or { return false }
-	return unalias_type(return_type) is String
+	return tc.ownership_return_type_carries_string(return_type)
 		&& tc.ownership_autofree_copies_parameter_storage(fn_name, param_idx, id, typ)
 }
 
@@ -6145,7 +6164,7 @@ fn (tc &TypeChecker) ownership_autofree_returns_string_param_copy_in_body(id fla
 		return false
 	}
 	return_type := tc.fn_ret_types[tc.ownership.cur_fn] or { return false }
-	return unalias_type(return_type) is String
+	return tc.ownership_return_type_carries_string(return_type)
 		&& tc.ownership_autofree_copies_string_parameter(id, typ)
 }
 
