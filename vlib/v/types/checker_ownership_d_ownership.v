@@ -8873,6 +8873,11 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
 	source_type := tc.resolve_type(pos)
 	owned_root := name in st.owned_vars || name in st.moved_vars
 		|| tc.ownership_type_is_owned(source_type)
+	if owned_root && !tc.autofree_mode && tc.ownership_type_is_must_consume(source_type.source_type_id()) {
+		node := tc.a.node(pos)
+		tc.record_error_at(.assignment_mismatch, 'cannot capture `${name}` of type `${source_type.name()}` in a closure; types implementing `MustConsume` must be consumed first',
+			pos, node.pos)
+	}
 	mut names := []string{}
 	if owned_root {
 		names << name

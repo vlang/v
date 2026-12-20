@@ -3084,6 +3084,46 @@ fn main() {
 	assert fail.output.contains('unconsumed value `handle`'), fail.output
 }
 
+fn test_ownership_must_consume_capture_is_rejected() {
+	v_bin := ownership_compiler
+
+	fail_capture := run_ownership_check(v_bin, 'must_consume_captured', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn main() {
+	handle := Handle{value: "hello".to_owned()}
+	printer := fn [handle] () {
+		println(handle.value)
+	}
+	printer()
+}
+')
+	assert fail_capture.exit_code != 0
+	assert fail_capture.output.contains('cannot capture `handle`'), fail_capture.output
+
+	ok := run_ownership_check(v_bin, 'must_consume_consumed_before_capture', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn consume(handle Handle) {
+	println(handle.value)
+}
+
+fn main() {
+	handle := Handle{value: "hello".to_owned()}
+	consume(handle)
+	printer := fn () {
+		println("done")
+	}
+	printer()
+}
+')
+	assert ok.exit_code == 0, ok.output
+}
+
 fn test_autofree_literal_only_program_keeps_ierror_destructors() {
 	v_bin := ownership_compiler
 	ok_multi := run_autofree_check(v_bin, 'literal_only_mixed_output', "
