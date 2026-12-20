@@ -3,6 +3,9 @@ module transform
 import v.flat { NodeId, Node, source_type_id, source_type_shape }
 import v.types
 
+const if_guard_temp_prefix = 'Ig'
+const if_val_temp_prefix = 'Iv'
+
 fn (mut t Transformer) if_guard_optional_type_name(rhs_id NodeId) u32 {
 	mut rhs_type := t.optional_result_expr_type_name(rhs_id)
 	if !t.is_optional_type_name(rhs_type) {
@@ -401,7 +404,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 	rhs_type = t.qualify_optional_type(rhs_type)
 	value_type := t.optional_base_type(rhs_type)
 
-	tmp_name := t.new_temp('if_guard')
+	tmp_name := t.new_temp(if_guard_temp_prefix)
 	mut rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
 	if !t.is_optional_type_name(t.node_type(rhs_expr)) {
 		rhs_node := t.node_value(rhs_expr)
@@ -884,7 +887,7 @@ fn (mut t Transformer) try_expand_if_expr_value_for_type(id NodeId, node Node, r
 			return t.lower_scalar_select(node, select_type)
 		}
 	}
-	tmp_name := t.new_temp('if_val')
+	tmp_name := t.new_temp(if_val_temp_prefix)
 	outer_pending := t.take_pending()
 
 	mut prelude := []NodeId{}
@@ -973,7 +976,7 @@ fn (mut t Transformer) lower_scalar_select(node Node, select_type u32) NodeId {
 		t.annotate(cast, select_type)
 		return cast
 	}
-	tmp_name := t.new_temp('if_val')
+	tmp_name := t.new_temp(if_val_temp_prefix)
 	t.pending_stmts << t.make_staging_value_decl(tmp_name, select_type)
 	mut blocks := []NodeId{cap: 2}
 	for i, value in values {
@@ -1863,7 +1866,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 	rhs_type = t.qualify_optional_type(rhs_type)
 	value_type := t.optional_base_type(rhs_type)
 
-	tmp_name := t.new_temp('if_guard')
+	tmp_name := t.new_temp(if_guard_temp_prefix)
 	rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
