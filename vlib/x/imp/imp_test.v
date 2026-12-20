@@ -1384,6 +1384,11 @@ const script = "import x.imp
 
 const target = 'app'
 
+if exists('mistakes') {
+	${mistakes_script}
+	exit(0)
+}
+
 mut ctx := imp.new()
 ctx.add_target(target)
 ctx.add_flow(
@@ -1503,12 +1508,23 @@ ctx.default(['build'])
 ctx.flow()
 "
 
-// test_end_to_end replays the session at the bottom of spec.vsh.
-fn test_end_to_end() {
+// Compile the two sets of flows together on POSIX. Windows only runs the
+// diagnostic cases because the end-to-end session uses a shell script.
+fn test_build_script() {
 	$if windows {
-		// The session runs POSIX tools, and the app it builds and runs is a `#!/bin/sh` script.
-		return
+		sandbox('mistakes')
+		os.write_file('build.vsh', 'import x.imp\n${mistakes_script}')!
+		res := os.exec([@VEXE, '-o', 'build', 'build.vsh'])
+		assert res.exit_code == 0, res.output
+	} $else {
+		check_end_to_end()!
+		os.write_file('mistakes', '')!
 	}
+	check_script_mistakes()
+}
+
+// check_end_to_end replays the session at the bottom of spec.vsh.
+fn check_end_to_end() ! {
 	sandbox('e2e')
 	os.mkdir_all('src')!
 	os.write_file('src/app.sh', '#!/bin/sh\necho running\n')!
@@ -1621,9 +1637,7 @@ fn test_end_to_end() {
 
 // mistakes_script is a build script whose mistakes only show when it runs. The
 // mistake to make is picked with the IMP_MISTAKE environment variable.
-const mistakes_script = "import x.imp
-
-mut ctx := imp.new()
+const mistakes_script = "mut ctx := imp.new()
 ctx.add_target('app')
 ctx.add_flow(id: 'docs', name: 'Docs', help: 'write the docs', check: .none, flow: fn (self imp.Flow) ! {})
 ctx.add_flow(id: 'talk', check: .none, flags: [imp.Flag{id: 'quiet'}], flow: fn (self imp.Flow) ! {})
@@ -1644,14 +1658,8 @@ ctx.default(['docs'])
 ctx.flow()
 "
 
-// test_script_mistakes_are_reported checks the messages a build script gets for
-// its mistakes, and that the names and help of its flows reach the user.
-fn test_script_mistakes_are_reported() {
-	sandbox('mistakes')
-	os.write_file('build.vsh', mistakes_script)!
-	// compiling a .vsh also runs it, which runs the default flow
-	res := os.exec([@VEXE, '-o', 'build', 'build.vsh'])
-	assert res.exit_code == 0, res.output
+// check_script_mistakes checks the diagnostics, flow names and help text.
+fn check_script_mistakes() {
 	defer {
 		os.unsetenv('IMP_MISTAKE')
 	}
