@@ -5,6 +5,9 @@ fn test_config_defaults() {
 	assert config.architecture == 'x86'
 	assert config.backend == 'auto'
 	assert config.wasm_path == ''
+	assert config.module_url == ''
+	assert config.cmdline == ''
+	assert config.qemu_args.len == 0
 	assert config.memory_mb == 128
 	assert config.disk_kind == 'cdrom'
 	assert !config.autostart

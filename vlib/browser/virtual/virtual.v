@@ -11,9 +11,12 @@ pub:
 	bios_url     string
 	vga_bios_url string
 	wasm_path    string
+	module_url   string
+	cmdline      string
 	kernel_url   string
 	initrd_url   string
 	disk_url     string
+	qemu_args    []string
 	disk_kind    string = 'cdrom'
 	memory_mb    int    = 128
 	autostart    bool

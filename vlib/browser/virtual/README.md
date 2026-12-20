@@ -27,9 +27,11 @@ globalThis.QemuWasm = {
 };
 ```
 
-`options` contains `screen_container`, `architecture`, `machine`, `bios_url`,
-`kernel_url`, `initrd_url`, `disk_url`, `disk_kind`, `memory_mb`, and
-`autostart`.
+`options` contains `screen_container`, `architecture`, `machine`,
+`module_url`, `cmdline`, `bios_url`, `kernel_url`, `initrd_url`, `disk_url`,
+`disk_kind`, `qemu_args`, `memory_mb`, and `autostart`. When `qemu_args` is
+non-empty it is the complete QEMU command line; otherwise the backend builds one
+from the kernel, initrd, disk, and machine fields.
 
 The returned handle must implement the same control surface as v86:
 
