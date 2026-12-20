@@ -36,8 +36,8 @@ fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut ar
 		arrays[n.value] = n.typ_text()
 	}
 	if n.kind == .selector && n.children_count == 1 {
-		base := p.a.child_node(n, 0)
-		if base.kind == .ident && base.value in scope.enums { return base.value }
+		base := p.frame_path(p.a.child_node(n, 0))
+		if base in scope.enums { return base }
 	}
 	if n.kind == .array_init && n.typ_text().starts_with('[') {
 		name := n.typ_text().all_after('[').all_before(']')
@@ -73,7 +73,7 @@ fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut ar
 			return ''
 		}
 		mut member := idx.value
-		if idx.kind == .selector && idx.children_count == 1 && p.a.child_node(idx, 0).value == index_enum {
+		if idx.kind == .selector && idx.children_count == 1 && p.frame_path(p.a.child_node(idx, 0)) == index_enum {
 			member = idx.value
 		} else if idx.kind != .enum_val {
 			p.module_error('expected a member of `${index_enum}`', idx.pos)
@@ -89,9 +89,9 @@ fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut ar
 		p.module_error('unknown member `${member}` of `${index_enum}`', idx.pos)
 	}
 	if n.kind == .call && n.children_count > 1 && p.a.child_node(n, 1).kind == .field_init {
-		callee := p.a.child_node(n, 0)
-		if callee.kind == .ident && callee.value in scope.functions {
-			p.associate_args(n, scope.functions[callee.value])
+		target := p.frame_path(p.a.child_node(n, 0))
+		if target in scope.functions {
+			p.associate_args(n, scope.functions[target])
 		}
 	}
 	return ''

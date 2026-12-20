@@ -34,12 +34,16 @@ A dynamic conversion evaluates the operand once and panics if it falls outside t
 The verifier assumes the bounds on entry to a function and checks conversions and arguments.
 Removing the precondition from `narrow` lets the solver find a counterexample.
 
-V supports private `int` aliases, explicit conversions, simple reassignment
-of locals initialized by a conversion, and direct function calls and returns in the same module.
-Use `p = Percent(int(p) + 1)` for updates. Compound assignments and increments on these
-locals are rejected. Keep the declaration and all uses in the same module.
-Indirect calls, aggregate storage and writes through references can bypass checks.
-Do not rely on range guarantees for those cases.
+Use `pub type Percent = int in 0..100` to export the range. With `import units as u`,
+use `u.Percent(n)` for a checked conversion and `u.Percent.max` for the upper bound.
+The compiler checks explicit conversions, direct arguments, returns, reassignment
+of locals initialized by a conversion and explicit named fields of record literals.
+It also checks named range parameters at entry so calls through function variables
+cannot supply an out-of-range value unnoticed.
+
+Use `p = Percent(int(p) + 1)` for updates. Compound assignments and increments on
+these locals are rejected. Implicit zero values, container elements and writes through
+references can bypass checks. Check the verifier's coverage for indirect calls.
 
 ## Specify a function
 

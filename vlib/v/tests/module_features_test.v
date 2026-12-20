@@ -103,3 +103,84 @@ fn main() { println(sample.answer(100)) }
 	bad := os.exec([@VEXE, 'run', dir])
 	assert bad.exit_code != 0 && bad.output.contains('outside integer range'), bad.output
 }
+
+fn test_imported_types_and_named_calls() ! {
+	dir := os.join_path(os.vtmp_dir(), 'qualified_features_${os.getpid()}')
+	lib := os.join_path(dir, 'units')
+	os.mkdir_all(lib)!
+	defer { os.rmdir_all(dir) or {} }
+	api := 'module units
+pub type Percent = int in 0..100
+pub enum Color { red green }
+pub struct Span {
+pub:
+ lo int
+ hi int
+} static_predicate lo <= hi
+pub fn move(x int, y Percent) int { return x + int(y) }
+'
+	main := 'module main
+import units as u
+fn main() {
+ a := u.Span{lo:1,hi:3}
+ p := u.Percent(50)
+ assert u.move(y:p,x:a.hi) == 53
+ assert u.Percent.max == 100
+ mut counts := [u.Color]int{}
+ counts[u.Color.green] = 4
+ assert counts[.green] == 4
+}
+'
+	path := os.join_path(dir, 'main.v')
+	decl := os.join_path(lib, 'types.v')
+	os.write_file(decl, api)!
+	os.write_file(path, main)!
+	ok := os.exec([@VEXE, 'run', dir])
+	assert ok.exit_code == 0, ok.output
+	for source, message in {
+		main.replace('y:p', 'y:101'):                'outside u.Percent range'
+		main.replace('Percent(50)', 'Percent(101)'): 'outside u.Percent range'
+		main.replace('y:p', 'y:int(101)'):           'outside integer range'
+		main.replace('lo:1', 'lo:6'):                'literal violates invariant'
+	} {
+		os.write_file(path, source)!
+		bad := os.exec([@VEXE, 'run', dir])
+		assert bad.exit_code != 0 && bad.output.contains(message), bad.output
+	}
+	os.write_file(decl, api.replace('static_predicate', 'dynamic_predicate'))!
+	os.write_file(path, main.replace('lo:1', 'lo:6'))!
+	dynamic := os.exec([@VEXE, 'run', dir])
+	assert dynamic.exit_code != 0 && dynamic.output.contains('type invariant failed'), dynamic.output
+}
+
+fn test_range_field_and_indirect_checks() ! {
+	dir := os.join_path(os.vtmp_dir(), 'range_storage_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'main.v')
+	source := 'type Percent = int in 0..100
+struct Gauge {
+mut:
+ level Percent
+}
+fn take(p Percent) int { return int(p) }
+fn main(){
+ mut g := Gauge{level:50}
+ g.level = 51
+ f := take
+ assert f(100) == 100
+ assert int(g.level) == 51
+}'
+	os.write_file(path, source)!
+	valid := os.exec([@VEXE, 'run', path])
+	assert valid.exit_code == 0, valid.output
+	for bad, reason in {
+		source.replace('level:50', 'level:101'):     'outside Percent range'
+		source.replace('level = 51', 'level = 101'): 'outside Percent range'
+		source.replace('f(100)', 'f(101)'):          'outside integer range'
+	} {
+		os.write_file(path, bad)!
+		result := os.exec([@VEXE, 'run', path])
+		assert result.exit_code != 0 && result.output.contains(reason), result.output
+	}
+}

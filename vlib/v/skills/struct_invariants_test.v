@@ -30,15 +30,23 @@ fn main(){
 		failed := os.exec([@VEXE, 'run', src])
 		assert failed.exit_code != 0 && failed.output.contains('type invariant failed'), failed.output
 	}
+	for body in ['s.lo = 4\ns.set(2)', 'break_order(mut s)'] {
+		input := source.replace('s.set(2)', body) + '\nfn break_order(mut s Span) { s.lo = 4 }\n'
+		os.write_file(src, input)!
+		failed := os.exec([@VEXE, 'run', src])
+		assert failed.exit_code != 0 && failed.output.contains('type invariant failed'), failed.output
+	}
 	solver := os.find_abs_path_of_executable('z3') or { return }
-	os.write_file(src, 'module sample
+	for predicate in ['invariant', 'static_predicate', 'dynamic_predicate'] {
+		os.write_file(src, 'module sample
 struct Span {
  lo int
  hi int
-} invariant lo <= hi
+} ${predicate} lo <= hi
 fn ordered(s Span) { assert s.lo <= s.hi }
 fn bad(n int) Span { return Span{lo: n,hi: 1} }
 ')!
-	proof := os.exec([@VEXE, 'verify', '--solver', solver, src])
-	assert proof.exit_code == 1 && proof.output.contains('proved assertion') && proof.output.contains('invariant of Span'), proof.output
+		proof := os.exec([@VEXE, 'verify', '--solver', solver, src])
+		assert proof.exit_code == 1 && proof.output.contains('proved assertion') && proof.output.contains('invariant of Span'), proof.output
+	}
 }

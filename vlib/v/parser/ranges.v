@@ -19,6 +19,7 @@ fn (mut p Parser) range_bound() int {
 struct RangeFile {
 mut:
 	bounds    map[string]string
+	fields    map[string]string
 	functions map[string]flat.Node
 }
 
@@ -28,6 +29,7 @@ fn (mut p Parser) lower_ranges(ids []flat.NodeId) {
 	mut file := RangeFile{}
 	for id in ids {
 		n := p.a.node(id)
+		if n.kind == .struct_decl { p.collect_range_fields(n, '', mut file) }
 		if n.integer_range() != '' { file.bounds[n.value] = n.integer_range() }
 		// Direct calls use bare identifiers. Instance methods have qualified names.
 		if n.kind == .fn_decl && !n.is_static_type_method() && !n.value.contains('.') {
@@ -47,9 +49,9 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 		container := p.a.child(n, 2)
 		site := *p.a.node(container)
 		if site.kind == .selector && site.value == 'range' && site.children_count == 1 {
-			base := p.a.child_node(site, 0)
-			if base.kind == .ident && base.value in file.bounds {
-				bounds := file.bounds[base.value]
+			base := p.frame_path(p.a.child_node(site, 0))
+			if base in file.bounds {
+				bounds := file.bounds[base]
 				high := bounds.all_after('..').int()
 				if high == max_int || n.op == .amp || int(p.a.child(n, 1)) >= 0 {
 					p.module_error('range iteration requires one immutable variable and an upper bound below max_int', site.pos)
@@ -60,6 +62,9 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 				p.a.nodes[container] = flat.Node{ kind: .range, children_start: p.add_children2(first, end), children_count: 2, pos: site.pos }
 			}
 		}
+	}
+	if !p.prefs.is_fmt && n.kind in [.fn_decl, .fn_literal] {
+		p.guard_range_parameters(id, n, file)
 	}
 	if n.kind == .fn_literal {
 		// Only explicit captures (leading identifiers) share outer range bindings.
@@ -75,11 +80,11 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 		return ''
 	}
 	if n.kind == .ident { return locals[n.value] }
-	if n.kind == .param && n.typ_text() in file.bounds { locals[n.value] = n.typ_text() }
+	if n.kind == .param { locals[n.value] = n.typ_text().trim_left('&') }
 	if n.kind == .selector && n.children_count == 1 && n.value in ['min', 'max'] {
-		base := p.a.child_node(n, 0)
-		if base.kind == .ident && base.value in file.bounds {
-			bounds := file.bounds[base.value]
+		base := p.frame_path(p.a.child_node(n, 0))
+		if base in file.bounds {
+			bounds := file.bounds[base]
 			number := if n.value == 'min' {
 				bounds.all_before('..')
 			} else {
@@ -102,10 +107,22 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 		if !p.prefs.is_fmt { p.checked_operand(n, 0, name, file.bounds[name], false) }
 		return name
 	}
+	if n.kind == .struct_init {
+		for field_id in p.a.children_of(n) {
+			field := *p.a.node(field_id)
+			if field.kind != .field_init || field.children_count != 1 { continue }
+			name := file.fields[n.value_text() + '.' + field.value] or { continue }
+			if name in file.bounds { p.checked_operand(field, 0, name, file.bounds[name], true) }
+		}
+		return n.value_text()
+	}
+	if n.kind == .selector && types.len == 1 {
+		return file.fields[types[0] + '.' + n.value]
+	}
 	if n.kind == .decl_assign && n.children_count == 2 {
 		locals[p.a.child_node(n, 0).value] = types[1]
 	}
-	if n.kind == .assign && n.children_count == 2 && types[0] in file.bounds {
+	if n.kind in [.assign, .selector_assign] && n.children_count == 2 && types[0] in file.bounds {
 		if n.op !in [.assign, .none] {
 			p.module_error('use a simple assignment for a range subtype', n.pos)
 		} else {
@@ -119,20 +136,21 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 		p.checked_operand(n, 0, result, file.bounds[result], true)
 	}
 	if n.kind == .call && n.children_count > 0 {
-		callee := p.a.child_node(n, 0)
-		if callee.kind == .ident && callee.value in file.functions {
-			decl := file.functions[callee.value]
+		target := p.frame_path(p.a.child_node(n, 0))
+		if target in file.functions {
+			decl := file.functions[target]
+			prefix := if target.contains('.') { target.all_before_last('.') + '.' } else { '' }
 			mut index := 1
 			for j in 0 .. decl.children_count {
 				param := p.a.child_node(decl, j)
 				if param.kind != .param || index >= n.children_count { break }
-				name := param.typ_text()
+				name := prefix + param.typ_text()
 				if name in file.bounds {
 					p.checked_operand(n, index, name, file.bounds[name], true)
 				}
 				index++
 			}
-			return decl.typ_text()
+			return prefix + decl.typ_text()
 		}
 	}
 	return ''
@@ -147,7 +165,7 @@ fn (mut p Parser) range_number(site flat.Node, text string) flat.NodeId {
 fn (mut p Parser) checked_operand(parent flat.Node, index int, name string, bounds string, wrap bool) {
 	slot := parent.children_start + index
 	mut value := p.a.children[slot]
-	n := p.a.node(value)
+	n := *p.a.node(value)
 	if wrap && n.kind == .cast_expr && n.value_text() == name { return }
 	low := bounds.all_before('..')
 	high := bounds.all_after('..')
@@ -211,4 +229,42 @@ fn (mut p Parser) check_range_patterns(n flat.Node, bounds string) {
 	if next <= bounds.all_after('..').i64() {
 		p.module_error('range match does not cover ${next}; add a pattern or an else branch', n.pos)
 	}
+}
+
+fn (p &Parser) collect_range_fields(decl flat.Node, prefix string, mut file RangeFile) {
+	for child in p.a.children_of(decl) {
+		field := p.a.node(child)
+		if field.kind == .field_decl {
+			file.fields[prefix + decl.value + '.' + field.value] = prefix + field.typ_text()
+		}
+	}
+}
+
+// Check the callee too. A function value or interface dispatch has no statically
+// known target at the call site, and the verifier assumes the declared bounds.
+fn (mut p Parser) guard_range_parameters(id flat.NodeId, n flat.Node, file &RangeFile) {
+	mut checks := []flat.NodeId{}
+	mut offset := 0
+	for offset < n.children_count {
+		param := *p.a.child_node(n, offset)
+		if n.kind == .fn_literal && param.kind == .ident {
+			offset++
+			continue
+		}
+		if param.kind != .param { break }
+		offset++
+		bounds := file.bounds[param.typ_text()] or { continue }
+		if param.value in ['', '_'] { continue }
+		helper := p.add_node(flat.Node{ kind: .ident, value: 'v_checked_range', pos: param.pos })
+		value := p.add_node(flat.Node{ kind: .ident, value: param.value, pos: param.pos })
+		args := [helper, value, p.range_number(param, bounds.all_before('..')),
+			p.range_number(param, bounds.all_after('..'))]
+		call := p.add_node(flat.Node{ kind: .call, children_start: p.add_children(args), children_count: 4, pos: param.pos })
+		checks << p.add_node(flat.Node{ kind: .expr_stmt, children_start: p.add_child(call), children_count: 1, pos: param.pos })
+	}
+	if checks.len == 0 { return }
+	mut children := p.a.children_of(n).clone()
+	children.insert(offset, checks)
+	p.a.nodes[id].children_start = p.add_children(children)
+	p.a.nodes[id].children_count = flat.child_count(children.len)
 }

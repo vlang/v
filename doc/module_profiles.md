@@ -8,8 +8,10 @@ still fails verification. Ordinary compilation does not run an SMT solver.
 Use `@[profile: 'ravenscar']` before the module declaration to restrict worker boundaries.
 Pass scalar copies, channels or explicitly shared arguments to direct worker functions.
 The checker rejects mutable globals and ordinary mutable array arguments to workers.
-This profile does not analyze foreign code, transitive pointer sharing through
-channels or the behavior of imported modules. It cannot certify race freedom.
+Worker channels must carry scalars such as integers, booleans or enum members.
+A channel of arrays or pointers could share writable storage with the sender.
+The profile does not analyze foreign code or the behavior of imported modules.
+It cannot certify race freedom for an entire application.
 
 ## Verification levels
 

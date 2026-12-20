@@ -121,6 +121,8 @@ mut:
 	cur_veb_ctx_name             string // source-level name of the active veb request context
 	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
 	module_features              u8
+	public_predicates            map[flat.NodeId]flat.NodeId
+	dynamic_predicates           map[flat.NodeId]bool
 	has_veb_template             bool
 	generated_template_sources   []GeneratedTemplateSource
 	typed_template_names         map[string]string // typed-template key -> generated fn name, per file
@@ -3471,14 +3473,15 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 	p.check(.rcbr)
 	p.parsing_c_struct_fields = previously_parsing_c_struct_fields
 	p.pending_params = false
-	if p.tok == .name && p.lit == 'invariant' {
+	if p.tok == .name && p.lit in ['invariant', 'static_predicate', 'dynamic_predicate'] {
+		predicate := p.lit
 		start_inv := p.tok_pos
 		p.next()
 		expression := p.expr(.lowest)
 		mut names := map[string]bool{}
 		for fid in ids { names[p.a.node(fid).value] = true }
 		p.validate_fn_contract_expr(expression, names, map[string]bool{}, false, 'void')
-		ids << p.add_node(flat.Node{ kind: .fn_contract, value: 'invariant', children_start: p.add_child(expression), children_count: 1, pos: p.span_to(start_inv) })
+		ids << p.add_node(flat.Node{ kind: .fn_contract, value: 'invariant', typ: flat.source_type_id(predicate), children_start: p.add_child(expression), children_count: 1, pos: p.span_to(start_inv) })
 		p.module_features |= invariant_feature
 	}
 
@@ -4142,8 +4145,8 @@ fn (mut p Parser) type_decl() flat.NodeId {
 	// type alias
 	mut alias_payload := flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
 	if p.tok == .key_in {
-		if flat.source_type_name(first_type_id) != 'int' || generic_params.len != 0 || is_pub {
-			p.record_diagnostic_span('range subtypes require a private, non-generic int alias', type_start, p.tok_end)
+		if flat.source_type_name(first_type_id) != 'int' || generic_params.len != 0 {
+			p.record_diagnostic_span('range subtypes require a non-generic int alias', type_start, p.tok_end)
 		}
 		p.next()
 		low := p.range_bound()
@@ -15006,6 +15009,9 @@ fn (mut p Parser) call_args(fn_expr flat.NodeId) flat.NodeId {
 		prev_tok := p.tok
 		if p.tok_can_be_decl_name() && p.peek() == .colon {
 			p.module_features |= association_feature
+			if int(fn_expr) >= 0 && p.a.node(fn_expr).kind == .selector {
+				p.module_features |= qualified_feature
+			}
 			fname_start := p.span_start()
 			fname := p.expect_name_or_keyword()
 			p.check(.colon)
@@ -15086,6 +15092,9 @@ fn (mut p Parser) call_args(fn_expr flat.NodeId) flat.NodeId {
 			// struct config syntax: name: value
 			if p.tok == .colon {
 				p.module_features |= association_feature
+				if int(fn_expr) >= 0 && p.a.node(fn_expr).kind == .selector {
+					p.module_features |= qualified_feature
+				}
 				p.next()
 				val := p.expr(.lowest)
 				arg_node := p.a.nodes[int(arg)]
@@ -16359,6 +16368,9 @@ fn (mut p Parser) parse_fixed_array_literal_type_name() string {
 // fixed_array_init_after_type reads the attributes after an explicit fixed-array type.
 fn (mut p Parser) fixed_array_init_after_type(fixed_type_id u32, start int) flat.NodeId {
 	p.module_features |= association_feature
+	if flat.source_type_name(fixed_type_id).all_before(']').contains('.') {
+		p.module_features |= qualified_feature
+	}
 	p.next()
 	init_mark := p.pending_children.len
 	defer { p.pending_children.trim(init_mark) }

@@ -6,7 +6,7 @@ import strconv
 fn (mut p Parser) add_invariant_helpers(mut ids []flat.NodeId) {
 	mut helpers := []flat.NodeId{}
 	for id in ids {
-		decl := p.a.node(id)
+		decl := *p.a.node(id)
 		if decl.kind != .struct_decl || decl.children_count == 0 { continue }
 		clause := p.a.child_node(decl, decl.children_count - 1)
 		if clause.kind != .fn_contract { continue }
@@ -18,6 +18,7 @@ fn (mut p Parser) add_invariant_helpers(mut ids []flat.NodeId) {
 		ret := p.add_node(flat.Node{ kind: .return_stmt, children_start: p.add_child(instance), children_count: 1, pos: decl.pos })
 		helpers << p.add_node(flat.Node{
 			kind:           .fn_decl
+			op:             decl.op
 			value:          'v_invariant_' + decl.value.bytes().hex()
 			typ:            typ
 			children_start: p.add_children([
@@ -58,29 +59,57 @@ fn (mut p Parser) bind_invariant(id flat.NodeId, receiver string) flat.NodeId {
 
 fn (mut p Parser) check_constructors(id flat.NodeId, invariants map[string]flat.NodeId) {
 	if int(id) < 0 { return }
-	n := p.a.node(id)
+	n := *p.a.node(id)
 	for i in 0 .. n.children_count { p.check_constructors(p.a.child(n, i), invariants) }
 	if n.kind == .struct_init && n.value_text() in invariants {
-		if p.literal_invariant_fails(n, p.a.node(invariants[n.value_text()])) {
+		if !p.dynamic_predicates[invariants[n.value_text()]] && p.literal_invariant_fails(n, p.a.node(invariants[n.value_text()])) {
 			p.module_error('literal violates invariant of `${n.value_text()}`', n.pos)
 		}
 		value := p.add_node(n)
-		callee := p.add_node(flat.Node{ kind: .ident, value: 'v_invariant_' + n.value_text().bytes().hex(), pos: n.pos })
+		name := n.value_text()
+		callee := p.invariant_callee(name, n)
 		p.a.nodes[id] = flat.Node{ kind: .call, children_start: p.add_children2(callee, value), children_count: 2, pos: n.pos }
 	}
-	if n.kind != .fn_decl || n.children_count == 0 { return }
-	receiver := p.a.child_node(n, 0)
-	typ := receiver.typ_text().trim_left('&')
-	if receiver.op != .dot || !receiver.is_mut || typ !in invariants { return }
-	check := p.invariant_check(invariants[typ], receiver.value)
-	body := p.add_node(flat.Node{ kind: .block, children_start: p.add_child(check), children_count: 1, pos: n.pos })
-	deferred := p.add_node(flat.Node{ kind: .defer_stmt, children_start: p.add_child(body), children_count: 1, pos: n.pos })
-	mut children := p.a.children_of(n).clone()
+	if n.kind != .fn_decl || n.children_count == 0 || n.value.starts_with('v_invariant_') { return }
+	mut checks := []flat.NodeId{}
 	mut index := 0
-	for index < children.len && p.a.node(children[index]).kind == .param { index++ }
-	children.insert(index, deferred)
+	for index < n.children_count {
+		param := *p.a.child_node(n, index)
+		if param.kind != .param { break }
+		index++
+		typ := param.typ_text().trim_left('&')
+		if typ !in invariants || param.value in ['', '_'] { continue }
+		if n.op == .arrow {
+			checks << p.invariant_call(typ, param)
+		}
+		if !param.is_mut { continue }
+		check := p.invariant_call(typ, param)
+		body := p.add_node(flat.Node{ kind: .block, children_start: p.add_child(check), children_count: 1, pos: n.pos })
+		checks << p.add_node(flat.Node{ kind: .defer_stmt, children_start: p.add_child(body), children_count: 1, pos: n.pos })
+	}
+	if checks.len == 0 { return }
+	mut children := p.a.children_of(n).clone()
+	children.insert(index, checks)
 	p.a.nodes[id].children_start = p.add_children(children)
-	p.a.nodes[id].children_count++
+	p.a.nodes[id].children_count = flat.child_count(children.len)
+}
+
+fn (mut p Parser) invariant_call(name string, param flat.Node) flat.NodeId {
+	callee := p.invariant_callee(name, param)
+	value := p.add_node(flat.Node{ kind: .ident, value: param.value, pos: param.pos })
+	call := p.add_node(flat.Node{ kind: .call, children_start: p.add_children2(callee, value), children_count: 2, pos: param.pos })
+	return p.add_node(flat.Node{ kind: .expr_stmt, children_start: p.add_child(call), children_count: 1, pos: param.pos })
+}
+
+fn (mut p Parser) invariant_callee(name string, site flat.Node) flat.NodeId {
+	helper := 'v_invariant_' + name.all_after_last('.').bytes().hex()
+	callee := if name.contains('.') {
+		base := p.add_node(flat.Node{ kind: .ident, value: name.all_before_last('.'), pos: site.pos })
+		p.add_node(flat.Node{ kind: .selector, value: helper, children_start: p.add_child(base), children_count: 1, pos: site.pos })
+	} else {
+		p.add_node(flat.Node{ kind: .ident, value: helper, pos: site.pos })
+	}
+	return callee
 }
 
 // Fold direct comparisons only when both operands have explicit decimal values.

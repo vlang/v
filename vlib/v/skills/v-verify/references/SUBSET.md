@@ -10,7 +10,8 @@ ones, and never turns a skipped function into a proof.
 ## Integer range subtypes
 
 Use `v verify .` to check a module including declarations in sibling files.
-Limit range proofs to private `int` aliases and direct scalar uses. Avoid
+Use qualified public ranges such as `u.Percent(n)` with imported functions.
+Limit range proofs to `int` aliases and direct scalar uses. Avoid
 indirect calls, aggregate storage and writes through references.
 
 For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
@@ -250,6 +251,7 @@ a function returning its integer parameter can specify `ensures result == n`.
 
 ## Struct predicates
 
-For a scalar struct with `} invariant lo <= hi`, the verifier assumes the
+For a scalar struct with `} invariant lo <= hi`, `} static_predicate lo <= hi`
+or `} dynamic_predicate lo <= hi`, the verifier assumes the
 ordering on record parameters and checks it when constructing a record. Check coverage
 and look for a counterexample when the field values come from unrestricted inputs.

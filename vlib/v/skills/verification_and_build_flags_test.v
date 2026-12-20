@@ -87,3 +87,31 @@ fn narrow(n int) Percent
 	failed := os.exec(command)
 	assert failed.exit_code == 1 && failed.output.contains('value in Percent range'), failed.output
 }
+
+fn test_imported_range_and_named_arguments() ! {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	root := os.join_path(os.vtmp_dir(), 'range_import_${os.getpid()}')
+	module_dir := os.join_path(root, 'units')
+	os.mkdir_all(module_dir)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(module_dir, 'units.v'), 'module units
+pub type Percent = int in 0..100
+pub fn value(x int, p Percent) int ensures result == int(p) { return int(p) }
+')!
+	source := 'module main
+import units as u
+fn bounded(p u.Percent) { assert p <= u.Percent.max }
+fn main(){ assert units_value(50) == 50 }
+fn units_value(n int) int requires n >= 0 && n <= 100 ensures result == n {
+ return u.value(p:u.Percent(n),x:1)
+}
+'
+	path := os.join_path(root, 'check.v')
+	os.write_file(path, source)!
+	command := [@VEXE, 'verify', '--solver', solver, root]
+	ok := os.exec(command)
+	assert ok.exit_code == 0 && ok.output.contains('proved argument in Percent range'), ok.output
+	os.write_file(path, source.replace('n <= 100', 'n <= 101'))!
+	bad := os.exec(command)
+	assert bad.exit_code == 1 && bad.output.contains('value in u.Percent range'), bad.output
+}

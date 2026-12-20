@@ -1,6 +1,9 @@
 # Named arguments, enum indices and range matches
 
-For a direct call in the same module, you can name every argument.
+For a direct call, you can name every argument. This works for public functions
+in imported modules too. With `import units as u`, write `u.move(y: 2, x: 1)`.
+Use the same qualifier for enum array types and members, as in `[u.Color]int{}`
+and `counts[u.Color.green]`.
 For example, `move(y: 2, x: 1)` passes 1 to
 `x` and 2 to `y`. Expressions are evaluated in parameter order. Bind side effects to
 locals before the call. Single-argument struct shorthand retains its existing meaning
