@@ -187,23 +187,31 @@ fn test_a_limited_run_gets_the_per_test_environment() {
 	$if windows {
 		return
 	}
-	for mode in ['', '-stats'] {
+	modes := ['', '-stats']
+	mut files := []string{}
+	for mode in modes {
 		dir := os.join_path(timeout_root, 'own_env${mode}')
 		os.mkdir_all(dir)!
 		file := os.join_path(dir, 'own_cache_test.v')
 		os.write_file(file, own_cache_test_source)!
-		os.setenv('VCOLORS', 'never', true)
-		os.setenv('VJOBS', '1', true)
-		os.unsetenv('VTEST_ONLY_FN')
-		os.unsetenv('VTEST_TIMEOUT')
-		mut cmd_args := [vexe, '-no-prod-options']
+		files << file
+	}
+	mut workers := []thread os.Result{}
+	for i, mode in modes {
+		mut args := ['-no-prod-options']
 		if mode != '' {
-			cmd_args << mode
+			args << mode
 		}
-		cmd_args << ['-silent', 'test', '-timeout', '120', file]
-		result := os.exec(cmd_args)
-		assert result.exit_code == 0, 'mode `${mode}`:
-${result.output}'
+		args << ['-silent', 'test', '-timeout', '120', files[i]]
+		workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', {
+			'VCOLORS':       'never'
+			'VJOBS':         '1'
+			'VTEST_ONLY_FN': ''
+			'VTEST_TIMEOUT': ''
+		})
+	}
+	for i, result in workers.wait() {
+		assert result.exit_code == 0, 'mode `${modes[i]}`:\n${result.output}'
 	}
 }
 
