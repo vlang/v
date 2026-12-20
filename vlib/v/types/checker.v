@@ -21798,9 +21798,31 @@ fn reserved_const_type_name(name string) bool {
 }
 
 fn (tc &TypeChecker) find_const_self_reference(id flat.NodeId, name string) ?flat.NodeId {
+	return tc.find_const_self_reference_in(id, name, []string{})
+}
+
+// find_const_self_reference_in follows the initializers of other constants as
+// well, so mutual references (a uses b, b uses a) are reported as the cycle
+// they are instead of recursing forever in transform. `visited` keeps a longer
+// chain from revisiting a constant.
+fn (tc &TypeChecker) find_const_self_reference_in(id flat.NodeId, name string, visited []string) ?flat.NodeId {
 	node := *(tc.checked_node(id) or { return none })
-	if node.kind == .ident && node.value_text() == name {
-		return id
+	if node.kind == .ident {
+		ident_name := node.value_text()
+		if ident_name == name {
+			return id
+		}
+		if key := tc.const_key_for_name(ident_name) {
+			if key !in visited {
+				if expr_id := tc.const_exprs[key] {
+					mut next_visited := visited.clone()
+					next_visited << key
+					if reference_id := tc.find_const_self_reference_in(expr_id, name, next_visited) {
+						return reference_id
+					}
+				}
+			}
+		}
 	}
 	mut start := 0
 	if node.kind == .call && node.children_count > 0 {
@@ -21812,7 +21834,7 @@ fn (tc &TypeChecker) find_const_self_reference(id flat.NodeId, name string) ?fla
 		}
 	}
 	for i in start .. node.children_count {
-		return tc.find_const_self_reference(tc.a.child(&node, i), name) or { continue }
+		return tc.find_const_self_reference_in(tc.a.child(&node, i), name, visited) or { continue }
 	}
 	return none
 }
