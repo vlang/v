@@ -380,6 +380,10 @@ mut:
 fn (mut batch FrameBatch) read(mut w Worker, mut c Conn) {
 	batch.data.clear()
 	take_into(mut w, mut c, mut batch.data)
+	batch.parse_frames()
+}
+
+fn (mut batch FrameBatch) parse_frames() {
 	// Slice a borrowed view so the payloads do not prevent reuse of the backing array.
 	parse_into(http1.view(batch.data, 0, batch.data.len), mut batch.frames, true)
 }
@@ -802,10 +806,12 @@ fn test_held_output_is_bounded() {
 fn test_rapid_reset_ends_the_connection() {
 	// The last round sends six requests and two resets per cancellation limit.
 	mut b := []u8{cap: request_headers_capacity(6 * h2_cancels) + 2 * h2_cancels * (http2.frame_header_len + cancel_payload.len)}
+	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut c := new_conn()
+	mut cl := Client{}
+	mut batch := FrameBatch{}
 	for made in [false, true] {
-		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
-		mut c := open(mut w, [])
-		mut cl := Client{}
+		exchange_settings(mut w, mut c, [], mut batch.data, mut batch.frames)
 		b.clear()
 		for i in 0 .. h2_cancels + 1 {
 			id := u32(2 * i + 1)
@@ -816,12 +822,17 @@ fn test_rapid_reset_ends_the_connection() {
 				append_frame(mut b, http2.frame_rst_stream, 0, id, cancel_payload)
 			}
 		}
-		assert goaway_code(parse(feed_all(mut w, mut c, b))) == http2.err_enhance_your_calm, 'made=${made}'
+		batch.feed_all(mut w, mut c, b)
+		assert goaway_code(batch.frames) == http2.err_enhance_your_calm, 'made=${made}'
+		// Start the next round with fresh stream and HPACK state.
+		w.h2_end_streams(mut c)
+		c.h2.close_streams()
+		c.reset(-1)
+		cl.enc.reset()
+		cl.dec.reset()
 	}
 	// a client that cancels now and then is served
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
-	mut cl := Client{}
+	exchange_settings(mut w, mut c, [], mut batch.data, mut batch.frames)
 	b.clear()
 	for i in 0 .. 6 * h2_cancels {
 		id := u32(2 * i + 1)
@@ -830,22 +841,23 @@ fn test_rapid_reset_ends_the_connection() {
 			append_frame(mut b, http2.frame_rst_stream, 0, id, cancel_payload)
 		}
 	}
-	r := cl.responses(parse(feed_all(mut w, mut c, b)))
+	batch.feed_all(mut w, mut c, b)
+	r := cl.responses(batch.frames)
 	assert !c.close_after && r.len == 6 * h2_cancels
 }
 
 // feed_all feeds b and takes the output a batch at a time until all of b is read.
-fn feed_all(mut w Worker, mut c Conn, b []u8) []u8 {
+fn (mut batch FrameBatch) feed_all(mut w Worker, mut c Conn, b []u8) {
 	c.rbuf << b
-	mut out := []u8{}
+	batch.data.clear()
 	for _ in 0 .. 10000 {
 		w.process(mut c)
-		take_into(mut w, mut c, mut out)
+		take_into(mut w, mut c, mut batch.data)
 		if c.rbuf.len == 0 || c.close_after {
 			break
 		}
 	}
-	return out
+	batch.parse_frames()
 }
 
 // The answers to one read go out a batch at a time: wbuf stays small enough to go back
