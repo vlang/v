@@ -204,9 +204,18 @@ fn rand_bytes(n int, k int, seed u32) []u8 {
 
 fn fill_rand_bytes(mut out []u8, n int, k int, seed u32) {
 	mut x := seed
-	for i in 0 .. n {
+	// Most fixture alphabets are powers of two. Keep the modulo path for the rest.
+	mask := u32(k - 1)
+	if u32(k) & mask == 0 {
+		for mut byte in out[..n] {
+			x = x * 1664525 + 1013904223
+			byte = u8((x >> 16) & mask)
+		}
+		return
+	}
+	for mut byte in out[..n] {
 		x = x * 1664525 + 1013904223
-		out[i] = u8((x >> 16) % u32(k))
+		byte = u8((x >> 16) % u32(k))
 	}
 }
 
@@ -247,7 +256,7 @@ fn test_round_trips_edge_shapes() {
 	round_trip(mut d, [u8(7)], 'one byte')
 	run := request_bytes('a'.repeat(longest_test_run))
 	for n in test_deflate_lengths {
-		round_trip(mut d, run[..n], 'run ${n}')
+		round_trip(mut d, view(run, 0, n), 'run ${n}')
 	}
 	round_trip(mut d, request_bytes('abcabcabcabcabcabcabcabcabcabcabcabcabcabcabc'), 'period 3')
 	round_trip(mut d, request_bytes('{"a":1}'.repeat(5000)), 'json repeat')
@@ -256,23 +265,27 @@ fn test_round_trips_edge_shapes() {
 fn test_round_trips_across_chunks() {
 	mut d := new_deflater()
 	mut src := []u8{len: 200000}
-	for n in [max_chunk - 1, max_chunk, max_chunk + 1, 2 * max_chunk + 7, src.len] {
+	for n in [max_chunk - 1, max_chunk, max_chunk + 1, 2 * max_chunk + 7, src.len]! {
 		fill_rand_bytes(mut src, n, 256, u32(n))
-		round_trip(mut d, src[..n], 'random ${n}')
-		fill_rand_bytes(mut src, n, 4, u32(n))
-		round_trip(mut d, src[..n], 'alphabet 4, ${n}')
+		mut block := view(src, 0, n)
+		round_trip(mut d, block, 'random ${n}')
+		// The same seed modulo four gives the low two bits of each byte.
+		for mut byte in block {
+			byte &= 3
+		}
+		round_trip(mut d, block, 'alphabet 4, ${n}')
 	}
 }
 
 fn test_round_trips_mixed() {
 	mut d := new_deflater()
-	alphabets := [2, 3, 16, 64, 256]
+	alphabets := [2, 3, 16, 64, 256]!
 	mut src := []u8{len: 20000}
 	for seed in 0 .. 200 {
 		n := int((u32(seed) * 2654435761) % u32(src.len))
 		k := alphabets[seed % alphabets.len]
 		fill_rand_bytes(mut src, n, k, u32(seed))
-		round_trip(mut d, src[..n], 'seed ${seed}')
+		round_trip(mut d, view(src, 0, n), 'seed ${seed}')
 	}
 }
 
@@ -325,12 +338,13 @@ const test_crc_offsets = [0, 1, 7, 15]!
 // has it; every length and alignment around the block sizes must agree with the
 // plain table method.
 fn test_crc32_matches_the_table_method_at_every_length() {
-	src := rand_bytes(4096 + 64, 256, 77)
+	lengths := 1100
+	src := rand_bytes(lengths + test_crc_offsets.last(), 256, 77)
 	for off in test_crc_offsets {
-		suffix := src[off..]
+		suffix := view(src, off, lengths)
 		// Extend the reference CRC by one byte for each successive prefix.
 		mut c := u32(0xffffffff)
-		for n in 0 .. 1100 {
+		for n in 0 .. lengths {
 			if n > 0 {
 				c = crc_table[(c ^ suffix[n - 1]) & 0xff] ^ (c >> 8)
 			}
