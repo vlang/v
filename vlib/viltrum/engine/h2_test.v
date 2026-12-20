@@ -929,7 +929,7 @@ fn test_one_read_is_answered_a_batch_at_a_time() {
 
 // Trailers on a stream we already answered and reset were in flight, not an error.
 fn test_frames_after_our_reset_are_ignored() {
-	mut w := new_worker(h2_router(), Options{
+	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 		limits:    http1.Limits{
 			max_body_bytes: 100
@@ -958,7 +958,7 @@ fn test_frames_after_our_reset_are_ignored() {
 
 // A status HTTP/2 cannot carry ends the stream rather than the connection.
 fn test_unsendable_status() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/status/103')
@@ -971,7 +971,7 @@ fn test_unsendable_status() {
 }
 
 fn test_flow_control_holds_and_releases() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/big')
@@ -1013,7 +1013,7 @@ const grpc_empty = [u8(0), 0, 0, 0, 0]
 // c.grpc_read and c.grpc_reply: a framed protobuf message in, one out, the status in
 // a trailer; a compressed or malformed message answered with its status and no body.
 fn test_grpc_call() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	cl.feed_grpc(mut w, mut c, 1, grpc_sum_request)
@@ -1035,7 +1035,7 @@ fn test_grpc_call() {
 // Trailer fields end the stream in a HEADERS frame after the body, also when flow
 // control held the body back.
 fn test_trailers_follow_the_body() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/tr')
@@ -1099,7 +1099,7 @@ fn test_file_answer_streams() {
 }
 
 fn test_continuation() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	blk := cl.block([':method: GET', ':scheme: http', ':path: /headers', ':authority: example.org',
@@ -1135,7 +1135,7 @@ fn test_malformed_requests_reset_the_stream() {
 		'value with space':   [':method: GET', ':scheme: http', ':path: /', 'a:  x']
 		'relative path':      [':method: GET', ':scheme: http', ':path: baseline2']
 	}
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	mut id := u32(1)
@@ -1161,7 +1161,7 @@ fn test_malformed_requests_reset_the_stream() {
 }
 
 fn test_stream_limit() {
-	mut w := new_worker(h2_router(), Options{
+	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 		limits:    http1.Limits{
 			max_body_bytes: (h2_max_streams + 1) * 65535 // room for every body at once
@@ -1205,7 +1205,7 @@ fn test_connection_errors() {
 		ConnectionErrorCase{'bad SETTINGS length', frame(http2.frame_settings, 0, 0, zero_payload[..5]), http2.err_frame_size},
 		ConnectionErrorCase{'stray CONTINUATION', frame(http2.frame_continuation, http2.flag_end_headers, 1, []u8{}), http2.err_protocol},
 	]!
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut batch := FrameBatch{}
 	mut c := new_conn()
 	for tc in cases {
@@ -1241,7 +1241,7 @@ fn test_ping_and_flood() {
 }
 
 fn test_large_header_list_answers_431() {
-	mut w := new_worker(h2_router(), Options{
+	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 		limits:    http1.Limits{
 			max_header_bytes: 1000
