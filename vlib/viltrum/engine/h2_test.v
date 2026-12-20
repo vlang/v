@@ -417,6 +417,14 @@ mut:
 	frames []Frame
 }
 
+// Reserve enough space for the SETTINGS exchange and short responses.
+fn small_frame_batch() FrameBatch {
+	return FrameBatch{
+		data:   []u8{cap: 96}
+		frames: []Frame{cap: 3}
+	}
+}
+
 // open keeps the SETTINGS buffers for subsequent reads on this connection.
 fn (mut batch FrameBatch) open(mut w Worker, params [][2]u32) &Conn {
 	return open_into(mut w, params, mut batch.data, mut batch.frames)
@@ -542,7 +550,7 @@ fn goaway_code(fs []Frame) i64 {
 
 fn test_prior_knowledge_request() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/baseline2?a=13&b=42')
@@ -688,7 +696,7 @@ fn test_body_across_frames_and_trailers() {
 
 fn test_content_length_must_match() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_echo(mut c.rbuf, 1, '5')
@@ -816,7 +824,7 @@ fn test_body_past_the_limit() {
 			max_body_bytes: 1000
 		}
 	}, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_echo(mut c.rbuf, 1, '')
@@ -975,7 +983,7 @@ fn test_frames_after_our_reset_are_ignored() {
 			max_body_bytes: 100
 		}
 	}, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_echo(mut c.rbuf, 1, '')
@@ -1143,7 +1151,7 @@ fn test_file_answer_streams() {
 
 fn test_continuation() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	blk := cl.block([':method: GET', ':scheme: http', ':path: /headers', ':authority: example.org',
@@ -1179,7 +1187,7 @@ fn test_malformed_requests_reset_the_stream() {
 		'relative path':      [':method: GET', ':scheme: http', ':path: baseline2']
 	}
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	mut id := u32(1)
@@ -1211,7 +1219,7 @@ fn test_stream_limit() {
 			max_body_bytes: (h2_max_streams + 1) * 65535 // room for every body at once
 		}
 	}, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	for i in 0 .. h2_max_streams + 1 {
@@ -1293,7 +1301,7 @@ fn test_large_header_list_answers_431() {
 			max_header_bytes: 1000
 		}
 	}, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	feed_headers(mut w, mut c, 1, cl.block([':method: GET', ':scheme: http', ':path: /baseline2?a=1&b=1',
@@ -1354,7 +1362,7 @@ fn test_deferred_and_404() {
 // SETTINGS_INITIAL_WINDOW_SIZE, is the window its response goes out on.
 fn test_deferred_follows_window() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, closed_stream_window)
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/defer')
@@ -1920,7 +1928,7 @@ fn test_h2_stream_allocates_nothing() {
 // cannot park 128 bodies of 64 KiB on one connection.
 fn test_bodies_at_once_are_bounded() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	fit := int(c.h2.budget / c.h2.stream_win) // 16 at the defaults
