@@ -120,6 +120,7 @@ mut:
 	public_type_fn               bool
 	cur_veb_ctx_name             string // source-level name of the active veb request context
 	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
+	has_invariants               bool
 	has_ranges                   bool
 	has_veb_template             bool
 	generated_template_sources   []GeneratedTemplateSource
@@ -680,6 +681,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 	if p.keep_source_texts {
 		p.a.source_texts[p.cur_file_id] = stable_src
 	}
+	p.has_invariants = false
 	p.has_ranges = false
 	p.has_veb_template = false
 	p.generated_template_sources.clear()
@@ -854,6 +856,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 				decl.call_pos, decl.source_lines, decl.mode, decl.helper, decl.signature)
 		}
 	}
+	if p.has_invariants && !p.prefs.is_fmt { p.lower_invariants(mut ids) }
 	if p.has_ranges && (!p.prefs.is_fmt || p.prefs.preserve_fn_contracts) {
 		p.lower_ranges(ids)
 	}
@@ -3439,6 +3442,17 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 	p.check(.rcbr)
 	p.parsing_c_struct_fields = previously_parsing_c_struct_fields
 	p.pending_params = false
+	if p.tok == .name && p.lit == 'invariant' {
+		start_inv := p.tok_pos
+		p.next()
+		expression := p.expr(.lowest)
+		mut names := map[string]bool{}
+		for fid in ids { names[p.a.node(fid).value] = true }
+		p.validate_fn_contract_expr(expression, names, map[string]bool{}, false, 'void')
+		ids << p.add_node(flat.Node{ kind: .fn_contract, value: 'invariant', children_start: p.add_child(expression), children_count: 1, pos: p.span_to(start_inv) })
+		p.has_invariants = true
+	}
+
 	start := p.add_children(ids)
 	return p.add_node(flat.Node{
 		kind:           .struct_decl

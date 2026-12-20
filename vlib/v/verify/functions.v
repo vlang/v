@@ -345,6 +345,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	for index, parameter in function.parameters {
 		symbol := 'p${index}'
 		value := g.parameter_value(parameter, symbol, mut state)
+		if value.typ == .record { g.record_invariant(node, value, mut state, true)! }
 		param := g.a.node(parameter.node)
 		if condition := g.range_condition(param, param.typ_text(), value) {
 			state.path = g.path_and(state.path, condition)
@@ -401,7 +402,13 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 	}
 	// The return value is already captured. User defers run before
 	// the postcondition, with the bindings visible at their declaration.
-	after := g.run_defers(state)!
+	mut after := g.run_defers(state)!
+	for param in g.functions[g.function_name].parameters {
+		if param.is_mut && param.typ == .record {
+			updated := after.bindings[param.name].value
+			g.record_invariant(return_node, updated, mut after, false)!
+		}
+	}
 	mut post := State{
 		bindings: g.entry_bindings.clone()
 		path:     after.path
@@ -558,6 +565,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	for index, parameter in function.parameters {
 		if parameter.is_mut {
 			name, value := g.mut_argument(node, parameter, argument_ids[index], state)!
+			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			mut_targets << name
 			argument_bindings[parameter.name] = Binding{ value: value, is_mut: true }
 			continue
@@ -593,6 +601,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			value = g.dereference(node, value, state)!
 		}
 		converted := g.convert_value(node, value, parameter.typ, parameter.record_name)!
+		if converted.typ == .record { g.record_invariant(node, converted, mut state, false)! }
 		param := g.a.node(parameter.node)
 		if condition := g.range_condition(param, param.typ_text(), converted) {
 			g.safety(node, 'argument in ${param.typ_text()} range', condition, mut state)
