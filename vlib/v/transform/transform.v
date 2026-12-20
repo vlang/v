@@ -14169,7 +14169,7 @@ pub fn (mut t Transformer) transform_stmt(id NodeId) []NodeId {
 			return t.transform_comptime_if_stmt(id, node)
 		}
 		.comptime_for {
-			return t.expand_comptime_for(id, node)
+			return t.mark_comptime_for_iterations(t.expand_comptime_for(id, node))
 		}
 		.if_expr {
 			return t.transform_if_stmt(id, node)

@@ -5,6 +5,7 @@ import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_synt
 import v.types
 
 const propagation_return_value = '__v_propagation_return'
+const comptime_for_iteration_block_value = '__v_comptime_for_iteration'
 
 // ArrayIndexInfo stores array index info metadata used by transform.
 struct ArrayIndexInfo {

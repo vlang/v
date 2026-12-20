@@ -2081,6 +2081,9 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		// does not consume a scope-drop slot; nested blocks still do.
 		return
 	}
+	if tc.comptime_for_body_depth > 0 {
+		return
+	}
 	mut st := tc.ownership_state()
 	st.own_drop_records()
 	index := st.drop_scope_counts[frame.cur_fn] or { 0 }
@@ -10743,13 +10746,15 @@ fn (mut tc TypeChecker) ownership_record_current_loop_iteration_drops(end_body_l
 	if !found {
 		return
 	}
-	entries := tc.ownership_drop_entries_since_frame(base, snapshot)
-	mut st := tc.ownership_state()
-	st.own_drop_records()
-	index := st.drop_loop_iteration_counts[st.cur_fn] or { 0 }
-	st.drop_loop_iteration_counts[st.cur_fn] = index + 1
-	st.drop_at_loop_iterations['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
-	tc.ownership_note_drop_types(st.cur_fn, entries)
+	if tc.comptime_for_body_depth == 0 {
+		entries := tc.ownership_drop_entries_since_frame(base, snapshot)
+		mut st := tc.ownership_state()
+		st.own_drop_records()
+		index := st.drop_loop_iteration_counts[st.cur_fn] or { 0 }
+		st.drop_loop_iteration_counts[st.cur_fn] = index + 1
+		st.drop_at_loop_iterations['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
+		tc.ownership_note_drop_types(st.cur_fn, entries)
+	}
 	if end_body_lifetimes {
 		// The body is cleaned before the post. Its exits must only drop still-live owners.
 		tc.ownership_restore_frame(ownership_frame_without_loop_locals(base, snapshot))
@@ -10768,6 +10773,9 @@ fn (mut tc TypeChecker) ownership_record_labelled_loop_break_drops(base Ownershi
 }
 
 fn (mut tc TypeChecker) ownership_record_loop_control_entries(entries []OwnershipDropEntry) {
+	if tc.comptime_for_body_depth > 0 {
+		return
+	}
 	mut st := tc.ownership_state()
 	st.own_drop_records()
 	index := st.drop_loop_control_counts[st.cur_fn] or { 0 }
@@ -17388,6 +17396,10 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			}
 		}
 	}
+	if tc.comptime_for_body_depth > 0 {
+		tc.ownership_state().path_active = false
+		return
+	}
 	entries := tc.ownership_live_drop_entries_after_return_defers()
 	st = tc.ownership_state()
 	st.own_drop_records()
@@ -17435,7 +17447,7 @@ fn (mut tc TypeChecker) ownership_record_propagation_drops() {
 		return
 	}
 	mut st := tc.ownership_state()
-	if st.cur_fn.len == 0 {
+	if st.cur_fn.len == 0 || tc.comptime_for_body_depth > 0 {
 		return
 	}
 	return_type := unalias_type(tc.fn_context.return_type)

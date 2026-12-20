@@ -1202,6 +1202,10 @@ pub:
 @[heap]
 pub struct TypeChecker {
 pub mut:
+	// comptime_for_body_depth counts the `$for` bodies being checked. cgen unrolls a body
+	// once per member and gives its iterations no ownership drop records, so the checker
+	// must not record drop sites for it either.
+	comptime_for_body_depth int
 	// Receiver calls that call resolution already checked, so the argument check
 	// does not check them again. A second check records the scopes inside them,
 	// such as an `or` block, twice, which shifts every later scope's cleanup.
@@ -22645,6 +22649,10 @@ fn (mut tc TypeChecker) check_comptime_for_global_shadowing(id flat.NodeId, node
 }
 
 fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.Node) {
+	tc.comptime_for_body_depth++
+	defer {
+		tc.comptime_for_body_depth--
+	}
 	parts := node.value.split('|')
 	if parts.len != 2 || parts[0].len == 0 || node.children_count == 0 {
 		return
