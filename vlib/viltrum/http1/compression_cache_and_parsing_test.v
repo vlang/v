@@ -852,12 +852,28 @@ fn test_malformed_request_lines_are_400() {
 	assert parse_status('OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n') == 0
 }
 
+const host_header = 'GET / HTTP/1.1\r\nHost: '
+
 fn test_host_values() {
-	for v in ['', 'user@x', 'x/path', 'a, b', 'a b', 'x?y', 'x#y'] {
-		assert parse_status('GET / HTTP/1.1\r\nHost: ${v}\r\n\r\n') == 400, v
+	for raw in [
+		host_header + '\r\n\r\n',
+		host_header + 'user@x\r\n\r\n',
+		host_header + 'x/path\r\n\r\n',
+		host_header + 'a, b\r\n\r\n',
+		host_header + 'a b\r\n\r\n',
+		host_header + 'x?y\r\n\r\n',
+		host_header + 'x#y\r\n\r\n',
+	]! {
+		assert parse_status(raw) == 400, raw
 	}
-	for v in ['localhost', 'localhost:8080', '127.0.0.1:1', '[::1]:8443', 'xn--d1a.example'] {
-		assert parse_status('GET / HTTP/1.1\r\nHost: ${v}\r\n\r\n') == 0, v
+	for raw in [
+		host_header + 'localhost\r\n\r\n',
+		host_header + 'localhost:8080\r\n\r\n',
+		host_header + '127.0.0.1:1\r\n\r\n',
+		host_header + '[::1]:8443\r\n\r\n',
+		host_header + 'xn--d1a.example\r\n\r\n',
+	]! {
+		assert parse_status(raw) == 0, raw
 	}
 }
 
@@ -978,7 +994,7 @@ fn test_frame_fast_resumes_with_the_same_head() {
 	mut f := Frame{}
 	mut h := Head{}
 	for i in 0 .. buf.len {
-		assert frame_fast(buf[..i], mut f, mut h, Limits{})! == -1
+		assert frame_fast(view(buf, 0, i), mut f, mut h, Limits{})! == -1
 	}
 	assert f.head_end == buf.len - 2
 	assert h.content_length == 2
@@ -1083,25 +1099,26 @@ fn test_chunk_errors_carry_status() {
 	]! {
 		assert status_of(raw) == 400, raw
 	}
-	for body in [
-		'5\r\nhelloX0\r\n\r\n',
-		'5\nhello\r\n0\r\n\r\n',
-		'5 x\r\nhello\r\n0\r\n\r\n',
-		'0\r\nBad Trailer\r\n\r\n',
-		'5 \r\nhello\r\n0\r\n\r\n',
-		'5;\r\nhello\r\n0\r\n\r\n',
-		'5;a=\r\nhello\r\n0\r\n\r\n',
-		'5;a b\r\nhello\r\n0\r\n\r\n',
-		'5;a@b\r\nhello\r\n0\r\n\r\n',
-		'5;a="x\r\nhello\r\n0\r\n\r\n',
-		'5;a;\r\nhello\r\n0\r\n\r\n',
-	] {
-		assert status_of(chunked_post_head + body) == 400, body
+	for raw in [
+		chunked_post_head + '5\r\nhelloX0\r\n\r\n',
+		chunked_post_head + '5\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5 x\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '0\r\nBad Trailer\r\n\r\n',
+		chunked_post_head + '5 \r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;a=\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;a b\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;a@b\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;a="x\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;a;\r\nhello\r\n0\r\n\r\n',
+	]! {
+		assert status_of(raw) == 400, raw
 	}
-	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffff\r\n') == 413
-	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: ' + 'a'.repeat(9000) + '\r\n\r\n') == 431
-	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5;' + 'e'.repeat(5000)) == 400
-	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5;' + 'e'.repeat(5000) + '\r\nhello\r\n0\r\n\r\n') == 400
+	assert status_of(chunked_post_head + 'ffffff\r\n') == 413
+	assert status_of(chunked_post_head + '0\r\nX: ' + 'a'.repeat(9000) + '\r\n\r\n') == 431
+	extension := chunked_post_head + '5;' + 'e'.repeat(5000)
+	assert status_of(extension) == 400
+	assert status_of(extension + '\r\nhello\r\n0\r\n\r\n') == 400
 }
 
 // The body and trailer caps add up over chunks and trailer lines that are each under
@@ -1132,14 +1149,22 @@ fn check_chunk_cap(msg string, want int) {
 // A body of 1-byte chunks is too large once its framing passes 16 KiB and outweighs its
 // data; small chunks with real data in them are not.
 fn test_tiny_chunks_are_refused() {
-	head := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
-	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + '1\r\na\r\n'.repeat(4000)) == 413
-	assert frame_all('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + '1\r\na\r\n'.repeat(2000) + '0\r\n\r\n')! > 0
-	// 16-byte chunks: 6 bytes of framing each, under the data
-	body := '10\r\n' + 'x'.repeat(16) + '\r\n'
-	msg := head + body.repeat(30000) + '0\r\n\r\n'
+	tiny := '1\r\na\r\n'.repeat(2000)
+	first := chunked_post_head + tiny
+	assert status_of(first + tiny) == 413
+	assert frame_all(first + '0\r\n\r\n')! > 0
+	// 16-byte chunks: 6 bytes of framing each, under the data.
+	// Append 30,000 chunks in batches without a second full-size body.
+	batch := '10\r\nxxxxxxxxxxxxxxxx\r\n'.repeat(100)
+	end := '0\r\n\r\n'
+	mut msg := []u8{cap: chunked_post_head.len + batch.len * 300 + end.len}
+	append_str(mut msg, chunked_post_head)
+	for _ in 0 .. 300 {
+		append_str(mut msg, batch)
+	}
+	append_str(mut msg, end)
 	mut f := Frame{}
-	assert frame(request_bytes(msg), mut f, Limits{ max_body_bytes: 1 << 20 })! == msg.len
+	assert frame(msg, mut f, Limits{ max_body_bytes: 1 << 20 })! == msg.len
 }
 
 fn test_expect_continue_is_flagged_once_head_is_complete() {
