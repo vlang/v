@@ -3496,14 +3496,16 @@ fn make_cache() map[string]Slot {
 	mut local := Item{
 		value: 7
 	}
-	cache["entry"].item = &local
+	// The entry was inserted above. Exercise a direct selector write to its pointer field.
+	unsafe { cache["entry"].item = &local }
 	local.value = 9
 	return cache
 }
 
 fn main() {
 	cache := make_cache()
-	println(int_str(cache["entry"].item.value))
+	slot := cache["entry"] or { panic("missing entry") }
+	println(int_str(slot.item.value))
 }
 ', '9'},
 	])
