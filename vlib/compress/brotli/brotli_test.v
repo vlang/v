@@ -193,7 +193,7 @@ fn test_module_cache_objects_ignore_program_units() ! {
 	assert module_cache_test_objects(root) != objects
 }
 
-fn test_web_imports_retain_the_module_cache() ! {
+fn test_brotli_and_web_imports_retain_the_module_cache() ! {
 	$if !linux && !macos {
 		return
 	}
@@ -201,14 +201,15 @@ fn test_web_imports_retain_the_module_cache() ! {
 	root := os.join_path(os.vtmp_dir(), 'brotli_web_cache_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	// The web modules share most of their dependencies. Keep a fresh cache for
-	// this test, then reuse it across the independent import programs.
+	// Start with a cold Brotli build. The web programs can then reuse its dependencies
+	// while each still has to cache its own imported module.
 	cache := os.join_path(root, 'cache')
 	environment := {
 		'VFLAGS':         ''
 		'V3CACHE':        cache
 		'V3_CACHE_TRACE': '1'
 	}
+	check_brotli_unpoison_helper_cache(root, compiler, environment)!
 	for module_name, type_name in {
 		'net.http':      'http.Request'
 		'net.websocket': 'websocket.Client'
@@ -238,28 +239,16 @@ fn test_web_imports_retain_the_module_cache() ! {
 	}
 }
 
-fn test_brotli_unpoison_helper_survives_module_cache() ! {
-	$if !linux && !macos {
-		return
-	}
-	compiler := module_cache_test_compiler() or { return }
-	root := os.join_path(os.vtmp_dir(), 'brotli_noop_cache_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+fn check_brotli_unpoison_helper_cache(root string, compiler string, environment map[string]string) ! {
 	source := os.join_path(root, 'main.v')
 	program := os.join_path(root, 'main')
-	cache := os.join_path(root, 'cache')
+	cache := environment['V3CACHE']
 	program_source := 'import compress.brotli\n' +
 		'fn main() {\n' +
 		'\tencoded := brotli.compress([]u8{}, brotli.CompressParams{}) or { panic(err) }\n' +
 		'\t_ := brotli.decompress(encoded, brotli.DecompressParams{}) or { panic(err) }\n' +
 		'}\n'
 	os.write_file(source, program_source)!
-	environment := {
-		'VFLAGS':         ''
-		'V3CACHE':        cache
-		'V3_CACHE_TRACE': '1'
-	}
 	mut cached_objects := []string{}
 	for build in 0 .. 2 {
 		result := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-o', program, source], @VEXEROOT, environment)
