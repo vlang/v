@@ -1322,13 +1322,17 @@ fn test_reset_streams_keep_counting_until_due() {
 	assert r[601].body_text() == '3'
 }
 
+const h2_warmup_requests = 200
+
 // Each request is a read-only slice of the batch, with its own stream ID.
-fn requests(mut cl Client, path string, id u32, n int, window bool) [][]u8 {
+fn requests(path string, window bool) [][]u8 {
+	n := h2_warmup_requests + 5000
+	mut cl := Client{}
 	mut out := [][]u8{cap: n}
 	update_len := if window { http2.frame_header_len + 4 } else { 0 }
 	mut batch := []u8{cap: request_headers_capacity(n) + n * update_len}
 	for k in 0 .. n {
-		sid := id + u32(2 * k)
+		sid := u32(1 + 2 * k)
 		start := batch.len
 		// The first GET indexes the fields. The second and later GETs use the same indices.
 		if k < 2 {
@@ -1351,37 +1355,33 @@ fn test_h2_allocates_nothing() {
 		big := path.starts_with('/big')
 		mut w := new_worker(h2_router(), Options{}, 0)
 		mut c := open(mut w, [])
-		mut cl := Client{}
 		feed_window_update(mut w, mut c, 0, 0x7fff0000)
 		take(mut w, mut c)
-		warm := requests(mut cl, path, 1, 200, big)
-		reqs := requests(mut cl, path, 401, 5000, big)
+		reqs := requests(path, big)
 		mut before := u64(0)
-		for k, b in [warm, reqs] {
-			if k == 1 {
+		for k, req in reqs {
+			if k == h2_warmup_requests {
 				before = http1.allocated_bytes()
 			}
-			for req in b {
-				unsafe { c.rbuf.push_many(req.data, req.len) }
-				// as Loop.drain: past h2_pump_max of output the rest of rbuf waits a round
+			unsafe { c.rbuf.push_many(req.data, req.len) }
+			// as Loop.drain: past h2_pump_max of output the rest of rbuf waits a round
+			for {
+				w.process(mut c)
 				for {
-					w.process(mut c)
-					for {
-						unsafe {
-							c.wbuf.len = 0
-						}
-						if !w.h2_pump(mut c) {
-							break
-						}
+					unsafe {
+						c.wbuf.len = 0
 					}
-					if c.rbuf.len == 0 {
+					if !w.h2_pump(mut c) {
 						break
 					}
 				}
-				if big {
-					// the window update came after the HEADERS: the held rest goes now
-					assert c.h2.open == 0
+				if c.rbuf.len == 0 {
+					break
 				}
+			}
+			if big {
+				// the window update came after the HEADERS: the held rest goes now
+				assert c.h2.open == 0
 			}
 		}
 		assert http1.allocated_bytes() - before == 0, '${path} allocates'
@@ -1392,22 +1392,18 @@ fn test_h2_allocates_nothing() {
 fn test_h2_deferred_allocates_nothing() {
 	mut w := new_worker(h2_router(), Options{}, 0)
 	mut c := open(mut w, [])
-	mut cl := Client{}
-	warm := requests(mut cl, '/defer', 1, 200, false)
-	reqs := requests(mut cl, '/defer', 401, 5000, false)
+	reqs := requests('/defer', false)
 	mut before := u64(0)
-	for k, b in [warm, reqs] {
-		if k == 1 {
+	for k, req in reqs {
+		if k == h2_warmup_requests {
 			before = http1.allocated_bytes()
 		}
-		for req in b {
-			unsafe { c.rbuf.push_many(req.data, req.len) }
-			w.process(mut c)
-			t := w.timers.pop()
-			assert w.h2_resume(mut c, t.stream)
-			unsafe {
-				c.wbuf.len = 0
-			}
+		unsafe { c.rbuf.push_many(req.data, req.len) }
+		w.process(mut c)
+		t := w.timers.pop()
+		assert w.h2_resume(mut c, t.stream)
+		unsafe {
+			c.wbuf.len = 0
 		}
 	}
 	assert http1.allocated_bytes() - before == 0
