@@ -4904,6 +4904,77 @@ fn main() {
 	assert inner.output.contains('thread handle `t` outlives borrowed local `y`; call `t.wait()` first'), inner.output
 }
 
+fn test_ownership_unwaited_spawn_handle_is_rejected() {
+	v_bin := ownership_compiler
+	fail := run_ownership_check(v_bin, 'spawn_handle_never_waited', '
+fn work() int {
+	return 7
+}
+
+fn main() {
+	{
+		t := spawn work()
+	}
+	println(1)
+}
+')
+	assert fail.exit_code != 0
+	assert fail.output.contains('thread handle `t` is never waited; call `t.wait()` or pass it on'), fail.output
+
+	discarded := run_ownership_check(v_bin, 'spawn_handle_explicitly_discarded', '
+fn work() int {
+	return 7
+}
+
+fn main() {
+	t := spawn work()
+	_ = t
+	println(1)
+}
+')
+	assert discarded.exit_code != 0
+	assert discarded.output.contains('thread handle `t` is never waited; call `t.wait()` or pass it on'), discarded.output
+
+	waited := run_ownership_check(v_bin, 'spawn_handle_waited', '
+fn work() int {
+	return 7
+}
+
+fn main() {
+	t := spawn work()
+	println(t.wait())
+}
+')
+	assert waited.exit_code == 0, waited.output
+
+	deferred := run_ownership_check(v_bin, 'spawn_handle_waited_in_defer', '
+fn work() int {
+	return 7
+}
+
+fn main() {
+	t := spawn work()
+	defer {
+		println(t.wait())
+	}
+	println(1)
+}
+')
+	assert deferred.exit_code == 0, deferred.output
+
+	discarded_spawn := run_ownership_check(v_bin, 'spawn_handle_not_bound', '
+fn work() int {
+	return 7
+}
+
+fn main() {
+	_ := spawn work()
+	println(1)
+}
+')
+	assert discarded_spawn.exit_code == 0, discarded_spawn.output
+}
+
 fn test_borrowed_cloneable_field_interface_cast_is_cloned() {
 	v_bin := ownership_compiler
 	// The clone-or-reject rule for an interface cast applies to the concrete source
