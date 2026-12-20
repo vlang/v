@@ -755,7 +755,7 @@ fn test_held_output_is_bounded() {
 	}
 	assert c.h2.held == big_body.len && c.h2.sending == 1
 	// a reset gives its share back
-	feed(mut w, mut c, rst(1))
+	feed_reset(mut w, mut c, 1)
 	assert c.h2.held == 0 && c.h2.sending == 0
 }
 
@@ -1073,7 +1073,7 @@ fn test_stream_limit() {
 	assert r.len == 1 && r[u32(2 * h2_max_streams + 1)].reset == http2.err_refused_stream
 	assert c.h2.open == h2_max_streams
 	// a reset frees one
-	feed(mut w, mut c, rst(1))
+	feed_reset(mut w, mut c, 1)
 	assert c.h2.open == h2_max_streams - 1
 }
 
@@ -1268,7 +1268,7 @@ fn test_reset_streams_keep_counting_until_due() {
 	// once the timers are due the connection takes requests again
 	assert fire(mut w, mut c) == 0
 	assert c.h2.orphans == 0
-	feed(mut w, mut c, cl.get(601, '/baseline2?a=1&b=2'))
+	cl.feed_get(mut w, mut c, 601, '/baseline2?a=1&b=2')
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[601].body_text() == '3'
 }
@@ -1447,8 +1447,9 @@ fn ticks(mut w Worker, mut c Conn) []u8 {
 
 const cancel_payload = [u8(0), 0, 0, 8] // CANCEL
 
-fn rst(id u32) []u8 {
-	return frame(http2.frame_rst_stream, 0, id, cancel_payload)
+fn feed_reset(mut w Worker, mut c Conn, stream u32) {
+	append_frame(mut c.rbuf, http2.frame_rst_stream, 0, stream, cancel_payload)
+	process_pending(mut w, mut c)
 }
 
 // An SSE stream over HTTP/2: the head without END_STREAM, each event as its own DATA
@@ -1490,7 +1491,7 @@ fn test_h2_streams_share_the_connection() {
 	assert !r[1].ended && !r[3].ended && !r[7].ended && r[3].body.len == 0
 	assert c.h2.streaming == 3 && c.h2.open == 3
 	// a request after them is not held up either
-	feed(mut w, mut c, cl.get(9, '/baseline2?a=2&b=2'))
+	cl.feed_get(mut w, mut c, 9, '/baseline2?a=2&b=2')
 	assert cl.responses(parse(flow(mut w, mut c)))[9].body_text() == '4'
 	r2 := cl.responses(parse(ticks(mut w, mut c)))
 	assert r2[1].ended && r2[1].body_text() == 'event: tick\ndata: x\n\n'
@@ -1537,9 +1538,9 @@ fn test_h2_stream_ended_at_once_and_head() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	closed := h2_counts.closed
-	feed(mut w, mut c, cl.get(1, '/now'))
-	feed(mut w, mut c, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
-		3, cl.block([':method: HEAD', ':scheme: http', ':path: /sse', ':authority: x'])))
+	cl.feed_get(mut w, mut c, 1, '/now')
+	feed_headers(mut w, mut c, 3, cl.block([':method: HEAD', ':scheme: http', ':path: /sse',
+		':authority: x']))
 	r := cl.responses(parse(flow(mut w, mut c)))
 	assert r[1].body_text() == 'all' && r[1].ended
 	assert r[3].status == '200' && r[3].ended && r[3].body.len == 0
@@ -1652,7 +1653,7 @@ fn test_h2_heartbeat() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	feed(mut w, mut c, cl.get(1, '/sub'))
+	cl.feed_get(mut w, mut c, 1, '/sub')
 	flow(mut w, mut c)
 	last := c.h2.streams[c.h2.find(1)].st_last
 	assert !w.h2_heartbeats(mut c, last + 14000)
@@ -1729,9 +1730,9 @@ fn test_bodies_at_once_are_bounded() {
 	assert r.len == 1 && r[u32(2 * fit + 1)].reset == http2.err_refused_stream
 	assert c.h2.bodies == fit && c.h2.open == fit
 	// a GET beside them is served, and a reset body makes room for one more
-	feed(mut w, mut c, cl.get(u32(2 * fit + 3), '/baseline2'))
+	cl.feed_get(mut w, mut c, u32(2 * fit + 3), '/baseline2')
 	assert cl.responses(parse(take(mut w, mut c)))[u32(2 * fit + 3)].status == '200'
-	feed(mut w, mut c, rst(1))
+	feed_reset(mut w, mut c, 1)
 	assert c.h2.bodies == fit - 1
 	b.clear()
 	cl.append_echo(mut b, u32(2 * fit + 5), '')
@@ -1786,7 +1787,7 @@ fn test_flood_counts_every_idle_frame() {
 		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 		mut c := open(mut w, [])
 		mut cl := Client{}
-		feed(mut w, mut c, cl.get(1, '/baseline2')) // stream 1 is closed from here on
+		cl.feed_get(mut w, mut c, 1, '/baseline2') // stream 1 is closed from here on
 		assert cl.responses(parse(take(mut w, mut c)))[1].status == '200', name
 		b := f.repeat(h2_flood + 1)
 		feed(mut w, mut c, b)
