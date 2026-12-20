@@ -15,6 +15,8 @@ struct StructField {
 	type_text    string
 	module_name  string
 	enum_name    string
+	// An opaque field with a default value is never a nested record.
+	has_default bool
 }
 
 // RecordLeaf is one stored component of a record value: a scalar or fixed
@@ -103,7 +105,7 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		if name in g.interfaces { continue }
 		mut resolved := fields.clone()
 		for key, field in fields {
-			if field.typ != .opaque || field.type_text == '' { continue }
+			if field.typ != .opaque || field.type_text == '' || field.has_default { continue }
 			record := qualified_function(field.module_name, field.type_text)
 			if record in g.structs && record !in g.interfaces && record != name {
 				resolved[key] = StructField{
@@ -252,9 +254,10 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 		}
 		if !typ.is_integer() && typ != .boolean {
 			fields[field.value] = StructField{
-				typ:       .opaque
-				is_mut:    flags.contains('m')
-				type_text: if field.children_count == 0 { field.typ_text() } else { '' }
+				typ:         .opaque
+				is_mut:      flags.contains('m')
+				type_text:   field.typ_text()
+				has_default: field.children_count != 0
 			}
 			continue
 		}
