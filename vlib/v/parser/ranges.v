@@ -20,6 +20,7 @@ struct RangeFile {
 mut:
 	bounds    map[string]string
 	fields    map[string]string
+	records   map[string][]flat.NodeId
 	functions map[string]flat.Node
 }
 
@@ -107,13 +108,11 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 		if !p.prefs.is_fmt { p.checked_operand(n, 0, name, file.bounds[name], false) }
 		return name
 	}
-	if n.kind == .struct_init {
-		for field_id in p.a.children_of(n) {
-			field := *p.a.node(field_id)
-			if field.kind != .field_init || field.children_count != 1 { continue }
-			name := file.fields[n.value_text() + '.' + field.value] or { continue }
-			if name in file.bounds { p.checked_operand(field, 0, name, file.bounds[name], true) }
-		}
+	if n.kind == .field_decl && n.children_count == 1 && n.typ_text() in file.bounds {
+		p.checked_operand(n, 0, n.typ_text(), file.bounds[n.typ_text()], true)
+	}
+	if n.kind in [.struct_init, .assoc] {
+		p.check_range_record(n, file)
 		return n.value_text()
 	}
 	if n.kind == .selector && types.len == 1 {
@@ -231,10 +230,41 @@ fn (mut p Parser) check_range_patterns(n flat.Node, bounds string) {
 	}
 }
 
+fn (mut p Parser) check_range_record(n flat.Node, file &RangeFile) {
+	record := n.value_text()
+	fields := file.records[record] or { return }
+	mut provided := map[string]bool{}
+	for i in 0 .. n.children_count {
+		field := *p.a.child_node(n, i)
+		if field.kind != .field_init || field.children_count != 1 { continue }
+		key := if field.value == '' && i < fields.len {
+			p.a.node(fields[i]).value
+		} else {
+			field.value
+		}
+		name := file.fields[record + '.' + key] or { continue }
+		bounds := file.bounds[name] or { continue }
+		provided[key] = true
+		p.checked_operand(field, 0, name, bounds, true)
+	}
+	// Record updates inherit omitted values from the original instance.
+	if n.kind == .assoc { return }
+	for id in fields {
+		field := p.a.node(id)
+		if field.children_count != 0 || provided[field.value] { continue }
+		name := file.fields[record + '.' + field.value]
+		bounds := file.bounds[name] or { continue }
+		if bounds.all_before('..').int() > 0 || bounds.all_after('..').int() < 0 {
+			p.module_error('implicit zero for ${record}.${field.value} outside ${name} range ${bounds}', n.pos)
+		}
+	}
+}
+
 fn (p &Parser) collect_range_fields(decl flat.Node, prefix string, mut file RangeFile) {
 	for child in p.a.children_of(decl) {
 		field := p.a.node(child)
 		if field.kind == .field_decl {
+			file.records[prefix + decl.value] << child
 			file.fields[prefix + decl.value + '.' + field.value] = prefix + field.typ_text()
 		}
 	}

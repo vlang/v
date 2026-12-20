@@ -37,12 +37,15 @@ Removing the precondition from `narrow` lets the solver find a counterexample.
 Use `pub type Percent = int in 0..100` to export the range. With `import units as u`,
 use `u.Percent(n)` for a checked conversion and `u.Percent.max` for the upper bound.
 The compiler checks explicit conversions, direct arguments, returns, reassignment
-of locals initialized by a conversion and explicit named fields of record literals.
+of locals initialized by a conversion and direct record fields. Both named and positional
+record literals check field values. An omitted range field needs a declared default
+if zero falls outside its bounds. Record updates inherit omitted fields from the base
+and check replacement values.
 It also checks named range parameters at entry so calls through function variables
 cannot supply an out-of-range value unnoticed.
 
 Use `p = Percent(int(p) + 1)` for updates. Compound assignments and increments on
-these locals are rejected. Implicit zero values, container elements and writes through
+these locals are rejected. Other implicit zero values, container elements and writes through
 references can bypass checks. Check the verifier's coverage for indirect calls.
 
 ## Specify a function

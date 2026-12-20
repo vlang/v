@@ -148,6 +148,13 @@ pub fn (mut p Parser) lower_imported_features() {
 		if scope.functions.len == 0 && scope.enums.len == 0 && ranges.bounds.len == 0 && predicates.len == 0 {
 			continue
 		}
+		if ranges.bounds.len != 0 {
+			// A local record can use an imported range under this file's alias.
+			for id in p.a.children_of(file) {
+				decl := p.a.node(id)
+				if decl.kind == .struct_decl { p.collect_range_fields(*decl, '', mut ranges) }
+			}
+		}
 		for i in 0 .. file.children_count {
 			id := p.a.child(file, i)
 			if scope.functions.len != 0 || scope.enums.len != 0 {

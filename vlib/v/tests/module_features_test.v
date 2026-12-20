@@ -121,7 +121,10 @@ pub fn move(x int, y Percent) int { return x + int(y) }
 '
 	main := 'module main
 import units as u
+struct Gauge { level u.Percent }
 fn main() {
+ g := Gauge{level: 10}
+ assert int(g.level) == 10
  a := u.Span{lo:1,hi:3}
  p := u.Percent(50)
  assert u.move(y:p,x:a.hi) == 53
@@ -138,6 +141,7 @@ fn main() {
 	ok := os.exec([@VEXE, 'run', dir])
 	assert ok.exit_code == 0, ok.output
 	for source, message in {
+		main.replace('level: 10', 'level: 101'):     'outside u.Percent range'
 		main.replace('y:p', 'y:101'):                'outside u.Percent range'
 		main.replace('Percent(50)', 'Percent(101)'): 'outside u.Percent range'
 		main.replace('y:p', 'y:int(101)'):           'outside integer range'
@@ -182,5 +186,33 @@ fn main(){
 		os.write_file(path, bad)!
 		result := os.exec([@VEXE, 'run', path])
 		assert result.exit_code != 0 && result.output.contains(reason), result.output
+	}
+}
+
+fn test_range_record_initialization() ! {
+	dir := os.join_path(os.vtmp_dir(), 'range_record_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'main.v')
+	source := 'type Slot = int in 1..8
+struct Row {
+ label int
+ slot Slot
+}
+fn main() {
+ a := Row{9, 2}
+ b := Row{...a, label: 10}
+ assert int(b.slot) == 2
+}'
+	for valid in [source, source.replace('slot Slot', 'slot Slot = 2').replace('9, 2', '')] {
+		os.write_file(path, valid)!
+		ok := os.exec([@VEXE, 'run', path])
+		assert ok.exit_code == 0, ok.output
+	}
+	for bad in [source.replace('9, 2', 'label: 9'), source.replace('9, 2', '9, 11'),
+		source.replace('label: 10', 'slot: 11'), source.replace('slot Slot', 'slot Slot = 11')] {
+		os.write_file(path, bad)!
+		result := os.exec([@VEXE, '-check', path])
+		assert result.exit_code != 0 && result.output.contains('outside Slot range'), result.output
 	}
 }
