@@ -170,7 +170,8 @@ fn (mut p Parser) associate_args(call flat.Node, decl flat.Node, scope &Associat
 	if params.len == 1 && params[0] != p.a.child_node(call, 1).value { return }
 	// A short struct argument can follow omitted option parameters. Preserve
 	// field syntax even when a field shares the final parameter's name.
-	if optional_prefix {
+	// Let the checker diagnose required positional arguments before a short struct.
+	if optional_prefix || p.a.child_node(call, 1).value !in params {
 		if record := scope.records[prefix + trailing] {
 			first := p.a.child_node(call, 1).value
 			for child in p.a.children_of(record) {
