@@ -26337,6 +26337,8 @@ fn wasm_supported_struct(tc &types.TypeChecker, type_id u32) bool {
 	if shape.has(.option_type) || shape.has(.result_type) {
 		inner := flat.source_type_syntax(name_id).raw_base()
 		if inner == 0 { return false }
+		// A void payload carries no value: `!void` is the SSA struct `{ok, err}`.
+		if inner == flat.source_type_void { return true }
 		if inner in [flat.source_type_id('int'), flat.source_type_id('i8'), flat.source_type_id('i16'),
 			flat.source_type_id('i32'), flat.source_type_id('i64'), flat.source_type_id('u8'),
 			flat.source_type_id('u16'), flat.source_type_id('u32'), flat.source_type_id('u64'),
