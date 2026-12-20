@@ -166,6 +166,9 @@ mut:
 	// Set while translating an abstract call into `builtin`, which is trusted
 	// not to write string bytes.
 	unseen_builtin bool
+	// Type parameters of the generic function being checked, which never
+	// name a type.
+	current_generics []string
 	// Counts the writes and calls translated so far.
 	memory_writes  int
 	snapshots      map[string]Value
@@ -385,6 +388,9 @@ fn (g &Generator) node_source(node &flat.Node) (string, string) {
 }
 
 fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
+	if g.current_generics.len > 0 && type_names(name).any(it in g.current_generics) {
+		return g.failure(node, 'type parameters are not modeled')
+	}
 	return match name {
 		'bool' { Scalar.boolean }
 		'f32' { Scalar.float32 }

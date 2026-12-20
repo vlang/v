@@ -23,7 +23,10 @@ struct ReturnBinding {
 }
 
 struct Function {
-	template_name   string
+	template_name string
+	// The type parameters of a generic function checked once with every
+	// type parameter unmodeled; calls to it are not translated.
+	generic_names   []string
 	measure         string
 	return_mode     string
 	return_bindings []ReturnBinding
@@ -55,10 +58,21 @@ fn (g &Generator) mentions_receiver(id flat.NodeId, name string) bool {
 }
 
 fn (g &Generator) collect_function(id flat.NodeId) !Function {
+	return g.collect_function_mode(id, false) or {
+		generics := g.a.node(id).generic_params()
+		if generics.len == 0 { return err }
+		// A generic function outside the scalar instantiation scheme is
+		// checked once for every instantiation, with each type parameter
+		// unmodeled.
+		g.collect_function_mode(id, true) or { return err }
+	}
+}
+
+fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !Function {
 	node := g.a.node(id)
 	generics := node.generic_params()
-	template_name := generics[0] or { '' }
-	if generics.len > 1 || node.is_static_type_method() || node.is_mut {
+	template_name := if opaque_generics { '' } else { generics[0] or { '' } }
+	if (generics.len > 1 && !opaque_generics) || node.is_static_type_method() || node.is_mut {
 		return g.failure(node, 'unsupported function declaration')
 	}
 	mut parameters := []Parameter{}
@@ -86,6 +100,28 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 				}
 				parameter := if template_name != '' && child.typ_text() == template_name {
 					Parameter{ node: child_id, name: child.value, typ: .type_parameter }
+				} else if opaque_generics && type_names(child.typ_text()).any(it in generics) {
+					// Any type that mentions a type parameter is unmodeled; `[]T` is
+					// an array of unmodeled elements.
+					text := replace_type_names(child.typ_text().trim_left('&'), generics,
+						unresolved_type)
+					if text.starts_with('[]') && !text[2..].starts_with('[') {
+						Parameter{
+							node:         child_id
+							name:         child.value
+							typ:          .array
+							element_type: .opaque
+							fixed_length: -1
+							type_name:    text
+						}
+					} else {
+						Parameter{
+							node:      child_id
+							name:      child.value
+							typ:       .opaque
+							type_name: text
+						}
+					}
 				} else {
 					g.parameter(child_id) or {
 						// A value the body never reads or writes cannot affect its
@@ -189,11 +225,14 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	} else {
 		''
 	}
-	result_record := g.record_type(node, result_name)
+	generic_result := opaque_generics && type_names(result_name).any(it in generics)
+	result_record := if generic_result { '' } else { g.record_type(node, result_name) }
 	mut result_element := Scalar.void
 	mut result_fixed := -1
 	result_type := if template_name != '' && result_name[mode.len..] == template_name {
 		Scalar.type_parameter
+	} else if generic_result {
+		Scalar.opaque
 	} else if return_bindings.len > 0 {
 		// Named multiple returns are handled as independent scalar slots.
 		Scalar.void
@@ -238,6 +277,7 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		return g.failure(node, 'generic verification requires scalar parameters and a single scalar result without contracts')
 	}
 	return Function{
+		generic_names:   if opaque_generics { generics } else { []string{} }
 		template_name:   template_name
 		return_mode:     mode
 		node:            id
@@ -304,6 +344,10 @@ fn (g &Generator) function_dependencies(name string, mut dependencies []string) 
 }
 
 fn (mut g Generator) check_body(function Function) ! {
+	g.current_generics = function.generic_names
+	defer {
+		g.current_generics = []string{}
+	}
 	if function.file != '' {
 		g.file = function.file
 		g.source = g.sources[function.file]
@@ -531,6 +575,14 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		g.override_function(node, target)!
 	} else {
 		g.functions[target] or { return g.failure(node, 'unknown function `${target}`') }
+	}
+	if declaration.generic_names.len > 0 {
+		// The body was checked with unmodeled type parameters; a call uses the
+		// declared signature only.
+		if named || worker || concrete != .void || !g.can_abstract(target) {
+			return g.failure(node, 'calls to generic functions with unmodeled type parameters are unsupported')
+		}
+		return g.abstract_call(node, target, argument_ids, mut state)
 	}
 	function := if concrete == .void { declaration } else { declaration.specialize(concrete) }
 	if named != (function.return_bindings.len > 0) {

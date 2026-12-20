@@ -64,7 +64,17 @@ fn (mut g Generator) function(function Function) ! {
 	}
 	types := g.generic_types[function.name]
 	if types.len == 0 {
-		return g.failure(g.a.node(function.node), 'generic function has no explicit scalar instantiations')
+		// Without scalar instantiations, check the body once with the type
+		// parameter unmodeled, which covers every instantiation.
+		opaque := g.collect_function_mode(function.node, true) or {
+			return g.failure(g.a.node(function.node), 'generic function has no explicit scalar instantiations')
+		}
+		g.function(Function{
+			...opaque
+			name: function.name
+			file: function.file
+		})!
+		return
 	}
 	mut writes := false
 	mut unseen := false

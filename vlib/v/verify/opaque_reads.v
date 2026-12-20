@@ -575,8 +575,11 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	decl_id := g.struct_nodes[type_name.all_before('[')] or {
 		return g.failure(node, 'unsupported struct literal')
 	}
-	_ = decl_id
-	if g.type_runs_code(g.modules[file], node.value_text(), 0) {
+	mut initialized := map[string]bool{}
+	for id in g.a.children_of(node) {
+		initialized[g.a.node(id).value] = true
+	}
+	if g.literal_runs_code(decl_id, g.modules[file], node.value_text(), initialized) {
 		return g.failure(node, 'a struct literal with computed defaults is unsupported')
 	}
 	for id in g.a.children_of(node) {
@@ -619,7 +622,12 @@ fn replace_type_names(text string, from []string, to string) string {
 // resolves import aliases: in a file with `import foo as bar`, `bar.Node` is
 // `foo.Node`. An alias with different meanings across the module's files makes
 // the type unresolvable.
-fn (g &Generator) type_name_in(module_name string, text string) string {
+fn (g &Generator) type_name_in(module_name string, raw string) string {
+	text := if g.current_generics.len > 0 {
+		replace_type_names(raw, g.current_generics, unresolved_type)
+	} else {
+		raw
+	}
 	mut aliases := map[string]string{}
 	for file, imports in g.file_imports {
 		if g.modules[file] != module_name { continue }
@@ -831,4 +839,68 @@ fn (mut g Generator) c_global_comparison(node &flat.Node, mut state State) ?Valu
 	// C compares in the constant's own type, which can be wider, unsigned or
 	// floating point, so the result is unknown.
 	return g.fresh_scalar(g.source_text(node), .boolean)
+}
+
+// literal_runs_code reports whether a literal of the struct declared at
+// `decl_id`, spelled `text` such as `Node[T]`, runs code to create the
+// defaults of the fields it leaves out. Type arguments replace the struct's
+// type parameters in the omitted fields' types.
+fn (g &Generator) literal_runs_code(decl_id flat.NodeId, module_name string, text string, initialized map[string]bool) bool {
+	decl := g.a.node(decl_id)
+	decl_file, _ := g.node_source(decl)
+	decl_module := g.modules[decl_file]
+	params := decl.generic_params()
+	mut args := []string{}
+	if params.len > 0 {
+		if !text.contains('[') { return true }
+		args = split_type_arguments(text.all_after('[').all_before_last(']'))
+		if args.len != params.len { return true }
+	}
+	for field_id in g.a.children_of(decl) {
+		field := g.a.node(field_id)
+		if field.kind != .field_decl || initialized[field.value] { continue }
+		for child in g.a.children_of(field) {
+			if !g.is_plain_default(child) { return true }
+		}
+		mut field_type := field.typ_text()
+		if params.len > 0 {
+			// Unique placeholders keep one argument from being replaced again.
+			for i, param in params {
+				field_type = replace_type_names(field_type, [param], '__arg${i}__')
+			}
+			mut generic_arg := false
+			for i, arg in args {
+				if field_type.contains('__arg${i}__') {
+					field_type = field_type.replace('__arg${i}__', arg)
+					generic_arg = true
+				}
+			}
+			// The argument is spelled in the literal's module.
+			if generic_arg {
+				if g.type_runs_code(module_name, field_type, 1) { return true }
+				continue
+			}
+		}
+		if g.type_runs_code(decl_module, field_type, 1) { return true }
+	}
+	return false
+}
+
+// split_type_arguments splits `int, map[K]V` at its top-level commas.
+fn split_type_arguments(text string) []string {
+	mut parts := []string{}
+	mut depth := 0
+	mut start := 0
+	for i, c in text {
+		if c == `[` {
+			depth++
+		} else if c == `]` {
+			depth--
+		} else if c == `,` && depth == 0 {
+			parts << text[start..i].trim_space()
+			start = i + 1
+		}
+	}
+	parts << text[start..].trim_space()
+	return parts
 }

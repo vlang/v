@@ -58,7 +58,7 @@ fn test_cross_module_specializations_ignore_unreachable_calls() ! {
 	source := 'module client
 		import helpers as h
 		fn usage(x int) { assert h.identity[int](x) == x }
-		fn blocked[A, B](a A, b B) { h.unused() }'
+		fn blocked[A, B](_ A, b B) { h.unused() }'
 	library := 'module helpers
 		pub fn identity[T](x T) T { assert x == x; return x }
 		pub fn unused() { assert identity[f64](1.0) == 1.0 }'
@@ -115,10 +115,8 @@ fn check() {
 
 fn test_unsupported_specializations_and_interfaces_are_rejected() {
 	for source in [
-		generic_choice,
 		generic_choice + '\nfn f() { assert choose(1, 2, true) == 1 }',
 		generic_choice + '\nfn f() { assert choose[int](true, false, true) }',
-		'fn f[T, U](a T, b U) T { return a }',
 		'fn f[T](x T) T { return f[T](x) }',
 		'interface Getter { get() int }\nfn f(x Getter) int { return x.get() }',
 		'interface Named { mut: name int }\nfn f() { assert true }',
@@ -190,4 +188,25 @@ fn test_specializations_interfaces_and_float_proofs() ! {
 			assert failed, source
 		}
 	}
+}
+
+fn test_generic_functions_with_unmodeled_type_parameters_are_checked_once() ! {
+	program := generate_partial('generic_once.v', 'fn first[T, U](a T, b U) T {
+	return a
+}
+fn count[T](items []T) int {
+	mut n := 0
+	for _ in items {
+		n++
+	}
+	assert n == items.len
+	return n
+}
+type T = u8
+fn wide[T](x T) T {
+	return x
+}
+', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.any(it.function_name == 'count' && it.description.starts_with('assertion'))
 }

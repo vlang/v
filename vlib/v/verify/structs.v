@@ -282,6 +282,9 @@ fn (g &Generator) record_type(node &flat.Node, name string) string {
 // type_key_at qualifies a type name spelled at `node`: `Foo` in module `m` is
 // `m.Foo`, and `alias.Foo` uses the module the file imports as `alias`.
 fn (g &Generator) type_key_at(node &flat.Node, name string) string {
+	if g.current_generics.len > 0 && type_names(name).any(it in g.current_generics) {
+		return unresolved_type
+	}
 	file, _ := g.node_source(node)
 	if name.contains('.') {
 		prefix := name.all_before_last('.')
