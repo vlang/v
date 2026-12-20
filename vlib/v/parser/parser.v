@@ -2445,9 +2445,10 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		if contract_ids.any(p.a.node(it).value == 'modifies') {
 			if ret_type != 'void' || is_c_decl || generic_params.len > 0 || contract_ids.any(p.a.node(it).value !in [
 				'modifies',
+				'requires',
 				'ensures',
 			]) {
-				p.record_diagnostic('modifies supports void functions with postconditions', name_pos)
+				p.record_diagnostic('modifies supports void functions with preconditions and postconditions', name_pos)
 			}
 		} else {
 			p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
@@ -2546,7 +2547,11 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	mut body_ids := []flat.NodeId{}
 	mut framed := []flat.NodeId{}
 	if contract_ids.any(p.a.node(it).value == 'modifies') && (!p.prefs.is_fmt || p.prefs.preserve_fn_contracts) {
-		framed = p.lower_frame_checks(contract_ids)
+		if !p.prefs.preserve_fn_contracts {
+			requirements := contract_ids.filter(p.a.node(it).value == 'requires')
+			framed << p.lower_fn_contracts(requirements, named_returns)
+		}
+		framed << p.lower_frame_checks(contract_ids)
 	} else if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
 		body_ids << p.lower_fn_contracts(contract_ids, named_returns)
 	}
@@ -2635,7 +2640,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	if contract_ids.len > 0 { p.check_write_frame(contract_ids, param_ids, body_ids) }
 	if framed.len > 0 {
 		body_ids.insert(0, framed)
-		contract_ids.clear()
+		// The verifier needs the entry conditions at call sites. The lowered
+		// defer checks the postconditions against snapshots in the body.
+		contract_ids = contract_ids.filter(p.a.node(it).value == 'requires')
 	}
 
 	start := p.add_children(param_ids)

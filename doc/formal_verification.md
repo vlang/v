@@ -136,8 +136,9 @@ binding. Conditions may read parameters and, in postconditions, `result`. Builti
 lengths, indexing, slicing, comparisons, membership, and scalar operators are supported.
 The checker rejects overloaded operators and custom indexing, including implicit calls inside
 aggregate equality. Function calls, interpolation, globals, compile-time execution, and mutation
-remain unsupported until they can be checked by an effect analysis. Methods, generics, unnamed
-multiple returns, default parameters, pointers, and option/result signatures are unsupported.
+remain unsupported until they can be checked by an effect analysis. Methods require a void
+return and a `modifies` clause. Generics, unnamed multiple returns, default parameters,
+pointers, and option/result signatures are unsupported.
 The plain `@[inline]` attribute is accepted; other attributes on contracted functions are rejected.
 The static verifier's subset is narrower than the runtime contract language.
 
@@ -671,7 +672,8 @@ of the same shape after the call; such calls are never expanded. A function is s
 `mut` parameter can share memory with another `mut`, reference, array or interface parameter:
 a struct with a field or nested struct of the other's type, a reference to a scalar of an
 array or field, or arrays of the same element type. Parameters whose types rule out sharing
-are checked. Functions with `mut` parameters cannot have contracts. A range loop over `.len`
+are checked. Void functions with a `modifies` clause can check preconditions and
+postconditions on mutable record parameters. A range loop over `.len`
 of an array is skipped when its body can change that array's length, and a loop over an
 array's elements reads them again on every iteration, also for a mutable array that the body
 writes or reassigns, as V does. `for x in [a, b]` loops over the literal, and `for x in f()`
@@ -1206,6 +1208,10 @@ before running deferred blocks. Deferred assertions and safety checks precede po
 Unsupported constructs are still checked at registration on an unreachable path. Nested-scope
 and conditional `defer`, `defer(fn)`, deferred result access, and control transfers from deferred
 blocks are not modeled. This does not prove unwinding behavior on panic.
+
+A void method can combine `requires c.value < 10`, `modifies c.value` and
+`ensures c.value == old(c.value) + 1`. The runtime checks the precondition before
+the method body. The verifier assumes it at entry and checks it at direct calls.
 
 Use `decreases n` to select an integer parameter for the recursive descent proof.
 Without this clause, the verifier uses the first integer parameter.
