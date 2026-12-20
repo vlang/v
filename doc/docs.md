@@ -1398,9 +1398,11 @@ To use a format specifier, follow this pattern:
   runtime widths, wrap an `int` expression in parentheses, for example `${name:(width)}`.
 - precision: an integer value preceded by a `.` will guarantee that many digits after the decimal
   point without any insignificant trailing zeros. If displaying insignificant zero's is desired,
-  append a `f` specifier to the precision value (see examples below). Applies only to float
-  variables and is ignored for integer variables. Runtime precisions use the same parenthesized
-  form, for example `${value:(width).(precision)f}`.
+  append an `f` specifier to the precision value (see examples below). Precision applies only to
+  floats. An integer with an inferred conversion ignores the width and padding as well when a
+  precision is given (`${5:5.2}` is `5`); only zero padding with a `.0` precision is kept, so
+  `${5:02.0}` is `05`. Explicit integer conversions such as `d` reject precision.
+  Runtime precisions use the same parenthesized form, for example `${value:(width).(precision)f}`.
   Negative zero keeps its sign when formatted, including when trailing zeros are omitted.
 - type: `f` and `F` specify the input is a float and should be rendered as such, `e` and `E` specify
   the input is a float and should be rendered as an exponent (partially broken), `g` and `G` specify
@@ -1768,6 +1770,11 @@ Use `<< ...array` to explicitly append the array's elements. For an interface ar
 converts each element separately. `array.insert(index, ...values)` and
 `array.prepend(...values)` also convert each source element to the destination element type.
 
+The display representation of a string array wraps each element in single quotes.
+Quotes in the elements stay verbatim, so arrays with different element boundaries
+can produce identical display strings. Compare the arrays directly for equality
+and use a serialization format when the element boundaries must be recoverable.
+
 #### Array Fields
 
 There are two fields that control the "size" of an array:
@@ -2011,6 +2018,11 @@ processed in filter/map methods.
 User-defined struct methods named `map` keep their declared return type, including when chained.
 Additionally, `.any()` and `.all()` can be used to conveniently test
 for elements that satisfy a condition.
+
+Predicate evaluation can depend on the backend. The default C backend evaluates
+each element's predicate. With `-b fastc`, `.any()` stops at the first match and
+`.all()` stops at the first rejection. Use predicates without side effects for
+consistent behavior across backends.
 
 ```v
 nums := [1, 2, 3]
@@ -3346,6 +3358,10 @@ When iterating a reference to a map (`for key, value in &m`), values with ordina
 are pointers to their entries. Assigning one to another variable preserves its reference to the
 same entry. If the map element is already a pointer or an optional, the loop value keeps that
 element type instead.
+
+On the C backend, a mutable optional loop value obtained through a local map
+reference is a copy. Assigning to the loop value updates the copy. Iterate over
+the map value itself to replace the stored option.
 A pointer to a nested array or map remains a reference container when iterated again,
 including through parentheses or a closure capture.
 Fixed-array map values also refer to their entry storage, so changes through the reference update
@@ -3642,6 +3658,12 @@ need to defer a statement to execute right at the function end (like the above),
 if you are inside an inner scope (deep inside an `if` or `for`).
 
 For these more rare cases, you can use: `defer(fn) {}` instead of just `defer {}`.
+
+When a loop reaches a `defer(fn)` block several times, it runs that block once per
+registration at function exit. Registrations of one block run together, in reverse
+source order of the blocks. Each execution reads its bindings at function exit.
+For example, registering an `a` block and then a `b` block on each of two loop
+iterations runs the blocks in the order `b, b, a, a`.
 
 #### Recovering from panics
 
@@ -4750,6 +4772,9 @@ or result interface; the conversion is applied once.
 Returning a stored pointer field returns that pointer value. It does not borrow the storage of
 the containing struct, unlike taking the address of one of its fields.
 
+With the C backend's default memory management, a local struct whose implicit
+reference can escape through a returned call stays alive after its function returns.
+
 For a field declared as `letter ?rune`, `field := &token.letter` takes the address of the
 whole option. The pointer has type `&?rune` and remains valid when the field holds `none`.
 Use `if letter := *field { ... }` to read the payload. A guard on `field` itself is invalid
@@ -4794,6 +4819,10 @@ fn (foo &Foo) bar() {
 
 `foo` is still immutable and can't be changed. For that,
 `(mut foo Foo)` must be used.
+
+When a returned call borrows a constant struct through an implicit reference
+parameter of the same pointer type, it uses the constant's address. This is
+the same storage as when the caller uses an explicit `&`.
 
 When immutable reference parameters to structs are compared with `==` or `!=`,
 V compares their addresses, not their fields. Dereference the parameters explicitly
@@ -6971,6 +7000,11 @@ fn main() {
 	}
 }
 ```
+
+Sending a value through a channel can preserve references to its backing storage.
+For example, arrays nested in the sent value can still share elements with the
+sender. Synchronize later access to those elements or make independent copies
+before sending if both goroutines need to modify them.
 
 #### Buffered Channels
 
@@ -12827,10 +12861,13 @@ ARM64 floating-point comparisons with NaN return false for `==`, `<`, `<=`, `>` 
 and true for `!=`.
 ARM64 builds reject native source files included with `#include`, `#insert`, `#preinclude`, or
 `#postinclude`, because its linker cannot link those sources yet. Use the C backend for them.
-ARM64 resolves a fixed set of platform C constants. Other C constants produce an error;
-use the C backend when a header defines a constant the native backend does not support.
+ARM64 knows a fixed set of platform C constants. When producing a macOS ARM64 executable,
+it can ask the C toolchain for additional constants from the build's C includes and flags.
+Use the C backend if the native executable build still reports an unresolved C constant.
+Standalone ARM64 object output uses the known constants available to the native backend.
 The supported set includes the memory-order and pthread compatibility constants used by
 V's synchronization runtime.
+The supported signal and terminal constants also include `C.SIGSTOP` and `C.BRKINT`.
 The AMD64 backend is experimental. Calls without a native implementation fail compilation
 or linking rather than producing placeholder implementations.
 It requires a Linux AMD64 host. Passing or returning C structs and arrays by value is

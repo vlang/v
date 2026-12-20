@@ -644,11 +644,7 @@ fn (mut s Server) read_skill_resource(req Request, ctx Context, skill_uri string
 	}
 	if uri !in entry.paths {
 		return ProtocolError{
-			response_error: ResponseError{
-				code:    resource_not_found.code
-				message: 'Resource not found.'
-				data:    '{"uri":${json.encode(uri)}}'
-			}
+			response_error: resource_not_found_error(uri, ctx.protocol_version)
 			request_id:     req.id
 		}
 	}

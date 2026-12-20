@@ -4660,6 +4660,348 @@ fn main() {
 	}
 }
 
+fn test_borrowed_drop_field_value_receiver_is_rejected() {
+	v_bin := ownership_compiler
+	res := run_ownership_check(v_bin, 'borrowed_drop_value_receiver', '
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn measure(h &Holder) int {
+	return h.r.id()
+}
+
+fn main() {
+	h := Holder{}
+	println(measure(&h))
+}
+')
+	assert res.exit_code != 0
+	assert res.output.contains('cannot copy borrowed'), res.output
+}
+
+fn test_borrowed_cloneable_drop_field_value_receiver_is_cloned() {
+	v_bin := ownership_compiler
+	res := run_ownership_check(v_bin, 'borrowed_cloneable_drop_value_receiver', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (mut r Resource) drop() {
+	println("drop " + r.id.str())
+	unsafe { free(r.ptr) }
+}
+
+fn (r &Resource) clone() Resource {
+	return Resource{
+		id:  r.id + 100
+		ptr: unsafe { malloc(64) }
+	}
+}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn measure(h &Holder) int {
+	return h.r.id()
+}
+
+fn measure_mut(mut h Holder) int {
+	return h.r.id()
+}
+
+fn main() {
+	mut h := Holder{
+		r: Resource{
+			id:  7
+			ptr: unsafe { malloc(64) }
+		}
+	}
+	println(measure(&h))
+	println(measure_mut(mut h))
+	println("after")
+}
+')
+	assert res.exit_code == 0, res.output
+	run := os.exec([os.join_path(ownership_work_dir, 'borrowed_cloneable_drop_value_receiver', 'out')])
+	assert run.exit_code == 0, run.output
+	// Each call drops its own clone; the field is dropped once, with its holder.
+	assert run.output.trim_space() == 'drop 107\n107\ndrop 107\n107\nafter\ndrop 7', run.output
+}
+
+fn test_borrowed_drop_operator_operands_are_cloned_or_rejected() {
+	v_bin := ownership_compiler
+	// An overloaded operator lowers to a call whose by-value parameters are
+	// owned and dropped by the callee. A borrowed operand must not be a shallow
+	// copy of live storage.
+	reject := run_ownership_check(v_bin, 'borrowed_drop_operator_reject', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (a Resource) < (b Resource) bool {
+	return a.id < b.id
+}
+
+fn (mut r Resource) drop() {
+	unsafe { free(r.ptr) }
+}
+
+struct Holder {
+	r Resource
+}
+
+fn compare(a &Holder, b &Holder) bool {
+	return a.r < b.r
+}
+
+fn main() {
+	a := Holder{
+		r: Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	b := Holder{
+		r: Resource{id: 8, ptr: unsafe { malloc(128) }}
+	}
+	println(compare(&a, &b))
+}
+')
+	assert reject.exit_code != 0
+	assert reject.output.contains('cannot copy borrowed'), reject.output
+
+	// With a compatible clone() each operand owns an independent copy, so the
+	// operator and the original owners each drop their own storage once.
+	cloned := run_ownership_check(v_bin, 'borrowed_drop_operator_clone', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (r &Resource) clone() Resource {
+	return Resource{
+		id:  r.id
+		ptr: unsafe { malloc(64) }
+	}
+}
+
+fn (a Resource) < (b Resource) bool {
+	return a.id < b.id
+}
+
+fn (a Resource) == (b Resource) bool {
+	return a.id == b.id
+}
+
+fn (mut r Resource) drop() {
+	println("drop " + r.id.str())
+	unsafe { free(r.ptr) }
+}
+
+struct Holder {
+	r Resource
+}
+
+fn compare_lt(a &Holder, b &Holder) bool {
+	return a.r < b.r
+}
+
+fn compare_gt(a &Holder, b &Holder) bool {
+	return a.r > b.r
+}
+
+fn compare_eq(a &Holder, b &Holder) bool {
+	return a.r == b.r
+}
+
+fn main() {
+	a := Holder{
+		r: Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	b := Holder{
+		r: Resource{id: 8, ptr: unsafe { malloc(128) }}
+	}
+	println(compare_lt(&a, &b))
+	println(compare_gt(&a, &b))
+	println(compare_eq(&a, &b))
+	println("after")
+}
+')
+	assert cloned.exit_code == 0, cloned.output
+	run := os.exec([os.join_path(ownership_work_dir, 'borrowed_drop_operator_clone', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.contains('after'), run.output
+	// Two clones per comparison plus the two originals at scope exit.
+	assert run.output.split_into_lines().filter(it.starts_with('drop')).len == 8, run.output
+}
+
+fn test_borrowed_drop_string_interp_field_is_cloned_or_rejected() {
+	v_bin := ownership_compiler
+	// Interpolating a borrowed field calls its value-receiver str(), which owns
+	// and drops its parameter.
+	reject := run_ownership_check(v_bin, 'borrowed_drop_interp_reject', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (r Resource) str() string {
+	return "res" + r.id.str()
+}
+
+fn (mut r Resource) drop() {
+	unsafe { free(r.ptr) }
+}
+
+struct Holder {
+	r Resource
+}
+
+fn render(h &Holder) string {
+	return "\${h.r}"
+}
+
+fn main() {
+	h := Holder{
+		r: Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	println(render(&h))
+}
+')
+	assert reject.exit_code != 0
+	assert reject.output.contains('cannot copy borrowed'), reject.output
+
+	cloned := run_ownership_check(v_bin, 'borrowed_drop_interp_clone', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (r &Resource) clone() Resource {
+	return Resource{
+		id:  r.id
+		ptr: unsafe { malloc(64) }
+	}
+}
+
+fn (r Resource) str() string {
+	return "res" + r.id.str()
+}
+
+fn (mut r Resource) drop() {
+	println("drop " + r.id.str())
+	unsafe { free(r.ptr) }
+}
+
+struct Holder {
+	r Resource
+}
+
+fn render(h &Holder) string {
+	return "\${h.r}"
+}
+
+fn main() {
+	h := Holder{
+		r: Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	println(render(&h))
+	println("after")
+}
+')
+	assert cloned.exit_code == 0, cloned.output
+	run := os.exec([os.join_path(ownership_work_dir, 'borrowed_drop_interp_clone', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.contains('res7'), run.output
+	assert run.output.contains('after'), run.output
+	assert run.output.split_into_lines().filter(it.starts_with('drop')).len == 2, run.output
+}
+
+fn test_interface_value_receiver_drop_payload_is_rejected() {
+	v_bin := ownership_compiler
+	// The dispatcher passes a shallow copy of the boxed payload to a by-value
+	// method; with an explicit Drop both the callee and the box destroy it.
+	res := run_ownership_check(v_bin, 'interface_value_receiver_drop', '
+interface Runner {
+	id() int
+}
+
+struct Resource implements Runner, Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (mut r Resource) drop() {
+	unsafe { free(r.ptr) }
+}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+fn make() Runner {
+	return Resource{id: 7, ptr: unsafe { malloc(64) }}
+}
+
+fn main() {
+	r := make()
+	println(r.id())
+	println("after")
+}
+')
+	assert res.exit_code != 0
+	assert res.output.contains('declare the method with a reference receiver'), res.output
+
+	// A reference receiver dispatches through the box without copying it.
+	ok := run_ownership_check(v_bin, 'interface_reference_receiver_drop', '
+interface Runner {
+	id() int
+}
+
+struct Resource implements Runner, Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (mut r Resource) drop() {
+	unsafe { free(r.ptr) }
+}
+
+fn (r &Resource) id() int {
+	return r.id
+}
+
+fn make() Runner {
+	return Resource{id: 7, ptr: unsafe { malloc(64) }}
+}
+
+fn main() {
+	r := make()
+	println(r.id())
+	println("after")
+}
+')
+	assert ok.exit_code == 0, ok.output
+	run := os.exec([os.join_path(ownership_work_dir, 'interface_reference_receiver_drop', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '7\nafter', run.output
+}
+
 // A closure returned by a call owns its captured context, so the receiving local
 // must destroy it at scope exit like a local closure literal (issue 34584).
 fn test_returned_closure_destroys_owned_capture() {

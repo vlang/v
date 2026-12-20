@@ -1866,7 +1866,9 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 				continue
 			}
 		}
-		if converted := t.transform_mut_optional_pointer_address_call_arg(arg_id, param_type) {
+		if const_ref := t.transform_returned_struct_const_ref(id, arg_id, param_type) {
+			new_children << const_ref
+		} else if converted := t.transform_mut_optional_pointer_address_call_arg(arg_id, param_type) {
 			new_children << converted
 		} else if converted := t.transform_mut_optional_value_call_arg(arg_id, param_type) {
 			new_children << converted.value
@@ -3934,6 +3936,19 @@ fn (mut t Transformer) builtin_addr_expr(arg_id NodeId, arg_type_id u32) NodeId 
 		return t.make_prefix(.amp, t.stable_transformed_expr_for_reuse(arg_id, arg_type_id, 'addr'))
 	}
 	return t.make_prefix(.amp, arg_id)
+}
+
+// transform_returned_struct_const_ref takes the same address as an explicit &constant
+// when an implicit reference could be returned by the call.
+fn (mut t Transformer) transform_returned_struct_const_ref(call_id NodeId, arg_id NodeId, param_type u32) ?NodeId {
+	if !t.in_return_expr || !is_pointer_type(param_type) || isnil(t.tc) { return none }
+	const_type := t.raw_const_type_name_for_expr(arg_id) or { return none }
+	if !escape_type_is_struct_value(t.tc.parse_type(const_type)) { return none }
+	if t.normalize_type_alias(const_type) != t.normalize_type_alias(raw_base(param_type))
+		|| t.normalize_type_alias(t.node_type(call_id)) != t.normalize_type_alias(param_type) {
+		return none
+	}
+	return t.make_address(t.transform_expr(arg_id), param_type)
 }
 
 fn (mut t Transformer) transform_implicit_ref_arg(arg_id NodeId, param_type_id u32) ?NodeId {
@@ -16400,9 +16415,24 @@ fn (t &Transformer) resolved_call_uses_receiver_type(base_id NodeId, receiver_ty
 	return false
 }
 
-// receiver_base_for_resolved_method
-// supports helper handling in transform.
+// receiver_base_for_resolved_method lowers the receiver of a resolved method call. A
+// by-value receiver that the checker marked as a copy of borrowed storage (for example
+// `h.r.m()` through `h &Holder`) is cloned, because the callee owns and drops it.
 fn (mut t Transformer) receiver_base_for_resolved_method(base_id NodeId, method_name string, params []types.Type, receiver_param_type u32) NodeId {
+	base := t.receiver_base_for_resolved_method_value(base_id, method_name, params,
+		receiver_param_type)
+	if receiver_param_type == u32(0) || source_type_shape(receiver_param_type).has(.pointer) {
+		return base
+	}
+	if t.trim_pointer_type(t.node_type(base_id)) != t.trim_pointer_type(receiver_param_type) {
+		// An embedded receiver was already projected to the receiver type.
+		if !t.borrowed_projection_clone_required(base_id, receiver_param_type) { return base }
+		return t.make_compiler_default_borrowed_clone_value(base, receiver_param_type, true)
+	}
+	return t.clone_borrowed_projection(base_id, base, receiver_param_type)
+}
+
+fn (mut t Transformer) receiver_base_for_resolved_method_value(base_id NodeId, method_name string, params []types.Type, receiver_param_type u32) NodeId {
 	method_receiver_id := t.trim_pointer_type(source_type_id(owner_name_view(method_name)))
 	base_node := t.a.node(base_id)
 	if base_node.kind == .ident && base_node.value in t.heaped_amp_locals
