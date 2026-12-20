@@ -1089,6 +1089,17 @@ fn sframes(b []u8) []SFrame {
 	return out
 }
 
+fn count_sframes(b []u8) int {
+	mut count := 0
+	mut i := 0
+	for i < b.len {
+		_, next := read_sframe(b, i)
+		i = next
+		count++
+	}
+	return count
+}
+
 fn after_head(b []u8) []u8 {
 	s := http1.str_view(b, 0, b.len)
 	i := s.index('\r\n\r\n') or { return b }
@@ -1417,7 +1428,7 @@ fn test_backpressure_pauses_reading_frames() {
 	b := ctext('0123456789').repeat(20)
 	unsafe { c.rbuf.push_many(b.data, b.len) }
 	w.process(mut c)
-	first := sframes(c.wbuf).len
+	first := count_sframes(c.wbuf)
 	assert first > 0 && first < 20
 	mut total := first
 	for total < 20 {
@@ -1425,7 +1436,7 @@ fn test_backpressure_pauses_reading_frames() {
 			c.wbuf.len = 0
 		}
 		w.process(mut c)
-		total += sframes(c.wbuf).len
+		total += count_sframes(c.wbuf)
 	}
 	assert total == 20 && c.rbuf.len == 0
 }
@@ -1471,10 +1482,6 @@ fn joined(mut w Worker, fd int, mut conns []&Conn) &Conn {
 		c.wbuf.len = 0
 	}
 	return c
-}
-
-fn texts(c &Conn) []string {
-	return sframes(c.wbuf).map(it.data.bytestr())
 }
 
 fn clear_out(cs []&Conn) {
@@ -1525,19 +1532,20 @@ fn test_publish_subscribe_and_direct_send() {
 	feed_frame(mut w, mut a, http1.ws_text, true, 'pub:room:hello')
 	assert a.wbuf.len == 0 // nothing until the inbox is drained
 	touched := deliver_all(mut w, mut h, mut conns)
-	assert texts(b) == ['hello'] && texts(a).len == 0 && texts(c).len == 0
+	assert single_sframe(b.wbuf).text() == 'hello' && a.wbuf.len == 0 && c.wbuf.len == 0
 	assert touched.len == 1 && voidptr(touched[0]) == voidptr(b)
 	// from outside a callback every subscriber gets it, the publisher too
 	clear_out(clients)
 	h.post(http1.ws_post('room', http1.WsId{}, http1.WsId{}, http1.ws_binary, c'x', 1))
 	h.post(http1.ws_post('nobody', http1.WsId{}, http1.WsId{}, http1.ws_text, c'y', 1))
 	deliver_all(mut w, mut h, mut conns)
-	assert sframes(a.wbuf)[0].op == http1.ws_binary && texts(a) == ['x'] && texts(b) == ['x']
-	assert texts(c).len == 0
+	binary_frame := single_sframe(a.wbuf)
+	assert binary_frame.op == http1.ws_binary && binary_frame.text() == 'x' && single_sframe(b.wbuf).text() == 'x'
+	assert c.wbuf.len == 0
 	// direct send by id; a stale id (the connection was replaced) is dropped
 	clear_out(clients)
 	feed_frame(mut w, mut c, http1.ws_text, true, 'id')
-	parts := texts(c)[0].split(' ')
+	parts := single_sframe(c.wbuf).text().split(' ')
 	id := http1.WsId{
 		worker: parts[0].int()
 		fd:     parts[1].int()
@@ -1549,7 +1557,7 @@ fn test_publish_subscribe_and_direct_send() {
 	h.post(http1.ws_post('', http1.WsId{ fd: 5, gen: c.gen + 100 }, http1.WsId{}, http1.ws_text,
 		c'stale', 5))
 	deliver_all(mut w, mut h, mut conns)
-	assert texts(c) == ['dm']
+	assert single_sframe(c.wbuf).text() == 'dm'
 	// unsubscribe and close leave the topic, the last one out removes it
 	feed_frame(mut w, mut b, http1.ws_text, true, 'unsub:room')
 	assert topic_size(w, 'room') == 1 && b.subs.len == 0
