@@ -17,14 +17,21 @@ $if !native && (amd64 || arm64 || i386) {
 		state u32
 	}
 
-	$if !v_bare_no_startup && !i386 {
+	$if !v_bare_no_startup && !i386 ? {
 		fn C.v_freestanding_thread_cleanup()
+	}
+	$if i386 {
+		fn C.v_i386_thread_cleanup()
 	}
 
 	fn bare_thread_entry(argument u64) {
 		mut context := unsafe { &BareThreadContext(argument) }
 		context.result = context.start(context.arg)
-		$if !v_bare_no_startup && !i386 {
+		$if i386 {
+			$if !v_bare_no_startup ? {
+				C.v_i386_thread_cleanup()
+			}
+		} $else $if !v_bare_no_startup && !i386 ? {
 			C.v_freestanding_thread_cleanup()
 		}
 		for bare_load_u32(&context.state) == 0 {

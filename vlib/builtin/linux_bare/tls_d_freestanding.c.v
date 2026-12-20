@@ -305,8 +305,9 @@ $if !native && i386 {
 
 	// The thread pointer is the TCB, whose first word is its own address (the
 	// pthread self pointer). The TLS block (image plus linker padding) ends
-	// where the TCB begins.
-	const bare_i386_tcb_size = u32(16)
+	// where the TCB begins. After the self word come 64 pthread key slots,
+	// matching V_I386_KEY_COUNT in pthread_i386_abi.c.
+	const bare_i386_tcb_size = u32(264)
 	const bare_i386_user_desc_flags = u32(0x51) // seg_32bit | limit_in_pages | useable
 
 	@[noreturn]

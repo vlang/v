@@ -1,6 +1,8 @@
 module sync
 
-#flag @VEXEROOT/vlib/sync/thread_helper.o
+$if !(i386 && freestanding) {
+	#flag @VEXEROOT/vlib/sync/thread_helper.o
+}
 
 // The native helper converts pthread_key_t to/from the shared u64 key storage.
 // Do not redeclare pthread APIs with a key type that differs from the platform.

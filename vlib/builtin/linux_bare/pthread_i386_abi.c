@@ -394,3 +394,147 @@ int sem_destroy(sem_t *sem) {
     (void)sem;
     return 0;
 }
+
+// ---- thread identity and TLS keys ---------------------------------------
+
+// The TCB starts at %gs:0. Word 0 is the self pointer; words 1.. are the
+// pthread key slots. V reserves the same space in bare_i386_tcb_size.
+#define V_I386_KEY_COUNT 64
+
+static struct {
+    int used;
+    void (*destructor)(void *);
+} v_i386_keys[V_I386_KEY_COUNT];
+static int v_i386_key_lock;
+
+static void *v_i386_tcb(void) {
+    void *tcb;
+    __asm__ volatile ("movl %%gs:0, %0" : "=r" (tcb));
+    return tcb;
+}
+
+static void **v_i386_key_slot(unsigned int key) {
+    return &((void **)v_i386_tcb())[1 + key];
+}
+
+pthread_t pthread_self(void) {
+    return (pthread_t)v_i386_tcb();
+}
+
+int pthread_equal(pthread_t first, pthread_t second) {
+    return first == second;
+}
+
+int pthread_key_create(pthread_key_t *key, void (*destructor)(void *)) {
+    v_i386_mutex_lock(&v_i386_key_lock);
+    for (unsigned int i = 0; i < V_I386_KEY_COUNT; i++) {
+        if (!v_i386_keys[i].used) {
+            v_i386_keys[i].used = 1;
+            v_i386_keys[i].destructor = destructor;
+            *key = i;
+            v_i386_mutex_unlock(&v_i386_key_lock);
+            return 0;
+        }
+    }
+    v_i386_mutex_unlock(&v_i386_key_lock);
+    return EAGAIN;
+}
+
+int pthread_key_delete(pthread_key_t key) {
+    if (key >= V_I386_KEY_COUNT) {
+        return EINVAL;
+    }
+    v_i386_mutex_lock(&v_i386_key_lock);
+    int result = v_i386_keys[key].used ? 0 : EINVAL;
+    v_i386_keys[key].used = 0;
+    v_i386_keys[key].destructor = NULL;
+    v_i386_mutex_unlock(&v_i386_key_lock);
+    return result;
+}
+
+void *pthread_getspecific(pthread_key_t key) {
+    if (key >= V_I386_KEY_COUNT || !v_i386_keys[key].used) {
+        return NULL;
+    }
+    return *v_i386_key_slot(key);
+}
+
+int pthread_setspecific(pthread_key_t key, const void *value) {
+    if (key >= V_I386_KEY_COUNT || !v_i386_keys[key].used) {
+        return EINVAL;
+    }
+    *v_i386_key_slot(key) = (void *)value;
+    return 0;
+}
+
+// v_i386_thread_cleanup runs key destructors when a bare thread exits.
+void v_i386_thread_cleanup(void) {
+    for (int round = 0; round < 4; round++) {
+        int invoked = 0;
+        for (unsigned int i = 0; i < V_I386_KEY_COUNT; i++) {
+            void **slot = v_i386_key_slot(i);
+            void *value = *slot;
+            if (value == NULL) {
+                continue;
+            }
+            *slot = NULL;
+            void (*destructor)(void *) = v_i386_keys[i].destructor;
+            if (destructor != NULL) {
+                destructor(value);
+                invoked = 1;
+            }
+        }
+        if (!invoked) {
+            break;
+        }
+    }
+}
+
+int pthread_once(pthread_once_t *once, void (*initializer)(void)) {
+    int *word = (int *)once;
+    int value = __atomic_load_n(word, __ATOMIC_ACQUIRE);
+    if (value == 2) {
+        return 0;
+    }
+    if (value == 0
+        && __atomic_compare_exchange_n(word, &value, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+        initializer();
+        __atomic_store_n(word, 2, __ATOMIC_RELEASE);
+        v_i386_futex(word, 1, INT_MAX, NULL);
+        return 0;
+    }
+    while (__atomic_load_n(word, __ATOMIC_ACQUIRE) != 2) {
+        v_i386_futex(word, 0, 1, NULL);
+    }
+    return 0;
+}
+
+// The sync module's TLS wrapper: thread_helper.o is 64-bit only, so the i386
+// bare runtime supplies the same four entry points here.
+int v_sync_tls_create(void *storage) {
+    pthread_key_t key;
+    int result = pthread_key_create(&key, NULL);
+    if (result == 0) {
+        unsigned long long value = (unsigned long long)key;
+        memcpy(storage, &value, sizeof(value));
+    }
+    return result;
+}
+
+int v_sync_tls_delete(const void *storage) {
+    unsigned long long key;
+    memcpy(&key, storage, sizeof(key));
+    return pthread_key_delete((pthread_key_t)key);
+}
+
+int v_sync_tls_set(const void *storage, const void *value) {
+    unsigned long long key;
+    memcpy(&key, storage, sizeof(key));
+    return pthread_setspecific((pthread_key_t)key, value);
+}
+
+void *v_sync_tls_get(const void *storage) {
+    unsigned long long key;
+    memcpy(&key, storage, sizeof(key));
+    return pthread_getspecific((pthread_key_t)key);
+}
