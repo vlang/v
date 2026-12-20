@@ -69,6 +69,9 @@ fn delay(mut c http1.Ctx) {
 	c.after(int(ms), delay_done, u64(ms))
 }
 
+// Each worker keeps its own match state while sharing the read-only routes.
+const shared_http1_router = make_router()
+
 fn make_router() &router.Router {
 	mut r := &router.Router{}
 	r.add(.get, '/baseline11', [http1.Handler(baseline)]) or { panic(err) }
@@ -152,7 +155,7 @@ fn test_hot_path_allocates_nothing() {
 
 // Review Focus 1: a handler that never responds still produces a response.
 fn test_silent_handler_gets_500_and_close() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c,
 		'GET /silent HTTP/1.1\r\nHost: x\r\n\r\nGET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n')
@@ -163,7 +166,7 @@ fn test_silent_handler_gets_500_and_close() {
 }
 
 fn test_bad_request_mid_pipeline() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	ok := 'GET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n'
 	run(mut w, mut c, ok + ok + 'GET /pipeline HTTP/1.1\r\nHost : x\r\n\r\n' + ok)
@@ -174,7 +177,7 @@ fn test_bad_request_mid_pipeline() {
 }
 
 fn test_expect_continue_and_partial_requests() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c,
 		'POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n')
@@ -190,7 +193,7 @@ fn test_expect_continue_and_partial_requests() {
 }
 
 fn test_no_continue_for_http10() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c,
 		'POST /baseline11?a=1&b=2 HTTP/1.0\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n')
@@ -202,7 +205,7 @@ fn test_no_continue_for_http10() {
 }
 
 fn test_empty_lines_before_a_request_are_ignored() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	ok := 'GET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n'
 	// a CRLF after a POST body, and two before the next request
@@ -228,7 +231,7 @@ fn test_empty_lines_before_a_request_are_ignored() {
 }
 
 fn test_misses_and_missing_host() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c, 'GET /nope HTTP/1.1\r\nHost: x\r\n\r\n')
 	assert response_view(c).starts_with('HTTP/1.1 404 Not Found\r\n')
@@ -241,7 +244,7 @@ fn test_misses_and_missing_host() {
 }
 
 fn test_pipelining_pauses_at_max_pending() {
-	mut w := new_worker(make_router(), Options{
+	mut w := new_worker(shared_http1_router, Options{
 		send_date:   false
 		max_pending: 200
 	}, 0)
@@ -261,7 +264,7 @@ fn test_pipelining_pauses_at_max_pending() {
 }
 
 fn test_deferred_response_keeps_pipeline_order() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c,
 		'GET /delay/5 HTTP/1.1\r\nHost: x\r\n\r\nGET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n')
@@ -277,7 +280,7 @@ fn test_deferred_response_keeps_pipeline_order() {
 
 // Connection: close holds until the deferred response is written, then applies.
 fn test_deferred_response_with_close() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c, 'GET /rdelay/7 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
 	assert c.waiting && !c.close_after
@@ -287,7 +290,7 @@ fn test_deferred_response_with_close() {
 }
 
 fn test_deferred_zero_answers_at_once() {
-	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_http1_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c, 'GET /delay/0 HTTP/1.1\r\nHost: x\r\n\r\n')
 	assert !c.waiting && response_view(c).ends_with('\r\n\r\n0') && w.timers.a.len == 0
