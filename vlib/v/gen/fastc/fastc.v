@@ -1119,7 +1119,7 @@ struct FastcFunctionDeferBlock {
 
 struct FastcExpressionToken {
 	source               &FastcTokenSource = unsafe { nil }
-	unsafe_depth         int
+	unsafe_depth         i32
 	tok                  token.Token
 	chan_element_type    u32
 	option_value_type    u32
@@ -1717,7 +1717,7 @@ mut:
 	indent               int
 	in_main              bool
 	has_main             bool
-	unsafe_depth         int
+	unsafe_depth         i32
 	// Set while generating a `@[direct_array_access]` function body, so string
 	// and array indexing skip the bounds-checked runtime accessors.
 	direct_array_access         bool
