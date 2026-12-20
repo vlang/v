@@ -59,6 +59,7 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 			element_type: element
 			fixed_length: fixed_length
 			type_name:    g.type_name_in(g.modules[context_file], name)
+			alias_name:   if name != written { g.alias_key(node, written) } else { '' }
 		}
 	}
 	return Parameter{
@@ -89,6 +90,8 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		return Value{
 			typ:       .opaque
 			type_name: g.type_name_in(g.modules[file], node.typ_text())
+			pointer:   is_pointer_type(node.typ_text())
+			pointee:   scalar_pointee(node.typ_text())
 		}
 	}
 	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
@@ -124,6 +127,7 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		length:       length
 		fixed_length: parameter.fixed_length
 		type_name:    parameter.type_name
+		alias_name:   parameter.alias_name
 	}
 }
 
@@ -180,7 +184,36 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 			}
 		}
 	}
-	value := g.expression(g.a.child(node, 0), mut state)!
+	pointer := g.opaque_operand(g.a.child(node, 0), state) or { Value{} }
+	value := if pointer.typ == .opaque && pointer.pointee != '' {
+		pointer
+	} else {
+		g.expression(g.a.child(node, 0), mut state)!
+	}
+	if value.typ == .reference {
+		// `p[i]` of a `&u8` parameter reads memory around the target: any
+		// value of the target's type.
+		target := state.bindings[value.target] or {
+			return g.failure(node, 'reference target is out of scope')
+		}
+		if !target.value.typ.is_integer() || target.value.enum_name != '' {
+			return g.failure(node, 'indexing a reference requires an integer target')
+		}
+		index := g.expression(g.a.child(node, 1), mut state)!
+		if !index.typ.is_integer() {
+			return g.failure(node, 'an element index must be an integer')
+		}
+		return g.fresh_scalar(g.source_text(node), target.value.typ)
+	}
+	if value.typ == .opaque && value.pointee != '' {
+		// `p[i]` reads unmodeled memory in `unsafe` code: any value of the
+		// pointee type. V does not check the index.
+		index := g.expression(g.a.child(node, 1), mut state)!
+		if !index.typ.is_integer() {
+			return g.failure(node, 'an element index must be an integer')
+		}
+		return g.fresh_scalar(g.source_text(node), g.scalar(node, value.pointee)!)
+	}
 	if value.typ == .dictionary {
 		found := g.map_lookup(value, g.a.child(node, 1), mut state)!
 		return Value{ ...found, present: '' }

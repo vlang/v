@@ -81,6 +81,13 @@ fn listed_kinds(folder string) map[string]u8 {
 const walk_test_type_file = u8(8)
 const walk_test_type_link = u8(10)
 
+// A standalone walk must get the same directory stream bindings as the CLI,
+// even when the tool cache's C declarations are absent.
+fn test_walk_directory_stream_bindings() {
+	assert typeof(C.fdopendir(-1)).name == typeof(C.opendir(c'.')).name
+	assert typeof(C.readdir).name.contains('C.DIR')
+}
+
 // The listing of a folder says what each entry is, and the walk carries that with the path.
 fn test_walk_enter_adds_the_entries_with_what_the_listing_says_they_are() {
 	folder := walk_kinds_tree('walk_enter_kinds')!

@@ -21,6 +21,8 @@ pub const C.SYS_getrandom int
 
 fn C.getentropy(buf voidptr, buflen uint) i32
 
+fn C.arc4random_buf(buf voidptr, n uint)
+
 fn C.v_crypto_getrandom(buf voidptr, n uint) i64
 
 const read_batch_size = 256
@@ -53,6 +55,11 @@ fn getrandom(bytes_needed int, buffer voidptr) int {
 		if C.getentropy(buffer, uint(bytes_needed)) != 0 {
 			return -1
 		}
+		return bytes_needed
+	} $else $if freebsd || netbsd || dragonfly {
+		// A portable Linux compiler snapshot also builds on these BSDs.
+		// Their libc fills the entire buffer, with no Linux syscall helper.
+		C.arc4random_buf(buffer, uint(bytes_needed))
 		return bytes_needed
 	} $else {
 		return int(C.v_crypto_getrandom(buffer, uint(bytes_needed)))

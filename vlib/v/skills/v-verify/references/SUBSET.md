@@ -181,6 +181,17 @@ fn positive(s string) bool {
 }
 ```
 
+A generic result `T` takes the type of the first non-literal scalar argument
+declared as `T`, so `math.abs(x)` below is an `f64` of unknown value.
+
+```v
+import math
+
+fn small(x f64) bool {
+	return math.abs(x) < 1.0
+}
+```
+
 ## Skipped, with reasons
 
 Check the diagnostics for each function and its callers. See the
@@ -227,3 +238,19 @@ selected solver. The command trusts the solver's result; it does not
 independently check a proof certificate.
 
 Check the number of obligations and skipped functions before reporting coverage.
+
+## Required module coverage
+
+With `@[verify: 'silver']` before the module declaration, a skipped function still gives
+exit 3 under `v verify --allow-skips`. Run verification on the whole module for CI.
+
+Under `--allow-skips`, Stone permits skipping a public function with a checked peer.
+Bronze requires public coverage. Gold requires postconditions on public functions returning
+values and Platinum also requires them on private functions returning values. For example,
+a function returning its integer parameter can specify `ensures result == n`.
+
+## Experimental struct predicates
+
+For a single-file scalar struct with `} invariant lo <= hi`, the verifier assumes the
+ordering on record parameters and checks it when constructing a record. Check coverage
+and look for a counterexample when the field values come from unrestricted inputs.

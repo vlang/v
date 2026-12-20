@@ -209,21 +209,26 @@ fn test_autofree_keeps_reassigned_map_returns_borrowed() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_reassigned_map_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		c_file := os.join_path(root, 'main.c')
-		gen := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', ...mode, '-o', c_file, source])
-		assert gen.exit_code == 0, '${mode}: ${gen.output}'
-		c_code := os.read_file(c_file)!
-		caller := c_code.all_after('main__use_reassigned(map* src) {').all_before('\n}\n')
-		for name in ['a', 'b', 'c', 'd', 'e', 'f'] {
-			assert !caller.contains('map__free(&(${name}))'), '${mode}: ${caller}'
+	// Check the summary both before and after the callee bodies are checked.
+	caller_source := autofree_reassigned_map_source.all_before('fn inserted(')
+	callees := autofree_reassigned_map_source[caller_source.len..]
+	for program in [autofree_reassigned_map_source, callees + caller_source] {
+		os.write_file(source, program)!
+		for mode in [['-no-parallel'], []string{}] {
+			c_file := os.join_path(root, 'main.c')
+			gen := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+				'-gc', 'none', ...mode, '-o', c_file, source])
+			assert gen.exit_code == 0, '${mode}: ${gen.output}'
+			c_code := os.read_file(c_file)!
+			caller := c_code.all_after('main__use_reassigned(map* src) {').all_before('\n}\n')
+			for name in ['a', 'b', 'c', 'd', 'e', 'f'] {
+				assert !caller.contains('map__free(&(${name}))'), '${mode}: ${caller}'
+			}
+			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+				'-gc', 'none', ...mode, 'run', source])
+			assert out.exit_code == 0, '${mode}: ${out.output}'
+			assert out.output.contains('ok'), '${mode}: ${out.output}'
 		}
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', ...mode, 'run', source])
-		assert out.exit_code == 0, '${mode}: ${out.output}'
-		assert out.output.contains('ok'), '${mode}: ${out.output}'
 	}
 }
 

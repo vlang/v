@@ -85,7 +85,8 @@ pub fn tool_specs_for(with_vls bool) []ToolSpec {
 // register_all registers every tool the workspace permits.
 pub fn register_all(mut server mcp.Server, ws &Workspace) ! {
 	mut registered := 0
-	for spec in tool_specs() {
+	specs := if ws.compact { [spec_check(), spec_stdlib_doc()] } else { tool_specs() }
+	for spec in specs {
 		if ws.read_only && !spec.read_only() {
 			continue
 		}

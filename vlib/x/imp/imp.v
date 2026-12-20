@@ -431,8 +431,20 @@ fn overlaps_any(path string, others []string) bool {
 	return others.any(paths_overlap(path, it))
 }
 
+// is_plain_name excludes directory references, separators and Windows drive prefixes.
+fn is_plain_name(path string) bool {
+	return path != '' && path != '.' && path != '..' && !path.contains_any(r'/\:')
+}
+
 // paths_overlap reports whether the paths are equal or one contains the other.
 fn paths_overlap(a string, b string) bool {
+	if a == b {
+		return true
+	}
+	// Distinct names in the same directory cannot contain one another.
+	if is_plain_name(a) && is_plain_name(b) {
+		return false
+	}
 	x, y := path_key(a), path_key(b)
 	return contains_path(x, y) || contains_path(y, x)
 }
@@ -811,8 +823,10 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	// checked here and not earlier: a required pre hook or a dependency may
 	// have just removed or rebuilt the outputs
 	digest := if f.check == .hash { c.digest(f) } else { '' }
-	skip := !os.exists(dirty_path(f, c.cache_dir)) && deps_state_available(f, c.cache_dir)
-		&& !all_inputs(f, c.cache_dir).any(pass.plans_input(it)) && !f.gives.any(pass.plans_input(it))
+	dirty := if f.check == .none { '' } else { dirty_path(f, c.cache_dir) }
+	skip := f.check != .none && !os.exists(dirty) && deps_state_available(f, c.cache_dir)
+		&& (pass.planned.len == 0 || (!all_inputs(f, c.cache_dir).any(pass.plans_input(it))
+			&& !f.gives.any(pass.plans_input(it))))
 		&& match f.check {
 			.mtime {
 				!f.flags.any(it.id in c.enabled) && mtime_can_skip(f, c.cache_dir) && c.identity_unchanged(f)
@@ -844,7 +858,7 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	}
 	println('>> ${f.display_name()}')
 	pass.ran++
-	c.run_body(f, digest) or {
+	c.run_body(f, digest, dirty) or {
 		pass.failed++
 		return err
 	}
@@ -852,7 +866,7 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 }
 
 // run_body includes the state changes so their failures count in the summary.
-fn (c &Context) run_body(f Flow, digest string) ! {
+fn (c &Context) run_body(f Flow, digest string, dirty string) ! {
 	stamps := if f.restat { snapshot_outputs(f.gives) } else { []OutputStamp{} }
 	// taken before the body, which may rewrite its own inputs
 	input_identity := if f.restat && f.check == .mtime && f.depfile == '' {
@@ -863,8 +877,8 @@ fn (c &Context) run_body(f Flow, digest string) ! {
 	if f.check != .none {
 		// marked first, so that a failed or interrupted run, which may have left
 		// newer or partial outputs, is never mistaken for a good one
-		os.mkdir_all(os.dir(dirty_path(f, c.cache_dir)))!
-		os.write_file(dirty_path(f, c.cache_dir), '')!
+		os.mkdir_all(os.dir(dirty))!
+		os.write_file(dirty, '')!
 		if f.restat {
 			os.rm(restat_path(f, c.cache_dir)) or {}
 		}
@@ -914,7 +928,7 @@ fn (c &Context) run_body(f Flow, digest string) ! {
 		os.write_file(identity_path(f, c.cache_dir), c.identity(f))!
 	}
 	if f.check != .none {
-		os.rm(dirty_path(f, c.cache_dir))!
+		os.rm(dirty)!
 	}
 }
 
@@ -1246,9 +1260,17 @@ fn excluded_keys(f Flow, cache_dir string) []string {
 // are sorted, so the order the flow declares its inputs in does not matter.
 fn input_lines(f Flow, cache_dir string) []string {
 	mut lines := []string{}
-	excluded := excluded_keys(f, cache_dir)
+	// Only directory walks need absolute paths to exclude outputs and state.
+	mut excluded := []string{}
 	for path in all_inputs(f, cache_dir) {
-		hash_path(path, path_key(path), excluded, mut lines)
+		if !is_real_dir(path) {
+			lines << file_input_line(path)
+			continue
+		}
+		if excluded.len == 0 {
+			excluded = excluded_keys(f, cache_dir)
+		}
+		hash_dir(path, path_key(path), excluded, mut lines)
 	}
 	lines.sort()
 	return lines
@@ -1275,23 +1297,26 @@ fn (c &Context) digest(f Flow) string {
 	return hash.sum64_string(lines.join('\n'), 0).hex_full()
 }
 
-// hash_path appends a line for `path`, and when it is a directory, for every
-// file, directory or link under it, to `lines`. `key` is the `path_key` of
-// `path`.
-fn hash_path(path string, key string, excluded []string, mut lines []string) {
-	if is_real_dir(path) {
-		lines << 'dir ${path}'
-		for entry in os.ls(path) or { []string{} } {
-			child_key := os.join_path(key, entry)
-			if child_key !in excluded {
-				hash_path(os.join_path(path, entry), child_key, excluded, mut lines)
-			}
+// file_input_line records a file or a link without following directory links.
+fn file_input_line(path string) string {
+	bytes := os.read_bytes(path) or { return 'other ${path}' }
+	return 'file ${path} ${hash.sum64(bytes, 0).hex_full()}'
+}
+
+// hash_dir records a directory and its non-excluded descendants.
+fn hash_dir(path string, key string, excluded []string, mut lines []string) {
+	lines << 'dir ${path}'
+	for entry in os.ls(path) or { []string{} } {
+		child_key := os.join_path(key, entry)
+		if child_key in excluded {
+			continue
 		}
-	} else if bytes := os.read_bytes(path) {
-		lines << 'file ${path} ${hash.sum64(bytes, 0).hex_full()}'
-	} else {
-		// a dangling link, or a link to a directory
-		lines << 'other ${path}'
+		child := os.join_path(path, entry)
+		if is_real_dir(child) {
+			hash_dir(child, child_key, excluded, mut lines)
+		} else {
+			lines << file_input_line(child)
+		}
 	}
 }
 

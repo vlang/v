@@ -1,7 +1,9 @@
 module main
 
+import context
 import gg
 import os
+import x.async as xasync
 
 fn main() {
 	if os.args.len != 2 {
@@ -12,6 +14,7 @@ fn main() {
 		'enumeration' { check_enumeration()! }
 		'event_callback' { check_event_callback()! }
 		'queued_events' { check_queued_events()! }
+		'async_post' { check_async_post()! }
 		else { panic('unknown mock consumer case: ${os.args[1]}') }
 	}
 }
@@ -218,4 +221,32 @@ fn check_queued_events() ! {
 
 	assert seen.created
 	assert seen.resized
+}
+
+fn check_async_post() ! {
+	mut app := gg.new_app(backend: .mock, queue_size: 2)!
+	created := chan gg.WindowId{cap: 1}
+	mut task := xasync.run[int](fn (mut ctx context.Context) !int {
+		_ = ctx
+		mut total := 0
+		for i in 0 .. 6 {
+			total += i
+		}
+		return total
+	})!
+	result := task.wait()!
+	assert result == 15
+	app.post(fn [created, result] (mut app gg.App) ! {
+		assert result == 15
+		win := app.create_window(title: 'Created from async result')!
+		created <- win
+	})!
+	assert app.drain_pending(1)! == 1
+	win := <-created
+	assert app.window_exists(win)
+	events := app.drain_events()!
+	assert events.len == 1
+	assert events[0].kind == .window_created
+	assert events[0].window == win
+	app.stop()!
 }
