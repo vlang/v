@@ -600,8 +600,10 @@ such as an element or field assignment, an append or an interpolation of a struc
 `str` method can run any code; each loop iteration starts over. Operator overloads, `in` on
 opaque arrays or maps of struct elements, reads of missing struct values and `str` methods
 run like abstract calls. A literal or `[]T{len: n}` is skipped when a default it creates, also
-inside nested, embedded or generic field types, can run code. Union fields, promoted
-fields of embedded structs and enum fields of opaque structs stay unread. Methods of opaque
+inside nested, embedded or generic field types, can run code. Union fields and promoted
+fields of embedded structs stay unread; an enum field is a fresh value of its backing type,
+which can lie outside the members, and an opaque field of an opaque value is opaque.
+Methods of opaque
 values and struct fields, such as `b.timer.stop()` or
 `m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh field values. So are
 methods of interface values and of enums. `has` and `all` of a `@[flag]` enum are exact, and
@@ -843,7 +845,11 @@ the next guard test. A separate goal, `loop exits within 8 iterations`, proves t
 is false after the last expansion, so the expansion covers every execution. A C-style loop
 `for init; condition; post {}` is expanded the same way: `init` runs once in the loop's
 scope and `post` runs after the body and after every `continue`. A `for {}` without a
-condition is expanded when its body can leave through `break` or `return`.
+condition is expanded when its body can leave through `break` or `return`. A range
+`for i in low .. high` evaluates `low` once. Like V, it reads a bound `high` that is a variable,
+a field chain such as `a.len`, or a cast or index of those again before every iteration, so a
+body that changes it changes the iteration count; any other bound, such as `n - 1` or a call,
+is evaluated once before the loop.
 
 ```v shared
 module properties

@@ -106,14 +106,18 @@ fn test_project_optional_ast_children_do_not_panic_or_certify_loops() ! {
 			assert check(goal, config)!.status != .proved
 		}
 	}
-	for source in [
-		'fn skipped(n int) int ensures result == 0 { mut end := n; for _ in 0 .. end { end -= 1 }; return min_int }',
-	] {
-		program := generate_partial('optional_children.v', source + '\nfn safe(value int) { if value > 0 { assert value > 0 } }', 64)!
-		assert program.functions == 1
-		assert program.skipped.len == 1
-		assert program.skipped[0].function_name == 'skipped'
-		assert program.obligations.len == 1
+	// A bound that the body changes is read again on every iteration; the
+	// function is checked, and its false postcondition is not proved.
+	changing := generate_partial('optional_children.v', 'fn changing(n int) int ensures result == 0 { mut end := n; for _ in 0 .. end { end -= 1 }; return min_int }', 64)!
+	if solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) {
+		config := SolverConfig{
+			kind:       .z3
+			executable: solver
+			timeout_ms: 5000
+		}
+		for goal in changing.obligations.filter(it.description.contains('postcondition')) {
+			assert check(goal, config)!.status != .proved
+		}
 	}
 }
 

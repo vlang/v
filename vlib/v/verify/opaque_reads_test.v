@@ -1732,3 +1732,38 @@ fn put(mut h Holder, i int) {
 ', 64)!
 	assert program.obligations.any(it.function_name == 'put' && it.description.contains('in bounds'))
 }
+
+fn test_enum_fields_and_chains_of_unmodeled_values() ! {
+	program := generate_partial('enum_fields.v', 'enum Kind {
+	mouse_down
+	mouse_up
+}
+struct Event[T] {
+	typ  Kind
+	data T
+}
+struct State {
+	inner Event[int]
+}
+fn is_down(e Event[int]) bool {
+	return e.typ == .mouse_down
+}
+fn kind_code(e Event[int]) int {
+	mut x := 0
+	match e.typ {
+		.mouse_down { x = 1 }
+		.mouse_up { x = 2 }
+	}
+	assert x != 0
+	return x
+}
+fn chain(s &State) bool {
+	inner := s.inner
+	return inner.typ == .mouse_up
+}
+', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	config := opaque_reads_config() or { return }
+	// An enum value read from memory can be outside its members.
+	assert statuses(program, 'kind_code', config)! == [Status.disproved]
+}

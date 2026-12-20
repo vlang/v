@@ -110,12 +110,15 @@ fn swap(mut a int, mut b int) { a, b = b, a }
 fn same(mut a []u8, b []u8) { a[0] = 1 }
 fn caller() { mut c := Counter{}; c.bump() }
 ', 64)!
-	assert program.functions == 4, program.skipped.str()
+	assert program.functions == 5, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'Counter.bump'
 		&& it.description.contains('c.n++'))
 	assert program.obligations.any(it.function_name == 'inc')
 	assert program.obligations.any(it.function_name == 'clear')
-	assert skip_reason(program, 'grow').contains('range bounds')
+	// V reads `buf.len` again on every iteration, so `grow` never stops: the
+	// expansion goal is generated and cannot hold.
+	assert program.obligations.any(it.function_name == 'grow'
+		&& it.description.starts_with('symbolic loop expansion is sufficient'))
 	assert skip_reason(program, 'swap').contains('alias')
 	assert skip_reason(program, 'same').contains('alias')
 	// The caller's `c` gets a fresh value after the call.
