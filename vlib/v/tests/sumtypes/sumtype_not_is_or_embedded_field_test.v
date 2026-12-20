@@ -104,6 +104,37 @@ fn test_or_rechecks_shared_field_after_indexed_sum_changes() {
 	assert items[0] is SecondValue
 }
 
+struct ItemBag {
+mut:
+	items []Item
+}
+
+fn (mut b ItemBag) retag() bool {
+	b.items[0] = SecondValue{ prefix: 41, value: 42 }
+	return false
+}
+
+fn (b &ItemBag) empty() bool {
+	return b.items.len == 0
+}
+
+fn test_or_rechecks_shared_field_after_mutating_method() {
+	mut bag := ItemBag{ items: [Item(FirstValue{ value: 1 })] }
+	if bag.items[0] !is FirstValue || bag.retag() || bag.items[0].value != 42 {
+		assert false
+	}
+	assert bag.items[0] is SecondValue
+}
+
+fn test_or_keeps_variant_after_read_only_and_unrelated_methods() {
+	bag := ItemBag{ items: [Item(SecondValue{ prefix: 7 })] }
+	mut other := ItemBag{ items: [Item(FirstValue{})] }
+	if bag.items[0] !is SecondValue || bag.empty() || other.retag() || bag.items[0].prefix != 7 {
+		assert false
+	}
+	assert other.items[0] is SecondValue
+}
+
 struct Node {
 	minimum int
 }

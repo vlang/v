@@ -2818,7 +2818,20 @@ fn (t &Transformer) or_operand_changes_subject(id NodeId, subject string) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind in [.fn_literal, .lambda_expr] { return false }
 	if node.is_mut && or_subject_depends_on(subject, t.expr_key(id)) { return true }
-	if node.kind == .assign {
+	if node.kind == .call && node.children_count > 0 && !isnil(t.tc) {
+		// A method can replace the tested value through its receiver
+		// without an explicit mut argument at the call site.
+		callee := t.first_child_node(node)
+		if is_selector(callee) {
+			receiver := t.first_child(callee)
+			if or_subject_depends_on(subject, t.expr_key(receiver)) {
+				name := t.tc.resolved_call_name(id) or {
+					t.resolve_receiver_method_name(receiver, callee.value_text())
+				}
+				if t.tc.mut_receiver_methods[name] { return true }
+			}
+		}
+	} else if node.kind == .assign {
 		for i in 0 .. t.multi_assign_lhs_count(node) {
 			if or_subject_depends_on(subject, t.expr_key(t.multi_assign_lhs_id(node, i))) {
 				return true
