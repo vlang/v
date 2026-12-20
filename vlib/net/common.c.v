@@ -126,10 +126,26 @@ $if is_coroutine ? {
 	// coroutines keep running while this wait is pending.
 	const coroutine_select_slice = time.millisecond
 
-	// select_cooperative polls readiness in slices, yielding to sibling
-	// coroutines between polls, until ready, the timeout elapses, or a fatal
-	// error occurs. A timeout of zero is a single poll.
+	// select_cooperative waits for readiness while sibling coroutines run,
+	// until ready, the timeout elapses, or a fatal error occurs. On Linux the
+	// epoll poller in the goroutine runtime parks this coroutine instead of
+	// polling; other platforms and non-coroutine callers keep the 1 ms slices.
+	// A timeout of zero is a single poll.
 	fn select_cooperative(handle int, test Select, timeout time.Duration) !bool {
+		$if linux {
+			if timeout != 0 && test != .except {
+				event := if test == .write {
+					goroutines.NetpollEvent.write
+				} else {
+					goroutines.NetpollEvent.read
+				}
+				match goroutines.netpoll_wait(handle, event, timeout) {
+					.ready { return true }
+					.timeout { return false }
+					.not_supported {}
+				}
+			}
+		}
 		infinite := timeout == infinite_timeout
 		deadline := if infinite || timeout <= 0 {
 			u64(0)

@@ -1,0 +1,299 @@
+// Copyright (c) 2026 Alexander Medvednikov. All rights reserved.
+// Use of this source code is governed by an MIT license
+// that can be found in the LICENSE file.
+//
+// Linux epoll-backed network poller for the coroutine scheduler.
+//
+// How a socket wait reaches this file:
+// - net.TcpConn.read_ptr/write_ptr call wait_for_read/wait_for_write.
+// - wait_for_common -> select_deadline -> net.select() in vlib/net/common.c.v.
+// - With -use-coroutines the driver also defines net_nonblocking_sockets, so
+//   net.select() sends local-scheduler callers to select_cooperative().
+// - select_cooperative() used to poll a 1 ms select slice. It now asks
+//   netpoll_wait() first, which parks the coroutine here and lets a dedicated
+//   poller thread wake it when epoll reports readiness.
+//
+// The park/unpark handoff reuses the channel pattern: the waiting coroutine
+// holds netpoll_state.mu across registration and gopark_unlock(), and the
+// scheduler releases that lock only after the context is saved. The poller
+// therefore cannot call goready() before the goroutine is parked.
+module goroutines
+
+import time
+
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+#include <errno.h>
+
+// max_netpoll_events is how many readiness events one epoll_wait returns.
+const max_netpoll_events = 64
+
+// max_netpoll_timeout_ms caps a single epoll_wait so a stale deadline cannot
+// overflow the C int argument.
+const max_netpoll_timeout_ms = 60_000
+
+@[typedef]
+union C.epoll_data_t {
+	fd  int
+	u32 u32
+	u64 u64
+}
+
+struct C.epoll_event {
+	events u32
+	data   C.epoll_data_t
+}
+
+fn C.epoll_create1(flags i32) i32
+
+fn C.epoll_ctl(epfd i32, op i32, fd i32, event &C.epoll_event) i32
+
+fn C.epoll_wait(epfd i32, events &C.epoll_event, maxevents i32, timeout i32) i32
+
+fn C.eventfd(initval u32, flags i32) i32
+
+// NetpollEvent is the socket readiness a netpoll wait is interested in.
+pub enum NetpollEvent {
+	read
+	write
+}
+
+// NetpollResult is the outcome of a netpoll wait.
+// not_supported means the caller should fall back to its own polling: it is
+// not a local coroutine, the fd is already being waited on, or epoll rejected it.
+pub enum NetpollResult {
+	ready
+	timeout
+	not_supported
+}
+
+// NetpollWaiter is one parked coroutine waiting for an fd.
+// The waiting coroutine owns the allocation and frees it after it resumes.
+struct NetpollWaiter {
+mut:
+	fd        int
+	g         &Goroutine = unsafe { nil }
+	deadline  u64 // monotonic ns, 0 means no deadline
+	ready     bool
+	timed_out bool
+}
+
+// NetpollState is the process-wide poller state. Only the poller thread
+// removes waiters; netpoll_wait appends under the same lock.
+struct NetpollState {
+mut:
+	mu      SpinLock
+	epfd    int = -1
+	wake_fd int = -1
+	started bool
+	failed  bool
+	waiters []&NetpollWaiter
+}
+
+__global netpoll_state = NetpollState{}
+
+// netpoll_wait parks the current coroutine until `fd` is ready for `event` or
+// until `timeout` elapses. A timeout of zero is not handled here: callers poll
+// once themselves. A negative timeout or time.infinite waits without a deadline.
+pub fn netpoll_wait(fd int, event NetpollEvent, timeout time.Duration) NetpollResult {
+	$if is_coroutine ? {
+		mp := get_current_m()
+		if fd >= 0 && timeout != 0 && mp != unsafe { nil } && mp.local && mp.curg != unsafe { nil } {
+			return netpoll_wait_linux(fd, event, timeout)
+		}
+	}
+	return .not_supported
+}
+
+fn netpoll_wait_linux(fd int, event NetpollEvent, timeout time.Duration) NetpollResult {
+	if !netpoll_ensure_started() {
+		return .not_supported
+	}
+	mut w := &NetpollWaiter{
+		fd: fd
+		g:  get_current_m().curg
+	}
+	if timeout > 0 && timeout != time.infinite {
+		w.deadline = time.sys_mono_now() + u64(timeout)
+	}
+
+	netpoll_state.mu.acquire()
+	for waiter in netpoll_state.waiters {
+		if waiter.fd == fd {
+			netpoll_state.mu.release()
+			unsafe { free(w) }
+			return .not_supported
+		}
+	}
+	mask := if event == .write { u32(C.EPOLLOUT) } else { u32(C.EPOLLIN) }
+	mut ev := C.epoll_event{
+		events: mask
+		data:   C.epoll_data_t{
+			fd: fd
+		}
+	}
+	if C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_ADD, fd, &ev) < 0 {
+		netpoll_state.mu.release()
+		unsafe { free(w) }
+		return .not_supported
+	}
+	netpoll_state.waiters << w
+	netpoll_notify()
+	// The scheduler releases netpoll_state.mu after saving this context, so a
+	// poller that acquires it afterwards sees a parked goroutine.
+	gopark_unlock('netpoll', &netpoll_state.mu)
+
+	result := if w.ready {
+		NetpollResult.ready
+	} else if w.timed_out {
+		NetpollResult.timeout
+	} else {
+		NetpollResult.not_supported
+	}
+	if result == .not_supported {
+		// gopark_unlock returned without parking; the waiter may still be listed.
+		netpoll_cancel(w)
+	}
+	unsafe { free(w) }
+	return result
+}
+
+// netpoll_cancel removes a waiter that never parked.
+fn netpoll_cancel(w &NetpollWaiter) {
+	netpoll_state.mu.acquire()
+	for i, waiter in netpoll_state.waiters {
+		if voidptr(waiter) == voidptr(w) {
+			netpoll_state.waiters.delete(i)
+			C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_DEL, w.fd, unsafe { nil })
+			break
+		}
+	}
+	netpoll_state.mu.release()
+}
+
+// netpoll_notify wakes the poller so it recomputes its timeout and fd set.
+fn netpoll_notify() {
+	one := u64(1)
+	C.write(netpoll_state.wake_fd, &one, sizeof(one))
+}
+
+// netpoll_ensure_started creates the epoll fd, the wake eventfd and the poller
+// thread on first use.
+fn netpoll_ensure_started() bool {
+	netpoll_state.mu.acquire()
+	if netpoll_state.started {
+		failed := netpoll_state.failed
+		netpoll_state.mu.release()
+		return !failed
+	}
+	netpoll_state.started = true
+	epfd := C.epoll_create1(C.EPOLL_CLOEXEC)
+	if epfd < 0 {
+		netpoll_state.failed = true
+		netpoll_state.mu.release()
+		return false
+	}
+	wake_fd := C.eventfd(0, C.EFD_CLOEXEC | C.EFD_NONBLOCK)
+	if wake_fd < 0 {
+		C.close(epfd)
+		netpoll_state.failed = true
+		netpoll_state.mu.release()
+		return false
+	}
+	mut ev := C.epoll_event{
+		events: u32(C.EPOLLIN)
+		data:   C.epoll_data_t{
+			fd: wake_fd
+		}
+	}
+	if C.epoll_ctl(epfd, C.EPOLL_CTL_ADD, wake_fd, &ev) < 0 {
+		C.close(wake_fd)
+		C.close(epfd)
+		netpoll_state.failed = true
+		netpoll_state.mu.release()
+		return false
+	}
+	netpoll_state.epfd = epfd
+	netpoll_state.wake_fd = wake_fd
+	netpoll_state.mu.release()
+	spawn netpoll_loop()
+	return true
+}
+
+// netpoll_loop is the dedicated poller thread. It owns all epoll_wait calls so
+// the scheduler thread never blocks in a syscall for a socket.
+fn netpoll_loop() {
+	mut events := [max_netpoll_events]C.epoll_event{}
+	for {
+		mut timeout_ms := i32(-1)
+		netpoll_state.mu.acquire()
+		mut nearest := u64(0)
+		for waiter in netpoll_state.waiters {
+			if waiter.deadline != 0 && (nearest == 0 || waiter.deadline < nearest) {
+				nearest = waiter.deadline
+			}
+		}
+		netpoll_state.mu.release()
+		if nearest != 0 {
+			now := time.sys_mono_now()
+			if nearest <= now {
+				timeout_ms = 0
+			} else {
+				ms := i64((nearest - now) / 1_000_000) + 1
+				timeout_ms = i32(if ms > max_netpoll_timeout_ms {
+					max_netpoll_timeout_ms
+				} else {
+					ms
+				})
+			}
+		}
+
+		mut count := C.epoll_wait(netpoll_state.epfd, &events[0], max_netpoll_events, timeout_ms)
+		if count < 0 {
+			if C.errno == C.EINTR {
+				continue
+			}
+			// Never spin on a permanent error; deadlines still expire below.
+			time.sleep(10 * time.millisecond)
+			count = 0
+		}
+		now := time.sys_mono_now()
+		netpoll_state.mu.acquire()
+		for i in 0 .. int(count) {
+			fd := unsafe { events[i].data.fd }
+			if fd == netpoll_state.wake_fd {
+				mut drained := u64(0)
+				C.read(netpoll_state.wake_fd, &drained, sizeof(drained))
+				continue
+			}
+			mut idx := -1
+			for j, waiter in netpoll_state.waiters {
+				if waiter.fd == fd {
+					idx = j
+					break
+				}
+			}
+			if idx >= 0 {
+				mut waiter := netpoll_state.waiters[idx]
+				netpoll_state.waiters.delete(idx)
+				C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_DEL, fd, unsafe { nil })
+				waiter.ready = true
+				goready(waiter.g)
+			}
+		}
+		mut i := 0
+		for i < netpoll_state.waiters.len {
+			mut waiter := netpoll_state.waiters[i]
+			if waiter.deadline != 0 && waiter.deadline <= now {
+				netpoll_state.waiters.delete(i)
+				C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_DEL, waiter.fd, unsafe { nil })
+				waiter.timed_out = true
+				goready(waiter.g)
+				continue
+			}
+			i++
+		}
+		netpoll_state.mu.release()
+	}
+}
