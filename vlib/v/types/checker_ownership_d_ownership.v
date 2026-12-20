@@ -9908,6 +9908,14 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
 		names << name
 	}
 	names << tc.ownership_owned_descendant_names(name)
+	// A loop view or `mut` guard view binding (or a local that inherited one through a
+	// smartcast) shares the heap box its container still drops. Capturing it copies
+	// that box into the closure context, so the capture is cloned or rejected like
+	// any other copy of borrowed storage, and nothing moves.
+	if tc.ownership_expr_is_shared_view_binding(pos) {
+		tc.ownership_borrowed_projection_action(pos, pos)
+		return captures
+	}
 	// `-autofree` keeps V's aliasing semantics: the local stays usable after the
 	// closure is made, and releasing the closure frees its context. Give the context
 	// its own copy, whether or not the local owns its value, and move nothing.

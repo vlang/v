@@ -4910,6 +4910,52 @@ fn main() {
 	println(k[0].name())
 }
 '
+		'interface_loop_view_closure_capture':         r'
+fn pick() fn () string {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut f := fn () string {
+		return ""
+	}
+	for v in values {
+		f = fn [v] () string {
+			return v.name()
+		}
+	}
+	return f
+}
+
+fn main() {
+	f := pick()
+	println(f())
+}
+'
+		'interface_loop_view_closure_capture_local':   r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut fs := []fn () string{}
+	for v in values {
+		fs << fn [v] () string {
+			return v.name()
+		}
+	}
+	println(fs.len)
+}
+'
+		'interface_loop_view_smartcast_local_capture': r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut fs := []fn () string{}
+	for v in values {
+		if v is Res {
+			w := Value(v)
+			fs << fn [w] () string {
+				return w.name()
+			}
+		}
+	}
+	println(fs.len)
+}
+'
 		'interface_loop_view_smartcast_local_map_set': r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
@@ -4928,6 +4974,31 @@ fn main() {
 		result := run_ownership_check(v_bin, name, prelude + body)
 		assert result.exit_code != 0, '${name}: ${result.output}'
 		assert result.output.contains('cannot copy borrowed'), '${name}: ${result.output}'
+	}
+	// A temporary container has no name for its view bindings to borrow from, so
+	// iterating it stays rejected instead of failing later at link time.
+	temporaries := {
+		'interface_loop_view_temp_array': r'
+fn main() {
+	for v in [Value(Res{s: "a".repeat(3)})] {
+		println(v.name())
+	}
+}
+'
+		'interface_loop_view_temp_map':   r'
+fn main() {
+	for _, v in {
+		"k": Value(Res{s: "a".repeat(3)})
+	} {
+		println(v.name())
+	}
+}
+'
+	}
+	for name, body in temporaries {
+		result := run_ownership_check(v_bin, name, prelude + body)
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		assert result.output.contains('cannot iterate over ownership-bearing'), '${name}: ${result.output}'
 	}
 	readonly := prelude + r'
 fn main() {
@@ -5085,6 +5156,29 @@ fn run(b &Box) []Value {
 fn main() {
 	bx := Box{v: Value(Res{s: "a".repeat(3)})}
 	println(run(&bx).len)
+}
+'
+		'mut_guard_ptr_closure_capture':       r'
+fn pick(b &Box) fn () string {
+	mut f := fn () string {
+		return ""
+	}
+	if mut v := b.v {
+		f = fn [v] () string {
+			return v.name()
+		}
+	}
+	return f
+}
+
+fn work() fn () string {
+	bx := Box{v: Value(Res{s: "a".repeat(3)})}
+	return pick(&bx)
+}
+
+fn main() {
+	f := work()
+	println(f())
 }
 '
 		'mut_guard_ptr_return':                r'
