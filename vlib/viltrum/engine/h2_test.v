@@ -365,6 +365,20 @@ fn take_into(mut w Worker, mut c Conn, mut out []u8) {
 	}
 }
 
+struct FrameBatch {
+mut:
+	data   []u8
+	frames []Frame
+}
+
+// read reuses both buffers. Consume the frames and their payloads before the next read.
+fn (mut batch FrameBatch) read(mut w Worker, mut c Conn) {
+	batch.data.clear()
+	take_into(mut w, mut c, mut batch.data)
+	// Slice a borrowed view so the payloads do not prevent reuse of the backing array.
+	parse_into(http1.view(batch.data, 0, batch.data.len), mut batch.frames, true)
+}
+
 // Frame payloads are read-only slices of the captured output.
 fn parse(b []u8) []Frame {
 	mut fs := []Frame{}
@@ -650,7 +664,9 @@ fn test_parallel_uploads_finish() {
 	append_window_update(mut c.rbuf, 0, u32(http2.max_window - http2.default_window))
 	process_pending(mut w, mut c)
 	mut u := Uploader{}
-	u.apply(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	u.apply(batch.frames)
 	size := 900000
 	body := patterned_body(size, 31)
 	length := size.str()
@@ -690,7 +706,8 @@ fn test_parallel_uploads_finish() {
 		if sent_data {
 			process_pending(mut w, mut c)
 		}
-		grew := u.apply(parse(take(mut w, mut c)))
+		batch.read(mut w, mut c)
+		grew := u.apply(batch.frames)
 		if !sent_data && !grew {
 			break // nothing can move
 		}
@@ -893,14 +910,18 @@ fn test_flow_control_holds_and_releases() {
 	cl.feed_get(mut w, mut c, 1, '/big')
 	mut r := map[u32]Response{}
 	r[1] = Response{ body: []u8{cap: big_body.len} }
-	cl.collect_responses(parse(take(mut w, mut c)), mut r)
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	cl.collect_responses(batch.frames, mut r)
 	assert r[1].status == '200' && r[1].body.len == 1000 && !r[1].ended
 	// the stream window opens; the connection window (65535) then holds it
 	feed_window_update(mut w, mut c, 1, 200000)
-	cl.collect_responses(parse(take(mut w, mut c)), mut r)
+	batch.read(mut w, mut c)
+	cl.collect_responses(batch.frames, mut r)
 	assert r[1].body.len == http2.default_window
 	feed_window_update(mut w, mut c, 0, 200000)
-	cl.collect_responses(parse(take(mut w, mut c)), mut r)
+	batch.read(mut w, mut c)
+	cl.collect_responses(batch.frames, mut r)
 	assert r[1].ended && r[1].body == big_body
 	assert c.h2.open == 0 && c.h2.sending == 0
 }
@@ -960,16 +981,19 @@ fn test_trailers_follow_the_body() {
 	// held back: the trailers wait for the last DATA
 	cl.feed_get(mut w, mut c, 3, '/bigtr')
 	r[3] = Response{ body: []u8{cap: big_body.len} }
-	cl.collect_responses(parse(take(mut w, mut c)), mut r)
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	cl.collect_responses(batch.frames, mut r)
 	assert r[3].body.len == 1000 && !r[3].ended && 'grpc-status' !in r[3].headers
 	feed_window_update(mut w, mut c, 3, 200000)
-	cl.collect_responses(parse(take(mut w, mut c)), mut r)
+	batch.read(mut w, mut c)
+	cl.collect_responses(batch.frames, mut r)
 	assert !r[3].ended && 'grpc-status' !in r[3].headers // the connection window holds it
 	feed_window_update(mut w, mut c, 0, 200000)
-	fs = parse(take(mut w, mut c))
-	cl.collect_responses(fs, mut r)
+	batch.read(mut w, mut c)
+	cl.collect_responses(batch.frames, mut r)
 	assert r[3].body == big_body && r[3].ended && r[3].headers['grpc-status'] == '0'
-	assert fs.last().typ == http2.frame_headers
+	assert batch.frames.last().typ == http2.frame_headers
 	assert c.h2.open == 0 && c.h2.sending == 0
 	// the next response on the stream's slot carries none
 	cl.feed_get(mut w, mut c, 5, '/big')
@@ -995,11 +1019,14 @@ fn test_file_answer_streams() {
 	process_pending(mut w, mut c)
 	mut r := map[u32]Response{}
 	r[1] = Response{ body: []u8{cap: data.len} }
-	cl.collect_responses(parse(take(mut w, mut c)), mut r)
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	cl.collect_responses(batch.frames, mut r)
 	assert r[1].headers['content-length'] == '150000' && !r[1].ended
 	append_window_update(mut c.rbuf, 1, 1 << 20)
 	process_pending(mut w, mut c)
-	cl.collect_responses(parse(take(mut w, mut c)), mut r)
+	batch.read(mut w, mut c)
+	cl.collect_responses(batch.frames, mut r)
 	assert r[1].ended && r[1].body == data
 	assert c.h2.open == 0 && c.h2.streams.all(it.file_fd < 0)
 }
