@@ -885,21 +885,29 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 			ret)
 	}
 	s.server_fd.fd = s.handle
-	C.mbedtls_ssl_set_bio(&s.ssl, &s.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
-		C.mbedtls_net_recv_timeout)
+	// The handshake is the last blocking phase of the connection: make the fd
+	// non-blocking first, so mbedtls returns WANT_READ/WANT_WRITE and the wait
+	// below can park a coroutine on socket readiness.
+	net.set_blocking(s.handle, false)!
+	C.v_mbedtls_ssl_set_bio_nonblocking(&s.ssl, &s.server_fd)
 	ret = C.mbedtls_ssl_handshake(&s.ssl)
 	// WANT_READ/WANT_WRITE are not errors -- mbedtls's own docs require every
-	// caller to retry the handshake call on them. On this blocking BIO each
-	// retry's internal recv already blocks up to read_timeout (via
-	// mbedtls_net_recv_timeout), so a genuinely stalled peer still surfaces
-	// as MBEDTLS_ERR_SSL_TIMEOUT rather than spinning here forever.
+	// caller to retry the handshake call on them. With the non-blocking BIO the
+	// retry waits for readiness first, which parks a coroutine instead of
+	// blocking the scheduler thread; the deadline still ends a stalled peer.
+	handshake_deadline := ssl_read_deadline(s.duration, s.read_deadline)
 	for ret == C.MBEDTLS_ERR_SSL_WANT_READ || ret == C.MBEDTLS_ERR_SSL_WANT_WRITE {
+		remaining := ssl_remaining_timeout(handshake_deadline)
+		if ret == C.MBEDTLS_ERR_SSL_WANT_READ {
+			s.wait_for_read(remaining) or { return err }
+		} else {
+			s.wait_for_write(remaining) or { return err }
+		}
 		ret = C.mbedtls_ssl_handshake(&s.ssl)
 	}
 	if ret != 0 {
 		return tls_handshake_error('SSLConn.connect', ret)
 	}
-	net.set_blocking(s.handle, false)!
 	tcp_conn.is_blocking = false
 	s.opened = true
 	connected = true
