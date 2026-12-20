@@ -248,6 +248,21 @@ fn (mut p MuxTestPeer) pump() !H2Frame {
 	return f
 }
 
+// Single-stream peers only need the first ID, so avoid cloning the list.
+fn (mut p MuxTestPeer) wait_for_first_stream() !u32 {
+	for {
+		p.mu.lock()
+		if p.stream_ids.len > 0 {
+			id := p.stream_ids[0]
+			p.mu.unlock()
+			return id
+		}
+		p.mu.unlock()
+		p.pump()!
+	}
+	return error('peer: missing stream')
+}
+
 // wait_for_headers pumps until `n` request header blocks have arrived,
 // returning the stream ids in arrival order.
 fn (mut p MuxTestPeer) wait_for_headers(n int) ![]u32 {
@@ -1717,14 +1732,14 @@ fn test_mux_malformed_content_length_resets_stream() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		block := peer.encoder.encode([H2HeaderField{':status', '200'},
 			H2HeaderField{'content-length', '12junk'}])
 		peer.write_frame(H2HeadersFrame{
-			stream_id:   ids[0]
+			stream_id:   id
 			fragment:    block
 			end_headers: true
 			end_stream:  false
@@ -1763,12 +1778,12 @@ fn test_mux_data_before_headers_resets_stream() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		// DATA with no preceding response HEADERS (malformed).
-		peer.write_data(ids[0], 'oops', false) or {
+		peer.write_data(id, 'oops', false) or {
 			peer.fail('data: ${err.msg()}')
 			return
 		}
@@ -1836,11 +1851,10 @@ fn test_mux_response_trailers_preserved() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		// Final response headers (no END_STREAM: a body and trailers follow).
 		peer.respond_headers(id, false) or {
 			peer.fail('respond: ${err.msg()}')
@@ -1907,13 +1921,13 @@ fn mux_response_rejected(resp_fields []H2HeaderField, want string) {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		block := peer.encoder.encode(resp_fields)
 		peer.write_frame(H2HeadersFrame{
-			stream_id:   ids[0]
+			stream_id:   id
 			fragment:    block
 			end_headers: true
 			end_stream:  true
@@ -1971,17 +1985,17 @@ fn mux_interim_response_result(interim []H2HeaderField) string {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		interim_frame := H2Frame(H2HeadersFrame{
-			stream_id:   ids[0]
+			stream_id:   id
 			fragment:    peer.encoder.encode(interim)
 			end_headers: true
 		})
 		final_frame := H2Frame(H2HeadersFrame{
-			stream_id:   ids[0]
+			stream_id:   id
 			fragment:    peer.encoder.encode([H2HeaderField{':status', '200'}])
 			end_headers: true
 			end_stream:  true
@@ -2035,11 +2049,10 @@ fn test_mux_trailers_reject_pseudo() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		peer.respond_headers(id, false) or {
 			peer.fail('respond: ${err.msg()}')
 			return
@@ -2138,11 +2151,10 @@ fn test_mux_read_timeout_excludes_upload_blocked_phase() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		// Drain until the client blocks at exactly the initial window.
 		for {
 			peer.mu.lock()
@@ -2257,11 +2269,10 @@ fn test_mux_upload_permanently_stalled_eventually_times_out() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		// Drain exactly to the initial window, then stop -- permanently.
 		for {
 			peer.mu.lock()
@@ -2312,24 +2323,23 @@ fn test_mux_read_timeout_resets_on_response_progress() {
 	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority:    't'
 		path:         '/slow-trickle'
-		read_timeout: 700 * time.millisecond
+		read_timeout: 600 * time.millisecond
 	}, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		peer.respond_headers(id, false) or {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
-		// Four chunks with three 300ms gaps. Each gap is comfortably under
-		// read_timeout (700ms), but the full 900ms exceeds it -- only a
+		// Five chunks with four 200ms gaps. Each gap is comfortably under
+		// read_timeout (600ms), but the full 800ms exceeds it -- only a
 		// progress-reset watchdog can survive this.
 		//
 		// The gap-vs-timeout margin here (400ms) is deliberately large, not just
@@ -2348,11 +2358,11 @@ fn test_mux_read_timeout_resets_on_response_progress() {
 		// large absolute stall BUDGET per chunk (how much read_timeout exceeds
 		// the gap: 400ms here), not a tighter avoidance of exact alignment with
 		// h2_watchdog_poll_interval (the fixed 200ms production poll cadence).
-		for i in 0 .. 4 {
+		for i in 0 .. 5 {
 			if i > 0 {
-				time.sleep(300 * time.millisecond)
+				time.sleep(200 * time.millisecond)
 			}
-			peer.write_data(id, 'chunk${i};', i == 3) or {
+			peer.write_data(id, 'chunk${i};', i == 4) or {
 				peer.fail('data${i}: ${err.msg()}')
 				return
 			}
@@ -2368,7 +2378,7 @@ fn test_mux_read_timeout_resets_on_response_progress() {
 	peer_thread.wait()
 	assert out.errs.len == 0, 'expected steady DATA progress to reset the idle timeout, got: ${out.errs}'
 	assert out.statuses['/slow-trickle'] == 200
-	assert out.bodies['/slow-trickle'] == 'chunk0;chunk1;chunk2;chunk3;'
+	assert out.bodies['/slow-trickle'] == 'chunk0;chunk1;chunk2;chunk3;chunk4;'
 }
 
 // h2_response_phase_since must not report a stale last_activity while a
