@@ -444,11 +444,16 @@ fn test_with_stats_and_partial_failure() {
 	assert res.output.contains('To reproduce just failure'), res.output
 }
 
+// Each distinct flag set builds a separate vtest tool for just a few invocations.
+fn run_test_launcher(args []string) os.Result {
+	return os.exec([vexe, '-no-prod-options', ...args])
+}
+
 fn test_launcher_forwards_compiler_options_to_test_files() {
 	passing_dir := os.join_path(tpath, 'prefix_flags', 'passing')
 	// Exercise the compiler launcher, not the already-built vtest executable.
 	for target in [os.join_path(passing_dir, 'bug_test.v'), passing_dir] {
-		res := os.exec([vexe, '-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
+		res := run_test_launcher(['-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
 			'test_global', '${target}'])
 		assert res.exit_code == 0, res.output
 		assert res.output.contains('1 passed, 1 total'), res.output
@@ -457,7 +462,7 @@ fn test_launcher_forwards_compiler_options_to_test_files() {
 
 fn test_launcher_keeps_compiler_options_in_failure_reproduction() {
 	path := os.join_path(tpath, 'prefix_flags', 'failing', 'bug_test.v')
-	res := os.exec([vexe, '-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
+	res := run_test_launcher(['-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
 		'test_global', path])
 	assert res.exit_code == 1, res.output
 	assert res.output.contains('assert g_counter == 2'), res.output
@@ -522,8 +527,8 @@ fn test_compilation_completed() {
 	cflags := '-I"${include_dir}"'
 	os.setenv('VFLAGS', '-gc none -cc clang -g -cflags ${os.quoted_path(cflags)}', true)
 	for stats in [false, true] {
-		args := if stats { [vexe, '-stats', 'test', path] } else { [vexe, 'test', path] }
-		result := os.exec(args)
+		args := if stats { ['-stats', 'test', path] } else { ['test', path] }
+		result := run_test_launcher(args)
 		assert result.exit_code == 1, result.output
 		assert result.output.contains('VTEST_QUOTED_FLAGS_EXECUTED'), result.output
 		assert !result.output.contains('compilation failed'), result.output
