@@ -23,11 +23,19 @@ mut:
 fn (mut c Counter) bump(by int) {
     c.n += by
 }
+fn (c Counter) items[T](item T) []T {
+    return []T{len: c.n, init: item}
+}
 fn main() {
     mut c := &Counter{2}
     bump := c.bump
     bump(5)
     assert c.n == 7
+    value := Counter{2}
+    items := value.items[int]
+    result := items(3)
+    assert result.len == 2
+    assert result[0] == 3 && result[1] == 3
 }
 ')!
 	compiler := os.getenv_opt('VEXE') or { @VEXE }

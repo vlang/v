@@ -15,7 +15,11 @@ import v.flat
 // build_method_value lowers a bound method value to a closure. It returns none
 // when the selector is not a method value or the pieces it needs are missing.
 fn (mut b Builder) build_method_value(id flat.NodeId, node flat.Node) ?ValueID {
-	if b.tc == unsafe { nil } || !b.tc.expr_is_method_value(id) {
+	// A specialized method value has a resolved call on the selector.
+	// Its original generic declaration may already have been removed.
+	if b.tc == unsafe { nil }
+		|| (!b.tc.expr_is_method_value(id) && !(b.is_function_type_name(node.typ)
+			&& b.resolved_call_name(id) != none)) {
 		return none
 	}
 	method_key := b.method_value_key(id, node) or { return none }
