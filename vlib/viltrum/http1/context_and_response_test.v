@@ -1196,25 +1196,31 @@ fn test_binds() {
 
 fn rows_of(reply_literal string) (Queried, string) {
 	mut r := replied_from(literal_bytes(reply_literal))
-	mut out := []string{}
+	mut out := []u8{cap: reply_literal.len}
+	mut first := true
 	for r.next() {
-		mut row := []string{}
-		for i in 0 .. r.cols() {
-			row << if r.is_null(i) { '~' } else { r.col_text(i) }
+		if !first {
+			out << `|`
 		}
-		out << row.join(',')
+		first = false
+		for i in 0 .. r.cols() {
+			if i > 0 {
+				out << `,`
+			}
+			append_str(mut out, if r.is_null(i) { '~' } else { r.col_text(i) })
+		}
 	}
-	return r, out.join('|')
+	return r, out.bytestr()
 }
 
 const test_malformed_resp_frames = ['?x\r\n', '+a\rb\r\n', '$x\r\n', '$3\r\nabcde', '*z\r\n']!
 
+const test_whole_resp_frames = ['+OK\r\n', '-ERR no\r\n', ':42\r\n', '$3\r\nabc\r\n', '$0\r\n\r\n',
+	'$-1\r\n', '*-1\r\n', '*0\r\n', '*2\r\n$1\r\na\r\n:7\r\n', '*2\r\n*1\r\n+x\r\n$-1\r\n']!
+
 fn test_resp_end() {
-	whole := ['+OK\r\n', '-ERR no\r\n', ':42\r\n', '$3\r\nabc\r\n', '$0\r\n\r\n', '$-1\r\n', '*-1\r\n',
-		'*0\r\n', '*2\r\n$1\r\na\r\n:7\r\n', '*2\r\n*1\r\n+x\r\n$-1\r\n']
-	mut b := []u8{cap: 52}
-	for s in whole {
-		set_reply(mut b, s)
+	for s in test_whole_resp_frames {
+		b := literal_bytes(s)
 		assert resp_end(b, 0) == b.len, s
 		// every prefix is not whole yet
 		for n in 0 .. b.len {
@@ -1222,15 +1228,15 @@ fn test_resp_end() {
 		}
 	}
 	// two replies back to back: the first ends where the second starts
-	set_reply(mut b, '+OK\r\n:1\r\n')
-	assert resp_end(b, 0) == 5
-	assert resp_end(b, 5) == b.len
+	pair := literal_bytes('+OK\r\n:1\r\n')
+	assert resp_end(pair, 0) == 5
+	assert resp_end(pair, 5) == pair.len
 	// not RESP
 	for s in test_malformed_resp_frames {
-		set_reply(mut b, s)
+		b := literal_bytes(s)
 		assert resp_end(b, 0) == -2, s
 	}
-	b.clear()
+	mut b := []u8{cap: 52}
 	for _ in 0 .. 12 {
 		append_str(mut b, '*1\r\n')
 	}
@@ -1271,7 +1277,7 @@ struct KV {
 
 fn test_reply_decode() {
 	mut r := replied_from(literal_bytes('*2\r\n*2\r\n$1\r\na\r\n:1\r\n*2\r\n$1\r\nb\r\n$2\r\n22\r\n'))
-	mut got := []KV{}
+	mut got := []KV{cap: 2}
 	for r.next() {
 		mut kv := KV{}
 		r.decode(mut kv)
@@ -1284,10 +1290,8 @@ const test_truncated_resp_replies = ['*3\r\n$1\r\na\r\n', '*1\r\n*2\r\n$10\r\nab
 
 // A reply cut short is read as far as it goes, never past its end.
 fn test_reply_truncated() {
-	mut buf := []u8{}
 	for s in test_truncated_resp_replies {
-		set_reply(mut buf, s)
-		mut r := replied_from(buf)
+		mut r := replied_from(literal_bytes(s))
 		mut n := 0
 		for r.next() && n < 10 {
 			for i in 0 .. r.cols() {
@@ -1308,5 +1312,5 @@ fn test_redis_binds_a_command() {
 	c.redis(Redis{ id: 3 }, fn (mut c Context, arg u64) {}, 9)
 	assert c.querying && c.deferred
 	assert c.query_stmt.db == 3 && c.query_stmt.idx == -1
-	assert c.nq == 3 && c.qparams.bytestr() == 'SETk5'
+	assert c.nq == 3 && output_view(c.qparams) == 'SETk5'
 }
