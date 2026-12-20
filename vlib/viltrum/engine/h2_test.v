@@ -496,7 +496,9 @@ fn test_repeated_blocks_follow_the_table() {
 	for id in [u32(3), 5, 7]! {
 		feed_headers(mut w, mut c, id, again)
 	}
-	mut r := cl.responses(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	mut r := cl.responses(batch.frames)
 	for id in [u32(1), 3, 5, 7]! {
 		assert r[id].status == '200' && r[id].body_text() == '2', 'stream ${id}'
 	}
@@ -504,7 +506,8 @@ fn test_repeated_blocks_follow_the_table() {
 	// a new :path entry: the same four bytes now name it and :authority
 	cl.feed_get(mut w, mut c, 9, '/baseline2?a=20&b=22')
 	feed_headers(mut w, mut c, 11, again)
-	r = cl.responses(parse(take(mut w, mut c)))
+	batch.read(mut w, mut c)
+	r = cl.responses(batch.frames)
 	assert r[9].body_text() == '42'
 	assert r[11].status == '200' && r[11].body_text() == '42'
 }
@@ -1227,12 +1230,15 @@ fn test_deferred_and_404() {
 	cl.append_get(mut c.rbuf, 7, '/baseline2?a=1&b=2')
 	t0 := time.sys_mono_now()
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert 1 !in r && 5 !in r && r[3].status == '404' && r[7].body_text() == '3'
 	assert c.h2.waiting == 2 && c.h2.open == 2 && c.h2_waits() && !c.reading
 	assert w.timers.a.len == 2 && w.timers.a[0].due >= t0 + 10 * u64(time.millisecond)
 	assert fire(mut w, mut c) == 4 // stream 5 waited three times
-	r2 := cl.responses(parse(take(mut w, mut c)))
+	batch.read(mut w, mut c)
+	r2 := cl.responses(batch.frames)
 	for id in [u32(1), 5] {
 		assert r2[id].status == '200' && r2[id].body_text() == 'late' && r2[id].ended
 		assert 'x-dropped' !in r2[id].headers
@@ -1252,11 +1258,13 @@ fn test_deferred_follows_window() {
 	feed_window_update(mut w, mut c, 1, 2)
 	take(mut w, mut c)
 	fire(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[1].status == '200' && r[1].body_text() == 'lat' && !r[1].ended
 	feed_window_update(mut w, mut c, 1, 10)
-	fs := parse(take(mut w, mut c))
-	assert fs.len == 1 && fs[0].payload_text() == 'e' && fs[0].flags == http2.flag_end_stream
+	batch.read(mut w, mut c)
+	assert batch.frames.len == 1 && batch.frames[0].payload_text() == 'e' && batch.frames[0].flags == http2.flag_end_stream
 	assert c.h2.open == 0
 }
 
@@ -1296,9 +1304,10 @@ fn test_reset_streams_keep_counting_until_due() {
 	assert c.h2.orphans == h2_max_streams
 	assert w.timers.a.len == h2_max_streams
 	// the streams past the limit were refused
-	fs := parse(take(mut w, mut c))
+	mut batch := FrameBatch{ frames: []Frame{cap: 150 - h2_max_streams} }
+	batch.read(mut w, mut c)
 	mut refused := 0
-	for f in fs {
+	for f in batch.frames {
 		if f.typ == http2.frame_rst_stream {
 			refused++
 		}
@@ -1308,7 +1317,8 @@ fn test_reset_streams_keep_counting_until_due() {
 	assert fire(mut w, mut c) == 0
 	assert c.h2.orphans == 0
 	cl.feed_get(mut w, mut c, 601, '/baseline2?a=1&b=2')
-	r := cl.responses(parse(take(mut w, mut c)))
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[601].body_text() == '3'
 }
 
@@ -1827,14 +1837,18 @@ fn test_flood_counts_every_idle_frame() {
 		'priority, wrong length': frame(http2.frame_priority, 0, 3, zero_payload[..4])
 		'data, closed stream':    frame(http2.frame_data, 0, 1, literal_bytes('x'))
 	}
+	// A priority flood can trigger h2_cancels + 1 resets followed by GOAWAY.
+	mut batch := FrameBatch{ frames: []Frame{cap: h2_cancels + 2} }
 	for name, f in kinds {
 		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 		mut c := open(mut w, [])
 		mut cl := Client{}
 		cl.feed_get(mut w, mut c, 1, '/baseline2') // stream 1 is closed from here on
-		assert cl.responses(parse(take(mut w, mut c)))[1].status == '200', name
+		batch.read(mut w, mut c)
+		assert cl.responses(batch.frames)[1].status == '200', name
 		b := f.repeat(h2_flood + 1)
 		feed(mut w, mut c, b)
-		assert goaway_code(parse(take(mut w, mut c))) == http2.err_enhance_your_calm, name
+		batch.read(mut w, mut c)
+		assert goaway_code(batch.frames) == http2.err_enhance_your_calm, name
 	}
 }
