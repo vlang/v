@@ -983,3 +983,67 @@ fn test_db_set_conn_max_idle_time_closes_expired_idle_connection() {
 	assert state.closed == 1
 	database.close()!
 }
+
+// age_pool_slot_created backdates one idle connection's creation time.
+fn age_pool_slot_created(mut pool Pool, index int, age time.Duration) {
+	slot := pool.idle[index]
+	pool.idle[index] = PoolSlot{
+		driver:       slot.driver
+		created_at:   time.now().add(-age)
+		last_used_at: slot.last_used_at
+		id:           slot.id
+		state:        slot.state
+	}
+}
+
+fn test_pool_idle_time_expires_connections_below_the_idle_top_under_traffic() {
+	state := &TestPoolState{}
+	mut pool := new_pool(TestPoolFactory{state}, max_open_conns: 2, conn_max_idle_time: time.minute)
+	mut first := pool.acquire()!
+	mut second := pool.acquire()!
+	first.close()!
+	second.close()!
+	assert pool.stats().idle == 2
+	age_pool_slot(mut pool, 0, 10 * time.minute)
+	for _ in 0 .. 100 {
+		mut conn := pool.acquire()!
+		conn.close()!
+	}
+	assert state.closed == 1
+	assert pool.stats().idle == 1
+	assert pool.stats().open_connections == 1
+	pool.close()
+	assert state.closed == 2
+}
+
+fn test_pool_release_closes_expired_idle_connections() {
+	state := &TestPoolState{}
+	mut pool := new_pool(TestPoolFactory{state}, max_open_conns: 2, conn_max_idle_time: time.minute)
+	mut first := pool.acquire()!
+	mut second := pool.acquire()!
+	first.close()!
+	age_pool_slot(mut pool, 0, 10 * time.minute)
+	second.close()!
+	assert state.closed == 1
+	assert pool.stats().idle == 1
+	assert pool.stats().open_connections == 1
+	pool.close()
+	assert state.closed == 2
+}
+
+fn test_pool_set_max_lifetime_closes_expired_idle_connections() {
+	state := &TestPoolState{}
+	mut pool := new_pool(TestPoolFactory{state}, max_open_conns: 2)
+	mut first := pool.acquire()!
+	mut second := pool.acquire()!
+	first.close()!
+	second.close()!
+	assert pool.stats().idle == 2
+	age_pool_slot_created(mut pool, 0, 2 * time.hour)
+	pool.set_max_lifetime(time.hour)
+	assert state.closed == 1
+	assert pool.stats().idle == 1
+	assert pool.stats().open_connections == 1
+	pool.close()
+	assert state.closed == 2
+}

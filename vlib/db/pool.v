@@ -82,6 +82,31 @@ fn pool_slot_idle_expired(slot PoolSlot, idle_time time.Duration) bool {
 	return idle_time > 0 && time.since(slot.last_used_at) >= idle_time
 }
 
+// take_expired_idle must be called with mu locked. It removes every idle slot
+// whose lifetime or idle time has run out and returns them for closing after
+// unlock. The idle stack is LIFO, so slots below the top would otherwise never
+// be checked while there is traffic.
+fn (mut p Pool) take_expired_idle() []PoolSlot {
+	if p.idle.len == 0 || (p.max_lifetime <= 0 && p.max_idle_time <= 0) {
+		return []PoolSlot{}
+	}
+	mut expired := []PoolSlot{}
+	mut keep := []PoolSlot{cap: p.idle.len}
+	for slot in p.idle {
+		if pool_slot_expired(slot, p.max_lifetime) || pool_slot_idle_expired(slot, p.max_idle_time) {
+			expired << slot
+		} else {
+			keep << slot
+		}
+	}
+	if expired.len > 0 {
+		p.idle = keep
+		p.open_count -= expired.len
+		p.wake_waiters()
+	}
+	return expired
+}
+
 fn pool_close_slot(slot PoolSlot) {
 	// Prepared statements belong to the physical connection, so release them
 	// before the driver closes it.
@@ -153,6 +178,12 @@ pub fn (mut p Pool) acquire_ctx(mut ctx context.Context) !&Conn {
 		if p.closed {
 			p.mu.unlock()
 			return error('db: pool is closed')
+		}
+		expired := p.take_expired_idle()
+		if expired.len > 0 {
+			p.mu.unlock()
+			for slot in expired { pool_close_slot(slot) }
+			continue
 		}
 		if p.idle.len > 0 {
 			slot := p.idle.pop()
@@ -296,6 +327,10 @@ pub fn (mut p Pool) release(conn &Conn) {
 // closes it when the pool is closed, shrunk, or out of idle capacity.
 fn (mut p Pool) return_slot(slot PoolSlot) {
 	p.mu.lock()
+	expired := p.take_expired_idle()
+	defer {
+		for expired_slot in expired { pool_close_slot(expired_slot) }
+	}
 	if p.closed || pool_slot_expired(slot, p.max_lifetime)
 		|| pool_slot_idle_expired(slot, p.max_idle_time)
 		|| (p.max_open > 0 && p.open_count > p.max_open) {
@@ -401,10 +436,13 @@ pub fn (mut p Pool) set_max_idle(n int) {
 }
 
 // set_max_lifetime changes connection lifetime; nonpositive values disable expiration.
+// Already expired idle connections are closed immediately.
 pub fn (mut p Pool) set_max_lifetime(d time.Duration) {
 	p.mu.lock()
 	p.max_lifetime = d
+	expired := p.take_expired_idle()
 	p.mu.unlock()
+	for slot in expired { pool_close_slot(slot) }
 }
 
 // set_max_idle_time changes how long a connection may stay idle before it is
@@ -413,17 +451,7 @@ pub fn (mut p Pool) set_max_lifetime(d time.Duration) {
 pub fn (mut p Pool) set_max_idle_time(d time.Duration) {
 	p.mu.lock()
 	p.max_idle_time = d
-	mut keep := []PoolSlot{cap: p.idle.len}
-	mut excess := []PoolSlot{}
-	for slot in p.idle {
-		if pool_slot_idle_expired(slot, d) {
-			excess << slot
-			p.open_count--
-		} else {
-			keep << slot
-		}
-	}
-	p.idle = keep
+	expired := p.take_expired_idle()
 	p.mu.unlock()
-	for slot in excess { pool_close_slot(slot) }
+	for slot in expired { pool_close_slot(slot) }
 }
