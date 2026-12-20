@@ -12,12 +12,23 @@ fn json_input(s string) []u8 {
 	return unsafe { s.str.vbytes(s.len) }
 }
 
-fn round_trip(src string) ?string {
-	mut d := jsondoc.Doc{}
-	root := d.parse(json_input(src))?
-	mut out := []u8{cap: src.len}
-	encode_into(mut out, root)
-	return out.bytestr()
+// The view is valid until the next write to out.
+fn json_output(out []u8) string {
+	return unsafe { reuse_data_as_string(out) }
+}
+
+struct RoundTrip {
+mut:
+	doc jsondoc.Doc
+	out []u8
+}
+
+fn (mut t RoundTrip) round_trip(src string) ?string {
+	root := t.doc.parse(json_input(src))?
+	t.out.clear()
+	t.out.ensure_cap(src.len)
+	encode_into(mut t.out, root)
+	return json_output(t.out)
 }
 
 // reorder reverses every array, then rotates it right by k (HttpArena's json profile):
@@ -55,14 +66,15 @@ fn reverse(v jsondoc.Value, from int, to int) {
 }
 
 fn test_doc_round_trips_values_as_they_came() {
-	assert round_trip('{"a":1,"b":[true,false,null],"c":"x","d":{},"e":[]}')? == '{"a":1,"b":[true,false,null],"c":"x","d":{},"e":[]}'
-	assert round_trip(' [ 1 ,\t2 ,\r\n 3 ] ')? == '[1,2,3]'
-	assert round_trip('[9007199254740991,-9007199254740991,0,-0,9223372036854775807,-9223372036854775808]')? == '[9007199254740991,-9007199254740991,0,0,9223372036854775807,-9223372036854775808]'
-	assert round_trip('[0.30000000000000004,2.5E-3,1.255E+2,1.0,1e5]')? == '[0.30000000000000004,0.0025,125.5,1.0,100000.0]'
-	assert round_trip('"x"')? == '"x"'
+	mut t := RoundTrip{}
+	assert t.round_trip('{"a":1,"b":[true,false,null],"c":"x","d":{},"e":[]}')? == '{"a":1,"b":[true,false,null],"c":"x","d":{},"e":[]}'
+	assert t.round_trip(' [ 1 ,\t2 ,\r\n 3 ] ')? == '[1,2,3]'
+	assert t.round_trip('[9007199254740991,-9007199254740991,0,-0,9223372036854775807,-9223372036854775808]')? == '[9007199254740991,-9007199254740991,0,0,9223372036854775807,-9223372036854775808]'
+	assert t.round_trip('[0.30000000000000004,2.5E-3,1.255E+2,1.0,1e5]')? == '[0.30000000000000004,0.0025,125.5,1.0,100000.0]'
+	assert t.round_trip('"x"')? == '"x"'
 	// exponents (printed with two digits by glibc, three by msvcrt) and past i64, a float
 	mut d := jsondoc.Doc{}
-	back := round_trip('[-1.5e-7,18446744073709551616,5e-324]')?
+	back := t.round_trip('[-1.5e-7,18446744073709551616,5e-324]')?
 	root := d.parse(json_input(back))?
 	assert root.at(0).as_f64() == -1.5e-7
 	assert root.at(1).kind() == .float
@@ -71,8 +83,9 @@ fn test_doc_round_trips_values_as_they_came() {
 }
 
 fn test_doc_decodes_strings() {
-	assert round_trip(r'["Arena","\"\\\/\b\f\n\r\t","é价","🚀","\u0000"]')? == '["Arena","\\"\\\\/\\b\\f\\n\\r\\t","é价","🚀","\\u0000"]'
-	assert round_trip(r'{"\\u0041":"\\u0041"}')? == r'{"\\u0041":"\\u0041"}'
+	mut t := RoundTrip{}
+	assert t.round_trip(r'["Arena","\"\\\/\b\f\n\r\t","é价","🚀","\u0000"]')? == '["Arena","\\"\\\\/\\b\\f\\n\\r\\t","é价","🚀","\\u0000"]'
+	assert t.round_trip(r'{"\\u0041":"\\u0041"}')? == r'{"\\u0041":"\\u0041"}'
 	mut d := jsondoc.Doc{}
 	root := d.parse(json_input('{"Name":1,"name":"\\u0041"}'))?
 	assert root.len() == 2
@@ -139,12 +152,12 @@ fn test_doc_reorders_arrays_by_k() {
 	reorder(root, 2)
 	mut out := []u8{cap: src.len}
 	encode_into(mut out, root)
-	assert out.bytestr() == '{"version":4,"tags":["b","a","d","c"],"orders":[{"uid":731004512,"lines":[]},{"uid":482913077,"lines":[2,1,3]}]}'
+	assert json_output(out) == '{"version":4,"tags":["b","a","d","c"],"orders":[{"uid":731004512,"lines":[]},{"uid":482913077,"lines":[2,1,3]}]}'
 	root1 := d.parse(json_input('[1,2,3,4]'))?
 	reorder(root1, 1)
 	out.clear()
 	encode_into(mut out, root1)
-	assert out.bytestr() == '[1,4,3,2]'
+	assert json_output(out) == '[1,4,3,2]'
 	// out of range, or not an array: nothing changes
 	assert !root1.swap(0, 4)
 	assert !root1.swap(-1, 0)
