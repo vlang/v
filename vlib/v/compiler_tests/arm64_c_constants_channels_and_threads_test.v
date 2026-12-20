@@ -496,7 +496,9 @@ fn main() {
 	println('len \${numbers.len} cap \${numbers.cap} closed \${numbers.closed}')
 	numbers <- 9
 	println('len \${numbers.len}')
+	println(numbers)
 	numbers.close()
+	println(numbers)
 	println('closed \${numbers.closed}')
 
 	queue := chan Job{cap: 1}
@@ -547,6 +549,12 @@ empty
 timeout
 len 0 cap 1 closed false
 len 1
+chan int{
+    cap: 1, closed: false
+}
+chan int{
+    cap: 1, closed: true
+}
 closed true
 nonblocking
 [1, 2, 3]'
