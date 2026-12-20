@@ -153,13 +153,13 @@ fn run_worker(index int, cpu int, lfds []int, listeners []Listener, r &router.Ro
 			l:   l
 			idx: l.drivers.len
 		}
+		l.driver_deadlines << 0 // first, so the factory may call io.wake_at
 		d := factory(mut io) or {
 			eprintln('[viltrum] worker ${index}: driver failed: ${err.msg()}') // cold: startup failure
 			ok = false
 			break
 		}
 		l.drivers << d
-		l.driver_deadlines << 0
 	}
 	l.w.ctx.drivers = l.drivers
 	ok = ok && l.epfd >= 0 && l.ctl(C.EPOLL_CTL_ADD, l.inbox.efd, u32(C.EPOLLIN))
@@ -356,6 +356,10 @@ fn (l &Loop) wait_ns() i64 {
 
 pub fn (mut io DriverIo) wake_at(ns u64) {
 	mut l := unsafe { &Loop(io.l) }
+	if l.drivers_closed {
+		// Driver.close at shutdown: no tick follows, and the table is gone
+		return
+	}
 	l.driver_deadlines[io.idx] = i64(ns)
 }
 
@@ -379,6 +383,10 @@ pub fn (mut io DriverIo) resume_err(t driver.Ticket, err driver.ResumedErr) {
 
 pub fn (mut io DriverIo) watch(fd int, read bool, write bool) {
 	mut l := unsafe { &Loop(io.l) }
+	if l.drivers_closed {
+		// Driver.close at shutdown: no event follows
+		return
+	}
 	for l.driver_by_fd.len <= fd {
 		l.driver_by_fd << -1
 		l.driver_watched << false
@@ -882,6 +890,14 @@ fn (mut l Loop) read_pending(mut c Conn) {
 	}
 }
 
+// plain_io is whether c's socket carries plaintext as the application sees it:
+// cleartext, or TLS whose records the kernel does (kTLS), unless a KeyUpdate is due:
+// that goes out through TlsConn.write, before the next byte.
+@[inline]
+fn (c &Conn) plain_io() bool {
+	return isnil(c.tls) || (c.tls.ktls && !c.tls.tx_update)
+}
+
 // read is recv over the connection's transport: bytes read, 0 when the peer closed,
 // -1 when nothing is available now, -2 on error.
 fn (mut l Loop) read(mut c Conn, buf &u8, n int) int {
@@ -979,9 +995,9 @@ fn (mut l Loop) on_readable(mut c Conn) {
 		} else if !c.reading {
 			c.deadline_ms = l.now + l.opts.idle_timeout.milliseconds()
 		}
-		if n < spare && isnil(c.tls) {
-			// short read: the socket is drained, epoll reports more. Not for TLS: a
-			// read returns at most one record, so read until it would block.
+		if n < spare && c.plain_io() {
+			// short read: the socket is drained, epoll reports more. Not for TLS on
+			// mbedtls: a read returns at most one record, so read until it would block.
 			return
 		}
 	}
@@ -1011,7 +1027,7 @@ fn (mut l Loop) flush(mut c Conn) {
 	mut drained := 0 // what on_drain wrote in this flush
 	mut ended := false // and whether it ended its stream
 	mut moved := false // whether the socket took anything: write progress
-	if c.woff < c.wbuf.len && !isnil(l.ring) && !l.direct && isnil(c.tls) && !c.out_armed
+	if c.woff < c.wbuf.len && !isnil(l.ring) && !l.direct && c.plain_io() && !c.out_armed
 		&& l.queue_send(mut c) {
 		return
 	}
@@ -1033,20 +1049,6 @@ fn (mut l Loop) flush(mut c Conn) {
 			c.wbuf.len = 0
 		}
 		c.woff = 0
-		// TLS 1.3 takes what it seals: records the socket has not taken wait in the
-		// session, and wbuf, empty, goes back to the pool meanwhile (Worker.settle)
-		if !isnil(c.tls) && c.tls.out_pending() {
-			r := c.tls.push()
-			if r == -1 {
-				l.arm_out(mut c, moved)
-				return
-			}
-			if r == -2 {
-				l.close(mut c)
-				return
-			}
-			moved = true
-		}
 		if c.file_fd >= 0 {
 			if !l.send_file(mut c, moved) {
 				return
@@ -1166,6 +1168,9 @@ fn (mut l Loop) send_batch() {
 		}
 		mut c := l.sconns[i]
 		c.sending = false
+		if !isnil(c.tls) && e.sent > 0 {
+			c.tls.spend(e.sent) // kTLS: the kernel sealed it
+		}
 		if e.sent == e.len && c.wbuf.len == 0 && !c.close_after && c.file_fd < 0 && isnil(c.st)
 			&& isnil(c.h2) {
 			// all out and nothing behind it: flush would only lend buffers and settle take them back
@@ -1224,14 +1229,14 @@ fn (mut l Loop) arm_out(mut c Conn, progressed bool) {
 	c.deadline_ms = l.now + l.opts.write_timeout.milliseconds()
 }
 
-// send_file moves the streamed file on once wbuf is out: on cleartext straight from
-// the page cache to the socket (sendfile), over TLS one buffer at a time through
-// wbuf, which flush then writes. False when the socket is full (EPOLLOUT armed) or
+// send_file moves the streamed file on once wbuf is out: on cleartext and kTLS straight
+// from the page cache to the socket (sendfile; the kernel seals kTLS records), over TLS
+// on mbedtls one buffer at a time through wbuf, which flush then writes. False when the socket is full (EPOLLOUT armed) or
 // the connection was closed; true when there is more for flush to do or it is done.
 // moved says whether this flush already made write progress before the file.
 fn (mut l Loop) send_file(mut c Conn, moved bool) bool {
 	mut progressed := moved
-	if !isnil(c.tls) {
+	if !c.plain_io() {
 		n := if c.file_left < c.wbuf.cap { c.file_left } else { i64(c.wbuf.cap) }
 		got := http1.read_at(c.file_fd, c.wbuf.data, n, c.file_off)
 		if got <= 0 {
@@ -1254,6 +1259,12 @@ fn (mut l Loop) send_file(mut c Conn, moved bool) bool {
 		if r > 0 {
 			c.file_left -= r
 			progressed = true
+			if !isnil(c.tls) {
+				c.tls.spend(int(r)) // kTLS: the kernel sealed it
+				if c.tls.tx_update && c.file_left > 0 {
+					return true // cold: the KeyUpdate goes first, through flush and write
+				}
+			}
 			continue
 		}
 		if r < 0 && (C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK) {

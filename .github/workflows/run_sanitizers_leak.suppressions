@@ -49,3 +49,16 @@ leak:flat__parent_page_table_alloc
 # scan that heap, so it reports each buffer as a direct leak (with -gc none, the
 # Goroutines are C memory that it scans, and nothing is reported).
 leak:goroutines_context_alloc
+
+# vlib/text keeps a text system, its decoded Unicode tables, a loaded font and
+# their caches for as long as the program runs (see vlib/text/README.md); the
+# table decoders' scratch is not freed without a GC. Laying out a line still
+# leaves a few blocks behind, which text_allocations_test.c.v bounds with its
+# own heap counters. Only its -gc none allocation tests reach LeakSanitizer.
+leak:text__new_text_system
+leak:shape__load_font_file
+leak:text__TextSystem__layout
+# Under -ownership a struct passed by value to a library function counts as
+# moved, but the callee does not drop it: text_ownership_allocations_test.c.v
+# leaks the cloned `font_path` of the TextStyle given to TextSystem.layout.
+leak:layout_once

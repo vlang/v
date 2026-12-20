@@ -4,6 +4,11 @@ import io
 
 const expected_digits = '12345'.bytes()
 
+fn literal_bytes(text string) []u8 {
+	// The readers and comparisons only read these static string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 struct Buf {
 pub:
 	bytes []u8
@@ -73,10 +78,10 @@ fn test_read_all() {
 
 	contents := 'test string'
 	buf := Buf{
-		bytes: contents.bytes()
+		bytes: literal_bytes(contents)
 	}
 
-	reader = StringReader.new(reader: buf)
+	reader = StringReader.new(reader: buf, initial_size: io.read_all_len)
 	data := reader.read_all(false)!
 
 	assert data == contents
@@ -92,10 +97,10 @@ fn test_read_bytes() {
 	}
 
 	buf := Buf{
-		bytes: '12345678'.bytes()
+		bytes: literal_bytes('12345678')
 	}
 
-	reader = StringReader.new(reader: buf)
+	reader = StringReader.new(reader: buf, initial_size: buf.bytes.len)
 	mut data := reader.read_bytes(4)!
 	assert data == buf.bytes[..4]
 
@@ -113,10 +118,10 @@ fn test_read_line() {
 	}
 
 	buf := Buf{
-		bytes: 'first line\r\nsecond line\n'.bytes()
+		bytes: literal_bytes('first line\r\nsecond line\n')
 	}
 
-	reader = StringReader.new(reader: buf)
+	reader = StringReader.new(reader: buf, initial_size: io.read_all_len)
 
 	assert reader.read_line()! == 'first line'
 	assert reader.read_line()! == 'second line'
@@ -158,7 +163,7 @@ fn test_read_from_source_read() {
 	mut buf := []u8{len: 100}
 	read := reader.read(mut buf)!
 	assert read == source.len
-	assert buf[..read].bytestr() == source
+	assert buf[..read] == literal_bytes(source)
 	if _ := reader.read(mut buf) {
 		assert false, 'should return io.Eof'
 	} else {
@@ -172,7 +177,7 @@ fn test_read_from_source_read_via_reader_interface() {
 	mut buf := []u8{len: 100}
 	read := read_from_reader_interface(mut reader, mut buf)!
 	assert read == source.len
-	assert buf[..read].bytestr() == source
+	assert buf[..read] == literal_bytes(source)
 	if _ := read_from_reader_interface(mut reader, mut buf) {
 		assert false, 'should return io.Eof'
 	} else {
@@ -196,7 +201,7 @@ fn test_from_string_read_byte_one_by_one() {
 
 fn test_from_string_and_reader() {
 	buf := Buf{
-		bytes: 'buffer'.bytes()
+		bytes: literal_bytes('buffer')
 	}
 
 	mut reader := StringReader.new(reader: buf, source: 'string')
@@ -400,10 +405,8 @@ fn test_read_line_7() {
 }
 
 fn test_read_line_8() {
-	mut two := TwoByteReader{
-		data: '12345\r\n67890'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('12345\r\n67890')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_bytes(6)! == [u8(49), 50, 51, 52, 53, 13]
 	reader.read_line()! // \n
 	assert reader.read_line()! == '67890'

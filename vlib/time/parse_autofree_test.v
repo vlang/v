@@ -15,3 +15,10 @@ fn test_parse_format_regression_21369_autofree() {
 		assert t.second == 0
 	}
 }
+
+fn test_parse_posix_tail_autofree() {
+	rule, has_rule := parse_posix_tail('\nEST5EDT,M3.2.0,M11.1.0\n'.bytes(), 0)
+	assert has_rule
+	assert rule.std_name == 'EST'
+	assert rule.dst_name == 'EDT'
+}

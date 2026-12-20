@@ -1,0 +1,9 @@
+fn factory(n int) fn (int) bool {
+	return fn [n] (value int) bool {
+		return value > n
+	}
+}
+
+fn main() {
+	println([1, 2, 3].filter(factory(it)))
+}

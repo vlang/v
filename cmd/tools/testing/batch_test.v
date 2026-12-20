@@ -550,7 +550,7 @@ fn test_vet_batch_failure_keeps_individual_flags() ! {
 	second := os.join_path(root, 'second_${foreign_os}_test.v')
 	os.write_file(first, '// vtest vflags: -W\nmodule main\n')!
 	os.write_file(second, 'module main\n\npub fn missing_doc() {}\n\n// vtest vflags: -W\n')!
-	mut ts := new_test_session('-silent vet', false)
+	mut ts := new_test_session('-silent -no-prod-options vet', false)
 	ts.fail_fast = false
 	ts.vexe = @VEXE
 	ts.files << [first, second]
@@ -581,7 +581,7 @@ fn test_tool_batch_that_fails_names_only_the_rejected_file() ! {
 	}
 	// Exercise both policies explicitly, independent of the outer CI session.
 	for stop_early in [false, true] {
-		mut ts := new_test_session('-silent fmt -inprocess -verify', false)
+		mut ts := new_test_session('-silent -no-prod-options fmt -inprocess -verify', false)
 		ts.fail_fast = stop_early
 		ts.vexe = @VEXE
 		ts.custom_defines << 'fmt_build_probe'
@@ -617,7 +617,7 @@ fn test_fmt_list_batch_fails_only_the_file_that_cannot_be_formatted() ! {
 	outer_vtmp := os.vtmp_dir()
 	// Exercise both policies explicitly, independent of the outer CI session.
 	for stop_early in [false, true] {
-		mut ts := new_test_session('-silent fmt -inprocess -l', false)
+		mut ts := new_test_session('-silent -no-prod-options fmt -inprocess -l', false)
 		ts.fail_fast = stop_early
 		ts.vexe = @VEXE
 		ts.files << paths

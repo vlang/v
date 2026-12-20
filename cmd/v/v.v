@@ -981,7 +981,7 @@ fn install_external_tool_modules(tool_name string, tool_source string, compile_a
 // Diagnostic tools used to be built this way by `util.launch_tool`: keep them GC-free so
 // they can start even when libgc cannot allocate executable pages or cannot be loaded.
 fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
-	mut compile_args := prefix_args.clone()
+	mut compile_args := external_tool_args_without_ownership(prefix_args)
 	if tool_name in ['vfmt', 'vself', 'vtest'] {
 		// Backend/target options describe formatting rules, the replacement
 		// compiler, or test programs. Build the helper for the host C backend.
@@ -1148,6 +1148,31 @@ fn external_tool_args_without_gc(args []string) []string {
 			continue
 		}
 		result << arg
+	}
+	return result
+}
+
+// external_tool_args_without_ownership removes the ownership modes from the build of a
+// `cmd/tools/` helper. They describe the programs the tool compiles (and are passed to it
+// again at run time), not the tool itself, whose sources are not ownership-clean.
+fn external_tool_args_without_ownership(args []string) []string {
+	mut result := []string{cap: args.len}
+	mut value_follows := false
+	for i, arg in args {
+		if value_follows {
+			result << arg
+			value_follows = false
+			continue
+		}
+		if arg in ['-ownership', '--ownership', '-autofree'] {
+			continue
+		}
+		result << arg
+		value_follows = if arg in ['-prof', '-profile'] {
+			profile_option_consumes_value(args, i)
+		} else {
+			arg == '-cf' || pref.option_may_consume_value(arg)
+		}
 	}
 	return result
 }

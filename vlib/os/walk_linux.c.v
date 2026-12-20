@@ -1,6 +1,6 @@
 module os
 
-fn C.fdopendir(fd i32) voidptr
+fn C.fdopendir(fd i32) &C.DIR
 
 // What the listing of a directory says an entry is (`d_type`): a directory, or nothing, which
 // is what some file systems say for every entry. Every other value is something that a walk

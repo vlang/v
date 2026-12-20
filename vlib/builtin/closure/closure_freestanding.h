@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__))
 void *v_closure_map(size_t size);
 int v_closure_protect(void *base, size_t size, int protection);
 size_t v_closure_page_size(void);

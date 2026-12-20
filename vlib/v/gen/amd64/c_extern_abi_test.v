@@ -49,9 +49,25 @@ fn test_c_scalars_and_pointers_to_aggregates_remain_supported() {
 	c_extern_abi_fixture(false, false, true).validate_c_extern_calls()!
 }
 
+fn c_source_fixture(source string) &Gen {
+	path := os.join_path(os.vtmp_dir(), 'amd64_c_source_${os.getpid()}.v')
+	os.write_file(path, source) or { panic(err) }
+	defer {
+		os.rm(path) or {}
+	}
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(path)
+	defer { a.free_parents() }
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	return Gen.new(ssa.build_with_used(a, map[string]bool{}, tc))
+}
+
 fn c_reference_fixture(body string) &Gen {
-	path := os.join_path(os.vtmp_dir(), 'amd64_c_reference_${os.getpid()}.v')
-	os.write_file(path, 'module main
+	return c_source_fixture('module main
 struct C.Pair {
     first i64
     second i64
@@ -95,19 +111,7 @@ struct Callbacks {
 fn main() {
     ${body}
 }
-') or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
-	mut p := parser.Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
-	defer { a.free_parents() }
-	assert p.diagnostics.len == 0, p.diagnostics.str()
-	mut tc := types.TypeChecker.new(a)
-	tc.collect(a)
-	tc.annotate_types()
-	assert tc.errors.len == 0, tc.errors.str()
-	return Gen.new(ssa.build_with_used(a, map[string]bool{}, tc))
+')
 }
 
 fn test_unused_c_aggregate_prototypes_are_allowed() {
@@ -277,6 +281,213 @@ fn test_called_c_callback_results_are_rejected() {
 		return
 	}
 	assert false, 'a returned C float callback must produce a diagnostic'
+}
+
+fn c_struct_fn_ptr_fixture(body string) &Gen {
+	return c_source_fixture('module main
+struct C.FloatOps {
+mut:
+	unary  fn (f64) f64
+	binary fn (i64, i64) i64
+}
+fn C.c_get_ops() &C.FloatOps
+fn C.c_ops_slot() &C.FloatOps
+fn C.c_call_vops(&C.FloatOps, f64) f64
+fn C.exit(int)
+
+fn vdouble(x f64) f64 {
+	return x * 2.0
+}
+
+fn idouble(x i64) i64 {
+	return x * 2
+}
+
+fn isum(x i64, y i64) i64 {
+	return x + y
+}
+
+fn main() {
+	${body}
+}
+')
+}
+
+fn c_export_fixture(body string) &Gen {
+	return c_source_fixture('module main
+fn C.c_harness()
+
+@[export: \'twice\']
+fn twice(x f64) f64 {
+	return x * 2.0
+}
+
+@[export: \'addf32\']
+fn addf32(a f32, b f32) f32 {
+	return a + b
+}
+
+@[export: \'mix\']
+fn mix(a i64, b f64, c i64) f64 {
+	return f64(a + c) + b
+}
+
+fn main() {
+	${body}
+}
+')
+}
+
+fn test_c_struct_function_pointer_field_calls_use_the_c_abi() {
+	g := c_struct_fn_ptr_fixture('ops := C.c_get_ops()
+_ = ops.unary(3.0)')
+	mut found := false
+	for instr in g.m.instrs {
+		if instr.op != .call_indirect {
+			continue
+		}
+		signature := g.c_function_pointer_signature(instr.operands[0])
+		if signature == 0 {
+			continue
+		}
+		typ := g.m.type_store.types[signature]
+		assert typ.kind == .func_t
+		assert typ.params.len == 1
+		assert g.m.type_store.types[typ.params[0]].kind == .float_t
+		assert g.m.type_store.types[typ.ret_type].kind == .float_t
+		assert g.call_is_c_extern(instr)
+		found = true
+	}
+	assert found, 'the fixture must call through the C field'
+	g.validate_c_extern_calls()!
+}
+
+fn test_c_struct_integer_function_pointer_field_calls_are_allowed() {
+	c_struct_fn_ptr_fixture('ops := C.c_get_ops()
+_ = ops.binary(2, 3)').validate_c_extern_calls()!
+}
+
+fn test_v_function_stored_in_c_function_pointer_field_is_rejected() {
+	g := c_struct_fn_ptr_fixture('mut slot := C.c_ops_slot()
+slot.unary = vdouble')
+	g.validate_c_extern_calls() or {
+		assert err.msg().contains('C callback'), err.msg()
+		assert err.msg().contains('vdouble'), err.msg()
+		return
+	}
+	assert false, 'storing a V float callback in a C field must produce a diagnostic'
+}
+
+fn test_v_function_stored_in_integer_c_function_pointer_field_is_allowed() {
+	c_struct_fn_ptr_fixture('mut slot := C.c_ops_slot()
+slot.binary = isum').validate_c_extern_calls()!
+}
+
+fn test_export_float_functions_get_c_entries() {
+	mut g := c_export_fixture('')
+	g.validate_c_extern_calls()!
+	g.gen()
+	mut bodies := map[string]int{}
+	mut entries := map[string]int{}
+	for sym in g.elf.symbols {
+		if sym.name.ends_with('.v_native') {
+			bodies[sym.name.trim_string_right('.v_native')] = int(sym.value)
+		} else if sym.name in ['twice', 'addf32', 'mix'] {
+			entries[sym.name] = int(sym.value)
+		}
+	}
+	for name in ['twice', 'addf32', 'mix'] {
+		assert name in bodies, 'the body of ${name} must be renamed: ${bodies}'
+		assert name in entries, 'the C entry of ${name} must exist: ${entries}'
+		assert entries[name] > bodies[name], '${name}: the C entry must follow the body'
+	}
+	// twice(f64) f64: the argument arrives in xmm0 and is moved to rdi, and
+	// the result goes back from rax to xmm0.
+	twice_code := g.elf.text_data[entries['twice']..].hex()
+	assert twice_code.contains('66480f7ec7'), twice_code // movq rdi, xmm0
+	assert twice_code.contains('66480f6ec0'), twice_code // movq xmm0, rax
+	// addf32(f32, f32) f32: xmm0/xmm1 are moved to rdi/rsi with movd, and
+	// the f32 result goes back to xmm0.
+	addf32_code := g.elf.text_data[entries['addf32']..].hex()
+	assert addf32_code.contains('660f7ec7'), addf32_code // movd edi, xmm0
+	assert addf32_code.contains('660f7ece'), addf32_code // movd esi, xmm1
+	assert addf32_code.contains('660f6ec0'), addf32_code // movd xmm0, eax
+	// mix(i64, f64, i64) f64: the integer registers keep their order while the
+	// f64 moves from xmm0 into the V argument register rsi.
+	mix_code := g.elf.text_data[entries['mix']..].hex()
+	assert mix_code.contains('488b7df8'), mix_code // mov rdi, [rbp-8]
+	assert mix_code.contains('66480f7ec6'), mix_code // movq rsi, xmm0
+	assert mix_code.contains('488b55f0'), mix_code // mov rdx, [rbp-16]
+}
+
+fn test_c_struct_function_pointer_field_call_runs_with_the_c_abi() {
+	$if linux && amd64 {
+		for optimize in [false, true] {
+			mut g := c_struct_fn_ptr_fixture('ops := C.c_get_ops()
+if ops.unary(3.0) != 6.0 { C.exit(1) }
+if ops.binary(2, 3) != 5 { C.exit(2) }')
+			g.optimize_runtime = optimize
+			g.validate_c_extern_calls()!
+			g.gen()
+			output := os.join_path(os.vtmp_dir(), 'amd64_c_struct_fn_ptr_${os.getpid()}_${optimize}')
+			object := output + '.o'
+			c_source := output + '.c'
+			defer {
+				for path in [output, object, c_source] {
+					os.rm(path) or {}
+				}
+			}
+			g.write_file(object)
+			os.write_file(c_source, 'struct FloatOps {
+    double (*unary)(double);
+    long (*binary)(long, long);
+};
+static double c_double_it(double x) { return x * 2.0; }
+static long c_isum(long x, long y) { return x + y; }
+static struct FloatOps g_ops = { c_double_it, c_isum };
+struct FloatOps *c_get_ops(void) { return &g_ops; }
+')!
+			link := os.exec(['cc', '-no-pie', object, c_source, '-o', output, '-lm', '-ldl', '-lpthread'])
+			assert link.exit_code == 0, link.output
+			result := os.exec([output])
+			assert result.exit_code == 0, result.output
+		}
+	}
+}
+
+fn test_export_float_functions_cross_the_c_boundary() {
+	$if linux && amd64 {
+		for optimize in [false, true] {
+			mut g := c_export_fixture('C.c_harness()')
+			g.optimize_runtime = optimize
+			g.validate_c_extern_calls()!
+			g.gen()
+			output := os.join_path(os.vtmp_dir(), 'amd64_export_abi_${os.getpid()}_${optimize}')
+			object := output + '.o'
+			c_source := output + '.c'
+			defer {
+				for path in [output, object, c_source] {
+					os.rm(path) or {}
+				}
+			}
+			g.write_file(object)
+			os.write_file(c_source, '#include <stdio.h>
+#include <stdlib.h>
+extern double twice(double);
+extern float addf32(float, float);
+extern double mix(long, double, long);
+void c_harness(void) {
+    if (twice(3.5) != 7.0) { printf("twice: %f\\n", twice(3.5)); exit(1); }
+    if (addf32(1.5f, 2.25f) != 3.75f) { printf("addf32: %f\\n", addf32(1.5f, 2.25f)); exit(2); }
+    if (mix(2, 0.5, 3) != 5.5) { printf("mix: %f\\n", mix(2, 0.5, 3)); exit(3); }
+}
+')!
+			link := os.exec(['cc', '-no-pie', object, c_source, '-o', output, '-lm', '-ldl', '-lpthread'])
+			assert link.exit_code == 0, link.output
+			result := os.exec([output])
+			assert result.exit_code == 0, result.output
+		}
+	}
 }
 
 fn test_supported_c_function_addresses_can_be_stored_and_called() {

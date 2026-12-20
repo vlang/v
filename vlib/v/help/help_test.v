@@ -51,6 +51,19 @@ fn test_all_topics() {
 	}
 }
 
+fn test_build_help_describes_opt_in_c_error_reports() {
+	res := os.exec([@VEXE, 'help', 'build'])
+	assert res.exit_code == 0, res.output
+	assert res.output.contains('locally and sends nothing by default'), res.output
+	assert res.output.contains('To opt in to sending the primary C'), res.output
+	assert res.output.contains('V_C_ERROR_BUG_REPORT_DISABLED=1 disables sending even when a URL is set'), res.output
+	assert !res.output.contains('metadata to https://bugs.vlang.io.'), res.output
+	// Every mention of the receiver must name its real endpoint; a POST to the bare host
+	// returns HTTP 404, and only the exact endpoint URL is skipped for tests and CI.
+	assert res.output.contains('https://bugs.vlang.io/bug-report'), res.output
+	assert res.output.count('https://bugs.vlang.io') == res.output.count('https://bugs.vlang.io/bug-report'), res.output
+}
+
 fn test_unknown_topic() {
 	res := os.exec([@VEXE, 'help', 'abc'])
 	assert res.exit_code == 1, res.output

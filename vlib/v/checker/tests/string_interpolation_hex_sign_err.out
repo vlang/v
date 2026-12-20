@@ -1,0 +1,13 @@
+vlib/v/checker/tests/string_interpolation_hex_sign_err.vv:3:19: error: hexadecimal interpolation does not support the `+` sign flag
+    1 | fn main() {
+    2 |     value := 42
+    3 |     println('${value:+6x}')
+      |                      ^
+    4 |     println('${value:+06X}')
+    5 | }
+vlib/v/checker/tests/string_interpolation_hex_sign_err.vv:4:19: error: hexadecimal interpolation does not support the `+` sign flag
+    2 |     value := 42
+    3 |     println('${value:+6x}')
+    4 |     println('${value:+06X}')
+      |                      ^
+    5 | }

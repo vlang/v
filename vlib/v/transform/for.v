@@ -3,6 +3,8 @@ module transform
 import v.flat { NodeId, Node, Op, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
+const for_idx_temp_prefix = 'Fi'
+
 struct IteratorForInInfo {
 	elem_type   u32
 	next_method string
@@ -171,11 +173,10 @@ fn (mut t Transformer) unsigned_inclusive_for_post_body(cond_id NodeId, post_id 
 	loop_type := t.for_loop_var_unsigned_type(loop_node.value)
 
 	if loop_type == 0 { return none }
-	if (post_expr.op == .inc && cond.op != .le) || (post_expr.op == .dec && cond.op != .ge) {
-		return none
-	}
-	lhs := t.child_value(cond, 0)
-	if lhs.kind != .ident || lhs.value != loop_node.value { return none }
+	if cond.op !in [.le, .ge] { return none }
+	counter_on_left := (cond.op == .le) == (post_expr.op == .inc)
+	counter := t.child_value(cond, if counter_on_left { 0 } else { 1 })
+	if counter.kind != .ident || counter.value != loop_node.value { return none }
 	new_cond := t.transform_and_chain_smartcasts(cond_id)
 	mut cond_prefix := []NodeId{}
 	t.drain_pending(mut cond_prefix)
@@ -1061,7 +1062,7 @@ fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeI
 	prefix << t.make_decl_assign_typed(pos_name, t.make_int_literal(0), flat.source_type_int)
 	escaping_index := has_index && t.guard_value_needs_heap_storage(key.value, flat.source_type_int)
 	idx_name := if has_index && (key.value == '_' || escaping_index) {
-		t.new_temp('for_idx')
+		t.new_temp(for_idx_temp_prefix)
 	} else {
 		key.value
 	}
@@ -1115,7 +1116,7 @@ fn (mut t Transformer) lower_iterator_for_in(id NodeId, node Node, key_id NodeId
 	prefix << t.make_decl_assign_typed(iter_name, iter_expr, iter_type_id)
 	escaping_index := has_index && t.guard_value_needs_heap_storage(key.value, flat.source_type_int)
 	idx_name := if has_index && (key.value == '_' || escaping_index) {
-		t.new_temp('for_idx')
+		t.new_temp(for_idx_temp_prefix)
 	} else {
 		key.value
 	}
@@ -1325,7 +1326,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 	mut idx_name := key.value
 	escaping_index := has_index && t.guard_value_needs_heap_storage(key.value, flat.source_type_int)
 	if !has_index || key.value == '_' || escaping_index {
-		idx_name = t.new_temp('for_idx')
+		idx_name = t.new_temp(for_idx_temp_prefix)
 	}
 	mut elem_name := key.value
 	if has_index {

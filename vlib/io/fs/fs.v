@@ -2,6 +2,7 @@ module fs
 
 import io
 import os
+import path
 
 // FileInfo describes a file or directory entry.
 pub interface FileInfo {
@@ -160,4 +161,197 @@ pub fn stat(filesystem FS, name string) !FileInfo {
 		file.close()
 	}
 	return file.stat()
+}
+
+fn has_meta(pattern string) bool {
+	for c in pattern {
+		if c in [`*`, `?`, `[`, `\\`] {
+			return true
+		}
+	}
+	return false
+}
+
+// glob returns the sorted names in `filesystem` matching `pattern`.
+// `*`, `?` and `[...]` match within one slash-separated element, like `path.match`.
+// A malformed pattern is an error; a missing or unreadable directory contributes nothing.
+pub fn glob(filesystem FS, pattern string) ![]string {
+	if !valid_path(pattern) {
+		return error('fs: invalid glob pattern `${pattern}`')
+	}
+	if filesystem is GlobFS {
+		globber := filesystem as GlobFS
+		return globber.glob(pattern)
+	}
+	if !has_meta(pattern) {
+		stat(filesystem, pattern) or { return []string{} }
+		return [pattern]
+	}
+	split_dir, file := path.split(pattern)
+	dir := if split_dir == '' { '.' } else { split_dir[..split_dir.len - 1] }
+	mut matches := []string{}
+	if has_meta(dir) {
+		for sub_dir in glob(filesystem, dir)! {
+			matches << glob(filesystem, path.join(sub_dir, file))!
+		}
+	} else {
+		for entry in read_dir(filesystem, dir) or { return []string{} } {
+			if path.match(file, entry.name())! {
+				matches << path.join(dir, entry.name())
+			}
+		}
+	}
+	matches.sort()
+	return matches
+}
+
+struct SubFSImpl {
+	fs  FS
+	dir string
+}
+
+// sub returns a filesystem rooted at `dir`. A backend that implements `SubFS`
+// is asked first; otherwise a wrapper prefixes every name with `dir`.
+pub fn sub(filesystem FS, dir string) !FS {
+	if !valid_path(dir) {
+		return error('fs: invalid sub path `${dir}`')
+	}
+	if dir == '.' {
+		return filesystem
+	}
+	if filesystem is SubFS {
+		subber := filesystem as SubFS
+		return subber.sub(dir)
+	}
+	return FS(SubFSImpl{
+		fs:  filesystem
+		dir: dir
+	})
+}
+
+fn (s SubFSImpl) sub_path(name string) !string {
+	if !valid_path(name) {
+		return error('fs: invalid path `${name}`')
+	}
+	return if name == '.' { s.dir } else { s.dir + '/' + name }
+}
+
+fn (s SubFSImpl) open(name string) !File {
+	return s.fs.open(s.sub_path(name)!)
+}
+
+fn (s SubFSImpl) read_file(name string) ![]u8 {
+	return read_file(s.fs, s.sub_path(name)!)
+}
+
+fn (s SubFSImpl) read_dir(name string) ![]DirEntry {
+	return read_dir(s.fs, s.sub_path(name)!)
+}
+
+fn (s SubFSImpl) stat(name string) !FileInfo {
+	return stat(s.fs, s.sub_path(name)!)
+}
+
+fn (s SubFSImpl) glob(pattern string) ![]string {
+	mut matches := glob(s.fs, s.sub_path(pattern)!)!
+	prefix := s.dir + '/'
+	for i, name in matches {
+		if name == s.dir {
+			matches[i] = '.'
+		} else if name.starts_with(prefix) {
+			matches[i] = name[prefix.len..]
+		}
+	}
+	return matches
+}
+
+fn (s SubFSImpl) sub(dir string) !FS {
+	if !valid_path(dir) {
+		return error('fs: invalid sub path `${dir}`')
+	}
+	return FS(SubFSImpl{
+		fs:  s.fs
+		dir: if dir == '.' { s.dir } else { s.dir + '/' + dir }
+	})
+}
+
+// WalkPending is a path that walk_dir still has to visit.
+struct WalkPending {
+	path string
+	// known says `typ` came from the listing of its directory, so the entry is
+	// not looked up again, and a symbolic link is never descended into.
+	typ   os.FileType
+	known bool
+}
+
+// walk_dir traverses `filesystem` from `root` and calls `cb` for every entry,
+// directories included, in lexical order. It is the counterpart of Go's
+// `fs.WalkDir`, and uses the same action and entry types as `os.walk_dir`.
+//
+// Returning `.skip_dir` leaves the directory that was just reported unread, and
+// has no effect on a non-directory. Returning `.stop` ends the walk with no
+// error. An entry that cannot be stat'ed, or a directory that cannot be listed,
+// is reported through `entry.err` instead of aborting the walk; `walk_dir`
+// itself only fails when `root` is not a valid path.
+//
+// An entry that a directory listing reports as a symbolic link is reported but
+// never followed, so a link cycle cannot make the walk run forever.
+pub fn walk_dir(filesystem FS, root string, cb os.WalkDirFn) ! {
+	if !valid_path(root) {
+		return error('fs: walk_dir needs a valid root path')
+	}
+	mut pending := [WalkPending{ path: root }]
+	for pending.len > 0 {
+		cur := pending.pop()
+		mut typ := cur.typ
+		if !cur.known {
+			info := stat(filesystem, cur.path) or {
+				if cb(cur.path, os.WalkDirEntry{
+					name: path.base(cur.path)
+					err:  err
+				}) == .stop {
+					return
+				}
+				continue
+			}
+			typ = info.mode().typ
+		}
+		entry := os.WalkDirEntry{
+			name:   path.base(cur.path)
+			typ:    typ
+			is_dir: typ == .directory
+		}
+		mut descend := true
+		match cb(cur.path, entry) {
+			.stop {
+				return
+			}
+			.skip_dir {
+				descend = false
+			}
+			.proceed {}
+		}
+		if !descend || !entry.is_dir {
+			continue
+		}
+		entries := read_dir(filesystem, cur.path) or {
+			if cb(cur.path, os.WalkDirEntry{ ...entry, err: err }) == .stop {
+				return
+			}
+			continue
+		}
+		// read_dir sorts, and the stack pops, so push in reverse to visit in order.
+		for i := entries.len - 1; i >= 0; i-- {
+			child_typ := entries[i].typ()
+			pending << WalkPending{
+				path:  if cur.path == '.' {
+					entries[i].name()
+				} else {
+					cur.path + '/' + entries[i].name()
+				}
+				typ:   child_typ
+				known: child_typ != .unknown
+			}
+		}
+	}
 }

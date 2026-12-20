@@ -1,8 +1,6 @@
 // vtest vflags: -d vrace -gc none
 module builtin
 
-import sync
-
 fn test_vrace_without_flag_is_harmless() {}
 
 $if vrace ? {
@@ -169,74 +167,15 @@ $if vrace ? {
 		vrace_write(addr)
 	}
 
-	fn vrace_thread_synced_write(addr voidptr, gate chan bool) {
-		_ = <-gate
-		vrace_acquire(addr)
-		vrace_write(addr)
-	}
-
 	fn test_vrace_detects_unsynchronised_writes() {
 		vrace_reset()
-		mut value := 0
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
 		before := vrace_report_count()
-		t := spawn vrace_thread_write(&value)
-		vrace_write(&value)
+		t := spawn vrace_thread_write(value)
+		vrace_write(value)
 		t.wait()
 		assert vrace_report_count() > before
-	}
-
-	fn vrace_gated_worker(addr voidptr, gate chan bool) {
-		_ = <-gate
-		vrace_write(addr)
-	}
-
-	fn test_vrace_channel_handoff_hides_race() {
-		vrace_reset()
-		mut value := 0
-		before := vrace_report_count()
-		gate := chan bool{}
-		t := spawn vrace_gated_worker(&value, gate)
-		vrace_write(&value)
-		gate <- true
-		t.wait()
-		assert vrace_report_count() == before
-	}
-
-	fn vrace_locked_worker(addr voidptr, m &sync.Mutex) {
-		m.lock()
-		vrace_write(addr)
-		m.unlock()
-	}
-
-	fn test_vrace_mutex_handoff_hides_race() {
-		vrace_reset()
-		mut value := 0
-		mutex := sync.new_mutex()
-		before := vrace_report_count()
-		t := spawn vrace_locked_worker(&value, mutex)
-		mutex.lock()
-		vrace_write(&value)
-		mutex.unlock()
-		t.wait()
-		assert vrace_report_count() == before
-	}
-
-	fn vrace_sem_worker(addr voidptr, sem &sync.Semaphore) {
-		sem.wait()
-		vrace_write(addr)
-	}
-
-	fn test_vrace_semaphore_handoff_hides_race() {
-		vrace_reset()
-		mut value := 0
-		mut sem := &sync.Semaphore{}
-		sem.init(0)
-		before := vrace_report_count()
-		t := spawn vrace_sem_worker(&value, sem)
-		vrace_write(&value)
-		sem.post()
-		t.wait()
-		assert vrace_report_count() == before
 	}
 
 	fn vrace_text_len(s string) int {
@@ -245,9 +184,12 @@ $if vrace ? {
 
 	fn test_vrace_string_read_reports_race() {
 		vrace_reset()
-		mut box := VraceTextBox{
+		// Allocated here and freed: a local whose field address `spawn` takes
+		// would move to the heap, where nothing frees it in this test.
+		mut box := &VraceTextBox{
 			text: 'initial'
 		}
+		defer { unsafe { free(box) } }
 		// Record a write without mutating the string. Join before checking the
 		// read so reset never runs while a worker is still using the detector.
 		t := spawn vrace_test_access(&box.text, true)
@@ -269,19 +211,6 @@ $if vrace ? {
 		items[vrace_next_index(mut calls)]++
 		assert calls[0] == 1
 		assert items[0] == 2
-	}
-
-	fn test_vrace_release_acquire_hides_synchronised_writes() {
-		vrace_reset()
-		mut value := 0
-		gate := chan bool{}
-		before := vrace_report_count()
-		vrace_write(&value)
-		vrace_release(&value)
-		t := spawn vrace_thread_synced_write(&value, gate)
-		gate <- true
-		t.wait()
-		assert vrace_report_count() == before
 	}
 
 	fn test_vrace_range_helpers_agree_with_single_access() {

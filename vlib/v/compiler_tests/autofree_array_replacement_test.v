@@ -151,11 +151,26 @@ fn replacement_order() {
 fn assoc_update() {
  mut cols := [Col{name: 'aa'.clone()}, Col{name: 'bbb'.clone()}]
  for i in 0 .. cols.len {
+  before := uint(cols[i].name.str)
   cols[i] = Col{...cols[i], nn: true}
+  assert uint(cols[i].name.str) != before
  }
  assert cols[0].name == 'aa'
  assert cols[1].name == 'bbb'
  assert cols[0].nn && cols[1].nn
+}
+fn assoc_parenthesized(index int) {
+ mut cols := [Col{name: 'parenthesized'.clone()}]
+ cols[index] = Col{...(cols[index]), nn: true}
+ assert cols[index].name == 'parenthesized' && cols[index].nn
+}
+fn assoc_other_slot(source int, target int) {
+ mut cols := [Col{name: 'keep'.clone()}, Col{name: 'lose'.clone()}]
+ cols[target] = Col{...cols[source], nn: true}
+ assert cols[source].name == 'keep'
+ assert cols[target].name == 'keep'
+ assert cols[source].name.str != cols[target].name.str
+ assert !cols[source].nn && cols[target].nn
 }
 fn retained_field(index int) {
  mut cols := [Col{name: 'retained'.clone()}]
@@ -315,6 +330,12 @@ fn main() {
  eprintln('BEGIN assoc')
  assoc_update()
  eprintln('END assoc')
+ eprintln('BEGIN assoc_parens')
+ assoc_parenthesized(0)
+ eprintln('END assoc_parens')
+ eprintln('BEGIN assoc_other')
+ assoc_other_slot(0, 1)
+ eprintln('END assoc_other')
  eprintln('BEGIN retained')
  retained_field(0)
  eprintln('END retained')
@@ -417,7 +438,9 @@ fn test_autofree_releases_replaced_array_elements() {
 			'base_evaluated_once':    1
 			'manual':                 0
 			'manual_cleanup':         3
-			'assoc':                  3
+			'assoc':                  5
+			'assoc_parens':           3
+			'assoc_other':            4
 			'retained':               3
 			'conditional':            3
 			'conditional_fresh':      3

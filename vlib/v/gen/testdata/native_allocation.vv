@@ -46,7 +46,7 @@ fn check_array() {
 }
 
 fn check_pointers() {
-	mut values := [2]voidptr{}
+	mut values := unsafe { [2]voidptr{} }
 	mut slots := pointer_slots(&values[0])
 	unsafe {
 		slots[0] = voidptr(11)

@@ -1,0 +1,106 @@
+const above_u64 = u65(18446744073709551616)
+
+struct MultiwordRecord {
+mut:
+	start u8
+	low   u65
+	tag   u8
+	delta i129
+	last  u8
+}
+
+fn add_multiword(a u257, b u257) u257 {
+	return a + b
+}
+
+fn less_signed(a i7, b u7) bool {
+	return a < b
+}
+
+fn flip_small(x u7) u7 {
+	return ~x
+}
+
+fn flip_large(x u65) u65 {
+	return ~x
+}
+
+fn accept_wide(value i129) i129 {
+	return value
+}
+
+fn main() {
+	mut packet := MultiwordRecord{start: 71, tag: 83, last: 127}
+	packet.low = u65(-1)
+	packet.delta = i129(-17)
+	println(sizeof(MultiwordRecord))
+	println(packet.start)
+	println(packet.low)
+	println(packet.tag)
+	println(packet.delta)
+	println(packet.last)
+	packet.low++
+	packet.delta *= -3
+	println(packet.low)
+	println(packet.delta)
+	println(packet.tag)
+	println(packet.last)
+	println(above_u64 + 1)
+	println(above_u64 >> 64)
+	println(u128(340282366920938463463374607431768211455) / 3)
+	println(i129(-19) / 4)
+	println(i129(-19) % 4)
+	println(i129(-1) >>> 1)
+	println(i257(i65(-7)))
+	println(u64(i257(-1)))
+	mut a := [3]u257{}
+	a[2] = u257(1) << 256
+	a[1] = a[2] - 1
+	a[0] = add_multiword(a[1], a[2])
+	println(a[0].hex())
+	a[1]++
+	a[2] >>= 192
+	println(a[0] == u257(-1))
+	println(a[1] > a[2])
+	println(a[2])
+	println(sizeof(u257))
+	println(sizeof(u65535))
+	top := u65535(1) << 65534
+	println(u64(top >> 65534))
+	println((top + top) == 0)
+
+	wide := u129(1) << 128
+	negative := i65(-1)
+	zero := i129(0)
+	assert negative < wide
+	assert wide > negative
+	assert zero < wide
+	assert wide > zero
+	assert i65(-1) < u128(0)
+	assert (u128(1) << 127) > negative
+	assert less_signed(i7(-1), u7(1))
+	assert !less_signed(i7(1), u7(0))
+	assert int(flip_small(u7(0))) == 127
+	assert flip_large(u65(0)) == u65(-1)
+	mut sum := i129(0)
+	minus_one := i128(-1)
+	sum += minus_one
+	assert sum == -1
+	sum = minus_one
+	assert sum == -1
+	assert accept_wide(minus_one) == -1
+	assert accept_wide(u128(1) << 127) > 0
+	mut dividend := i32(-9)
+	divisor := u24(2)
+	dividend /= divisor
+	assert dividend == -4
+	dividend = -9
+	dividend %= divisor
+	assert dividend == -1
+	compact_values := [3]u24{init: 3}
+	wide_values := [3]u65{init: 3}
+	for i in 0 .. 3 {
+		assert int(compact_values[i]) == 3
+		assert int(wide_values[i]) == 3
+	}
+}

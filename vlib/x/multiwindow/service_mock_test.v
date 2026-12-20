@@ -515,9 +515,9 @@ fn test_native_clipboard_and_portal_completion_reserve_before_terminal_mutation(
 		rejected++
 	}
 	assert rejected == 3
-	assert app.services.pending.filter(it.id == clipboard && it.terminal).len == 0
-	assert app.services.pending.filter(it.id == second_clipboard && it.terminal).len == 0
-	assert app.services.pending.filter(it.id == portal && it.terminal).len == 0
+	assert !app.services.pending.any(it.id == clipboard && it.terminal)
+	assert !app.services.pending.any(it.id == second_clipboard && it.terminal)
+	assert !app.services.pending.any(it.id == portal && it.terminal)
 	assert app.services.portal_leases.any(it.id == lease && it.window == window)
 	assert app.drain_queued_events()!.len == 0
 
@@ -530,7 +530,7 @@ fn test_native_clipboard_and_portal_completion_reserve_before_terminal_mutation(
 	assert max_event.len == 1
 	assert max_event[0].sequence == ~u64(0)
 	assert max_event[0].service.clipboard.id == clipboard
-	assert app.services.pending.filter(it.id == clipboard && it.terminal).len == 0
+	assert !app.services.pending.any(it.id == clipboard && it.terminal)
 
 	mut rejected_after_max := 0
 	app.complete_native_clipboard_request(second_clipboard, window, .clipboard_write,
@@ -543,8 +543,8 @@ fn test_native_clipboard_and_portal_completion_reserve_before_terminal_mutation(
 		rejected_after_max++
 	}
 	assert rejected_after_max == 2
-	assert app.services.pending.filter(it.id == second_clipboard && it.terminal).len == 0
-	assert app.services.pending.filter(it.id == portal && it.terminal).len == 0
+	assert !app.services.pending.any(it.id == second_clipboard && it.terminal)
+	assert !app.services.pending.any(it.id == portal && it.terminal)
 	assert app.services.portal_leases.any(it.id == lease && it.window == window)
 	assert app.drain_queued_events()!.len == 0
 
@@ -1270,7 +1270,7 @@ fn test_native_owner_teardown_delivery_exhaustion_is_atomic_and_retryable() {
 		app.finish_window_destroy(notice.ticket, []string{})!
 	}
 	events := app.drain_queued_events()!
-	assert events.filter(it.kind == .readback).len == 0
+	assert !events.any(it.kind == .readback)
 	assert events.filter(it.kind == .service).len == 1
 	assert events.filter(it.kind == .service)[0].service.clipboard.id == clipboard
 	assert events.filter(it.kind == .lifecycle).map(it.lifecycle.window_id) == [child, owner]
@@ -1769,8 +1769,8 @@ fn test_clipboard_terminal_payload_budget_is_retained_until_delivery() {
 	window := app.create_window(title: 'clipboard terminal payload budget')!
 	_ = app.drain_queued_events()!
 	limit := int(service_clipboard_payload_capacity)
-	first_text := 'a'.repeat(limit / 2 + 1)
-	second_text := 'b'.repeat(limit / 2 + 1)
+	first_text := u8(`a`).repeat(limit / 2 + 1)
+	second_text := u8(`b`).repeat(limit / 2 + 1)
 	first := app.service_set_clipboard_text(window, first_text)!
 	request_before_reject := app.services.next_request
 	mut second_error := ''
@@ -1817,7 +1817,7 @@ fn test_clipboard_terminal_payload_budget_is_retained_until_delivery() {
 	assert app.services.clipboard_payload_bytes == 0
 	clipboard_before_oversize := app.services.clipboard_text
 	request_before_oversize := app.services.next_request
-	app.service_set_clipboard_text(window, 'z'.repeat(limit + 1)) or {
+	app.service_set_clipboard_text(window, u8(`z`).repeat(limit + 1)) or {
 		assert err.msg() == err_clipboard_capacity
 		assert app.services.next_request == request_before_oversize
 		assert app.services.clipboard_text == clipboard_before_oversize

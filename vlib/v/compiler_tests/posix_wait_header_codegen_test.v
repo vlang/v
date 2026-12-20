@@ -353,15 +353,27 @@ fn test_linux_system_preamble_provides_syscall_constants() {
 	}
 	root := wait_header_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
-	with_rand := wait_header_compile(root, 'with_crypto_rand', 'module main
+	source := 'module main
 
 import crypto.rand
 
 fn main() {
 	assert rand.bytes(1)!.len == 1
 }
-')
-	assert with_rand.c_code.contains('#include <sys/syscall.h>'), with_rand.c_code
+'
+	with_rand := wait_header_compile(root, 'with_crypto_rand', source)
+	assert !with_rand.c_code.contains('#include <sys/syscall.h>')
+	assert !with_rand.c_code.contains('getrandom_linux.h')
+	assert with_rand.c_code.contains('#define SYS_getrandom ')
+	assert with_rand.c_code.contains('syscall(SYS_getrandom,')
+	run := wait_header_execute_without_vflags([with_rand.out])
+	assert run.exit_code == 0, run.output
+
+	// Requesting the target headers still selects the native helper.
+	headers := wait_header_gen_c_with_args(root, 'with_crypto_rand_headers', source,
+		['-target-libc-headers'])
+	assert headers.contains('#include <sys/syscall.h>')
+	assert headers.contains('getrandom_linux.h')
 }
 
 fn test_user_c_decl_emits_extern_prototype_without_headers() {
@@ -1003,6 +1015,7 @@ fn main() {
 	assert program.c_code.contains('#define MOUSE_WHEELED 0x0004'), program.c_code
 	assert program.c_code.contains('#define VK_BACK 0x08'), program.c_code
 	assert program.c_code.contains('#define VK_RETURN 0x0d'), program.c_code
+	assert program.c_code.contains('struct timeval { long tv_sec; int tv_usec; };'), program.c_code
 	assert program.c_code.contains('struct timeval { long tv_sec; long tv_usec; };'), program.c_code
 	assert program.c_code.contains('typedef struct timeval timeval;'), program.c_code
 	assert program.c_code.contains('struct rusage { struct timeval ru_utime; struct timeval ru_stime; long ru_maxrss; long ru_ixrss; long ru_idrss;'), program.c_code

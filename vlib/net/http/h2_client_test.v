@@ -2245,9 +2245,10 @@ const pipe_read_timeout = 20 * time.second
 // FieldPipeBuf is a one-way in-memory byte queue with blocking reads.
 struct FieldPipeBuf {
 mut:
-	mu     &sync.Mutex = sync.new_mutex()
-	data   []u8
-	closed bool
+	mu       &sync.Mutex = sync.new_mutex()
+	data     []u8
+	readable chan bool = chan bool{cap: 1}
+	closed   bool
 }
 
 fn (mut p FieldPipeBuf) write(buf []u8) !int {
@@ -2259,6 +2260,8 @@ fn (mut p FieldPipeBuf) write(buf []u8) !int {
 		return error('pipe: write to a closed pipe')
 	}
 	p.data << buf
+	// A single notification covers all pending writes to this single-reader pipe.
+	p.readable.try_push(true)
 	return buf.len
 }
 
@@ -2267,11 +2270,8 @@ fn (mut p FieldPipeBuf) read(mut buf []u8) !int {
 	for {
 		p.mu.lock()
 		if p.data.len > 0 {
-			n := if p.data.len > buf.len { buf.len } else { p.data.len }
-			for i in 0 .. n {
-				buf[i] = p.data[i]
-			}
-			p.data = p.data[n..].clone()
+			n := copy(mut buf, p.data)
+			p.data.delete_many(0, n)
 			p.mu.unlock()
 			return n
 		}
@@ -2280,10 +2280,17 @@ fn (mut p FieldPipeBuf) read(mut buf []u8) !int {
 		if closed {
 			return error('pipe: closed')
 		}
-		if time.since(start) > pipe_read_timeout {
+		remaining := pipe_read_timeout - time.since(start)
+		if remaining <= 0 {
 			return error('pipe: nothing to read after ${pipe_read_timeout}')
 		}
-		time.sleep(time.millisecond)
+		select {
+			_ := <-p.readable {
+			}
+			remaining {
+				return error('pipe: nothing to read after ${pipe_read_timeout}')
+			}
+		}
 	}
 	return 0
 }
@@ -2291,6 +2298,7 @@ fn (mut p FieldPipeBuf) read(mut buf []u8) !int {
 fn (mut p FieldPipeBuf) close() {
 	p.mu.lock()
 	p.closed = true
+	p.readable.try_push(true)
 	p.mu.unlock()
 }
 

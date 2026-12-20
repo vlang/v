@@ -24,7 +24,7 @@ fn test_system_ca_client_without_credentials_accepts_optional_client_auth() ! {
 			listener.shutdown() or {}
 		}
 		C.mbedtls_ssl_conf_authmode(&listener.conf, C.MBEDTLS_SSL_VERIFY_OPTIONAL)
-		port := net.addr_from_socket_handle(listener.server_fd.fd).port()!
+		port := net.addr_from_socket_handle(listener.server_fd.fd)!.port()!
 		mut client := new_ssl_conn(
 			validate:     true
 			read_timeout: 10 * time.second

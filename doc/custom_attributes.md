@@ -57,7 +57,8 @@ The `veb` metadata names `description` and `example`, and its HTTP method attrib
 ## Structured reflection on fields and enum values
 
 Struct fields and enum values expose the same typed `.attributes` view as
-declarations, alongside the legacy `.attrs` (`[]string`, kept working):
+declarations, alongside the legacy `.attrs` (`[]string`), which is deprecated
+and warns when read in a compile-time field loop:
 
 ```v
 struct Cfg {
@@ -117,6 +118,39 @@ uses. Inside that narrowed branch, schema fields named `name`, `arg`, `has_arg`,
 `kind` take precedence over the metadata members. Method calls such as `attr.str()`
 keep the `VAttribute` method even when a schema declares a `str` field.
 Outside narrowing, metadata members retain the `VAttribute` view.
+
+## Defaults and methods on schema instances
+
+An omitted argument uses the default declared on its schema field. An explicit
+default of `0`, `false`, or `''` also makes that argument optional. The checker
+rejects defaults it cannot evaluate faithfully, including integer expressions
+that contain casts.
+
+After narrowing the attribute with `$if`, you can call the schema's methods.
+Here `label()` reads the supplied path and the default HTTP method.
+
+```v
+@[attribute]
+struct Route {
+	path   string
+	method string = 'get'
+}
+
+@[Route('/index')]
+fn index() {}
+
+fn (r Route) label() string {
+	return '${r.method.to_upper()} ${r.path}'
+}
+
+fn main() {
+	$for attr in index.attributes {
+		$if attr is Route {
+			println(attr.label()) // GET /index
+		}
+	}
+}
+```
 
 ## Checking schema field access
 

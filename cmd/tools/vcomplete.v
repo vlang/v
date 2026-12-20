@@ -629,46 +629,46 @@ fn auto_complete_request(args []string) []string {
 
 			match parent_command {
 				'bin2v' { // 'v bin2v -<tab>'
-					list = get_flags(auto_complete_flags_bin2v, part)
+					list = get_flags(auto_complete_flags_bin2v, part.clone())
 				}
 				'bump' { // 'v bump -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_bump, part)
+					list = get_flags(auto_complete_flags_bump, part.clone())
 				}
 				'build' { // 'v build -<tab>' -> flags.
-					list = get_flags(auto_complete_flags, part)
+					list = get_flags(auto_complete_flags, part.clone())
 				}
 				'cover' { // 'v cover -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_cover, part)
+					list = get_flags(auto_complete_flags_cover, part.clone())
 				}
 				'doc' { // 'v doc -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_doc, part)
+					list = get_flags(auto_complete_flags_doc, part.clone())
 				}
 				'download' { // 'v download -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_download, part)
+					list = get_flags(auto_complete_flags_download, part.clone())
 				}
 				'fmt' { // 'v fmt -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_fmt, part)
+					list = get_flags(auto_complete_flags_fmt, part.clone())
 				}
 				'missdoc' { // 'v missdoc -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_missdoc, part)
+					list = get_flags(auto_complete_flags_missdoc, part.clone())
 				}
 				'reduce' { // 'v reduce -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_reduce, part)
+					list = get_flags(auto_complete_flags_reduce, part.clone())
 				}
 				'retry' { // 'v retry -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_retry, part)
+					list = get_flags(auto_complete_flags_retry, part.clone())
 				}
 				'repeat' { // 'v repeat -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_repeat, part)
+					list = get_flags(auto_complete_flags_repeat, part.clone())
 				}
 				'self' { // 'v self -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_self, part)
+					list = get_flags(auto_complete_flags_self, part.clone())
 				}
 				'shader' { // 'v shader -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_shader, part)
+					list = get_flags(auto_complete_flags_shader, part.clone())
 				}
 				'where' { // 'v where -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_where, part)
+					list = get_flags(auto_complete_flags_where, part.clone())
 				}
 				else {
 					for flag in auto_complete_flags {
@@ -726,15 +726,15 @@ fn auto_complete_request(args []string) []string {
 				// 'v <command>(.*/$|.|..)<tab>' -> output full directory list
 				ls_path = '.' + os.path_separator + part
 				if is_abs_path {
-					ls_path = nearest_path_or_root(part)
+					ls_path = nearest_path_or_root(part.clone())
 				}
 				collect_all = true
-			} else if !collect_all && part.contains(os.path_separator) && os.is_dir(os.dir(part)) {
+			} else if !collect_all && part.contains(os.path_separator) && os.is_dir(os.dir(part.clone())) {
 				// 'v <command>(.*/.* && os.is_dir)<tab>'  -> output completion friendly directory list
 				if is_abs_path {
-					ls_path = nearest_path_or_root(part)
+					ls_path = nearest_path_or_root(part.clone())
 				} else {
-					ls_path = os.dir(part)
+					ls_path = os.dir(part.clone())
 				}
 				path_complete = true
 			}
@@ -757,7 +757,7 @@ fn auto_complete_request(args []string) []string {
 				// handling it in the generalized logic below will result in
 				// more complexity.
 				if entries.len == 1 && os.is_file(os.join_path(ls_path, entries[0])) {
-					mut keep_input_path_format := ls_path
+					mut keep_input_path_format := ls_path.clone()
 					if !part.starts_with('./') && ls_path.starts_with('./') {
 						keep_input_path_format = keep_input_path_format.all_after('./')
 					}

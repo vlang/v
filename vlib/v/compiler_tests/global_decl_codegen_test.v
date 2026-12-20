@@ -304,7 +304,7 @@ type Payload = string | int
 
 __global modes = []Mode{len: 2}
 __global shared_mode shared Mode
-__global payloads = []Payload{len: 1}
+__global payloads = []Payload{len: 1, init: Payload('')}
 __global payload shared Payload
 
 fn describe(value Payload) string {

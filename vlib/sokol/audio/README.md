@@ -8,7 +8,7 @@ cross-platform audio playback API. `setup(desc)` starts an audio stream,
 `suspended()` and `user_data()` expose its state. `FNStreamingCB` and
 `FnStreamingCBWithUserData` are callback types for streaming audio.
 
-```v
+```v cgen
 import sokol.audio
 
 fn main() {

@@ -371,6 +371,24 @@ jobs:
             '{"example":"multiwindow","status":"PASS","cleanup":"complete"}' \
             ./gg_multiwindow_gcc.exe
 
+  gcc-windows-prealloc:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      VTEST_FAIL_FAST: '1'
+      VJOBS: '4'
+      VFLAGS: -cc gcc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare private tool cache
+        run: .\.github\workflows\setup_windows_tool_cache.ps1
+      - name: Prepare optimized V compiler
+        uses: ./.github/actions/setup-v
+      - name: Build V with -prealloc and run the prealloc tests
+        run: v run ci/windows_prealloc.vsh
+
   # The serial compiler/tool checks take about 57 minutes before the full
   # self-test suite starts. Keep that coverage separate from four test shards.
   gcc-windows-self-tests:
