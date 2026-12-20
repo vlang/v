@@ -361,6 +361,14 @@ fn test_broker_qos0_roundtrip() ! {
 	publisher.disconnect()!
 }
 
+// The broker processes packets from one publisher in order and uses one
+// outbox per subscriber. Any unwanted delivery must precede this marker.
+fn expect_next_topic(mut publisher Client, messages chan Publish, topic string) ! {
+	publisher.publish(topic, []u8{}, .at_most_once, false)!
+	msg := receive_message(messages, 5 * time.second)!
+	assert msg.topic == topic
+}
+
 fn test_broker_wildcards() ! {
 	mut tb := start_broker_for_test()!
 	defer {
@@ -371,20 +379,20 @@ fn test_broker_wildcards() ! {
 	hash_messages := chan Publish{cap: 16}
 	mut plus := connect_collector(port, 'wild-plus', plus_messages)!
 	mut hash := connect_collector(port, 'wild-hash', hash_messages)!
-	plus.subscribe_topics(['a/+/c'], .at_most_once)!
+	plus.subscribe_topics(['a/+/c', 'check/#'], .at_most_once)!
 	hash.subscribe_topics(['a/#'], .at_most_once)!
 	mut publisher := connect_plain(port, 'wild-pub')!
 	publisher.publish_string('a/b/c', 'one', .at_most_once, false)!
 	assert receive_message(plus_messages, 5 * time.second)!.topic == 'a/b/c'
 	assert receive_message(hash_messages, 5 * time.second)!.topic == 'a/b/c'
 	// One level too deep for `+`, still matched by `#`.
-	publisher.publish_string('a/b/c/d', 'two', .at_most_once, false)!
+	publisher.publish('a/b/c/d', expected_payload('two'), .at_most_once, false)!
 	assert receive_message(hash_messages, 5 * time.second)!.topic == 'a/b/c/d'
-	expect_no_message(plus_messages, 300 * time.millisecond)
+	expect_next_topic(mut publisher, plus_messages, 'check/deep')!
 	// `a/#` also matches the parent level itself.
-	publisher.publish_string('a', 'three', .at_most_once, false)!
+	publisher.publish('a', expected_payload('three'), .at_most_once, false)!
 	assert receive_message(hash_messages, 5 * time.second)!.topic == 'a'
-	expect_no_message(plus_messages, 300 * time.millisecond)
+	expect_next_topic(mut publisher, plus_messages, 'check/parent')!
 	plus.disconnect()!
 	hash.disconnect()!
 	publisher.disconnect()!
@@ -403,9 +411,9 @@ fn test_broker_dollar_topics_are_not_wildcarded() ! {
 	hash.subscribe_topics(['#'], .at_most_once)!
 	sys.subscribe_topics(['$SYS/#'], .at_most_once)!
 	mut publisher := connect_plain(port, 'dollar-pub')!
-	publisher.publish_string('$SYS/broker/uptime', '42', .at_most_once, false)!
+	publisher.publish('$SYS/broker/uptime', expected_payload('42'), .at_most_once, false)!
 	assert receive_message(sys_messages, 5 * time.second)!.topic == '$SYS/broker/uptime'
-	expect_no_message(hash_messages, 300 * time.millisecond)
+	expect_next_topic(mut publisher, hash_messages, 'check')!
 	hash.disconnect()!
 	sys.disconnect()!
 	publisher.disconnect()!
@@ -435,7 +443,8 @@ fn test_broker_retained_messages() ! {
 	late_messages := chan Publish{cap: 16}
 	mut late := connect_collector(port, 'ret-late', late_messages)!
 	late.subscribe_topics(['retained/#'], .at_most_once)!
-	expect_no_message(late_messages, 300 * time.millisecond)
+	// Publish on the subscribing connection so retained delivery finishes first.
+	expect_next_topic(mut late, late_messages, 'retained/check')!
 	publisher.disconnect()!
 	sub.disconnect()!
 	late.disconnect()!
@@ -450,12 +459,12 @@ fn test_broker_unsubscribe() ! {
 	messages := chan Publish{cap: 16}
 	mut sub := connect_collector(port, 'unsub-sub', messages)!
 	mut publisher := connect_plain(port, 'unsub-pub')!
-	sub.subscribe_topics(['unsub/topic'], .at_most_once)!
+	sub.subscribe_topics(['unsub/topic', 'check'], .at_most_once)!
 	publisher.publish_string('unsub/topic', 'before', .at_most_once, false)!
 	assert receive_message(messages, 5 * time.second)!.payload == expected_payload('before')
 	sub.unsubscribe(['unsub/topic'])!
-	publisher.publish_string('unsub/topic', 'after', .at_most_once, false)!
-	expect_no_message(messages, 300 * time.millisecond)
+	publisher.publish('unsub/topic', expected_payload('after'), .at_most_once, false)!
+	expect_next_topic(mut publisher, messages, 'check')!
 	sub.disconnect()!
 	publisher.disconnect()!
 }
@@ -674,7 +683,7 @@ fn test_broker_overlapping_subscriptions_deliver_once() ! {
 	assert receive_message(messages, 5 * time.second)!.topic == 'overlap/topic'
 	// Both filters match, but a client gets one delivery at the highest
 	// granted QoS.
-	expect_no_message(messages, 300 * time.millisecond)
+	expect_next_topic(mut publisher, messages, 'overlap/check')!
 	sub.disconnect()!
 	publisher.disconnect()!
 }
