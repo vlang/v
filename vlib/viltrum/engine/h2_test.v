@@ -562,7 +562,7 @@ const repeated_get_fields = [':method: GET', ':scheme: http', ':path: /baseline2
 
 fn test_repeated_blocks_follow_the_table() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := FrameBatch{ frames: []Frame{cap: 4 * 2} }
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	first := cl.block(repeated_get_fields) // adds :path and :authority to both tables
@@ -591,7 +591,7 @@ fn test_repeated_blocks_follow_the_table() {
 // request in between leaves the worker's Ctx with that request's head, not this one's.
 fn test_remembered_head_outlives_other_requests() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := FrameBatch{ frames: []Frame{cap: 3 * 2} }
 	mut a := batch.open(mut w, [])
 	mut b := batch.open(mut w, [])
 	mut ca := Client{}
@@ -660,7 +660,7 @@ fn patterned_body(size int, step int) []u8 {
 
 fn test_body_across_frames_and_trailers() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := FrameBatch{ frames: []Frame{cap: 5} }
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	body := patterned_body(40000, 1)
@@ -835,7 +835,7 @@ fn test_body_past_the_limit() {
 // to use.
 fn test_window_given_during_the_body_reaches_the_response() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := FrameBatch{ frames: []Frame{cap: 4} }
 	mut c := batch.open(mut w, small_stream_window)
 	mut cl := Client{}
 	body := patterned_body(40000, 1)
@@ -941,7 +941,7 @@ fn test_one_read_is_answered_a_batch_at_a_time() {
 	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 	}, 0)
-	mut batch := FrameBatch{}
+	mut batch := FrameBatch{ frames: []Frame{cap: 8 * 5} }
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	feed_window_update(mut w, mut c, 0, 0x7fff0000)
@@ -1054,7 +1054,7 @@ const grpc_empty = [u8(0), 0, 0, 0, 0]
 // a trailer; a compressed or malformed message answered with its status and no body.
 fn test_grpc_call() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := FrameBatch{ frames: []Frame{cap: 12} }
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.feed_grpc(mut w, mut c, 1, grpc_sum_request)
@@ -1078,7 +1078,7 @@ fn test_grpc_call() {
 // control held the body back.
 fn test_trailers_follow_the_body() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := FrameBatch{ frames: []Frame{cap: 9} }
 	mut c := batch.open(mut w, small_stream_window)
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/tr')
@@ -1122,7 +1122,7 @@ fn test_file_answer_streams() {
 		os.rm(h2_file_path) or {}
 	}
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := FrameBatch{ frames: []Frame{cap: 6} }
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	append_window_update(mut c.rbuf, 0, 1 << 20)
@@ -1822,7 +1822,7 @@ fn test_h2_slow_stream_is_reset() {
 		send_date:   false
 		max_pending: 1000
 	}, 0)
-	mut batch := FrameBatch{}
+	mut batch := FrameBatch{ frames: []Frame{cap: 3 * 2 + 1} }
 	mut c := batch.open(mut w, closed_stream_window)
 	mut cl := Client{}
 	closed := h2_counts.closed
@@ -1948,10 +1948,10 @@ fn test_bodies_at_once_are_bounded() {
 // every one is served. DATA past the content-length resets the stream when it comes.
 fn test_small_bodies_at_once_are_served() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	n := 100
+	mut batch := FrameBatch{ frames: []Frame{cap: 2 * n} }
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
-	n := 100
 	payload := literal_bytes('ninebytes')
 	for i in 0 .. n {
 		cl.append_repeated_echo(mut c.rbuf, i, '9')
