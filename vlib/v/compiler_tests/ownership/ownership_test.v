@@ -4659,3 +4659,27 @@ fn main() {
 		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
 	}
 }
+
+fn test_ownership_spread_append_existing_interface_values() {
+	v_bin := ownership_compiler
+	// A spread append copies interface values, but their boxed payloads stay
+	// owned by the source array. The destination has to receive them without the
+	// source releasing them again at scope exit (heap-use-after-free / double free).
+	code := '
+interface Value {}
+
+fn main() {
+	values := [Value("IT"), Value("US")]
+	mut params := []Value{}
+	params << ...values
+	assert params.len == 2
+	assert "\${params}" == "[Value(\'IT\'), Value(\'US\')]"
+}
+'
+	name := 'spread_append_existing_interface_values'
+	build := run_ownership_check_with_flags(v_bin, name, code, ['-ownership', '-gc', 'none'])
+	assert build.exit_code == 0, build.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
