@@ -1012,51 +1012,55 @@ fn test_valid_utf8_every_scalar_value() {
 
 fn test_valid_utf8_rejects_malformed() {
 	bad := [
-		[u8(0x80)], // lone continuation
-		[u8(0xc0), 0x80], // overlong NUL
-		[u8(0xc1), 0xbf],
-		[u8(0xe0), 0x80, 0x80], // overlong
-		[u8(0xf0), 0x80, 0x80, 0x80],
-		[u8(0xf4), 0x90, 0x80, 0x80], // past U+10FFFF
-		[u8(0xf5), 0x80, 0x80, 0x80],
-		[u8(0xff)],
-		[u8(0xc3)], // truncated
-		[u8(0xe2), 0x82],
-		[u8(0xf0), 0x9f, 0x98],
-		[u8(0xe2), 0x28, 0xa1], // bad continuation
-	]
-	for b in bad {
+		'\x80', // lone continuation
+		'\xc0\x80', // overlong NUL
+		'\xc1\xbf',
+		'\xe0\x80\x80', // overlong
+		'\xf0\x80\x80\x80',
+		'\xf4\x90\x80\x80', // past U+10FFFF
+		'\xf5\x80\x80\x80',
+		'\xff',
+		'\xc3', // truncated
+		'\xe2\x82',
+		'\xf0\x9f\x98',
+		'\xe2\x28\xa1', // bad continuation
+	]!
+	for sample in bad {
+		b := literal_bytes(sample)
 		assert !utf8_ok(b), b.hex()
 	}
 	// truncated after an 8-byte ASCII run
-	mut s := '01234567'.bytes()
-	s << [u8(0xce), 0xba, 0xe1, 0xbd, 0xb9, 0xcf]
+	s := literal_bytes('01234567\xce\xba\xe1\xbd\xb9\xcf')
 	assert !utf8_ok(s)
 	assert utf8_ok([]u8{})
 	assert utf8_ok(literal_bytes('κόσμε, ascii and 😀'))
 }
 
 fn test_unmask_round_trips_every_length() {
-	mask := [u8(0x12), 0x34, 0x56, 0x78]
+	mask := [u8(0x12), 0x34, 0x56, 0x78]!
 	mut src := []u8{cap: 40}
-	mut b := []u8{cap: 40}
+	mut b := []u8{len: 40}
 	for n in 0 .. 40 {
 		fill_noise(mut src, n, u32(n + 7))
-		b.clear()
-		b << src
-		ws_unmask(b.data, n, mask.data)
+		copy(mut b, src)
+		ws_unmask(b.data, n, &mask[0])
 		for i in 0 .. n {
 			assert b[i] == src[i] ^ mask[i & 3]
 		}
-		ws_unmask(b.data, n, mask.data)
-		assert b == src
+		ws_unmask(b.data, n, &mask[0])
+		assert b[..n] == src
 	}
 }
 
 fn test_frame_header_lengths() {
-	payload := []u8{len: 65536, init: u8(index)}
-	for n in [0, 125, 126, 65535, payload.len] {
-		mut out := []u8{}
+	pattern := []u8{len: 256, init: u8(index)}
+	payload := pattern.repeat(256)
+	mut out := []u8{}
+	for n in [0, 125, 126, 65535, payload.len]! {
+		out.clear()
+		if n >= 126 {
+			out.ensure_cap(payload.len + 10)
+		}
 		p := payload[..n]
 		ws_frame(mut out, ws_binary, p.data, n)
 		assert out[0] == 0x82
@@ -1070,12 +1074,12 @@ fn test_frame_header_lengths() {
 		assert out.len == h + n, 'length ${n}'
 		assert out[h..] == p
 	}
-	mut out := []u8{}
-	ws_close_frame(mut out, 1000, 'r'.repeat(200))
-	assert out[1] == 125 && out[2] == 0x03 && out[3] == 0xe8
-	out.clear()
-	ws_close_frame(mut out, 0, 'ignored')
-	assert out == [u8(0x88), 0]
+	mut close_out := []u8{}
+	ws_close_frame(mut close_out, 1000, 'r'.repeat(200))
+	assert close_out[1] == 125 && close_out[2] == 0x03 && close_out[3] == 0xe8
+	close_out.clear()
+	ws_close_frame(mut close_out, 0, 'ignored')
+	assert output_view(close_out) == '\x88\x00'
 }
 
 fn append_pg_length(mut b []u8, n int) {
