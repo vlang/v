@@ -7705,17 +7705,18 @@ fn (mut tc TypeChecker) record_deprecation(id flat.NodeId, kind string, deprecat
 		tc.record_notice_at(.unknown_fn, '${kind} `${deprecation.name}` will be deprecated after ${deprecation.after}, and will become an error after ${error_after.add_days(180).ymmdd()}${custom}', id, pos)
 		return
 	}
-	error_after := time.parse_iso8601(deprecation.after) or {
+	after := time.parse_iso8601(deprecation.after) or {
 		tc.record_error_at(.unknown_fn, '${kind} `${deprecation.name}` has been deprecated since ${deprecation.after}${custom}', id, pos)
 		return
 	}
+	error_after := after.add_days(180).ymmdd()
 	// The date itself only starts the warning window: -prod turns the warning
 	// into an error, and 6 months later the call is a hard error everywhere.
-	if today >= error_after.add_days(180).ymmdd() {
+	if today >= error_after {
 		tc.record_error_at(.unknown_fn, '${kind} `${deprecation.name}` has been deprecated since ${deprecation.after}${custom}', id, pos)
-	} else {
-		tc.record_warning_at(.unknown_fn, '${kind} `${deprecation.name}` has been deprecated since ${deprecation.after}, it will be an error after ${error_after.add_days(180).ymmdd()}${custom}', id, pos)
+		return
 	}
+	tc.record_warning_at(.unknown_fn, '${kind} `${deprecation.name}` has been deprecated since ${deprecation.after}, it will be an error after ${error_after}${custom}', id, pos)
 }
 
 fn (tc &TypeChecker) deprecated_call_diagnostic_pos(node flat.Node, is_method bool) token.Pos {
