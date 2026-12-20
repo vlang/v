@@ -3,6 +3,9 @@ module transform
 import v.flat { NodeId, Node, source_type_id, source_type_shape }
 import v.types
 
+const if_guard_temp_prefix = 'Ig'
+const if_val_temp_prefix = 'Iv'
+
 fn (mut t Transformer) if_guard_optional_type_name(rhs_id NodeId) u32 {
 	mut rhs_type := t.optional_result_expr_type_name(rhs_id)
 	if !t.is_optional_type_name(rhs_type) {
@@ -401,7 +404,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 	rhs_type = t.qualify_optional_type(rhs_type)
 	value_type := t.optional_base_type(rhs_type)
 
-	tmp_name := t.new_temp('if_guard')
+	tmp_name := t.new_temp(if_guard_temp_prefix)
 	mut rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
 	if !t.is_optional_type_name(t.node_type(rhs_expr)) {
 		rhs_node := t.node_value(rhs_expr)
@@ -884,7 +887,7 @@ fn (mut t Transformer) try_expand_if_expr_value_for_type(id NodeId, node Node, r
 			return t.lower_scalar_select(node, select_type)
 		}
 	}
-	tmp_name := t.new_temp('if_val')
+	tmp_name := t.new_temp(if_val_temp_prefix)
 	outer_pending := t.take_pending()
 
 	mut prelude := []NodeId{}
@@ -973,7 +976,7 @@ fn (mut t Transformer) lower_scalar_select(node Node, select_type u32) NodeId {
 		t.annotate(cast, select_type)
 		return cast
 	}
-	tmp_name := t.new_temp('if_val')
+	tmp_name := t.new_temp(if_val_temp_prefix)
 	t.pending_stmts << t.make_staging_value_decl(tmp_name, select_type)
 	mut blocks := []NodeId{cap: 2}
 	for i, value in values {
@@ -1863,7 +1866,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 	rhs_type = t.qualify_optional_type(rhs_type)
 	value_type := t.optional_base_type(rhs_type)
 
-	tmp_name := t.new_temp('if_guard')
+	tmp_name := t.new_temp(if_guard_temp_prefix)
 	rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
@@ -2259,7 +2262,7 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
 	lhs_smartcasts := if cond.op == .logical_and {
 		t.extract_all_is_exprs(lhs_id)
 	} else {
-		t.none_eq_chain_smartcasts(lhs_id)
+		t.or_chain_smartcasts(lhs_id, rhs_id)
 	}
 	for info in lhs_smartcasts {
 		t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
@@ -2796,20 +2799,88 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id NodeId) []IsExprInfo 
 	return []IsExprInfo{}
 }
 
-// none_eq_chain_smartcasts carries none checks through the false path of ||.
-// A negated sum type check must not turn &value into a pointer to its payload.
 fn (t &Transformer) none_eq_chain_smartcasts(cond_id NodeId) []IsExprInfo {
+	return t.or_chain_smartcasts(cond_id, flat.empty_node)
+}
+
+// A write to a parent of the tested value can replace it. Distinct indices
+// of the same container may alias, and a mutable index may select a new item.
+fn or_subject_depends_on(subject string, key string) bool {
+	if key.len == 0 { return false }
+	if subject == key || subject.starts_with('${key}.') || subject.starts_with('${key}[') {
+		return true
+	}
+	if !subject.contains('[') { return false }
+	return (key.contains('[') && subject.all_before('[') == key.all_before('['))
+		|| subject.contains('[${key}]') || subject.contains('[${key}.')
+}
+
+// Keep the address of a projected sum on the tagged storage, just as for
+// bare locals. Unrelated mutable arguments do not invalidate an unwrap.
+fn (t &Transformer) or_operand_changes_subject(id NodeId, subject string) bool {
+	node := t.checked_node(id) or { return false }
+	if node.kind in [.fn_literal, .lambda_expr] { return false }
+	if node.is_mut && or_subject_depends_on(subject, t.expr_key(id)) { return true }
+	if node.kind == .call && node.children_count > 0 && !isnil(t.tc) {
+		// A method can replace the tested value through its receiver
+		// without an explicit mut argument at the call site.
+		callee := t.first_child_node(node)
+		if is_selector(callee) {
+			receiver := t.first_child(callee)
+			if or_subject_depends_on(subject, t.expr_key(receiver)) {
+				name := t.tc.resolved_call_name(id) or {
+					t.resolve_receiver_method_name(receiver, callee.value_text())
+				}
+				if t.tc.mut_receiver_methods[name] { return true }
+			}
+		}
+	} else if node.kind == .assign {
+		for i in 0 .. t.multi_assign_lhs_count(node) {
+			if or_subject_depends_on(subject, t.expr_key(t.multi_assign_lhs_id(node, i))) {
+				return true
+			}
+		}
+	} else if node.children_count > 0 && ((node.kind == .prefix && node.op == .amp)
+		|| (node.kind == .postfix && node.op in [.inc, .dec])
+		|| node.kind in [.selector_assign, .index_assign]) {
+		if or_subject_depends_on(subject, t.expr_key(t.first_child(node))) { return true }
+	}
+	for i in 0 .. node.children_count {
+		if t.or_operand_changes_subject(t.child(node, i), subject) { return true }
+	}
+	return false
+}
+
+// For the next operand of ||, a false `x !is T` also narrows x to T.
+// Keep the original sum storage for &x and mutable arguments.
+fn (t &Transformer) or_chain_smartcasts(cond_id NodeId, rhs_id NodeId) []IsExprInfo {
 	if cond_id < 0 {
 		return []IsExprInfo{}
 	}
 	cond := t.node_value(cond_id)
 	if is_paren(cond) {
-		return t.none_eq_chain_smartcasts(t.first_child(cond))
+		return t.or_chain_smartcasts(t.first_child(cond), rhs_id)
 	}
 	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
-		mut contexts := t.none_eq_chain_smartcasts(t.first_child(cond))
-		contexts << t.none_eq_chain_smartcasts(t.child(cond, 1))
+		left, right := t.operands(cond)
+		mut contexts := t.or_chain_smartcasts(left, rhs_id)
+		if rhs_id >= 0 {
+			// A later operand can invalidate a narrowing from an earlier one.
+			for i := contexts.len - 1; i >= 0; i-- {
+				if t.or_operand_changes_subject(right, contexts[i].expr_name) {
+					contexts.delete(i)
+				}
+			}
+		}
+		contexts << t.or_chain_smartcasts(right, rhs_id)
 		return contexts
+	}
+	if rhs_id >= 0 && cond.kind == .prefix {
+		if info := t.negated_is_expr_info(cond_id) {
+			if !t.or_operand_changes_subject(rhs_id, info.expr_name) {
+				return [info]
+			}
+		}
 	}
 	return t.extract_none_eq_exprs(cond_id)
 }

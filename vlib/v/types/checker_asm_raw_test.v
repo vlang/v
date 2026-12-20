@@ -1644,3 +1644,152 @@ fn test_lea_keeps_reads_the_address() {
 	assert !inline_asm_raw_lea_keeps('(si)', 'si', 16, 64)
 	assert inline_asm_raw_lea_keeps('(si)', 'si', 16, 32)
 }
+
+fn test_pressure_int_literal_values() {
+	assert inline_asm_raw_int_literal_value('0') or { 1 } == 0
+	assert inline_asm_raw_int_literal_value('115') or { 0 } == 115
+	assert inline_asm_raw_int_literal_value('0x73') or { 0 } == 115
+	assert inline_asm_raw_int_literal_value('0X7_3') or { 0 } == 115
+	assert inline_asm_raw_int_literal_value('0o163') or { 0 } == 115
+	assert inline_asm_raw_int_literal_value('0b111_0011') or { 0 } == 115
+	assert inline_asm_raw_int_literal_value('1_000') or { 0 } == 1000
+	assert inline_asm_raw_int_literal_value('18446744073709551615') or { 0 } == max_u64
+	// A leading zero, a digit out of range, an empty body, an overflow or a character
+	// that is not a digit of the base is no value.
+	for text in ['010', '0x', '0b2', '0o8', '1a', '0xg', '0xZ', '0x`', '', '18446744073709551616',
+		'1.5', '-1'] {
+		assert inline_asm_raw_int_literal_value(text) == none, text
+	}
+}
+
+fn test_pressure_registers_of_constraints() {
+	assert inline_asm_raw_pressure_registers('=r').len == 15
+	assert inline_asm_raw_pressure_registers('+&q').len == 15
+	assert inline_asm_raw_pressure_registers('=Q') == ['rax', 'rbx', 'rcx', 'rdx']
+	assert inline_asm_raw_pressure_registers('R').len == 7
+	assert inline_asm_raw_pressure_registers('=a') == ['rax']
+	assert inline_asm_raw_pressure_registers('aS') == ['rax', 'rsi']
+	assert inline_asm_raw_pressure_registers('Qa') == ['rax', 'rbx', 'rcx', 'rdx']
+	// Memory, constants, matches, alternatives and the letters the check does not count.
+	for constraint in ['=rm', '=g', 'ri', '0', '[o]', '=r,m', '=A', 'U', 'l', '{rax}', '=x', '',
+		'='] {
+		assert inline_asm_raw_pressure_registers(constraint) == [], constraint
+	}
+}
+
+fn pressure_operand(constraint string, literal ?u64) InlineAsmRawPressureOperand {
+	return InlineAsmRawPressureOperand{
+		registers: inline_asm_raw_pressure_registers(constraint)
+		is_output: constraint.starts_with('=') || constraint.starts_with('+')
+		is_early:  constraint.contains('&')
+		is_inout:  constraint.starts_with('+')
+		literal:   literal
+	}
+}
+
+fn test_pressure_need_counts_each_phase() {
+	q := inline_asm_raw_pressure_sets[0].registers
+	all := inline_asm_raw_pressure_sets[2].registers
+	// Plain outputs and literal inputs share: the larger phase counts.
+	mut ops := []InlineAsmRawPressureOperand{}
+	for _ in 0 .. 3 {
+		ops << pressure_operand('=Q', none)
+	}
+	for i in 0 .. 4 {
+		ops << pressure_operand('Q', u64(i))
+	}
+	mut need, mut at_end := inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 4 && !at_end
+	// A clobber counts in both phases, once even when an output names the same register.
+	ops = [pressure_operand('=a', none), pressure_operand('=Q', none)]
+	need, at_end = inline_asm_raw_pressure_need(ops, ['rax', 'rbx'], q)
+	assert need == 3 && at_end
+	// A clobber holds its register while the inputs are read, and so does a fixed early-clobber
+	// output.
+	ops = [pressure_operand('Q', u64(1)), pressure_operand('Q', u64(2)), pressure_operand('Q',
+		u64(3))]
+	need, at_end = inline_asm_raw_pressure_need(ops, ['rax'], q)
+	assert need == 4 && !at_end
+	ops << pressure_operand('=&b', none)
+	need, at_end = inline_asm_raw_pressure_need(ops, ['rax'], q)
+	assert need == 5 && !at_end
+	// A clobber outside the set does not count.
+	ops = [pressure_operand('=a', none), pressure_operand('=Q', none)]
+	need, _ = inline_asm_raw_pressure_need(ops, ['r8'], q)
+	assert need == 2
+	// Nor does one that is no register, and a repeated one counts once.
+	need, _ = inline_asm_raw_pressure_need(ops, ['cc', 'rbx', 'memory', 'rbx'], q)
+	assert need == 3
+	// Equal literals are one value; a variable input is not counted.
+	ops = [pressure_operand('Q', u64(5)), pressure_operand('Q', u64(5)), pressure_operand('r',
+		u64(5)), pressure_operand('Q', none)]
+	need, _ = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 1
+	// A value counts in a set when any input that carries it can only sit there.
+	ops = [pressure_operand('r', u64(6)), pressure_operand('Q', u64(6)), pressure_operand('r',
+		u64(7))]
+	need, _ = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 1
+	// An early-clobber output stays apart from the inputs; a plain one does not.
+	ops = [pressure_operand('=&Q', none), pressure_operand('Q', u64(1)), pressure_operand('Q',
+		u64(2))]
+	need, at_end = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 3 && !at_end
+	// A fixed input and an in-out output may each hold the value of one literal.
+	ops = [pressure_operand('a', none), pressure_operand('+Q', none), pressure_operand('Q', u64(1)),
+		pressure_operand('Q', u64(2)), pressure_operand('Q', u64(3))]
+	need, _ = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 3
+	// An early-clobber in-out output holds no literal: it is written before the inputs are read.
+	ops = [pressure_operand('+&Q', none), pressure_operand('Q', u64(1)), pressure_operand('Q',
+		u64(2))]
+	need, _ = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 3
+	// In-out outputs may hold the values of fixed inputs, so they count only at the end.
+	ops = [pressure_operand('+Q', none), pressure_operand('+Q', none), pressure_operand('a', none)]
+	need, at_end = inline_asm_raw_pressure_need(ops, ['rbx'], q)
+	assert need == 3 && at_end
+	// Two inputs fixed to different registers still need both.
+	ops = [pressure_operand('+Q', none), pressure_operand('a', none), pressure_operand('b', none)]
+	need, at_end = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 2 && !at_end
+	// A fixed in-out output holds its register beside a fixed input and an early-clobber output,
+	// and may hold one literal.
+	ops = [pressure_operand('+a', none), pressure_operand('=&Q', none), pressure_operand('b',
+		none)]
+	need, at_end = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 3 && !at_end
+	ops = [pressure_operand('+a', none), pressure_operand('Q', u64(1)), pressure_operand('Q',
+		u64(2))]
+	need, _ = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 2
+	// One register holds one value, also when an in-out output and an input both name it.
+	ops << pressure_operand('a', none)
+	need, _ = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 2
+	// A fixed early-clobber in-out output holds no literal.
+	ops = [pressure_operand('+&a', none), pressure_operand('Q', u64(1)), pressure_operand('Q',
+		u64(2))]
+	need, at_end = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 3 && !at_end
+	// An in-out output that is not fixed adds nothing at the start, whatever its first register is.
+	ops = [pressure_operand('+Q', none), pressure_operand('=&Q', none), pressure_operand('b',
+		none)]
+	need, at_end = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 2 && at_end
+	// A register that is both an input's and a clobber's or an early-clobber output's is one register.
+	ops = [pressure_operand('=&a', none), pressure_operand('a', none), pressure_operand('b', none)]
+	need, _ = inline_asm_raw_pressure_need(ops, ['rax'], q)
+	assert need == 2
+	// An input fixed to a register holds it whatever its value is, also when two bind one literal.
+	ops = [pressure_operand('=&Q', none), pressure_operand('a', u64(1)), pressure_operand('b',
+		u64(1))]
+	need, at_end = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 3 && !at_end
+	// An operand that may sit outside the set does not count in it.
+	ops = [pressure_operand('=r', none), pressure_operand('=S', none)]
+	need, _ = inline_asm_raw_pressure_need(ops, [], q)
+	assert need == 0
+	need, _ = inline_asm_raw_pressure_need(ops, [], all)
+	assert need == 2
+}

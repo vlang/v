@@ -58,7 +58,8 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 			typ:          .array
 			element_type: element
 			fixed_length: fixed_length
-			type_name:    type_key(g.modules[context_file], name)
+			type_name:    g.type_name_in(g.modules[context_file], name)
+			alias_name:   if name != written { g.alias_key(node, written) } else { '' }
 		}
 	}
 	return Parameter{
@@ -88,7 +89,10 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		file, _ := g.node_source(node)
 		return Value{
 			typ:       .opaque
-			type_name: type_key(g.modules[file], node.typ_text())
+			type_name: g.type_name_in(g.modules[file], node.typ_text())
+			pointer:   is_pointer_type(node.typ_text())
+			fn_type:   if node.typ_text().starts_with('fn') { node.typ_text() } else { '' }
+			pointee:   scalar_pointee(node.typ_text())
 		}
 	}
 	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
@@ -124,6 +128,7 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		length:       length
 		fixed_length: parameter.fixed_length
 		type_name:    parameter.type_name
+		alias_name:   parameter.alias_name
 	}
 }
 
@@ -137,6 +142,10 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	value := g.expression(g.a.child(node, 0), mut state)!
 	if (node.value == 'str' && value.typ == .text) || (node.value == 'data' && value.typ == .array) {
 		return g.raw_pointer(node, value, state)
+	}
+	// An element of an unmodeled array, as in `t.nodes[i].left`.
+	if value.typ == .opaque && value.type_name != '' {
+		return g.opaque_selector(node, value, mut state)
 	}
 	if value.typ == .reference {
 		target := g.dereference(node, value, state)!
@@ -167,7 +176,45 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	if node.children_count != 2 || node.op != .none {
 		return g.failure(node, 'only a single checked element index is supported')
 	}
-	value := g.expression(g.a.child(node, 0), mut state)!
+	if unmodeled := g.opaque_operand(g.a.child(node, 0), state) {
+		if container_kind(unmodeled.type_name) == 'map' {
+			found := g.opaque_map_read(node, unmodeled, mut state)!
+			return Value{
+				...found
+				present: ''
+			}
+		}
+	}
+	pointer := g.opaque_operand(g.a.child(node, 0), state) or { Value{} }
+	value := if pointer.typ == .opaque && pointer.pointee != '' {
+		pointer
+	} else {
+		g.expression(g.a.child(node, 0), mut state)!
+	}
+	if value.typ == .reference {
+		// `p[i]` of a `&u8` parameter reads memory around the target: any
+		// value of the target's type.
+		target := state.bindings[value.target] or {
+			return g.failure(node, 'reference target is out of scope')
+		}
+		if !target.value.typ.is_integer() || target.value.enum_name != '' {
+			return g.failure(node, 'indexing a reference requires an integer target')
+		}
+		index := g.expression(g.a.child(node, 1), mut state)!
+		if !index.typ.is_integer() {
+			return g.failure(node, 'an element index must be an integer')
+		}
+		return g.fresh_scalar(g.source_text(node), target.value.typ)
+	}
+	if value.typ == .opaque && value.pointee != '' {
+		// `p[i]` reads unmodeled memory in `unsafe` code: any value of the
+		// pointee type. V does not check the index.
+		index := g.expression(g.a.child(node, 1), mut state)!
+		if !index.typ.is_integer() {
+			return g.failure(node, 'an element index must be an integer')
+		}
+		return g.fresh_scalar(g.source_text(node), g.scalar(node, value.pointee)!)
+	}
 	if value.typ == .dictionary {
 		found := g.map_lookup(value, g.a.child(node, 1), mut state)!
 		return Value{ ...found, present: '' }
@@ -214,11 +261,28 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 	if node.children_count == 0 {
 		return g.failure(node, 'empty inferred array literals require a supported element type')
 	}
+	children := g.a.children_of(node)
+	if _ := g.opaque_operand(children[0], state) {
+		return g.unmodeled_array_literal(node, fixed, mut state)
+	}
 	mut values := []Value{}
 	mut has_value_branch := false
-	for child in g.a.children_of(node) {
+	for index, child in children {
 		if g.contains_value_branch(child) { has_value_branch = true }
-		values << g.expression(child, mut state)!
+		if index == 0 && g.a.node(child).kind == .string_literal {
+			return g.unmodeled_array_literal(node, fixed, mut state)
+		}
+		value := g.expression(child, mut state)!
+		if value.typ in [.dictionary, .channel, .worker] {
+			return g.failure(node, 'a map or handle cannot become an unmodeled value')
+		}
+		if index == 0 && !value.typ.is_integer() && value.typ != .boolean {
+			// The first element was evaluated; the others are forgotten too.
+			g.escape_value(value, state)
+			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
+				state)
+		}
+		values << value
 	}
 	if has_value_branch && values.any(it.promoted) {
 		return g.failure(node, 'promoted narrow array elements beside value branches require explicit typed variables')
@@ -251,9 +315,8 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 	if source.len == 0 || (source[0] != u8(39) && source[0] != u8(34)) {
 		return g.failure(node, 'prefixed string literals are unsupported')
 	}
-	if source.contains('\\') {
-		return g.failure(node, 'escaped string literals are unsupported; use a string parameter')
-	}
+	// The parser decodes escapes such as `\n`, `\x41` and `\u00e9` into the
+	// bytes that the program sees at run time.
 	g.uses_arrays = true
 	symbol := 'a${g.next_symbol}'
 	g.next_symbol++
@@ -277,6 +340,7 @@ fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
 	scope := if file in g.constant_scopes { g.constant_scopes[file] } else { g.constants }
 	id := scope[name] or { return g.builtin_bound(node, name) }
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		if value := g.global_read(node, name) { return value }
 		return g.failure(node, 'constant/global declaration requires unsupported resolution')
 	}
 	key := int(id).str()

@@ -125,15 +125,13 @@ fn serve_server(mut server Server) {
 
 fn test_client_server_loopback() ! {
 	mut server := new_server('127.0.0.1:0', handle)!
-	port := server.local_addr()!.str().all_after_last(':').int()
+	address := server.local_addr()!.str()
 	worker := spawn serve_server(mut server)
 	defer {
 		server.stop()
 		worker.wait()
 	}
-	// A quiet period longer than the UDP polling timeout must not end serve().
-	time.sleep(200 * time.millisecond)
-	mut client := new_client('127.0.0.1:${port}', ClientOptions{
+	mut client := new_client(address, ClientOptions{
 		timeout: 1 * time.second
 	})!
 	defer {
@@ -144,6 +142,8 @@ fn test_client_server_loopback() ! {
 	assert hello.payload == literal_payload('world')
 	assert hello.content_format() or { 0 } == format_text_plain
 
+	// After the first response, serve must survive an idle poll before the next request.
+	time.sleep(serve_poll_interval + 50 * time.millisecond)
 	ping := literal_payload('ping')
 	echoed := client.post('/echo', ping, ?u16(format_text_plain))!
 	assert echoed.code == code_changed
@@ -173,7 +173,7 @@ fn test_empty_message_and_option_bounds() {
 
 fn send_control_messages(mut socket net.UdpConn, reset bool) ! {
 	defer { socket.close() or {} }
-	mut buf := []u8{len: 1500}
+	mut buf := [1500]u8{}
 	n, addr := socket.read(mut buf)!
 	req := decode(buf[..n])!
 	wrong := Message{
@@ -204,7 +204,7 @@ fn send_control_messages(mut socket net.UdpConn, reset bool) ! {
 }
 
 fn test_empty_ack_and_reset_match_by_message_id() ! {
-	for reset in [false, true] {
+	for reset in [false, true]! {
 		mut socket := net.listen_udp('127.0.0.1:0')!
 		socket.set_read_timeout(3 * time.second)
 		mut client := new_client(socket.sock.address()!.str(),
@@ -242,9 +242,9 @@ struct Notification {
 
 struct TestServer {
 mut:
-	server &Server = unsafe { nil }
-	port   int
-	worker thread
+	server  &Server = unsafe { nil }
+	address string
+	worker  thread
 }
 
 fn (mut ts TestServer) stop() {
@@ -256,18 +256,18 @@ fn (mut ts TestServer) stop() {
 fn start_observe_server() !TestServer {
 	mut server := new_server('127.0.0.1:0', observe_handler, ServerOptions{})!
 	server.set_observable('/temp')
-	port := server.local_addr()!.str().all_after_last(':').int()
+	address := server.local_addr()!.str()
 	worker := spawn serve_server(mut server)
 	return TestServer{
-		worker: worker
-		server: server
-		port:   port
+		worker:  worker
+		server:  server
+		address: address
 	}
 }
 
 fn test_observe_notifications_and_cancel() ! {
 	mut ts := start_observe_server()!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -303,20 +303,13 @@ fn test_observe_notifications_and_cancel() ! {
 	handle.cancel()!
 	assert ts.server.observer_count('/temp') == 0
 	assert ts.server.notify('/temp', literal_payload('24.0'), none)! == 0
-	select {
-		late := <-notifications {
-			_ = late
-			assert false
-		}
-		200 * time.millisecond {
-			assert true
-		}
-	}
+	// cancel waits for the only sender to finish, so no more notifications can arrive.
+	assert notifications.len == 0
 }
 
 fn test_observe_requires_observable_resource() ! {
 	mut ts := start_observe_server()!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -333,11 +326,7 @@ fn test_observe_requires_observable_resource() ! {
 }
 
 fn large_body() []u8 {
-	mut body := []u8{cap: 3000}
-	for i in 0 .. 3000 {
-		body << u8(i % 251)
-	}
-	return body
+	return []u8{len: 3000, init: u8(index % 251)}
 }
 
 fn block_handler(request Message, _addr net.Addr) Message {
@@ -359,12 +348,12 @@ fn block_handler(request Message, _addr net.Addr) Message {
 
 fn start_block_server(options ServerOptions) !TestServer {
 	mut server := new_server('127.0.0.1:0', block_handler, options)!
-	port := server.local_addr()!.str().all_after_last(':').int()
+	address := server.local_addr()!.str()
 	worker := spawn serve_server(mut server)
 	return TestServer{
-		worker: worker
-		server: server
-		port:   port
+		worker:  worker
+		server:  server
+		address: address
 	}
 }
 
@@ -404,7 +393,7 @@ fn test_server_slices_block2() ! {
 	defer {
 		ts.stop()
 	}
-	mut conn := net.dial_udp('127.0.0.1:${ts.port}')!
+	mut conn := net.dial_udp(ts.address)!
 	defer {
 		conn.close() or {}
 	}
@@ -427,7 +416,7 @@ fn test_server_slices_block2() ! {
 
 fn test_block2_download_large_payload() ! {
 	mut ts := start_block_server(ServerOptions{})!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -443,21 +432,22 @@ fn test_block2_download_large_payload() ! {
 
 fn test_block1_upload() ! {
 	mut ts := start_block_server(ServerOptions{})!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
 		client.close() or {}
 		ts.stop()
 	}
-	resp := client.post('/upload', large_body(), ?u16(format_application_octet_stream))!
+	body := large_body()
+	resp := client.post('/upload', body, ?u16(format_application_octet_stream))!
 	assert resp.code == code_changed
-	assert resp.payload.bytestr().int() == large_body().len
+	assert resp.payload.bytestr().int() == body.len
 }
 
 fn test_blockwise_roundtrip_echo() ! {
 	mut ts := start_block_server(ServerOptions{})!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -471,7 +461,7 @@ fn test_blockwise_roundtrip_echo() ! {
 
 fn test_block2_reassembly_cap() ! {
 	mut ts := start_block_server(ServerOptions{})!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -490,7 +480,7 @@ fn test_mismatched_block1_rejected() ! {
 	defer {
 		ts.stop()
 	}
-	mut conn := net.dial_udp('127.0.0.1:${ts.port}')!
+	mut conn := net.dial_udp(ts.address)!
 	defer {
 		conn.close() or {}
 	}
@@ -514,7 +504,7 @@ fn test_mismatched_block1_rejected() ! {
 
 fn test_block1_reassembly_cap() ! {
 	mut ts := start_block_server(ServerOptions{ max_block_payload: 256 })!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -533,7 +523,7 @@ fn test_block2_out_of_range_rejected() ! {
 	defer {
 		ts.stop()
 	}
-	mut conn := net.dial_udp('127.0.0.1:${ts.port}')!
+	mut conn := net.dial_udp(ts.address)!
 	defer {
 		conn.close() or {}
 	}
@@ -594,14 +584,15 @@ fn test_block2_followups_do_not_repeat_writes_or_mix_methods() ! {
 	}
 	assert server.process(req, addr).code == code_content
 	req.set_option(Block{ num: 1, szx: 6 }.option(opt_block2))
-	assert server.process(req, addr).payload == large_body()[1024..2048]
+	expected := large_body()[1024..2048]
+	assert server.process(req, addr).payload == expected
 	req.code = code_put
 	assert server.process(req, addr).code == code_bad_option
 	server.block2.clear()
 	req.code = code_post
 	assert server.process(req, addr).code == code_bad_option
 	req.code = code_get
-	assert server.process(req, addr).payload == large_body()[1024..2048]
+	assert server.process(req, addr).payload == expected
 }
 
 fn test_block1_rejects_unmatched_continue() ! {
@@ -611,9 +602,10 @@ fn test_block1_rejects_unmatched_continue() ! {
 		client.close() or {}
 		socket.close() or {}
 	}
-	for path in ['/missing', '/wrong_number', '/wrong_size', '/no_more'] {
+	payload := []u8{len: 17}
+	for path in ['/missing', '/wrong_number', '/wrong_size', '/no_more']! {
 		t := spawn send_invalid_continue(mut socket)
-		if _ := client.request(code_post, path, payload: []u8{len: 17}, block_size: 16) {
+		if _ := client.request(code_post, path, payload: payload, block_size: 16) {
 			assert false
 		} else {
 			assert err.msg() == err_block_mismatch.msg(), path
@@ -623,7 +615,7 @@ fn test_block1_rejects_unmatched_continue() ! {
 }
 
 fn send_invalid_continue(mut socket net.UdpConn) ! {
-	mut buf := []u8{len: 1500}
+	mut buf := [1500]u8{}
 	n, addr := socket.read(mut buf)!
 	request := decode(buf[..n])!
 	mut reply := response(code_continue, []u8{}, none)

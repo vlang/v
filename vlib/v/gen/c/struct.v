@@ -3017,7 +3017,7 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 			return
 		}
 		sid := g.intern_string('')
-		g.write('_str_${sid}')
+		g.write('_s${sid}')
 		return
 	}
 	if clean_typ is types.Enum {

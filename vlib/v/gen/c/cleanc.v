@@ -1364,6 +1364,7 @@ mut:
 	ownership_loop_control_index   int
 	ownership_loop_iteration_index int
 	ownership_scope_index          int
+	comptime_for_iteration_depth   int
 	cur_return_drops               []types.OwnershipDropEntry
 	pending_return_scope_drops     []types.OwnershipDropEntry
 	expected_expr_type             types.Type = cgen_void_type
@@ -2737,7 +2738,7 @@ pub fn (mut g FlatGen) set_program_uses_recover(uses_recover bool) {
 // set_cache_stable_symbols turns on the content-addressed renaming of generated
 // string-literal symbols. Only the module cache needs it, so that separately
 // compiled generations agree on a symbol's name. A split C build shares one
-// generated prefix with its own units, so it keeps the plain `_str_N` numbering
+// generated prefix with its own units, so it keeps the plain `_sN` numbering
 // and skips a rewrite pass over the whole translation unit.
 pub fn (mut g FlatGen) set_cache_stable_symbols(enabled bool) {
 	g.cache_stable_symbols = enabled
@@ -4988,7 +4989,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			}
 			return result
 		}
-		// A split C build keeps the plain `_str_N` numbering, so nothing rewrites
+		// A split C build keeps the plain `_sN` numbering, so nothing rewrites
 		// the finished unit and it never needs a second copy of it.
 		if g.output_path.len > 0 {
 			mut output := unsafe { g.sb.reuse_as_plain_u8_array() }
@@ -5939,7 +5940,7 @@ fn (mut g FlatGen) rewrite_cache_string_symbols(source string) string {
 	// the literals: name a literal when the batch mentions it, not all of them
 	// for every batch. The result is always a new string, which callers own (they
 	// free `source`); it is copied in runs between the renamed symbols, or whole.
-	if !source.contains('_str_') {
+	if !source.contains('_s') {
 		return source.clone()
 	}
 	mut symbols := []string{len: g.str_lits.len}
@@ -5998,11 +5999,11 @@ fn (mut g FlatGen) rewrite_cache_string_symbols(source string) string {
 					break
 				}
 			}
-			if i - start <= 5 || c != `_` || source[start + 1] != `s` {
+			if i - start <= 2 || c != `_` || source[start + 1] != `s` {
 				continue
 			}
 			identifier := unsafe { tos(source.str + start, i - start) }
-			if !cache_numbered_string_symbol(identifier) {
+			if !c_name_is_string_literal_symbol(identifier) {
 				continue
 			}
 			if !user_c_symbols_ready {
@@ -6013,7 +6014,7 @@ fn (mut g FlatGen) rewrite_cache_string_symbols(source string) string {
 				continue
 			}
 			mut id := 0
-			for digit in identifier[5..].bytes() {
+			for digit in identifier[2..].bytes() {
 				id = id * 10 + int(digit - `0`)
 			}
 			if id >= 0 && id < symbols.len {
@@ -6106,14 +6107,10 @@ fn collect_cache_numbered_string_symbols(source string, mut symbols map[string]b
 			i++
 		}
 		identifier := source[start..i]
-		if cache_numbered_string_symbol(identifier) {
+		if c_name_is_string_literal_symbol(identifier) {
 			symbols[identifier] = true
 		}
 	}
-}
-
-fn cache_numbered_string_symbol(identifier string) bool {
-	return identifier.len > 5 && identifier.starts_with('_str_') && identifier[5..].bytes().all(it >= `0` && it <= `9`)
 }
 
 fn c_identifier_start(c u8) bool {
@@ -7613,6 +7610,13 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		'os/sleeping.c.v' { return include_arg == '<time.h>' }
 		'runtime/used_memory_windows.c.v' { return include_arg == '<psapi.h>' }
 		'crypto/rand/internal/rand_windows.c.v' { return include_arg == '<bcrypt.h>' }
+		// `headerless_crypto_getrandom_helper` replaces getrandom_linux.h, and the
+		// headerless preamble owns SYS_getrandom, errno and getentropy's types.
+		'crypto/rand/internal/rand_darwin.c.v' { return include_arg == '<sys/random.h>' }
+		'crypto/rand/internal/rand_linux.c.v', 'crypto/rand/internal/rand_android.c.v' {
+			return include_arg in ['<errno.h>', '<sys/random.h>', '<sys/syscall.h>', '<unistd.h>']
+				|| normalized_c_include_arg_path(include_arg) == root + '/vlib/crypto/rand/internal/getrandom_linux.h'
+		}
 		'time/timerfd.c.v' { return include_arg == '<sys/timerfd.h>' }
 		'v/workers/thread_nix.c.v' {
 			return include_arg == '<sys/prctl.h>'
@@ -7955,8 +7959,15 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 			}
 		}
 		include_dirs := c_flag_include_dirs(g.c_flags)
-		native_cache_insert := node.value == 'insert'
-			&& normalized_c_include_arg_path(include_arg) == g.compiler_vroot.replace('\\', '/').trim_right('/') + '/vlib/v/driver/native_object_cache.h'
+		insert_path := if node.value == 'insert' {
+			normalized_c_include_arg_path(include_arg)
+		} else {
+			''
+		}
+		vroot_prefix := g.compiler_vroot.replace('\\', '/').trim_right('/')
+		native_cache_insert := insert_path.len > 0 && (insert_path == vroot_prefix +
+			'/vlib/v/driver/native_object_cache.h'
+			|| insert_path == vroot_prefix + '/vlib/crypto/rand/internal/getrandom_linux.h')
 		if (node.value == 'include' || native_cache_insert)
 			&& g.core_native_header_is_redeclared(source_file, include_arg) {
 			// Native objects still compile against their SDK; only the generated V
@@ -14790,7 +14801,7 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 	alias_name := map_str_alias_name(typ)
 	if alias_name.len > 0 {
 		prefix_sid := g.intern_string('${alias_name}(')
-		g.write('string__plus(string__plus(_str_${prefix_sid}, ')
+		g.write('string__plus(string__plus(_s${prefix_sid}, ')
 	}
 	node := g.a.nodes[int(id)]
 	if node.kind == .map_init && typ !is types.Pointer {
@@ -14805,7 +14816,7 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 		g.write(' v_map_str(${tmp}, ${key_kind}, ${val_kind}, ${fixed_len}); })')
 		if alias_name.len > 0 {
 			suffix_sid := g.intern_string(')')
-			g.write('), _str_${suffix_sid})')
+			g.write('), _s${suffix_sid})')
 		}
 		return true
 	}
@@ -14829,7 +14840,7 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 	g.write(', ${key_kind}, ${val_kind}, ${fixed_len})')
 	if alias_name.len > 0 {
 		suffix_sid := g.intern_string(')')
-		g.write('), _str_${suffix_sid})')
+		g.write('), _s${suffix_sid})')
 	}
 	return true
 }
@@ -17866,7 +17877,7 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 					g.value_c_type(unalias_type(shift_type))
 				}
 				op := if node.op == .left_shift { '<<' } else { '>>' }
-				'((u64)(${rhs}) >= ${bits} ? (${ct})0 : (${ct})((${ct})(${lhs}) ${op} (${rhs})))'
+				'((u64)(${rhs}) >= ${bits} ? (${ct})0 : (${ct})((${ut})(${lhs}) ${op} (${rhs})))'
 			} else if node.op == .right_shift_unsigned {
 				// `>>>` must stay a logical shift in const initializers too;
 				// op_str would map it to a plain arithmetic `>>`. The operands
@@ -20985,14 +20996,14 @@ fn (mut g FlatGen) gen_typeof_name(node flat.Node) {
 			if variants.len > 0 {
 				unknown_name := 'unknown ' + typeof_display_type_name(flat.source_type_name(sum_name_id))
 				unknown_sid := g.intern_string(unknown_name)
-				g.write('((string[]){_str_${unknown_sid}')
+				g.write('((string[]){_s${unknown_sid}')
 				for variant in variants {
 					mut display_name := typeof_display_type_name(flat.source_type_name(variant))
 					if display_name.starts_with('main.') {
 						display_name = display_name[5..]
 					}
 					sid := g.intern_string(display_name)
-					g.write(', _str_${sid}')
+					g.write(', _s${sid}')
 				}
 				g.write('})[')
 				if is_pointer {
@@ -22155,6 +22166,7 @@ fn (mut g FlatGen) preamble() {
 		g.headerless_libc_preamble()
 		g.headerless_cmdexec_poll_helper()
 		g.headerless_native_object_cache_helper()
+		g.headerless_crypto_getrandom_helper()
 		if g.headerless_compiler_bootstrap() {
 			g.portable_native_runtime_helpers()
 		}
@@ -25998,7 +26010,10 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('\th *= 0x8ebc6af09c88c6e3ull; h ^= h >> 32; h *= 0x589965cc75374cc3ull; h ^= h >> 29;')
 	g.writeln('\treturn h;')
 	g.writeln('}')
+	// Profiling also needs the signal wrapper in programs that do not import os.
+	g.writeln('#ifndef v_signal_with_handler_cast')
 	g.writeln('#define v_signal_with_handler_cast(sig, handler) signal((sig), ((void (*)(int))(handler)))')
+	g.writeln('#endif')
 	g.writeln('string string__clone(string a);')
 	g.writeln('void string__free(string* s);')
 	g.writeln('string string__plus(string s, string a);')
@@ -28060,10 +28075,6 @@ fn (mut g FlatGen) test_failure_helpers() {
 		g.writeln('\twhile (s[len] != 0) len++;')
 		g.writeln('\tbare_eprint((u8*)s, len);')
 		g.writeln('}')
-		g.writeln('static void v_eprintln_string(string s) {')
-		g.writeln('\tbare_eprint(s.str, (u64)s.len);')
-		g.writeln('\tbare_eprint((u8*)"\\n", 1);')
-		g.writeln('}')
 		g.writeln('')
 		return
 	}
@@ -28078,9 +28089,6 @@ fn (mut g FlatGen) test_failure_helpers() {
 	g.writeln('#define v_eprintf(...) do { fprintf(v_eprint_begin(), __VA_ARGS__); v_eprint_end(); } while (0)')
 	g.writeln('static void v_eprint_lit(const char* s) {')
 	g.writeln('\tv_eprintf("%s", s);')
-	g.writeln('}')
-	g.writeln('static void v_eprintln_string(string s) {')
-	g.writeln('\tv_eprintf("%.*s\\n", s.len, (char*)s.str);')
 	g.writeln('}')
 	g.writeln('')
 }
@@ -29489,10 +29497,28 @@ fn (mut g FlatGen) name_collides_with_struct_field(name string) bool {
 	return name in g.field_name_set
 }
 
+// A plain _s substring also matches ordinary function and field names.
+fn contains_numbered_string_literal(expr string) bool {
+	for i := 0; i + 2 < expr.len; i++ {
+		if expr[i] != `_` || expr[i + 1] != `s` || !expr[i + 2].is_digit()
+			|| (i > 0 && c_identifier_continue(expr[i - 1])) {
+			continue
+		}
+		mut end := i + 3
+		for end < expr.len && expr[end].is_digit() {
+			end++
+		}
+		if end == expr.len || !c_identifier_continue(expr[end]) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (g &FlatGen) const_expr_needs_runtime_storage(expr string) bool {
 	return expr.contains('array_new(') || expr.contains('new_map(') || expr.contains('({')
 		|| expr.contains('[]){') || expr.contains('sync__new_channel_st(')
-		|| expr.contains('__map_') || expr.contains('_str_')
+		|| expr.contains('__map_') || contains_numbered_string_literal(expr)
 }
 
 fn (mut g FlatGen) queue_map_literal_sets(target string, val_id flat.NodeId, map_type types.Map) {
@@ -30559,7 +30585,11 @@ fn (mut g FlatGen) gen_guarded_shift_from_text(lhs_text string, rhs_id flat.Node
 	ut, bits := g.unsigned_shift_type_parts(lhs_type)
 	value_type := g.value_c_type(unalias_type(lhs_type))
 	result_type := if op == .right_shift_unsigned { ut } else { value_type }
-	lhs_type_name := if op == .right_shift_unsigned { ut } else { value_type }
+	// Left shifts use the unsigned counterpart as the operand type so a
+	// negative signed value or an overflowing result never executes a signed
+	// C `<<`, which would be undefined behavior. The result is converted back
+	// to the signed destination type, giving defined wrapping semantics.
+	lhs_type_name := if op in [.left_shift, .right_shift_unsigned] { ut } else { value_type }
 	op_text := if op == .left_shift { '<<' } else { '>>' }
 	if count := g.shift_count_const_value(rhs_id, []string{}) {
 		if width := fixed_integer_c_type_width(value_type) {
@@ -30583,7 +30613,11 @@ fn (mut g FlatGen) gen_guarded_shift_from_text(lhs_text string, rhs_id flat.Node
 				kind.helper_suffix()
 			}
 			helper := if op == .left_shift { 'shl' } else { 'shr' }
-			g.write('({ ${lhs_type_name} ${lhs_tmp} = (${lhs_type_name})(${lhs_text}); i64 ${rhs_tmp} = (i64)(')
+			// The overflow helpers take the operand in its declared (possibly
+			// signed) type and perform the unsigned shift internally, so declare
+			// the temp with value_type here even though the non-checked path
+			// below shifts through the unsigned counterpart.
+			g.write('({ ${value_type} ${lhs_tmp} = (${value_type})(${lhs_text}); i64 ${rhs_tmp} = (i64)(')
 			g.gen_shift_count_value(rhs_id)
 			g.write('); (${result_type})builtin__overflow__${helper}_${suffix}(${lhs_tmp}, ${rhs_tmp}); })')
 			return

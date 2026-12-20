@@ -176,12 +176,18 @@ fn test_vup_preserves_caches_without_updates_and_wipes_after_rebuilds() ! {
 	$if windows {
 		return
 	}
-	root, home, tool, bin_dir := vup_report_fixture()!
+	// Build the two independent tools concurrently on a cold run.
+	os.mkdir_all(vup_test_tools_dir)!
+	wipe_build := spawn vup_test_tool('vwipe-cache')
+	root, home, tool, bin_dir := vup_report_fixture() or {
+		wipe_build.wait() or {}
+		return err
+	}
 	defer {
 		os.rmdir_all(root) or {}
 	}
+	wipe_tool := wipe_build.wait()!
 	write_executable(os.join_path(bin_dir, 'cc'), '#!/bin/sh\nexit 0\n')!
-	wipe_tool := vup_test_tool('vwipe-cache')!
 	log := os.join_path(root, 'compiler_calls.log')
 	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
 		'printf "%s\\n" "\$*" >> ' + os.quoted_path(log) + '\n' +

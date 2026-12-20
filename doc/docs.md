@@ -4598,7 +4598,9 @@ fn main() {
 		'sqr':  sqr
 		'cube': cube
 	}
-	println(fns_map['cube'](2)) // "8"
+	// Reading a function from a map needs an `or {}` block for a missing key:
+	cube_fn := fns_map['cube'] or { panic('missing function') }
+	println(cube_fn(2)) // "8"
 }
 ```
 
@@ -10578,7 +10580,7 @@ You can iterate over struct fields using `.fields`, it also works with generic t
 (e.g. `T.fields`) and generic arguments (e.g. `param.fields` where `fn gen[T](param T) {`).
 
 Each field's `.attrs` is an array of strings, deprecated in favour of the typed
-`.attributes` view (see [.attributes](#comptime-attrs)). Inside the reflection loop, you can use
+`.attributes` view (see `.attributes` below). Inside the reflection loop, you can use
 `for attr in field.attrs` or `for index, attr in field.attrs` to process these strings at runtime,
 including calls such as `attr.split_any(':')`. The index has type `int`.
 
@@ -12844,6 +12846,10 @@ Environment `CFLAGS` are applied before explicit `-cflags` options.
 The launcher builds an optional compiler for the host before compiling the target.
 It applies the target's `CFLAGS` and `LDFLAGS` when compiling and linking the target.
 Exported V functions and their dependencies remain available to linked C code.
+`@[export]` functions take their arguments and return their result with the C
+calling convention, including floating-point ones; variadic exports and
+exports passing or returning C aggregates by value are not supported by the
+AMD64 backend.
 Object output (`-o hello_world.o`) works without a target linker, including from an AMD64 host.
 For a Linux AMD64 ELF object, use `v -b amd64 -o hello_world.o hello_world.v`.
 
@@ -12885,10 +12891,12 @@ v -b amd64 -o hello_world examples/hello_world.v
 Stored C function values support integer and pointer arguments with 64-bit integer, pointer,
 or void returns. Taking the address of a variadic C function, one with floating-point arguments
 or returns, or one returning a narrower integer produces a diagnostic. Direct C calls retain
-their scalar calling convention.
+their scalar calling convention. Calling a function pointer read from a C struct field uses the
+C calling convention, including floating-point arguments and results.
 C callbacks passed to or returned from C functions support 64-bit integer and pointer
 arguments, and 64-bit integer, pointer, or void returns. Unsupported callback conventions,
 including floating-point, narrow integer, aggregate, and variadic signatures, produce a diagnostic.
+Storing a V function into a C function-pointer field is checked as a C callback.
 
 Native 128-bit integers support the arithmetic, bitwise and shift operators, comparisons,
 compound assignments such as `+=` and `<<=`, `++` and `--`, range iteration, and casts to and
@@ -13987,6 +13995,31 @@ alignment and symbol directives `.align`, `.p2align`, `.balign`, `.globl`, `.glo
 `.p2align 1, 0x41`, whose fill can be a prefix of the next instruction, stop both checks for that
 template, and so does a `{`, as in a `{att|intel}` alternative, or a `//` comment. Neither check
 runs in a generic function in a normal build.
+
+In amd64 raw blocks of either syntax, the compiler also reports a block whose operands and clobbers
+need more registers at once than a class has: more than 4 of `rax`, `rbx`, `rcx` and `rdx`, which
+`Q` allows, more than 7 of those and `rsi`, `rdi` and `rbp`, which `R` allows, or more than 15
+general-purpose registers, all but `rsp`. When the template ends, each output and each clobber holds
+a register of its own. When it starts, so do each clobber, each early-clobber (`&`) output, and each
+register that an input or an in-out (`+`) output is fixed to. Each distinct integer literal that an
+input binds needs a register then too, but may share one with a fixed input or in-out output, which
+may hold the same value. An in-out output that is neither fixed to one register nor early-clobber
+may share with a fixed input or a literal in the same way, and a plain output with any input, so
+both count only at the end: 15 outputs and 15 different literal inputs fit. Only an operand whose
+constraint holds nothing but the letters `r`, `q`, `Q`, `R`, `a`, `b`, `c`, `d`, `S` and `D`, with
+`=`, `+` and `&`, is counted, or one without a constraint. A constraint that also allows memory or a
+constant, such as `rm` or `g`, a match to an output, `A`, `U`, `l`, a braced register name, or a
+second alternative is not counted, nor is an input bound to a variable unless its constraint fixes
+it to one register, as its value may equal another input's, nor a clobber given by number. So no
+report does not prove that a block builds: without optimization, or with a frame pointer, `rbp` is
+not free and only 14 fit. Some builds accept a block that this check reports: GCC and clang with
+`-mapxf -mapx-inline-asm-use-gpr32` let `r` use `r16` to `r31` as well, and tcc lets `R` use any
+register. A C compiler also accepts one that it drops before it assigns registers: a block under `if
+false`, or, with optimization, a block without `volatile` whose outputs are never read. clang
+accepts too many outputs or literal inputs of a constraint that lists several pinned registers, such
+as `=abcd`, but puts them all in one register, where they overwrite each other. Like the checks
+above, this one covers a function that is never called, but does not run in a generic function in a
+normal build.
 
 For a loop over a V buffer, bind a pointer and a block count as read-write register operands, bump
 the pointer inside the template, and decrement the count until it reaches zero:

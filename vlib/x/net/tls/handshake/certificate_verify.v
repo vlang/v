@@ -91,6 +91,10 @@ fn verify_certificate_verify(leaf LeafKey, cv ParsedCertificateVerify, signed_co
 				else {}
 			}
 			pubkey := leaf.ecdsa_public_key()!
+			// The mbedTLS key owns C memory that the GC does not track.
+			defer {
+				pubkey.free()
+			}
 			ok := pubkey.verify(signed_content, cv.signature)!
 			if !ok {
 				return error('handshake: ECDSA CertificateVerify failed (${cv.algorithm})')

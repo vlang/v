@@ -37,6 +37,7 @@ fn (mut b Builder) initialize_deferred_stmts(body_ids []flat.NodeId) {
 			pending << b.a.child(&node, i - 1)
 		}
 	}
+	b.initialize_panic_slots()
 }
 
 // push_defer_scope starts a lexical scope. Deferred statements registered from
@@ -109,6 +110,10 @@ fn (mut b Builder) emit_deferred_body(body_id flat.NodeId) {
 		return
 	}
 	active_slot := b.defer_active_slots[body_id] or { return }
+	b.defer_emission_depth++
+	defer {
+		b.defer_emission_depth--
+	}
 	active := b.emit1(.load, b.i1_type, active_slot)
 	run_block := b.m.add_block(b.cur_func, 'defer_run')
 	next_block := b.m.add_block(b.cur_func, 'defer_next')

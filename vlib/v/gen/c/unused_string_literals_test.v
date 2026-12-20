@@ -15,7 +15,7 @@ fn test_unused_reserved_table_has_no_string_definitions() {
 		g.string_literals()
 		output := g.sb.str()
 		assert !output.contains('unused table literal'), output
-		assert !output.contains('_SL(_str_'), output
+		assert !output.contains('_SL(_s'), output
 	}
 }
 
@@ -68,8 +68,8 @@ fn test_parallel_literal_prefix_uses_final_body_demand() {
 		assert !output.contains('unused prefix last'), output
 		assert output.contains('"required prefix literal"'), output
 		assert output.contains('"required late literal"'), output
-		assert output.contains('_str_1'), output
-		assert output.contains('_str_3'), output
+		assert output.contains('_s1'), output
+		assert output.contains('_s3'), output
 	}
 }
 

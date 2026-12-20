@@ -7,7 +7,7 @@ fn testsuite_begin() {
 
 fn run_example_docs(flag string, example string) os.Result {
 	path := os.join_path('cmd', 'tools', 'vdoc', 'testdata', 'run_examples_${example}', 'main.v')
-	return os.exec([@VEXE, 'doc', '-comments', flag, path])
+	return os.exec([@VEXE, '-no-prod-options', 'doc', '-comments', flag, path])
 }
 
 fn test_check_examples_does_not_execute_failing_assertion() {
@@ -18,8 +18,15 @@ fn test_check_examples_does_not_execute_failing_assertion() {
 	assert res.output.contains('Found 1 ok examples.'), res.output
 }
 
-fn test_run_examples_good() {
-	res := run_example_docs('-unsafe-run-examples', 'good')
+fn test_run_examples_good_and_bad() {
+	worker := spawn run_example_docs('-unsafe-run-examples', 'good')
+	bad := run_example_docs('-unsafe-run-examples', 'bad')
+	good := worker.wait()
+	check_good_example(good)
+	check_bad_example(bad)
+}
+
+fn check_good_example(res os.Result) {
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('module main'), res.output
 	assert res.output.contains('fn abc()'), res.output
@@ -29,8 +36,7 @@ fn test_run_examples_good() {
 	assert res.output.contains('Found 1 ok examples.'), res.output
 }
 
-fn test_run_examples_bad() {
-	res := run_example_docs('-unsafe-run-examples', 'bad')
+fn check_bad_example(res os.Result) {
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('error in documentation example'), res.output
 	// V1 includes the evaluated value here; V3 currently reports the expression only.

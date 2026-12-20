@@ -18,7 +18,7 @@ fn test_cinit_defaults_remain_file_scope_initializers() {
 		declaration := source.split_into_lines().filter(it.contains('static_defaults = '))[0]
 		assert declaration.contains('.label = {(u8*)"hello", 5, 1}'), declaration
 		assert declaration.contains('.empty = {(u8*)"", 0, 1}'), declaration
-		assert !declaration.contains('_str_'), declaration
+		assert !declaration.contains('= _s'), declaration
 		prototype_offset := source.index('first(void);') or { panic('missing callback prototype') }
 		declaration_offset := source.index(declaration) or { panic('missing global initializer') }
 		assert prototype_offset < declaration_offset
