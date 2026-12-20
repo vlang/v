@@ -177,16 +177,18 @@ mut:
 	signatures       map[string]Signature
 	abstract_targets map[string]bool
 	// Method calls whose receiver type is known only during translation.
-	abstract_methods     map[int]string
-	in_induction         bool
-	uses_floats          bool
-	uses_reals           bool
-	generic_types        map[string][]Scalar
-	interfaces           map[string]map[string]Scalar
-	in_value_branch      bool
-	uses_arrays          bool
-	constants            map[string]flat.NodeId
-	constant_scopes      map[string]map[string]flat.NodeId
+	abstract_methods map[int]string
+	in_induction     bool
+	uses_floats      bool
+	uses_reals       bool
+	generic_types    map[string][]Scalar
+	interfaces       map[string]map[string]Scalar
+	in_value_branch  bool
+	uses_arrays      bool
+	constants        map[string]flat.NodeId
+	constant_scopes  map[string]map[string]flat.NodeId
+	// `__global` declarations by module and name.
+	global_decls         map[string]map[string]flat.NodeId
 	constant_values      map[string]Value
 	constant_stack       []string
 	function_name        string

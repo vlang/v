@@ -1501,3 +1501,67 @@ fn test_comparators_and_unmodeled_strings_keep_their_effects() ! {
 		assert !results.all(it == .proved), label
 	}
 }
+
+const round17_source = '__global g_count int
+fn sum3(a []int) int {
+	if a.len != 3 {
+		return 0
+	}
+	mut s := 0
+	for i := 0; i < a.len; i++ {
+		if a[i] < 0 || a[i] > 100 {
+			continue
+		}
+		s += a[i]
+	}
+	assert s <= 300
+	return s
+}
+fn skip_one() {
+	mut n := 0
+	for i := 0; i < 3; i++ {
+		if i == 1 {
+			continue
+		}
+		n++
+	}
+	assert n == 2
+}
+fn first_zero(a []int) int {
+	if a.len > 4 {
+		return -1
+	}
+	mut i := 0
+	for {
+		if i >= a.len {
+			break
+		}
+		if a[i] == 0 {
+			return i
+		}
+		i++
+	}
+	return -1
+}
+fn global_twice() {
+	a := g_count
+	assert a == g_count
+}
+fn escapes() {
+	s := "a\\nb\\x41"
+	assert s.len == 4
+	assert s[1] == 10
+	assert s[3] == 65
+}
+'
+
+fn test_c_style_loops_globals_and_escaped_literals() ! {
+	program := generate_partial('round17.v', round17_source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'sum3', config)! == [Status.proved]
+	assert statuses(program, 'skip_one', config)! == [Status.proved]
+	// Two reads of a global can differ.
+	assert statuses(program, 'global_twice', config)! == [Status.disproved]
+	assert statuses(program, 'escapes', config)!.all(it == .proved)
+}

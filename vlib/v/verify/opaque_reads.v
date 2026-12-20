@@ -195,7 +195,11 @@ fn (mut g Generator) opaque_nil_comparison(node &flat.Node, state State) ?Value 
 	operand_node := g.a.node(operand)
 	is_reference := operand_node.kind == .ident && operand_node.children_count == 0
 		&& (state.bindings[operand_node.value] or { Binding{} }).value.typ == .reference
-	if !is_reference {
+	// A global pointer compared with nil is unknown too.
+	is_global := operand_node.kind == .ident && operand_node.children_count == 0
+		&& operand_node.value !in state.bindings
+		&& g.global_kind(operand_node, operand_node.value) == 'opaque'
+	if !is_reference && !is_global {
 		g.opaque_operand(operand, state) or { return none }
 	}
 	return g.fresh_scalar(g.source_text(node), .boolean)
@@ -694,4 +698,38 @@ fn (g &Generator) is_c_global(id flat.NodeId, state State) bool {
 	owner := g.a.child_node(node, 0)
 	return owner.kind == .ident && owner.value == 'C' && owner.children_count == 0
 		&& 'C' !in state.bindings
+}
+
+// global_read reads a `__global` with a declared type. Any thread or call can
+// change it, so every read is a fresh value: a scalar, a string, or an opaque
+// value of its type.
+fn (mut g Generator) global_read(node &flat.Node, name string) ?Value {
+	file, _ := g.node_source(node)
+	module_name := g.modules[file]
+	id := g.global_decls[module_name][name] or { return none }
+	if id == flat.empty_node { return none }
+	decl := g.a.node(id)
+	text := decl.typ_text()
+	if text == '' { return none }
+	if text == 'string' { return g.fresh_text(name) }
+	if text in snapshot_element_names {
+		typ := g.scalar(decl, text) or { return none }
+		return g.fresh_scalar(name, typ)
+	}
+	return Value{
+		typ:       .opaque
+		type_name: g.type_name_in(module_name, text)
+	}
+}
+
+// global_kind reports how a `__global` named at `node` reads: '' when it is no
+// global with a declared type, 'opaque' when its type is not modeled.
+fn (g &Generator) global_kind(node &flat.Node, name string) string {
+	file, _ := g.node_source(node)
+	id := g.global_decls[g.modules[file]][name] or { return '' }
+	if id == flat.empty_node { return '' }
+	text := g.a.node(id).typ_text()
+	if text == '' { return '' }
+	if text == 'string' || text in snapshot_element_names { return 'modeled' }
+	return 'opaque'
 }

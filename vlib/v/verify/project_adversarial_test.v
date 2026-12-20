@@ -87,11 +87,26 @@ fn test_project_unchecked_imported_entry_blocks_its_module_and_reachable_callers
 }
 
 fn test_project_optional_ast_children_do_not_panic_or_certify_loops() ! {
-	for source in [
-		'fn skipped(values []int) {
+	// A C-style loop with an empty init is expanded; its exit is a separate
+	// goal, which cannot hold for arrays of any length.
+	expanded := generate_partial('optional_children.v', 'fn bounded(values []int) {
 		mut index := 0
 		for ; index < values.len; index++ { assert values[index] == values[index] }
-	}',
+	}', 64)!
+	assert expanded.skipped.len == 0
+	assert expanded.obligations.any(it.function_name == 'bounded'
+		&& it.description.starts_with('loop exits within'))
+	if solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) {
+		config := SolverConfig{
+			kind:       .z3
+			executable: solver
+			timeout_ms: 5000
+		}
+		for goal in expanded.obligations.filter(it.description.starts_with('loop exits within')) {
+			assert check(goal, config)!.status != .proved
+		}
+	}
+	for source in [
 		'fn skipped(n int) int ensures result == 0 { mut end := n; for _ in 0 .. end { end -= 1 }; return min_int }',
 	] {
 		program := generate_partial('optional_children.v', source + '\nfn safe(value int) { if value > 0 { assert value > 0 } }', 64)!
