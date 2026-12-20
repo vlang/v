@@ -600,18 +600,49 @@ fn test_vup_reports_cache_wipe_failures() ! {
 	}
 }
 
+struct VupRebuildFixture {
+	root     string
+	sources  string
+	log      string
+	ref_path string
+	command  []string
+}
+
+fn vup_rebuild_fixture(path string, repo string, git string, hash string, tool string) !VupRebuildFixture {
+	root, home, bin_dir := vup_report_checkout(path)!
+	sources := os.join_path(root, 'source comparison')
+	os.cp_all(repo, sources, false)!
+	for name in ['cc', 'clang', 'gcc', 'tcc'] {
+		write_executable(os.join_path(bin_dir, name), '#!/bin/sh\nexit 0\n')!
+	}
+	log := os.join_path(root, 'calls.log')
+	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
+		'printf "v %s\\n" "\$*" >> ' + os.quoted_path(log) + '\n' +
+		'echo "V 0.5.2 ${hash[..7]}"\nexit 0\n')!
+	write_executable(os.join_path(bin_dir, 'git'), '#!/bin/sh\n' +
+		'if [ "\$1" = "-C" ]; then\n  echo "1111111111111111111111111111111111111111"\nfi\n' +
+		'if [ "\$1" = "diff" ]; then\n  exec ' + os.quoted_path(git) + ' -C ' +
+		os.quoted_path(sources) + ' "\$@"\nfi\nexit 0\n')!
+	return VupRebuildFixture{
+		root:     root
+		sources:  sources
+		log:      log
+		ref_path: os.join_path(root, '.git', 'refs', 'heads', 'master')
+		command:  ['env', 'PATH=${bin_dir}', 'HOME=${home}', 'VEXE=' + os.join_path(root, 'v'),
+			tool]
+	}
+}
+
 fn test_vup_rebuilds_for_transitive_dependencies_and_honors_rebuild_options() ! {
 	$if windows {
 		return
 	}
-	root, home, tool, bin_dir := vup_report_fixture()!
+	tool := vup_test_tool('vup')!
+	root := os.join_path(vup_test_tools_dir, 'rebuild')
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	git := os.find_abs_path_of_executable('git')!
-	for name in ['cc', 'clang', 'gcc', 'tcc'] {
-		write_executable(os.join_path(bin_dir, name), '#!/bin/sh\nexit 0\n')!
-	}
 	sources := os.join_path(root, 'source comparison')
 	os.mkdir_all(sources)!
 	paths := ['cmd/v/v.v', 'vlib/crypto/sha256/sha256.v', 'vlib/runtime/runtime.v', 'vlib/sync/sync.v',
@@ -632,38 +663,50 @@ fn test_vup_rebuilds_for_transitive_dependencies_and_honors_rebuild_options() ! 
 	revision := os.exec([git, '-C', sources, 'rev-parse', 'HEAD'])
 	assert revision.exit_code == 0, revision.output
 	hash := revision.output.trim_space()
-	// Keep the fixture's checkout revision different from the compiler revision.
-	os.write_file(os.join_path(root, '.git', 'refs', 'heads', 'master'),
-		'0000000000000000000000000000000000000001\n')!
-	log := os.join_path(root, 'calls.log')
-	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
-		'printf "v %s\\n" "\$*" >> ' + os.quoted_path(log) + '\n' +
-		'echo "V 0.5.2 ${hash[..7]}"\nexit 0\n')!
-	write_executable(os.join_path(bin_dir, 'git'), '#!/bin/sh\n' +
-		'if [ "\$1" = "-C" ]; then\n  echo "1111111111111111111111111111111111111111"\nfi\n' +
-		'if [ "\$1" = "diff" ]; then\n  exec ' + os.quoted_path(git) + ' -C ' +
-		os.quoted_path(sources) + ' "\$@"\nfi\nexit 0\n')!
-	for path in paths {
-		os.write_file(os.join_path(sources, path), 'changed\n')!
-		os.write_file(log, '')!
-		result := run_vup(root, home, tool, bin_dir)!
-		assert result.exit_code == 0, '${path}: ${result.output}'
-		calls := os.read_file(log)!
-		should_rebuild := !path.ends_with('_test.v') && !path.ends_with('.md')
-		assert calls.contains('v self\n') == should_rebuild, '${path}: ${calls}'
-		assert calls.contains('v wipe-cache\n') == should_rebuild, '${path}: ${calls}'
-		assert result.output.contains('not recompiling V.') == !should_rebuild, result.output
-		os.write_file(os.join_path(sources, path), 'original\n')!
+	// Reuse one isolated checkout per concurrent update so each diff sees only one change.
+	options := ['-prod', '-skip_current', '-skip_v_self']
+	different_hash := '0000000000000000000000000000000000000001'
+	mut fixtures := []VupRebuildFixture{}
+	for option in options {
+		fixture := vup_rebuild_fixture(os.join_path(root, option), sources, git, hash, tool)!
+		os.write_file(fixture.ref_path, different_hash + '\n')!
+		fixtures << fixture
 	}
-	for checkout_hash in ['0000000000000000000000000000000000000001', hash] {
-		os.write_file(os.join_path(root, '.git', 'refs', 'heads', 'master'), checkout_hash + '\n')!
-		for option in ['-prod', '-skip_current', '-skip_v_self'] {
-			os.write_file(log, '')!
-			result := run_vup(root, home, tool, bin_dir, option)!
+	for batch in arrays.chunk(paths, fixtures.len) {
+		for i, path in batch {
+			os.write_file(os.join_path(fixtures[i].sources, path), 'changed\n')!
+			os.write_file(fixtures[i].log, '')!
+		}
+		mut workers := []thread os.Result{}
+		for fixture in fixtures[..batch.len] {
+			workers << spawn os.exec(fixture.command)
+		}
+		for i, result in workers.wait() {
+			path := batch[i]
+			assert result.exit_code == 0, '${path}: ${result.output}'
+			calls := os.read_file(fixtures[i].log)!
+			should_rebuild := !path.ends_with('_test.v') && !path.ends_with('.md')
+			assert calls.contains('v self\n') == should_rebuild, '${path}: ${calls}'
+			assert calls.contains('v wipe-cache\n') == should_rebuild, '${path}: ${calls}'
+			assert result.output.contains('not recompiling V.') == !should_rebuild, result.output
+			os.write_file(os.join_path(fixtures[i].sources, path), 'original\n')!
+		}
+	}
+	for checkout_hash in [different_hash, hash] {
+		for fixture in fixtures {
+			os.write_file(fixture.ref_path, checkout_hash + '\n')!
+			os.write_file(fixture.log, '')!
+		}
+		mut workers := []thread os.Result{}
+		for i, fixture in fixtures {
+			workers << spawn os.exec([...fixture.command, options[i]])
+		}
+		for i, result in workers.wait() {
+			option := options[i]
 			assert result.exit_code == 0, result.output
 			assert !result.output.contains('not recompiling V.'), result.output
 			assert !result.output.contains('V is already updated.'), result.output
-			calls := os.read_file(log)!
+			calls := os.read_file(fixtures[i].log)!
 			if option == '-skip_v_self' {
 				assert calls.contains('make \n'), calls
 			} else {
@@ -671,21 +714,21 @@ fn test_vup_rebuilds_for_transitive_dependencies_and_honors_rebuild_options() ! 
 			}
 		}
 	}
-	os.write_file(os.join_path(root, '.git', 'refs', 'heads', 'master'),
-		'0000000000000000000000000000000000000001\n')!
+	first := fixtures[0]
+	os.write_file(first.ref_path, different_hash + '\n')!
 	// An unavailable revision must conservatively rebuild, rather than skip.
-	os.rm(os.join_path(sources, '.git', 'HEAD'))!
-	os.write_file(log, '')!
-	result := run_vup(root, home, tool, bin_dir)!
+	os.rm(os.join_path(first.sources, '.git', 'HEAD'))!
+	os.write_file(first.log, '')!
+	result := os.exec(first.command)
 	assert result.exit_code == 0, result.output
-	assert os.read_file(log)!.contains('v self\n')
+	assert os.read_file(first.log)!.contains('v self\n')
 	// The filesystem revision is also needed before the same-revision shortcut.
-	os.rm(os.join_path(root, '.git', 'HEAD'))!
-	os.write_file(log, '')!
-	unknown_checkout := run_vup(root, home, tool, bin_dir)!
+	os.rm(os.join_path(first.root, '.git', 'HEAD'))!
+	os.write_file(first.log, '')!
+	unknown_checkout := os.exec(first.command)
 	assert unknown_checkout.exit_code == 0, unknown_checkout.output
 	assert !unknown_checkout.output.contains('V is already updated.'), unknown_checkout.output
-	assert os.read_file(log)!.contains('v self\n')
+	assert os.read_file(first.log)!.contains('v self\n')
 }
 
 fn test_vup_preserves_native_windows_arm64_on_bootstrap_rebuild() ! {
