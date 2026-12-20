@@ -4299,6 +4299,7 @@ fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCand
 	if scan_closures {
 		sw := time.new_stopwatch()
 		t.exclusive_closure_return_fns = map[string]bool{}
+		t.owned_capture_closure_return_fns = map[string]bool{}
 		t.collect_exclusive_closure_return_fns()
 		t.prepare_times.closure_scans = f64(sw.elapsed().microseconds()) / 1000.0
 	} else {

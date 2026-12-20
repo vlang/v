@@ -442,6 +442,23 @@ fn main() {
 	assert ok_lambda_match_branch_local.exit_code == 0, ok_lambda_match_branch_local.output
 }
 
+// #34040: an imported generic default value instantiated with a concrete
+// single-letter type must keep its array identity under -ownership.
+fn test_ownership_generic_json_single_letter_type() {
+	v_bin := ownership_compiler
+	source_path := os.join_path(ownership_vlib_dir, 'v', 'tests', 'generics',
+		'generic_json2_single_letter_type_test.v')
+	source := os.read_file(source_path) or { panic(err) }
+	result := run_ownership_check(v_bin, 'generic_json2_single_letter_type', source +
+		'
+fn main() {
+	test_imported_generics_keep_concrete_single_letter_type_arguments()
+	test_generic_parameter_shadows_concrete_single_letter_type_in_forwarded_calls()
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
 fn test_ownership_rejects_local_shadowing() {
 	v_bin := ownership_compiler
 	for i, body in [
@@ -4658,6 +4675,953 @@ fn main() {
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
 	}
+}
+
+fn test_ownership_container_reference_borrows_end_at_last_use() {
+	check_ownership_module_acceptances('container_reference_borrows_end', [
+		OwnershipModuleCase{'array_reference_loop', r'
+fn main() {
+	mut row := [3, 5]
+	mut entries := [&row]
+	for mut values in &entries {
+		assert values.len == 2
+	}
+	row[0] = 9
+	assert row == [9, 5]
+}
+'},
+		OwnershipModuleCase{'map_reference_loop', r'
+fn main() {
+	mut row := [3, 5]
+	mut entries := map[string]&[]int{
+		"a": &row
+	}
+	for _, mut values in &entries {
+		assert values.len == 2
+	}
+	row[0] = 9
+	assert row == [9, 5]
+}
+'},
+		OwnershipModuleCase{'array_reference_discarded', r'
+fn main() {
+	mut row := [3, 5]
+	entries := [&row]
+	_ = entries
+	row[0] = 9
+	assert row == [9, 5]
+}
+'},
+	])
+}
+
+fn test_ownership_heap_reference_forwarded_through_call() {
+	check_ownership_module_acceptances('heap_reference_forwarded', [
+		OwnershipModuleCase{'forward_heap_item', r'
+@[heap]
+struct HeapForwardItem {
+	value int
+}
+
+fn forward(item &HeapForwardItem) &HeapForwardItem {
+	return item
+}
+
+fn make_item() &HeapForwardItem {
+	item := HeapForwardItem{
+		value: 7
+	}
+	return forward(&item)
+}
+
+fn main() {
+	item := make_item()
+	assert item.value == 7
+}
+'},
+	])
+}
+
+// A forwarded `@[heap]` value without owned storage stays readable after the
+// function that created it returns.
+fn test_ownership_heap_reference_forwarded_through_call_runs() {
+	v_bin := ownership_compiler
+	name := 'heap_reference_forwarded_runs'
+	build := run_ownership_check_with_flags(v_bin, name, r'
+@[heap]
+struct HeapForwardRunItem {
+	value int
+	extra i64
+}
+
+fn forward(item &HeapForwardRunItem) &HeapForwardRunItem {
+	return item
+}
+
+fn make_item(value int) &HeapForwardRunItem {
+	item := HeapForwardRunItem{
+		value: value
+		extra: i64(value) * 3
+	}
+	return forward(&item)
+}
+
+fn main() {
+	first := make_item(7)
+	mut others := []&HeapForwardRunItem{}
+	for i in 0 .. 64 {
+		others << make_item(i)
+	}
+	println(first.value)
+	println(first.extra)
+	println(others[63].extra)
+}
+', ['-ownership', '-gc', 'none'])
+	assert build.exit_code == 0, build.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '7\n21\n189', run.output
+}
+
+// A `@[heap]` local that owns storage is still dropped when its function returns,
+// so a reference forwarded through a call must not escape it. An element type
+// that is dropped (here with a Drop that reads the reference) keeps the loan of
+// a container alive until the container's scope ends.
+fn test_ownership_dropped_storage_keeps_forwarded_and_container_loans() {
+	check_ownership_module_rejections('dropped_storage_keeps_loans', [
+		OwnershipModuleRejection{'forward_heap_item_with_string', r"
+@[heap]
+struct HeapOwnedItem {
+	value int
+	name  string
+}
+
+fn forward(item &HeapOwnedItem) &HeapOwnedItem {
+	return item
+}
+
+fn make_item() &HeapOwnedItem {
+	item := HeapOwnedItem{
+		value: 7
+		name:  'n'.repeat(5)
+	}
+	return forward(&item)
+}
+
+fn main() {
+	item := make_item()
+	println(item.name.clone())
+}
+", 'return forward(&item)', 'cannot return a reference to local storage `item`'},
+		OwnershipModuleRejection{'forward_heap_item_field', r"
+@[heap]
+struct HeapOwnedField {
+	value int
+	name  string
+}
+
+fn forward_s(s &string) &string {
+	return s
+}
+
+fn field_ref() &string {
+	item := HeapOwnedField{
+		value: 7
+		name:  'n'.repeat(5)
+	}
+	return forward_s(&item.name)
+}
+
+fn main() {
+	name := field_ref()
+	println(name.clone())
+}
+", 'return forward_s(&item.name)', 'cannot return a reference to local storage `item`'},
+		OwnershipModuleRejection{'drop_element_container_loan', r"
+struct DropReader implements Drop {
+	p &[]string
+}
+
+fn (mut w DropReader) drop() {
+	println((*w.p)[0])
+}
+
+fn main() {
+	mut row := ['abc'.repeat(3), 'def'.repeat(2)]
+	entries := [DropReader{&row}]
+	println(entries.len)
+	mut other := row
+	other = ['y'.repeat(2)]
+	println(other.len)
+}
+", 'mut other := row', 'cannot move `row` because it is borrowed by `entries[0].p`'},
+	])
+}
+
+// https://github.com/vlang/v/issues/34064 : reusing a result guard binding name in
+// sibling guards must keep each cleanup inside the scope that owns it.
+fn test_ownership_result_guard_cleanup_stays_in_scope() {
+	check_ownership_module_acceptances('result_guard_cleanup_scope', [
+		OwnershipModuleCase{'sibling_result_guards', r"
+struct GuardPayload {
+	reason string
+}
+
+fn payload_pair() (int, !GuardPayload) {
+	return 1, GuardPayload{'payload'}
+}
+
+fn main() {
+	for flag in [true, false] {
+		_, item := match flag {
+			true { payload_pair() }
+			else { 2, unsafe { error('failed') } }
+		}
+		if got := item {
+			assert got.reason == 'payload'
+		} else {
+			assert err.msg() == 'failed'
+		}
+		_, other_item := if flag {
+			payload_pair()
+		} else {
+			2, unsafe { error('other failure') }
+		}
+		if got := other_item {
+			assert got.reason == 'payload'
+		} else {
+			assert err.msg() == 'other failure'
+		}
+	}
+}
+"},
+	])
+}
+
+fn test_ownership_thread_panic_recovery_is_independent() {
+	v_bin := ownership_compiler
+	name := 'thread_panic_recovery'
+	build := run_ownership_check_with_flags(v_bin, name, r"
+fn worker(id int) string {
+	defer {
+		recover()
+	}
+	panic('odd ${id}')
+}
+
+fn main() {
+	mut threads := []thread string{}
+	for _ in 0 .. 10 {
+		threads << spawn worker(1)
+	}
+	results := threads.wait()
+	assert results.all(it == '')
+}
+", ['-ownership', '-gc', 'none'])
+	assert build.exit_code == 0, build.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	for _ in 0 .. 5 {
+		run := os.exec([binary])
+		assert run.exit_code == 0, run.output
+	}
+}
+
+fn test_ownership_sum_pointer_payload_moves_with_wrapper() {
+	v_bin := ownership_compiler
+	// A sum with a pointer variant carries its loan: a by-value method call on
+	// the wrapper moves that loan instead of being rejected as a use of the
+	// pointee, and the pointer payload stays valid (#34042).
+	code := '
+struct None {}
+
+type Maybe[T] = None | T
+
+fn (m Maybe[T]) or_else[T](fallback T) T {
+	return match m {
+		T { m }
+		None { fallback }
+	}
+}
+
+fn main() {
+	value := 123
+	ptr := &value
+	some := Maybe[&int](ptr)
+	fallback := 0
+	held := some.or_else(&fallback)
+	assert *held == 123
+	println(*held)
+}
+'
+	name := 'sum_pointer_payload_moves_with_wrapper'
+	compiled := run_ownership_check(v_bin, name, code)
+	assert compiled.exit_code == 0, compiled.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '123', run.output
+
+	// The wrapper itself is still borrowed by `other`, so it cannot move.
+	borrowed := run_ownership_check(v_bin, 'sum_borrowed_wrapper_move', '
+struct None {}
+
+type Maybe[T] = None | T
+
+fn (m Maybe[T]) or_else[T](fallback T) T {
+	return match m {
+		T { m }
+		None { fallback }
+	}
+}
+
+fn main() {
+	value := 123
+	ptr := &value
+	some := Maybe[&int](ptr)
+	other := &some
+	fallback := 0
+	held := some.or_else(&fallback)
+	assert *held == 123
+	assert *other == some
+}
+')
+	assert borrowed.exit_code != 0
+	assert borrowed.output.contains('cannot move `some` because it borrows'), borrowed.output
+}
+
+fn test_borrowed_drop_field_value_receiver_is_rejected() {
+	v_bin := ownership_compiler
+	res := run_ownership_check(v_bin, 'borrowed_drop_value_receiver', '
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn measure(h &Holder) int {
+	return h.r.id()
+}
+
+fn main() {
+	h := Holder{}
+	println(measure(&h))
+}
+')
+	assert res.exit_code != 0
+	assert res.output.contains('cannot copy borrowed'), res.output
+}
+
+fn test_borrowed_cloneable_drop_field_value_receiver_is_cloned() {
+	v_bin := ownership_compiler
+	res := run_ownership_check(v_bin, 'borrowed_cloneable_drop_value_receiver', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (mut r Resource) drop() {
+	println("drop " + r.id.str())
+	unsafe { free(r.ptr) }
+}
+
+fn (r &Resource) clone() Resource {
+	return Resource{
+		id:  r.id + 100
+		ptr: unsafe { malloc(64) }
+	}
+}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn measure(h &Holder) int {
+	return h.r.id()
+}
+
+fn measure_mut(mut h Holder) int {
+	return h.r.id()
+}
+
+fn main() {
+	mut h := Holder{
+		r: Resource{
+			id:  7
+			ptr: unsafe { malloc(64) }
+		}
+	}
+	println(measure(&h))
+	println(measure_mut(mut h))
+	println("after")
+}
+')
+	assert res.exit_code == 0, res.output
+	run := os.exec([os.join_path(ownership_work_dir, 'borrowed_cloneable_drop_value_receiver', 'out')])
+	assert run.exit_code == 0, run.output
+	// Each call drops its own clone; the field is dropped once, with its holder.
+	assert run.output.trim_space() == 'drop 107\n107\ndrop 107\n107\nafter\ndrop 7', run.output
+}
+
+fn test_borrowed_drop_operator_operands_are_cloned_or_rejected() {
+	v_bin := ownership_compiler
+	// An overloaded operator lowers to a call whose by-value parameters are
+	// owned and dropped by the callee. A borrowed operand must not be a shallow
+	// copy of live storage.
+	reject := run_ownership_check(v_bin, 'borrowed_drop_operator_reject', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (a Resource) < (b Resource) bool {
+	return a.id < b.id
+}
+
+fn (mut r Resource) drop() {
+	unsafe { free(r.ptr) }
+}
+
+struct Holder {
+	r Resource
+}
+
+fn compare(a &Holder, b &Holder) bool {
+	return a.r < b.r
+}
+
+fn main() {
+	a := Holder{
+		r: Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	b := Holder{
+		r: Resource{id: 8, ptr: unsafe { malloc(128) }}
+	}
+	println(compare(&a, &b))
+}
+')
+	assert reject.exit_code != 0
+	assert reject.output.contains('cannot copy borrowed'), reject.output
+
+	// With a compatible clone() each operand owns an independent copy, so the
+	// operator and the original owners each drop their own storage once.
+	cloned := run_ownership_check(v_bin, 'borrowed_drop_operator_clone', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (r &Resource) clone() Resource {
+	return Resource{
+		id:  r.id
+		ptr: unsafe { malloc(64) }
+	}
+}
+
+fn (a Resource) < (b Resource) bool {
+	return a.id < b.id
+}
+
+fn (a Resource) == (b Resource) bool {
+	return a.id == b.id
+}
+
+fn (mut r Resource) drop() {
+	println("drop " + r.id.str())
+	unsafe { free(r.ptr) }
+}
+
+struct Holder {
+	r Resource
+}
+
+fn compare_lt(a &Holder, b &Holder) bool {
+	return a.r < b.r
+}
+
+fn compare_gt(a &Holder, b &Holder) bool {
+	return a.r > b.r
+}
+
+fn compare_eq(a &Holder, b &Holder) bool {
+	return a.r == b.r
+}
+
+fn main() {
+	a := Holder{
+		r: Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	b := Holder{
+		r: Resource{id: 8, ptr: unsafe { malloc(128) }}
+	}
+	println(compare_lt(&a, &b))
+	println(compare_gt(&a, &b))
+	println(compare_eq(&a, &b))
+	println("after")
+}
+')
+	assert cloned.exit_code == 0, cloned.output
+	run := os.exec([os.join_path(ownership_work_dir, 'borrowed_drop_operator_clone', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.contains('after'), run.output
+	// Two clones per comparison plus the two originals at scope exit.
+	assert run.output.split_into_lines().filter(it.starts_with('drop')).len == 8, run.output
+}
+
+fn test_borrowed_drop_string_interp_field_is_cloned_or_rejected() {
+	v_bin := ownership_compiler
+	// Interpolating a borrowed field calls its value-receiver str(), which owns
+	// and drops its parameter.
+	reject := run_ownership_check(v_bin, 'borrowed_drop_interp_reject', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (r Resource) str() string {
+	return "res" + r.id.str()
+}
+
+fn (mut r Resource) drop() {
+	unsafe { free(r.ptr) }
+}
+
+struct Holder {
+	r Resource
+}
+
+fn render(h &Holder) string {
+	return "\${h.r}"
+}
+
+fn main() {
+	h := Holder{
+		r: Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	println(render(&h))
+}
+')
+	assert reject.exit_code != 0
+	assert reject.output.contains('cannot copy borrowed'), reject.output
+
+	cloned := run_ownership_check(v_bin, 'borrowed_drop_interp_clone', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (r &Resource) clone() Resource {
+	return Resource{
+		id:  r.id
+		ptr: unsafe { malloc(64) }
+	}
+}
+
+fn (r Resource) str() string {
+	return "res" + r.id.str()
+}
+
+fn (mut r Resource) drop() {
+	println("drop " + r.id.str())
+	unsafe { free(r.ptr) }
+}
+
+struct Holder {
+	r Resource
+}
+
+fn render(h &Holder) string {
+	return "\${h.r}"
+}
+
+fn main() {
+	h := Holder{
+		r: Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	println(render(&h))
+	println("after")
+}
+')
+	assert cloned.exit_code == 0, cloned.output
+	run := os.exec([os.join_path(ownership_work_dir, 'borrowed_drop_interp_clone', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.contains('res7'), run.output
+	assert run.output.contains('after'), run.output
+	assert run.output.split_into_lines().filter(it.starts_with('drop')).len == 2, run.output
+}
+
+fn test_interface_value_receiver_drop_payload_is_rejected() {
+	v_bin := ownership_compiler
+	// The dispatcher passes a shallow copy of the boxed payload to a by-value
+	// method; with an explicit Drop both the callee and the box destroy it.
+	res := run_ownership_check(v_bin, 'interface_value_receiver_drop', '
+interface Runner {
+	id() int
+}
+
+struct Resource implements Runner, Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (mut r Resource) drop() {
+	unsafe { free(r.ptr) }
+}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+fn make() Runner {
+	return Resource{id: 7, ptr: unsafe { malloc(64) }}
+}
+
+fn main() {
+	r := make()
+	println(r.id())
+	println("after")
+}
+')
+	assert res.exit_code != 0
+	assert res.output.contains('declare the method with a reference receiver'), res.output
+
+	// A reference receiver dispatches through the box without copying it.
+	ok := run_ownership_check(v_bin, 'interface_reference_receiver_drop', '
+interface Runner {
+	id() int
+}
+
+struct Resource implements Runner, Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (mut r Resource) drop() {
+	unsafe { free(r.ptr) }
+}
+
+fn (r &Resource) id() int {
+	return r.id
+}
+
+fn make() Runner {
+	return Resource{id: 7, ptr: unsafe { malloc(64) }}
+}
+
+fn main() {
+	r := make()
+	println(r.id())
+	println("after")
+}
+')
+	assert ok.exit_code == 0, ok.output
+	run := os.exec([os.join_path(ownership_work_dir, 'interface_reference_receiver_drop', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '7\nafter', run.output
+}
+
+// A closure returned by a call owns its captured context, so the receiving local
+// must destroy it at scope exit like a local closure literal (issue 34584).
+fn test_returned_closure_destroys_owned_capture() {
+	v_bin := ownership_compiler
+	free_code := r'
+struct Resource {
+	id int
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	println("resource freed")
+}
+
+fn make_closure() fn () int {
+	r := Resource{id: 7}
+	return fn [r] () int {
+		return r.id
+	}
+}
+
+fn main() {
+	{
+		f := make_closure()
+		println(f())
+	}
+	println("after")
+}
+'
+	drop_code := r'
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {
+	println("resource dropped")
+}
+
+fn make_closure() fn () int {
+	r := Resource{id: 7}
+	return fn [r] () int {
+		return r.id
+	}
+}
+
+fn main() {
+	{
+		f := make_closure()
+		println(f())
+	}
+	println("after")
+}
+'
+	for name, result in {
+		'returned_closure_autofree':  run_autofree_check(v_bin, 'returned_closure_autofree',
+			free_code)
+		'returned_closure_ownership': run_ownership_check(v_bin, 'returned_closure_ownership',
+			drop_code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		expected := if name == 'returned_closure_autofree' {
+			'7\nresource freed\nafter'
+		} else {
+			'7\nresource dropped\nafter'
+		}
+		assert run.output.trim_space() == expected, run.output
+	}
+}
+
+// A factory closure that captures a parameter shares the caller's value, so the
+// receiving local must not destroy it: the caller frees its own copy once.
+fn test_returned_closure_keeps_borrowed_parameter_capture() {
+	v_bin := ownership_compiler
+	code := r'
+struct Resource {
+	id int
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	println("resource freed ${r.id}")
+}
+
+fn make_from(r Resource) fn () int {
+	return fn [r] () int {
+		return r.id
+	}
+}
+
+fn make_from_copy(r Resource) fn () int {
+	x := r
+	return fn [x] () int {
+		return x.id
+	}
+}
+
+fn main() {
+	res := Resource{id: 9}
+	{
+		g := make_from(res)
+		println(g())
+		h := make_from_copy(res)
+		println(h())
+	}
+	println(res.id)
+	println("after")
+}
+'
+	result := run_autofree_check(v_bin, 'returned_closure_borrowed_parameter', code)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, 'returned_closure_borrowed_parameter', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '9\n9\n9\nafter\nresource freed 9', run.output
+}
+
+// A factory closure that captures a heap-owning parameter must leave the caller's buffer alive
+// after the closure's scope ends, and the caller must free it exactly once (a second `free`
+// aborts in the system allocator, so the test builds with `-gc none`).
+fn test_returned_closure_keeps_borrowed_heap_parameter_capture() {
+	v_bin := ownership_compiler
+	code := r'
+struct Resource {
+mut:
+	data &u8
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	unsafe { free(r.data) }
+	println("resource freed")
+}
+
+fn make_closure(r Resource) fn () u8 {
+	return fn [r] () u8 {
+		return unsafe { r.data[0] }
+	}
+}
+
+fn main() {
+	r := Resource{
+		data: unsafe { malloc(16) }
+	}
+	unsafe {
+		r.data[0] = 42
+	}
+	{
+		f := make_closure(r)
+		println(f())
+	}
+	println(unsafe { r.data[0] })
+	println("after")
+}
+'
+	result := run_ownership_check_with_flags(v_bin, 'returned_closure_borrowed_heap_parameter',
+		code, ['-ownership', '-autofree', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, 'returned_closure_borrowed_heap_parameter',
+		'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '42\n42\nafter\nresource freed', run.output
+}
+
+// Reassigning a closure local lowers to a synthetic destroy block. It must not take the
+// scope-exit cleanup slot of a later sibling block, which would free that block's locals
+// before they are declared.
+fn test_reassigned_closure_keeps_sibling_block_cleanup() {
+	v_bin := ownership_compiler
+	factory_code := r'
+fn make() fn () int {
+	r := [1, 2, 3]
+	return fn [r] () int {
+		return r.len
+	}
+}
+
+fn main() {
+	{
+		mut f := make()
+		println(f())
+		f = make()
+		println(f())
+	}
+	{
+		s := "abc".repeat(2)
+		println(s)
+	}
+}
+'
+	literal_code := r'
+fn main() {
+	a := [1, 2, 3]
+	b := [4, 5]
+	{
+		mut f := fn [a] () int {
+			return a.len
+		}
+		println(f())
+		f = fn [b] () int {
+			return b.len
+		}
+		println(f())
+	}
+	{
+		s := "abc".repeat(2)
+		println(s)
+	}
+}
+'
+	resource_code := r'
+struct Resource {
+	id int
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	println("resource freed")
+}
+
+fn make() fn () int {
+	r := [1, 2, 3]
+	return fn [r] () int {
+		return r.len
+	}
+}
+
+fn main() {
+	{
+		mut f := make()
+		println(f())
+		f = make()
+		println(f())
+	}
+	{
+		x := Resource{id: 7}
+		println(x.id)
+	}
+	println("after")
+}
+'
+	for name, result in {
+		'reassigned_closure_factory':  run_ownership_check_with_flags(v_bin, 'reassigned_closure_factory',
+			factory_code, ['-autofree'])
+		'reassigned_closure_literal':  run_ownership_check_with_flags(v_bin, 'reassigned_closure_literal',
+			literal_code, ['-autofree'])
+		'reassigned_closure_resource': run_autofree_check(v_bin, 'reassigned_closure_resource',
+			resource_code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		expected := match name {
+			'reassigned_closure_factory' { '3\n3\nabcabc' }
+			'reassigned_closure_literal' { '3\n2\nabcabc' }
+			else { '3\n3\n7\nresource freed\nafter' }
+		}
+		assert run.output.trim_space() == expected, run.output
+	}
+}
+
+fn test_array_map_interface_box_of_copyable_element_is_owned() {
+	v_bin := ownership_compiler
+	// Boxing a copyable element into an interface owns the box. The map result
+	// must not be treated as borrowing the source array's element, which would
+	// demand a clone() of the interface itself.
+	code := '
+interface Value {}
+
+struct Item {
+	n int
+}
+
+fn main() {
+	items := [Item{1}, Item{2}]
+	values := items.map(Value(it))
+	assert values.len == 2
+	second := values[1]
+	if second is Item {
+		assert second.n == 2
+	} else {
+		assert false
+	}
+	fixed := [Item{3}]!
+	fixed_values := fixed.map(Value(it))
+	assert fixed_values.len == 1
+}
+'
+	result := run_ownership_check(v_bin, 'array_map_interface_box', code)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, 'array_map_interface_box', 'out')])
+	assert run.exit_code == 0, run.output
 }
 
 // An option whose base is an alias of another option shares the inner option's

@@ -4,6 +4,11 @@ import strconv
 import v.flat
 
 fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar, mut state State) !Value {
+	// `int(C.SIGPIPE)`: a C constant or global has an unknown value.
+	if g.is_c_global(operand_id, state) && (target.is_integer() || target.is_float()
+		|| target == .boolean) {
+		return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
+	}
 	if target.is_float() {
 		value := g.expression(operand_id, mut state)!
 		if !value.typ.is_float() {

@@ -62,12 +62,14 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 				}
 				instr := m.instrs[val.index]
 				if instr.op == .alloca {
-					if is_promotable(m, val_id, blk_id == func.blocks[0], vi) {
+					ok, reason := is_promotable(m, val_id, blk_id == func.blocks[0], vi)
+					if ok {
 						promotable << val_id
 					} else if m.target.arch == 'arm64' && instr.operands.len == 0 {
 						start := fields.len
 						if !collect_field_slots(m, val_id, mut fields) {
 							fields.trim(start)
+							m.fallbacks.record('mem2reg', reason, func.name, '', 0)
 							continue
 						}
 						for field in fields[start..] {
@@ -75,6 +77,8 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 								promotable << field.address
 							}
 						}
+					} else {
+						m.fallbacks.record('mem2reg', reason, func.name, '', 0)
 					}
 				}
 			}
@@ -352,7 +356,8 @@ fn collect_field_slots(m &ssa.Module, id int, mut fields []FieldSlot) bool {
 
 // is_promotable requires direct, non-escaping accesses. ARM64 can also
 // forward immutable pointers and structs when the initializer dominates all reads.
-fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
+// The second result is the short reason when the alloca is not promotable.
+fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) (bool, string) {
 	alloc := m.values[alloc_id]
 	mut elem := ssa.TypeID(0)
 	if alloc.typ > 0 && alloc.typ < m.type_store.types.len {
@@ -361,16 +366,18 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 			elem = typ.elem_type
 		}
 	}
-	if elem != 0 && m.type_store.types[elem].kind == .array_t { return false }
+	if elem != 0 && m.type_store.types[elem].kind == .array_t {
+		return false, 'alloca backed by pointer/array/struct'
+	}
 	// ARM64 promotes reassigned pointer locals like scalars, so loop cursors
 	// such as `p = p.next` live in registers. Structs keep the single-store rule.
 	ptr_local := elem != 0 && m.type_store.types[elem].kind == .ptr_t
 	if ptr_local && (m.target.arch != 'arm64' || m.instrs[alloc.index].operands.len != 0) {
-		return false
+		return false, 'alloca backed by pointer/array/struct'
 	}
 	single_store := elem != 0 && m.type_store.types[elem].kind == .struct_t
 	if single_store && (m.target.arch != 'arm64' || m.instrs[alloc.index].operands.len != 0) {
-		return false
+		return false, 'alloca backed by pointer/array/struct'
 	}
 	mut initializer := ssa.ValueID(0)
 	mut init_block := -1
@@ -380,23 +387,23 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 		}
 		user := m.values[u]
 		if user.kind != .instruction {
-			return false
+			return false, 'alloca has non-instruction user'
 		}
 		instr := m.instrs[user.index]
 		match instr.op {
 			.load {
 				if instr.operands.len == 0 || instr.operands[0] != alloc_id
 					|| ((single_store || ptr_local) && user.typ != elem) {
-					return false
+					return false, 'alloca use is not a direct load/store'
 				}
 			}
 			.store {
 				if instr.operands.len < 2 || instr.operands[1] != alloc_id {
-					return false
+					return false, 'alloca use is not a direct load/store'
 				}
 				if ptr_local && (instr.operands.len != 2 || instr.operands[0] == alloc_id
 					|| m.values[instr.operands[0]].typ != elem) {
-					return false
+					return false, 'alloca use is not a direct load/store'
 				}
 				if single_store {
 					src := m.values[instr.operands[0]]
@@ -406,26 +413,26 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 							.argument,
 							.instruction,
 						]) {
-						return false
+						return false, 'struct slot store is not a single initializer'
 					}
 					initializer = u
 					init_block = instr.block
 				}
 			}
 			else {
-				return false
+				return false, 'alloca use is not a direct load/store'
 			}
 		}
 	}
 	if single_store {
-		if initializer == 0 { return false }
+		if initializer == 0 { return false, 'struct slot never initialized' }
 		// A branch or loop can create a fresh local on each visit. Require
 		// immediate initialization on every path through the allocation.
 		if !entry {
 			block := m.instrs[alloc.index].block
 			ids := m.blocks[block].instrs
 			if init_block != block || position + 1 >= ids.len || ids[position + 1] != initializer {
-				return false
+				return false, 'struct slot not initialized at allocation'
 			}
 		}
 		// Inlining hoists the slot, but its only store can stay inside
@@ -440,7 +447,9 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 			}
 			if entry && init_block == m.instrs[alloc.index].block { continue }
 			for block != init_block {
-				if block < 0 || m.blocks[block].idom == block { return false }
+				if block < 0 || m.blocks[block].idom == block {
+					return false, 'struct slot initializer does not dominate reads'
+				}
 				block = m.blocks[block].idom
 			}
 		}
@@ -448,13 +457,13 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 			ids := m.blocks[init_block].instrs
 			start := if init_block == m.instrs[alloc.index].block { position + 1 } else { 0 }
 			for i in start .. ids.len {
-				if ids[i] == initializer { return true }
-				if ids[i] in alloc.uses { return false }
+				if ids[i] == initializer { return true, '' }
+				if ids[i] in alloc.uses { return false, 'struct slot read before initialization' }
 			}
-			return false
+			return false, 'struct slot read before initialization'
 		}
 	}
-	return true
+	return true, ''
 }
 
 // compute_dominance_frontier_flat supports compute dominance frontier flat handling for optimize.

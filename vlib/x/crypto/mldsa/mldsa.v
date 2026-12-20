@@ -32,8 +32,9 @@ fn slice_to_64(s []u8) [64]u8 {
 }
 
 pub struct PrivateKey {
+	pk PublicKey
+mut:
 	seed [32]u8
-	pk   PublicKey
 	s1   []NttElement // len = l
 	s2   []NttElement // len = k
 	t0   []NttElement // len = k
@@ -84,6 +85,43 @@ pub fn (sk &PrivateKey) seed() []u8 {
 
 pub fn (sk &PrivateKey) bytes() []u8 {
 	return sk_encode(sk.pk.raw[..32], sk.k, sk.pk.tr, sk.s1, sk.s2, sk.t0, sk.pk.p)
+}
+
+@[manualfree]
+fn zeroize_raw_bytes(ptr &u8, byte_len int) {
+	if byte_len <= 0 {
+		return
+	}
+	mut view := unsafe {
+		array{
+			data:         ptr
+			len:          byte_len
+			cap:          byte_len
+			element_size: 1
+		}
+	}
+	subtle.secure_zero(mut view)
+}
+
+// zeroize overwrites the private key's secret fields (`seed`, `k`, `s1`, `s2`, `t0`)
+// in place using `crypto.subtle.secure_zero`.
+// Because `PrivateKey` is a value struct, copies created before calling `zeroize`
+// retain their own copies of the fixed-size `seed` and `k` arrays (while sharing
+// the wiped `s1`, `s2`, and `t0` slice buffers). Callers must not use the key for
+// signing after calling `zeroize`.
+@[manualfree]
+pub fn (mut sk PrivateKey) zeroize() {
+	zeroize_raw_bytes(&u8(&sk.seed[0]), sk.seed.len)
+	zeroize_raw_bytes(&u8(&sk.k[0]), sk.k.len)
+	if sk.s1.len > 0 {
+		zeroize_raw_bytes(&u8(sk.s1.data), sk.s1.len * int(sizeof(NttElement)))
+	}
+	if sk.s2.len > 0 {
+		zeroize_raw_bytes(&u8(sk.s2.data), sk.s2.len * int(sizeof(NttElement)))
+	}
+	if sk.t0.len > 0 {
+		zeroize_raw_bytes(&u8(sk.t0.data), sk.t0.len * int(sizeof(NttElement)))
+	}
 }
 
 // seed-based constant-time comparison. not meaningful for from_bytes keys.

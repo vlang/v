@@ -60,11 +60,13 @@ fn forward(names map[string]int, x i32) i32 { return scale(names, x) }
 fn reads(names map[string]int) int { return names.len }
 fn rebuilds(x i32) i32 { return scale(map[string]int{}, x) }
 ', 64)!
-	assert program.functions == 2, program.skipped.str()
+	assert program.functions == 3, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'scale')
 	assert skip_reason(program, 'forward') == ''
-	assert skip_reason(program, 'reads').contains('outside the verification model')
-	assert skip_reason(program, 'rebuilds').contains('unmodeled parameter')
+	// The length of an unmodeled map is a fresh nonnegative int.
+	assert skip_reason(program, 'reads') == ''
+	// A map literal cannot become an unmodeled value.
+	assert skip_reason(program, 'rebuilds').contains('map')
 }
 
 fn test_struct_fields_of_unmodeled_types_are_opaque() ! {
@@ -78,9 +80,10 @@ fn make(n int) Item { return Item{ count: n } }
 fn name(item Item) bool { return item.name.len > 0 }
 fn named() Item { return Item{ name: ['x'] } }
 ", 64)!
-	assert program.functions == 2, program.skipped.str()
-	assert skip_reason(program, 'name').contains('outside the verification model')
-	assert skip_reason(program, 'named').contains('outside the verification model')
+	assert program.functions == 3, program.skipped.str()
+	// Reads of `len` are fresh values; the field's elements stay unmodeled.
+	assert skip_reason(program, 'name') == ''
+	assert skip_reason(program, 'named').contains('scalar elements')
 }
 
 fn test_mut_parameters_are_mutable_locals_of_the_callee() ! {

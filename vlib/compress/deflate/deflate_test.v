@@ -5,6 +5,11 @@ import encoding.hex
 import hash.adler32
 import hash.crc32
 
+fn literal_bytes(text string) []u8 {
+	// The tests only read these static string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn must_decode_hex(s string) []u8 {
 	return hex.decode(s) or { panic(err) }
 }
@@ -152,16 +157,15 @@ fn assert_checksum_errors(payload []u8, plain []u8) ! {
 }
 
 fn test_zlib_roundtrip() {
-	data := 'Hello world!'.bytes()
+	data := literal_bytes('Hello world!')
 	compressed := compress(data)!
 	assert compressed[0] == 0x78 && compressed[1] == 0x9c // zlib header
 	decoded := decompress(compressed)!
 	assert decoded == data
-	// The round trip owns the input, compressed, and decoded buffers.
+	// The round trip owns the compressed and decoded buffers.
 	unsafe {
 		decoded.free()
 		compressed.free()
-		data.free()
 	}
 }
 
@@ -398,7 +402,7 @@ fn test_stored_block_after_huffman_block_with_short_end_of_block_code() {
 }
 
 fn test_gzip_callback_abort_does_not_validate_unread_trailer() {
-	data := 'partial decoding'.bytes()
+	data := literal_bytes('partial decoding')
 	mut compressed := compress_gzip(data)!
 	compressed[compressed.len - 8] ^= 1
 	if decoded := decompress_gzip(compressed) {
@@ -409,11 +413,8 @@ fn test_gzip_callback_abort_does_not_validate_unread_trailer() {
 	assert decompress_with_callback(compressed, fn (_ []u8, _ voidptr) int {
 		return 0
 	}, unsafe { nil })! == 0
-	// The test owns the input and encoded buffer.
-	unsafe {
-		compressed.free()
-		data.free()
-	}
+	// The test owns the encoded buffer.
+	unsafe { compressed.free() }
 }
 
 const all_levels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
@@ -1051,13 +1052,12 @@ fn test_manual_fixed_huffman_stream_roundtrip() {
 	expected_encoded := [u8(0x73), 0x04, 0x02, 0x00]
 	assert stream == expected_encoded
 	res := decompress_raw_with_consumed(stream)!
-	expected_decoded := 'AAAA'.bytes()
+	expected_decoded := literal_bytes('AAAA')
 	assert res.decoded == expected_decoded
 	assert res.consumed == stream.len
-	// The test owns the encoded and decoded buffers and their expected values.
+	// The test owns both codec buffers and the expected encoding.
 	unsafe {
 		expected_encoded.free()
-		expected_decoded.free()
 		stream.free()
 		res.decoded.free()
 	}
@@ -1199,7 +1199,7 @@ fn test_validate_zlib_header_accepts_two_byte_header() {
 }
 
 fn test_validate_gzip_header_parses_all_optional_fields() {
-	body := 'header fields test'.bytes()
+	body := literal_bytes('header fields test')
 	stream := gzip_all_fields(body)!.bytes
 	header := validate_gzip_header(stream)!
 	assert header.flags == u8(0x1e)
@@ -1207,18 +1207,15 @@ fn test_validate_gzip_header_parses_all_optional_fields() {
 	assert header.modification_time == 0x12345678
 	assert header.operating_system == 0x03
 	assert header.extra == [u8(`A`), `B`, `C`, `D`, `E`]
-	expected_filename := 'hi.txt'.bytes()
-	expected_comment := 'note'.bytes()
+	expected_filename := literal_bytes('hi.txt')
+	expected_comment := literal_bytes('note')
 	assert header.filename == expected_filename
 	assert header.comment == expected_comment
 	// The extra field borrows the stream through the header checks.
 	unsafe {
-		expected_filename.free()
-		expected_comment.free()
 		header.filename.free()
 		header.comment.free()
 		stream.free()
-		body.free()
 	}
 }
 

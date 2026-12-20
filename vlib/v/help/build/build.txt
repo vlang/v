@@ -288,6 +288,12 @@ NB: the build flags are shared with the run command too:
   -no-parallel
     Do not run the compiler in parallel (currently only the cgen stage has parallelization).
 
+  -partial-eval
+    Run the experimental flat-AST partial evaluator before transform lowers structured
+    control flow: constant declarations and parameterless functions returning constants are
+    folded, and `if` branches with a known condition are pruned. Off by default. Use `-v` to
+    see how many branches were pruned.
+
   -profile-no-inline
     Skip [inline] functions when profiling.
 

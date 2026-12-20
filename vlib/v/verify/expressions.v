@@ -123,6 +123,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 2 {
 				return g.failure(node, 'unsupported binary expression')
 			}
+			if result := g.opaque_nil_comparison(node, state) { return result }
 			if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
 				left_node := g.a.child_node(node, 0)
 				right_node := g.a.child_node(node, 1)
@@ -154,14 +155,27 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return result
 			}
 			right := g.expression(g.a.child(node, 1), mut state)!
-			return g.binary(node, node.op, left, right, mut state)
+			result := g.binary(node, node.op, left, right, mut state)!
+			// `Flag.a | Flag.b` is still a value of the flag enum.
+			if node.op in [.pipe, .amp, .xor] && left.enum_name != ''
+				&& left.enum_name == right.enum_name {
+				return Value{
+					...result
+					enum_name: left.enum_name
+				}
+			}
+			return result
 		}
 		.cast_expr {
 			if node.children_count != 1 { return g.failure(node, 'unsupported cast expression') }
 			view := g.record_type(node, node.value_text())
 			if view in g.interfaces { return g.interface_cast(node, view, mut state) }
+			if g.unmodeled_cast(node) { return g.unmodeled_cast_value(node, mut state) }
 			target := g.scalar(node, node.value_text())!
 			value := g.cast(node, g.a.child(node, 0), target, mut state)!
+			if condition := g.range_condition(node, node.value_text(), value) {
+				g.safety(node, 'value in ${node.value_text()} range', condition, mut state)
+			}
 			return Value{
 				...value
 				enum_name: g.enum_key(node, node.value_text())
@@ -179,6 +193,14 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.match_stmt { return g.scalar_match(node, true, mut state) }
 		.selector {
 			if value := g.qualified_enum_member(node, state) { return value }
+			if snapshot := g.snapshot(id, state) { return snapshot }
+			if g.is_c_global(id, state) {
+				// `C.stdout` or `C.SIG_IGN`: a C global or macro, not modeled.
+				return Value{
+					typ:       .opaque
+					type_name: g.source_text(node)
+				}
+			}
 			return g.selector(node, mut state)
 		}
 		.struct_init { return g.struct_literal(node, mut state) }
@@ -186,7 +208,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.map_init { return g.map_literal(node, mut state) }
 		.in_expr { return g.map_contains(node, mut state) }
 		.index { return g.sequence_index(node, mut state) }
-		.array_init { return g.zero_array(node) }
+		.array_init { return g.zero_array(node, mut state) }
 		.array_literal { return g.array_literal(node, false, mut state) }
 		.postfix {
 			if node.op == .not && node.children_count == 1 && g.a.child_node(node, 0).kind == .array_literal {
@@ -197,6 +219,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.string_literal { return g.string_literal(node) }
 		.enum_val { return g.enum_member(node, g.expected_enum) }
 		.string_interp { return g.string_interpolation(node, mut state) }
+		// `none` passed to an option parameter is not modeled.
+		.none_expr { return Value{ typ: .opaque, type_name: 'none' } }
+		// A `nil` pointer can be passed on, like any other unmodeled value.
+		.nil_literal { return Value{ typ: .opaque, type_name: 'voidptr' } }
 		.block {
 			if node.value == 'unsafe' && node.children_count > 0 {
 				return g.unsafe_value(node, mut state)

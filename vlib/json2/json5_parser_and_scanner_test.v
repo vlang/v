@@ -112,8 +112,8 @@ fn assert_json5_parser_depth_error(text string, character int) {
 	}
 }
 
-const json5_over_limit_array = '['.repeat(max_nesting_depth + 1) + '0' + ']'.repeat(max_nesting_depth + 1)
-const json5_over_limit_object = '{key:'.repeat(max_nesting_depth + 1) + '0' + '}'.repeat(max_nesting_depth + 1)
+const json5_over_limit_array = strings.repeat(`[`, max_nesting_depth + 1) + '0' + strings.repeat(`]`, max_nesting_depth + 1)
+const json5_over_limit_object = '{key:'.repeat(max_nesting_depth + 1) + '0' + strings.repeat(`}`, max_nesting_depth + 1)
 
 fn test_json5_nesting_over_max_depth_returns_error() {
 	assert_json5_parser_depth_error(json5_over_limit_array, max_nesting_depth + 1)
@@ -154,7 +154,7 @@ fn test_json5_typed_decode_selects_json5_syntax_explicitly() {
 }
 
 fn test_json5_nesting_counts_tokens_not_delimiter_text() {
-	brackets := '['.repeat(max_nesting_depth + 1)
+	brackets := strings.repeat(`[`, max_nesting_depth + 1)
 	text := "['${brackets}']"
 	value := decode_json5[Any](text) or { panic('string delimiters are not nesting: ${err.msg()}') }
 	assert value is []Any
@@ -847,13 +847,10 @@ fn test_float_exp_positive() {
 }
 
 fn test_number_with_space() {
-	mut sc := Scanner{
-		text: ' 4'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(' 4')
 	assert tok.kind == .int
 	assert tok.lit.len == 1
-	assert tok.lit.bytestr() == '4'
+	assert tok.lit == scanner_fixture_bytes('4')
 }
 
 fn check_number_error(input string, skip_tokens int, message string) {
@@ -911,49 +908,35 @@ fn test_number_invalid_double_exp() {
 }
 
 fn test_null() {
-	mut sc := Scanner{
-		text: 'null'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('null')
 	assert tok.kind == .null
 	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == 'null'
+	assert tok.lit == scanner_fixture_bytes('null')
 }
 
 fn test_bool_true() {
-	mut sc := Scanner{
-		text: 'true'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('true')
 	assert tok.kind == .bool
 	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == 'true'
+	assert tok.lit == scanner_fixture_bytes('true')
 }
 
 fn test_bool_false() {
-	mut sc := Scanner{
-		text: 'false'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('false')
 	assert tok.kind == .bool
 	assert tok.lit.len == 5
-	assert tok.lit.bytestr() == 'false'
+	assert tok.lit == scanner_fixture_bytes('false')
 }
 
 fn test_json_with_whitespace_start() {
-	mut sc := Scanner{
-		text: ' \n  \n\t {'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(' \n  \n\t {')
 	eprintln(tok)
 	assert tok.kind == .lcbr
 	assert tok.lit.len == 0
 }
 
 fn test_json_with_whitespace_end() {
-	mut sc := Scanner{
-		text: '}  \n\t'.bytes()
-	}
+	mut sc := new_scanner_from_bytes(scanner_fixture_bytes('}  \n\t'))
 	tok := sc.scan()
 	assert tok.kind == .rcbr
 	tok2 := sc.scan()
@@ -984,7 +967,7 @@ const metadata_escape_modes = [false, true]!
 fn test_string_metadata_roundtrips_boundaries_unicode_and_escape_positions() ! {
 	mut buffer := DecodeBuffer{}
 	for size in metadata_string_sizes {
-		plain := 'x'.repeat(size)
+		plain := strings.repeat(`x`, size)
 		for special in metadata_special_strings {
 			for text in [special + plain, plain + special, plain + special + plain]! {
 				for escape_unicode in metadata_escape_modes {
@@ -1088,8 +1071,9 @@ const preview_multibyte_chars = ['é', '界', '🎼']!
 fn test_json5_typed_error_preview_trims_prefix_by_code_points() {
 	padding := ' '.repeat(53)
 	for ch in preview_multibyte_chars {
-		input := "{'" + ch.repeat(75) + "': false}"
-		context := '...' + ch.repeat(47) + "': \\e[31mfalse\\e[0m}\n" +
+		key := ch.repeat(75)
+		input := "{'" + key + "': false}"
+		context := '...' + key[..47 * ch.len] + "': \\e[31mfalse\\e[0m}\n" +
 			padding + '\\e[31m~~~~~\\e[0m'
 		assert_json5_decode_error_context[map[string]int](input, 1, 81, context)
 	}
@@ -1111,7 +1095,7 @@ fn test_json5_typed_error_preview_prefix_cutoff_boundary() {
 		prefix := if count == 46 { "...'" } else { "{'" }
 		columns := if count == 46 { 53 } else { count + 5 }
 		context := prefix + key + "': \\e[31mfalse\\e[0m}\n" +
-			' '.repeat(columns) + '\\e[31m~~~~~\\e[0m'
+			strings.repeat(` `, columns) + '\\e[31m~~~~~\\e[0m'
 		assert_json5_decode_error_context[map[string]int](input, 1, count + 6, context)
 	}
 }
@@ -1136,9 +1120,9 @@ fn test_json5_typed_error_preview_tabs_use_visible_padding() {
 		cutoff := count > 6
 		padding := if cutoff { 51 } else { count * 8 }
 		prefix := if cutoff { '...' } else { '' }
-		context := prefix + ' '.repeat(if cutoff { 48 } else { count * 8 }) +
-			'\\e[31mfalse\\e[0m\n' + ' '.repeat(padding) + '\\e[31m~~~~~\\e[0m'
-		assert_json5_decode_error_context[int]('\t'.repeat(count) + 'false', 1, count * 8 + 1,
+		context := prefix + strings.repeat(` `, if cutoff { 48 } else { count * 8 }) +
+			'\\e[31mfalse\\e[0m\n' + strings.repeat(` `, padding) + '\\e[31m~~~~~\\e[0m'
+		assert_json5_decode_error_context[int](strings.repeat(`\t`, count) + 'false', 1, count * 8 + 1,
 			context)
 	}
 	input := '\t'.repeat(7) + ' /*é*/ false'

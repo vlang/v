@@ -468,7 +468,7 @@ fn assert_standard_parser_depth_error(text string, character int) {
 	}
 }
 
-const over_limit_array = '['.repeat(max_nesting_depth + 1) + ']'.repeat(max_nesting_depth + 1)
+const over_limit_array = strutil.repeat(`[`, max_nesting_depth + 1) + strutil.repeat(`]`, max_nesting_depth + 1)
 
 fn test_nesting_at_max_nesting_depth_still_parses() {
 	arr := '['.repeat(max_nesting_depth) + ']'.repeat(max_nesting_depth)
@@ -481,7 +481,7 @@ fn test_nesting_at_max_nesting_depth_still_parses() {
 fn test_nesting_over_max_nesting_depth_errors_instead_of_crashing() {
 	assert_standard_parser_depth_error(over_limit_array, max_nesting_depth + 1)
 
-	obj_bad := '{"a":'.repeat(max_nesting_depth + 1) + '0' + '}'.repeat(max_nesting_depth + 1)
+	obj_bad := '{"a":'.repeat(max_nesting_depth + 1) + '0' + strutil.repeat(`}`, max_nesting_depth + 1)
 	if _ := decode[int](obj_bad, DecoderOptions{}) {
 		assert false
 	} else {
@@ -527,7 +527,7 @@ fn test_mixed_array_and_object_nesting_at_both_boundaries() {
 // the counter between siblings, or every sibling after the first would be
 // rejected. Each of the three reaches exactly max_nesting_depth.
 fn test_sibling_containers_do_not_accumulate_depth() {
-	sub := '['.repeat(max_nesting_depth - 1) + '0' + ']'.repeat(max_nesting_depth - 1)
+	sub := strutil.repeat(`[`, max_nesting_depth - 1) + '0' + strutil.repeat(`]`, max_nesting_depth - 1)
 	assert_parser_accepts_typed_input('[${sub},${sub},${sub}]')
 }
 
@@ -548,11 +548,11 @@ fn test_decode_reuse_recovers_after_a_depth_error() {
 }
 
 fn nested_any_array(levels int) string {
-	return '['.repeat(levels) + '0' + ']'.repeat(levels)
+	return strutil.repeat(`[`, levels) + '0' + strutil.repeat(`]`, levels)
 }
 
 fn nested_any_object(levels int) string {
-	return '{"key":'.repeat(levels) + '0' + '}'.repeat(levels)
+	return '{"key":'.repeat(levels) + '0' + strutil.repeat(`}`, levels)
 }
 
 const over_any_limit_array = nested_any_array(max_any_nesting_depth + 1)
@@ -1115,8 +1115,10 @@ fn test_json_string_end() {
 		assert json_string_end(closed, 1) == len + 1, closed
 		assert json_string_end(closed[..len + 1], 1) == len + 1, 'not closed, len: ${len}'
 		for pos in 0 .. len {
+			prefix := closed[..pos + 1]
+			suffix := plain[pos..]
 			for special in string_end_specials {
-				json := '"' + plain[..pos] + special + plain[pos..] + '", "next"'
+				json := prefix + special + suffix + '", "next"'
 				assert json_string_end(json, 1) == naive_json_string_end(json, 1), json
 				truncated := json[..1 + pos + special.len]
 				assert json_string_end(truncated, 1) == naive_json_string_end(truncated, 1), truncated
