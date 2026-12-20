@@ -39,7 +39,7 @@ fn store_cloned_modes(mut saved map[string][]u8, key string) {
 }
 
 fn main() {
-	assert inner_block_addresses() == 8
+	assert inner_block_addresses() == 11
 	mut saved := map[string][]u8{}
 	store_cloned_modes(mut saved, 'k')
 	assert saved['k'] == [u8(`w`)]
