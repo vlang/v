@@ -72,11 +72,8 @@ mut:
 	thread MySQLThreadGuard
 }
 
-pub struct DB {
-mut:
-	conn  &C.MYSQL         = nil
-	state &ConnectionState = nil
-}
+// DB is declared in mysql_notd_ownership.c.v or mysql_d_ownership.c.v: ownership
+// builds add the `Drop` marker that releases the native connection at scope exit.
 
 @[params]
 pub struct Config {

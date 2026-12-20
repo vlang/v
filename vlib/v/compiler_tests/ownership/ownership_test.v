@@ -64,6 +64,22 @@ fn run_autofree_check(v_bin string, name string, code string) os.Result {
 	return os.exec([v_bin, '-ownership', '-autofree', '-b', 'c', '-o', '${out}', '${src}'])
 }
 
+// run_ownership_check_only type-checks `code` under -ownership without C code
+// generation. The db modules generate a very large C file under ownership, so
+// their regression cases use this cheaper check.
+fn run_ownership_check_only(v_bin string, name string, code string) os.Result {
+	return run_ownership_check_only_with_flags(v_bin, name, code, [])
+}
+
+fn run_ownership_check_only_with_flags(v_bin string, name string, code string, flags []string) os.Result {
+	tmp_dir := os.join_path(ownership_work_dir, name)
+	os.rmdir_all(tmp_dir) or {}
+	os.mkdir_all(tmp_dir) or { panic(err) }
+	src := os.join_path(tmp_dir, 'main.v')
+	os.write_file(src, code) or { panic(err) }
+	return os.exec([v_bin, '-ownership', '-check', ...flags, src])
+}
+
 fn run_ownership_check_c_only(v_bin string, name string, code string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}
@@ -4179,6 +4195,60 @@ fn main() {
 }
 '},
 	])
+}
+
+// #34626, #34627, #34628: handles returned by the db connect functions own
+// native resources, so an ownership build must accept them as owned values
+// (their `Drop` declarations are selected by -ownership and released at scope exit).
+fn check_db_handle_ownership(name string, code string) {
+	result := run_ownership_check_only(ownership_compiler, name, code)
+	assert result.exit_code == 0, '${name}: ${result.output}'
+}
+
+fn test_db_handle_returns_are_owned() {
+	check_db_handle_ownership('owned_pg_db_handle', '
+import db.pg
+
+fn main() {
+	{
+		mut db := pg.connect(pg.Config{}, pg.PoolConfig{}) or { return }
+		println(db.stats().idle)
+	}
+	println("after")
+}
+')
+	check_db_handle_ownership('owned_pg_conn_handle', '
+import db.pg
+
+fn main() {
+	{
+		mut conn := pg.connect_direct(pg.Config{}) or { return }
+		println(conn.is_bad())
+	}
+	println("after")
+}
+')
+	check_db_handle_ownership('owned_mysql_db_handle', '
+import db.mysql
+
+fn main() {
+	{
+		db := mysql.connect(mysql.Config{}) or { return }
+		println(db.info())
+	}
+	println("after")
+}
+')
+	// The driver wrappers keep the handles as fields: PgDriver holds a Conn,
+	// MysqlDriver holds a DB.
+	driver := run_ownership_check_only_with_flags(ownership_compiler, 'owned_db_driver_handles', '
+import db
+
+fn main() {
+	_ := db.open
+}
+', ['-d', 'db_pg', '-d', 'db_mysql'])
+	assert driver.exit_code == 0, 'owned_db_driver_handles: ${driver.output}'
 }
 
 fn test_ownership_global_move_rejections() {

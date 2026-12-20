@@ -317,7 +317,7 @@ $if db_pg ? {
 	@[heap]
 	struct PgDriver {
 	mut:
-		conn &pg.Conn = unsafe { nil }
+		conn pg.Conn
 	}
 
 	fn pg_config_from_driver_config(config DriverConfig) !pg.Config {
