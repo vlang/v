@@ -7,6 +7,18 @@ The verifier is experimental and partial by design. It lists unsupported
 functions with a source location and a reason, keeps checking the supported
 ones, and never turns a skipped function into a proof.
 
+## Experimental integer range subtypes
+
+Keep the declaration and every use in a single file. Compile with
+`v -d experimental_ranges file.v` and run `v verify --experimental-ranges file.v`.
+Limit range proofs to private `int` aliases and direct scalar uses. Avoid cross-file
+uses, indirect calls, aggregate storage and writes through references.
+
+For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
+on a `Percent` parameter at function entry. It checks that arguments and conversions
+such as `Percent(n)` satisfy those bounds. For an unrestricted `int` input, guard
+the conversion or add `requires n >= 0 && n <= 100` to the converting function.
+
 ## Examples of supported features
 
 | Area | Supported |
@@ -75,7 +87,11 @@ pub fn check_loops(values [2]int, n int) {
 
 A parameter, field, result or array element of a type outside the subset is
 opaque. The function is checked while it only stores, returns or forwards that
-value; arrays of opaque elements keep their length. A `mut` struct or scalar
+value; arrays of opaque elements keep their length. The `.len` of an opaque
+array, map or string, a `nil` comparison, `key in m` and a scalar field of an
+opaque struct are fresh values; reads of one path agree until the next call or
+write. `size` and `empty` below are checked, and `top` proves its index is in
+bounds. `has` and `all` of `@[flag]` enums are exact. A `mut` struct or scalar
 array parameter is a mutable local of the function's own proof; a caller's
 variable gets a fresh value after the call. Rune literals compare and match as
 character constants. Here all three functions are checked; `fill` proves its
@@ -91,6 +107,30 @@ struct Entry {
 
 fn (e Entry) has_count() bool {
 	return e.count > 0
+}
+
+struct Stack[T] {
+	items []T
+	count int
+}
+
+fn size(s Stack[int]) int {
+	return s.items.len
+}
+
+fn empty(s Stack[int]) bool {
+	return s.count == 0
+}
+
+struct Bytes {
+	data []u8
+}
+
+fn top(b Bytes) u8 {
+	if b.data.len == 0 {
+		return 0
+	}
+	return b.data[b.data.len - 1]
 }
 
 fn fill(mut buf [8]u8, names []string) {

@@ -644,6 +644,10 @@ mut:
 	// Discarded call results may be reclaimed only for functions in this frozen pre-pass map.
 	exclusive_closure_return_fns   map[string]bool
 	exclusive_closure_returns_done bool
+	// owned_capture_closure_return_fns is the subset of exclusive_closure_return_fns whose
+	// returned closures capture only values created inside the function. A caller may
+	// destroy such a closure, with its captures, when the binding goes out of scope.
+	owned_capture_closure_return_fns map[string]bool
 	// closure_scan_beside_borrow_prescan lets the master run the closure-return
 	// scan while the borrow-summary prescan helpers work (self-host preparation).
 	closure_scan_beside_borrow_prescan bool
@@ -6499,6 +6503,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		local_closure_field_cleanups:           map[int]bool{}
 		exclusive_closure_return_fns:           t.exclusive_closure_return_fns
 		exclusive_closure_returns_done:         t.exclusive_closure_returns_done
+		owned_capture_closure_return_fns:       t.owned_capture_closure_return_fns
 		mut_fixed_array_capture_sources:        map[string]bool{}
 		generic_fn_specs_in_progress:           GenericFnSpecBoolMap{}
 		generic_fn_spec_nodes:                  GenericFnSpecNodeMap{}
@@ -8540,6 +8545,11 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
 		// independent storage so a returned formatted value cannot retain the array field.
 		transformed = t.make_compiler_default_clone_value(transformed, flat.source_type_string, false)
 	}
+	if !isnil(t.tc) && t.tc.ownership_expr_is_borrowed_projection(expr_id) {
+		// The auto-str conversion owns and drops a by-value copy of the part, so a
+		// borrowed aggregate must be cloned (or was already rejected) by the checker.
+		transformed = t.clone_borrowed_projection(expr_id, transformed, typ)
+	}
 	return t.wrap_formatted_string_conversion(transformed, typ, format)
 }
 
@@ -8783,6 +8793,7 @@ fn (mut t Transformer) collect_exclusive_closure_return_fns() {
 	// be skipped. Standalone transformers retain the conservative default.
 	t.sql_tracking_disabled = true
 	t.exclusive_closure_return_fns.clear()
+	t.owned_capture_closure_return_fns.clear()
 	old_module := t.cur_module
 	defer {
 		t.cur_module = old_module
@@ -8838,9 +8849,16 @@ fn (mut t Transformer) collect_exclusive_closure_return_fns() {
 		} else {
 			'${module_name}.${node.value_text()}'
 		}
+		owns_captures := t.fn_decl_returned_closures_own_captures(*node)
 		t.exclusive_closure_return_fns[qname] = true
+		if owns_captures {
+			t.owned_capture_closure_return_fns[qname] = true
+		}
 		if module_name in ['main', 'builtin'] && !node.value_text().contains('.') {
 			t.exclusive_closure_return_fns['${module_name}.${node.value_text()}'] = true
+			if owns_captures {
+				t.owned_capture_closure_return_fns['${module_name}.${node.value_text()}'] = true
+			}
 		}
 	}
 	t.literal_fn_decls_ready = true
@@ -8893,6 +8911,161 @@ fn (t &Transformer) fn_decl_exclusively_returns_fresh_closure(node Node) bool {
 		}
 	}
 	return true
+}
+
+// fn_decl_returned_closures_own_captures reports whether every closure that the function
+// `node` returns is a function literal whose captures are locals created inside the function
+// from expressions that reference no other name (no parameter, receiver, global, constant or
+// other local), and that are used nowhere else in the function. Such a closure's captured values
+// belong to it alone, so the caller may destroy them with the closure. A capture of a parameter
+// is a shallow copy of the caller's value and must not be destroyed by the caller.
+fn (t &Transformer) fn_decl_returned_closures_own_captures(node Node) bool {
+	mut body_ids := []NodeId{}
+	for i in 0 .. node.children_count {
+		child_id := t.child(node, i)
+		if t.a.nodes[child_id].kind != .param {
+			body_ids << child_id
+		}
+	}
+	mut decls := map[string]NodeId{}
+	mut binding_counts := map[string]int{}
+	for i in 0 .. node.children_count {
+		t.collect_owned_capture_decls(t.child(node, i), mut decls, mut binding_counts)
+	}
+	mut return_exprs := []NodeId{}
+	for id in body_ids {
+		t.collect_outer_return_exprs(id, mut return_exprs)
+	}
+	if return_exprs.len == 0 { return false }
+	mut literals := []NodeId{}
+	for return_id in return_exprs {
+		mut expr_id := return_id
+		if !t.expr_allocates_fresh_runtime_closure(return_id) {
+			name := t.wrapped_ident_name(return_id) or { return false }
+			decl_id := decls[name] or { return false }
+			expr_id = t.child(t.node_value(decl_id), 1)
+		}
+		if !t.collect_returned_fn_literals(expr_id, mut literals) { return false }
+	}
+	mut captures := map[string]bool{}
+	for literal_id in literals {
+		literal := t.node_value(literal_id)
+		for i in 0 .. literal.children_count {
+			capture := t.a.child_node(literal, i)
+			if capture.kind != .ident { continue }
+			name := capture.value_text()
+			if name.len == 0 || name in captures { return false }
+			captures[name] = true
+			decl_id := decls[name] or { return false }
+			if binding_counts[name] != 1
+				|| t.subtree_has_ident(t.child(t.node_value(decl_id), 1)) {
+				return false
+			}
+		}
+	}
+	for name, _ in captures {
+		mut uses := 0
+		for id in body_ids {
+			uses += t.owned_capture_use_count(id, name, decls[name] or { NodeId(-1) })
+		}
+		// The only use is the capture in the returned literal.
+		if uses != 1 { return false }
+	}
+	return true
+}
+
+// collect_owned_capture_decls records the `name := value` declarations and binding counts of a
+// function body, outside nested function literals.
+fn (t &Transformer) collect_owned_capture_decls(id NodeId, mut decls map[string]NodeId, mut binding_counts map[string]int) {
+	node := t.checked_node(id) or { return }
+	if is_function_node(node.kind) { return }
+	if node.kind == .param && node.value_text().len > 0 {
+		binding_counts[node.value_text()] = (binding_counts[node.value_text()] or { 0 }) + 1
+		return
+	}
+	if node.kind == .decl_assign && node.children_count == 2 {
+		lhs := t.first_child_node(node)
+		if lhs.kind == .ident && lhs.value_text().len > 0 && lhs.value_text() != '_' {
+			binding_counts[lhs.value_text()] = (binding_counts[lhs.value_text()] or { 0 }) + 1
+			decls[lhs.value_text()] = id
+		}
+	}
+	for i in 0 .. node.children_count {
+		t.collect_owned_capture_decls(t.child(node, i), mut decls, mut binding_counts)
+	}
+}
+
+// collect_returned_fn_literals collects the function literals that the returned value `id`
+// can evaluate to. It fails when a result is not a function literal.
+fn (t &Transformer) collect_returned_fn_literals(id NodeId, mut literals []NodeId) bool {
+	node := t.checked_node(id) or { return false }
+	match node.kind {
+		.fn_literal {
+			literals << id
+			return true
+		}
+		.paren, .cast_expr, .expr_stmt {
+			return node.children_count == 1
+				&& t.collect_returned_fn_literals(t.first_child(node), mut literals)
+		}
+		.block {
+			return node.children_count > 0
+				&& t.collect_returned_fn_literals(t.last_child(node), mut literals)
+		}
+		.if_expr {
+			if node.children_count < 3 { return false }
+			for i in 1 .. node.children_count {
+				if !t.collect_returned_fn_literals(t.child(node, i), mut literals) { return false }
+			}
+			return true
+		}
+		.match_stmt {
+			if node.children_count < 2 { return false }
+			for i in 1 .. node.children_count {
+				if !t.collect_returned_fn_literals(t.child(node, i), mut literals) { return false }
+			}
+			return true
+		}
+		.match_branch {
+			body_start := if node.value_text() == 'else' { 0 } else { t.count_conds(node) }
+			return node.children_count > body_start
+				&& t.collect_returned_fn_literals(t.last_child(node), mut literals)
+		}
+		else {}
+	}
+	return false
+}
+
+// subtree_has_ident reports whether the expression `id` names any variable, constant or
+// function.
+fn (t &Transformer) subtree_has_ident(id NodeId) bool {
+	node := t.checked_node(id) or { return true }
+	if node.kind == .ident || is_function_node(node.kind) { return true }
+	for i in 0 .. node.children_count {
+		if t.subtree_has_ident(t.child(node, i)) { return true }
+	}
+	return false
+}
+
+// owned_capture_use_count counts the uses of `name` outside its declaration `decl_id`. A
+// function literal counts once per capture of `name`; its body uses the captured copy.
+fn (t &Transformer) owned_capture_use_count(id NodeId, name string, decl_id NodeId) int {
+	if !t.valid_node_id(id) || id == decl_id { return 0 }
+	node := t.node_value(id)
+	if node.kind == .ident && node.value_text() == name { return 1 }
+	if is_function_node(node.kind) {
+		mut count := 0
+		for i in 0 .. node.children_count {
+			child := t.a.child_node(node, i)
+			if child.kind == .ident && child.value_text() == name { count++ }
+		}
+		return count
+	}
+	mut count := 0
+	for i in 0 .. node.children_count {
+		count += t.owned_capture_use_count(t.child(node, i), name, decl_id)
+	}
+	return count
 }
 
 fn (t &Transformer) collect_fresh_closure_return_candidates(id NodeId, mut candidates map[string]int, mut binding_counts map[string]int) {
@@ -10188,7 +10361,14 @@ fn (mut t Transformer) collect_local_closure_cleanup_candidates(id NodeId, state
 			if lhs.kind != .ident || lhs.value_text().len == 0 || lhs.value_text() == '_' {
 				continue
 			}
-			if t.expr_allocates_fresh_runtime_closure(rhs_id)
+			// A closure returned by a call is as fresh as a literal: the callee created it
+			// and transfers it to this binding, which must destroy it at scope exit when
+			// the value does not escape. `owned_capture_closure_return_fns` proves the callee
+			// returns a new closure on every path without aliasing it, and that the closure's
+			// captures are not shared with the caller (a captured parameter would be freed
+			// twice).
+			if (t.expr_allocates_fresh_runtime_closure(rhs_id)
+				|| t.call_returns_owned_capture_closure(rhs_id))
 				&& !t.fresh_runtime_closure_expr_captures_name(rhs_id, lhs.value_text()) {
 				candidates << LocalClosureDeclCandidate{
 					source_id: int(rhs_id)
@@ -16509,7 +16689,9 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		tmp_name := t.new_temp('closure_assign')
 		result << t.make_decl_assign_typed(tmp_name, new_children[1], closure_type_id)
 		destroy_condition := t.make_infix(.ne, t.make_ident(tmp_name), t.make_ident(cleanup_name))
-		result << t.make_if(destroy_condition, t.make_block([
+		// The synthetic block has no source scope: it must not consume the scope-drop slot
+		// of a later source block (cgen hands out those slots in block order).
+		result << t.make_if(destroy_condition, t.make_block_skip_scope_drops([
 			t.make_local_closure_destroy_stmt(cleanup_name),
 		]), t.make_empty())
 		result << t.make_assign(new_children[0], t.make_ident(tmp_name))
@@ -17057,6 +17239,17 @@ fn (t &Transformer) call_returns_exclusive_closure(id NodeId) bool {
 	}
 	if node.kind != .call { return false }
 	return t.exclusive_closure_return_fns[t.call_name_for_node(id, node)]
+}
+
+// call_returns_owned_capture_closure reports whether `id` calls a function whose returned
+// closure exclusively owns both itself and its captured values.
+fn (t &Transformer) call_returns_owned_capture_closure(id NodeId) bool {
+	node := t.checked_node(id) or { return false }
+	if node.kind in [.paren, .cast_expr] && node.children_count == 1 {
+		return t.call_returns_owned_capture_closure(t.first_child(node))
+	}
+	if node.kind != .call { return false }
+	return t.owned_capture_closure_return_fns[t.call_name_for_node(id, node)]
 }
 
 fn (t &Transformer) discarded_closure_value_type(id NodeId) ?u32 {

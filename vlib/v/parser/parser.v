@@ -120,6 +120,7 @@ mut:
 	public_type_fn               bool
 	cur_veb_ctx_name             string // source-level name of the active veb request context
 	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
+	has_ranges                   bool
 	has_veb_template             bool
 	generated_template_sources   []GeneratedTemplateSource
 	typed_template_names         map[string]string // typed-template key -> generated fn name, per file
@@ -679,6 +680,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 	if p.keep_source_texts {
 		p.a.source_texts[p.cur_file_id] = stable_src
 	}
+	p.has_ranges = false
 	p.has_veb_template = false
 	p.generated_template_sources.clear()
 	p.typed_template_names.clear()
@@ -851,6 +853,9 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			ids << p.parse_top_level_from_source(decl.source, decl.template_path,
 				decl.call_pos, decl.source_lines, decl.mode, decl.helper, decl.signature)
 		}
+	}
+	if p.has_ranges && (!p.prefs.is_fmt || p.prefs.preserve_fn_contracts) {
+		p.lower_ranges(ids)
 	}
 	start := p.add_children(ids)
 	trailing_id := p.add_node(flat.Node{
@@ -4083,12 +4088,27 @@ fn (mut p Parser) type_decl() flat.NodeId {
 		p.next()
 	}
 	// type alias
+	mut alias_payload := flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
+	if p.tok == .key_in {
+		if !p.prefs.is_fmt && 'experimental_ranges' !in p.prefs.user_defines {
+			p.record_diagnostic_span('range subtypes require -d experimental_ranges', type_start, p.tok_end)
+		}
+		if flat.source_type_name(first_type_id) != 'int' || generic_params.len != 0 || is_pub {
+			p.record_diagnostic_span('range subtypes require a private, non-generic int alias', type_start, p.tok_end)
+		}
+		p.next()
+		low := p.range_bound()
+		p.expect(.dotdot)
+		high := p.range_bound()
+		alias_payload = flat.integer_range_payload('${low}..${high}')
+		p.has_ranges = true
+	}
 	return p.add_node(flat.Node{
 		kind:    .type_decl
 		op:      if is_pub { .arrow } else { .none }
 		value:   name
 		typ:     first_type_id
-		payload: flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
+		payload: alias_payload
 		pos:     p.span_to(type_start)
 	})
 }

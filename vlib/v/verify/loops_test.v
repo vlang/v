@@ -23,7 +23,6 @@ fn test_literal_range_loop_unsupported_forms_fail_closed() {
 	cases := [
 		'fn f(n int) { mut end := n; for i in 0 .. end { end -= 1; assert i >= 0 } }',
 		'fn f() { for i in 0 .. 65 { assert i >= 0 } }',
-		'fn f(mut values []int) { for item in values { assert item == 0 } }',
 		'fn f(n u32) { for i in 0 .. n { assert i >= 0 } }',
 		'fn f() { for i in 0 .. 0 { defer { assert false } } }',
 		'fn f() { for i in 0 .. 8 { for j in 0 .. 8 { assert i == j } } }',
@@ -302,5 +301,43 @@ fn test_expanded_loop_control_and_coverage_solver_when_available() ! {
 			assert total == 3
 		}', bits)!
 		assert check(bad.obligations.last(), config)!.status == .disproved
+	}
+}
+
+fn test_loops_over_mutable_arrays_read_the_current_array() ! {
+	// V reads the array again on every iteration, so element writes and a
+	// reassignment of the same length are visible to later iterations.
+	program := generate('mutable_loop.v', 'fn f(mut values []int) {
+	for item in values {
+		assert item == 0
+	}
+}
+fn g() {
+	mut a := [1, 2, 3]
+	mut s := 0
+	for x in a {
+		if x == 1 {
+			a[1] = 50
+		}
+		s += x
+	}
+	assert s == 54
+}
+', 64)!
+	assert program.functions == 2
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 5000
+	}
+	f_goals := program.obligations.filter(it.function_name == 'f' && it.description.starts_with('assertion'))
+	assert f_goals.any(check(it, config)!.status == .disproved)
+	for goal in program.obligations.filter(it.function_name == 'g' && it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status == .proved
 	}
 }

@@ -30,14 +30,10 @@ fn test_read_all() {
 }
 
 fn test_read_all_huge() {
-	text := '123'.repeat(1_000)
-	block := text.bytes()
+	block := copy_fixture_bytes('123').repeat(1_000)
 	data := block.repeat(100)
-	// The conversions allocate separate buffers, and only data is read below.
-	unsafe {
-		text.free()
-		block.free()
-	}
+	// Repeating the block creates an independent buffer.
+	unsafe { block.free() }
 	defer {
 		// Keep the input alive for the read and byte comparison.
 		unsafe { data.free() }
@@ -108,7 +104,7 @@ fn test_stringreadertest2() {
 fn check_all_lines(line string) {
 	lines_per_block := 1_000
 	block_count := 100
-	block := line.repeat(lines_per_block).bytes()
+	block := copy_fixture_bytes(line).repeat(lines_per_block)
 	data := block.repeat(block_count)
 	// Repeating the block creates an independent buffer.
 	unsafe { block.free() }
@@ -748,9 +744,10 @@ fn read_one_byte_at_a_time(data []u8, capacity int, mut buf []u8, mut res []u8) 
 
 // test_reading_from_a_string checks byte-by-byte reads across a range of buffer capacities.
 pub fn test_reading_from_a_string() {
-	inputs := ['a', 'ab', 'abc', 'abcde', 'x'.repeat(1000)].map(it.bytes())
+	inputs := [copy_fixture_bytes('a'), copy_fixture_bytes('ab'), copy_fixture_bytes('abc'),
+		copy_fixture_bytes('abcde'), []u8{len: 1000, init: `x`}]!
 	mut buf := []u8{len: 1}
-	mut res := []u8{cap: inputs.last().len}
+	mut res := []u8{cap: inputs[inputs.len - 1].len}
 	for capacity in 1 .. 1000 {
 		for input in inputs {
 			res.clear()
@@ -764,7 +761,10 @@ pub fn test_reading_from_a_string() {
 pub fn test_buffered_reader_readline() {
 	text := 'hello\nworld'
 	want := text.split_into_lines()
-	mut stream := new_buffered_reader(reader: TestStringReader{ data: text.bytes() }, cap: 32)
+	mut stream := new_buffered_reader(
+		reader: TestStringReader{ data: copy_fixture_bytes(text) }
+		cap:    32
+	)
 	mut i := 0
 	for {
 		line := stream.read_line() or {
@@ -1157,7 +1157,7 @@ fn (mut w TestErrorWriter) write(buf []u8) !int {
 
 // Distinct bytes make a read from the wrong offset visible.
 const reader_input = [u8(0), 255, 1, 128, 2, 127, 3, 126, 4, 125, 5, 124, 6, 123, 7, 122]
-const short_reader_input = 'abc'.bytes()
+const short_reader_input = copy_fixture_bytes('abc')
 
 struct ArrayReader {
 	a []u8
@@ -2244,12 +2244,12 @@ fn test_pipe_reader_close_releases_active_and_queued_writers() {
 	r, w := pipe()
 	started := chan bool{cap: 2}
 	done := chan PipeWriteResult{cap: 2}
-	spawn pipe_test_write(w, 'abcd'.bytes(), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('abcd'), started, done)
 	_ = <-started
 	mut prefix := []u8{len: 1}
 	assert r.read(mut prefix)! == 1
 	assert prefix[0] == `a`
-	spawn pipe_test_write(w, 'ef'.bytes(), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('ef'), started, done)
 	_ = <-started
 	r.close_with_error(error('reader stopped'))
 	for _ in 0 .. 2 {
@@ -2329,8 +2329,8 @@ fn test_pipe_parallel_writes_do_not_interleave() {
 	defer { r.close() }
 	started := chan bool{cap: 2}
 	done := chan PipeWriteResult{cap: 2}
-	spawn pipe_test_write(w, 'ABCD'.bytes(), started, done)
-	spawn pipe_test_write(w, 'wxyz'.bytes(), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('ABCD'), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('wxyz'), started, done)
 	mut all := []u8{}
 	mut byte := []u8{len: 1}
 	for _ in 0 .. 8 {
@@ -2503,7 +2503,7 @@ fn (mut r GrowThenZeroReader) read(mut buf []u8) !int {
 fn test_read_any_grows_buffer_and_stops_on_zero_read() {
 	// 10250 bytes: the first read fills the initial 10240 byte buffer, so
 	// read_any has to grow it before the trailing bytes can be read.
-	data := 'ab'.repeat(5_125).bytes()
+	data := copy_fixture_bytes('ab').repeat(5_125)
 	mut r := GrowThenZeroReader{
 		data: data
 	}

@@ -1398,9 +1398,11 @@ To use a format specifier, follow this pattern:
   runtime widths, wrap an `int` expression in parentheses, for example `${name:(width)}`.
 - precision: an integer value preceded by a `.` will guarantee that many digits after the decimal
   point without any insignificant trailing zeros. If displaying insignificant zero's is desired,
-  append a `f` specifier to the precision value (see examples below). Applies only to float
-  variables and is ignored for integer variables. Runtime precisions use the same parenthesized
-  form, for example `${value:(width).(precision)f}`.
+  append an `f` specifier to the precision value (see examples below). Precision applies only to
+  floats. An integer with an inferred conversion ignores the width and padding as well when a
+  precision is given (`${5:5.2}` is `5`); only zero padding with a `.0` precision is kept, so
+  `${5:02.0}` is `05`. Explicit integer conversions such as `d` reject precision.
+  Runtime precisions use the same parenthesized form, for example `${value:(width).(precision)f}`.
   Negative zero keeps its sign when formatted, including when trailing zeros are omitted.
 - type: `f` and `F` specify the input is a float and should be rendered as such, `e` and `E` specify
   the input is a float and should be rendered as an exponent (partially broken), `g` and `G` specify
@@ -2016,6 +2018,11 @@ processed in filter/map methods.
 User-defined struct methods named `map` keep their declared return type, including when chained.
 Additionally, `.any()` and `.all()` can be used to conveniently test
 for elements that satisfy a condition.
+
+Predicate evaluation can depend on the backend. The default C backend evaluates
+each element's predicate. With `-b fastc`, `.any()` stops at the first match and
+`.all()` stops at the first rejection. Use predicates without side effects for
+consistent behavior across backends.
 
 ```v
 nums := [1, 2, 3]
@@ -3652,6 +3659,12 @@ if you are inside an inner scope (deep inside an `if` or `for`).
 
 For these more rare cases, you can use: `defer(fn) {}` instead of just `defer {}`.
 
+When a loop reaches a `defer(fn)` block several times, it runs that block once per
+registration at function exit. Registrations of one block run together, in reverse
+source order of the blocks. Each execution reads its bindings at function exit.
+For example, registering an `a` block and then a `b` block on each of two loop
+iterations runs the blocks in the order `b, b, a, a`.
+
 #### Recovering from panics
 
 On supported C backend targets (the default), in a program that calls
@@ -4585,7 +4598,9 @@ fn main() {
 		'sqr':  sqr
 		'cube': cube
 	}
-	println(fns_map['cube'](2)) // "8"
+	// Reading a function from a map needs an `or {}` block for a missing key:
+	cube_fn := fns_map['cube'] or { panic('missing function') }
+	println(cube_fn(2)) // "8"
 }
 ```
 
@@ -6987,6 +7002,11 @@ fn main() {
 	}
 }
 ```
+
+Sending a value through a channel can preserve references to its backing storage.
+For example, arrays nested in the sent value can still share elements with the
+sender. Synchronize later access to those elements or make independent copies
+before sending if both goroutines need to modify them.
 
 #### Buffered Channels
 
@@ -10560,7 +10580,7 @@ You can iterate over struct fields using `.fields`, it also works with generic t
 (e.g. `T.fields`) and generic arguments (e.g. `param.fields` where `fn gen[T](param T) {`).
 
 Each field's `.attrs` is an array of strings, deprecated in favour of the typed
-`.attributes` view (see [.attributes](#comptime-attrs)). Inside the reflection loop, you can use
+`.attributes` view (see `.attributes` below). Inside the reflection loop, you can use
 `for attr in field.attrs` or `for index, attr in field.attrs` to process these strings at runtime,
 including calls such as `attr.split_any(':')`. The index has type `int`.
 

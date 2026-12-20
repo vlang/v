@@ -447,7 +447,7 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 		eprintln('> exec_param_many query: "${query}", params: ${params}')
 	}
 	mut stmt := &C.sqlite3_stmt(nil)
-	mut code := C.sqlite3_prepare_v2(db.conn, &char(query.str), -1, &stmt, 0)
+	mut code := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
 	if code != sqlite_ok {
 		return db.error_message(code, query)
 	}

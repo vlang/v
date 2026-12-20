@@ -95,9 +95,14 @@ struct Base { y int }
 struct Computed { x int = compute() }
 fn compute() int { return 1 }
 fn bits(b Bits) int { return b.i }
-fn embedded(e Embedding) int { return e.x }
-fn computed(c Computed) int { return c.x }
+fn embedded(e Embedding) int { return e.y }
+fn computed() int {
+	c := Computed{}
+	return c.x
+}
 ', 64)!
+	// Reading a declared scalar field of an unmodeled struct gives a fresh
+	// value, but union fields, promoted fields and literals stay rejected.
 	for name in ['bits', 'embedded', 'computed'] {
 		assert program.skipped.any(it.function_name == name), name
 	}
