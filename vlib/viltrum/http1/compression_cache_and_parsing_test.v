@@ -81,16 +81,17 @@ fn test_cache_follows_the_disk() {
 	assert static_get(mut c, dir, plain).starts_with('HTTP/1.1 404 ')
 }
 
+const budget_file_count = file_cache_max / file_inline_max + 3
+
 // Past file_cache_max, files are still served, from disk.
 fn test_cache_stays_within_its_budget() {
 	dir := cache_dir('budget')
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	n := file_cache_max / file_inline_max + 3
-	requests := []CacheRequest{len: n, init: cache_request('${index}.bin', '')}
-	contents := []string{len: 10, init: '${index}'.repeat(file_inline_max)}
-	suffixes := []string{len: 10, init: '${index}'.repeat(64)}
+	requests := [budget_file_count]CacheRequest{init: cache_request('${index}.bin', '')}
+	contents := [10]string{init: strings.repeat(u8(`0` + index), file_inline_max)}
+	suffixes := [10]string{init: '${index}'.repeat(64)}
 	for i, req in requests {
 		os.write_file(os.join_path(dir, req.rel), contents[i % 10]) or { panic(err) }
 	}
@@ -1114,11 +1115,14 @@ fn test_chunk_errors_carry_status() {
 	]! {
 		assert status_of(raw) == 400, raw
 	}
-	assert status_of(chunked_post_head + 'ffffff\r\n') == 413
-	assert status_of(chunked_post_head + '0\r\nX: ' + 'a'.repeat(9000) + '\r\n\r\n') == 431
+	oversize_body := chunked_post_head + 'ffffff\r\n'
+	assert status_of(oversize_body) == 413
+	oversize_trailer := chunked_post_head + '0\r\nX: ' + 'a'.repeat(9000) + '\r\n\r\n'
+	assert status_of(oversize_trailer) == 431
 	extension := chunked_post_head + '5;' + 'e'.repeat(5000)
 	assert status_of(extension) == 400
-	assert status_of(extension + '\r\nhello\r\n0\r\n\r\n') == 400
+	complete_extension := chunked_post_head + '5;' + 'e'.repeat(5000) + '\r\nhello\r\n0\r\n\r\n'
+	assert status_of(complete_extension) == 400
 }
 
 // The body and trailer caps add up over chunks and trailer lines that are each under
@@ -1149,10 +1153,10 @@ fn check_chunk_cap(msg string, want int) {
 // A body of 1-byte chunks is too large once its framing passes 16 KiB and outweighs its
 // data; small chunks with real data in them are not.
 fn test_tiny_chunks_are_refused() {
-	tiny := '1\r\na\r\n'.repeat(2000)
-	first := chunked_post_head + tiny
-	assert status_of(first + tiny) == 413
-	assert frame_all(first + '0\r\n\r\n')! > 0
+	too_many_chunks := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + '1\r\na\r\n'.repeat(4000)
+	assert status_of(too_many_chunks) == 413
+	terminated := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + '1\r\na\r\n'.repeat(2000) + '0\r\n\r\n'
+	assert frame_all(terminated)! > 0
 	// 16-byte chunks: 6 bytes of framing each, under the data.
 	// Append 30,000 chunks in batches without a second full-size body.
 	batch := '10\r\nxxxxxxxxxxxxxxxx\r\n'.repeat(100)
