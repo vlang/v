@@ -9443,8 +9443,8 @@ fn ownership_prescan_array_concrete_index(name string, array_name string) ?int {
 	return idx_part.int()
 }
 
-// ownership_prescan_field_chain_type is the type of `a.b.c`, where `a` is a local
-// that the prescan has a type for.
+// ownership_prescan_field_chain_type is the type of `a.b.c` or `a.b[i]`, where `a` is a
+// local that the prescan has a type for.
 fn (tc &TypeChecker) ownership_prescan_field_chain_type(id flat.NodeId, local_types map[string]Type) ?Type {
 	if !tc.autofree_mode || !tc.valid_node_id(id) {
 		return none
@@ -9452,6 +9452,23 @@ fn (tc &TypeChecker) ownership_prescan_field_chain_type(id flat.NodeId, local_ty
 	node := tc.a.node(id)
 	if node.kind == .ident {
 		return local_types[node.value] or { return none }
+	}
+	// An element of an array or a map (`t.names[key]`) has the element type of the
+	// container.
+	if node.kind == .index && node.children_count == 2 && node.value != 'range'
+		&& tc.a.child_node(node, 1).kind != .range {
+		container := tc.ownership_prescan_field_chain_type(tc.a.child(node, 0), local_types)?
+		clean_container := unalias_type(unwrap_all_pointers(container))
+		if clean_container is Array {
+			return clean_container.elem_type
+		}
+		if clean_container is ArrayFixed {
+			return clean_container.elem_type
+		}
+		if clean_container is Map {
+			return clean_container.value_type
+		}
+		return none
 	}
 	if node.kind != .selector || node.children_count != 1 {
 		return none
