@@ -318,31 +318,34 @@ fn test_rejects_out_of_range_indices() {
 	export_payload << u8(0x00)
 	tleb_u32(mut export_payload, 0)
 	assert_bad(single_section_module(7, export_payload))
-	assert_bad(single_section_module(8, [u8(0x00)]))
-	mut func_type := module_buffer(7)
-	tsection(mut func_type, 1, [u8(0x01)])
-	tsection(mut func_type, 3, [u8(0x01), 0x05])
+	mut start := module_buffer(3)
+	start << '\x08\x01\x00'.bytes() // start function 0 without a function section
+	assert_bad(start)
+	mut func_type := module_with_function(0)
+	func_type[func_type.len - 1] = 5 // only type 0 is declared
 	assert_bad(func_type)
 }
 
 // import_only wraps a single import descriptor in a module.
-fn import_only(desc []u8) []u8 {
-	mut payload := []u8{cap: 5 + desc.len}
-	tleb_u32(mut payload, 1)
-	tname(mut payload, 'm')
-	tname(mut payload, 'f')
-	payload << desc
-	return single_section_module(2, payload)
+fn import_only(desc string) []u8 {
+	prefix := '\x01\x01m\x01f' // one import with module name m and field name f
+	payload_len := prefix.len + desc.len
+	mut b := module_buffer(2 + payload_len)
+	b << u8(2) // import section
+	tleb_u32(mut b, u32(payload_len))
+	b << prefix.bytes()
+	b << desc.bytes()
+	return b
 }
 
 fn test_rejects_bad_import_descriptors() {
-	assert_bad(import_only([u8(9)])) // unknown kind
-	assert_bad(import_only([u8(0), 0x00])) // function type without a type section
-	assert_bad(import_only([u8(1), 0x00, 0x00])) // bad table reference type
-	assert_bad(import_only([u8(2), 0x09])) // unsupported memory limits
-	assert_bad(import_only([u8(2), 0x01, 0x05, 0x03])) // max below min
-	assert_bad(import_only([u8(3), 0x00, 0x00])) // bad global value type
-	assert_bad(import_only([u8(3), 0x7F, 0x02])) // bad global mutability
+	assert_bad(import_only('\x09')) // unknown kind
+	assert_bad(import_only('\x00\x00')) // function type without a type section
+	assert_bad(import_only('\x01\x00\x00')) // bad table reference type
+	assert_bad(import_only('\x02\x09')) // unsupported memory limits
+	assert_bad(import_only('\x02\x01\x05\x03')) // max below min
+	assert_bad(import_only('\x03\x00\x00')) // bad global value type
+	assert_bad(import_only('\x03\x7f\x02')) // bad global mutability
 }
 
 fn test_rejects_trailing_bytes_in_sections() {
