@@ -127,6 +127,10 @@ fn utf8_bytes_to_utf32(bytes []u8) rune {
 	return unsafe { impl_utf8_to_utf32(&u8(bytes.data), bytes.len) }
 }
 
+fn decode_utf8_literal(s string) rune {
+	return impl_utf8_to_utf32(s.str, s.len)
+}
+
 fn test_utf8_to_utf32_cases() {
 	test_case1 := 'A'.bytes()
 	assert utf8_bytes_to_utf32(test_case1) == rune(`A`)
@@ -137,44 +141,44 @@ fn test_utf8_to_utf32_cases() {
 	test_case3 := '€'.bytes()
 	assert utf8_bytes_to_utf32(test_case3) == rune(`€`)
 
-	test_case4 := '𐍈'.bytes()
-	assert utf8_bytes_to_utf32(test_case4) == rune(0x10348)
-	assert utf8_bytes_to_utf32(test_case4) == rune(`𐍈`)
+	decoded4 := decode_utf8_literal('𐍈')
+	assert decoded4 == rune(0x10348)
+	assert decoded4 == rune(`𐍈`)
 
-	test_case5 := '中'.bytes()
-	assert utf8_bytes_to_utf32(test_case5) == rune(0x4E2D)
-	assert utf8_bytes_to_utf32(test_case5) == rune(`中`)
+	decoded5 := decode_utf8_literal('中')
+	assert decoded5 == rune(0x4E2D)
+	assert decoded5 == rune(`中`)
 
 	// emoji, 4-byte UTF-8
-	test_case6 := '😀'.bytes()
-	assert utf8_bytes_to_utf32(test_case6) == rune(0x1F600)
-	assert utf8_bytes_to_utf32(test_case6) == `😀`
+	decoded6 := decode_utf8_literal('😀')
+	assert decoded6 == rune(0x1F600)
+	assert decoded6 == `😀`
 
-	test_case7 := 'Ж'.bytes()
-	assert utf8_bytes_to_utf32(test_case7) == rune(`Ж`)
+	decoded7 := decode_utf8_literal('Ж')
+	assert decoded7 == rune(`Ж`)
 
-	test_case8 := 'م'.bytes()
-	assert utf8_bytes_to_utf32(test_case8) == rune(`م`)
+	decoded8 := decode_utf8_literal('م')
+	assert decoded8 == rune(`م`)
 
-	test_case9 := '߿'.bytes()
-	assert utf8_bytes_to_utf32(test_case9) == rune(0x07FF)
-	assert utf8_bytes_to_utf32(test_case9) == rune(`߿`)
+	decoded9 := decode_utf8_literal('߿')
+	assert decoded9 == rune(0x07FF)
+	assert decoded9 == rune(`߿`)
 
-	test_case10 := 'ࠀ'.bytes()
-	assert utf8_bytes_to_utf32(test_case10) == rune(0x0800)
-	assert utf8_bytes_to_utf32(test_case10) == rune(`ࠀ`)
+	decoded10 := decode_utf8_literal('ࠀ')
+	assert decoded10 == rune(0x0800)
+	assert decoded10 == rune(`ࠀ`)
 
-	test_case11 := '￿'.bytes()
-	assert utf8_bytes_to_utf32(test_case11) == rune(0xFFFF)
-	assert utf8_bytes_to_utf32(test_case11) == rune(`￿`)
+	decoded11 := decode_utf8_literal('￿')
+	assert decoded11 == rune(0xFFFF)
+	assert decoded11 == rune(`￿`)
 
-	test_case12 := '𐀀'.bytes()
-	assert utf8_bytes_to_utf32(test_case12) == rune(0x10000)
-	assert utf8_bytes_to_utf32(test_case12) == rune(`𐀀`)
+	decoded12 := decode_utf8_literal('𐀀')
+	assert decoded12 == rune(0x10000)
+	assert decoded12 == rune(`𐀀`)
 
-	test_case13 := '􏿿'.bytes()
-	assert utf8_bytes_to_utf32(test_case13) == rune(0x10FFFF)
-	assert utf8_bytes_to_utf32(test_case13) == rune(`􏿿`)
+	decoded13 := decode_utf8_literal('􏿿')
+	assert decoded13 == rune(0x10FFFF)
+	assert decoded13 == rune(`􏿿`)
 }
 
 fn test_utf8_to_utf32_invalid_length() {
