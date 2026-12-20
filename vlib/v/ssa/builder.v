@@ -12968,6 +12968,15 @@ fn (b &Builder) is_fixed_array_type_name(type_name_id u32) bool {
 	if shape.has(.leading_bracket) {
 		return syntax.first_bracket_raw_inner() != 0 && syntax.first_bracket_base() != 0
 	}
+	if syntax.postfix_dims().len > 1 {
+		for dim in syntax.postfix_dims() {
+			length := flat.source_type_name(dim).replace('_', '')
+			if !b.is_decimal_int_text(length) && b.lookup_const_expr(length) == none {
+				return false
+			}
+		}
+		return true
+	}
 	if !shape.has(.bracketed) || !flat.source_type_query(type_name_id).has(.bracket_suffix)
 		|| syntax.generic_base() == 0 {
 		if target := b.type_alias_target(type_name_id) {
@@ -12992,6 +13001,12 @@ fn (b &Builder) fixed_array_elem_type_name(type_name_id u32) u32 {
 	syntax := flat.source_type_syntax(type_name_id)
 	if shape.has(.leading_bracket) {
 		if syntax.first_bracket_base() != 0 { return syntax.first_bracket_base() }
+	} else if syntax.postfix_dims().len > 1 {
+		mut elem := syntax.postfix_base()
+		for i := syntax.postfix_dims().len - 1; i > 0; i-- {
+			elem = flat.source_type_composition_two(.fixed_array_suffix, syntax.postfix_dims()[i], elem)
+		}
+		return elem
 	} else if shape.has(.bracketed) && flat.source_type_query(type_name_id).has(.bracket_suffix)
 		&& syntax.generic_base() != 0 {
 		return syntax.generic_base()
@@ -13014,6 +13029,8 @@ fn (b &Builder) resolved_fixed_array_len_text(type_name_id u32) ?string {
 	syntax := flat.source_type_syntax(type_name_id)
 	raw_len_id := if flat.source_type_shape(type_name_id).has(.leading_bracket) {
 		syntax.first_bracket_raw_inner()
+	} else if syntax.postfix_dims().len > 1 {
+		syntax.postfix_dims()[0]
 	} else {
 		syntax.receiver_app_inner()
 	}
@@ -19844,6 +19861,11 @@ fn (mut b Builder) index_elem_type(id flat.NodeId, node flat.Node) TypeID {
 
 fn (mut b Builder) build_storable_field_value(expr_id flat.NodeId, field_type_name_id u32, field_type TypeID) ValueID {
 	value := b.build_field_value(expr_id, field_type_name_id)
+	// Nested fixed arrays have element pointers as local values and inline
+	// rows as struct fields. Load the complete array before storing it.
+	if b.is_fixed_array_type_name(field_type_name_id) {
+		return b.fixed_array_value(value, field_type)
+	}
 	if b.is_interface_type_id(field_type) && b.value_type(value) != field_type {
 		source_id := b.checked_expr_type_name(expr_id)
 		source_name := flat.source_type_name(source_id).trim_left('&?!')

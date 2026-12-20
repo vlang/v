@@ -39,3 +39,9 @@ fn test_multiple_fixed_array_var_init() {
 	assert b.cells[1][1][1].value == 0
 	assert b.cells[1][1][1].mut_value == 10
 }
+
+fn test_rectangular_fixed_array_cell_defaults() {
+	cells := [2][3]Cell{}
+	assert cells[0][0].mut_value == 10
+	assert cells[1][2].mut_value == 10
+}
