@@ -3,6 +3,11 @@ module http1
 import time
 import crypto.sha1 as vsha1
 
+// Only borrow static literals for read-only inputs. Chunked replies need writable storage.
+fn literal_bytes(s string) []u8 {
+	return unsafe { s.str.vbytes(s.len) }
+}
+
 // output_view borrows the buffer for immediate assertions before the next write.
 fn output_view(buf []u8) string {
 	return str_view(buf, 0, buf.len)
@@ -112,7 +117,7 @@ fn reply_of(buf []u8, head bool, eof bool) !(int, ReplyFrame) {
 
 fn test_reply_with_length() {
 	s := 'HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhello'
-	buf := s.bytes()
+	buf := literal_bytes(s)
 	n, f := reply_of(buf, false, false)!
 	assert n == s.len
 	assert f.status == 200
@@ -149,7 +154,7 @@ fn test_reply_chunked_byte_by_byte() {
 
 fn test_reply_until_close() {
 	s := 'HTTP/1.1 200 OK\r\n\r\nall of it'
-	buf := s.bytes()
+	buf := literal_bytes(s)
 	n, f := reply_of(buf, false, false)!
 	assert n == -1
 	assert f.until_close && !f.keep
@@ -177,7 +182,7 @@ fn test_reply_without_body() {
 
 fn test_reply_interim_head() {
 	s := 'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'
-	buf := s.bytes()
+	buf := literal_bytes(s)
 	n, f := reply_of(buf, false, false)!
 	assert f.interim
 	assert n == 'HTTP/1.1 100 Continue\r\n\r\n'.len
@@ -247,7 +252,7 @@ fn test_write_fetch() {
 	mut c := Ctx.new()
 	c.begin(view(c.buf, 0, 0))
 	c.fetch(Upstream{ id: 0 }, .post, '/users?x=1', unsafe { nil }, 7)
-	c.fetch_body('{"a":1}'.bytes())
+	c.fetch_body(literal_bytes('{"a":1}'))
 	c.fetch_header('Content-Type', 'application/json')
 	c.fetch_header('Bad', 'a\r\nInjected: 1') // dropped
 	// the engine frames the request: these names are not the handler's to set
@@ -338,7 +343,7 @@ fn test_stream_writes_raw() {
 	mut s := raw_stream()
 	s.write_string('ab')
 	s.write([]u8{})
-	s.write('cd'.bytes())
+	s.write(literal_bytes('cd'))
 	s.event('e', 'x')
 	s.comment('')
 	s.retry(3000)
@@ -374,9 +379,10 @@ fn test_timers_and_topics_wait_for_the_engine() {
 	mut s := raw_stream()
 	s.after(10, fn (mut s Stream, arg u64) {}, 3)
 	s.subscribe('news')
-	s.publish('news', 'x'.bytes())
+	payload := literal_bytes('x')
+	s.publish('news', payload)
 	s.publish_event('news', 'e', 'y')
-	s.publish('', 'x'.bytes()) // no topic: nothing
+	s.publish('', payload) // no topic: nothing
 	assert s.timers.len == 1 && s.timers[0].ms == 10 && s.timers[0].arg == 3
 	assert s.subs.len == 1 && s.subs[0].on
 	assert s.posts.len == 2 && s.posts[0].op == stream_data
@@ -779,9 +785,9 @@ fn test_invalid_cookies_are_dropped() {
 
 fn test_header_buffer_is_reused_across_requests() {
 	mut c := get_with('')!
+	buf := literal_bytes('GET /p HTTP/1.1\r\nHost: h\r\n\r\n')
 	for i in 0 .. 3 {
-		buf := 'GET /p HTTP/1.1\r\nHost: h\r\n\r\n'.bytes()
-		c.begin(view(buf, 0, buf.len))
+		c.begin(buf)
 		unsafe {
 			c.out.len = 0
 		}
@@ -1025,7 +1031,7 @@ fn test_valid_utf8_rejects_malformed() {
 	s << [u8(0xce), 0xba, 0xe1, 0xbd, 0xb9, 0xcf]
 	assert !utf8_ok(s)
 	assert utf8_ok([]u8{})
-	assert utf8_ok('κόσμε, ascii and 😀'.bytes())
+	assert utf8_ok(literal_bytes('κόσμε, ascii and 😀'))
 }
 
 fn test_unmask_round_trips_every_length() {
@@ -1137,7 +1143,7 @@ fn test_rows_and_columns() {
 }
 
 fn test_a_refused_query() {
-	body := 'SERROR\x00Mrelation "x" does not exist\x00\x00'.bytes()
+	body := literal_bytes('SERROR\x00Mrelation "x" does not exist\x00\x00')
 	mut r := queried_from(msg(`E`, body))
 	assert r.err == .query && r.message == 'relation "x" does not exist'
 	assert !r.next()
