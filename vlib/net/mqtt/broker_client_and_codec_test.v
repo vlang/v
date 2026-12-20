@@ -293,17 +293,6 @@ fn receive_message(messages chan Publish, timeout time.Duration) !Publish {
 	return error('mqtt test: unreachable')
 }
 
-// expect_no_message asserts that nothing is delivered within the timeout.
-fn expect_no_message(messages chan Publish, timeout time.Duration) {
-	select {
-		msg := <-messages {
-			assert false, 'unexpected message on ${msg.topic}'
-		}
-		timeout {
-		}
-	}
-}
-
 fn test_filter_matching() {
 	assert filter_matches('a/b', 'a/b')
 	assert !filter_matches('a/b', 'a/c')
@@ -353,7 +342,7 @@ fn test_broker_qos0_roundtrip() ! {
 	mut publisher := connect_plain(port, 'qos0-pub')!
 	ack := sub.subscribe_topics(['plain/topic'], .at_most_once)!
 	assert ack.reason_codes == [u8(0)]
-	publisher.publish_string('plain/topic', 'zero', .at_most_once, false)!
+	publisher.publish('plain/topic', expected_payload('zero'), .at_most_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'plain/topic'
 	assert msg.payload == expected_payload('zero')
@@ -382,7 +371,7 @@ fn test_broker_wildcards() ! {
 	plus.subscribe_topics(['a/+/c', 'check/#'], .at_most_once)!
 	hash.subscribe_topics(['a/#'], .at_most_once)!
 	mut publisher := connect_plain(port, 'wild-pub')!
-	publisher.publish_string('a/b/c', 'one', .at_most_once, false)!
+	publisher.publish('a/b/c', expected_payload('one'), .at_most_once, false)!
 	assert receive_message(plus_messages, 5 * time.second)!.topic == 'a/b/c'
 	assert receive_message(hash_messages, 5 * time.second)!.topic == 'a/b/c'
 	// One level too deep for `+`, still matched by `#`.
@@ -426,7 +415,7 @@ fn test_broker_retained_messages() ! {
 	}
 	port := tb.broker.port()
 	mut publisher := connect_plain(port, 'ret-pub')!
-	publisher.publish_string('retained/topic', 'kept', .at_least_once, true)!
+	publisher.publish('retained/topic', expected_payload('kept'), .at_least_once, true)!
 	stored := tb.broker.retained('retained/topic') or { panic('no retained message') }
 	assert stored.payload == expected_payload('kept')
 	messages := chan Publish{cap: 16}
@@ -460,7 +449,7 @@ fn test_broker_unsubscribe() ! {
 	mut sub := connect_collector(port, 'unsub-sub', messages)!
 	mut publisher := connect_plain(port, 'unsub-pub')!
 	sub.subscribe_topics(['unsub/topic', 'check'], .at_most_once)!
-	publisher.publish_string('unsub/topic', 'before', .at_most_once, false)!
+	publisher.publish('unsub/topic', expected_payload('before'), .at_most_once, false)!
 	assert receive_message(messages, 5 * time.second)!.payload == expected_payload('before')
 	sub.unsubscribe(['unsub/topic'])!
 	publisher.publish('unsub/topic', expected_payload('after'), .at_most_once, false)!
@@ -499,7 +488,7 @@ fn test_broker_v5_client() ! {
 	ack := sub.subscribe([Subscription{ filter: 'v5/topic', qos: .at_least_once, no_local: true }])!
 	assert ack.reason_codes == [u8(1)]
 	sub.publish_string('v5/topic', 'local', .at_least_once, false)!
-	publisher.publish_string('v5/topic', 'five', .at_least_once, false)!
+	publisher.publish('v5/topic', expected_payload('five'), .at_least_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'v5/topic'
 	assert msg.payload == expected_payload('five')
@@ -533,7 +522,7 @@ fn test_broker_qos1_roundtrip() ! {
 	mut publisher := connect_plain(port, 'qos1-pub')!
 	ack := sub.subscribe_topics(['qos1/topic'], .at_least_once)!
 	assert ack.reason_codes == [u8(1)]
-	publisher.publish_string('qos1/topic', 'once', .at_least_once, false)!
+	publisher.publish('qos1/topic', expected_payload('once'), .at_least_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'qos1/topic'
 	assert msg.payload == expected_payload('once')
@@ -552,7 +541,7 @@ fn test_broker_qos2_roundtrip() ! {
 	mut publisher := connect_plain(port, 'qos2-pub')!
 	ack := sub.subscribe_topics(['qos2/topic'], .exactly_once)!
 	assert ack.reason_codes == [u8(2)]
-	publisher.publish_string('qos2/topic', 'exactly', .exactly_once, false)!
+	publisher.publish('qos2/topic', expected_payload('exactly'), .exactly_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'qos2/topic'
 	assert msg.payload == expected_payload('exactly')
@@ -572,7 +561,7 @@ fn test_broker_downgrades_delivery_qos() ! {
 	// The subscription only grants QoS 0, so a QoS 2 publish is delivered
 	// without any acknowledgement handshake.
 	sub.subscribe_topics(['downgrade/topic'], .at_most_once)!
-	publisher.publish_string('downgrade/topic', 'low', .exactly_once, false)!
+	publisher.publish('downgrade/topic', expected_payload('low'), .exactly_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'downgrade/topic'
 	assert msg.payload == expected_payload('low')
@@ -643,8 +632,14 @@ fn test_broker_publishes_will_on_abrupt_close() ! {
 		}
 	})!
 	write_all(mut clean_conn, Packet(Disconnect{}).encode(.v3_1_1)!)!
+	// The broker finishes routing any will before closing the connection.
+	// After EOF, a stray will would precede the marker in the subscriber's outbox.
+	clean_conn.set_read_timeout(5 * time.second)
+	mut buf := []u8{len: 1}
+	closed := if _ := clean_conn.read(mut buf) { false } else { err is io.Eof }
 	clean_conn.close()!
-	expect_no_message(messages, 300 * time.millisecond)
+	assert closed, 'expected EOF after DISCONNECT'
+	expect_next_topic(mut sub, messages, 'will/check')!
 	sub.disconnect()!
 }
 
@@ -679,7 +674,7 @@ fn test_broker_overlapping_subscriptions_deliver_once() ! {
 	mut sub := connect_collector(port, 'overlap-sub', messages)!
 	mut publisher := connect_plain(port, 'overlap-pub')!
 	sub.subscribe_topics(['overlap/#', 'overlap/topic'], .at_least_once)!
-	publisher.publish_string('overlap/topic', 'one', .at_least_once, false)!
+	publisher.publish('overlap/topic', expected_payload('one'), .at_least_once, false)!
 	assert receive_message(messages, 5 * time.second)!.topic == 'overlap/topic'
 	// Both filters match, but a client gets one delivery at the highest
 	// granted QoS.
