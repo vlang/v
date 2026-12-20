@@ -431,7 +431,7 @@ const fuzz_tokens = [':', ' ', '\t', '\r', '\n', '\r\n', '\r\n\r\n', '\x00', '\x
 fn test_fuzz_parse() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
 	rand.seed([u32(0x5eed), 0x1])
-	mut b := []u8{}
+	mut b := []u8{cap: 192}
 	for _ in 0 .. iters {
 		mutate_seed(mut b, fuzz_seeds)
 		h := frame_and_parse(b) or { continue }
@@ -446,13 +446,29 @@ fn test_fuzz_parse() {
 	}
 }
 
-// One parsed message as text, everything both parse paths fill in, to compare them.
-fn parsed(n int, f Frame, h Head) string {
-	mut s := '${n} ${f.head_end} ${f.content_length} ${f.chunked} ${f.expect_continue} ${h.method} ${h.method_raw} ${h.target} ${h.path} ${h.query} ${h.minor} ${h.keep_alive} ${h.host_seen} ${h.chunked} ${h.content_length} ${h.expect_continue} ${h.nfields}'
-	for k in 0 .. h.nfields {
-		s += ' ${h.fields[k].name}=${h.fields[k].value}'
+enum ParseOutcome {
+	refused
+	waiting
+	accepted
+}
+
+// Compare only the populated fields and the framing data shared by both paths.
+fn same_message(f Frame, h Head, other Frame, rhs Head) bool {
+	if f.head_end != other.head_end || f.content_length != other.content_length
+		|| f.chunked != other.chunked || f.expect_continue != other.expect_continue
+		|| h.method != rhs.method || h.method_raw != rhs.method_raw || h.target != rhs.target
+		|| h.path != rhs.path || h.query != rhs.query || h.minor != rhs.minor
+		|| h.keep_alive != rhs.keep_alive || h.host_seen != rhs.host_seen
+		|| h.chunked != rhs.chunked || h.content_length != rhs.content_length
+		|| h.expect_continue != rhs.expect_continue || h.nfields != rhs.nfields {
+		return false
 	}
-	return s
+	for k in 0 .. h.nfields {
+		if h.fields[k] != rhs.fields[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // The engine parses a head two ways: frame_fast (frame and parse in one pass, the
@@ -463,32 +479,40 @@ fn parsed(n int, f Frame, h Head) string {
 fn test_fuzz_both_parse_paths_agree() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
 	rand.seed([u32(0x5eed), 0x9])
-	mut b := []u8{}
+	mut b := []u8{cap: 192}
 	for _ in 0 .. iters {
 		mutate_seed(mut b, fuzz_seeds)
 		mut f1 := Frame{}
 		mut h1 := Head{}
-		mut slow := 'refused'
+		mut slow := ParseOutcome.refused
+		mut slow_len := 0
 		if n := frame(b, mut f1, Limits{}) {
-			slow = 'waiting'
+			slow_len = n
+			slow = .waiting
 			if f1.head_end != 0 {
 				slow = if _ := parse_head(b, f1.head_end, mut h1) {
-					parsed(n, f1, h1)
+					ParseOutcome.accepted
 				} else {
-					'refused'
+					ParseOutcome.refused
 				}
 			}
 		}
 		mut f2 := Frame{}
 		mut h2 := Head{}
-		mut fast := 'refused'
+		mut fast := ParseOutcome.refused
+		mut fast_len := 0
 		if n := frame_fast(b, mut f2, mut h2, Limits{}) {
-			fast = if f2.head_end == 0 { 'waiting' } else { parsed(n, f2, h2) }
+			fast_len = n
+			fast = if f2.head_end == 0 { ParseOutcome.waiting } else { ParseOutcome.accepted }
 		}
-		if slow == 'waiting' && fast == 'refused' {
+		if slow == .waiting && fast == .refused {
 			continue
 		}
-		assert slow == fast, b.bytestr()
+		if slow == .accepted && fast == .accepted {
+			assert slow_len == fast_len && same_message(f1, h1, f2, h2), b.bytestr()
+		} else {
+			assert slow == fast, b.bytestr()
+		}
 	}
 }
 
@@ -506,10 +530,10 @@ const reply_seeds = [
 fn test_fuzz_reply() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int() / 4
 	rand.seed([u32(0x5eed), 0x4])
-	mut b := []u8{}
+	mut b := []u8{cap: 192}
 	// Chunked decoding edits each input in place. Keep the two copies independent.
-	mut whole := []u8{}
-	mut prefix := []u8{}
+	mut whole := []u8{cap: 192}
+	mut prefix := []u8{cap: 192}
 	for _ in 0 .. iters {
 		mutate_seed(mut b, reply_seeds)
 		eof := rand.intn(2) or { 0 } == 1
@@ -522,7 +546,7 @@ fn test_fuzz_reply() {
 		mut g := ReplyFrame{}
 		mut m := -1
 		for i in 1 .. n + 1 {
-			m = frame_reply(b[..i], mut g, false, eof && i == b.len, 4096) or { -2 }
+			m = frame_reply(view(b, 0, i), mut g, false, eof && i == b.len, 4096) or { -2 }
 			if m != -1 {
 				break
 			}
@@ -536,7 +560,7 @@ fn test_fuzz_reply() {
 			whole.clear()
 			whole << b
 			prefix.clear()
-			prefix << b[..n]
+			prefix << view(b, 0, n)
 			b1 := reply_body(whole, &f, n)
 			b2 := reply_body(prefix, &g, n)
 			assert b1 == b2
@@ -607,7 +631,7 @@ fn test_fuzz_query_decode() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
 	rand.seed([u32(0x5eed), 0x2])
 	mut c := Ctx.new()
-	mut q := []u8{}
+	mut q := []u8{cap: 128}
 	for _ in 0 .. iters {
 		q.clear()
 		append_str(mut q, query_seeds[rand.intn(query_seeds.len) or { 0 }])
@@ -637,7 +661,8 @@ fn test_fuzz_query_round_trip() {
 	mut c := Ctx.new()
 	hex := '0123456789abcdef0123456789ABCDEF'
 	mut raw := []u8{cap: 24}
-	mut q := 'x=1&k='.bytes()
+	mut q := []u8{cap: 96}
+	append_str(mut q, 'x=1&k=')
 	prefix_len := q.len
 	for _ in 0 .. iters {
 		raw.clear()
