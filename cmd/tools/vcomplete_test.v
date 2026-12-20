@@ -185,35 +185,28 @@ fn run_individual_test(case CompleteTestCase) ! {
 			os.mkdir_all(path) or { panic(err) }
 		}
 	}
-	for complete, expected in case.completes {
-		mut pre_strip := ''
-		mut post_strip := ''
-		mut complete_command := '${vexe} complete'
-		match case.shell {
-			.bash {
-				pre_strip = "COMPREPLY+=('"
-				post_strip = "')"
-				complete_command += ' bash'
-			}
-			.fish {
-				complete_command += ' fish'
-			}
-			.zsh {
-				pre_strip = 'compadd -U -S"" -- \''
-				post_strip = "';"
-				complete_command += ' zsh'
-			}
-			.powershell {
-				complete_command += ' powershell'
-			}
+	mut pre_strip := ''
+	mut post_strip := ''
+	match case.shell {
+		.bash {
+			pre_strip = "COMPREPLY+=('"
+			post_strip = "')"
 		}
-
+		.zsh {
+			pre_strip = 'compadd -U -S"" -- \''
+			post_strip = "';"
+		}
+		.fish, .powershell {}
+	}
+	cmd := [vexe, '-no-prod-options', 'complete', case.shell.str()]
+	for complete, expected in case.completes {
 		mut normalized_complete := complete
 		if case.shell == .powershell {
 			normalized_complete = normalized_complete.replace('/', '\\')
 		}
-		complete_command += ' ${normalized_complete}'
-		res := os.exec([...(os.split_args(complete_command) or { panic(err) })])
+		words := os.split_args(normalized_complete)!
+		res := os.exec([...cmd, ...words])
+		assert res.exit_code == 0, res.output
 		mut lines := res.output.split('\n')
 		for mut line in lines {
 			if case.shell == .powershell {
