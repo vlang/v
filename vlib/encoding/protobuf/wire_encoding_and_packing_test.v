@@ -942,7 +942,7 @@ const unpacker_invalid_utf8_data = [u8(0xff), 0xfe]!
 const unpacker_invalid_utf8_bytes = unsafe { (&unpacker_invalid_utf8_data[0]).vbytes(unpacker_invalid_utf8_data.len) }
 
 fn test_unpacker_read_string_rejects_bad_utf8_when_asked() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 4 })
 	p.write_bytes(1, unpacker_invalid_utf8_bytes)
 	mut strict := new_unpacker(p.bytes(), DecodeOpts{ validate_utf8: true })
 	if number, _ := strict.read_tag() {
@@ -1007,7 +1007,7 @@ fn test_unpacker_length_ceiling_is_checked_before_the_int_cast() {
 
 fn test_unpacker_custom_length_ceiling() {
 	// a length just past a tightened ceiling
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 18 })
 	p.write_bytes(1, packer_fixture_bytes('\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa'))
 	// start at the length the packer wrote, which is a full 16
 	mut tight := new_unpacker(p.bytes()[1..], DecodeOpts{ max_length: 8 })
@@ -1025,7 +1025,7 @@ fn test_unpacker_custom_length_ceiling() {
 fn test_unpacker_skip_field_steps_over_unknown_fields() {
 	// The forward-compatibility requirement: a newer producer's extra field
 	// must not break an older consumer.
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 30 })
 	p.write_uint32(1, 42)
 	p.write_string(99, 'a field from the future')!
 	p.write_uint32(2, 7)
@@ -1047,7 +1047,7 @@ fn test_unpacker_skip_field_steps_over_unknown_fields() {
 }
 
 fn test_unpacker_skip_field_rejects_when_unknown_fields_are_not_allowed() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 26 })
 	p.write_string(99, 'a field from the future')!
 	mut u := new_unpacker(p.bytes(), DecodeOpts{ allow_unknown_fields: false })
 	number, wire_type := u.read_tag()!
@@ -1059,7 +1059,7 @@ fn test_unpacker_skip_field_rejects_when_unknown_fields_are_not_allowed() {
 }
 
 fn test_unpacker_skip_covers_every_fixed_width() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 25 })
 	p.write_uint32(10, 1)
 	p.write_sint64(11, -5)
 	p.write_fixed32(12, 9)
@@ -1163,9 +1163,9 @@ fn test_unpacker_depth_limit() {
 }
 
 fn test_unpacker_sub_reads_a_nested_message() {
-	mut inner := new_packer(EncodeOpts{})
+	mut inner := new_packer(EncodeOpts{ initial_cap: 2 })
 	inner.write_uint32(1, 99)
-	mut outer := new_packer(EncodeOpts{})
+	mut outer := new_packer(EncodeOpts{ initial_cap: 6 })
 	outer.write_message(1, inner.bytes())
 	outer.write_uint32(2, 5)
 

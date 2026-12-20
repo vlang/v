@@ -205,3 +205,32 @@ fn main() {
 }
 ')
 }
+
+fn test_native_comptime_method_runtime_branch_matches_c() {
+	differential_case('comptime_method_runtime_branch', r'module main
+struct App {}
+
+fn (app &App) tags() []int {
+	return [1]
+}
+
+fn (app &App) handler(x int) int {
+	return x
+}
+
+fn collect[A](app &A, wanted string) []int {
+	mut out := []int{}
+	$for method in A.methods {
+		if method.name == wanted {
+			out << app.$method()
+		}
+	}
+	return out
+}
+
+fn main() {
+	println(collect(&App{}, "tags"))
+	println(collect(&App{}, "handler"))
+}
+')
+}

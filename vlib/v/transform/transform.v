@@ -8540,6 +8540,11 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
 		// independent storage so a returned formatted value cannot retain the array field.
 		transformed = t.make_compiler_default_clone_value(transformed, flat.source_type_string, false)
 	}
+	if !isnil(t.tc) && t.tc.ownership_expr_is_borrowed_projection(expr_id) {
+		// The auto-str conversion owns and drops a by-value copy of the part, so a
+		// borrowed aggregate must be cloned (or was already rejected) by the checker.
+		transformed = t.clone_borrowed_projection(expr_id, transformed, typ)
+	}
 	return t.wrap_formatted_string_conversion(transformed, typ, format)
 }
 
@@ -12315,7 +12320,12 @@ fn (t &Transformer) escape_aggregate_address_sources(id NodeId, amp_sources map[
 				// nor their reference receivers can escape through the result.
 				return []string{}
 			}
-			if !isnil(t.tc) && escape_call_result_is_scalar(t.tc.resolve_type(id)) {
+			call_type := if isnil(t.tc) {
+				types.Type(types.Unknown{})
+			} else {
+				t.tc.resolve_type(id)
+			}
+			if escape_call_result_is_scalar(call_type) {
 				// A scalar result cannot carry an address argument through the call.
 				// Without this guard, returning `child(node)` heap-promotes `node`
 				// even though `child` returns only an integer node id. That pattern is
@@ -12362,6 +12372,9 @@ fn (t &Transformer) escape_aggregate_address_sources(id NodeId, amp_sources map[
 				}
 			}
 			// Reference receivers and argument addresses can flow through the call result.
+			returning_pointer := escape_type_is_pointer(call_type)
+			mut implicit_ref_params := []types.Type{}
+			mut implicit_ref_offset := -1
 			for i in 1 .. node.children_count {
 				arg_id := t.child(node, i)
 				arg := t.a.node(t.fixed_array_unwrap_arg(arg_id))
@@ -12376,6 +12389,31 @@ fn (t &Transformer) escape_aggregate_address_sources(id NodeId, amp_sources map[
 					}
 					if storage_borrow.borrows(i) {
 						payload_id = t.first_child(arg)
+					}
+				}
+				if returning_pointer && arg.kind == .ident
+					&& escape_type_is_struct_value(t.tc.resolve_type(arg_id)) {
+					if implicit_ref_offset < 0 {
+						call_name := t.call_name_for_node(id, *node)
+						implicit_ref_params = t.call_param_types_for_node(call_name, *node)
+						implicit_ref_offset = t.call_param_offset_for_node(call_name, *node, implicit_ref_params)
+					}
+					param_idx := i - 1 + implicit_ref_offset
+					if param_idx >= 0 && param_idx < implicit_ref_params.len {
+						param := types.unalias_type(implicit_ref_params[param_idx])
+						if param is types.Pointer && escape_type_is_struct_value(param.base_type) {
+							if !storage_borrow_ready {
+								storage_borrow = t.escape_call_storage_borrow(id, *node)
+								storage_borrow_ready = true
+							}
+							if !storage_borrow.borrows(i) {
+								for source_name in t.escape_explicit_address_sources(arg_id, amp_sources, ptr_aliases) {
+									if source_name !in sources {
+										sources << source_name
+									}
+								}
+							}
+						}
 					}
 				}
 				for source_name in t.escape_aggregate_address_sources(payload_id, amp_sources, ptr_aliases) {

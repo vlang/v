@@ -4,8 +4,13 @@ import encoding.binary
 import encoding.hex
 import hash.adler32
 
-const hello_input = 'Hello world!'.bytes()
+const hello_input = literal_bytes('Hello world!')
 const empty_input = []u8{}
+
+fn literal_bytes(text string) []u8 {
+	// The tests only read these static string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
 
 fn must_decode_hex(s string) []u8 {
 	return hex.decode(s) or { panic(err) }
@@ -115,13 +120,10 @@ fn test_zlib_decompress_known_python_vector() {
 	compressed := [u8(0x78), 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x28, 0xcf, 0x2f, 0xca,
 		0x49, 0xe1, 0x02, 0x00, 0x1e, 0x72, 0x04, 0x67]!
 	decompressed := decompress(compressed[..])!
-	expected := 'hello world\n'.bytes()
+	expected := literal_bytes('hello world\n')
 	assert decompressed == expected
-	// The test owns the decoded and expected buffers.
-	unsafe {
-		decompressed.free()
-		expected.free()
-	}
+	// The decoder returns a separate buffer.
+	unsafe { decompressed.free() }
 }
 
 fn test_zlib_invalid_too_short() {

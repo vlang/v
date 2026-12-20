@@ -4,6 +4,13 @@ import encoding.hex
 import os
 import time
 
+const hello_payload = literal_bytes('hello')
+
+fn literal_bytes(text string) []u8 {
+	// These fixtures only borrow static literals. write_entry copies the bytes.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // open_lazy lists entries without decoding any of them, and decodes
 // correctly on demand when an entry is actually read.
 fn test_open_lazy_lists_and_reads() ! {
@@ -11,7 +18,7 @@ fn test_open_lazy_lists_and_reads() ! {
 	defer { os.rm(zip_path) or {} }
 	mut z := szip.open(zip_path, .default_compression, .write)!
 	z.open_entry('a.txt')!
-	z.write_entry('hello'.bytes())!
+	z.write_entry(hello_payload)!
 	z.close_entry()
 	z.open_entry('dir/b.bin')!
 	z.write_entry([]u8{len: 4096, init: 65})!
@@ -31,7 +38,7 @@ fn test_open_lazy_lists_and_reads() ! {
 	r.open_entry('a.txt')!
 	mut buf := []u8{len: 5}
 	r.read_entry_buf(buf.data, buf.len)!
-	assert buf.bytestr() == 'hello'
+	assert buf == hello_payload
 	r.open_entry('dir/b.bin')!
 	assert r.size() == 4096
 	r.close()
@@ -71,7 +78,7 @@ fn test_zip64_local_sizes_with_ordinary_central_directory() {
 		assert archive.size() == 13
 		mut contents := []u8{len: 13}
 		assert archive.read_entry_buf(contents.data, contents.len)! == contents.len
-		assert contents.bytestr() == 'zip64 payload'
+		assert contents == literal_bytes('zip64 payload')
 		archive.close()
 	}
 }
