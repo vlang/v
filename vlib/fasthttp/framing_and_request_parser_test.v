@@ -248,6 +248,10 @@ fn test_frame_content_length_trailing_ows() {
 	assert frame_request_length_lim_idx(frame_fixture_bytes(req), 0, 0) == req.len
 }
 
+fn assert_request_field(req &HttpRequest, field Slice, expected string) {
+	assert req.buffer[field.start..field.start + field.len] == frame_fixture_bytes(expected)
+}
+
 fn test_parse_http1_request_line_valid_request() {
 	buffer := frame_fixture_bytes('GET /path/to/resource HTTP/1.1\r\n')
 	mut req := HttpRequest{
@@ -256,9 +260,9 @@ fn test_parse_http1_request_line_valid_request() {
 
 	parse_http1_request_line(mut req) or { panic(err) }
 
-	assert req.method.to_string(req.buffer) == 'GET'
-	assert req.path.to_string(req.buffer) == '/path/to/resource'
-	assert req.version.to_string(req.buffer) == 'HTTP/1.1'
+	assert_request_field(req, req.method, 'GET')
+	assert_request_field(req, req.path, '/path/to/resource')
+	assert_request_field(req, req.version, 'HTTP/1.1')
 }
 
 fn test_parse_http1_request_line_invalid_request() {
@@ -279,9 +283,9 @@ fn test_decode_http_request_valid_request() {
 	buffer := frame_fixture_bytes('POST /api/resource HTTP/1.0\r\n')
 	req := decode_http_request(buffer) or { panic(err) }
 
-	assert req.method.to_string(req.buffer) == 'POST'
-	assert req.path.to_string(req.buffer) == '/api/resource'
-	assert req.version.to_string(req.buffer) == 'HTTP/1.0'
+	assert_request_field(req, req.method, 'POST')
+	assert_request_field(req, req.path, '/api/resource')
+	assert_request_field(req, req.version, 'HTTP/1.0')
 }
 
 fn test_decode_http_request_invalid_request() {
@@ -301,16 +305,15 @@ fn test_decode_http_request_with_headers_and_body() {
 	buffer := raw.bytes()
 	req := decode_http_request(buffer) or { panic(err) }
 
-	assert req.method.to_string(req.buffer) == 'POST'
-	assert req.path.to_string(req.buffer) == '/submit'
+	assert_request_field(req, req.method, 'POST')
+	assert_request_field(req, req.path, '/submit')
 
 	// Verify Header Fields block
 	// Should contain everything between the first \r\n and the \r\n\r\n
-	header_str := req.header_fields.to_string(req.buffer)
-	assert header_str == 'Host: localhost\r\nContent-Type: application/json\r\nContent-Length: 18'
+	assert_request_field(req, req.header_fields, 'Host: localhost\r\nContent-Type: application/json\r\nContent-Length: 18')
 
 	// Verify Body
-	assert req.body.to_string(req.buffer) == '{"status": "ok"}'
+	assert_request_field(req, req.body, '{"status": "ok"}')
 }
 
 fn test_decode_http_request_no_body() {
