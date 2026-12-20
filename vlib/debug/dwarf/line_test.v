@@ -80,16 +80,13 @@ fn test_line_truncated() {
 }
 
 fn test_ranges() {
-	mut b := []u8{}
-	// (0x100, 0x200)
-	b << [u8(0), 1, 0, 0, 0, 0, 0, 0]
-	b << [u8(0), 2, 0, 0, 0, 0, 0, 0]
-	// base selection (all ones, 0x4000)
-	b << [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-	b << [u8(0), 0x40, 0, 0, 0, 0, 0, 0]
-	// terminator
-	b << [u8(0), 0, 0, 0, 0, 0, 0, 0]
-	b << [u8(0), 0, 0, 0, 0, 0, 0, 0]
+	// Three pairs of 64-bit addresses. Leave the terminating pair zeroed.
+	mut b := []u8{len: 48}
+	binary.little_endian_put_u64_at(mut b, 0x100, 0)
+	binary.little_endian_put_u64_at(mut b, 0x200, 8)
+	// Base address selection entry.
+	binary.little_endian_put_u64_at(mut b, 0xffffffffffffffff, 16)
+	binary.little_endian_put_u64_at(mut b, 0x4000, 24)
 	rs := parse_ranges(b, 8)!
 	assert rs.len == 2
 	assert rs[0].begin == 0x100 && rs[0].end == 0x200
@@ -131,13 +128,8 @@ fn test_loc_branch_displacements_are_signed() {
 }
 
 fn test_line_truncated_header_params() {
-	mut c := []u8{cap: 12}
-	c << [u8(0), 0, 0, 0]
-	c << [u8(4), 0]
-	c << [u8(2), 0, 0, 0]
-	c << [u8(1), 1]
-	unit_len := c.len - 4
-	c[0] = u8(unit_len)
+	// DWARF 4 unit of length 8 with only two bytes of header parameters.
+	c := [u8(8), 0, 0, 0, 4, 0, 2, 0, 0, 0, 1, 1]
 	if _ := parse_line_table(c, 8, [], []) {
 		assert false, 'expected truncated params error'
 	} else {
