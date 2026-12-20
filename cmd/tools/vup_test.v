@@ -207,18 +207,23 @@ fn test_vup_preserves_caches_without_updates_and_wipes_after_rebuilds() ! {
 	targets := [cache, tmp, v3cache, tools, tools + '.untrusted-old',
 		os.join_path(xdg_cache, 'v', 'tools'), os.join_path(home, '.vtools'),
 		os.join_path(home, '.v', 'tools')]
+	config_root := os.join_path(v3cache, 'v3_module_cache_deadbeef')
+	config_dirs := []string{len: 128, init: os.join_path(config_root, 'configuration_${index}')}
+	mut seed_cache := true
 	// Repeat the already-current path, and exercise forced rebuilds and verbose updates too.
 	for options in [[]string{}, []string{}, ['-skip_current'], ['-prod'], ['-skip_v_self'], ['-v']] {
 		should_wipe := options.any(it in ['-skip_current', '-prod', '-skip_v_self'])
-		for target in targets {
-			os.mkdir_all(target)!
-			os.write_file(os.join_path(target, 'stale'), 'old cache data')!
-		}
-		// Historical configurations, including test selectors, must never be replayed.
-		for i in 0 .. 128 {
-			dir := os.join_path(v3cache, 'v3_module_cache_deadbeef', 'configuration_${i}')
-			os.mkdir_all(dir)!
-			os.write_file(os.join_path(dir, 'stale'), '-gc none -run-only test_selected')!
+		// Reuse the verified cache until an update wipes it.
+		if seed_cache {
+			for target in targets {
+				os.mkdir_all(target)!
+				os.write_file(os.join_path(target, 'stale'), 'old cache data')!
+			}
+			// Historical configurations, including test selectors, must never be replayed.
+			for dir in config_dirs {
+				os.mkdir_all(dir)!
+				os.write_file(os.join_path(dir, 'stale'), '-gc none -run-only test_selected')!
+			}
 		}
 		os.write_file(log, '')!
 		result := os.exec(['env', 'PATH=${bin_dir}', 'HOME=${home}', 'XDG_CACHE_HOME=${xdg_cache}',
@@ -233,11 +238,11 @@ fn test_vup_preserves_caches_without_updates_and_wipes_after_rebuilds() ! {
 			assert os.ls(tmp)!.len == 0
 			assert os.ls(v3cache)!.len == 0
 		} else {
-			for i in 0 .. 128 {
-				assert os.read_file(os.join_path(v3cache, 'v3_module_cache_deadbeef',
-					'configuration_${i}', 'stale'))! == '-gc none -run-only test_selected'
+			for dir in config_dirs {
+				assert os.read_file(os.join_path(dir, 'stale'))! == '-gc none -run-only test_selected'
 			}
 		}
+		seed_cache = should_wipe
 		calls := os.read_file(log)!.split_into_lines()
 		assert calls.filter(it == 'wipe-cache').len == if should_wipe { 1 } else { 0 }, calls.str()
 		assert !calls.any(it.contains('vup_cache_refresh_') || it.contains('-run-only')), calls.str()
