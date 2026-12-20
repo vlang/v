@@ -1605,6 +1605,18 @@ fn ticks_into(mut w Worker, mut c Conn, mut out []u8) {
 	}
 }
 
+fn (mut batch FrameBatch) read_flow(mut w Worker, mut c Conn) {
+	batch.data.clear()
+	flow_into(mut w, mut c, mut batch.data)
+	batch.parse_frames()
+}
+
+fn (mut batch FrameBatch) read_ticks(mut w Worker, mut c Conn) {
+	batch.data.clear()
+	ticks_into(mut w, mut c, mut batch.data)
+	batch.parse_frames()
+}
+
 const cancel_payload = [u8(0), 0, 0, 8] // CANCEL
 
 fn feed_reset(mut w Worker, mut c Conn, stream u32) {
@@ -1616,21 +1628,23 @@ fn feed_reset(mut w Worker, mut c Conn, stream u32) {
 // as on_open and the timers write it, END_STREAM once it ends, and on_close.
 fn test_h2_sse_stream() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	closed := h2_counts.closed
 	cl.feed_get(mut w, mut c, 1, '/sse?n=2')
-	r := cl.responses(parse(flow(mut w, mut c)))
+	batch.read_flow(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[1].status == '200' && !r[1].ended
 	assert r[1].headers['content-type'] == 'text/event-stream'
 	assert r[1].headers['cache-control'] == 'no-cache'
 	assert 'transfer-encoding' !in r[1].headers && 'content-length' !in r[1].headers
 	assert r[1].body_text() == 'id: 1\nevent: hello\ndata: /sse\n\n'
 	assert c.h2.streaming == 1 && c.h2.open == 1 && c.h2_waits()
-	fs := parse(ticks(mut w, mut c))
-	assert fs.len == 3 && fs.all(it.typ == http2.frame_data && it.stream == 1)
-	assert fs[0].payload_text() == 'event: tick\ndata: x\n\n' && fs[0].flags == 0
-	assert fs[2].payload.len == 0 && fs[2].flags == http2.flag_end_stream
+	batch.read_ticks(mut w, mut c)
+	assert batch.frames.len == 3 && batch.frames.all(it.typ == http2.frame_data && it.stream == 1)
+	assert batch.frames[0].payload_text() == 'event: tick\ndata: x\n\n' && batch.frames[0].flags == 0
+	assert batch.frames[2].payload.len == 0 && batch.frames[2].flags == http2.flag_end_stream
 	assert c.h2.open == 0 && c.h2.streaming == 0 && !c.h2_waits()
 	assert h2_counts.closed == closed + 1 && !c.close_after
 }
@@ -1639,21 +1653,25 @@ fn test_h2_sse_stream() {
 // them answered at once.
 fn test_h2_streams_share_the_connection() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/sse?n=1')
 	cl.append_get(mut c.rbuf, 3, '/sub')
 	cl.append_get(mut c.rbuf, 5, '/baseline2?a=1&b=2')
 	cl.append_get(mut c.rbuf, 7, '/sse?n=2')
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(flow(mut w, mut c)), skip_headers: true)
+	batch.read_flow(mut w, mut c)
+	r := cl.responses(batch.frames, skip_headers: true)
 	assert r[5].body_text() == '3' && r[5].ended
 	assert !r[1].ended && !r[3].ended && !r[7].ended && r[3].body.len == 0
 	assert c.h2.streaming == 3 && c.h2.open == 3
 	// a request after them is not held up either
 	cl.feed_get(mut w, mut c, 9, '/baseline2?a=2&b=2')
-	assert cl.responses(parse(flow(mut w, mut c)), skip_headers: true)[9].body_text() == '4'
-	r2 := cl.responses(parse(ticks(mut w, mut c)))
+	batch.read_flow(mut w, mut c)
+	assert cl.responses(batch.frames, skip_headers: true)[9].body_text() == '4'
+	batch.read_ticks(mut w, mut c)
+	r2 := cl.responses(batch.frames)
 	assert r2[1].ended && r2[1].body_text() == 'event: tick\ndata: x\n\n'
 	assert r2[7].ended && r2[7].body_text() == 'event: tick\ndata: x\n\n'.repeat(2)
 	assert 3 !in r2 && c.h2.streaming == 1 && c.h2.open == 1
@@ -1668,25 +1686,27 @@ fn test_h2_streams_share_the_connection() {
 // left to send, so it follows the stream's window.
 fn test_h2_generated_stream_follows_the_window() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 7]!])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [[u32(http2.settings_initial_window_size), 7]!])
 	mut cl := Client{}
 	closed := h2_counts.closed
 	cl.feed_get(mut w, mut c, 1, '/gen')
-	r := cl.responses(parse(flow(mut w, mut c)), skip_headers: true)
+	batch.read_flow(mut w, mut c)
+	r := cl.responses(batch.frames, skip_headers: true)
 	// a piece, then two bytes of the next; the next waits for the rest to go
 	assert r[1].status == '200' && r[1].body_text() == 'chunkch' && !r[1].ended
 	assert c.h2.held == 3 && c.h2.sending == 1 && !c.h2_waits()
 	assert flow(mut w, mut c).len == 0
 	feed_window_update(mut w, mut c, 1, 100)
-	fs := parse(flow(mut w, mut c))
+	batch.read_flow(mut w, mut c)
 	expected := 'chunk'.repeat(5)
 	mut body := []u8{cap: expected.len}
 	body << r[1].body
-	for f in fs {
+	for f in batch.frames {
 		assert f.typ == http2.frame_data && f.stream == 1
 		body << f.payload
 	}
-	assert http1.str_view(body, 0, body.len) == expected && fs.last().flags == http2.flag_end_stream
+	assert http1.str_view(body, 0, body.len) == expected && batch.frames.last().flags == http2.flag_end_stream
 	assert c.h2.open == 0 && c.h2.held == 0 && c.h2.sending == 0
 	assert h2_counts.closed == closed + 1
 }
@@ -1695,13 +1715,15 @@ fn test_h2_generated_stream_follows_the_window() {
 // request gets the head alone, with END_STREAM.
 fn test_h2_stream_ended_at_once_and_head() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	closed := h2_counts.closed
 	cl.feed_get(mut w, mut c, 1, '/now')
 	feed_headers(mut w, mut c, 3, cl.block([':method: HEAD', ':scheme: http', ':path: /sse',
 		':authority: x']))
-	r := cl.responses(parse(flow(mut w, mut c)))
+	batch.read_flow(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[1].body_text() == 'all' && r[1].ended
 	assert r[3].status == '200' && r[3].ended && r[3].body.len == 0
 	assert r[3].headers['content-type'] == 'text/event-stream'
@@ -1734,7 +1756,8 @@ fn test_h2_stream_reset_by_the_client() {
 // for; a publish skips only the stream it came from, not the others on its connection.
 fn test_h2_send_and_publish_reach_streams() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	c.fd = 3
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/sub')
@@ -1765,7 +1788,8 @@ fn test_h2_send_and_publish_reach_streams() {
 		w.deliver(p, mut conns, mut touched)
 	}
 	assert touched.len == 1 && c.touched
-	r := cl.responses(parse(flow(mut w, mut c)), skip_headers: true)
+	batch.read_flow(mut w, mut c)
+	r := cl.responses(batch.frames, skip_headers: true)
 	assert r[1].body_text() == 'oneevent: e\ndata: three\n\n'
 	assert r[3].body_text() == 'twoevent: e\ndata: three\n\n'
 	assert 5 !in r && !r[1].ended && !r[3].ended
@@ -1807,15 +1831,16 @@ fn test_h2_slow_stream_is_reset() {
 // A quiet SSE stream gets a comment once its handler's heartbeat passes.
 fn test_h2_heartbeat() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/sub')
 	flow(mut w, mut c)
 	last := c.h2.streams[c.h2.find(1)].st_last
 	assert !w.h2_heartbeats(mut c, last + 14000)
 	assert w.h2_heartbeats(mut c, last + 15000)
-	fs := parse(flow(mut w, mut c))
-	assert fs.len == 1 && fs[0].stream == 1 && fs[0].payload_text() == ': \n\n'
+	batch.read_flow(mut w, mut c)
+	assert batch.frames.len == 1 && batch.frames[0].stream == 1 && batch.frames[0].payload_text() == ': \n\n'
 	assert !w.h2_heartbeats(mut c, last + 16000) // the comment counts as output
 }
 
