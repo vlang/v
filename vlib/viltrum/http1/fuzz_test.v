@@ -95,38 +95,51 @@ fn test_fast_writer_matches_the_slow_one() {
 	fast.out = []u8{cap: 4096}
 	slow.out = []u8{cap: 4096}
 	writers := [&fast, &slow]!
-	bodies := []string{len: 300, init: 'b'.repeat(index)}
+	body := 'b'.repeat(299)
+	mut value := []u8{cap: 6}
+	value << `v`
 	header_names := ['X-K0', 'X-K1', 'X-K2']!
 	for r in 0 .. 20_000 {
 		status := statuses[r % statuses.len]
 		extra_count := r % 4
-		extra_value := if extra_count > 0 { 'v${r}' } else { '' }
+		// Both writers consume the header before the next round reuses value.
+		if extra_count > 0 {
+			value.trim(1)
+			append_int(mut value, r)
+		}
+		extra_value := str_view(value, 0, value.len)
+		send_date := r % 3 != 0
+		server := if r % 5 == 0 { 'viltrum' } else { '' }
+		close_after := r % 7 == 0
+		minor := if r % 11 == 0 { 0 } else { 1 }
+		method := if r % 13 == 0 { Method.head } else { Method.get }
 		for x in writers {
 			mut c := unsafe { x }
 			c.out.clear()
-			c.send_date = r % 3 != 0
-			c.server = if r % 5 == 0 { 'viltrum' } else { '' }
-			c.close_after = r % 7 == 0
-			c.head.minor = if r % 11 == 0 { 0 } else { 1 }
-			c.head.method = if r % 13 == 0 { Method.head } else { Method.get }
-			c.nextra = 0
+			c.send_date = send_date
+			c.server = server
+			c.close_after = close_after
+			c.head.minor = minor
+			c.head.method = method
+			c.nextra = extra_count
 			for k in 0 .. extra_count {
 				c.extra[k] = HeaderPair{header_names[k], extra_value}
-				c.nextra++
 			}
 		}
-		body := bodies[r % bodies.len]
+		body_len := r % (body.len + 1)
 		ct := types[r % types.len]
 		ce := if r % 6 == 0 { 'gzip' } else { '' }
-		assert fast.write_response_fast(status, ct, ce, body.str, body.len) == (status >= 100
-			&& status <= 999)
-		if status < 100 || status > 999 {
+		valid_status := status >= 100 && status <= 999
+		assert fast.write_response_fast(status, ct, ce, body.str, body_len) == valid_status
+		if !valid_status {
 			continue
 		}
-		slow.write_response_slow(status, ct, ce, body.str, body.len)
-		// each Ctx has its own Date cache, and the second may tick between the writes
-		mask_date(mut fast.out)
-		mask_date(mut slow.out)
+		slow.write_response_slow(status, ct, ce, body.str, body_len)
+		if send_date {
+			// each Ctx has its own Date cache, and the second may tick between the writes
+			mask_date(mut fast.out)
+			mask_date(mut slow.out)
+		}
 		assert fast.out == slow.out, 'status ${status} round ${r}'
 	}
 	// no room: the fast writer declines and leaves out alone
