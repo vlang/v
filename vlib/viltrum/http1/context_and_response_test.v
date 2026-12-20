@@ -1089,13 +1089,11 @@ fn append_pg_length(mut b []u8, n int) {
 	b << u8(n)
 }
 
-// msg is a backend message: type, length, body.
-fn msg(t u8, body []u8) []u8 {
-	mut b := []u8{cap: 5 + body.len}
+// append_pg_message writes a backend message directly into the reply.
+fn append_pg_message(mut b []u8, t u8, body string) {
 	b << t
 	append_pg_length(mut b, 4 + body.len)
-	b << body
-	return b
+	append_str(mut b, body)
 }
 
 // append_data_row writes a DataRow directly into the reply. A NULL has length -1.
@@ -1129,11 +1127,15 @@ struct Person {
 	big    i64
 }
 
+const pg_ann_row = [?string('1'), 'ann', '2.5', 't', '9000000000']
+const pg_null_row = [?string('2'), none, '-1', 'f', none]
+
 fn test_rows_and_columns() {
-	mut msgs := msg(`2`, [])
-	append_data_row(mut msgs, [?string('1'), 'ann', '2.5', 't', '9000000000'])
-	append_data_row(mut msgs, [?string('2'), none, '-1', 'f', none])
-	msgs << msg(`C`, literal_bytes('SELECT 2\0'))
+	mut msgs := []u8{cap: 96}
+	append_pg_message(mut msgs, `2`, '')
+	append_data_row(mut msgs, pg_ann_row)
+	append_data_row(mut msgs, pg_null_row)
+	append_pg_message(mut msgs, `C`, 'SELECT 2\0')
 	mut r := queried_from(msgs)
 	assert r.err == .none && r.affected == 2 && r.message == ''
 	assert r.next()
@@ -1153,28 +1155,39 @@ fn test_rows_and_columns() {
 }
 
 fn test_a_refused_query() {
-	body := literal_bytes('SERROR\x00Mrelation "x" does not exist\x00\x00')
-	mut r := queried_from(msg(`E`, body))
+	mut msgs := []u8{cap: 48}
+	append_pg_message(mut msgs, `E`, 'SERROR\x00Mrelation "x" does not exist\x00\x00')
+	mut r := queried_from(msgs)
 	assert r.err == .query && r.message == 'relation "x" does not exist'
 	assert !r.next()
 }
 
 fn test_command_tags() {
-	assert queried_from(msg(`C`, literal_bytes('INSERT 0 7\0'))).affected == 7
-	assert queried_from(msg(`C`, literal_bytes('UPDATE 12\0'))).affected == 12
-	assert queried_from(msg(`C`, literal_bytes('CREATE TABLE\0'))).affected == 0
+	mut msgs := []u8{cap: 20}
+	append_pg_message(mut msgs, `C`, 'INSERT 0 7\0')
+	assert queried_from(msgs).affected == 7
+	msgs.clear()
+	append_pg_message(mut msgs, `C`, 'UPDATE 12\0')
+	assert queried_from(msgs).affected == 12
+	msgs.clear()
+	append_pg_message(mut msgs, `C`, 'CREATE TABLE\0')
+	assert queried_from(msgs).affected == 0
 }
 
+const pg_first_row = [?string('1')]
+const pg_cut_row = [?string('22')]
+
 fn test_truncated_messages_end_the_rows() {
-	mut msgs := []u8{}
-	append_data_row(mut msgs, [?string('1')])
-	append_data_row(mut msgs, [?string('22')])
+	mut msgs := []u8{cap: 32}
+	append_data_row(mut msgs, pg_first_row)
+	append_data_row(mut msgs, pg_cut_row)
 	// cut inside the second row
 	mut r := queried_from(msgs[..msgs.len - 1])
 	assert r.next() && r.col_int(0) == 1
 	assert !r.next()
-	// a column length past its message
-	mut bad := msg(`D`, [u8(0), 1, 0, 0, 0, 50, `x`])
+	// One column claims 50 bytes (0x32), but only x follows.
+	mut bad := []u8{cap: 12}
+	append_pg_message(mut bad, `D`, '\x00\x01\x00\x00\x00\x32x')
 	mut r2 := queried_from(bad)
 	assert r2.next() && r2.cols() == 0
 }
