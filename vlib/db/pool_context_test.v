@@ -4,9 +4,9 @@ import context
 import time
 
 fn wait_for_context_waiter(mut pool Pool) {
-	deadline := time.now().add(5 * time.second)
+	watch := time.new_stopwatch()
 	for pool.stats().wait_count == 0 {
-		assert time.now() < deadline, 'waiter did not enter pool'
+		assert watch.elapsed() < 5 * time.second, 'waiter did not enter pool'
 		time.sleep(time.millisecond)
 	}
 }
@@ -42,7 +42,7 @@ fn test_pool_acquire_ctx_times_out_waiting_and_removes_the_waiter() {
 	defer { database.close() or {} }
 	mut held := database.acquire()!
 	mut bg := context.background()
-	mut ctx, cancel := context.with_timeout(mut bg, 100 * time.millisecond)
+	mut ctx, cancel := context.with_timeout(mut bg, 40 * time.millisecond)
 	defer { cancel() }
 	if _ := database.acquire_ctx(mut ctx) {
 		assert false, 'acquire_ctx must fail after its timeout'
@@ -52,8 +52,7 @@ fn test_pool_acquire_ctx_times_out_waiting_and_removes_the_waiter() {
 	assert database.stats().wait_count == 0
 	held.close()!
 	// The pool must still be usable: a leaked checkout would exhaust capacity.
-	mut retry_bg := context.background()
-	mut retry_ctx, retry_cancel := context.with_timeout(mut retry_bg, 1 * time.second)
+	mut retry_ctx, retry_cancel := context.with_timeout(mut bg, time.second)
 	defer { retry_cancel() }
 	mut conn := database.acquire_ctx(mut retry_ctx)!
 	conn.close()!
@@ -163,6 +162,7 @@ fn test_pool_finish_acquire_releases_a_slot_when_context_is_canceled() {
 	} else {
 		assert err.msg() == 'context canceled'
 	}
-	assert pool.stats().idle == 1
-	assert pool.stats().in_use == 0
+	stats := pool.stats()
+	assert stats.idle == 1
+	assert stats.in_use == 0
 }
