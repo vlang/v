@@ -8,7 +8,8 @@ when the field name differs from the parameter.
 
 For `enum Color { red green blue }`, declare `mut counts := [Color]int{}` and use
 `counts[Color.green]` or `counts[.green]`. This prototype handles dense enums with implicit
-values and member literals on directly initialized local arrays.
+values on directly initialized local arrays. Index with members, enum parameters or locals
+initialized by an enum member.
 
 With `-d experimental_ranges`, a match on a range parameter or a local initialized by
 conversion must cover its inclusive bounds or include an else branch. For a 0 through 100

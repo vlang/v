@@ -12,6 +12,8 @@ fn main() {
  mut counts := [Color]int{}
  counts[Color.green] = 7
  assert counts[.green] == 7
+ key := Color.green
+ assert counts[key] == 7
  assert counts.len == 3
  assert move(y: 2, x: 1) == 12
 }

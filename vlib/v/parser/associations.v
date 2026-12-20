@@ -28,6 +28,13 @@ fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut ar
 	if int(id) < 0 { return '' }
 	n := p.a.node(id)
 	if n.kind == .ident { return arrays[n.value] }
+	if n.kind == .param && n.typ_text() in scope.enums {
+		arrays[n.value] = n.typ_text()
+	}
+	if n.kind == .selector && n.children_count == 1 {
+		base := p.a.child_node(n, 0)
+		if base.kind == .ident && base.value in scope.enums { return base.value }
+	}
 	if n.kind == .array_init && n.typ_text().starts_with('[') {
 		name := n.typ_text().all_after('[').all_before(']')
 		if decl := scope.enums[name] {
@@ -40,18 +47,27 @@ fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut ar
 			typ := flat.source_type_id('[${decl.children_count}]' + n.typ_text().all_after(']'))
 			p.a.nodes[id].typ = typ
 			p.a.nodes[id].source_value = typ
-			return name
+			return '[]' + name
 		}
 	}
-	mut index_enum := ''
+	mut array_type := ''
+	mut key_type := ''
 	for i in 0 .. n.children_count {
 		child := p.a.child(n, i)
 		typ := p.associate_expr(child, scope, mut arrays)
-		if i == 0 { index_enum = typ }
+		if i == 0 { array_type = typ }
+		if i == 1 { key_type = typ }
 		if n.kind == .decl_assign && i == 1 { arrays[p.a.child_node(n, 0).value] = typ }
 	}
-	if n.kind == .index && index_enum != '' && n.children_count == 2 {
+	if n.kind == .index && array_type.starts_with('[]') && n.children_count == 2 {
+		index_enum := array_type[2..]
 		idx := p.a.child_node(n, 1)
+		if idx.kind == .ident && key_type == index_enum {
+			operand := p.a.child(n, 1)
+			cast := p.add_node(flat.Node{ kind: .cast_expr, value: 'int', children_start: p.add_child(operand), children_count: 1, pos: idx.pos })
+			p.a.children[n.children_start + 1] = cast
+			return ''
+		}
 		mut member := idx.value
 		if idx.kind == .selector && idx.children_count == 1 && p.a.child_node(idx, 0).value == index_enum {
 			member = idx.value
