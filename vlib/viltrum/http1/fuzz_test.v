@@ -1,6 +1,5 @@
 module http1
 
-import math.bits
 import os
 import rand
 
@@ -22,28 +21,40 @@ fn scan_draw(bound int) int {
 	return int(rand.u32n(u32(bound)) or { panic(err) })
 }
 
-// The unseeded scans draw millions of values with small fixed bounds.
-// Mask to the fewest bits that cover the range and reject the excess
-// to keep every value equally likely. Powers of two need no retries.
+// Supply four 16-bit candidates per random word for the unseeded scans.
+// For bounds up to 256, fewer than one in 256 candidates need a retry.
+struct ScanDraws {
+mut:
+	word u64
+	left int
+}
+
 @[inline]
-fn fixed_draw(bound int) int {
-	mask := (u32(1) << bits.len_32(u32(bound - 1))) - 1
+fn (mut src ScanDraws) draw(bound int) int {
+	// Only accept complete groups so each remainder is equally likely.
+	limit := 65536 - 65536 % bound
 	for {
-		value := int(rand.u32() & mask)
-		if value < bound {
-			return value
+		if src.left == 0 {
+			src.word = rand.u64()
+			src.left = 4
+		}
+		value := int(u16(src.word))
+		src.word >>= 16
+		src.left--
+		if value < limit {
+			return value % bound
 		}
 	}
 }
 
-fn noise_head(mut b []u8, r int) {
+fn noise_head(mut b []u8, r int, mut src ScanDraws) {
 	b.trim(request_line_prefix.len)
-	n := fixed_draw(24)
+	n := src.draw(24)
 	for _ in 0 .. n {
-		if fixed_draw(8) == 0 {
-			b << u8(fixed_draw(256))
+		if src.draw(8) == 0 {
+			b << u8(src.draw(256))
 		} else {
-			append_str(mut b, pieces[fixed_draw(pieces.len)])
+			append_str(mut b, pieces[src.draw(pieces.len)])
 		}
 	}
 	if r % 2 == 0 {
@@ -79,10 +90,11 @@ fn test_tchar_table() {
 }
 
 fn test_head_end_and_framing_fields_match_the_plain_scans() {
+	mut src := ScanDraws{}
 	mut b := []u8{cap: 256}
 	append_str(mut b, request_line_prefix)
 	for r in 0 .. 100_000 {
-		noise_head(mut b, r)
+		noise_head(mut b, r, mut src)
 		// The fixed prefix keeps these offsets in bounds and in ascending order.
 		// A match holds until the start moves past its first byte.
 		mut expected := ref_find_head_end(b, 0)
@@ -313,6 +325,7 @@ fn status_of(err IError) int {
 }
 
 fn test_request_line_and_line_end_match_the_byte_scans() {
+	mut src := ScanDraws{}
 	mut b := []u8{cap: 160}
 	for r in 0 .. 200_000 {
 		b.clear()
@@ -324,12 +337,12 @@ fn test_request_line_and_line_end_match_the_byte_scans() {
 			append_int(mut b, r)
 			append_str(mut b, ' HTTP/1.1')
 		}
-		n := fixed_draw(12)
+		n := src.draw(12)
 		for _ in 0 .. n {
-			if fixed_draw(10) == 0 {
-				b << u8(fixed_draw(256))
+			if src.draw(10) == 0 {
+				b << u8(src.draw(256))
 			} else {
-				append_str(mut b, line_pieces[fixed_draw(line_pieces.len)])
+				append_str(mut b, line_pieces[src.draw(line_pieces.len)])
 			}
 		}
 		if r % 2 == 0 {
@@ -350,13 +363,14 @@ fn test_request_line_and_line_end_match_the_byte_scans() {
 }
 
 fn test_valid_value_matches_the_byte_scan() {
+	mut src := ScanDraws{}
 	special := [u8(`\r`), `\n`, 0, 0x7f, 0xff, `\t`]!
 	mut b := []u8{cap: 40}
 	for r in 0 .. 100_000 {
 		b.clear()
-		n := fixed_draw(40)
+		n := src.draw(40)
 		for _ in 0 .. n {
-			b << u8(32 + fixed_draw(95))
+			b << u8(32 + src.draw(95))
 		}
 		if b.len > 0 && r % 2 == 0 {
 			b[scan_draw(b.len)] = special[r % special.len]
