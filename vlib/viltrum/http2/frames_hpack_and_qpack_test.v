@@ -189,21 +189,23 @@ fn test_static_table() {
 	assert static_values[16] == 'gzip, deflate'
 }
 
+const encoded_1337 = [u8(0x1f), 0x9a, 0x0a]
+const overflowing_int = [u8(0x1f), 0xff, 0xff, 0xff, 0xff, 0x0f]
+
 // RFC 7541 C.1
 fn test_integers() {
 	mut out := []u8{cap: 6}
 	write_int(mut out, 0, 5, 10)
-	assert out == [u8(0x0a)]
+	assert out.len == 1 && out[0] == 0x0a
 	out.clear()
 	write_int(mut out, 0, 5, 1337)
-	encoded_1337 := [u8(0x1f), 0x9a, 0x0a]
 	assert out == encoded_1337
 	out.clear()
 	write_int(mut out, 0, 8, 42)
-	assert out == [u8(0x2a)]
+	assert out.len == 1 && out[0] == 0x2a
 	v, p := read_int(encoded_1337, 0, 5)
 	assert v == 1337 && p == 3
-	for n in [0, 1, 30, 31, 127, 128, 255, 4096, 65535, 1 << 20, max_int] {
+	for n in [0, 1, 30, 31, 127, 128, 255, 4096, 65535, 1 << 20, max_int]! {
 		for prefix in 4 .. 9 {
 			out.clear()
 			write_int(mut out, 0, prefix, n)
@@ -214,7 +216,7 @@ fn test_integers() {
 	// cut short, and too large
 	_, p2 := read_int(encoded_1337[..2], 0, 5)
 	assert p2 == -1
-	_, p3 := read_int([u8(0x1f), 0xff, 0xff, 0xff, 0xff, 0x0f], 0, 5)
+	_, p3 := read_int(overflowing_int, 0, 5)
 	assert p3 == -1
 }
 
@@ -297,19 +299,24 @@ fn test_encoder_lowercases_names() {
 	assert out.last() == 0x80 | u8(static_len + 2)
 }
 
+const huff_valid_padding = [u8(0x1f)]
+const huff_zero_padding = [u8(0x18)]
+const huff_excess_padding = [u8(0x1f), 0xff]
+const huff_encoded_eos = [u8(0xff), 0xff, 0xff, 0xff]
+
 fn test_huffman_padding() {
 	all := []u8{len: 256, init: u8(index)}
 	enc := huffman(all)
 	// huff_decode reserves space for two symbols per encoded byte.
 	mut out := []u8{cap: 2 * enc.len}
 	// 'a' is 00011: padded with ones it is valid, with zeros it is not
-	assert huff_decode([u8(0x1f)], 0, 1, mut out) && out == 'a'.bytes()
+	assert huff_decode(huff_valid_padding, 0, huff_valid_padding.len, mut out) && out.len == 1 && out[0] == `a`
 	out.clear()
-	assert !huff_decode([u8(0x18)], 0, 1, mut out)
+	assert !huff_decode(huff_zero_padding, 0, huff_zero_padding.len, mut out)
 	// eight bits of padding (a whole byte of ones after a symbol) is too many
-	assert !huff_decode([u8(0x1f), 0xff], 0, 2, mut out)
+	assert !huff_decode(huff_excess_padding, 0, huff_excess_padding.len, mut out)
 	// EOS itself (30 ones), with two more of padding
-	assert !huff_decode([u8(0xff), 0xff, 0xff, 0xff], 0, 4, mut out)
+	assert !huff_decode(huff_encoded_eos, 0, huff_encoded_eos.len, mut out)
 	// every byte value round trips
 	out.clear()
 	assert huff_decode(enc, 0, enc.len, mut out) && out == all
