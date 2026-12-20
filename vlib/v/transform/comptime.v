@@ -3107,6 +3107,19 @@ fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id NodeId, par
 	return t.make_address(embedded, param_type_id)
 }
 
+// comptime_method_subst_child_is_optional reports whether child `i` of `node` may be
+// dropped when its method specialization yields nothing: a block keeps the statements
+// that were specialized successfully, and the else branch of an `if`/`$if` (for example
+// an elided `else if method.name == 'x' {}`) is optional.
+fn comptime_method_subst_child_is_optional(node Node, i int) bool {
+	return match node.kind {
+		.block { true }
+		.if_expr { i >= 2 && i == int(node.children_count) - 1 }
+		.comptime_if { i >= 1 && i == int(node.children_count) - 1 }
+		else { false }
+	}
+}
+
 fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) ?NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
@@ -3120,15 +3133,14 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_nam
 		}
 		if child := t.clone_method_subst_scoped(child_id, var_name, method, child_inner_vars) {
 			children << child
-		} else {
+		} else if !comptime_method_subst_child_is_optional(node, i) {
 			skipped = true
 		}
 	}
-	if skipped && node.kind != .block {
+	if skipped {
 		// Rebuilding a parent without one of its required children (for example an
 		// infix operator with only its left operand) leaves a malformed AST that
-		// later stages cannot lower. Drop the whole expression instead; a block
-		// keeps the statements that were specialized successfully.
+		// later stages cannot lower. Drop the whole expression instead.
 		return none
 	}
 	start := t.a.children.len
