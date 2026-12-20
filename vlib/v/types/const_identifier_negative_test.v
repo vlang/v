@@ -34,6 +34,11 @@ fn test_const_identifier_filter_preserves_text_and_module_resolution() {
 		}
 	}
 	assert tc.const_int_value_in_module('_123', 'main', []string{})? == 123
+	// Later stages name a const of `main` with its module, whatever module was checked last.
+	for module_name in ['main', 'builtin', 'helper'] {
+		assert tc.const_int_value_in_module('main.known', module_name, []string{})? == 17
+		assert tc.const_int_value_in_module('main.missing', module_name, []string{}) == none
+	}
 	assert tc.const_int_value_in_module('known', 'main', ['known']) == none
 }
 
