@@ -12,6 +12,9 @@ module main
 // discover on its own is the order to call them in, and which questions only one
 // of them can answer.
 pub fn instructions(ws &Workspace) string {
+	if ws.compact {
+		return 'Use v_check for structured V diagnostics and v_stdlib_doc for standard library signatures and docs. Paths are workspace-relative.\n'
+	}
 	return '# V language server\n' +
 		'\n' +
 		'This server is the V compiler itself. It reads and edits V code with the\n' +
