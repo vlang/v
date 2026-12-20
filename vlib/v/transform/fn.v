@@ -518,17 +518,17 @@ fn (t &Transformer) resolve_receiver_method_for_type_uncached(receiver_type_id u
 		// `main.Context.not_found`.
 		if !clean_shape.has(.dotted) && t.cur_module.len > 0
 			&& t.cur_module !in ['main', 'builtin'] {
-			qualified_type := '${t.cur_module}.${clean_type}'
+			module_type := '${t.cur_module}.${clean_type}'
 			qualified_type_known := if isnil(t.tc) {
 				true
-			} else if qualified_id := flat.source_type_existing_id(qualified_type) {
+			} else if qualified_id := flat.source_type_existing_id(module_type) {
 				qualified_id in t.tc.structs || qualified_id in t.tc.interface_names
 					|| t.tc.type_aliases.contains(qualified_id)
 			} else {
 				false
 			}
 			if qualified_type_known {
-				qualified_method := '${qualified_type}.${method}'
+				qualified_method := '${module_type}.${method}'
 				if t.is_known_fn_name(qualified_method) { return qualified_method }
 			}
 		}
@@ -18374,7 +18374,7 @@ fn (t &Transformer) resolved_call_declared_return_slot(name string, node Node) i
 		cache.ret_states = [1024]i8{}
 		cache.ret_generation++
 	}
-	return ((resolved_name_cache_slot(name, 1023) + form * 341) & 1023) | (form << 16)
+	return ((resolved_name_cache_slot(name, 1023) + form * 341) & 1023) | int(u32(form) << 16)
 }
 
 // resolved_call_checked_return_type is the return type the checker recorded for

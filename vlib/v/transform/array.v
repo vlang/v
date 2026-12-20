@@ -61,8 +61,7 @@ fn (mut t Transformer) make_array_storage_call(name string, args []NodeId, array
 		t.mark_fn_used(name)
 		return t.make_call_typed(name, args, array_type)
 	}
-	mut aligned_args := args
-	aligned_args << t.make_type_alignment(elem_type)
+	aligned_args := [...args, t.make_type_alignment(elem_type)]
 	aligned_name := '${name}_aligned'
 	t.mark_fn_used(aligned_name)
 	return t.make_call_typed(aligned_name, aligned_args, array_type)
@@ -6610,9 +6609,9 @@ fn transform_unshared_receiver_type(typ_id u32) u32 {
 	mut clean := transform_trimmed_type_id(typ_id)
 	pointer := is_pointer_type(clean)
 	if pointer {
-		raw_base := raw_base(clean)
-		base := transform_trimmed_type_id(raw_base)
-		if base == raw_base && !has_shape(base, .shared_type) { return clean }
+		untrimmed_base := raw_base(clean)
+		base := transform_trimmed_type_id(untrimmed_base)
+		if base == untrimmed_base && !has_shape(base, .shared_type) { return clean }
 		clean = base
 	}
 	for has_shape(clean, .shared_type) {
