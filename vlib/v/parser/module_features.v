@@ -138,7 +138,9 @@ pub fn (mut p Parser) lower_imported_features() {
 						scope.enums[key] = *decl
 					} else if decl.kind == .type_decl && decl.integer_range() != '' {
 						ranges.bounds[key] = decl.integer_range()
-					} else if decl.kind == .struct_decl && constrained[dir] {
+					} else if decl.kind == .struct_decl {
+						if named { scope.records[key] = *decl }
+						if !constrained[dir] { continue }
 						p.collect_range_fields(*decl, alias + '.', mut ranges)
 						if id in p.public_predicates { predicates[key] = p.public_predicates[id] }
 					}

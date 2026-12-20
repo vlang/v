@@ -6,6 +6,7 @@ struct AssociationScope {
 mut:
 	functions map[string]flat.Node
 	enums     map[string]flat.Node
+	records   map[string]flat.Node
 }
 
 // Resolve associations after the last declaration, including forward references.
@@ -17,6 +18,7 @@ fn (mut p Parser) lower_associations(ids []flat.NodeId, files []int) {
 			scope.functions[n.value] = n
 		}
 		if n.kind == .enum_decl { scope.enums[n.value] = n }
+		if n.kind == .struct_decl { scope.records[n.value] = n }
 	}
 	for raw in files {
 		file := p.a.nodes[raw]
@@ -91,21 +93,37 @@ fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut ar
 	if n.kind == .call && n.children_count > 1 && p.a.child_node(n, 1).kind == .field_init {
 		target := p.frame_path(p.a.child_node(n, 0))
 		if target in scope.functions {
-			p.associate_args(n, scope.functions[target])
+			prefix := if target.contains('.') { target.all_before_last('.') + '.' } else { '' }
+			p.associate_args(n, scope.functions[target], scope, prefix)
 		}
 	}
 	return ''
 }
 
-fn (mut p Parser) associate_args(call flat.Node, decl flat.Node) {
+fn (mut p Parser) associate_args(call flat.Node, decl flat.Node, scope &AssociationScope, prefix string) {
 	mut params := []string{}
+	mut trailing := ''
+	mut optional_prefix := true
 	for id in p.a.children_of(decl) {
 		param := p.a.node(id)
 		if param.kind != .param { break }
+		if trailing != '' && !trailing.starts_with('?') { optional_prefix = false }
+		trailing = param.typ_text()
 		params << param.value
 	}
 	if params.len == 0 { return }
 	if params.len == 1 && params[0] != p.a.child_node(call, 1).value { return }
+	// A short struct argument can follow omitted option parameters. Preserve
+	// field syntax even when a field shares the final parameter's name.
+	if optional_prefix {
+		if record := scope.records[prefix + trailing] {
+			first := p.a.child_node(call, 1).value
+			for child in p.a.children_of(record) {
+				field := p.a.node(child)
+				if field.kind == .field_decl && field.value == first { return }
+			}
+		}
+	}
 	mut values := []flat.NodeId{len: params.len, init: flat.empty_node}
 	for i in 1 .. call.children_count {
 		arg := p.a.child_node(call, i)
