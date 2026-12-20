@@ -419,9 +419,13 @@ mut:
 
 // Reserve enough space for the SETTINGS exchange and short responses.
 fn small_frame_batch() FrameBatch {
+	return frame_batch_with_capacity(3, 96)
+}
+
+fn frame_batch_with_capacity(frame_count int, byte_count int) FrameBatch {
 	return FrameBatch{
-		data:   []u8{cap: 96}
-		frames: []Frame{cap: 3}
+		data:   []u8{cap: byte_count}
+		frames: []Frame{cap: frame_count}
 	}
 }
 
@@ -570,7 +574,7 @@ const repeated_get_fields = [':method: GET', ':scheme: http', ':path: /baseline2
 
 fn test_repeated_blocks_follow_the_table() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 4 * 2} }
+	mut batch := frame_batch_with_capacity(4 * 2, 128)
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	first := cl.block(repeated_get_fields) // adds :path and :authority to both tables
@@ -865,7 +869,7 @@ fn test_held_output_is_bounded() {
 	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 	}, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 4} }
+	mut batch := frame_batch_with_capacity(4, 96)
 	mut c := batch.open(mut w, closed_stream_window)
 	mut cl := Client{}
 	for i in 0 .. 4 {
@@ -1005,7 +1009,7 @@ fn test_frames_after_our_reset_are_ignored() {
 // A status HTTP/2 cannot carry ends the stream rather than the connection.
 fn test_unsendable_status() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 3} }
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/status/103')
@@ -1260,7 +1264,7 @@ fn test_connection_errors() {
 		ConnectionErrorCase{'stray CONTINUATION', frame(http2.frame_continuation, http2.flag_end_headers, 1, []u8{}), http2.err_protocol},
 	]!
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 3} }
+	mut batch := small_frame_batch()
 	mut c := new_conn()
 	for tc in cases {
 		c.reset(-1)
@@ -1334,7 +1338,7 @@ fn fire(mut w Worker, mut c Conn) int {
 // at once, and it follows when its timer is due, deferred again or not.
 fn test_deferred_and_404() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 4} }
+	mut batch := frame_batch_with_capacity(4, 96)
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/defer')
@@ -1656,7 +1660,7 @@ fn feed_reset(mut w Worker, mut c Conn, stream u32) {
 // as on_open and the timers write it, END_STREAM once it ends, and on_close.
 fn test_h2_sse_stream() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := frame_batch_with_capacity(3, 128)
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	closed := h2_counts.closed
@@ -1714,7 +1718,7 @@ fn test_h2_streams_share_the_connection() {
 // left to send, so it follows the stream's window.
 fn test_h2_generated_stream_follows_the_window() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{ frames: []Frame{cap: 5} }
+	mut batch := frame_batch_with_capacity(5, 64)
 	mut c := batch.open(mut w, [[u32(http2.settings_initial_window_size), 7]!])
 	mut cl := Client{}
 	closed := h2_counts.closed
@@ -1743,7 +1747,7 @@ fn test_h2_generated_stream_follows_the_window() {
 // request gets the head alone, with END_STREAM.
 fn test_h2_stream_ended_at_once_and_head() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	closed := h2_counts.closed
@@ -1784,7 +1788,7 @@ fn test_h2_stream_reset_by_the_client() {
 // for; a publish skips only the stream it came from, not the others on its connection.
 fn test_h2_send_and_publish_reach_streams() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := frame_batch_with_capacity(3, 192)
 	mut c := batch.open(mut w, [])
 	c.fd = 3
 	mut cl := Client{}
@@ -1792,7 +1796,8 @@ fn test_h2_send_and_publish_reach_streams() {
 	cl.append_get(mut c.rbuf, 3, '/sub')
 	cl.append_get(mut c.rbuf, 5, '/gen')
 	process_pending(mut w, mut c)
-	flow(mut w, mut c)
+	batch.data.clear()
+	flow_into(mut w, mut c, mut batch.data)
 	mut conns := [unsafe { &Conn(nil) }, unsafe { nil }, unsafe { nil }, c]
 	one := http1.StreamId{
 		worker: 0
@@ -1861,11 +1866,12 @@ fn test_h2_slow_stream_is_reset() {
 // A quiet SSE stream gets a comment once its handler's heartbeat passes.
 fn test_h2_heartbeat() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut batch := FrameBatch{}
+	mut batch := small_frame_batch()
 	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/sub')
-	flow(mut w, mut c)
+	batch.data.clear()
+	flow_into(mut w, mut c, mut batch.data)
 	last := c.h2.streams[c.h2.find(1)].st_last
 	assert !w.h2_heartbeats(mut c, last + 14000)
 	assert w.h2_heartbeats(mut c, last + 15000)
