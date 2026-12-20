@@ -457,7 +457,19 @@ fn (mut cl Client) responses(fs []Frame) map[u32]Response {
 	return r
 }
 
-fn (mut cl Client) collect_responses(fs []Frame, mut r map[u32]Response) {
+// response_summaries keeps only the status, end flag and reset code per stream.
+fn (mut cl Client) response_summaries(fs []Frame) map[u32]Response {
+	mut r := map[u32]Response{}
+	cl.collect_responses(fs, mut r, summary_only: true)
+	return r
+}
+
+@[params]
+struct ResponseOptions {
+	summary_only bool
+}
+
+fn (mut cl Client) collect_responses(fs []Frame, mut r map[u32]Response, opts ResponseOptions) {
 	mut out := []u8{}
 	mut flds := http2.Fields{}
 	for f in fs {
@@ -470,7 +482,10 @@ fn (mut cl Client) collect_responses(fs []Frame, mut r map[u32]Response) {
 			assert cl.dec.decode(f.payload, mut out, mut flds, 1 << 20) == http2.hpack_ok
 			for k in 0 .. flds.n {
 				h := flds.f[k]
-				name := out[h.name_off..h.name_off + h.name_len].bytestr()
+				name := http1.str_view(out, h.name_off, h.name_len)
+				if opts.summary_only && name != ':status' {
+					continue
+				}
 				value := out[h.value_off..h.value_off + h.value_len].bytestr()
 				if name == ':status' {
 					x.status = value
@@ -481,7 +496,9 @@ fn (mut cl Client) collect_responses(fs []Frame, mut r map[u32]Response) {
 			x.ended = f.flags & http2.flag_end_stream != 0
 		} else if f.typ == http2.frame_data {
 			assert !x.ended, 'DATA after END_STREAM'
-			x.body << f.payload
+			if !opts.summary_only {
+				x.body << f.payload
+			}
 			x.ended = f.flags & http2.flag_end_stream != 0
 		} else if f.typ == http2.frame_rst_stream {
 			x.reset = unsafe { http2.get_u32(&u8(f.payload.data)) }
@@ -644,7 +661,7 @@ fn test_content_length_must_match() {
 	process_pending(mut w, mut c)
 	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
-	r := cl.responses(batch.frames)
+	r := cl.response_summaries(batch.frames)
 	assert r[1].reset == http2.err_protocol && r[1].status == ''
 	// the connection goes on
 	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
@@ -772,7 +789,7 @@ fn test_body_past_the_limit() {
 	process_pending(mut w, mut c)
 	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
-	r := cl.responses(batch.frames)
+	r := cl.response_summaries(batch.frames)
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
 	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
 	batch.read(mut w, mut c)
@@ -810,7 +827,7 @@ fn test_held_output_is_bounded() {
 		cl.append_repeated_get(mut c.rbuf, i, '/big')
 	}
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	r := cl.response_summaries(parse(take(mut w, mut c)))
 	// h2_max_held: the first body waits on the closed window, the rest are refused
 	assert r[1].status == '200'
 	for id in [u32(3), 5, 7]! {
@@ -862,7 +879,7 @@ fn test_rapid_reset_ends_the_connection() {
 		}
 	}
 	batch.feed_all(mut w, mut c, b)
-	r := cl.responses(batch.frames)
+	r := cl.response_summaries(batch.frames)
 	assert !c.close_after && r.len == 6 * h2_cancels
 }
 
@@ -902,7 +919,7 @@ fn test_one_read_is_answered_a_batch_at_a_time() {
 		w.process(mut c)
 	}
 	take_into(mut w, mut c, mut out)
-	r := cl.responses(parse(out))
+	r := cl.response_summaries(parse(out))
 	for i in 0 .. 8 {
 		assert r[u32(2 * i + 1)].status == '200'
 	}
@@ -923,7 +940,7 @@ fn test_frames_after_our_reset_are_ignored() {
 	process_pending(mut w, mut c)
 	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
-	r := cl.responses(batch.frames)
+	r := cl.response_summaries(batch.frames)
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, []u8{len: 50})
 	append_frame(mut c.rbuf, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
@@ -946,7 +963,7 @@ fn test_unsendable_status() {
 	cl.append_get(mut c.rbuf, 3, '/status/1000')
 	cl.append_get(mut c.rbuf, 5, '/status/204')
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	r := cl.response_summaries(parse(take(mut w, mut c)))
 	assert r[1].reset == http2.err_internal && r[3].reset == http2.err_internal
 	assert r[5].status == '204' && r[5].ended
 }
@@ -1049,7 +1066,7 @@ fn test_trailers_follow_the_body() {
 	feed_window_update(mut w, mut c, 5, 200000)
 	take_into(mut w, mut c, mut all)
 	fs = parse(all)
-	assert cl.responses(fs)[5].ended
+	assert cl.response_summaries(fs)[5].ended
 	assert fs.filter(it.stream == 5 && it.typ == http2.frame_headers).len == 1
 }
 
@@ -1234,7 +1251,7 @@ fn test_large_header_list_answers_431() {
 		':authority: x', 'x-big: ${'y'.repeat(2000)}']))
 	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
-	r := cl.responses(batch.frames)
+	r := cl.response_summaries(batch.frames)
 	assert r[1].status == '431'
 	// the decoder kept the table in step: the client's next block refers to entries
 	// the refused one added
@@ -1843,7 +1860,7 @@ fn test_bodies_at_once_are_bounded() {
 	// a GET beside them is served, and a reset body makes room for one more
 	cl.feed_get(mut w, mut c, u32(2 * fit + 3), '/baseline2')
 	batch.read(mut w, mut c)
-	assert cl.responses(batch.frames)[u32(2 * fit + 3)].status == '200'
+	assert cl.response_summaries(batch.frames)[u32(2 * fit + 3)].status == '200'
 	feed_reset(mut w, mut c, 1)
 	assert c.h2.bodies == fit - 1
 	cl.append_echo(mut c.rbuf, u32(2 * fit + 5), '')
