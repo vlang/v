@@ -8581,7 +8581,7 @@ fn generated_map_type_name(name_id u32) bool {
 
 fn (g &FlatGen) or_value_temp_matches_array_return(node flat.Node, expected &types.Type) bool {
 	expected0 := if expected is types.Alias { expected.base_type } else { expected }
-	return expected0 is types.Array && node.kind == .ident && node.value.starts_with('__or_val_')
+	return expected0 is types.Array && node.kind == .ident && node.value.starts_with('__Ov_')
 }
 
 // type_can_wrap_as_sum returns type can wrap as sum data for FlatGen.

@@ -26,7 +26,7 @@ fn test_for_in_blank_index_uses_synthetic_c_loop_index() {
 	c_code := os.read_file(bin + '.c') or { panic(err) }
 	assert !c_code.contains('for (; _ < arr.len; _++)'), c_code
 	assert !c_code.contains('array_get(arr, _)'), c_code
-	assert c_code.contains('__for_idx_') || c_code.contains('__discard_'), c_code
+	assert c_code.contains('__Fi_') || c_code.contains('__discard_'), c_code
 
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
