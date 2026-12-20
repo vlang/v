@@ -513,52 +513,54 @@ fn test_decoder_generation() {
 	assert d.generation() != g1
 }
 
+// Use the same bounded generator as rand.intn for the small fuzz ranges.
+@[inline]
+fn fuzz_draw(bound int) int {
+	return int(rand.u32n(u32(bound)) or { panic(err) })
+}
+
 // random lists through an Encoder and back, the two tables in step after each block
 fn test_round_trip_fuzz() {
 	mut e := new_encoder(default_table_size)
 	mut d := new_decoder(default_table_size)
+	// Keep both halves of rand.string's alphabet so seeded draws stay identical.
+	lower_letters := 'abcdefghijklmnopqrstuvwxyz'.repeat(2)
 	names := [':status', 'content-type', 'x-a', 'x-b', 'set-cookie', 'date', 'server', 'etag']
 	indexing := [Index.incremental, .without, .never]
 	mut out := []u8{}
-	mut want := []ExpectedField{cap: 12}
+	mut want := [12]ExpectedField{}
 	mut dec := []u8{}
 	mut fs := Fields{}
 	for it in 0 .. fuzz_iters(2000) {
 		if it % 97 == 0 {
-			e.set_limit(rand.intn(default_table_size + 1) or { 0 })
+			e.set_limit(fuzz_draw(default_table_size + 1))
 		}
 		out.clear()
 		e.begin(mut out)
-		want.clear()
-		for _ in 0 .. rand.intn(12) or { 0 } {
-			name := if rand.intn(4) or { 0 } == 0 {
-				rand.string(rand.intn(20) or { 0 } + 1).to_lower()
+		count := fuzz_draw(want.len)
+		for k in 0 .. count {
+			name := if fuzz_draw(4) == 0 {
+				rand.string_from_set(lower_letters, fuzz_draw(20) + 1)
 			} else {
-				names[rand.intn(names.len) or { 0 }]
+				names[fuzz_draw(names.len)]
 			}
-			value := rand.string(rand.intn(if rand.intn(10) or { 0 } == 0 { 5000 } else { 30 }) or {
-				0
-			})
-			idx := indexing[rand.intn(indexing.len) or { 0 }]
+			limit := if fuzz_draw(10) == 0 { 5000 } else { 30 }
+			value := rand.string(fuzz_draw(limit))
+			idx := indexing[fuzz_draw(indexing.len)]
 			e.field(mut out, name, value, idx)
-			want << ExpectedField{name, value}
+			want[k] = ExpectedField{name, value}
 		}
 		dec.clear()
 		assert d.decode(out, mut dec, mut fs, 1 << 24) == hpack_ok
-		assert fs.n == want.len
-		for k, expected in want {
+		assert fs.n == count
+		for k in 0 .. count {
+			expected := want[k]
 			name, value := field_parts(dec, fs.f[k])
 			assert name == expected.name
 			assert value == expected.value
 		}
 		assert d.t.size == e.t.size && d.t.count == e.t.count && d.t.max == e.t.max
 	}
-}
-
-// Use the same bounded generator as rand.intn for the small mutation ranges.
-@[inline]
-fn mutation_draw(bound int) int {
-	return int(rand.u32n(u32(bound)) or { panic(err) })
 }
 
 // mutated blocks, raw and Huffman-coded, never upset the decoder
@@ -581,27 +583,27 @@ fn test_mutation_fuzz() {
 	for it in 0 .. fuzz_iters(20000) {
 		b.clear()
 		b << seeds[it % seeds.len]
-		for _ in 0 .. 1 + mutation_draw(4) {
-			match mutation_draw(3) {
+		for _ in 0 .. 1 + fuzz_draw(4) {
+			match fuzz_draw(3) {
 				0 {
 					if b.len > 0 {
-						pos := mutation_draw(b.len)
-						b[pos] = u8(mutation_draw(256))
+						pos := fuzz_draw(b.len)
+						b[pos] = u8(fuzz_draw(256))
 					}
 				}
 				1 {
 					if b.len > 0 {
-						b.trim(mutation_draw(b.len))
+						b.trim(fuzz_draw(b.len))
 					}
 				}
 				else {
-					pos := mutation_draw(b.len + 1)
-					b.insert(pos, u8(mutation_draw(256)))
+					pos := fuzz_draw(b.len + 1)
+					b.insert(pos, u8(fuzz_draw(256)))
 				}
 			}
 		}
 		// Start each block with an empty table and the same cap as new_decoder.
-		size := 256 + mutation_draw(default_table_size)
+		size := 256 + fuzz_draw(default_table_size)
 		d.limit = if size < default_table_size { size } else { default_table_size }
 		d.reset()
 		out.clear()
