@@ -348,7 +348,7 @@ fn test_f32_notation_cutoffs() {
 fn test_float_notation_preserves_round_trip_and_special_values() {
 	for value in [math.nextafter(1e-6, 0), 1e-6, math.nextafter(1e-6, 1), math.nextafter(1e21, 0),
 		1e21, math.nextafter(1e21, math.inf(1)), math.f64_from_bits(1),
-		math.f64_from_bits(0x7fefffffffffffff)] {
+		math.f64_from_bits(0x7fefffffffffffff)]! {
 		text := encode(value)
 		assert math.f64_bits(decode[f64](text)!) == math.f64_bits(value)
 	}
@@ -468,7 +468,7 @@ fn assert_standard_parser_depth_error(text string, character int) {
 	}
 }
 
-const over_limit_array = '['.repeat(max_nesting_depth + 1) + ']'.repeat(max_nesting_depth + 1)
+const over_limit_array = strutil.repeat(`[`, max_nesting_depth + 1) + strutil.repeat(`]`, max_nesting_depth + 1)
 
 fn test_nesting_at_max_nesting_depth_still_parses() {
 	arr := '['.repeat(max_nesting_depth) + ']'.repeat(max_nesting_depth)
@@ -481,7 +481,7 @@ fn test_nesting_at_max_nesting_depth_still_parses() {
 fn test_nesting_over_max_nesting_depth_errors_instead_of_crashing() {
 	assert_standard_parser_depth_error(over_limit_array, max_nesting_depth + 1)
 
-	obj_bad := '{"a":'.repeat(max_nesting_depth + 1) + '0' + '}'.repeat(max_nesting_depth + 1)
+	obj_bad := '{"a":'.repeat(max_nesting_depth + 1) + '0' + strutil.repeat(`}`, max_nesting_depth + 1)
 	if _ := decode[int](obj_bad, DecoderOptions{}) {
 		assert false
 	} else {
@@ -527,7 +527,7 @@ fn test_mixed_array_and_object_nesting_at_both_boundaries() {
 // the counter between siblings, or every sibling after the first would be
 // rejected. Each of the three reaches exactly max_nesting_depth.
 fn test_sibling_containers_do_not_accumulate_depth() {
-	sub := '['.repeat(max_nesting_depth - 1) + '0' + ']'.repeat(max_nesting_depth - 1)
+	sub := strutil.repeat(`[`, max_nesting_depth - 1) + '0' + strutil.repeat(`]`, max_nesting_depth - 1)
 	assert_parser_accepts_typed_input('[${sub},${sub},${sub}]')
 }
 
@@ -548,11 +548,11 @@ fn test_decode_reuse_recovers_after_a_depth_error() {
 }
 
 fn nested_any_array(levels int) string {
-	return '['.repeat(levels) + '0' + ']'.repeat(levels)
+	return strutil.repeat(`[`, levels) + '0' + strutil.repeat(`]`, levels)
 }
 
 fn nested_any_object(levels int) string {
-	return '{"key":'.repeat(levels) + '0' + '}'.repeat(levels)
+	return '{"key":'.repeat(levels) + '0' + strutil.repeat(`}`, levels)
 }
 
 const over_any_limit_array = nested_any_array(max_any_nesting_depth + 1)
@@ -775,9 +775,10 @@ fn test_encoded_output_survives_builder_release_and_reuse() {
 	item := 'text\n世界'.repeat(1024)
 	values := [item, item, item]
 	first := encode(values)
-	second := encode(['other'.repeat(8192)])
+	other := ['other'.repeat(8192)]
+	second := encode(other)
 	assert decode[[]string](first)! == values
-	assert decode[[]string](second)! == ['other'.repeat(8192)]
+	assert decode[[]string](second)! == other
 }
 
 fn test_integer_encoding_preserves_signed_and_unsigned_limits() {
@@ -1057,8 +1058,9 @@ const exact_bound_inputs = ['1', '"text"', 'null', '[1]', '[1, 2, 3]', '{"a": 1}
 
 fn test_value_count_bound_is_exact_without_empty_containers() {
 	for json in exact_bound_inputs {
-		decoder := checked_decoder(json, value_count_bound(json))!
-		assert decoder.values_info.len == value_count_bound(json), json
+		bound := value_count_bound(json)
+		decoder := checked_decoder(json, bound)!
+		assert decoder.values_info.len == bound, json
 	}
 }
 
@@ -1068,8 +1070,9 @@ const short_json_with_separators = ['"a,b:c[d{e"', '{"k,:[{": ",:[{"}', r'["\"",
 fn test_value_count_bound_counts_separators_in_strings_of_short_json() {
 	for json in short_json_with_separators {
 		assert json.len < skip_strings_min_json_len
-		decoder := checked_decoder(json, value_count_bound(json))!
-		assert decoder.values_info.len <= value_count_bound(json), json
+		bound := value_count_bound(json)
+		decoder := checked_decoder(json, bound)!
+		assert decoder.values_info.len <= bound, json
 	}
 }
 
@@ -1109,16 +1112,23 @@ fn test_json_string_end() {
 	assert json_string_end('"0123456789abcdef0123456789"x', 1) == 27
 	// A `"`, an escape sequence and the end of the JSON, at every position of the 8
 	// bytes that are skipped at a time.
-	for len in 0 .. 40 {
-		plain := 'x'.repeat(len)
-		closed := '"' + plain + '", 1'
+	mut prefixes := [40]string{}
+	mut suffixes := [40]string{}
+	for len in 0 .. prefixes.len {
+		plain := strutil.repeat(`x`, len)
+		prefixes[len] = '"' + plain
+		suffixes[len] = plain + '", "next"'
+		closed := prefixes[len] + '", 1'
 		assert json_string_end(closed, 1) == len + 1, closed
-		assert json_string_end(closed[..len + 1], 1) == len + 1, 'not closed, len: ${len}'
-		for pos in 0 .. len {
-			for special in string_end_specials {
-				json := '"' + plain[..pos] + special + plain[pos..] + '", "next"'
+		assert json_string_end(prefixes[len], 1) == len + 1, 'not closed, len: ${len}'
+	}
+	// The truncated input depends only on the position and escape, not the suffix.
+	for pos in 0 .. prefixes.len - 1 {
+		for special in string_end_specials {
+			truncated := prefixes[pos] + special
+			for len in pos + 1 .. prefixes.len {
+				json := truncated + suffixes[len - pos]
 				assert json_string_end(json, 1) == naive_json_string_end(json, 1), json
-				truncated := json[..1 + pos + special.len]
 				assert json_string_end(truncated, 1) == naive_json_string_end(truncated, 1), truncated
 			}
 		}
@@ -1153,8 +1163,9 @@ fn test_value_count_bound_counts_a_value_too_many_for_an_empty_container() {
 	// An empty array or object is the only JSON for which the bound is higher than the
 	// number of values.
 	for json in empty_container_inputs {
-		decoder := checked_decoder(json, value_count_bound(json))!
-		assert decoder.values_info.len < value_count_bound(json), json
+		bound := value_count_bound(json)
+		decoder := checked_decoder(json, bound)!
+		assert decoder.values_info.len < bound, json
 		assert decoder.values_info.len > 0, json
 	}
 }

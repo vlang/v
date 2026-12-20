@@ -129,8 +129,9 @@ and `max_length` values are unsigned 64-bit integers so large MySQL column width
 
 Sharing one `mysql.DB` across threads now serializes connection-level queries safely.
 
-For concurrent servers, prefer `mysql.new_connection_pool(...)` so requests do not share the same
-session and transaction state on one connection.
+For concurrent servers, prefer the shared pool from `db.open_pooled(...)` (or `db.new_db(...)`
+with a custom `db.DriverFactory`) so requests do not share the same session and transaction
+state on one connection. `mysql.ConnectionPool` is deprecated.
 
 ## Bulk loading with `LOAD DATA LOCAL INFILE`
 

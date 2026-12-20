@@ -7,6 +7,15 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 	g.in_induction = true
 	defer { g.in_induction = saved }
 	parts := g.a.children_of(node)
+	if parts.len >= 3 && node.value in ['', 'c_style'] && (node.value == 'c_style'
+		|| g.a.node(parts[0]).kind != .empty
+		|| g.a.node(parts[1]).kind == .empty || g.a.node(parts[2]).kind != .empty) {
+		// `for {}` and `for init; condition; post {}` without invariants are
+		// expanded like a conditional loop.
+		g.in_induction = saved
+		g.c_style_loop(node, parts, mut state)!
+		return
+	}
 	if parts.len < 4 || node.value != '' || g.a.node(parts[0]).kind != .empty
 		|| g.a.node(parts[1]).kind == .empty || g.a.node(parts[2]).kind != .empty
 		|| g.contains_value_branch(parts[1]) {
@@ -48,10 +57,10 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		}
 		if value.typ == .record {
 			mut fields := value.fields.clone()
-			for key, field in g.structs[value.record_name] {
-				if field.typ == .opaque { continue }
-				if writes[name] || writes['${name}.${key}'] {
-					fields[key] = g.fresh_scalar('loop ${name}.${key}', field.typ).term
+			for leaf in g.record_leaves(value.record_name, '', 0) {
+				top := leaf.key.all_before('.')
+				if writes[name] || writes['${name}.${top}'] {
+					g.store_fresh_leaf(mut fields, leaf, 'loop ${name}.${leaf.key}')
 				}
 			}
 			state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
@@ -64,6 +73,8 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 			state.bindings[name] = Binding{ is_mut: true, value: g.fresh_scalar('loop ${name}', value.typ) }
 		}
 	}
+	// The head stands for any iteration, after any writes of the body.
+	g.memory_epoch++
 	g.loop_conditions(invariants, 'assume', mut state)!
 	guard := g.expression(parts[1], mut state)!
 	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }
@@ -110,7 +121,13 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 	if node.kind == .index_assign && node.children_count == 2 {
 		index := g.a.child_node(node, 0)
 		if index.kind == .index && index.children_count == 2 {
-			writes['${g.a.child_node(index, 0).value}[]'] = true
+			owner := g.a.child_node(index, 0)
+			if owner.kind == .selector && owner.children_count == 1 {
+				// An element of a struct's array field changes that field.
+				writes['${g.a.child_node(owner, 0).value}.${owner.value}'] = true
+			} else {
+				writes['${owner.value}[]'] = true
+			}
 		}
 	}
 	if node.kind == .expr_stmt && node.children_count == 1 {
@@ -123,6 +140,17 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 			} else {
 				writes[target.value] = true
 			}
+		}
+	}
+	if node.kind == .call && node.children_count > 0 {
+		// `mut` arguments and method receivers can be changed by the callee.
+		callee := g.a.child_node(node, 0)
+		if callee.kind == .selector && callee.children_count == 1 {
+			writes[g.a.child_node(callee, 0).value] = true
+		}
+		for child in g.a.children_of(node)[1..] {
+			argument := g.a.node(child)
+			if argument.is_mut { writes[argument.value] = true }
 		}
 	}
 	if node.kind == .asm_stmt {

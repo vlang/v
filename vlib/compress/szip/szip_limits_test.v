@@ -2,6 +2,13 @@ import compress.szip
 import os
 import time
 
+const hello_payload = literal_bytes('hello')
+
+fn literal_bytes(text string) []u8 {
+	// These fixtures only borrow static literals. write_entry copies the bytes.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 const limits_fixture_root = os.join_path(os.vtmp_dir(), 'szip_limits_${os.getpid()}_fixtures')
 
 fn testsuite_begin() {
@@ -50,7 +57,7 @@ fn bomb_archive() string {
 	path := bomb_path
 	if !os.exists(path) {
 		write_archive(path, .default_compression, {
-			'readme.txt': 'hello'.bytes()
+			'readme.txt': hello_payload
 			'zeros.bin':  []u8{len: 4 << 20}
 		})
 	}
@@ -62,7 +69,7 @@ fn test_a_bomb_does_not_stop_the_other_entries_from_being_read() {
 	// Opening reads only the central directory, whatever the entries expand to.
 	mut z := szip.open(path, .no_compression, .read_only)!
 	defer { z.close() }
-	assert read_named(mut z, 'readme.txt')!.bytestr() == 'hello'
+	assert read_named(mut z, 'readme.txt')! == hello_payload
 	read_named(mut z, 'zeros.bin') or {
 		assert err is szip.LimitExceeded
 		assert err.msg().contains('max_ratio')
@@ -84,7 +91,7 @@ fn test_an_entry_larger_than_its_header_says_is_rejected_while_decompressing() {
 	path := os.join_path(limits_fixture_root, 'liar.zip')
 	mut w := szip.open(path, .default_compression, .write)!
 	w.open_entry('data.txt')!
-	w.write_entry('abc'.bytes().repeat(100_000))!
+	w.write_entry(literal_bytes('abc').repeat(100_000))!
 	w.close_entry()
 	w.close()
 	mut bytes := os.read_bytes(path)!
@@ -138,10 +145,7 @@ fn finish_archive(mut z szip.Zip) {
 }
 
 fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
-	line := 'chunked contents\n'.bytes()
-	data := line.repeat(20_000)
-	// The repeated fixture owns its buffer.
-	unsafe { line.free() }
+	data := literal_bytes('chunked contents\n').repeat(20_000)
 	defer {
 		// Both write paths and the read-back check share this owned input.
 		unsafe { data.free() }

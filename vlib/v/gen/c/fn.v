@@ -2883,6 +2883,16 @@ fn (g &FlatGen) fn_decl_noreturn_prefix(node_id flat.NodeId) string {
 	return ''
 }
 
+// Earlier callers and users of cached modules see only the prototype.
+// For a live function the public name belongs to a generated dispatch
+// wrapper. The attribute belongs to its separately named implementation.
+fn (mut g FlatGen) write_forward_noreturn(id flat.NodeId, module_name string) {
+	prefix := g.fn_decl_noreturn_prefix(id)
+	if prefix != '' && !g.is_live_function(id, module_name) {
+		g.write(prefix)
+	}
+}
+
 // A `@[naked]` (or the older `@[_naked]`) body is the whole function: the
 // compiler must not wrap it in a prologue and epilogue, or the hand-written
 // `ret` returns through a frame it never set up. Keep it separate from
@@ -6061,6 +6071,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.ownership_loop_control_index = 0
 	g.ownership_loop_iteration_index = 0
 	g.ownership_scope_index = 0
+	g.comptime_for_iteration_depth = 0
 	g.cur_return_drops.clear()
 	g.loop_depth = 0
 	g.loop_label_depths.clear()
@@ -6552,9 +6563,12 @@ fn (mut g FlatGen) export_wrapper_call_args(node flat.Node, module_name string) 
 				abi_ct := g.c_extern_interop_type_name(abi_type) or {
 					g.c_extern_param_c_type(abi_type)
 				}
-				// Do not cast away a real pointee ABI mismatch, such as C int*
-				// versus V int* on a target where the latter stores 64-bit values.
-				if ct == abi_ct { args[index] = '(${ct})${args[index]}' }
+				// A V voidptr also accepts typed object pointers, as in the
+				// bare strlen wrapper. Keep mismatched typed pointees visible
+				// to the C compiler, such as C int* versus V i64*.
+				if ct == abi_ct || (ct == 'void*' && abi_ct.ends_with('*')) {
+					args[index] = '(${ct})${args[index]}'
+				}
 			}
 		}
 		index++
@@ -8323,16 +8337,16 @@ fn (mut g FlatGen) gen_traced_call(id flat.NodeId, trace_name string) bool {
 	trace_global := g.cname('${hook_module}.g_trace')
 	before_hook := g.cname('${hook_module}.before_call_hook')
 	after_hook := g.cname('${hook_module}.after_call_hook')
-	g.write('({ if (!${trace_global}.in_hook) { ${before_hook}(_str_${trace_sid}); } ')
+	g.write('({ if (!${trace_global}.in_hook) { ${before_hook}(_s${trace_sid}); } ')
 	if ret_type is types.Void {
 		g.write('${call_expr}; ')
-		g.write('if (!${trace_global}.in_hook) { ${after_hook}(_str_${trace_sid}); } })')
+		g.write('if (!${trace_global}.in_hook) { ${after_hook}(_s${trace_sid}); } })')
 		return true
 	}
 	tmp := g.tmp_count
 	g.tmp_count++
 	g.write('${g.value_c_type(ret_type)} _trace_ret_${tmp} = ${call_expr}; ')
-	g.write('if (!${trace_global}.in_hook) { ${after_hook}(_str_${trace_sid}); } ')
+	g.write('if (!${trace_global}.in_hook) { ${after_hook}(_s${trace_sid}); } ')
 	g.write('_trace_ret_${tmp}; })')
 	return true
 }
@@ -8772,6 +8786,33 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	}
 	mut fn_node := g.a.child_node(node, 0)
 	callee_name := g.call_target_name(g.a.child(node, 0))
+	if callee_name == '__v3_packed_array_str' && node.children_count == 2 {
+		arg := g.a.child(node, 1)
+		if arr := array_fixed_type(g.usable_expr_type(arg)) {
+			mut visits := []InterfaceStringifyVisit{}
+			if result := g.interface_fixed_array_str_expr(arr, g.expr_to_string(arg), mut visits) {
+				g.write(result)
+				return
+			}
+		}
+	}
+	if fn_node.kind == .ident && node.children_count in [2, 3]
+		&& callee_name.len > 6 && callee_name[0] in [`i`, `u`]
+		&& callee_name[1].is_digit() && callee_name.contains('__') {
+		// Width-specific printers are generated with the carrier types. Their
+		// receivers have no ordinary V method declaration to infer arguments from.
+		if flat.is_custom_integer_name(callee_name.all_before('__'))
+			&& callee_name.all_after('__') in ['str', 'str_base', 'hex', 'bin'] {
+			g.write(callee_name + '(')
+			g.gen_expr(g.a.child(node, 1))
+			if node.children_count == 3 {
+				g.write(', ')
+				g.gen_expr(g.a.child(node, 2))
+			}
+			g.write(')')
+			return
+		}
+	}
 	mut target_name := callee_name
 	checker_resolved_name := g.resolved_call_name(id)
 	mut resolved_target_name := checker_resolved_name or { '' }
@@ -16949,7 +16990,7 @@ fn call_arg_is_generated_storage_pointer_arg(arg_idx int, node flat.Node) bool {
 	if node.kind != .ident {
 		return false
 	}
-	if arg_idx == 1 && node.value.starts_with('__arr_val_') {
+	if arg_idx == 1 && node.value.starts_with('__Av_') {
 		return true
 	}
 	return arg_idx == 2
@@ -16957,7 +16998,7 @@ fn call_arg_is_generated_storage_pointer_arg(arg_idx int, node flat.Node) bool {
 }
 
 fn generated_storage_pointer_arg_name(name string) bool {
-	return name.starts_with('__arr_val_') || name.starts_with('__vararg_')
+	return name.starts_with('__Av_') || name.starts_with('__vararg_')
 		|| name.starts_with('__map_val_')
 		|| name.starts_with('__map_zero_')
 }
@@ -18305,6 +18346,7 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 				g.write(g.exported_symbol_attribute())
 			}
 		}
+		g.write_forward_noreturn(item.node_id, item.module)
 		// Keep the prototype consistent with the definition for firmware
 		// attributes; both are valid on a C declaration.
 		g.write(g.fn_decl_naked_prefix(item.node_id))
@@ -18367,15 +18409,15 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		if !node.is_mut && (node.generic_params().len > 0 || node.value.contains('[')) {
 			continue
 		}
-		c_name := g.fn_c_name_in_module(cur_module, node.value)
-		if g.cache_decl_demand && !g.cache_decl_refs[c_name] {
+		symbol := g.fn_c_name_in_module(cur_module, node.value)
+		if g.cache_decl_demand && !g.cache_decl_refs[symbol] {
 			continue
 		}
 		items << FlatFnGenItem{
 			node_id: flat.NodeId(node_idx)
 			file:    cur_file
 			module:  cur_module
-			c_name:  c_name
+			c_name:  symbol
 		}
 	}
 	items.sort(a.c_name < b.c_name)
@@ -18391,6 +18433,7 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		g.tc.cur_module = item.module
 		ret_type := g.fn_node_return_type(node, item.module)
 		object_export_linkage := g.begin_object_export_linkage(qfn)
+		g.write_forward_noreturn(item.node_id, item.module)
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
 		g.write(g.fn_node_callconv_prefix(node))

@@ -361,8 +361,8 @@ fn test_explicit_files_cannot_bypass_host_source_selection() ! {
 		assert false, 'explicit file escaped host source selection: ${name}'
 	}
 	project := load_verification_project([directory])!
-	assert project.sources.len == 1
-	assert project.sources[0].file == valid
+	assert project.inputs().len == 1
+	assert project.inputs()[0].file == valid
 }
 
 fn test_project_checker_uses_loaded_bytes_for_roots_and_reachable_imports() ! {
@@ -376,7 +376,7 @@ fn test_project_checker_uses_loaded_bytes_for_roots_and_reachable_imports() ! {
 	os.write_file(client, 'module client\nimport helpers\npub fn identity(value int) int { return helpers.identity(value) }')!
 	os.write_file(helper, 'module helpers\npub fn identity(value int) int { return value }')!
 	project := load_verification_project([directory])!
-	assert project.sources.len == 2
+	assert project.inputs().len == 2
 	// Changes after discovery must not replace any source bytes sent to the checker.
 	os.write_file(client, 'this is no longer valid V source')!
 	os.write_file(helper, 'neither is this imported file')!

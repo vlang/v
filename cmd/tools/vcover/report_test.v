@@ -3,6 +3,7 @@ module main
 import json2
 import os
 import rand
+import v.cmdexec
 
 fn test_function_hits_keep_metadata_identity_and_merge_in_json() ! {
 	root := os.join_path(os.vtmp_dir(), 'vcover-report-${rand.ulid()}')
@@ -126,7 +127,10 @@ fn test_generated_calls_compile_for_void_multiline_and_complex_signatures() ! {
 	assert !generated.contains('unknown([]Unknown{})')
 	assert ctx.write_tests_for_file(file, functions)! == 0
 	assert os.read_file(test_path)! == generated
-	compiled := os.exec([@VEXE, '-nocache', '-silent', 'test', test_path])
+	// Run the single generated file directly, independent of the outer test filter.
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-silent', test_path], '', {
+		'VTEST_ONLY_FN': ''
+	})
 	assert compiled.exit_code == 0, compiled.output
 }
 

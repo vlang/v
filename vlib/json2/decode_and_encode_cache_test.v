@@ -50,29 +50,51 @@ fn test_cached_keys_preserve_omission_and_append_buffer_ownership() {
 	assert retained.bytestr() == '!{"id":7,"body":"hello"}'
 }
 
+struct KeyEncoderPair {
+mut:
+	cached    Encoder
+	reference Encoder
+}
+
+fn reset_key_encoder(mut encoder Encoder) {
+	encoder.output.clear()
+	encoder.level = 0
+	encoder.prefix = ''
+}
+
 fn test_cached_keys_match_uncached_encoding_for_every_byte_and_layout() {
-	for offset in [0, 1, 7, 8, 15, 16, 31] {
+	mut pairs := []KeyEncoderPair{cap: 6}
+	for escape_unicode in [false, true]! {
+		for layout in 0 .. 3 {
+			options := EncoderOptions{
+				escape_unicode: escape_unicode
+				prettify:       layout > 0
+				legacy_layout:  layout == 2
+				indent_string:  '--'
+				newline_string: '\r\n'
+			}
+			pairs << KeyEncoderPair{
+				cached:    Encoder{ EncoderOptions: options, output: []u8{cap: 32} }
+				reference: Encoder{ EncoderOptions: options, output: []u8{cap: 32} }
+			}
+		}
+	}
+	attrs := []VAttribute{}
+	for offset in [0, 1, 7, 8, 15, 16, 31]! {
+		mut bytes := ('a'.repeat(offset) + 'xtail').bytes()
 		for b in 0 .. 256 {
-			key := 'a'.repeat(offset) + [u8(b)].bytestr() + 'tail'
-			info := encoder_field_info(key, [])
-			for escape_unicode in [false, true] {
-				for layout in 0 .. 3 {
-					options := EncoderOptions{
-						escape_unicode: escape_unicode
-						prettify:       layout > 0
-						legacy_layout:  layout == 2
-						indent_string:  '--'
-						newline_string: '\r\n'
-					}
-					for first in [false, true] {
-						mut cached := Encoder{ EncoderOptions: options, output: []u8{cap: 32} }
-						mut reference := Encoder{ EncoderOptions: options, output: []u8{cap: 32} }
-						assert cached.encode_cached_struct_key(first, info) == reference.encode_object_key(first,
-							key)
-						assert cached.output == reference.output, 'offset ${offset}, byte ${b}'
-						assert cached.level == reference.level
-						assert cached.prefix == reference.prefix
-					}
+			bytes[offset] = u8(b)
+			key := bytes.bytestr()
+			info := encoder_field_info(key, attrs)
+			for mut pair in pairs {
+				for first in [false, true]! {
+					reset_key_encoder(mut pair.cached)
+					reset_key_encoder(mut pair.reference)
+					assert pair.cached.encode_cached_struct_key(first, info) == pair.reference.encode_object_key(first,
+						key)
+					assert pair.cached.output == pair.reference.output, 'offset ${offset}, byte ${b}'
+					assert pair.cached.level == pair.reference.level
+					assert pair.cached.prefix == pair.reference.prefix
 				}
 			}
 		}

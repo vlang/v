@@ -116,9 +116,16 @@ $if !skip_fastc ? {
 
 			// Native inputs rule out executable caching; the payload object names none of them.
 			jobs := v_fastc_native_compile_jobs(prefs, parallel_cc)
-			return compile_v_fastc_source(pieces, generation.units, bin_file, prefs, [], program_flags, [], program_link, sdk, is_debug, generation.uses_threads, false, payload_cache_enabled, jobs, mut prestarted, mut validation)
+			// The units' objects can be kept: the program dependencies are every header
+			// the units include, and their content identifies the objects with the text.
+			unit_headers := if payload_cache_enabled {
+				v_fastc_headers_identity(program_deps)
+			} else {
+				''
+			}
+			return compile_v_fastc_source(pieces, generation.units, bin_file, prefs, [], program_flags, [], program_link, sdk, is_debug, generation.uses_threads, false, payload_cache_enabled, unit_headers, jobs, mut prestarted, mut validation)
 		}
-		return compile_v_fastc_source(generation.c_pieces, generation.units, bin_file, prefs, environment_flags, generation.c_flags, user_flags, link_flags, sdk, is_debug, generation.uses_threads, cache_enabled, payload_cache_enabled, fastc.fastc_tcc_job_count(prefs), mut prestarted, mut validation)
+		return compile_v_fastc_source(generation.c_pieces, generation.units, bin_file, prefs, environment_flags, generation.c_flags, user_flags, link_flags, sdk, is_debug, generation.uses_threads, cache_enabled, payload_cache_enabled, '', fastc.fastc_tcc_job_count(prefs), mut prestarted, mut validation)
 	}
 
 	// V3FastcNativeValidation hashes the inputs of reused native manifests beside
@@ -890,6 +897,38 @@ $if !skip_fastc ? {
 		mut valid := true
 		for worker in pending { if !worker.wait() { valid = false } }
 		return valid
+	}
+
+	// v_fastc_headers_identity names the content of every header in `headers`, or returns
+	// an empty string when one of them cannot be read.
+	fn v_fastc_headers_identity(headers []string) string {
+		mut workers := []thread string{}
+		jobs := if headers.len < 64 { 1 } else { 8 }
+		for i in 0 .. jobs {
+			workers << spawn v_fastc_headers_identity_chunk(headers[headers.len * i / jobs..headers.len * (i + 1) / jobs])
+		}
+		mut identity := strings.new_builder(headers.len * 96)
+		for worker in workers {
+			chunk := worker.wait()
+			if chunk == '' && headers.len > 0 {
+				return ''
+			}
+			identity.write_string(chunk)
+		}
+		return identity.str()
+	}
+
+	fn v_fastc_headers_identity_chunk(headers []string) string {
+		mut identity := strings.new_builder(headers.len * 96 + 1)
+		identity.write_u8(`\n`)
+		for header in headers {
+			signature := v_fastc_native_read_signature(header)
+			if signature == '' {
+				return ''
+			}
+			identity.writeln('${header}\t${signature}')
+		}
+		return identity.str()
 	}
 
 	fn v_fastc_native_dependencies_match(dependencies []string, signatures []string, reported []string) bool {

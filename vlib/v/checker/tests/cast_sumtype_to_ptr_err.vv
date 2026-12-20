@@ -1,0 +1,17 @@
+module main
+
+type Expr = IfExpr | Lit
+
+struct IfExpr {
+	cond int
+}
+
+struct Lit {
+	v int
+}
+
+fn main() {
+	e := Expr(IfExpr{1})
+	p := &Expr(e)
+	println(p)
+}

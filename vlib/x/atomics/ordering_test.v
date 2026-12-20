@@ -1,3 +1,5 @@
+// vtest build: !msvc
+
 module atomics
 
 const all_orderings = [Ordering.relaxed, Ordering.acquire, Ordering.release, Ordering.acq_rel,

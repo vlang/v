@@ -15,8 +15,8 @@ const synctest_start = u64(946_684_800)
 
 const canonical = 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6'
 
-const u1 = UUID([u8(0xf8), 0x1d, 0x4f, 0xae, 0x7d, 0xec, 0x11, 0xd0, 0xa7, 0x65, 0x00, 0xa0, 0xc9,
-	0x1e, 0x6b, 0xf6]!)
+const sample_uuid = UUID([u8(0xf8), 0x1d, 0x4f, 0xae, 0x7d, 0xec, 0x11, 0xd0, 0xa7, 0x65, 0x00,
+	0xa0, 0xc9, 0x1e, 0x6b, 0xf6]!)
 
 __global (
 	fake_secs  u64
@@ -104,9 +104,9 @@ fn test_new_v7_collision() {
 }
 
 fn test_encode() {
-	assert u1.str() == canonical
-	assert '${u1}' == canonical
-	assert 'urn:uuid:${u1}' == 'urn:uuid:' + canonical
+	assert sample_uuid.str() == canonical
+	assert '${sample_uuid}' == canonical
+	assert 'urn:uuid:${sample_uuid}' == 'urn:uuid:' + canonical
 }
 
 fn test_parse_success() {
@@ -118,9 +118,9 @@ fn test_parse_success() {
 		'f81d4fae7dec11d0a76500a0c91e6bf6',
 		'{f81d4fae-7dec-11d0-a765-00a0c91e6bf6}',
 		'urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6',
-	] {
+	]! {
 		u := parse(s) or { panic('parse(${s}): ${err}') }
-		assert u == u1, 'parse(${s}) = ${u.str()}'
+		assert u == sample_uuid, 'parse(${s}) = ${u.str()}'
 	}
 }
 
@@ -147,7 +147,7 @@ fn test_parse_errors() {
 		'{00000000000000000000000000000000}',
 		'{urn:uuid:00000000-0000-0000-0000-000000000000}',
 		'urn:uuid:00000000000000000000000000000000',
-	] {
+	]! {
 		mut message := ''
 		u := parse(s) or {
 			message = err.msg()
@@ -158,7 +158,7 @@ fn test_parse_errors() {
 }
 
 fn test_compare() {
-	uuids := [nil_uuid, u1, max_uuid]
+	uuids := [nil_uuid, sample_uuid, max_uuid]
 	for i in 0 .. uuids.len {
 		u := uuids[i]
 		assert u.compare(u) == 0, u.str()
@@ -173,11 +173,11 @@ fn test_compare() {
 
 fn test_map_key() {
 	mut seen := map[UUID]int{}
-	seen[u1] = 1
+	seen[sample_uuid] = 1
 	seen[nil_uuid] = 2
 	seen[parse(canonical)!] += 10
 	assert seen.len == 2
-	assert seen[u1] == 11
+	assert seen[sample_uuid] == 11
 	assert seen[nil_uuid] == 2
 }
 
@@ -187,7 +187,7 @@ fn test_example_parse() {
 		'{f81d4fae-7dec-11d0-a765-00a0c91e6bf6}',
 		'urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6',
 		'f81d4fae7dec11d0a76500a0c91e6bf6',
-	] {
+	]! {
 		assert parse(s)!.str() == canonical
 	}
 }
@@ -213,15 +213,26 @@ fn test_example_compare() {
 }
 
 fn test_parse_checks_every_hex_position_and_byte() {
-	for position in 0 .. 32 {
+	compact := canonical.replace('-', '')
+	urn_prefix := 'urn:uuid:'
+	mut position := 0
+	for i, digit in canonical {
+		if digit == `-` { continue }
+		// Only the selected digit changes across the 256 cases for each format.
+		mut raw := compact.bytes()
+		mut dashed := canonical.bytes()
+		mut braced := '{${canonical}}'.bytes()
+		mut urn := (urn_prefix + canonical).bytes()
 		for byte in 0 .. 256 {
-			mut bytes := 'f81d4fae7dec11d0a76500a0c91e6bf6'.bytes()
-			bytes[position] = u8(byte)
-			raw := bytes.bytestr()
-			dashed := raw[..8] + '-' + raw[8..12] + '-' + raw[12..16] + '-' + raw[16..20] + '-' + raw[20..]
+			raw[position] = u8(byte)
+			dashed[i] = u8(byte)
+			braced[i + 1] = u8(byte)
+			urn[i + urn_prefix.len] = u8(byte)
 			valid := (byte >= `0` && byte <= `9`) || (byte >= `a` && byte <= `f`)
 				|| (byte >= `A` && byte <= `F`)
-			for text in [raw, dashed, '{${dashed}}', 'urn:uuid:${dashed}'] {
+			raw_text := raw.bytestr()
+			expected := if valid { raw_text.to_lower() } else { '' }
+			for text in [raw_text, dashed.bytestr(), braced.bytestr(), urn.bytestr()]! {
 				mut rejected := false
 				u := parse(text) or {
 					rejected = true
@@ -229,10 +240,11 @@ fn test_parse_checks_every_hex_position_and_byte() {
 				}
 				assert rejected == !valid, 'position ${position}, byte ${byte}'
 				if valid {
-					assert u.str().replace('-', '') == raw.to_lower()
+					assert u.str().replace('-', '') == expected
 				}
 			}
 		}
+		position++
 	}
 }
 

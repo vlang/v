@@ -40,7 +40,7 @@ fn test_fallible_dependencies_and_skipped_handlers() ! {
 		assert 'maybe' in last.dependencies
 	}
 	for source in [
-		'fn f() ?[]int { return none }',
+		'fn f(code string) !int { return error(code) }',
 		'fn f() !int { return error_with_code("no", 1) }',
 		'fn f() !int { return none }',
 		'fn f() ?int { return error("no") }',
@@ -57,7 +57,9 @@ fn test_fallible_dependencies_and_skipped_handlers() ! {
 	bad := generate_partial('unsupported.v', 'fn fail() !int { return error("bad") }
 		fn f() { assert true; x := fail() or { err.code() }; assert x == 0 }
 		fn caller() { f() }', 64)!
-	assert bad.skipped.len == 2
+	// `caller` makes an abstract call to the skipped `f`.
+	assert bad.skipped.len == 1
+	assert bad.skipped[0].function_name == 'f'
 	assert bad.obligations.len == 0
 }
 

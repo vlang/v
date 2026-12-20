@@ -371,6 +371,12 @@ pub mut:
 	// every 2026-07-28 request, which is what opts that request into log
 	// notifications.
 	log_level string
+	// traceparent, tracestate and baggage are the W3C trace context members a
+	// 2026-07-28 request carries in `_meta` for OpenTelemetry propagation
+	// (SEP-414). Empty values are omitted.
+	traceparent string
+	tracestate  string
+	baggage     string
 	// roots_handler answers a `roots/list` request embedded in a 2026-07-28
 	// MRTR result. It returns the raw JSON of a ListRootsResult.
 	roots_handler ?fn () string
@@ -621,6 +627,17 @@ fn (mut c Client) inject_stateless_meta(request Request) Request {
 	]
 	if c.config.log_level.trim_space() != '' {
 		fields << '"io.modelcontextprotocol/logLevel":${json.encode(c.config.log_level.trim_space())}'
+	}
+	// The trace context keys are the plain W3C names, not prefixed with
+	// `io.modelcontextprotocol/`.
+	if c.config.traceparent.trim_space() != '' {
+		fields << '"traceparent":${json.encode(c.config.traceparent.trim_space())}'
+	}
+	if c.config.tracestate.trim_space() != '' {
+		fields << '"tracestate":${json.encode(c.config.tracestate.trim_space())}'
+	}
+	if c.config.baggage.trim_space() != '' {
+		fields << '"baggage":${json.encode(c.config.baggage.trim_space())}'
 	}
 	return Request{
 		jsonrpc: request.jsonrpc

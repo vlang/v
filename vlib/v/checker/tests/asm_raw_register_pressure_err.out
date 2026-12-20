@@ -1,0 +1,196 @@
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:182:5: notice: condition is always false
+  180 | fn outputs_5_under_if_false() u64 {
+  181 |     mut o := [5]u64{}
+  182 |     if false {
+      |        ~~~~~
+  183 |         asm amd64 raw {
+  184 |             ""
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:6:2: error: this raw assembly block needs 16 general-purpose registers other than `rsp` at once for its outputs and clobbers, but there are only 15
+    4 | fn outputs_16_general() u64 {
+    5 |     mut o := [16]u64{}
+    6 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+    7 |         ""
+    8 |         ; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:18:2: error: this raw assembly block needs 16 general-purpose registers other than `rsp` at once for its outputs and clobbers, but there are only 15
+   16 | fn outputs_14_and_two_clobbers() u64 {
+   17 |     mut o := [14]u64{}
+   18 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+   19 |         ""
+   20 |         ; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:33:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+   31 | fn outputs_5_in_q() u64 {
+   32 |     mut o := [5]u64{}
+   33 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+   34 |         ""
+   35 |         ; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:42:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+   40 | fn outputs_fixed_and_clobbers_in_q() u64 {
+   41 |     mut o := [3]u64{}
+   42 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+   43 |         ""
+   44 |         ; [o0] "=a" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:54:2: error: this raw assembly block needs 8 registers from `rax`, `rbx`, `rcx`, `rdx`, `rsi`, `rdi` and `rbp` at once for its outputs and clobbers, but there are only 7
+   52 | fn outputs_8_in_r() u64 {
+   53 |     mut o := [8]u64{}
+   54 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+   55 |         ""
+   56 |         ; [o0] "=R" (o[0]) [o1] "=R" (o[1]) [o2] "=R" (o[2]) [o3] "=R" (o[3])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:64:2: error: this raw assembly block needs 8 registers from `rax`, `rbx`, `rcx`, `rdx`, `rsi`, `rdi` and `rbp` at once for its outputs and clobbers, but there are only 7
+   62 | fn outputs_mixed_in_r() u64 {
+   63 |     mut o := [7]u64{}
+   64 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+   65 |         ""
+   66 |         ; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:75:2: error: this raw assembly block needs 16 general-purpose registers other than `rsp` at once for its inputs, early-clobber and in-out outputs, and clobbers, but there are only 15
+   73 | 
+   74 | fn inputs_16_distinct_literals() {
+   75 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+   76 |         ""
+   77 |         ;
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:87:2: error: this raw assembly block needs 16 general-purpose registers other than `rsp` at once for its inputs, early-clobber and in-out outputs, and clobbers, but there are only 15
+   85 | fn early_clobbers_and_literals() u64 {
+   86 |     mut o := [8]u64{}
+   87 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+   88 |         ""
+   89 |         ; [o0] "=&r" (o[0]) [o1] "=&r" (o[1]) [o2] "=&r" (o[2]) [o3] "=&r" (o[3])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:99:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its inputs, early-clobber and in-out outputs, and clobbers, but there are only 4
+   97 | fn early_clobbers_fixed_input_and_clobber_in_q(x u64) u64 {
+   98 |     mut o := [3]u64{}
+   99 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  100 |         ""
+  101 |         ; [o0] "=&Q" (o[0]) [o1] "=&Q" (o[1]) [o2] "=&Q" (o[2])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:109:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its inputs, early-clobber and in-out outputs, and clobbers, but there are only 4
+  107 | 
+  108 | fn inputs_5_literals_in_q() {
+  109 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  110 |         ""
+  111 |         ;
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:118:2: error: this raw assembly block needs 16 general-purpose registers other than `rsp` at once for its outputs and clobbers, but there are only 15
+  116 | fn intel_outputs_16_general() u64 {
+  117 |     mut o := [16]u64{}
+  118 |     asm amd64 raw intel {
+      |     ~~~~~~~~~~~~~~~~~~~
+  119 |         ""
+  120 |         ; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:131:2: error: this raw assembly block needs 16 general-purpose registers other than `rsp` at once for its outputs and clobbers, but there are only 15
+  129 | fn outputs_16_without_constraints() u64 {
+  130 |     mut o := [16]u64{}
+  131 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  132 |         ""
+  133 |         ; (o[0]) (o[1]) (o[2]) (o[3]) (o[4]) (o[5]) (o[6]) (o[7])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:141:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its inputs, early-clobber and in-out outputs, and clobbers, but there are only 4
+  139 | // The literals come after a variable input, so each operand reads its own expression.
+  140 | fn inputs_5_literals_in_q_after_a_variable(v u64) {
+  141 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  142 |         ""
+  143 |         ;
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:151:2: error: this raw assembly block needs 8 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+  149 | fn outputs_8_in_q() u64 {
+  150 |     mut o := [8]u64{}
+  151 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  152 |         ""
+  153 |         ; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:162:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+  160 | fn outputs_5_unquoted_in_q() u64 {
+  161 |     mut o := [5]u64{}
+  162 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  163 |         ""
+  164 |         ; [o0] =Q (o[0]) [o1] =Q (o[1]) [o2] =Q (o[2]) [o3] =Q (o[3]) [o4] =Q (o[4])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:172:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+  170 | const in_a_constant = fn () u64 {
+  171 |     mut o := [5]u64{}
+  172 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  173 |         ""
+  174 |         ; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:183:3: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+  181 |     mut o := [5]u64{}
+  182 |     if false {
+  183 |         asm amd64 raw {
+      |         ~~~~~~~~~~~~~
+  184 |             ""
+  185 |             ; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:194:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+  192 | fn outputs_5_never_read() {
+  193 |     mut o := [5]u64{}
+  194 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  195 |         ""
+  196 |         ; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:203:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+  201 | fn outputs_5_never_called() u64 {
+  202 |     mut o := [5]u64{}
+  203 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  204 |         ""
+  205 |         ; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:213:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its inputs, early-clobber and in-out outputs, and clobbers, but there are only 4
+  211 | fn early_in_outs_and_a_fixed_input(x u64) u64 {
+  212 |     mut o := [4]u64{}
+  213 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  214 |         ""
+  215 |         ; [o0] "+&Q" (o[0]) [o1] "+&Q" (o[1]) [o2] "+&Q" (o[2]) [o3] "+&Q" (o[3])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:225:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its inputs, early-clobber and in-out outputs, and clobbers, but there are only 4
+  223 |     mut y := x
+  224 |     mut o := [2]u64{}
+  225 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  226 |         ""
+  227 |         ; [y] "+a" (y) [o0] "=&Q" (o[0]) [o1] "=&Q" (o[1])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:236:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its inputs, early-clobber and in-out outputs, and clobbers, but there are only 4
+  234 | fn fixed_in_out_and_5_literals() u64 {
+  235 |     mut y := u64(100)
+  236 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  237 |         ""
+  238 |         ; [y] "+a" (y)
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:247:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its inputs, early-clobber and in-out outputs, and clobbers, but there are only 4
+  245 | fn inputs_5_literals_in_q_after_memory() u64 {
+  246 |     mut o := [1]u64{}
+  247 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  248 |         ""
+  249 |         ; [o0] "=m" (o[0])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:256:2: error: this raw assembly block needs 16 general-purpose registers other than `rsp` at once for its inputs, early-clobber and in-out outputs, and clobbers, but there are only 15
+  254 | 
+  255 | fn inputs_16_literals_without_constraints() {
+  256 |     asm amd64 raw {
+      |     ~~~~~~~~~~~~~
+  257 |         ""
+  258 |         ;
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:266:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+  264 | fn outputs_5_in_x64_spelling() u64 {
+  265 |     mut o := [5]u64{}
+  266 |     asm x64 raw {
+      |     ~~~~~~~~~~~
+  267 |         ""
+  268 |         ; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:275:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+  273 | fn outputs_5_in_x86_64_spelling() u64 {
+  274 |     mut o := [5]u64{}
+  275 |     asm x86_64 raw {
+      |     ~~~~~~~~~~~~~~
+  276 |         ""
+  277 |         ; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+vlib/v/checker/tests/asm_raw_register_pressure_err.vv:285:2: error: this raw assembly block needs 5 registers from `rax`, `rbx`, `rcx` and `rdx` at once for its outputs and clobbers, but there are only 4
+  283 | fn goto_outputs_and_clobbers_in_q() u64 {
+  284 |     mut o := [3]u64{}
+  285 |     asm goto amd64 raw {
+      |     ~~~~~~~~~~~~~~~~~~
+  286 |         ""
+  287 |         ; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2])

@@ -1,5 +1,7 @@
 module verify
 
+import os
+
 fn test_partial_verification_keeps_unrelated_imports_and_structs() ! {
 	program := generate_partial('mixed.v', 'module mixed
 import os
@@ -15,18 +17,23 @@ fn looping(x int) { for { assert x > 0 } }
 	assert program.skipped[0].function_name == 'looping'
 }
 
-fn test_partial_generation_discards_partial_queries_and_skips_dependents() ! {
+fn test_partial_generation_discards_partial_queries_and_abstracts_dependents() ! {
 	program := generate_partial('dependencies.v', 'fn good() { assert true }
 fn unsupported() { assert false; for {} }
 fn caller() { unsupported(); assert true }
 fn caller_again() { caller(); assert true }
 ', 64)!
-	assert program.functions == 1
-	assert program.obligations.len == 1
-	assert program.obligations[0].function_name == 'good'
-	assert program.skipped.len == 3
-	assert program.skipped[1].reason.contains('unsupported')
-	assert program.skipped[2].reason.contains('caller')
+	// `caller` makes an abstract call to the skipped function; `caller_again`
+	// depends on the checked `caller` as usual.
+	assert program.functions == 3
+	assert program.obligations.len == 3
+	assert !program.obligations.any(it.function_name == 'unsupported')
+	assert program.obligations.filter(it.function_name == 'caller').all(it.dependencies.len == 0)
+	assert program.obligations.filter(it.function_name == 'caller_again').all(it.dependencies == [
+		'caller',
+	])
+	assert program.skipped.len == 1
+	assert program.skipped[0].function_name == 'unsupported'
 }
 
 fn test_partial_generation_does_not_certify_erased_or_conditional_bodies() ! {
@@ -56,9 +63,10 @@ fn test_partial_generation_rejects_recursion_without_losing_other_functions() ! 
 fn b() { a() }
 fn safe() { assert true }
 ', 64)!
-	assert program.functions == 1
+	// One side of the cycle is skipped; the other calls it abstractly.
+	assert program.functions == 2
 	assert program.obligations.len == 1
-	assert program.skipped.len == 2
+	assert program.skipped.len == 1
 }
 
 fn test_project_contracts_cross_files_and_imported_public_functions() ! {
@@ -133,8 +141,22 @@ fn test_requires_generate_a_feasibility_query_before_body_proofs() ! {
 }
 
 fn test_unsupported_declarations_cannot_fall_back_to_builtin_bounds() ! {
+	// A global shadowing a builtin bound is read as a fresh value, never as
+	// the builtin's 255.
+	global := generate_partial('shadowed.v', '__global max_u8 u8\nfn bad() { assert max_u8 == u8(255) }\nfn good() { assert true }', 64)!
+	assert global.skipped.len == 0
+	bad_goals := global.obligations.filter(it.function_name == 'bad'
+		&& it.description.starts_with('assertion'))
+	assert bad_goals.len == 1
+	if solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) {
+		config := SolverConfig{
+			kind:       .z3
+			executable: solver
+			timeout_ms: 5000
+		}
+		assert check(bad_goals[0], config)!.status == .disproved
+	}
 	for source in [
-		'__global max_u8 u8\nfn bad() { assert max_u8 == u8(255) }\nfn good() { assert true }',
 		r'$if custom ? { const max_u8 = u8(0) }
 fn bad() { assert max_u8 == u8(255) }
 fn good() { assert true }',

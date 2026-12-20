@@ -126,6 +126,14 @@ fn test_route_description_preserves_routing_attributes_and_quoted_text() {
 	assert path == '/items'
 	assert host == 'example.com'
 	assert route_description(attrs) == '"quoted"'
+	for text in ['"quoted"', '  padded  ', "r'raw'"] {
+		typed := [VAttribute{
+			name:    'description'
+			arg:     text
+			has_arg: true
+		}]
+		assert route_description(route_attrs_strings(typed)) == text
+	}
 	assert route_description(['description: "A description"']) == 'A description'
 	assert route_description(["description: r'C:\\items'"]) == r'C:\items'
 	assert route_description(['description: ']) == ''

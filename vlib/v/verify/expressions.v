@@ -56,6 +56,19 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if name, target := g.reinterpretation(node, state) {
 				return g.bit_cast(node, name, target, mut state)
 			}
+			if node.op == .amp && child.kind == .struct_init {
+				// `&Foo{...}` is a new object on the heap, not modeled.
+				literal := g.expression(g.a.child(node, 0), mut state)!
+				return Value{
+					typ:       .opaque
+					type_name: if literal.typ == .record {
+						literal.record_name
+					} else {
+						literal.type_name
+					}
+					pointer:   true
+				}
+			}
 			value := g.expression(g.a.child(node, 0), mut state)!
 			if node.op == .mul && value.typ == .reference {
 				return g.dereference(node, value, state)
@@ -123,9 +136,25 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 2 {
 				return g.failure(node, 'unsupported binary expression')
 			}
+			if result := g.opaque_nil_comparison(node, state) { return result }
+			if result := g.c_global_comparison(node, mut state) { return result }
+			pointer := g.pointer_infix(node, mut state)!
+			if pointer.typ != .void { return pointer }
 			if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
+				left_node := g.a.child_node(node, 0)
+				right_node := g.a.child_node(node, 1)
+				if left_node.kind == .enum_val && right_node.kind != .enum_val {
+					// A `.member` has no effects, so the other side can go first.
+					right := g.size_or_value(g.a.child(node, 1), mut state)!
+					left := g.enum_member(left_node, right.enum_name)!
+					return g.binary(node, node.op, left, right, mut state)
+				}
 				left := g.size_or_value(g.a.child(node, 0), mut state)!
-				right := g.size_or_value(g.a.child(node, 1), mut state)!
+				right := if right_node.kind == .enum_val {
+					g.enum_member(right_node, left.enum_name)!
+				} else {
+					g.size_or_value(g.a.child(node, 1), mut state)!
+				}
 				return g.binary(node, node.op, left, right, mut state)
 			}
 			left := g.expression(g.a.child(node, 0), mut state)!
@@ -142,14 +171,31 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return result
 			}
 			right := g.expression(g.a.child(node, 1), mut state)!
-			return g.binary(node, node.op, left, right, mut state)
+			result := g.binary(node, node.op, left, right, mut state)!
+			// `Flag.a | Flag.b` is still a value of the flag enum.
+			if node.op in [.pipe, .amp, .xor] && left.enum_name != ''
+				&& left.enum_name == right.enum_name {
+				return Value{
+					...result
+					enum_name: left.enum_name
+				}
+			}
+			return result
 		}
 		.cast_expr {
 			if node.children_count != 1 { return g.failure(node, 'unsupported cast expression') }
 			view := g.record_type(node, node.value_text())
 			if view in g.interfaces { return g.interface_cast(node, view, mut state) }
+			if g.unmodeled_cast(node) { return g.unmodeled_cast_value(node, mut state) }
 			target := g.scalar(node, node.value_text())!
-			return g.cast(node, g.a.child(node, 0), target, mut state)
+			value := g.cast(node, g.a.child(node, 0), target, mut state)!
+			if condition := g.range_condition(node, node.value_text(), value) {
+				g.safety(node, 'value in ${node.value_text()} range', condition, mut state)
+			}
+			return Value{
+				...value
+				enum_name: g.enum_key(node, node.value_text())
+			}
 		}
 		.call {
 			callee := g.a.child_node(node, 0)
@@ -161,13 +207,24 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		}
 		.if_expr { return g.if_value(node, mut state) }
 		.match_stmt { return g.scalar_match(node, true, mut state) }
-		.selector { return g.selector(node, mut state) }
+		.selector {
+			if value := g.qualified_enum_member(node, state) { return value }
+			if snapshot := g.snapshot(id, state) { return snapshot }
+			if g.is_c_global(id, state) {
+				// `C.stdout` or `C.SIG_IGN`: a C global or macro, not modeled.
+				return Value{
+					typ:       .opaque
+					type_name: g.source_text(node)
+				}
+			}
+			return g.selector(node, mut state)
+		}
 		.struct_init { return g.struct_literal(node, mut state) }
 		.or_expr { return g.handle_outcome(node, mut state) }
 		.map_init { return g.map_literal(node, mut state) }
 		.in_expr { return g.map_contains(node, mut state) }
 		.index { return g.sequence_index(node, mut state) }
-		.array_init { return g.zero_array(node) }
+		.array_init { return g.zero_array(node, mut state) }
 		.array_literal { return g.array_literal(node, false, mut state) }
 		.postfix {
 			if node.op == .not && node.children_count == 1 && g.a.child_node(node, 0).kind == .array_literal {
@@ -176,7 +233,20 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.failure(node, 'unsupported postfix expression')
 		}
 		.string_literal { return g.string_literal(node) }
+		.enum_val { return g.enum_member(node, g.expected_enum) }
+		.string_interp { return g.string_interpolation(node, mut state) }
+		// `none` passed to an option parameter is not modeled.
+		.none_expr { return Value{ typ: .opaque, type_name: 'none' } }
+		// A `nil` pointer can be passed on, like any other unmodeled value.
+		.nil_literal { return Value{ typ: .opaque, type_name: 'voidptr' } }
+		.block {
+			if node.value == 'unsafe' && node.children_count > 0 {
+				return g.unsafe_value(node, mut state)
+			}
+			return g.failure(node, 'unsupported verification expression `block`')
+		}
 		.char_literal { return g.rune_literal(node) }
+		.is_expr { return g.type_check(node, state) }
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
 		}
@@ -262,6 +332,28 @@ fn (g &Generator) integer_literal(node &flat.Node, negative bool) !Value {
 	}
 }
 
+// pointer_infix translates arithmetic and comparisons whose left operand is
+// an unmodeled pointer local or field, as `p + i` or `p == q`. It returns a
+// `void` value for other expressions.
+fn (mut g Generator) pointer_infix(node &flat.Node, mut state State) !Value {
+	skip := Value{
+		typ: .void
+	}
+	if node.op !in [.plus, .minus, .eq, .ne, .lt, .le, .gt, .ge] { return skip }
+	left := g.opaque_operand(g.a.child(node, 0), state) or { return skip }
+	if !left.pointer { return skip }
+	right_id := g.a.child(node, 1)
+	if node.op in [.plus, .minus] {
+		if _ := g.opaque_operand(right_id, state) {
+			return skip
+		}
+		right := g.expression(right_id, mut state)!
+		return g.binary(node, node.op, left, right, mut state)
+	}
+	right := g.opaque_operand(right_id, state) or { g.expression(right_id, mut state)! }
+	return g.binary(node, node.op, left, right, mut state)
+}
+
 fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, mut state State) !Value {
 	mut left := left_value
 	mut right := right_value
@@ -279,6 +371,31 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if left.typ == .text && right.typ == .text {
 		return g.string_operation(node, op, left, right, mut state)
+	}
+	if left.typ == .record && right.typ == .record && left.record_name == right.record_name
+		&& left.interface_name == '' && right.interface_name == '' {
+		return g.operator_overload(node, op, left, mut state)
+	}
+	if left.typ == .opaque {
+		// V only adds an integer to a pointer: `p + i` and `p - i` point
+		// somewhere unmodeled again. Both operands were checked.
+		if op in [.plus, .minus] && right.typ.is_integer() {
+			return Value{
+				typ:       .opaque
+				type_name: left.type_name
+				pointer:   left.pointer
+				pointee:   left.pointee
+			}
+		}
+		if op in [.eq, .ne, .lt, .le, .gt, .ge] && right.typ == .opaque {
+			// Two pointers to scalars compare to an unknown result. Other
+			// values, also references to structs, can run an operator
+			// overload, unseen like an abstract call.
+			if !is_plain_pointer(left) || !is_plain_pointer(right) {
+				g.unseen_effect(node, true, mut state)!
+			}
+			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
 	}
 	if !(left.typ.is_scalar() || left.typ.is_float()) || !(right.typ.is_scalar()
 		|| right.typ.is_float()) {

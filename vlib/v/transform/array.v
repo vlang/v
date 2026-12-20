@@ -4,6 +4,10 @@ import v.flat { NodeId, Node, NodeKind, source_type_id, source_type_name, source
 import v.gen.c.naming { sum_field_name }
 import v.types { unalias_type }
 
+const arr_val_temp_prefix = 'Av'
+const arr_lit_temp_prefix = 'Al'
+const in_lhs_temp_prefix = 'Il'
+
 struct ArrayMapLoopPointerExit {
 	origins     map[string]bool
 	label       string
@@ -61,8 +65,7 @@ fn (mut t Transformer) make_array_storage_call(name string, args []NodeId, array
 		t.mark_fn_used(name)
 		return t.make_call_typed(name, args, array_type)
 	}
-	mut aligned_args := args
-	aligned_args << t.make_type_alignment(elem_type)
+	aligned_args := [...args, t.make_type_alignment(elem_type)]
 	aligned_name := '${name}_aligned'
 	t.mark_fn_used(aligned_name)
 	return t.make_call_typed(aligned_name, aligned_args, array_type)
@@ -812,7 +815,7 @@ fn (mut t Transformer) lower_array_literal_to_runtime(id NodeId, node Node) Node
 	if !is_array_type(array_type) { return id }
 	elem_type := raw_base(array_type)
 	if t.array_literal_can_emit_direct(node) { return id }
-	tmp_name := t.new_temp('arr_lit')
+	tmp_name := t.new_temp(arr_lit_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, t.make_array_new_call(elem_type, t.make_int_literal(0), t.make_int_literal(node.children_count)), array_type)
 	for i in 0 .. node.children_count {
 		elem_id := t.child(node, i)
@@ -821,7 +824,7 @@ fn (mut t Transformer) lower_array_literal_to_runtime(id NodeId, node Node) Node
 			t.append_array_literal_spread(tmp_name, t.first_child(elem), array_type, elem_type)
 			continue
 		}
-		value_name := t.new_temp('arr_val')
+		value_name := t.new_temp(arr_val_temp_prefix)
 		value := t.transform_array_literal_element_isolated(elem_id, elem_type)
 		t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type)
 		call := t.make_call_typed('array_push', [
@@ -1106,7 +1109,7 @@ fn (mut t Transformer) transform_array_literal_for_type(id NodeId, node Node, ta
 		}
 		return t.make_array_literal_typed(values, array_type)
 	}
-	tmp_name := t.new_temp('arr_lit')
+	tmp_name := t.new_temp(arr_lit_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, t.make_array_new_call(elem_type, t.make_int_literal(0), t.make_int_literal(node.children_count)), array_type)
 	for i in 0 .. node.children_count {
 		elem_id := t.child(node, i)
@@ -1115,7 +1118,7 @@ fn (mut t Transformer) transform_array_literal_for_type(id NodeId, node Node, ta
 			t.append_array_literal_spread(tmp_name, t.first_child(elem), array_type, elem_type)
 			continue
 		}
-		value_name := t.new_temp('arr_val')
+		value_name := t.new_temp(arr_val_temp_prefix)
 		value := t.transform_array_literal_element_isolated(elem_id, elem_type)
 		t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type)
 		call := t.make_call_typed('array_push', [
@@ -1446,6 +1449,42 @@ fn (mut t Transformer) finish_bulk_append(operand AppendOperand, rhs NodeId, rhs
 	}
 }
 
+// clear_moved_append_source empties a local whose elements a bulk append moved into
+// the destination. The destination owns them now, so the source must not release
+// them again at scope exit. The checker records the transfer while marking the
+// append; only a plain local can be emptied safely, and the destination must be a
+// different array.
+fn (mut t Transformer) clear_moved_append_source(source_id NodeId, target_id NodeId, rhs_type_id u32, mut result []NodeId) {
+	if isnil(t.tc) {
+		return
+	}
+	source_name := t.tc.ownership_append_moved_source(source_id) or { return }
+	// A field or slice projection leaves the storage that really owns the
+	// elements behind, so emptying the projection would not release them safely.
+	if source_name.contains_any('.[') {
+		return
+	}
+	target := t.node_value(target_id)
+	if target.kind != .ident || target.value == source_name {
+		return
+	}
+	mut source_type := t.var_type(source_name)
+	if source_type == 0 {
+		source_type = rhs_type_id
+	}
+	if is_pointer_type(source_type) || (!is_array_type(source_type)
+		&& !t.is_fixed_array_type(source_type)) {
+		return
+	}
+	if is_array_type(source_type) {
+		free_call := t.make_method_call(t.make_ident_typed(source_name, source_type), 'free', []NodeId{})
+		t.drain_pending(mut result)
+		result << t.make_expr_stmt(free_call)
+	}
+	result << t.make_assign_without_ownership_drop(t.make_ident_typed(source_name, source_type),
+		t.zero_value_for_type(source_type))
+}
+
 fn (mut t Transformer) prepare_insert_element(source NodeId, expr NodeId, elem_type u32) NodeId {
 	value := t.coerce_transformed_expr_to_type(expr, source, elem_type)
 	// `s[a..b]` is a new string (substr allocates), so the array owns it.
@@ -1556,6 +1595,7 @@ fn (mut t Transformer) try_lower_array_append_stmt(id NodeId) ?[]NodeId {
 			t.drain_pending(mut result)
 		}
 		t.append_bulk_call(lhs_addr, rhs, rhs_type, mut result)
+		t.clear_moved_append_source(rhs_id, lhs_id, rhs_type, mut result)
 		if bulk_cleanup_name.len > 0 {
 			base := t.make_ident_typed(bulk_cleanup_name, bulk_cleanup_type)
 			t.append_local_closure_initializer_cleanups_for_value(base, rhs_id, bulk_cleanup_type, mut result)
@@ -1563,7 +1603,7 @@ fn (mut t Transformer) try_lower_array_append_stmt(id NodeId) ?[]NodeId {
 		t.finish_bulk_append(operand, rhs, rhs_type, owned_temp_name, mut result)
 		return result
 	}
-	value_name := t.new_temp('arr_val')
+	value_name := t.new_temp(arr_val_temp_prefix)
 	value_type := t.shared_array_lhs_inner_type(lhs_id) or { elem_type }
 
 	result << t.make_decl_assign_typed(value_name, rhs, value_type)
@@ -1768,10 +1808,11 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node Node, lhs_id N
 	}
 	if push_many {
 		t.append_bulk_call(lhs_addr, rhs, rhs_type, mut result)
+		t.clear_moved_append_source(rhs_id, lhs_id, rhs_type, mut result)
 		t.finish_bulk_append(operand, rhs, rhs_type, owned_temp_name, mut result)
 		return result
 	}
-	value_name := t.new_temp('arr_val')
+	value_name := t.new_temp(arr_val_temp_prefix)
 	result << t.make_decl_assign_typed(value_name, rhs, elem_type)
 	result << t.make_call_stmt('array_push', [lhs_addr, t.make_prefix(.amp, t.make_ident(value_name))])
 	return result
@@ -1932,9 +1973,17 @@ fn (mut t Transformer) array_storage_source_is_mut_param(source_id NodeId) bool 
 			id = t.unwrap_parens(t.first_child(node))
 			continue
 		}
-		if node.kind == .prefix && node.op in [.amp, .mul] && node.children_count == 1 {
-			id = t.unwrap_parens(t.first_child(node))
-			continue
+		if node.kind == .prefix && node.children_count == 1 {
+			if node.op == .amp {
+				id = t.unwrap_parens(t.first_child(node))
+				continue
+			}
+			if node.op == .mul {
+				// An explicit dereference of a `mut` parameter is a view of the caller's
+				// storage: the checker records a clone when the value must be retained,
+				// so the fallback must not acquire it again.
+				return false
+			}
 		}
 		if node.kind != .ident || !t.mut_param_values[node.value]
 			|| t.pointer_value_rvalues[node.value] {
@@ -2021,6 +2070,22 @@ fn (mut t Transformer) mark_owned_array_storage_value(value NodeId, typ_id u32) 
 	return owned
 }
 
+// owned_storage_option_payload_type returns the type C stores in the `value`
+// field of an option/result wrapper. An option whose base is an alias of
+// another option shares the inner option's C representation, so those alias
+// layers collapse before the payload is read.
+fn (t &Transformer) owned_storage_option_payload_type(typ_id u32) u32 {
+	mut payload := t.comptime_normalize_type_alias_chain(t.optional_base_type(typ_id))
+	if has_shape(typ_id, .option_type) {
+		for has_shape(payload, .option_type) {
+			next := t.comptime_normalize_type_alias_chain(t.optional_base_type(payload))
+			if next == payload { break }
+			payload = next
+		}
+	}
+	return payload
+}
+
 fn (mut t Transformer) clone_owned_array_storage_value(value NodeId, typ_id u32, clone_owned_value bool) NodeId {
 	return t.clone_owned_array_storage_value_with_pointer_borrow(value, typ_id, clone_owned_value, false)
 }
@@ -2059,11 +2124,17 @@ fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value
 	}
 	name := t.new_temp('owned_array_escape')
 	t.pending_stmts << t.make_decl_assign_typed(name, value, typ_id)
+	// The alias keeps its source's element representation. A bound-method array
+	// stores receivers instead of function pointers, so a call through the alias
+	// still has to be lowered as a method call.
+	if info := t.bound_method_array_expr_info(value) {
+		t.bound_method_arrays[t.bound_method_array_key(name)] = info
+	}
 	bound := t.make_ident_typed(name, resolved_type)
 	if resolved_type_shape.has(.optional) {
 		// Acquire only the active payload. A retained failed Result also needs
 		// an independent error owner, without reading its absent array value.
-		payload_type := t.optional_base_type(resolved_type)
+		payload_type := t.owned_storage_option_payload_type(resolved_type)
 
 		payload := t.make_selector(bound, 'value', payload_type)
 		pending_start := t.pending_stmts.len
@@ -2350,8 +2421,12 @@ fn (mut t Transformer) clone_owned_rvalue_slice_projection(value NodeId, source_
 	}
 	stable_slice := t.copy_node_with_children(slice_node, children)
 	cloned := t.make_compiler_default_borrowed_clone_value(stable_slice, typ_id, true)
+	// The clone reads the slice's view of the base storage, so it must run before
+	// the base temporary is destroyed.
+	owned_name := t.new_temp('owned_slice_clone')
+	t.pending_stmts << t.make_decl_assign_typed(owned_name, cloned, typ_id)
 	t.pending_stmts << t.make_call_stmt('drop_owned', [stable_base])
-	return cloned
+	return t.make_ident(owned_name)
 }
 
 fn (t &Transformer) borrowed_projection_clone_required(source_id NodeId, typ_id u32) bool {
@@ -2577,7 +2652,7 @@ fn (mut t Transformer) lower_array_insert_call(node Node, fn_node Node, base_typ
 	}
 	value = t.prepare_insert_element(value_id, value, elem_type_id)
 	t.inplace_rewrite_holds--
-	value_name := t.new_temp('arr_val')
+	value_name := t.new_temp(arr_val_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
 	if prepend {
 		array_value = t.array_lvalue_value(base, base_type_id)
@@ -2609,7 +2684,7 @@ fn (mut t Transformer) lower_array_try_push_call(node Node, fn_node Node, base_t
 		args << t.transform_expr_for_type(t.child(node, 1), flat.source_type_int)
 	}
 	value := t.transform_expr_for_type(t.child(node, value_slot), elem_type_id)
-	value_name := t.new_temp('arr_val')
+	value_name := t.new_temp(arr_val_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
 	args << t.make_prefix(.amp, t.make_ident(value_name))
 	target := if insert { 'array__try_insert' } else { 'array__try_push' }
@@ -2635,7 +2710,7 @@ fn (mut t Transformer) lower_array_push_many_call(node Node, fn_node Node, base_
 		} else {
 			t.transform_expr_for_type(value_id, elem_type_id)
 		}
-		value_name := t.new_temp('arr_val')
+		value_name := t.new_temp(arr_val_temp_prefix)
 		t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
 		t.detach_owned_array_slice_for_mutation(t.array_lvalue_value(base, base_type_id),
 			t.trim_all_pointer_type(base_type_id), t.make_bool_literal(true))
@@ -6588,9 +6663,9 @@ fn transform_unshared_receiver_type(typ_id u32) u32 {
 	mut clean := transform_trimmed_type_id(typ_id)
 	pointer := is_pointer_type(clean)
 	if pointer {
-		raw_base := raw_base(clean)
-		base := transform_trimmed_type_id(raw_base)
-		if base == raw_base && !has_shape(base, .shared_type) { return clean }
+		untrimmed_base := raw_base(clean)
+		base := transform_trimmed_type_id(untrimmed_base)
+		if base == untrimmed_base && !has_shape(base, .shared_type) { return clean }
 		clean = base
 	}
 	for has_shape(clean, .shared_type) {

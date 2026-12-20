@@ -64,7 +64,8 @@ fn (mut l Loop) answer(wt Waiter) {
 }
 
 fn (mut l Loop) peer_connect(mut peer Peer) {
-	addr := l.w.pools[peer.pool].spec.addr
+	mut host := l.w.pools[peer.pool].spec.dial
+	addr := host.get()
 	fd := int(C.socket(i32(addr.family()), i32(C.SOCK_STREAM | C.SOCK_NONBLOCK | C.SOCK_CLOEXEC), 0))
 	if fd < 0 {
 		l.peer_fail(mut peer, .connect)
@@ -249,6 +250,11 @@ fn (mut l Loop) peer_lost(mut peer Peer) {
 
 // peer_fail answers the peer's fetch with err and closes the connection.
 fn (mut l Loop) peer_fail(mut peer Peer, err http1.FetchError) {
+	if err == .connect || err == .timeout {
+		// the upstream may have moved: later connections dial what its name says now
+		mut host := l.w.pools[peer.pool].spec.dial
+		host.refresh()
+	}
 	if peer.busy {
 		wt := peer.waiter
 		peer.busy = false

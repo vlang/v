@@ -18,10 +18,15 @@ fn test_target_features_fail_closed() ! {
 		'fn f() { assert ~sizeof(u32) > 0 }',
 	] {
 		program := generate_partial('unsupported.c.v', source + '\nfn caller() { assert true; f(0) }', 64)!
-		assert program.skipped.any(it.function_name == 'f'), source
-		assert program.skipped.any(it.function_name == 'caller'), source
-		assert program.obligations.len == 0, source
+		// No C model is trusted: `f` is skipped or sees an abstract result.
+		assert program.skipped.any(it.function_name == 'f')
+			|| program.obligations.filter(it.function_name == 'f').all(uses_abstract_c_result(it)), source
+		assert program.obligations.all(it.function_name != 'f' || uses_abstract_c_result(it)), source
 	}
+}
+
+fn uses_abstract_c_result(obligation Obligation) bool {
+	return obligation.inputs.any(it.name.starts_with('result of C.'))
 }
 
 fn test_abs_model_requires_same_module_and_unmodified_declaration() ! {
@@ -37,13 +42,14 @@ fn test_abs_model_requires_same_module_and_unmodified_declaration() ! {
 			SourceFile{ file: 'abs.c.v', module_name: 'lib', source: decl },
 			SourceFile{ file: 'main.c.v', module_name: 'main', source: 'fn f(x i32) { assert C.abs(x) == x }' },
 		], 64)!
-		assert program.skipped.any(it.function_name == 'f')
-		assert program.obligations.len == 0
+		// The prototype is in another module, so `C.abs` is only an abstract call.
+		assert program.obligations.len > 0
+		assert program.obligations.all(uses_abstract_c_result(it))
 	}
 	for source in ['@[inline]\n' + abs_decl_source, '#flag -Dabs=labs\n' + abs_decl_source] {
 		program := generate_partial('other.c.v', source + 'fn f(x i32) { assert C.abs(x) == x }', 64)!
 		assert program.skipped.any(it.function_name == 'f')
-		assert program.obligations.len == 0
+			|| program.obligations.all(uses_abstract_c_result(it))
 	}
 }
 

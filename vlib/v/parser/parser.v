@@ -120,6 +120,8 @@ mut:
 	public_type_fn               bool
 	cur_veb_ctx_name             string // source-level name of the active veb request context
 	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
+	has_invariants               bool
+	has_ranges                   bool
 	has_veb_template             bool
 	generated_template_sources   []GeneratedTemplateSource
 	typed_template_names         map[string]string // typed-template key -> generated fn name, per file
@@ -679,6 +681,8 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 	if p.keep_source_texts {
 		p.a.source_texts[p.cur_file_id] = stable_src
 	}
+	p.has_invariants = false
+	p.has_ranges = false
 	p.has_veb_template = false
 	p.generated_template_sources.clear()
 	p.typed_template_names.clear()
@@ -851,6 +855,14 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			ids << p.parse_top_level_from_source(decl.source, decl.template_path,
 				decl.call_pos, decl.source_lines, decl.mode, decl.helper, decl.signature)
 		}
+	}
+	if !p.prefs.is_fmt && 'experimental_associations' in p.prefs.user_defines && p.cur_module in ['',
+		'main'] {
+		p.lower_associations(ids)
+	}
+	if p.has_invariants && !p.prefs.is_fmt { p.lower_invariants(mut ids) }
+	if p.has_ranges && (!p.prefs.is_fmt || p.prefs.preserve_fn_contracts) {
+		p.lower_ranges(ids)
 	}
 	start := p.add_children(ids)
 	trailing_id := p.add_node(flat.Node{
@@ -1849,6 +1861,13 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 		}
 	}
 	if p.a.node(id).kind == .module_decl {
+		for attr in p.pending_decl_attrs {
+			key := attr.all_before(':').trim_space()
+			value := attr.all_after(':').trim_space().trim("'").trim('"')
+			if (key == 'verify' && value !in ['stone', 'bronze', 'silver', 'gold', 'platinum']) || (key == 'profile' && value != 'ravenscar') {
+				p.record_diagnostic('unsupported module ${key} setting `${value}`', p.a.node(id).pos.offset)
+			}
+		}
 		if 'translated' in p.pending_decl_attrs {
 			p.is_translated = true
 		}
@@ -2415,14 +2434,23 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		}
 	}
 	if p.tok == .semicolon && (p.peek() == .lcbr || (p.peek() == .name
-		&& p.peek_lit in ['requires', 'ensures'])) {
+		&& p.peek_lit in ['requires', 'ensures', 'decreases', 'modifies'])) {
 		p.next()
 	}
 	mut contract_ids := []flat.NodeId{}
 	if p.is_fn_contract_keyword() {
 		contract_ids = p.parse_fn_contracts(param_ids, named_returns, ret_type, .lcbr)
-		p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
-			is_c_decl, generic_params.len > 0, disable_body, name_pos)
+		if contract_ids.any(p.a.node(it).value == 'modifies') {
+			if ret_type != 'void' || is_c_decl || generic_params.len > 0 || contract_ids.any(p.a.node(it).value !in [
+				'modifies',
+				'ensures',
+			]) {
+				p.record_diagnostic('modifies supports void functions with postconditions', name_pos)
+			}
+		} else {
+			p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
+				is_c_decl, generic_params.len > 0, disable_body, name_pos)
+		}
 	}
 	if named_returns.len > 0 {
 		if !contract_ids.any(p.a.node(it).value == 'ensures') {
@@ -2514,7 +2542,10 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 
 	// body
 	mut body_ids := []flat.NodeId{}
-	if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
+	mut framed := []flat.NodeId{}
+	if contract_ids.any(p.a.node(it).value == 'modifies') && (!p.prefs.is_fmt || p.prefs.preserve_fn_contracts) {
+		framed = p.lower_frame_checks(contract_ids)
+	} else if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
 		body_ids << p.lower_fn_contracts(contract_ids, named_returns)
 	}
 	mut formatter_end := 0
@@ -2598,6 +2629,12 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	p.defer_depth = outer_defer_depth
 	p.defer_result_allowed = outer_defer_result_allowed
 	p.nested_block_depth = outer_nested_block_depth
+
+	if contract_ids.len > 0 { p.check_write_frame(contract_ids, param_ids, body_ids) }
+	if framed.len > 0 {
+		body_ids.insert(0, framed)
+		contract_ids.clear()
+	}
 
 	start := p.add_children(param_ids)
 	if p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
@@ -3434,6 +3471,17 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 	p.check(.rcbr)
 	p.parsing_c_struct_fields = previously_parsing_c_struct_fields
 	p.pending_params = false
+	if p.tok == .name && p.lit == 'invariant' {
+		start_inv := p.tok_pos
+		p.next()
+		expression := p.expr(.lowest)
+		mut names := map[string]bool{}
+		for fid in ids { names[p.a.node(fid).value] = true }
+		p.validate_fn_contract_expr(expression, names, map[string]bool{}, false, 'void')
+		ids << p.add_node(flat.Node{ kind: .fn_contract, value: 'invariant', children_start: p.add_child(expression), children_count: 1, pos: p.span_to(start_inv) })
+		p.has_invariants = true
+	}
+
 	start := p.add_children(ids)
 	return p.add_node(flat.Node{
 		kind:           .struct_decl
@@ -4005,8 +4053,20 @@ fn (mut p Parser) type_decl() flat.NodeId {
 		p.record_diagnostic_span('unexpected ${unexpected}, expecting `=`', p.tok_pos, p.tok_end)
 	}
 	type_start := p.span_start()
+	distinct := p.tok == .name && p.lit == 'distinct' && p.peek() == .name
+	if distinct {
+		if !p.prefs.is_fmt && 'experimental_distinct' !in p.prefs.user_defines {
+			p.record_diagnostic_span('distinct types require -d experimental_distinct', type_start, p.tok_end)
+		}
+		p.next()
+	}
 	first_type_id := p.parse_type_name()
 	is_sum_type := p.tok == .pipe || (p.tok == .semicolon && p.peek_is(token.Token.pipe))
+	if distinct && (is_sum_type || p.tok in [.lpar, .key_in] || generic_params.len != 0
+		|| flat.source_type_name(first_type_id) !in ['int', 'i8', 'i16', 'i32', 'i64', 'isize',
+			'u8', 'u16', 'u32', 'u64', 'usize', 'f32', 'f64']) {
+		p.record_diagnostic_span('distinct types require a builtin numeric base', type_start, p.prev_tok_end)
+	}
 	if !p.prefs.is_fmt && flat.source_type_shape(first_type_id).has(.function_compact) && !is_sum_type {
 		first_type_syntax := flat.source_type_syntax(first_type_id)
 		if first_type_syntax.parser_fn_decl_valid() {
@@ -4083,12 +4143,28 @@ fn (mut p Parser) type_decl() flat.NodeId {
 		p.next()
 	}
 	// type alias
+	mut alias_payload := flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
+	if p.tok == .key_in {
+		if !p.prefs.is_fmt && 'experimental_ranges' !in p.prefs.user_defines {
+			p.record_diagnostic_span('range subtypes require -d experimental_ranges', type_start, p.tok_end)
+		}
+		if flat.source_type_name(first_type_id) != 'int' || generic_params.len != 0 || is_pub {
+			p.record_diagnostic_span('range subtypes require a private, non-generic int alias', type_start, p.tok_end)
+		}
+		p.next()
+		low := p.range_bound()
+		p.expect(.dotdot)
+		high := p.range_bound()
+		alias_payload = flat.integer_range_payload('${low}..${high}')
+		p.has_ranges = true
+	}
 	return p.add_node(flat.Node{
 		kind:    .type_decl
 		op:      if is_pub { .arrow } else { .none }
 		value:   name
 		typ:     first_type_id
-		payload: flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
+		payload: alias_payload
+		flags:   if distinct { flat.node_flag_distinct } else { u8(0) }
 		pos:     p.span_to(type_start)
 	})
 }
@@ -13959,6 +14035,18 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					pos:   token.new_span(p.cur_file_id, name_pos, name_end)
 				})
 			}
+			// A fixed integer's precision is already known here. Keep the call
+			// intact for vfmt, and leave ordinary uses of bitsof alone.
+			if name == 'bitsof' && !p.prefs.is_fmt && p.tok == .lpar && p.peek() == .name
+				&& !p.is_local_binding(p.peek_lit) {
+				width := flat.integer_width(p.peek_lit)
+				if width != 0 {
+					p.next()
+					p.next()
+					p.check(.rpar)
+					return p.add_val_id_at(1, int(width).str(), p.span_to(name_pos))
+				}
+			}
 			if name == 'sql' && p.starts_sql_expr() {
 				return p.sql_expr(name_pos)
 			}
@@ -14046,7 +14134,8 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			// type cast: TypeName(expr) or builtin_type(expr)
 			if p.tok == .lpar && local_type_name.len > 0
 				&& ((local_type_name[0] >= `A` && local_type_name[0] <= `Z`)
-					|| is_builtin_type(name) || p.is_generated_type_name(name)) {
+					|| (is_builtin_type(name) && !(flat.is_custom_integer_name(name) && p.is_local_binding(name)))
+					|| p.is_generated_type_name(name)) {
 				local_type_name = p.canonical_integer_type(local_type_name, name_pos, name_end)
 				p.next() // skip (
 				if !p.prefs.is_fmt && p.tok == .rpar && (local_type_name in p.cur_fn_generic_params
@@ -16017,6 +16106,9 @@ fn (mut p Parser) array_literal() flat.NodeId {
 				return p.fixed_array_value_literal(flat.source_type_id(fixed_type), bracket_start)
 			}
 			if p.tok == .lcbr {
+				if packed := p.packed_array_init(size_str, elem_type, bracket_start) {
+					return packed
+				}
 				return p.fixed_array_init_after_type(flat.source_type_id(fixed_type), bracket_start)
 			}
 			if !p.prefs.is_fmt {
@@ -16283,6 +16375,9 @@ fn (mut p Parser) fixed_array_init_after_type(fixed_type_id u32, start int) flat
 			fname_start := p.span_start()
 			fname_end := p.tok_end
 			fname := p.expect_name()
+			if fname == 'packed' {
+				p.invalid_packed_field(fname_start, fname_end, false)
+			}
 			if fname in ['len', 'cap'] && !p.prefs.is_fmt {
 				p.record_diagnostic_span('`len` and `cap` are invalid attributes for fixed array dimension',
 					fname_start, fname_end)
@@ -16361,6 +16456,11 @@ fn (mut p Parser) fixed_array_value_literal(fixed_type_id u32, start int) flat.N
 // already consumed, so the `.array_init` node spans the whole expression rather
 // than just the `{...}` initializer.
 fn (mut p Parser) array_init_after_element_type(elem_type_id u32, start int) flat.NodeId {
+	if p.tok == .lcbr && p.peek() == .name && p.peek_lit in ['len', 'packed'] {
+		if packed := p.packed_array_init('', flat.source_type_name(elem_type_id), start) {
+			return packed
+		}
+	}
 	p.check(.lcbr)
 	mark := p.pending_children.len
 	defer {
@@ -16379,6 +16479,7 @@ fn (mut p Parser) array_init_after_element_type(elem_type_id u32, start int) fla
 			fname_start := p.span_start()
 			fname_end := p.tok_end
 			fname := p.expect_name()
+			if fname == 'packed' { p.invalid_packed_field(fname_start, fname_end, true) }
 			if fname == 'len' {
 				has_len = true
 			} else if fname == 'init' {
@@ -18778,10 +18879,13 @@ fn (mut p Parser) parse_type_name_bytes() string {
 	}
 	// array []T or fixed [N]T
 	if p.tok == .lsbr {
+		array_start := p.span_start()
 		p.next()
 		if p.tok == .rsbr {
 			p.next()
-			return '[]' + p.parse_type_name_bytes()
+			elem := p.parse_type_name_bytes()
+			if packed := p.packed_array_type('', elem, array_start) { return packed }
+			return '[]' + elem
 		}
 		// fixed array [N]T — the size may be a const expression (`[segs + 1]f32`),
 		// not just a single token, so parse the whole expression and recover its
@@ -18791,7 +18895,9 @@ fn (mut p Parser) parse_type_name_bytes() string {
 		size_end := p.tok_pos
 		p.check(.rsbr)
 		size_str := p.fixed_array_size_text(size_node, size_start, size_end)
-		return '[${size_str}]' + p.parse_type_name_bytes()
+		elem := p.parse_type_name_bytes()
+		if packed := p.packed_array_type(size_str, elem, array_start) { return packed }
+		return '[${size_str}]' + elem
 	}
 	// multi-return (T, U)
 	if p.tok == .lpar {
@@ -20048,9 +20154,10 @@ fn write_utf8_codepoint(buf &u8, j int, code u32) int {
 }
 
 fn is_builtin_type(name string) bool {
-	return name in ['int', 'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128',
-		'f32', 'f64', 'bool', 'string', 'rune', 'char', 'voidptr', 'charptr', 'byteptr', 'uint',
-		'usize', 'isize', 'array', 'map', 'mapnode', '_result', '_option', 'any']
+	return flat.is_custom_integer_name(name) || name in ['int', 'i8', 'i16', 'i32', 'i64', 'i128',
+		'u8', 'u16', 'u32', 'u64', 'u128', 'f32', 'f64', 'bool', 'string', 'rune', 'char', 'voidptr',
+		'charptr', 'byteptr', 'uint', 'usize', 'isize', 'array', 'map', 'mapnode', '_result', '_option',
+		'any']
 }
 
 const parser_builtin_type_ids = [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
@@ -20063,7 +20170,7 @@ const parser_builtin_type_ids = [flat.source_type_int, flat.source_type_i8, flat
 	flat.source_type_id('_result'), flat.source_type_id('_option'), flat.source_type_id('any')]
 
 fn is_builtin_type_id(name u32) bool {
-	return name in parser_builtin_type_ids
+	return name in parser_builtin_type_ids || flat.source_type_shape(name).has(.builtin_alias)
 }
 
 fn parser_name_can_start_pointer_type(name string) bool {

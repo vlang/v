@@ -7,6 +7,18 @@ The verifier is experimental and partial by design. It lists unsupported
 functions with a source location and a reason, keeps checking the supported
 ones, and never turns a skipped function into a proof.
 
+## Experimental integer range subtypes
+
+Keep the declaration and every use in a single file. Compile with
+`v -d experimental_ranges file.v` and run `v verify --experimental-ranges file.v`.
+Limit range proofs to private `int` aliases and direct scalar uses. Avoid cross-file
+uses, indirect calls, aggregate storage and writes through references.
+
+For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
+on a `Percent` parameter at function entry. It checks that arguments and conversions
+such as `Percent(n)` satisfy those bounds. For an unrestricted `int` input, guard
+the conversion or add `requires n >= 0 && n <= 100` to the converting function.
+
 ## Examples of supported features
 
 | Area | Supported |
@@ -15,14 +27,14 @@ ones, and never turns a skipped function into a proof.
 | Types | `bool`, `int`, `uint`, `isize`, signed and unsigned 8/16/32/64-bit integers |
 | Inputs | Immutable scalars, scalar arrays, numeric-length fixed arrays, strings |
 | Contracts | `requires`, `ensures`, implicit postcondition `result` |
-| Calls | Non-recursive functions across files; public contracts across modules |
+| Calls | Non-recursive functions across files; public contracts; abstract calls |
 | Locals | Single-variable declarations, optional `mut`, assignments |
 | Arithmetic | `+`, `-`, `*`, `/`, `%`, unary `+` and `-` |
 | Bitwise | `&`, `\|`, `^`, unary `~`, `<<`, `>>`, `>>>` |
 | Comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | Boolean | `!`, `&&`, `\|\|`, including short-circuit guards |
 | Conversions | Supported integer casts, with value-preservation obligations |
-| Containers | Immutable `.len`, indexed reads, bounds checks, scalar literals |
+| Containers | `.len`, indexed reads, string slices, bounds checks, string and array results |
 | Constants | Lazily checked supported scalar and array initializers |
 | Control flow | `if`/`else`, conditional values, blocks, early returns |
 | Assertions | Ordinary `assert condition`, without a message |
@@ -31,6 +43,22 @@ ones, and never turns a skipped function into a proof.
 unsigned ordering. There is no cross-target verification: the proof model and
 the compiler check use the standard C backend, and FastC, the native backends
 and alternative modes that change semantics are outside it.
+
+String slices check that their bounds are in order and within the string, and
+read the same bytes. Array slices share their buffer and are skipped.
+
+```v shared
+module properties
+
+pub fn check_slice(s string) {
+	if s.len < 3 {
+		return
+	}
+	middle := s[1..3]
+	assert middle.len == 2
+	assert middle[0] == s[1]
+}
+```
 
 ## Bounded loops
 
@@ -57,12 +85,17 @@ pub fn check_loops(values [2]int, n int) {
 
 ## Unmodeled values and `mut` parameters
 
-A parameter or struct field of a type outside the subset is opaque. The function
-is checked while it never reads or writes that value. A `mut` scalar, struct or
-scalar array parameter is a mutable local of the function's own proof, but calls
-to such functions are skipped. Rune literals compare and match as character
-constants. Here all three functions are checked; `fill` proves its writes are in
-bounds because the loop cannot change `buf.len`.
+A parameter, field, result or array element of a type outside the subset is
+opaque. The function is checked while it only stores, returns or forwards that
+value; arrays of opaque elements keep their length. The `.len` of an opaque
+array, map or string, a `nil` comparison, `key in m` and a scalar field of an
+opaque struct are fresh values; reads of one path agree until the next call or
+write. `size` and `empty` below are checked, and `top` proves its index is in
+bounds. `has` and `all` of `@[flag]` enums are exact. A `mut` struct or scalar
+array parameter is a mutable local of the function's own proof; a caller's
+variable gets a fresh value after the call. Rune literals compare and match as
+character constants. Here all three functions are checked; `fill` proves its
+writes are in bounds because the loop cannot change `buf.len`.
 
 ```v shared
 module properties
@@ -74,6 +107,30 @@ struct Entry {
 
 fn (e Entry) has_count() bool {
 	return e.count > 0
+}
+
+struct Stack[T] {
+	items []T
+	count int
+}
+
+fn size(s Stack[int]) int {
+	return s.items.len
+}
+
+fn empty(s Stack[int]) bool {
+	return s.count == 0
+}
+
+struct Bytes {
+	data []u8
+}
+
+fn top(b Bytes) u8 {
+	if b.data.len == 0 {
+		return 0
+	}
+	return b.data[b.data.len - 1]
 }
 
 fn fill(mut buf [8]u8, names []string) {
@@ -88,6 +145,50 @@ fn digit(c u8) int {
 		`1` { 1 }
 		else { -1 }
 	}
+}
+```
+
+## Abstract calls
+
+A call to a skipped function, a `fn C.name` prototype or a builtin method of a
+string, array or scalar is abstract: the arguments are checked and the result
+is a fresh value of the declared type. Nothing is assumed about what the callee
+returns, so `has_prefix` below is checked, while its result is unconstrained.
+Calls that pass maps, references, channels or threads are still skipped.
+
+```v shared
+module properties
+
+fn has_prefix(s string, limit int) bool {
+	if s.starts_with('v') {
+		return s.len <= limit
+	}
+	return false
+}
+```
+
+Named `@[params]` fields, omitted trailing arguments, variadic tails and
+explicit generic calls with a non-scalar type argument are matched to the
+declared signature, so the call to `strconv.atof64` below, which omits its
+options struct, is abstract too.
+
+```v
+import strconv
+
+fn positive(s string) bool {
+	x := strconv.atof64(s) or { return false }
+	return x > 0
+}
+```
+
+A generic result `T` takes the type of the first non-literal scalar argument
+declared as `T`, so `math.abs(x)` below is an `f64` of unknown value.
+
+```v
+import math
+
+fn small(x f64) bool {
+	return math.abs(x) < 1.0
 }
 ```
 
@@ -137,3 +238,19 @@ selected solver. The command trusts the solver's result; it does not
 independently check a proof certificate.
 
 Check the number of obligations and skipped functions before reporting coverage.
+
+## Required module coverage
+
+With `@[verify: 'silver']` before the module declaration, a skipped function still gives
+exit 3 under `v verify --allow-skips`. Run verification on the whole module for CI.
+
+Under `--allow-skips`, Stone permits skipping a public function with a checked peer.
+Bronze requires public coverage. Gold requires postconditions on public functions returning
+values and Platinum also requires them on private functions returning values. For example,
+a function returning its integer parameter can specify `ensures result == n`.
+
+## Experimental struct predicates
+
+For a single-file scalar struct with `} invariant lo <= hi`, the verifier assumes the
+ordering on record parameters and checks it when constructing a record. Check coverage
+and look for a counterexample when the field values come from unrestricted inputs.

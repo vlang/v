@@ -1,0 +1,5 @@
+vlib/v/checker/tests/arbitrary_width_integer_hex_full.vv:2:13: error: unknown method or field: `u24.hex_full`
+    1 | fn main() {
+    2 |     _ = u24(1).hex_full()
+      |                ~~~~~~~~~~
+    3 | }
