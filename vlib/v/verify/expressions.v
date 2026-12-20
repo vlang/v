@@ -173,6 +173,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if g.unmodeled_cast(node) { return g.unmodeled_cast_value(node, mut state) }
 			target := g.scalar(node, node.value_text())!
 			value := g.cast(node, g.a.child(node, 0), target, mut state)!
+			if condition := g.range_condition(node, node.value_text(), value) {
+				g.safety(node, 'value in ${node.value_text()} range', condition, mut state)
+			}
 			return Value{
 				...value
 				enum_name: g.enum_key(node, node.value_text())

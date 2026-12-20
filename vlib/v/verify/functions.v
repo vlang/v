@@ -336,6 +336,10 @@ fn (mut g Generator) check_body(function Function) ! {
 	for index, parameter in function.parameters {
 		symbol := 'p${index}'
 		value := g.parameter_value(parameter, symbol, mut state)
+		param := g.a.node(parameter.node)
+		if condition := g.range_condition(param, param.typ_text(), value) {
+			state.path = g.path_and(state.path, condition)
+		}
 		state.bindings[parameter.name] = Binding{
 			value:  value
 			is_mut: parameter.is_mut
@@ -580,6 +584,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			value = g.dereference(node, value, state)!
 		}
 		converted := g.convert_value(node, value, parameter.typ, parameter.record_name)!
+		param := g.a.node(parameter.node)
+		if condition := g.range_condition(param, param.typ_text(), converted) {
+			g.safety(node, 'argument in ${param.typ_text()} range', condition, mut state)
+		}
 		if parameter.typ in [.array, .text] && (converted.element_type != parameter.element_type
 			|| (parameter.typ == .array && converted.fixed_length != parameter.fixed_length)) {
 			return g.failure(node, 'array argument shape does not match `${parameter.name}`')
