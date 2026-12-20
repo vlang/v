@@ -5954,6 +5954,57 @@ pub:
 	dir    string
 	prefix string
 	key    u64
+	// tracks_headers keeps, with each object, the headers that TinyCC reported opening
+	// for it (-MD) by content, and reuses the object only while they are unchanged. It
+	// serves programs whose headers are not known before their units compile.
+	tracks_headers bool
+	signatures     &FastcHeaderSignatures = unsafe { nil }
+}
+
+// FastcHeaderSignatures holds the content signature of each header read by one build.
+@[heap]
+struct FastcHeaderSignatures {
+mut:
+	by_path map[string]string
+}
+
+// fastc_new_tracked_unit_object_cache returns the unit cache of `output` for a program
+// whose included headers are recorded per unit.
+pub fn fastc_new_tracked_unit_object_cache(output string, tcc string, base_args []string) FastcUnitObjectCache {
+	if os.getenv('V3_FASTC_NO_FILE_CACHE') != '' {
+		return FastcUnitObjectCache{}
+	}
+	dir := os.join_path_single(os.vtmp_dir(), 'fastc_unit_objects')
+	os.mkdir_all(dir) or { return FastcUnitObjectCache{} }
+	fastc_evict_unit_objects(dir)
+	configuration := fastc_unit_cache_configuration(tcc, base_args)
+	return FastcUnitObjectCache{
+		dir:            dir
+		prefix:         fastc_unit_cache_hash(os.real_path(output), 0).hex()
+		key:            fastc_unit_cache_hash('tracked headers', fastc_unit_cache_hash(configuration, 1))
+		tracks_headers: true
+		signatures:     &FastcHeaderSignatures{}
+	}
+}
+
+// header_signature identifies the content of the file at path, or is empty when it
+// cannot be read.
+fn (cache FastcUnitObjectCache) header_signature(path string) string {
+	mut signatures := unsafe { cache.signatures }
+	if signature := signatures.by_path[path] {
+		return signature
+	}
+	content := os.read_file(path) or { return '' }
+	signature := '${content.len}:${fastc_unit_cache_hash(content, 2).hex()}'
+	signatures.by_path[path] = signature
+	return signature
+}
+
+// fastc_depfile_inputs lists the inputs of the Make rule that `tcc -MD` writes.
+fn fastc_depfile_inputs(text string) []string {
+	colon := text.index(': ') or { return [] }
+	body := text[colon + 2..].replace('\\\r\n', ' ').replace('\\\n', ' ').replace('\\ ', '\x01')
+	return body.fields().map(it.replace('\x01', ' '))
 }
 
 // fastc_new_unit_object_cache returns the unit cache of `output`. `headers` identifies
@@ -5987,7 +6038,8 @@ fn fastc_evict_unit_objects(dir string) {
 	os.write_file(marker, '') or { return }
 	for name in os.ls(dir) or { return } {
 		path := os.join_path_single(dir, name)
-		if name.ends_with('.o') && os.file_last_mod_unix(path) < now - fastc_unit_object_days * 24 * 3600 {
+		if (name.ends_with('.o') || name.ends_with('.deps'))
+			&& os.file_last_mod_unix(path) < now - fastc_unit_object_days * 24 * 3600 {
 			os.rm(path) or {}
 		}
 	}
@@ -6013,24 +6065,60 @@ fn (cache FastcUnitObjectCache) restore(index int, key u64, object string) bool 
 	if !os.is_file(path) || os.file_size(path) == 0 {
 		return false
 	}
+	if cache.tracks_headers {
+		headers := os.read_file(path + '.deps') or { return false }
+		for line in headers.split_into_lines() {
+			fields := line.split_nth('\t', 2)
+			if fields.len != 2 || cache.header_signature(fields[0]) != fields[1] {
+				return false
+			}
+		}
+	}
 	os.rm(object) or {}
 	fastc_copy_cached_link(path, object) or { return false }
 	// A restored object counts as used for eviction.
 	now := time.now().unix()
 	os.utime(path, now, now) or {}
+	if cache.tracks_headers {
+		os.utime(path + '.deps', now, now) or {}
+	}
 	return true
 }
 
-// publish keeps `object` as unit `index`, replacing the slot's previous object.
-fn (cache FastcUnitObjectCache) publish(index int, key u64, object string) {
+// publish keeps `object` as unit `index`, replacing the slot's previous object. A
+// cache that tracks headers keeps those that `depfile` names, other than `source`.
+fn (cache FastcUnitObjectCache) publish(index int, key u64, object string, depfile string, source string) {
 	path := cache.slot_path(index, key)
-	if os.is_file(path) {
+	if os.is_file(path) && !cache.tracks_headers {
 		return
+	}
+	mut headers := []string{}
+	if cache.tracks_headers {
+		text := os.read_file(depfile) or { return }
+		for input in fastc_depfile_inputs(text) {
+			if input == source {
+				continue
+			}
+			signature := cache.header_signature(input)
+			if signature == '' {
+				return
+			}
+			headers << '${input}\t${signature}'
+		}
 	}
 	slot := '${cache.prefix}-${index}-'
 	for name in os.ls(cache.dir) or { []string{} } {
-		if name.starts_with(slot) && name.ends_with('.o') {
+		if name.starts_with(slot) && (name.ends_with('.o') || name.ends_with('.deps')) {
 			os.rm(os.join_path_single(cache.dir, name)) or {}
+		}
+	}
+	// The headers are in place before the object, which is what a restore looks for.
+	if cache.tracks_headers {
+		staged_headers := '${path}.deps.${os.getpid()}.tmp'
+		os.write_file(staged_headers, headers.join('\n')) or { return }
+		os.mv(staged_headers, path + '.deps') or {
+			os.rm(staged_headers) or {}
+			return
 		}
 	}
 	staged := '${path}.${os.getpid()}.tmp'

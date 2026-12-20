@@ -56,7 +56,9 @@ embedded files are kept the same way. `-nocache` or `V3_FASTC_NO_FILE_CACHE=1` t
 A program with a native bridge also keeps the TinyCC object of each of its translation units,
 one per unit, in `fastc_unit_objects`: a unit whose text, TinyCC options and included headers
 (the program dependencies, by content) are unchanged reuses its object, so an edit recompiles
-only the units it changes.
+only the units it changes. Debug builds of other programs keep their unit objects the same way,
+with the headers that TinyCC reports opening for each unit (`-MD`), by content, in place of the
+program dependencies.
 Explicit macro directives retain their source-file order around native implementations.
 With `-o program.c`, FastC writes C without invoking a native compiler or linker.
 C output is published only after the buffered writes, final flush, and close succeed.

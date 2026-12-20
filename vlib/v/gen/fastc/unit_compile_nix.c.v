@@ -22,18 +22,32 @@ struct FastcUnitCompile {
 // concurrent TinyCC processes (started with posix_spawn, which is cheaper
 // than forking the compiler process), and returns the object paths, or the
 // output of the first compile that failed.
-pub fn fastc_compile_c_units(tcc string, base_args []string, unit_paths []string, prepared FastcPreparedUnits) ![]string {
+pub fn fastc_compile_c_units(tcc string, base_args []string, unit_paths []string, prepared FastcPreparedUnits, object_cache FastcUnitObjectCache) ![]string {
 	bench_phases := os.getenv('FASTC_BENCH_PHASES') != ''
 	sw := time.new_stopwatch()
 	mut compiles := []FastcUnitCompile{cap: unit_paths.len}
+	mut compiled_units := []int{cap: unit_paths.len}
+	mut unit_keys := []u64{len: unit_paths.len}
+	mut restored := 0
 	mut start_error := ''
 	for i in fastc_unit_compile_order(unit_paths, prepared) {
 		unit_path := unit_paths[i]
 		entry := prepared.entries[i]
 		object := entry.object
+		if object_cache.enabled() {
+			// A unit whose text and headers a previous build compiled reuses that object.
+			unit_keys[i] = object_cache.unit_key(os.read_file(unit_path) or { '' })
+			if object_cache.restore(i, unit_keys[i], object) {
+				restored++
+				continue
+			}
+		}
 		mut args := [tcc]
 		args << base_args
 		args << ['-c', unit_path, '-o', object]
+		if object_cache.tracks_headers {
+			args << ['-MD', '-MF', object + '.d']
+		}
 		mut pid := 0
 		mut read_fd := -1
 		if !fastc_start_capture(args, &pid, &read_fd) {
@@ -45,12 +59,13 @@ pub fn fastc_compile_c_units(tcc string, base_args []string, unit_paths []string
 			read_fd: read_fd
 			object:  object
 		}
+		compiled_units << i
 	}
 	if bench_phases {
-		eprintln('fastc-phase tcc.units_started ${sw.elapsed().microseconds()}us')
+		eprintln('fastc-phase tcc.units_started ${sw.elapsed().microseconds()}us restored=${restored}')
 	}
 	mut failure := start_error
-	for compile in compiles {
+	for n, compile in compiles {
 		// The merged output is drained before the wait, so a compiler that
 		// prints more than a pipe buffer of diagnostics cannot block.
 		output := os.fd_slurp(compile.read_fd).join('')
@@ -61,6 +76,9 @@ pub fn fastc_compile_c_units(tcc string, base_args []string, unit_paths []string
 		}
 		if code != 0 && failure == '' {
 			failure = if output.len > 0 { output } else { 'tcc failed on ${compile.object}' }
+		} else if code == 0 && object_cache.enabled() {
+			i := compiled_units[n]
+			object_cache.publish(i, unit_keys[i], compile.object, compile.object + '.d', unit_paths[i])
 		}
 	}
 	if failure != '' {
@@ -397,6 +415,9 @@ pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rende
 		mut args := [tcc]
 		args << base_args
 		args << ['-c', '-', '-o', object]
+		if object_cache.tracks_headers {
+			args << ['-MD', '-MF', object + '.d']
+		}
 		mut pid := 0
 		mut read_fd := -1
 		mut write_fd := -1
@@ -449,7 +470,7 @@ pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rende
 			}
 		} else if code == 0 && written {
 			if object_cache.enabled() {
-				object_cache.publish(i, unit_keys[i], compile.object)
+				object_cache.publish(i, unit_keys[i], compile.object, compile.object + '.d', '-')
 			}
 			if preload_link && failure == '' {
 				fastc_add_prepared_link_input(mut prepared_link, compile.object) or {

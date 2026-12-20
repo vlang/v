@@ -12656,7 +12656,15 @@ $if !skip_fastc ? {
 						}
 					}
 				} else if rendering_units.paths.len > 0 {
-					unit_objects := fastc.fastc_new_unit_object_cache(bin_file, tcc_path, compile_args, unit_headers)
+					unit_objects := if unit_headers != '' {
+						fastc.fastc_new_unit_object_cache(bin_file, tcc_path, compile_args, unit_headers)
+					} else if payload_cache_enabled {
+						// Units of a program without a native bridge keep their objects with
+						// the headers that TinyCC reports for them.
+						fastc.fastc_new_tracked_unit_object_cache(bin_file, tcc_path, compile_args)
+					} else {
+						fastc.FastcUnitObjectCache{}
+					}
 					fastc.fastc_compile_rendering_c_units(tcc_path, compile_args, mut rendering_units, prepared_units, mut prepared_link, preload_link, unit_objects) or {
 						fastc.fastc_discard_link(mut prepared_link)
 						fastc.write_c_pieces(source_file, pieces) or {}
@@ -12666,7 +12674,14 @@ $if !skip_fastc ? {
 						}
 					}
 				} else {
-					fastc.fastc_compile_c_units(tcc_path, compile_args, unit_paths, prepared_units) or {
+					// Without the persistent unit cache, units keep their objects with the
+					// headers that TinyCC reports for them.
+					unit_objects := if !cache_enabled && payload_cache_enabled {
+						fastc.fastc_new_tracked_unit_object_cache(bin_file, tcc_path, compile_args)
+					} else {
+						fastc.FastcUnitObjectCache{}
+					}
+					fastc.fastc_compile_c_units(tcc_path, compile_args, unit_paths, prepared_units, unit_objects) or {
 						fastc.fastc_discard_link(mut prepared_link)
 						fastc.write_c_pieces(source_file, pieces) or {}
 						return V3FastCCompileResult{
