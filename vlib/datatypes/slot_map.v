@@ -54,12 +54,14 @@ pub fn (m &SlotMap[V]) contains(key SlotKey) bool {
 	return m.is_live(key)
 }
 
-// get returns the value stored under key, or none if key is stale or invalid.
-pub fn (m &SlotMap[V]) get(key SlotKey) ?V {
+// get returns a reference to the value stored under key, or none if key is
+// stale or invalid. The reference is valid while the map keeps the entry and
+// is not mutated; copy or clone the value for independent storage.
+pub fn (m &SlotMap[V]) get(key SlotKey) ?&V {
 	if !m.is_live(key) {
 		return none
 	}
-	return m.slots[key.index].value
+	return &m.slots[key.index].value
 }
 
 // insert stores value in a slot and returns its handle.

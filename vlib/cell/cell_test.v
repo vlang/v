@@ -2,6 +2,11 @@ module cell
 
 import os
 
+// borrowed unwraps a shared borrow: try_borrow returns a borrowed reference.
+fn borrowed[T](value ?&T) T {
+	return *(value or { panic('expected a shared borrow') })
+}
+
 const borrow_conflict_probe_arg = '--vtest-cell-borrow-conflict'
 
 fn testsuite_begin() {
@@ -22,7 +27,7 @@ fn test_refcell_with_reads_value() {
 		return v + 1
 	})
 	assert got == 42
-	assert c.try_borrow() or { -1 } == 41, 'with must not modify the value'
+	assert borrowed(c.try_borrow()) == 41, 'with must not modify the value'
 }
 
 fn test_refcell_with_mut_updates_value() {
@@ -30,7 +35,7 @@ fn test_refcell_with_mut_updates_value() {
 	c.with_mut(fn (v int) int {
 		return v + 1
 	})
-	assert c.try_borrow() or { -1 } == 42
+	assert borrowed(c.try_borrow()) == 42
 }
 
 fn test_refcell_nested_shared_borrows_coexist() {
@@ -52,7 +57,7 @@ fn test_refcell_try_with_mut_success() {
 	})
 	assert held == true
 	// ... but released afterwards, so access works again.
-	assert c.try_borrow() or { -1 } == 10
+	assert borrowed(c.try_borrow()) == 10
 }
 
 fn test_refcell_try_with_none_while_exclusive() {
@@ -70,7 +75,7 @@ fn test_refcell_try_with_none_while_exclusive() {
 		return v
 	})
 	assert ok == true
-	assert c.try_borrow() or { -1 } == 10
+	assert borrowed(c.try_borrow()) == 10
 }
 
 fn test_refcell_shared_borrow_refuses_exclusive_and_releases() {
@@ -79,14 +84,14 @@ fn test_refcell_shared_borrow_refuses_exclusive_and_releases() {
 		assert !c.try_with_mut(fn (w int) int {
 			return w + 100
 		})
-		assert c.try_borrow() or { -1 } == 10
+		assert borrowed(c.try_borrow()) == 10
 		return v
 	})
 	assert got == 10
 	assert c.try_with_mut(fn (v int) int {
 		return v + 1
 	})
-	assert c.try_borrow() or { -1 } == 11
+	assert borrowed(c.try_borrow()) == 11
 }
 
 fn test_refcell_with_mut_panics_during_shared_borrow() {

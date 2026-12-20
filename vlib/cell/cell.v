@@ -60,12 +60,12 @@ pub fn (mut c RefCell[T]) try_with_mut(f fn (v T) T) bool {
 	return true
 }
 
-// try_borrow returns the value using ordinary V value semantics, or none if
-// the cell is exclusively borrowed. This access is not tracked afterwards;
-// references contained in T are not deep-cloned. Update through with_mut.
-pub fn (c &RefCell[T]) try_borrow() ?T {
+// try_borrow returns a reference to the value, or none if the cell is
+// exclusively borrowed. This access is not tracked afterwards, so the
+// reference is valid while the cell is not updated through with_mut.
+pub fn (c &RefCell[T]) try_borrow() ?&T {
 	if c.borrows < 0 {
 		return none
 	}
-	return c.value
+	return &c.value
 }

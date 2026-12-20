@@ -337,15 +337,15 @@ fn test_default_map() {
 	mut m := maps.new_default_map[string, []int](fn () []int {
 		return []int{}
 	})
-	mut arr := m.get('k')
+	mut arr := m.get('k').clone()
 	arr << 1
 	arr << 2
 	m.set('k', arr)
-	assert m.get('k') == [1, 2]
+	assert *m.get('k') == [1, 2]
 	assert m.len() == 1, 'factory must fire once per missing key'
 	assert m.get_opt('missing') == none
 	m.set('s', [9])
-	assert m.get('s') == [9]
+	assert *m.get('s') == [9]
 }
 
 struct DefaultFactoryCalls {
@@ -362,13 +362,13 @@ fn test_default_map_factory_is_lazy_and_called_once_per_key() {
 	assert m.get_opt('a') == none
 	assert calls.count == 0
 	assert m.len() == 0
-	assert m.get('a') == 1
-	assert m.get('a') == 1
+	assert *m.get('a') == 1
+	assert *m.get('a') == 1
 	assert calls.count == 1
 	m.set('b', 99)
-	assert m.get('b') == 99
+	assert *m.get('b') == 99
 	assert calls.count == 1
-	assert m.get('c') == 2
+	assert *m.get('c') == 2
 	assert calls.count == 2
 }
 
@@ -397,7 +397,7 @@ fn test_default_map_get_opt_existing_key() {
 	})
 	m.set('x', 7)
 	if v := m.get_opt('x') {
-		assert v == 7
+		assert *v == 7
 	} else {
 		assert false, 'get_opt must return the stored value'
 	}
