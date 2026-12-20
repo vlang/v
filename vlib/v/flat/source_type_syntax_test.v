@@ -436,7 +436,7 @@ fn test_source_type_syntax_cgen_and_reflection_queries_keep_malformed_behavior()
 		u32(0),
 	]
 	assert source_type_syntax(source_type_id('(T,)')).reflection_tuple_parts() == [source_type_id('T')]
-	assert source_type_syntax(source_type_id('__v_ result _T')).cgen_decl_unusable()
+	assert source_type_syntax(source_type_id('__V r _T')).cgen_decl_unusable()
 	assert source_type_syntax(source_type_id('[3]void')).cgen_decl_unusable()
 	assert !source_type_syntax(source_type_id('Result')).cgen_decl_unusable()
 	assert source_type_syntax(source_type_id('SomeResult')).result_suffix()
