@@ -19,7 +19,13 @@ fn inner_block_addresses() i64 {
 		inner_values << 3
 		inner_table['b'] = 2
 	}
-	return values.len + (*fixed)[2] + table.len
+	mut escaped := &[5, 6, 7]
+	{
+		// #32683: an outer pointer keeps the address of a block-local array descriptor.
+		mut local_array := [1, 2, 3]
+		escaped = &local_array
+	}
+	return values.len + (*fixed)[2] + table.len + escaped.len
 }
 
 @[noinline]
@@ -119,6 +125,8 @@ fn test_inner_block_addresses_kept_by_outer_variables_use_heap_storage() {
 	assert body.contains('map* inner_table = (map*)(memdup('), body
 	assert body.contains('values = inner_values;'), body
 	assert body.contains('table = inner_table;'), body
+	assert body.contains('Array* local_array = (Array*)(memdup('), body
+	assert body.contains('escaped = local_array;'), body
 	assert body.count('memdup(&__heap_value_') == 2, body
 	assert !body.contains(' = &__addr_'), body
 	modes_body := generated_fn_body(generated, 'store_cloned_modes')
