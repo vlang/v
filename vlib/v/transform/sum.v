@@ -2218,27 +2218,29 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 	return t.make_sum_literal(resolved_sum_source_id_6, matched_variant, inner)
 }
 
-fn (mut t Transformer) single_value_wrapper_sum_value(expr_id NodeId, wrapper_type_id u32, target_sum_id u32) ?NodeId {
+fn (t &Transformer) single_value_wrapper_field_type(wrapper_type_id u32, target_sum_id u32) ?u32 {
 	if wrapper_type_id == u32(0) || isnil(t.tc) { return none }
 	lookup := t.lookup_struct_info_for_field(wrapper_type_id, 'value') or { return none }
 	if lookup.info.fields.len != 1 { return none }
 	value_type := t.lookup_struct_field_type(wrapper_type_id, 'value') or { return none }
 
-	value_sum, _ := t.concrete_sum_name_and_variants(t.normalize_type_alias(value_type))
+	value_sum, variants := t.concrete_sum_name_and_variants(t.normalize_type_alias(value_type))
 	if value_sum != target_sum_id { return none }
+	// A recursive variant can itself have a single field named value.
+	// Keep its tag and payload when constructing the enclosing sum.
+	if t.sum_type_index_in_variants(variants, wrapper_type_id) != 0 { return none }
+	return value_type
+}
+
+fn (mut t Transformer) single_value_wrapper_sum_value(expr_id NodeId, wrapper_type_id u32, target_sum_id u32) ?NodeId {
+	value_type := t.single_value_wrapper_field_type(wrapper_type_id, target_sum_id)?
 	value := t.make_selector(t.transform_expr(expr_id), 'value', value_type)
 	t.annotate(value, value_type)
 	return value
 }
 
 fn (mut t Transformer) single_value_wrapper_expr_value(wrapper NodeId, wrapper_type_id u32, target_sum_id u32) ?NodeId {
-	if wrapper_type_id == u32(0) || isnil(t.tc) { return none }
-	lookup := t.lookup_struct_info_for_field(wrapper_type_id, 'value') or { return none }
-	if lookup.info.fields.len != 1 { return none }
-	value_type := t.lookup_struct_field_type(wrapper_type_id, 'value') or { return none }
-
-	value_sum, _ := t.concrete_sum_name_and_variants(t.normalize_type_alias(value_type))
-	if value_sum != target_sum_id { return none }
+	value_type := t.single_value_wrapper_field_type(wrapper_type_id, target_sum_id)?
 	value := t.make_selector(wrapper, 'value', value_type)
 	t.annotate(value, value_type)
 	return value
