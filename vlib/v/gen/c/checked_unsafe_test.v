@@ -109,3 +109,130 @@ fn test_checked_unsafe_overrides_no_bounds_checking() {
 	assert res.exit_code != 0
 	assert res.output.contains('index out of range'), res.output
 }
+
+const field_access_prelude = '
+struct FieldFoo {
+mut:
+	x int
+	y int
+}
+
+struct FieldInner {
+	v int
+}
+
+struct FieldOuter {
+	FieldInner
+}
+
+'
+
+const field_access_valid_source = field_access_prelude + '
+fn (mut f FieldFoo) bump() {
+	f.x++
+}
+
+fn main() {
+	mut p := &FieldFoo{x: 7, y: 8}
+	assert p.x == 7
+	p.x = 9
+	p.x += 1
+	p.x++
+	p.bump()
+	q := &p.x
+	assert *q == 12
+	mut stack := FieldFoo{x: 1}
+	stack_ptr := &stack
+	assert stack_ptr.x == 1
+	println(p.x)
+}
+'
+
+const field_access_after_free_source = field_access_prelude + '
+fn main() {
+	p := &FieldFoo{x: 7, y: 8}
+	unsafe { free(p) }
+	println(p.x)
+}
+'
+
+const field_access_write_after_free_source = field_access_prelude + '
+fn main() {
+	mut p := &FieldFoo{x: 7, y: 8}
+	unsafe { free(p) }
+	p.x = 2
+}
+'
+
+const field_access_promoted_after_free_source = field_access_prelude + '
+fn main() {
+	o := &FieldOuter{FieldInner: FieldInner{v: 5}}
+	unsafe { free(o) }
+	println(o.v)
+}
+'
+
+const field_access_out_of_bounds_source = field_access_prelude + '
+fn main() {
+	raw := unsafe { malloc(sizeof(int)) }
+	p := unsafe { &FieldFoo(raw) }
+	println(p.y)
+}
+'
+
+fn test_checked_field_read_after_free_panics() {
+	res := checked_unsafe_compile_and_run(field_access_after_free_source, [
+		'-checked-unsafe',
+		'-gc',
+		'none',
+	], 'field_uaf')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: use of freed memory'), res.output
+}
+
+fn test_checked_field_write_after_free_panics() {
+	res := checked_unsafe_compile_and_run(field_access_write_after_free_source, [
+		'-checked-unsafe',
+		'-gc',
+		'none',
+	], 'field_uaf_write')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: use of freed memory'), res.output
+}
+
+fn test_checked_promoted_field_after_free_panics() {
+	res := checked_unsafe_compile_and_run(field_access_promoted_after_free_source, [
+		'-checked-unsafe',
+		'-gc',
+		'none',
+	], 'field_uaf_promoted')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: use of freed memory'), res.output
+}
+
+fn test_checked_field_out_of_bounds_panics() {
+	res := checked_unsafe_compile_and_run(field_access_out_of_bounds_source, [
+		'-checked-unsafe',
+		'-gc',
+		'none',
+	], 'field_oob')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
+}
+
+fn test_checked_field_access_keeps_lvalues_and_valid_bases() {
+	res := checked_unsafe_compile_and_run(field_access_valid_source, [
+		'-checked-unsafe',
+		'-gc',
+		'none',
+	], 'field_valid')!
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '12'
+}
+
+fn test_checked_field_access_is_gated() {
+	checked := checked_unsafe_c_output(field_access_valid_source, ['-checked-unsafe'], 'field_on')!
+	unchecked := checked_unsafe_c_output(field_access_valid_source, [], 'field_off')!
+	assert checked.contains('[cu_checked_index((voidptr)&('), 'checked build did not wrap a field access'
+	assert !unchecked.contains('[cu_checked_index((voidptr)&('), 'unchecked build wrapped a field access'
+}
