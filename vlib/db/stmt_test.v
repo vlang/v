@@ -168,6 +168,9 @@ fn (mut driver FallbackDriver) exec_param_many(_ string, params []string) ![]Dri
 	state.mu.lock()
 	state.calls++
 	state.mu.unlock()
+	if params == ['empty'] {
+		return []DriverRow{}
+	}
 	return [DriverRow{
 		vals:  params
 		names: ['param']
@@ -304,6 +307,19 @@ fn test_stmt_falls_back_without_prepare_support() {
 	row := statement.exec_one(['c'])!
 	assert row.val(0) == 'c'
 	assert state.calls == 2, 'the fallback executes through exec_param_many'
+	statement.close()!
+}
+
+fn test_stmt_fallback_exec_one_returns_err_no_rows() {
+	state := &FallbackState{}
+	mut database := new_db(FallbackFactory{state}, max_open_conns: 1)
+	defer { database.close() or {} }
+	mut statement := database.prepare('select ?')!
+	if _ := statement.exec_one(['empty']) {
+		assert false, 'exec_one must fail when the query returns no rows'
+	} else {
+		assert err is ErrNoRows
+	}
 	statement.close()!
 }
 
