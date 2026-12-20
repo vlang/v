@@ -135,10 +135,11 @@ fn test_get_u32_reads_big_endian_patterns() {
 }
 
 struct RfcVector {
-	id     string
-	block  []u8
-	fields []ExpectedField
-	size   int
+	id       string
+	block    []u8
+	fields   []ExpectedField
+	indexing Index = .incremental
+	size     int
 }
 
 // field_text borrows a bounds-checked slice until the decoder buffer is reused.
@@ -220,66 +221,64 @@ fn test_integers() {
 	assert p3 == -1
 }
 
-// check_decode runs a group of Appendix C examples through one decoder.
-fn check_decode(mut d Decoder, prefix string) {
-	d.reset()
-	mut out := []u8{}
-	mut fs := Fields{}
-	for v in rfc_vectors {
-		if !v.id.starts_with(prefix) {
-			continue
-		}
-		out.clear()
-		assert d.decode(v.block, mut out, mut fs, 1 << 20) == hpack_ok, v.id
-		assert fields_match(out, fs, ...v.fields), v.id
-		assert d.t.size == v.size, v.id
-	}
+fn check_decode(mut d Decoder, v RfcVector, mut out []u8, mut fs Fields) {
+	out.clear()
+	assert d.decode(v.block, mut out, mut fs, 1 << 20) == hpack_ok, v.id
+	assert fields_match(out, fs, ...v.fields), v.id
+	assert d.t.size == v.size, v.id
 }
 
 fn test_rfc_decode() {
+	mut out := []u8{cap: 256}
+	mut fs := Fields{}
 	mut d := new_decoder(default_table_size)
-	for id in ['C.2.1', 'C.2.2', 'C.2.3', 'C.2.4']! {
-		check_decode(mut d, id)
+	// Each C.2 example starts with an empty table.
+	for v in rfc_c2 {
+		d.reset()
+		check_decode(mut d, v, mut out, mut fs)
 	}
-	check_decode(mut d, 'C.3.') // requests
-	check_decode(mut d, 'C.4.') // the same, Huffman-coded
+	// Requests share a table within each sequence, plain and Huffman-coded.
+	for requests in [rfc_c3, rfc_c4]! {
+		d.reset()
+		for v in requests {
+			check_decode(mut d, v, mut out, mut fs)
+		}
+	}
 	mut small := new_decoder(256)
-	check_decode(mut small, 'C.5.') // responses, with evictions
-	check_decode(mut small, 'C.6.') // the same, Huffman-coded
-}
-
-// check_encode encodes a group of the examples that use no Huffman coding and
-// compares the bytes. idx is how the RFC encodes the fields it does not index.
-fn check_encode(mut e Encoder, prefix string, idx Index) {
-	mut out := []u8{}
-	for v in rfc_vectors {
-		if !v.id.starts_with(prefix) {
-			continue
+	for responses in [rfc_c5, rfc_c6]! {
+		small.reset()
+		for v in responses {
+			check_decode(mut small, v, mut out, mut fs)
 		}
-		out.clear()
-		e.begin(mut out)
-		for f in v.fields {
-			e.field(mut out, f.name, f.value, idx)
-		}
-		assert out == v.block, v.id
-		assert e.t.size == v.size, v.id
 	}
 }
 
+fn check_encode(mut e Encoder, v RfcVector, mut out []u8) {
+	out.clear()
+	e.begin(mut out)
+	for f in v.fields {
+		e.field(mut out, f.name, f.value, v.indexing)
+	}
+	assert out == v.block, v.id
+	assert e.t.size == v.size, v.id
+}
+
+// The encoder emits plain strings, so only C.2, C.3 and C.5 apply.
 fn test_rfc_encode() {
+	mut out := []u8{cap: 128}
 	mut e := new_encoder(default_table_size)
-	check_encode(mut e, 'C.2.1', .incremental)
-	e.reset()
-	check_encode(mut e, 'C.2.2', .without)
-	e.reset()
-	check_encode(mut e, 'C.2.3', .never)
-	e.reset()
-	check_encode(mut e, 'C.2.4', .incremental)
-	e.reset()
-	check_encode(mut e, 'C.3.', .incremental)
-	// reset restores the default table size, so give the eviction examples their own encoder.
+	for v in rfc_c2 {
+		check_encode(mut e, v, mut out)
+		e.reset()
+	}
+	for v in rfc_c3 {
+		check_encode(mut e, v, mut out)
+	}
+	// Reset restores the default table size, so the eviction examples need their own encoder.
 	mut small := new_encoder(256)
-	check_encode(mut small, 'C.5.', .incremental)
+	for v in rfc_c5 {
+		check_encode(mut small, v, mut out)
+	}
 }
 
 fn test_encoder_lowercases_names() {
@@ -554,7 +553,12 @@ fn test_round_trip_fuzz() {
 
 // mutated blocks, raw and Huffman-coded, never upset the decoder
 fn test_mutation_fuzz() {
-	mut seeds := rfc_vectors.map(it.block)
+	mut seeds := [][]u8{cap: 17} // 16 Appendix C blocks and one literal
+	for group in [rfc_c2, rfc_c3, rfc_c4, rfc_c5, rfc_c6]! {
+		for v in group {
+			seeds << v.block
+		}
+	}
 	mut lit := [u8(0x40), 0x80 | 3]
 	lit << huffman('abc'.bytes())
 	lit << 0x80 | 3
@@ -644,7 +648,7 @@ const rfc_response_3 = [
 
 // RFC 7541 Appendix C, copied from the RFC: each block, the list it decodes to, and
 // the dynamic table size after it (0 where it is empty).
-const rfc_vectors = [
+const rfc_c2 = [
 	RfcVector{
 		id:     'C.2.1'
 		block:  hex.decode('400a637573746f6d2d6b65790d637573746f6d2d686561646572')!
@@ -652,16 +656,18 @@ const rfc_vectors = [
 		size:   55
 	},
 	RfcVector{
-		id:     'C.2.2'
-		block:  hex.decode('040c2f73616d706c652f70617468')!
-		fields: [ExpectedField{':path', '/sample/path'}]
-		size:   0
+		id:       'C.2.2'
+		indexing: .without
+		block:    hex.decode('040c2f73616d706c652f70617468')!
+		fields:   [ExpectedField{':path', '/sample/path'}]
+		size:     0
 	},
 	RfcVector{
-		id:     'C.2.3'
-		block:  hex.decode('100870617373776f726406736563726574')!
-		fields: [ExpectedField{'password', 'secret'}]
-		size:   0
+		id:       'C.2.3'
+		indexing: .never
+		block:    hex.decode('100870617373776f726406736563726574')!
+		fields:   [ExpectedField{'password', 'secret'}]
+		size:     0
 	},
 	RfcVector{
 		id:     'C.2.4'
@@ -669,6 +675,9 @@ const rfc_vectors = [
 		fields: [ExpectedField{':method', 'GET'}]
 		size:   0
 	},
+]
+
+const rfc_c3 = [
 	RfcVector{
 		id:     'C.3.1'
 		block:  hex.decode('828684410f7777772e6578616d706c652e636f6d')!
@@ -687,6 +696,9 @@ const rfc_vectors = [
 		fields: rfc_request_3
 		size:   164
 	},
+]
+
+const rfc_c4 = [
 	RfcVector{
 		id:     'C.4.1'
 		block:  hex.decode('828684418cf1e3c2e5f23a6ba0ab90f4ff')!
@@ -705,6 +717,9 @@ const rfc_vectors = [
 		fields: rfc_request_3
 		size:   164
 	},
+]
+
+const rfc_c5 = [
 	RfcVector{
 		id:     'C.5.1'
 		block:  hex.decode('4803333032580770726976617465611d4d6f6e2c203231204f637420323031332032303a31333a323120474d546e1768747470733a2f2f7777772e6578616d706c652e636f6d')!
@@ -723,6 +738,9 @@ const rfc_vectors = [
 		fields: rfc_response_3
 		size:   215
 	},
+]
+
+const rfc_c6 = [
 	RfcVector{
 		id:     'C.6.1'
 		block:  hex.decode('488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3')!
