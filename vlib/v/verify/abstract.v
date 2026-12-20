@@ -239,6 +239,12 @@ fn (g &Generator) check_array_result_sharing(node &flat.Node, argument_ids []fla
 // fresh values, but direct writes to a mutable escaped local would not, so
 // such locals rule the call out.
 fn (mut g Generator) share_result(node &flat.Node, result Value, state State) ! {
+	// Elements of an unmodeled type, as in `[]string`, read as fresh values,
+	// and the length is a copy, so sharing their buffer changes no proof.
+	if result.typ == .array && result.element_type == .opaque {
+		if result.term != '' { g.escaped_terms[result.term] = true }
+		return
+	}
 	// A `mut` parameter names the caller's memory, which the callee can reach.
 	mut parameters := map[string]bool{}
 	for parameter in g.functions[g.function_name].parameters {
