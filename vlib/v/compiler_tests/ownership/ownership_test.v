@@ -7780,3 +7780,51 @@ fn main() {
 		assert result.output.contains(data[1]), '${fixture}: ${result.output}'
 	}
 }
+
+// Cloneable Drop elements must keep compiling through generic specializations,
+// and a generic array.repeat must mark its owned helper used (#35345, #35346, #35347).
+fn test_ownership_generic_collection_methods_with_clone_work() {
+	v_bin := ownership_compiler
+	name := 'generic_collection_cloneable'
+	source := r"
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+fn (mut r Resource) clone() Resource {
+	return Resource{id: r.id}
+}
+
+fn clone_generic[T](arr &[]T) []T {
+	return arr.clone()
+}
+
+fn repeat_generic[T](arr []T) []T {
+	return arr.repeat(2)
+}
+
+fn clone_map[T](m &map[string]T) map[string]T {
+	return m.clone()
+}
+
+fn values_map[T](m &map[string]T) []T {
+	return m.values()
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	println(clone_generic[Resource](&a).len)
+	println(repeat_generic[Resource](a).len)
+	m := {'a': Resource{id: 7}}
+	println(clone_map[Resource](&m)['a'].id)
+	println(values_map[Resource](&m)[0].id)
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['1', '2', '7', '7'], run.output
+}

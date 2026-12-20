@@ -167,6 +167,7 @@ fn (mut t Transformer) try_lower_array_repeat_call(_id NodeId, node Node) ?NodeI
 	if depth == 0 { return none }
 	base := t.transform_expr(base_id)
 	count := t.transform_expr(count_id)
+	t.mark_fn_used('array.repeat_to_depth')
 	selector := t.make_selector(base, 'repeat_to_depth', 0)
 	return t.make_call_expr_typed(selector, [count, t.make_int_literal(depth)], node.typ)
 }
@@ -178,6 +179,7 @@ fn (mut t Transformer) make_plain_array_repeat_value(base_id NodeId, count_id No
 	source := t.transform_expr(base_id)
 	stable_source := t.stable_transformed_expr_for_reuse(source, array_type_id, 'plain_array_repeat_source')
 	count := t.transform_expr_for_type(count_id, flat.source_type_int)
+	t.mark_fn_used('array.repeat_to_depth')
 	repeat_selector := t.make_selector(stable_source, 'repeat_to_depth', 0)
 	clone_depth := array_repeat_clone_depth(array_type_id)
 	repeated := t.make_call_expr_typed(repeat_selector, [count, t.make_int_literal(clone_depth)], array_type_id)
@@ -204,6 +206,7 @@ fn (mut t Transformer) make_owned_array_repeat_value(base_id NodeId, count_id No
 	}
 	stable_source := t.stable_transformed_expr_for_reuse(source, array_type_id, 'owned_array_repeat_source')
 	count := t.transform_expr_for_type(count_id, flat.source_type_int)
+	t.mark_fn_used('array.repeat_to_depth')
 	repeat_selector := t.make_selector(stable_source, 'repeat_to_depth', 0)
 	storage_repeat := t.make_call_expr_typed(repeat_selector, [count, t.make_int_literal(0)], array_type_id)
 	out_name := t.new_temp('owned_array_repeat')
