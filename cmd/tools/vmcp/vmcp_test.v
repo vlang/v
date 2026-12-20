@@ -114,6 +114,12 @@ fn mcp_text_of(json_text string) string {
 	return ''
 }
 
+fn test_server_config_honours_the_protocol_version() {
+	ws := probe_workspace()
+	assert server_config(ws, '').protocol_version == mcp.protocol_version
+	assert server_config(ws, mcp.protocol_version_2026_07_28).protocol_version == mcp.protocol_version_2026_07_28
+}
+
 fn test_every_tool_is_named_and_described() {
 	mut names := []string{}
 	// Include the optional VLS tool, so it is validated whether or not `vls`
@@ -742,7 +748,7 @@ fn test_bundled_skills_are_published_as_resources() {
 	// extension; a collision, a bad SKILL.md frontmatter or an unreadable file
 	// would fail here. The mcp module's own tests cover the served wire shape.
 	ws := probe_workspace()
-	mut server := mcp.new_server(server_config(ws))
+	mut server := mcp.new_server(server_config(ws, ''))
 	register_resources(mut server, ws) or { panic(err) }
 	assert skills.catalog(ws.vroot).len > 0
 }

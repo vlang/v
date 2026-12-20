@@ -149,6 +149,21 @@ fn test_diagnostic_external_tool_build_args_disable_gc() {
 	assert external_tool_compile_args('vfmt', ['-prod']) == ['-prod']
 }
 
+fn test_external_tool_build_args_leave_ownership_modes_to_the_tool() {
+	// Ownership modes describe the programs a helper compiles. The launcher passes them
+	// to the tool again at run time, so they must not be part of the helper's own build.
+	assert external_tool_compile_args('vtest', ['-ownership', '-autofree', '-gc', 'none']) == [
+		'-gc',
+		'none',
+	]
+	assert external_tool_compile_args('vbug-report-send', ['--ownership', '-cc', 'gcc']) == [
+		'-cc',
+		'gcc',
+	]
+	// A value that happens to spell an ownership flag is a value, not an option.
+	assert external_tool_compile_args('vfmt', ['-cflags', '-autofree']) == ['-cflags', '-autofree']
+}
+
 fn test_tools_that_consume_prefix_compiler_options_receive_them() {
 	prefix := ['-silent', '-N', '-W', '-check']
 	assert external_tool_runtime_args('build-tools', prefix, ['build-tools']) == [

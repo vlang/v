@@ -1433,3 +1433,35 @@ fn test_used_bare_name_does_not_materialize_unlowered_imported_body() {
 	assert m.funcs.any(it.name == 'main' && it.blocks.len > 0)
 	assert !m.funcs.any(it.name == 'library.run')
 }
+
+fn test_infix_with_missing_operand_reports_an_error() {
+	path := os.join_path(os.vtmp_dir(), 'v_ssa_infix_missing_operand_${os.getpid()}.v')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, 'module main
+fn main() {
+	x := i64(1) + i64(2)
+	println(x)
+}
+') or { panic(err) }
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	mut patched := false
+	for i, node in a.nodes {
+		if node.kind == .infix && node.op == .plus && node.children_count == 2 {
+			a.nodes[i].children_count = 1
+			patched = true
+			break
+		}
+	}
+	assert patched
+	m := build_with_used(a, map[string]bool{}, tc)
+	assert m.errors.len > 0, 'a one-operand infix must be reported, not lowered silently'
+	assert m.errors[0].contains('malformed infix'), m.errors[0]
+}

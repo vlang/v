@@ -54,14 +54,30 @@ fn (mut g Generator) collect_generic_types() {
 // share the declaration's dependency key so one failure blocks its callers.
 fn (mut g Generator) function(function Function) ! {
 	if function.template_name == '' {
+		g.current_writes_shared = false
+		g.current_calls_unseen = false
 		g.check_body(function)!
+		g.writes_shared[function.name] = g.current_writes_shared
+		g.calls_unseen[function.name] = g.current_calls_unseen
+		g.escapes[function.name] = g.escaped.len > 0 || g.escaped_terms.len > 0
 		return
 	}
 	types := g.generic_types[function.name]
 	if types.len == 0 {
 		return g.failure(g.a.node(function.node), 'generic function has no explicit scalar instantiations')
 	}
+	mut writes := false
+	mut unseen := false
+	mut escapes := false
 	for typ in types {
+		g.current_writes_shared = false
+		g.current_calls_unseen = false
 		g.check_body(function.specialize(typ))!
+		writes = writes || g.current_writes_shared
+		unseen = unseen || g.current_calls_unseen
+		escapes = escapes || g.escaped.len > 0 || g.escaped_terms.len > 0
 	}
+	g.writes_shared[function.name] = writes
+	g.calls_unseen[function.name] = unseen
+	g.escapes[function.name] = escapes
 }

@@ -6,12 +6,12 @@ import v.util
 // The compatibility backend accepts only self-contained println arguments.
 // Keep the type alongside an expression so each operation wraps at its own width.
 struct JsInteger {
-	code   string
-	width  int
-	signed bool
+	code    string
+	width   int
+	signed  bool
 	untyped bool
-	len    int
-	record string
+	len     int
+	record  string
 }
 
 fn js_integer_wrap(value string, width int, signed bool) JsInteger {

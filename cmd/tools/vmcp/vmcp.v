@@ -45,6 +45,8 @@ const usage = 'Usage: v mcp serve [options]\n' +
 	'Options:\n' +
 	'  --http <addr>    serve over Streamable HTTP instead of stdio\n' +
 	'  --root <dir>     resolve relative paths against <dir> (default: cwd)\n' +
+	'  --protocol-version <rev>\n' +
+	'                   preferred revision: 2026-07-28 or 2025-11-25 (default)\n' +
 	'  --read-only      register no tool that writes a file\n' +
 	'  --instructions   print the model instructions and exit\n' +
 	'  -h, --help       show this help and exit\n' +
@@ -109,9 +111,21 @@ fn serve(args []string) {
 	mut root := os.getwd()
 	mut read_only := false
 	mut show_instructions := false
+	mut protocol_version := ''
 	mut i := 0
 	for i < args.len {
 		match args[i] {
+			'--protocol-version' {
+				i++
+				if i >= args.len {
+					fail('--protocol-version needs a revision, for example 2026-07-28')
+				}
+				protocol_version = args[i]
+				if protocol_version !in [mcp.protocol_version_2025_11_25,
+					mcp.protocol_version_2026_07_28] {
+					fail('unsupported protocol version `${protocol_version}`; use ${mcp.protocol_version_2025_11_25} or ${mcp.protocol_version_2026_07_28}')
+				}
+			}
 			'--http' {
 				i++
 				if i >= args.len {
@@ -143,7 +157,7 @@ fn serve(args []string) {
 		print(instructions(ws))
 		return
 	}
-	mut server := mcp.new_server(server_config(ws))
+	mut server := mcp.new_server(server_config(ws, protocol_version))
 	register_all(mut server, ws) or { fail(err.msg()) }
 	register_resources(mut server, ws) or { fail(err.msg()) }
 	if http_addr != '' {
@@ -158,7 +172,8 @@ fn serve(args []string) {
 //
 // The instructions are what a client shows its model, so they are the same text
 // `v mcp serve --instructions` prints.
-fn server_config(ws &Workspace) mcp.ServerConfig {
+fn server_config(ws &Workspace, protocol_version string) mcp.ServerConfig {
+	preferred := if protocol_version != '' { protocol_version } else { mcp.protocol_version }
 	return mcp.ServerConfig{
 		name:                  server_name
 		version:               server_version
@@ -167,6 +182,7 @@ fn server_config(ws &Workspace) mcp.ServerConfig {
 diagnostics, the standard library documentation and the bundled agent skills.'
 		website_url:           'https://vlang.io'
 		instructions:          instructions(ws)
+		protocol_version:      preferred
 		enable_logging:        false
 		enable_skills:         true
 		enable_directory_read: true
