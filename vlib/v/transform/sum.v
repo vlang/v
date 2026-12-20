@@ -2226,9 +2226,10 @@ fn (t &Transformer) single_value_wrapper_field_type(wrapper_type_id u32, target_
 
 	value_sum, variants := t.concrete_sum_name_and_variants(t.normalize_type_alias(value_type))
 	if value_sum != target_sum_id { return none }
-	// A recursive variant can itself have a single field named value.
-	// Keep its tag and payload when constructing the enclosing sum.
-	if t.sum_type_index_in_variants(variants, wrapper_type_id) != 0 { return none }
+	// A recursive variant keeps its tag. Compare qualified type IDs because
+	// a wrapper from a different module can share the variant's short name.
+	wrapper := t.resolve_type_text_import_aliases(wrapper_type_id)
+	if t.sum_subject_type_arg_in_scope(wrapper) in variants { return none }
 	return value_type
 }
 
