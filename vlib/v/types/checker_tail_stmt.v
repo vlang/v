@@ -21159,9 +21159,6 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				return builtin_void_type
 			}
 			if node.op in [.plus, .minus] {
-				if node.op == .minus && lt is Pointer && rt is Pointer {
-					return builtin_int_type
-				}
 				if lt is Pointer && (rt_raw.is_integer()
 					|| (tc.node_is_in_translated_file(id) && translated_integer_type(rt_raw))) {
 					return lt_raw
@@ -21173,6 +21170,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			}
 			if operator_ret := tc.infix_operator_return_type(node.op, lt, rt) {
 				return operator_ret
+			}
+			if node.op == .minus && lt is Pointer && rt is Pointer {
+				return builtin_int_type
 			}
 			if node.op == .right_shift_unsigned {
 				if tc.node_is_in_translated_file(id) {
