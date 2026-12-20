@@ -41,7 +41,7 @@ pub fn fastc_compile_prestarted_rendering_c_units(mut _ FastcPrestartedCUnits, m
 // fastc_compile_rendering_c_units waits for the rendering workers, writes their
 // output to the temporary unit files, and compiles those files concurrently.
 // Windows' process wrapper cannot stream the rendered source over stdin yet.
-pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rendering FastcRenderingCUnits, prepared FastcPreparedUnits, mut _ FastcPreparedLink, _ bool) ![]string {
+pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rendering FastcRenderingCUnits, prepared FastcPreparedUnits, mut _ FastcPreparedLink, _ bool, _ FastcUnitObjectCache) ![]string {
 	if rendering.paths.len != rendering.workers.len
 		|| prepared.entries.len != rendering.paths.len {
 		return error('invalid rendering FastC unit layout')
