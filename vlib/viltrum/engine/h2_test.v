@@ -545,11 +545,10 @@ fn test_many_streams_in_one_read() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{cap: 100 * (http2.frame_header_len + 26)}
 	for i in 0 .. 100 {
-		cl.append_get(mut b, u32(2 * i + 1), '/baseline2?a=${i}&b=1')
+		cl.append_get(mut c.rbuf, u32(2 * i + 1), '/baseline2?a=${i}&b=1')
 	}
-	feed(mut w, mut c, b)
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r.len == 100
 	for i in 0 .. 100 {
@@ -597,10 +596,9 @@ fn test_content_length_must_match() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{cap: request_headers_capacity(1) + http2.frame_header_len + 3}
-	cl.append_echo(mut b, 1, '5')
-	append_frame(mut b, http2.frame_data, http2.flag_end_stream, 1, literal_bytes('abc'))
-	feed(mut w, mut c, b)
+	cl.append_echo(mut c.rbuf, 1, '5')
+	append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, 1, literal_bytes('abc'))
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].reset == http2.err_protocol && r[1].status == ''
 	// the connection goes on
@@ -721,10 +719,9 @@ fn test_body_past_the_limit() {
 	}, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{cap: request_headers_capacity(1) + http2.frame_header_len + 1001}
-	cl.append_echo(mut b, 1, '')
-	append_frame(mut b, http2.frame_data, 0, 1, []u8{len: 1001})
-	feed(mut w, mut c, b)
+	cl.append_echo(mut c.rbuf, 1, '')
+	append_frame(mut c.rbuf, http2.frame_data, 0, 1, []u8{len: 1001})
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
 	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
@@ -739,13 +736,13 @@ fn test_window_given_during_the_body_reaches_the_response() {
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
 	mut cl := Client{}
 	body := patterned_body(40000, 1)
-	mut b := []u8{cap: request_headers_capacity(1) + 4 * http2.frame_header_len + 4 + body.len}
-	cl.append_echo(mut b, 1, '')
-	append_window_update(mut b, 1, 100000)
-	append_frame(mut b, http2.frame_data, 0, 1, body[..16000])
-	append_frame(mut b, http2.frame_data, 0, 1, body[16000..32000])
-	append_frame(mut b, http2.frame_data, http2.flag_end_stream, 1, body[32000..])
-	feed(mut w, mut c, b)
+	c.rbuf.ensure_cap(request_headers_capacity(1) + 4 * http2.frame_header_len + 4 + body.len)
+	cl.append_echo(mut c.rbuf, 1, '')
+	append_window_update(mut c.rbuf, 1, 100000)
+	append_frame(mut c.rbuf, http2.frame_data, 0, 1, body[..16000])
+	append_frame(mut c.rbuf, http2.frame_data, 0, 1, body[16000..32000])
+	append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, 1, body[32000..])
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].ended && r[1].body == body
 }
@@ -758,11 +755,10 @@ fn test_held_output_is_bounded() {
 	}, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 0]])
 	mut cl := Client{}
-	mut b := []u8{cap: request_headers_capacity(4)}
 	for i in 0 .. 4 {
-		cl.append_get(mut b, u32(2 * i + 1), '/big')
+		cl.append_get(mut c.rbuf, u32(2 * i + 1), '/big')
 	}
-	feed(mut w, mut c, b)
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	// h2_max_held: the first body waits on the closed window, the rest are refused
 	assert r[1].status == '200'
@@ -865,18 +861,17 @@ fn test_frames_after_our_reset_are_ignored() {
 	}, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{cap: request_headers_capacity(1) + http2.frame_header_len + 200}
-	cl.append_echo(mut b, 1, '')
-	append_frame(mut b, http2.frame_data, 0, 1, []u8{len: 200})
-	feed(mut w, mut c, b)
+	cl.append_echo(mut c.rbuf, 1, '')
+	append_frame(mut c.rbuf, http2.frame_data, 0, 1, []u8{len: 200})
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
-	mut b2 := frame(http2.frame_data, 0, 1, []u8{len: 50})
-	append_frame(mut b2, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
+	append_frame(mut c.rbuf, http2.frame_data, 0, 1, []u8{len: 50})
+	append_frame(mut c.rbuf, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
 		'x-trailer: t',
 	]))
-	cl.append_get(mut b2, 3, '/baseline2?a=1&b=2')
-	feed(mut w, mut c, b2)
+	cl.append_get(mut c.rbuf, 3, '/baseline2?a=1&b=2')
+	process_pending(mut w, mut c)
 	fs := parse(take(mut w, mut c))
 	assert goaway_code(fs) == -1 && !c.close_after
 	r2 := cl.responses(fs)
@@ -888,10 +883,10 @@ fn test_unsendable_status() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := cl.get(1, '/status/103')
-	cl.append_get(mut b, 3, '/status/1000')
-	cl.append_get(mut b, 5, '/status/204')
-	feed(mut w, mut c, b)
+	cl.append_get(mut c.rbuf, 1, '/status/103')
+	cl.append_get(mut c.rbuf, 3, '/status/1000')
+	cl.append_get(mut c.rbuf, 5, '/status/204')
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].reset == http2.err_internal && r[3].reset == http2.err_internal
 	assert r[5].status == '204' && r[5].ended
@@ -1080,12 +1075,11 @@ fn test_stream_limit() {
 	}, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{cap: request_headers_capacity(h2_max_streams + 1)}
 	for i in 0 .. h2_max_streams + 1 {
 		// bodies that never come keep the streams open
-		cl.append_echo(mut b, u32(2 * i + 1), '')
+		cl.append_echo(mut c.rbuf, u32(2 * i + 1), '')
 	}
-	feed(mut w, mut c, b)
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r.len == 1 && r[u32(2 * h2_max_streams + 1)].reset == http2.err_refused_stream
 	assert c.h2.open == h2_max_streams
@@ -1196,12 +1190,12 @@ fn test_deferred_and_404() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := cl.get(1, '/defer')
-	cl.append_get(mut b, 3, '/nope')
-	cl.append_get(mut b, 5, '/defer?n=2')
-	cl.append_get(mut b, 7, '/baseline2?a=1&b=2')
+	cl.append_get(mut c.rbuf, 1, '/defer')
+	cl.append_get(mut c.rbuf, 3, '/nope')
+	cl.append_get(mut c.rbuf, 5, '/defer?n=2')
+	cl.append_get(mut c.rbuf, 7, '/baseline2?a=1&b=2')
 	t0 := time.sys_mono_now()
-	feed(mut w, mut c, b)
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert 1 !in r && 5 !in r && r[3].status == '404' && r[7].body_text() == '3'
 	assert c.h2.waiting == 2 && c.h2.open == 2 && c.h2_waits() && !c.reading
