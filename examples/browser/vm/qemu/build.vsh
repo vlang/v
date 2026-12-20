@@ -61,6 +61,16 @@ fn main() {
 	html := os.read_file(os.join_path(@DIR, 'index.html'))!.replace('<!-- qemu-loaders -->',
 		loaders)
 	os.write_file(os.join_path(dist, 'index.html'), html)!
+	if arch == 'x86_64' {
+		vinix := os.exec_opt([@VEXE, '-b', 'js', '-path', os.join_path(@VMODROOT, 'vlib'), '-o',
+			os.join_path(dist, 'vinix_boot.js'), os.join_path(@DIR, 'vinix_boot.v')])!
+		if vinix.exit_code != 0 {
+			eprintln(vinix.output)
+			exit(1)
+		}
+		os.write_file(os.join_path(dist, 'vinix.html'), os.read_file(os.join_path(@DIR,
+			'vinix.html'))!)!
+	}
 	println('built ${dist} for ${arch}')
 	println('run: v browser serve ${dist}')
 }

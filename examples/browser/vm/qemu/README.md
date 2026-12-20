@@ -40,10 +40,41 @@ with `vm_send_serial`.
   `keyboard_send_scancodes`, `add_listener`, `save_state`, and `restore_state`.
 
 The page loads the upstream Emscripten loader scripts, which place the kernel,
-initrd, and rootfs into QEMU's virtual filesystem before the module starts.
+initrd, and rootfs into QEMU's virtual filesystem before the module starts. A
+page can also set `globalThis.QEMU_PREPARE` to an async function that writes
+extra files into `Module`'s filesystem before the module starts.
 
 `stop` sends QEMU's `Ctrl-A x`; `restart` uses the monitor's `system_reset`.
 `save_state` and `restore_state` are not supported by this backend.
+
+## Vinix
+
+`vinix.html` boots a Vinix ISO through the same backend. The stock ISO writes
+only to the VGA console, so enable Limine serial output first:
+
+```sh
+mkdir vinix-iso
+7z x vinix-amd64.iso -ovinix-iso
+# add "serial: yes" after "verbose: yes" in vinix-iso/boot/limine.conf
+xorriso -as mkisofs -o vinix.iso -b boot/limine-bios-cd.bin -no-emul-boot \
+  -boot-load-size 4 -boot-info-table vinix-iso
+```
+
+Copy `vinix.iso` to `dist/x86_64/` and open `vinix.html`. The nightly initramfs
+is about 193 MB and starts a desktop. For a browser-sized test, replace it with
+a minimal initramfs containing busybox, musl, and an init script such as:
+
+```sh
+#!/bin/sh
+export PATH=/bin:/sbin
+mount -t proc proc /proc 2>/dev/null
+echo "Vinix: minimal initramfs running" >/dev/com1
+exec /bin/sh
+```
+
+With that image the kernel boots in the browser, runs init, and executes shell
+commands. Vinix's serial port is output-only in practice: injected input does
+not reach the guest, so the page is a boot console, not an interactive shell.
 
 ## Sources and licenses
 

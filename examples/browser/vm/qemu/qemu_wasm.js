@@ -54,7 +54,10 @@
 
 		function start() {
 			if (initPromise) return initPromise;
-			initPromise = import(options.module_url || './out.js').then(async (mod) => {
+			initPromise = (async () => {
+				// The page can preload extra files into Module's filesystem.
+				if (global.QEMU_PREPARE) await global.QEMU_PREPARE(Module);
+				const mod = await import(options.module_url || './out.js');
 				const instance = await mod.default(Module);
 				const oldPoll = Module.TTY.stream_ops.poll;
 				const pty = Module.pty;
@@ -65,7 +68,7 @@
 					return oldPoll.call(stream, timeout);
 				};
 				return instance;
-			});
+			})();
 			return initPromise;
 		}
 
