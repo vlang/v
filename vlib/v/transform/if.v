@@ -2259,7 +2259,7 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
 	lhs_smartcasts := if cond.op == .logical_and {
 		t.extract_all_is_exprs(lhs_id)
 	} else {
-		t.none_eq_chain_smartcasts(lhs_id)
+		t.or_chain_smartcasts(lhs_id, rhs_id)
 	}
 	for info in lhs_smartcasts {
 		t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
@@ -2796,20 +2796,42 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id NodeId) []IsExprInfo 
 	return []IsExprInfo{}
 }
 
-// none_eq_chain_smartcasts carries none checks through the false path of ||.
-// A negated sum type check must not turn &value into a pointer to its payload.
 fn (t &Transformer) none_eq_chain_smartcasts(cond_id NodeId) []IsExprInfo {
+	return t.or_chain_smartcasts(cond_id, flat.empty_node)
+}
+
+// For the next operand of ||, a false `x !is T` also narrows x to T.
+// Keep the original sum storage for &x and mutable arguments.
+fn (t &Transformer) or_chain_smartcasts(cond_id NodeId, rhs_id NodeId) []IsExprInfo {
 	if cond_id < 0 {
 		return []IsExprInfo{}
 	}
 	cond := t.node_value(cond_id)
 	if is_paren(cond) {
-		return t.none_eq_chain_smartcasts(t.first_child(cond))
+		return t.or_chain_smartcasts(t.first_child(cond), rhs_id)
 	}
 	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
-		mut contexts := t.none_eq_chain_smartcasts(t.first_child(cond))
-		contexts << t.none_eq_chain_smartcasts(t.child(cond, 1))
+		left, right := t.operands(cond)
+		mut contexts := t.or_chain_smartcasts(left, rhs_id)
+		if rhs_id >= 0 {
+			// A later operand can invalidate a narrowing from an earlier one.
+			for i := contexts.len - 1; i >= 0; i-- {
+				if t.node_assigns_local(right, contexts[i].expr_name)
+					|| (contexts[i].expr_name.contains('.') && t.operand_writes_storage(right)) {
+					contexts.delete(i)
+				}
+			}
+		}
+		contexts << t.or_chain_smartcasts(right, rhs_id)
 		return contexts
+	}
+	if rhs_id >= 0 && cond.kind == .prefix {
+		if info := t.negated_is_expr_info(cond_id) {
+			if !t.node_assigns_local(rhs_id, info.expr_name)
+				&& !(info.expr_name.contains('.') && t.operand_writes_storage(rhs_id)) {
+				return [info]
+			}
+		}
 	}
 	return t.extract_none_eq_exprs(cond_id)
 }
