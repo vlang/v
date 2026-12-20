@@ -27,13 +27,15 @@ fn test_status_line_and_headers() {
 	assert !body_allowed(204) && !body_allowed(304) && !body_allowed(100) && body_allowed(200)
 }
 
-fn test_date_matches_time_formatting() {
+fn test_date_matches_time_formatting() ! {
+	mut want := [time.http_date_len]u8{}
 	mut d := DateCache{}
 	mut ts := i64(0)
 	for ts < 4102444800 {
 		d.format(ts)
-		want := time.unix(ts).custom_format('ddd, DD MMM YYYY HH:mm:ss') + ' GMT'
-		assert output_view(d.text[..]) == want, ts.str()
+		// The fixed buffer holds exactly one HTTP date and is reused each iteration.
+		unsafe { time.unix(ts).write_http_header(&want[0], want.len)! }
+		assert d.text == want, ts.str()
 		ts += 839_999
 	}
 }
@@ -65,18 +67,24 @@ fn test_date_format_allocates_nothing() {
 	assert allocated_bytes() - before == 0
 }
 
+struct ImfCase {
+	secs i64
+	want string
+}
+
+const test_imf_cases = [
+	ImfCase{0, 'Thu, 01 Jan 1970 00:00:00 GMT'},
+	ImfCase{951782400, 'Tue, 29 Feb 2000 00:00:00 GMT'},
+	ImfCase{2147483648, 'Tue, 19 Jan 2038 03:14:08 GMT'},
+	ImfCase{253402300799, 'Fri, 31 Dec 9999 23:59:59 GMT'},
+]!
+
 fn test_format_imf_known_epochs() {
-	cases := {
-		i64(0):       'Thu, 01 Jan 1970 00:00:00 GMT'
-		951782400:    'Tue, 29 Feb 2000 00:00:00 GMT'
-		2147483648:   'Tue, 19 Jan 2038 03:14:08 GMT'
-		253402300799: 'Fri, 31 Dec 9999 23:59:59 GMT'
-	}
 	mut buf := [29]u8{}
-	for secs, want in cases {
-		format_imf(secs, &buf[0])
+	for c in test_imf_cases {
+		format_imf(c.secs, &buf[0])
 		got := unsafe { tos(&buf[0], 29) }
-		assert got == want, got
+		assert got == c.want, got
 	}
 }
 
@@ -123,11 +131,12 @@ fn test_reply_with_length() {
 	assert f.status == 200
 	assert f.keep
 	assert output_view(reply_body(buf, &f, n)) == 'hello'
-	assert reply_header(view(buf, 0, f.head_end), 'content-type')? == 'text/plain'
-	assert reply_header(view(buf, 0, f.head_end), 'CONTENT-LENGTH')? == '5'
-	assert reply_header(view(buf, 0, f.head_end), 'x-none') == none
+	head := view(buf, 0, f.head_end)
+	assert reply_header(head, 'content-type')? == 'text/plain'
+	assert reply_header(head, 'CONTENT-LENGTH')? == '5'
+	assert reply_header(head, 'x-none') == none
 	// a byte short is not whole yet; the same bytes after the upstream closed are cut short
-	short := buf[..buf.len - 1]
+	short := view(buf, 0, buf.len - 1)
 	m, _ := reply_of(short, false, false)!
 	assert m == -1
 	reply_of(short, false, true) or {
@@ -143,7 +152,7 @@ fn test_reply_chunked_byte_by_byte() {
 	mut f := ReplyFrame{}
 	mut n := -1
 	for i in 1 .. all.len + 1 {
-		n = frame_reply(all[..i], mut f, false, false, 1024)!
+		n = frame_reply(view(all, 0, i), mut f, false, false, 1024)!
 		if i < all.len {
 			assert n == -1, '${i}'
 		}
@@ -183,7 +192,7 @@ fn test_reply_interim_head() {
 	n, f := reply_of(buf, false, false)!
 	assert f.interim
 	assert n == 'HTTP/1.1 100 Continue\r\n\r\n'.len
-	final_reply := buf[n..]
+	final_reply := view(buf, n, buf.len - n)
 	m, g := reply_of(final_reply, false, false)!
 	assert g.status == 200
 	assert output_view(reply_body(final_reply, &g, m)) == 'ok'
@@ -962,7 +971,9 @@ fn test_sha1_matches_the_standard_library() {
 fn test_ws_accept_rfc_example() {
 	mut out := [28]u8{}
 	ws_accept('dGhlIHNhbXBsZSBub25jZQ==', mut out)
-	assert output_view(out[..]) == 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='
+	// Borrow the fixed output only for this comparison.
+	got := unsafe { tos(&out[0], out.len) }
+	assert got == 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='
 }
 
 fn test_ws_key_shape() {
@@ -1194,7 +1205,7 @@ fn test_truncated_messages_end_the_rows() {
 	append_data_row(mut msgs, pg_first_row)
 	append_data_row(mut msgs, pg_cut_row)
 	// cut inside the second row
-	mut r := queried_from(msgs[..msgs.len - 1])
+	mut r := queried_from(view(msgs, 0, msgs.len - 1))
 	assert r.next() && r.col_int(0) == 1
 	assert !r.next()
 	// One column claims 50 bytes (0x32), but only x follows.
