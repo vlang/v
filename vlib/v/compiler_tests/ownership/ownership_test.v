@@ -2329,6 +2329,22 @@ fn test_ownership_array_pop_call_arguments_update_storage() {
 	check_ownership_array_pop_rejections(v_bin)
 }
 
+fn test_ownership_array_map_fn_value_runtime() {
+	v_bin := ownership_compiler
+	name := 'array_map_fn_value'
+	compiled := run_ownership_check(v_bin, name, '
+fn main() {
+	values := [10]
+	functions := values.map(it.hex)
+	assert functions[0]() == "a"
+}
+')
+	assert compiled.exit_code == 0, compiled.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
 fn check_ownership_array_pop_rejections(v_bin string) {
 	mut source := ''
 	mut calls := []string{cap: 3}
