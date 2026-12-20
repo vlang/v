@@ -1042,13 +1042,17 @@ pub fn check_counter(n int) {
 A generic function needs one type parameter used directly by a parameter. Use explicit
 calls such as `identity[int](n)`. The verifier checks every requested specialization over
 all inputs of that type. All specializations share one dependency, so failure of any one
-blocks callers. This provides no guarantee for types absent from the checked calls.
+blocks callers. This provides no guarantee for types absent from the checked calls, so a
+template that is
+also called without a type argument, as in `identity(x)`, is checked the way described next.
 
 Any other generic function, such as one with aggregate types or several type parameters, or a
 template without explicit calls, is checked once with every type parameter opaque, which
 covers every instantiation: values of a type parameter can only be forwarded, and `[]T` is an
-array of opaque elements. A type parameter never names a type there, even when a type of the
-same name exists. Calls to such functions, and to generic methods such as `l.push(x)` on a
+array of opaque elements, which can alias any array or reference parameter. A method of a
+generic struct, such as `fn (l List[T]) get() T`, is checked this way too. A type parameter
+never names a type, even when a type of the same name exists. Calls to such functions, and
+to generic methods such as `l.push(x)` on a
 `List[int]`, are abstract calls. Inferred calls of scalar templates and generic contracts
 are unsupported.
 
