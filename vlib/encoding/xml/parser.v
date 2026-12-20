@@ -12,6 +12,11 @@ const default_string_builder_cap = 32
 
 // Leave stack headroom on V's 2 MiB 32-bit default spawned-thread stack.
 const xml_max_nesting_depth = 256
+// Defensive defaults for DOCTYPE declarations and DTD entity expansion.
+const xml_max_doctype_size = 64 * 1024
+const xml_max_entity_count = 128
+const xml_max_entity_value_size = 4 * 1024
+const xml_max_entity_expansion_bytes = 1024 * 1024
 
 const element_len = '<!ELEMENT'.len
 const entity_len = '<!ENTITY'.len
@@ -31,7 +36,9 @@ mut:
 }
 
 fn parse_attributes(attribute_contents string) !map[string]string {
-	return parse_attributes_with_entities(attribute_contents, default_entities, false)
+	mut expansion := EntityExpansion{}
+	return parse_attributes_with_entities(attribute_contents, default_entities, false,
+		mut expansion)
 }
 
 // Borrow the trimmed span only until the current XML field is decoded.
@@ -48,7 +55,7 @@ fn xml_trim_view(value string) string {
 	return value.substr_unsafe(start, end)
 }
 
-fn parse_attributes_with_entities(attribute_contents string, entities map[string]string, borrow_text bool) !map[string]string {
+fn parse_attributes_with_entities(attribute_contents string, entities map[string]string, borrow_text bool, mut expansion EntityExpansion) !map[string]string {
 	if attribute_contents.contains_u8(`<`) {
 		return error('Malformed XML. Found "<" in attribute string: "${attribute_contents}"')
 	}
@@ -107,7 +114,7 @@ fn parse_attributes_with_entities(attribute_contents string, entities map[string
 				value.clone()
 			}
 		} else {
-			attributes[key] = unescape_text(value, entities: entities)!
+			attributes[key] = unescape_text_with_expansion(value, entities, 0, mut expansion)!
 		}
 		position = value_start + value_end + 1
 	}
@@ -373,6 +380,9 @@ fn parse_doctype(mut reader XMLInput) !DocumentType {
 			}
 		}
 		doctype_buffer.write_u8(ch)
+		if doctype_buffer.len > reader.options.max_doctype_size {
+			return error('DOCTYPE declaration exceeds the maximum size of ${reader.options.max_doctype_size} bytes.')
+		}
 	}
 	contents := doctype_buffer.str()
 	header := if subset_start >= 0 { contents[..subset_start] } else { contents }
@@ -397,9 +407,17 @@ fn parse_doctype(mut reader XMLInput) !DocumentType {
 		list_contents = contents[subset_start + 1..subset_end].trim_space()
 	}
 	mut items := []DTDListItem{}
+	mut entity_count := 0
 	for list_contents.len > 0 {
 		if list_contents.starts_with('<!ENTITY') {
 			entity, remaining := parse_entity(list_contents)!
+			if entity.value.len > reader.options.max_entity_value_size {
+				return error('ENTITY value exceeds the maximum size of ${reader.options.max_entity_value_size} bytes.')
+			}
+			entity_count++
+			if entity_count > reader.options.max_entity_count {
+				return error('DOCTYPE declares more than ${reader.options.max_entity_count} entities.')
+			}
 			items << entity
 			list_contents = remaining.trim_space()
 		} else if list_contents.starts_with('<!ELEMENT') {
@@ -573,7 +591,7 @@ fn parse_prolog(mut reader XMLInput) !(Prolog, u8) {
 	}, root_char
 }
 
-fn append_text_run(mut children []XMLNodeContents, mut pending []XMLNodeContents, mut contents strings.Builder, entities map[string]string) ! {
+fn append_text_run(mut children []XMLNodeContents, mut pending []XMLNodeContents, mut contents strings.Builder, entities map[string]string, mut expansion EntityExpansion) ! {
 	if contents.len > 0 {
 		pending << contents.str()
 	}
@@ -620,7 +638,8 @@ fn append_text_run(mut children []XMLNodeContents, mut pending []XMLNodeContents
 	for item in pending {
 		if item is string {
 			if item.len > 0 {
-				children << decode_owned_text(item.replace('\r\n', '\n'), entities)!
+				children << decode_owned_text(item.replace('\r\n', '\n'), entities,
+					mut expansion)!
 			}
 		} else {
 			children << item
@@ -631,11 +650,11 @@ fn append_text_run(mut children []XMLNodeContents, mut pending []XMLNodeContents
 
 // The caller already owns content. Plain ASCII does not need entity decoding
 // or a second copy; non-ASCII retains unescape_text's UTF-8 handling.
-fn decode_owned_text(content string, entities map[string]string) !string {
+fn decode_owned_text(content string, entities map[string]string, mut expansion EntityExpansion) !string {
 	if !content.contains_u8(`&`) && content.is_pure_ascii() {
 		return content
 	}
-	return unescape_text(content, entities: entities)
+	return unescape_text_with_expansion(content, entities, 0, mut expansion)
 }
 
 fn parse_control_node(mut reader XMLInput) !XMLNodeContents {
@@ -676,7 +695,7 @@ fn parse_preserved_children(name string, attributes map[string]string, entities 
 				return error('CDATA terminator in XML text')
 			}
 			children << if value.contains_u8(`&`) {
-				unescape_text(value, entities: entities)!
+				unescape_text_with_expansion(value, entities, 0, mut reader.expansion)!
 			} else if reader.options.borrow_text {
 				value
 			} else {
@@ -754,7 +773,8 @@ fn parse_children(
 						// End of node
 						read_node_end(name, mut reader)!
 
-						append_text_run(mut children, mut pending, mut inner_contents, entities)!
+						append_text_run(mut children, mut pending, mut inner_contents, entities,
+							mut reader.expansion)!
 						return XMLNode{
 							name:       name
 							attributes: attributes
@@ -773,7 +793,8 @@ fn parse_children(
 								return err
 							}
 						}
-						append_text_run(mut children, mut pending, mut inner_contents, entities)!
+						append_text_run(mut children, mut pending, mut inner_contents, entities,
+							mut reader.expansion)!
 						children << child
 					}
 				}
@@ -822,7 +843,13 @@ fn read_node_end(name string, mut reader XMLInput) ! {
 // opposed to the recommended static functions makes it easier to parse smaller nodes in extremely large
 // XML documents without running out of memory.
 pub fn parse_single_node(first_char u8, mut reader io.Reader) !XMLNode {
-	mut input := XMLInput{ stream: reader }
+	mut input := XMLInput{
+		stream:    reader
+		options:   XMLStringOptions{}
+		expansion: EntityExpansion{
+			max: xml_max_entity_expansion_bytes
+		}
+	}
 	return parse_node_with_entities(first_char, default_entities, 1, mut input)
 }
 
@@ -832,8 +859,8 @@ fn parse_node_with_entities(
 	nesting_depth int,
 	mut reader XMLInput
 ) !XMLNode {
-	if nesting_depth > xml_max_nesting_depth {
-		return error('XML element nesting exceeds the maximum depth of ${xml_max_nesting_depth}.')
+	if nesting_depth > reader.options.max_nesting_depth {
+		return error('XML element nesting exceeds the maximum depth of ${reader.options.max_nesting_depth}.')
 	}
 	if first_char == `?` {
 		return error('XML processing instructions are not supported.')
@@ -865,12 +892,12 @@ fn parse_node_with_entities(
 		// We're not looking for children and inner text
 		return XMLNode{
 			name:       name
-			attributes: parse_attributes_with_entities(xml_trim_view(tag_contents.substr_unsafe(name.len, tag_contents.len - 1)), entities, reader.options.borrow_text)!
+			attributes: parse_attributes_with_entities(xml_trim_view(tag_contents.substr_unsafe(name.len, tag_contents.len - 1)), entities, reader.options.borrow_text, mut reader.expansion)!
 		}
 	}
 
 	attribute_string := xml_trim_view(tag_contents.substr_unsafe(name.len, tag_contents.len))
-	attributes := parse_attributes_with_entities(attribute_string, entities, reader.options.borrow_text)!
+	attributes := parse_attributes_with_entities(attribute_string, entities, reader.options.borrow_text, mut reader.expansion)!
 
 	if reader.options.preserve_text {
 		return parse_preserved_children(name, attributes, entities, nesting_depth, mut reader) or {
@@ -955,14 +982,44 @@ pub:
 	// Borrow entity-free character data and plain ASCII attribute values.
 	// Keep the input alive until consumers finish reading or copy those values.
 	borrow_text bool
+	// Defensive limits. Non positive values are rejected by the parsing
+	// entry points that take options.
+	max_nesting_depth          int = xml_max_nesting_depth
+	max_doctype_size           int = xml_max_doctype_size
+	max_entity_count           int = xml_max_entity_count
+	max_entity_value_size      int = xml_max_entity_value_size
+	max_entity_expansion_bytes int = xml_max_entity_expansion_bytes
+}
+
+// validate_options rejects non positive limits instead of treating them as
+// unlimited.
+fn validate_options(options XMLStringOptions) ! {
+	for name, value in {
+		'max_nesting_depth':          options.max_nesting_depth
+		'max_doctype_size':           options.max_doctype_size
+		'max_entity_count':           options.max_entity_count
+		'max_entity_value_size':      options.max_entity_value_size
+		'max_entity_expansion_bytes': options.max_entity_expansion_bytes
+	} {
+		if value <= 0 {
+			return error('XML option ${name} must be positive, got ${value}.')
+		}
+	}
 }
 
 // XMLDocument.from_string_with_consumed also returns the byte offset after one XML document.
 pub fn XMLDocument.from_string_with_consumed(raw_contents string, options XMLStringOptions) !(XMLDocument, int) {
+	validate_options(options)!
 	if options.inline_markup != none && !options.preserve_text {
 		return error('Inline XML markup requires preserved text.')
 	}
-	mut input := XMLInput{ source: raw_contents, options: options }
+	mut input := XMLInput{
+		source:    raw_contents
+		options:   options
+		expansion: EntityExpansion{
+			max: options.max_entity_expansion_bytes
+		}
+	}
 	// A document that starts with the root element uses the default prolog
 	// and entities. Enter the same node parser directly in that case.
 	if raw_contents.len >= 2 && raw_contents[0] == `<` && raw_contents[1] !in [`?`, `!`] {
@@ -986,7 +1043,23 @@ pub fn XMLDocument.from_file(path string) !XMLDocument {
 // XMLDocument.from_reader parses an XML document and decodes entities in text and attributes. This is the most generic way to parse
 // an XML document from any arbitrary source that implements that io.Reader interface.
 pub fn XMLDocument.from_reader(mut reader io.Reader) !XMLDocument {
-	mut input := XMLInput{ stream: reader }
+	return XMLDocument.from_reader_with_options(mut reader, XMLStringOptions{})
+}
+
+// XMLDocument.from_reader_with_options parses an XML document from a reader,
+// using options to configure text handling and the defensive limits.
+pub fn XMLDocument.from_reader_with_options(mut reader io.Reader, options XMLStringOptions) !XMLDocument {
+	validate_options(options)!
+	if options.inline_markup != none && !options.preserve_text {
+		return error('Inline XML markup requires preserved text.')
+	}
+	mut input := XMLInput{
+		stream:    reader
+		options:   options
+		expansion: EntityExpansion{
+			max: options.max_entity_expansion_bytes
+		}
+	}
 	return xml_document_from_input(mut input)
 }
 

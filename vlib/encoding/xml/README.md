@@ -11,7 +11,9 @@ The public function `parse_single_node` can be used to parse a single node from
 an implementation of `io.Reader`, which can help parse large XML documents on an
 element-by-element basis. Sample usage is provided in the `parser_test.v` file.
 
-XML element nesting is limited to 256 levels. Elements beyond that depth return a parse error.
+XML element nesting is limited to 256 levels by default. Elements beyond that depth return a parse error.
+The parsing options configure this depth and also bound the DOCTYPE size, the number of entities,
+each entity value and the cumulative expansion of DTD entities; see `XMLStringOptions`.
 
 ## Usage
 
@@ -21,7 +23,9 @@ There are three different ways to parse an XML Document:
 
 1. Pass the entire XML document as a string to `XMLDocument.from_string`.
 2. Specify a file path to `XMLDocument.from_file`.
-3. Use a source that implements `io.Reader` and pass it to `XMLDocument.from_reader`.
+3. Use a source that implements `io.Reader` and pass it to `XMLDocument.from_reader`,
+   or to `XMLDocument.from_reader_with_options` to configure text handling and the
+   defensive limits.
 
 ```v
 import encoding.xml
@@ -86,7 +90,8 @@ so parsing the serialized document preserves them. Adjacent text, comments, and 
 together to avoid adding formatting whitespace inside text runs.
 
 The escaping and un-escaping can also be done manually using the `escape_text` and
-`unescape_text` methods.
+`unescape_text` methods. `unescape_text` accepts `max_expanded_size` to cap the decoded
+output in bytes; 0 means unbounded and negative values are rejected.
 
 XML attributes require a name and a quoted value. Missing values, unterminated quotes and
 attributes without a name produce parse errors. Values may contain the other kind of quote.

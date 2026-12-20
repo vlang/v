@@ -1067,3 +1067,144 @@ fn test_querying() ! {
 	assert i_tags[0].children.len == 1
 	assert i_tags[0].children[0] as string == 'Text6'
 }
+
+fn test_configurable_nesting_depth() ! {
+	doc, _ := XMLDocument.from_string_with_consumed(nested_xml(3), XMLStringOptions{
+		max_nesting_depth: 3
+	})!
+	assert doc.root.name == 'r'
+	if _, _ := XMLDocument.from_string_with_consumed(nested_xml(4), XMLStringOptions{
+		max_nesting_depth: 3
+	}) {
+		assert false, 'XML beyond the configured nesting limit should return an error'
+	} else {
+		assert err.msg().contains('maximum depth of 3')
+	}
+}
+
+fn test_non_positive_limits_are_rejected() {
+	for options in [
+		XMLStringOptions{
+			max_nesting_depth: 0
+		},
+		XMLStringOptions{
+			max_nesting_depth: -1
+		},
+		XMLStringOptions{
+			max_doctype_size: 0
+		},
+		XMLStringOptions{
+			max_entity_count: 0
+		},
+		XMLStringOptions{
+			max_entity_value_size: 0
+		},
+		XMLStringOptions{
+			max_entity_expansion_bytes: 0
+		},
+	] {
+		if _, _ := XMLDocument.from_string_with_consumed('<r/>', options) {
+			assert false, 'non positive limit accepted: ${options}'
+		}
+	}
+}
+
+fn test_doctype_and_entity_limits() {
+	big_value := 'A'.repeat(5000)
+	oversized := '<!DOCTYPE r [<!ENTITY e "${big_value}">]><r>&e;</r>'
+	if _ := XMLDocument.from_string(oversized) {
+		assert false, 'an oversized entity value was accepted'
+	} else {
+		assert err.msg().contains('ENTITY value exceeds')
+	}
+	// Raising the value limit lets the same document through.
+	XMLDocument.from_string_with_consumed(oversized, XMLStringOptions{
+		max_entity_value_size: 8192
+	})!
+
+	mut declarations := ''
+	for i in 0 .. 3 {
+		declarations += '<!ENTITY e${i} "x">'
+	}
+	many_entities := '<!DOCTYPE r [${declarations}]><r/>'
+	XMLDocument.from_string_with_consumed(many_entities, XMLStringOptions{
+		max_entity_count: 3
+	})!
+	if _, _ := XMLDocument.from_string_with_consumed(many_entities, XMLStringOptions{
+		max_entity_count: 2
+	}) {
+		assert false, 'too many entities were accepted'
+	} else {
+		assert err.msg().contains('more than 2 entities')
+	}
+
+	doctype := '<!DOCTYPE r [<!ENTITY e "${'x'.repeat(200)}">]><r/>'
+	if _, _ := XMLDocument.from_string_with_consumed(doctype, XMLStringOptions{
+		max_doctype_size: 64
+	}) {
+		assert false, 'an oversized DOCTYPE was accepted'
+	} else {
+		assert err.msg().contains('DOCTYPE declaration exceeds')
+	}
+}
+
+fn test_entity_expansion_budget() {
+	doc := '<!DOCTYPE r [<!ENTITY e "0123456789">]><r a="&e;&e;">&e;&e;</r>'
+	// Four references of 10 bytes each, shared across the attribute and the text.
+	XMLDocument.from_string_with_consumed(doc, XMLStringOptions{
+		max_entity_expansion_bytes: 40
+	})!
+	if _, _ := XMLDocument.from_string_with_consumed(doc, XMLStringOptions{
+		max_entity_expansion_bytes: 30
+	}) {
+		assert false, 'expansion beyond the budget was accepted'
+	} else {
+		assert err.msg().contains('entity expansion exceeds')
+	}
+}
+
+fn test_predefined_entities_and_character_references_are_not_charged() {
+	// A 1 byte budget still accepts entities that cannot amplify.
+	text := '&amp;'.repeat(1000) + '&#65;'.repeat(1000)
+	doc, _ := XMLDocument.from_string_with_consumed('<r>${text}</r>', XMLStringOptions{
+		max_entity_expansion_bytes: 1
+	})!
+	assert doc.root.children[0] is string
+	child := doc.root.children[0] as string
+	assert child.len == 2000
+}
+
+fn test_unescape_max_expanded_size() {
+	entities := {
+		'e': 'AAAA'
+	}
+	if _ := unescape_text('&e;&e;', entities: entities, max_expanded_size: 4) {
+		assert false, 'the expanded size limit was not enforced'
+	}
+	assert unescape_text('&e;&e;', entities: entities, max_expanded_size: 8)! == 'AAAAAAAA'
+	// 0 keeps direct calls unbounded, a negative value fails closed.
+	assert unescape_text('&e;&e;', entities: entities, max_expanded_size: 0)! == 'AAAAAAAA'
+	if _ := unescape_text('x', max_expanded_size: -1) {
+		assert false, 'a negative max_expanded_size was accepted'
+	}
+}
+
+fn test_from_reader_with_options() ! {
+	mut reader := FullBufferReader{
+		contents: nested_xml(4).bytes()
+	}
+	doc := XMLDocument.from_reader_with_options(mut reader, XMLStringOptions{
+		max_nesting_depth: 4
+	})!
+	assert doc.root.name == 'r'
+	mut limited := FullBufferReader{
+		contents: nested_xml(4).bytes()
+	}
+	if _ := XMLDocument.from_reader_with_options(mut limited, XMLStringOptions{
+		max_nesting_depth: 3
+	}) {
+		assert false, 'XML beyond the configured nesting limit should return an error'
+	} else {
+		assert err.msg().contains('maximum depth of 3')
+	}
+}

@@ -41,6 +41,18 @@ pub fn escape_text(content string, config EscapeConfig) string {
 pub struct UnescapeConfig {
 pub:
 	entities map[string]string = default_entities
+	// max_expanded_size caps the decoded output in bytes. 0 means no limit;
+	// negative values are rejected.
+	max_expanded_size int
+}
+
+// EntityExpansion tracks the bytes produced by DTD-declared entities while
+// decoding a document. Predefined entities and character references are not
+// charged: they cannot amplify.
+struct EntityExpansion {
+mut:
+	used int
+	max  int
 }
 
 // unescape_text replaces all entities in the given string with their respective
@@ -48,6 +60,18 @@ pub:
 // Unknown entities and invalid XML character references return an error.
 // See default_entities, which can be overridden.
 pub fn unescape_text(content string, config UnescapeConfig) !string {
+	if config.max_expanded_size < 0 {
+		return error('Invalid maximum expanded size: ${config.max_expanded_size}.')
+	}
+	mut expansion := EntityExpansion{}
+	return unescape_text_with_expansion(content, config.entities, config.max_expanded_size,
+		mut expansion)
+}
+
+// unescape_text_with_expansion decodes entities and charges the bytes produced
+// by DTD-declared entities against expansion. A positive max_output caps the
+// total decoded length.
+fn unescape_text_with_expansion(content string, entities map[string]string, max_output int, mut expansion EntityExpansion) !string {
 	mut buffer := strings.new_builder(content.len)
 	mut index := 0
 	runes := content.runes()
@@ -69,8 +93,18 @@ pub fn unescape_text(content string, config UnescapeConfig) !string {
 				if entity.starts_with('#') {
 					buffer.write_rune(parse_character_reference(entity)!)
 					index += offset
-				} else if entity in config.entities {
-					buffer.write_string(config.entities[entity])
+				} else if entity in entities {
+					replacement := entities[entity]
+					if entity !in default_entities {
+						if expansion.max > 0 && expansion.used + replacement.len > expansion.max {
+							return error('XML entity expansion exceeds the maximum of ${expansion.max} bytes.')
+						}
+						expansion.used += replacement.len
+					}
+					if max_output > 0 && buffer.len + replacement.len > max_output {
+						return error('XML entity expansion exceeds the maximum expanded size of ${max_output} bytes.')
+					}
+					buffer.write_string(replacement)
 					index += offset
 				} else {
 					return error('Unknown entity: ' + entity)
@@ -81,6 +115,9 @@ pub fn unescape_text(content string, config UnescapeConfig) !string {
 			}
 		}
 
+		if max_output > 0 && buffer.len > max_output {
+			return error('XML entity expansion exceeds the maximum expanded size of ${max_output} bytes.')
+		}
 		index++
 	}
 	return buffer.str()
