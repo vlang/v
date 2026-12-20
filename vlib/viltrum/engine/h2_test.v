@@ -289,6 +289,29 @@ fn (mut cl Client) append_get(mut out []u8, stream u32, path string) {
 	append_frame(mut out, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, stream, cl.header_block)
 }
 
+// For consecutive identical requests starting at index zero, the first block
+// populates the HPACK table and the second is fully indexed. Only the stream ID
+// changes after that. No other headers may be encoded between requests.
+fn (mut cl Client) append_repeated_get(mut out []u8, index int, path string) u32 {
+	id := u32(2 * index + 1)
+	if index < 2 {
+		cl.append_get(mut out, id, path)
+	} else {
+		append_frame(mut out, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, id, cl.header_block)
+	}
+	return id
+}
+
+fn (mut cl Client) append_repeated_echo(mut out []u8, index int, length string) u32 {
+	id := u32(2 * index + 1)
+	if index < 2 {
+		cl.append_echo(mut out, id, length)
+	} else {
+		append_frame(mut out, http2.frame_headers, http2.flag_end_headers, id, cl.header_block)
+	}
+	return id
+}
+
 fn literal_bytes(s string) []u8 {
 	// The literals have static storage and the tests only read these bytes.
 	return unsafe { s.str.vbytes(s.len) }
@@ -686,8 +709,7 @@ fn test_parallel_uploads_finish() {
 	body := patterned_body(size, 31)
 	length := size.str()
 	for k in 0 .. n {
-		id := u32(2 * k + 1)
-		u.cl.append_echo(mut c.rbuf, id, length)
+		id := u.cl.append_repeated_echo(mut c.rbuf, k, length)
 		u.win[id] = u.init_win
 		u.resp[id] = Response{ body: []u8{cap: size} }
 	}
@@ -785,7 +807,7 @@ fn test_held_output_is_bounded() {
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 0]])
 	mut cl := Client{}
 	for i in 0 .. 4 {
-		cl.append_get(mut c.rbuf, u32(2 * i + 1), '/big')
+		cl.append_repeated_get(mut c.rbuf, i, '/big')
 	}
 	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
@@ -814,8 +836,7 @@ fn test_rapid_reset_ends_the_connection() {
 		exchange_settings(mut w, mut c, [], mut batch.data, mut batch.frames)
 		b.clear()
 		for i in 0 .. h2_cancels + 1 {
-			id := u32(2 * i + 1)
-			cl.append_get(mut b, id, '/baseline2?a=1&b=1')
+			id := cl.append_repeated_get(mut b, i, '/baseline2?a=1&b=1')
 			if made {
 				append_window_update(mut b, id, 0)
 			} else {
@@ -835,8 +856,7 @@ fn test_rapid_reset_ends_the_connection() {
 	exchange_settings(mut w, mut c, [], mut batch.data, mut batch.frames)
 	b.clear()
 	for i in 0 .. 6 * h2_cancels {
-		id := u32(2 * i + 1)
-		cl.append_get(mut b, id, '/baseline2?a=1&b=1')
+		id := cl.append_repeated_get(mut b, i, '/baseline2?a=1&b=1')
 		if i % 3 == 0 {
 			append_frame(mut b, http2.frame_rst_stream, 0, id, cancel_payload)
 		}
@@ -871,7 +891,7 @@ fn test_one_read_is_answered_a_batch_at_a_time() {
 	feed_window_update(mut w, mut c, 0, 0x7fff0000)
 	take(mut w, mut c)
 	for i in 0 .. 8 {
-		cl.append_get(mut c.rbuf, u32(2 * i + 1), '/big')
+		cl.append_repeated_get(mut c.rbuf, i, '/big')
 	}
 	w.process(mut c)
 	assert c.rbuf.len > 0, 'the rest of the read waits'
@@ -1132,7 +1152,7 @@ fn test_stream_limit() {
 	mut cl := Client{}
 	for i in 0 .. h2_max_streams + 1 {
 		// bodies that never come keep the streams open
-		cl.append_echo(mut c.rbuf, u32(2 * i + 1), '')
+		cl.append_repeated_echo(mut c.rbuf, i, '')
 	}
 	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
@@ -1313,8 +1333,7 @@ fn test_reset_streams_keep_counting_until_due() {
 	mut cl := Client{}
 	// 150 cancels and refusals in all: under h2_cancels, so the connection stays
 	for k in 0 .. 150 {
-		id := u32(2 * k + 1)
-		cl.append_get(mut c.rbuf, id, '/defer')
+		id := cl.append_repeated_get(mut c.rbuf, k, '/defer')
 		append_frame(mut c.rbuf, http2.frame_rst_stream, 0, id, cancel_payload)
 	}
 	process_pending(mut w, mut c)
@@ -1813,7 +1832,7 @@ fn test_bodies_at_once_are_bounded() {
 	mut cl := Client{}
 	fit := int(c.h2.budget / c.h2.stream_win) // 16 at the defaults
 	for i in 0 .. fit + 1 {
-		cl.append_echo(mut c.rbuf, u32(2 * i + 1), '')
+		cl.append_repeated_echo(mut c.rbuf, i, '')
 	}
 	process_pending(mut w, mut c)
 	mut batch := FrameBatch{}
@@ -1842,7 +1861,7 @@ fn test_small_bodies_at_once_are_served() {
 	n := 100
 	payload := literal_bytes('ninebytes')
 	for i in 0 .. n {
-		cl.append_echo(mut c.rbuf, u32(2 * i + 1), '9')
+		cl.append_repeated_echo(mut c.rbuf, i, '9')
 	}
 	for i in 0 .. n {
 		append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, u32(2 * i + 1), payload)
