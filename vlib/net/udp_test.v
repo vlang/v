@@ -2,39 +2,29 @@ import net
 import time
 
 fn echo_server(mut c net.UdpConn, ready chan bool) {
-	mut buf := []u8{len: 100}
+	mut buf := [100]u8{}
 	ready <- true
 	read, addr := c.read(mut buf) or { panic('echo server could not read: ${err}') }
-	eprintln('Server got addr ${addr}, read: ${read} | buf: ${buf}')
 	c.write_to(addr, buf[..read]) or { panic('echo server could not write: ${err}') }
 }
 
 fn echo(server_addr string) ! {
 	mut c := net.dial_udp(server_addr) or { panic('could not net.dial_udp: ${err}') }
 	defer {
-		c.close() or {}
+		c.close() or { panic(err) }
 	}
 	c.set_read_timeout(time.second)
 	data := 'Hello from vlib/net!'
 
 	c.write_string(data) or { panic('could not write_string: ${err}') }
 
-	mut buf := []u8{len: 100, init: 0}
-	read, addr := c.read(mut buf) or { panic('could not read: ${err}') }
+	mut buf := [100]u8{}
+	read, _ := c.read(mut buf) or { panic('could not read: ${err}') }
 
 	assert read == data.len
-	println('Got address ${addr}')
-	// Can't test this here because loopback addresses
-	// are mapped to other addresses
-	// assert addr.str() == '127.0.0.1:30001'
-
 	for i := 0; i < read; i++ {
 		assert buf[i] == data[i]
 	}
-
-	println('Got "${buf.bytestr()}"')
-
-	c.close()!
 }
 
 fn test_udp() {
@@ -113,7 +103,7 @@ fn test_udp_empty_datagram_reads_as_zero_bytes() ! {
 	sender.write([]u8{})!
 	sender.write_string('after')!
 	listener.set_read_timeout(time.second)
-	mut buf := []u8{len: 16}
+	mut buf := [16]u8{}
 	// an empty datagram is a datagram, not an error or the end of a stream
 	n, from := listener.read(mut buf)!
 	assert n == 0
@@ -129,7 +119,7 @@ fn test_udp_empty_datagram_arriving_during_the_read_is_zero_bytes() ! {
 	}
 	addr := listener.sock.address()!.str()
 	listener.set_read_timeout(time.second)
-	mut buf := []u8{len: 16}
+	mut buf := [16]u8{}
 	// Give a non-blocking read time to reach its EAGAIN retry before sending.
 	sender := spawn fn (addr string) ! {
 		time.sleep(10 * time.millisecond)
@@ -188,11 +178,11 @@ fn test_udp_read_deadline_wins_over_the_default_timeout() ! {
 		listener.close() or {}
 	}
 	// Even with timer tolerance, the deadline must outlast the default read timeout.
-	wait := $if windows { 200 * time.millisecond } $else { 150 * time.millisecond }
+	wait := $if windows { 200 * time.millisecond } $else { 125 * time.millisecond }
 	tolerance := $if windows { 30 * time.millisecond } $else { 10 * time.millisecond }
 	min_elapsed := wait - tolerance
 	assert min_elapsed > listener.read_timeout()
-	mut buf := []u8{len: 8}
+	mut buf := [8]u8{}
 	sw := time.new_stopwatch()
 	listener.set_read_deadline(time.now().add(wait))
 	if _, _ := listener.read(mut buf) {

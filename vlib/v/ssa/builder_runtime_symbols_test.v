@@ -246,9 +246,13 @@ fn test_runtime_replacement_filters_respect_module_ownership() {
 		assert b.skip_source_fn_in_module(name, 'strings'), name
 		assert !b.skip_source_fn_in_module(name, 'example.strings'), name
 	}
-	for name in ['is_dir', 'check_fwrite', 'join_path_single'] {
+	for name in ['is_dir', 'check_fwrite'] {
 		assert b.skip_source_fn_in_module(name, 'os'), name
 		assert !b.skip_source_fn_in_module(name, 'example.os'), name
+	}
+	// The path functions keep their V implementation, which trims and normalizes.
+	for name in ['join_path_single', 'normalize_path_in_builder'] {
+		assert !b.skip_source_fn_in_module(name, 'os'), name
 	}
 	for name in ['f32_to_str_l', 'f64_to_str_l_with_dot'] {
 		assert b.skip_source_fn_in_module(name, 'strconv'), name

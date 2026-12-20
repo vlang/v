@@ -152,9 +152,11 @@ fn cookie_str(name string) string {
 	}.str()
 }
 
+const reported_cookie_names = ['a b', 'a;b', 'a,b', 'a=b', 'a\tb']!
+
 fn test_str_drops_the_reported_names() {
 	// https://github.com/vlang/v/issues/29965
-	for name in ['a b', 'a;b', 'a,b', 'a=b', 'a\tb'] {
+	for name in reported_cookie_names {
 		assert cookie_str(name) == '', 'name: ${name.bytes().hex()}'
 	}
 }
@@ -163,7 +165,7 @@ fn test_str_drops_a_name_with_any_separator() {
 	assert separators.len == 17
 	for sep in separators {
 		s := sep.ascii_str()
-		for name in [s, s + 'a', 'a' + s, 'a' + s + 'b'] {
+		for name in [s, s + 'a', 'a' + s, 'a' + s + 'b']! {
 			assert cookie_str(name) == '', 'name: ${name}'
 		}
 	}
@@ -173,7 +175,7 @@ fn test_str_writes_every_token_character() {
 	assert token_punctuation.len == 15
 	for p in token_punctuation {
 		s := p.ascii_str()
-		for name in [s, s + 'a', 'a' + s, 'a' + s + 'b'] {
+		for name in [s, s + 'a', 'a' + s, 'a' + s + 'b']! {
 			assert cookie_str(name) == '${name}=v'
 		}
 	}
@@ -201,9 +203,11 @@ fn test_str_writes_a_name_only_when_every_byte_is_a_token_character() {
 	assert written == 77
 }
 
+const non_token_cookie_names = ['', ' ', 'a\nb', 'a\rb', 'a\r\nInjected: 1', 'a\x00b', 'a\x1fb',
+	'a\x7fb', 'a\x80b', 'a\xffb', 'ключ', 'naïve', '日本']!
+
 fn test_str_drops_control_and_non_ascii_names() {
-	for name in ['', ' ', 'a\nb', 'a\rb', 'a\r\nInjected: 1', 'a\x00b', 'a\x1fb', 'a\x7fb', 'a\x80b',
-		'a\xffb', 'ключ', 'naïve', '日本'] {
+	for name in non_token_cookie_names {
 		assert cookie_str(name) == '', 'name: ${name.bytes().hex()}'
 	}
 }
@@ -602,8 +606,10 @@ fn test_cookie_str_writes_the_sanitized_value() {
 	}
 }
 
+const cookie_values_with_semicolons = ['a;b', 'a; b', ';', 'a;b c', '"a;b"', 'a; Path=/admin']!
+
 fn test_cookie_str_never_writes_a_semicolon_from_the_value() {
-	for value in ['a;b', 'a; b', ';', 'a;b c', '"a;b"', 'a; Path=/admin'] {
+	for value in cookie_values_with_semicolons {
 		cookie := http.Cookie{
 			name:  'c'
 			value: value
@@ -741,8 +747,11 @@ fn test_detect_html_requires_a_tag_boundary() {
 	assert detect_string_content_type('\x0c<HTML lang="en">') == 'text/html; charset=utf-8'
 }
 
+const utf8_boundary_samples = ['a'.repeat(511) + 'é', 'a'.repeat(510) + '€',
+	'a'.repeat(511) + '😀']!
+
 fn test_detect_utf8_across_sniffing_boundary() {
-	for text in ['a'.repeat(511) + 'é', 'a'.repeat(510) + '€', 'a'.repeat(511) + '😀'] {
+	for text in utf8_boundary_samples {
 		assert detect_string_content_type(text) == 'text/plain; charset=utf-8'
 	}
 	assert detect_string_content_type('a'.repeat(511) + '\xc3') == 'application/octet-stream'
@@ -889,8 +898,10 @@ fn check_http_retry(method http.Method, transport RetryTransport, budget int, di
 	}
 }
 
+const direct_retry_methods = [http.Method.get, .head, .options, .trace]!
+
 fn test_idempotent_methods_retry_after_response_disconnect() ! {
-	for method in [http.Method.get, .head, .options, .trace] {
+	for method in direct_retry_methods {
 		check_http_retry(method, .direct, 5, true, 2, true)!
 	}
 	check_http_retry(.put, .proxy, 5, true, 2, true)!
@@ -947,6 +958,8 @@ fn reject_unexpected_redirect(_req &http.Request, _n int, _url string) ! {
 	return error('redirect callback called')
 }
 
+const missing_location_paths = ['/missing', '/empty']!
+
 fn check_redirect_without_location_status(status http.Status) ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	listener.set_accept_timeout(5 * time.second)
@@ -956,7 +969,7 @@ fn check_redirect_without_location_status(status http.Status) ! {
 		listener.close() or {}
 		t.wait()
 	}
-	for path in ['/missing', '/empty'] {
+	for path in missing_location_paths {
 		req := http.Request{
 			url:         'http://127.0.0.1:${port}${path}'
 			on_redirect: reject_unexpected_redirect
@@ -979,9 +992,11 @@ fn check_redirect_without_location_status(status http.Status) ! {
 	assert res.body == 'terminal body'
 }
 
+const redirect_statuses = [http.Status.moved_permanently, .found, .see_other, .temporary_redirect,
+	.permanent_redirect]!
+
 fn test_redirect_without_location() ! {
-	for status in [http.Status.moved_permanently, .found, .see_other, .temporary_redirect,
-		.permanent_redirect] {
+	for status in redirect_statuses {
 		check_redirect_without_location_status(status)!
 	}
 }
@@ -1112,6 +1127,8 @@ fn test_a_handler_streams_its_body_on_its_connection() {
 	assert body == 'event: first\ndata: one\n\nevent: second\ndata: two\ndata: lines\n\n'
 }
 
+const bodyless_status_codes = [100, 199, 204, 304]!
+
 fn test_a_response_without_a_body_is_its_head_alone() {
 	mut server, serving, address := start_server(StreamingHandler{})!
 	defer {
@@ -1129,7 +1146,7 @@ fn test_a_response_without_a_body_is_its_head_alone() {
 	assert head_text.all_after('\r\n\r\n') == ''
 
 	// 100 and 199 cover the whole informational class, not only 101 to 103.
-	for code in [100, 199, 204, 304] {
+	for code in bodyless_status_codes {
 		text := request(address, 'GET /status/${code} HTTP/1.1\r\nHost: test\r\n\r\n')!
 		status_head := text.all_before('\r\n\r\n').to_lower_ascii()
 		assert status_head.starts_with('http/1.1 ${code}'), 'status ${code}'

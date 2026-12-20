@@ -1,5 +1,7 @@
 module verify
 
+import os
+
 fn test_partial_verification_keeps_unrelated_imports_and_structs() ! {
 	program := generate_partial('mixed.v', 'module mixed
 import os
@@ -139,8 +141,22 @@ fn test_requires_generate_a_feasibility_query_before_body_proofs() ! {
 }
 
 fn test_unsupported_declarations_cannot_fall_back_to_builtin_bounds() ! {
+	// A global shadowing a builtin bound is read as a fresh value, never as
+	// the builtin's 255.
+	global := generate_partial('shadowed.v', '__global max_u8 u8\nfn bad() { assert max_u8 == u8(255) }\nfn good() { assert true }', 64)!
+	assert global.skipped.len == 0
+	bad_goals := global.obligations.filter(it.function_name == 'bad'
+		&& it.description.starts_with('assertion'))
+	assert bad_goals.len == 1
+	if solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) {
+		config := SolverConfig{
+			kind:       .z3
+			executable: solver
+			timeout_ms: 5000
+		}
+		assert check(bad_goals[0], config)!.status == .disproved
+	}
 	for source in [
-		'__global max_u8 u8\nfn bad() { assert max_u8 == u8(255) }\nfn good() { assert true }',
 		r'$if custom ? { const max_u8 = u8(0) }
 fn bad() { assert max_u8 == u8(255) }
 fn good() { assert true }',

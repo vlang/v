@@ -103,6 +103,11 @@ pub:
 	client_info         Implementation @[json: clientInfo]
 	client_capabilities string         @[json: clientCapabilities; raw]
 	progress_token      string         @[json: progressToken; raw]
+	// traceparent, tracestate and baggage are the W3C trace context members
+	// propagated in `_meta` (SEP-414), empty when the request carried none.
+	traceparent string
+	tracestate  string
+	baggage     string
 	// input_responses carries the `params.inputResponses` of a 2026-07-28 MRTR
 	// retry: the key a `require_*` helper asked for, mapped to the raw JSON
 	// result the client returned. Empty on the first attempt.
@@ -2306,6 +2311,23 @@ fn (mut s Server) handle_resources_list(req Request) !HandledRequest {
 	}
 }
 
+// resource_not_found_error is the error for a `resources/read` URI the server
+// does not serve. 2026-07-28 renumbered resource-not-found from -32002 to
+// -32602 (Invalid Params); earlier revisions keep the old code, so the
+// negotiated revision of the request decides which one is sent.
+fn resource_not_found_error(uri string, protocol_version string) ResponseError {
+	code := if protocol_version == protocol_version_2026_07_28 {
+		invalid_params.code
+	} else {
+		resource_not_found.code
+	}
+	return ResponseError{
+		code:    code
+		message: 'Resource not found.'
+		data:    '{"uri":${json.encode(uri)}}'
+	}
+}
+
 fn (mut s Server) handle_resources_read(req Request, ctx Context) !HandledRequest {
 	params := req.decode_params[ReadResourceParams]() or {
 		return ProtocolError{
@@ -2332,11 +2354,7 @@ fn (mut s Server) handle_resources_read(req Request, ctx Context) !HandledReques
 		}
 	}
 	return ProtocolError{
-		response_error: ResponseError{
-			code:    resource_not_found.code
-			message: 'Resource not found.'
-			data:    '{"uri":${json.encode(params.uri)}}'
-		}
+		response_error: resource_not_found_error(params.uri, ctx.protocol_version)
 		request_id:     req.id
 	}
 }
@@ -3381,6 +3399,7 @@ fn (mut s Server) delete_session(session_id string) bool {
 }
 
 fn (s &Server) context_from_session(req Request, session Session) Context {
+	traceparent, tracestate, baggage := extract_trace_meta(req.params)
 	return Context{
 		session_id:          session.id
 		request_id:          req.id
@@ -3390,6 +3409,9 @@ fn (s &Server) context_from_session(req Request, session Session) Context {
 		client_info:         session.client_info
 		client_capabilities: session.client_capabilities
 		progress_token:      extract_progress_token(req.params)
+		traceparent:         traceparent
+		tracestate:          tracestate
+		baggage:             baggage
 		input_responses:     extract_input_responses(req.params)
 		request_state:       extract_request_state(req.params)
 		server:              unsafe { s }
@@ -3412,6 +3434,21 @@ pub:
 	client_info         string @[json: 'io.modelcontextprotocol/clientInfo'; raw]
 	client_capabilities string @[json: 'io.modelcontextprotocol/clientCapabilities'; raw]
 	log_level           string @[json: 'io.modelcontextprotocol/logLevel']
+	// The W3C trace context members are plain `_meta` keys (SEP-414).
+	traceparent string
+	tracestate  string
+	baggage     string
+}
+
+// extract_trace_meta reads the W3C trace context members of a request's
+// `_meta`. A malformed or absent `_meta` yields empty fields.
+fn extract_trace_meta(params string) (string, string, string) {
+	trimmed := params.trim_space()
+	if trimmed.len == 0 || trimmed == null.str() {
+		return '', '', ''
+	}
+	wrapper := json.decode_standard[MetaParams](trimmed) or { return '', '', '' }
+	return wrapper.meta.traceparent.trim_space(), wrapper.meta.tracestate.trim_space(), wrapper.meta.baggage.trim_space()
 }
 
 fn extract_progress_token(params string) string {

@@ -226,6 +226,13 @@ fn (main &Builder) fork_function_worker(tc &types.TypeChecker) &Builder {
 	w.defer_body_ids = []flat.NodeId{}
 	w.defer_active_slots = map[flat.NodeId]ValueID{}
 	w.defer_body_enabled = map[flat.NodeId]bool{}
+	w.defer_registrations = []flat.NodeId{}
+	w.defer_scope_markers = []int{}
+	w.panic_cleanup_block = no_panic_cleanup_block
+	w.panic_cleanup_defers = 0
+	w.panic_unwinding_slot = no_panic_slot
+	w.panic_message_slot = no_panic_slot
+	w.defer_emission_depth = 0
 	w.loop_targets = []LoopTargets{}
 	w.break_targets = []BlockID{}
 	w.continue_targets = []BlockID{}

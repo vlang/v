@@ -457,20 +457,25 @@ fn response_header(qd int, an int) []u8 {
 	return [u8(0x12), 0x34, 0x81, 0x80, 0, u8(qd), 0, u8(an), 0, 0, 0, 0]
 }
 
+// The terminating root label followed by QTYPE A and QCLASS IN.
+const a_in_question_tail = [u8(0), 0, 1, 0, 1]
+
+// Root owner, type NS, class IN, TTL 60 and the high byte of RDLENGTH.
+const ns_record_prefix = [u8(0), 0, 2, 0, 1, 0, 0, 0, 60, 0]
+
 fn test_a_dot_inside_a_label_is_escaped() {
 	mut buf := response_header(1, 0)
 	// One label "a.b" then "example": read naively, it would look like three labels.
-	buf << [u8(3), `a`, `.`, `b`, 7]
-	buf << 'example'.bytes()
-	buf << [u8(0), 0, 1, 0, 1]
+	buf << '\x03a.b\x07example'.bytes()
+	buf << a_in_question_tail
 	m := decode(buf)!
 	assert m.questions[0].name == r'a\.b.example'
 }
 
 fn test_non_printable_bytes_in_a_label_are_escaped() {
 	mut buf := response_header(1, 0)
-	buf << [u8(2), 0x00, `\\`, 0]
-	buf << [u8(0), 1, 0, 1]
+	buf << '\x02\x00\\'.bytes()
+	buf << a_in_question_tail
 	m := decode(buf)!
 	assert m.questions[0].name == r'\000\\'
 }
@@ -478,8 +483,8 @@ fn test_non_printable_bytes_in_a_label_are_escaped() {
 fn test_a_name_running_past_its_record_data_is_rejected() {
 	mut buf := response_header(0, 1)
 	// An NS record whose rdlength (2) is shorter than the name it holds.
-	buf << [u8(0), 0, 2, 0, 1, 0, 0, 0, 60, 0, 2]
-	buf << [u8(3), `n`, `s`, `1`, 0]
+	buf << ns_record_prefix
+	buf << '\x02\x03ns1\x00'.bytes()
 	if _ := decode(buf) {
 		assert false, 'a name longer than its rdata must be rejected'
 	}
@@ -533,7 +538,7 @@ fn test_unknown_codes_are_kept_as_received() {
 	mut buf := response_header(1, 0)
 	buf[2] = 0x80 | (6 << 3) // QR, opcode 6
 	buf[3] = 0x09 // rcode 9
-	buf << [u8(0), 0, 99, 0, 5]
+	buf << '\x00\x00\x63\x00\x05'.bytes() // root, type 99, class 5
 	m := decode(buf)!
 	assert m.header.opcode == .unknown && m.header.opcode_code == 6
 	assert m.header.rcode == .unknown && m.header.rcode_code == 9
@@ -544,8 +549,8 @@ fn test_unknown_codes_are_kept_as_received() {
 fn test_record_data_must_be_consumed_exactly() {
 	mut buf := response_header(0, 1)
 	// An NS record whose rdlength (6) is longer than the name it holds (5).
-	buf << [u8(0), 0, 2, 0, 1, 0, 0, 0, 60, 0, 6]
-	buf << [u8(3), `n`, `s`, `1`, 0, 0xff]
+	buf << ns_record_prefix
+	buf << '\x06\x03ns1\x00\xff'.bytes()
 	if _ := decode(buf) {
 		assert false, 'trailing bytes in a record must be rejected'
 	}
@@ -553,7 +558,8 @@ fn test_record_data_must_be_consumed_exactly() {
 
 fn test_an_empty_txt_record_is_rejected() {
 	mut buf := response_header(0, 1)
-	buf << [u8(0), 0, 16, 0, 1, 0, 0, 0, 60, 0, 0]
+	// Root owner, type TXT, class IN, TTL 60, RDLENGTH 0.
+	buf << '\x00\x00\x10\x00\x01\x00\x00\x00\x3c\x00\x00'.bytes()
 	if _ := decode(buf) {
 		assert false, 'a TXT record needs at least one string'
 	}
