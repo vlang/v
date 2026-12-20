@@ -42,13 +42,12 @@ fn minimal_module() []u8 {
 	// custom section "producers" with payload 1, 2, 3
 	mut custom := []u8{cap: 13}
 	tname(mut custom, 'producers')
-	custom << [u8(1), 2, 3]
+	custom << '\x01\x02\x03'.bytes()
 	tsection(mut b, 0, custom)
 	// type section: two empty function types
 	mut types := []u8{cap: 7}
 	tleb_u32(mut types, 2)
-	types << [u8(0x60), 0x00, 0x00]
-	types << [u8(0x60), 0x00, 0x00]
+	types << '\x60\x00\x00\x60\x00\x00'.bytes()
 	tsection(mut b, 1, types)
 	// imports: env.log (function type 0), env.memory (memory 1..2)
 	mut imports := []u8{cap: 26}
@@ -59,7 +58,7 @@ fn minimal_module() []u8 {
 	tleb_u32(mut imports, 0)
 	tname(mut imports, 'env')
 	tname(mut imports, 'memory')
-	imports << [u8(0x02), 0x01]
+	imports << '\x02\x01'.bytes()
 	tleb_u32(mut imports, 1)
 	tleb_u32(mut imports, 2)
 	tsection(mut b, 2, imports)
@@ -95,9 +94,9 @@ fn minimal_module() []u8 {
 	mut code := []u8{cap: 9}
 	tleb_u32(mut code, 2)
 	tleb_u32(mut code, 4)
-	code << [u8(0x00), 0x41, 0x2A, 0x0B]
+	code << '\x00\x41\x2a\x0b'.bytes()
 	tleb_u32(mut code, 2)
-	code << [u8(0x00), 0x0B]
+	code << '\x00\x0b'.bytes()
 	tsection(mut b, 10, code)
 	// one active data segment "abc"
 	tsection(mut b, 11, [u8(0x01), 0x00, 0x41, 0x00, 0x0B, 0x03, `a`, `b`, `c`])
@@ -230,7 +229,7 @@ fn test_rejects_truncated_section_header() {
 
 fn test_rejects_section_past_eof() {
 	mut b := module_buffer(3)
-	b << [u8(0x01), 0x05, 0x00]
+	b << '\x01\x05\x00'.bytes()
 	assert_bad(b)
 }
 
@@ -252,7 +251,7 @@ fn test_rejects_duplicate_and_out_of_order_sections() {
 
 fn test_rejects_leb_overflow() {
 	mut section_size := module_buffer(6)
-	section_size << [u8(0x01), 0x80, 0x80, 0x80, 0x80, 0x10]
+	section_size << '\x01\x80\x80\x80\x80\x10'.bytes()
 	assert_bad(section_size)
 	assert_bad(single_section_module(1, [u8(0x80), 0x80, 0x80, 0x80, 0x10]))
 }
@@ -270,14 +269,13 @@ fn test_rejects_missing_custom_name() {
 }
 
 fn test_rejects_trailing_garbage() {
-	mut unknown_id := minimal_module()
-	unknown_id << u8(0xFF)
-	assert_bad(unknown_id)
-	mut truncated := minimal_module()
-	truncated << u8(0x01)
-	assert_bad(truncated)
+	mut trailing := minimal_module()
+	trailing << u8(0xff) // unknown section ID
+	assert_bad(trailing)
+	trailing[trailing.len - 1] = 0x01 // type section missing its size
+	assert_bad(trailing)
 	mut empty_section := module_buffer(2)
-	empty_section << [u8(0x01), 0x00]
+	empty_section << '\x01\x00'.bytes()
 	assert_bad(empty_section) // type section without a count
 }
 
