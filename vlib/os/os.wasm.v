@@ -3,6 +3,13 @@ module os
 // This file is part of the wasm backend's file family, so every backend
 // compiles it. The WASI import and the readers below only exist on wasm32;
 // other targets keep the os.c.v implementations.
+//
+// The C backend also compiles this file for `-os wasm32_emscripten`, where
+// `wasm32` is true as well, and the wasm backend uses that same target, so
+// `$if` cannot tell the two apart. The C build keeps the os.c.v definitions of
+// the public readers below instead, and drops these same-named ones. That is
+// why fd_read is called directly in each reader: a separate helper has no C
+// counterpart, so a C build would emit its body with an unresolved `WASM` call.
 $if wasm32 {
 	// WASI Preview 1 imports used by this file. A `WASM.*` declaration carrying
 	// `@[wasm_import_namespace]` becomes a real wasm import supplied by the host.
@@ -17,35 +24,22 @@ $if wasm32 {
 		len u32
 	}
 
-	// wasm_read reads at most buf.len bytes from fd into buf and returns the
-	// number of bytes read; 0 means end of input or an error.
-	fn wasm_read(fd int, mut buf []u8) int {
-		if buf.len == 0 {
-			return 0
-		}
-		mut iovec := WasmIovec{
-			buf: unsafe { &buf[0] }
-			len: u32(buf.len)
-		}
-		mut nread := u32(0)
-		errno := WASM.fd_read(fd, &iovec, 1, &nread)
-		if errno != 0 || nread > u32(buf.len) {
-			return 0
-		}
-		return int(nread)
-	}
-
 	// get_raw_line returns a one-line string from stdin along with `\n` if there
 	// is any. It reads one byte at a time, so stdin is not consumed past the line.
 	pub fn get_raw_line() string {
 		mut line := []u8{cap: 128}
-		mut ch := []u8{len: 1}
+		mut ch := u8(0)
+		mut iovec := WasmIovec{
+			buf: &ch
+			len: 1
+		}
 		for {
-			if wasm_read(0, mut ch) <= 0 {
+			mut nread := u32(0)
+			if WASM.fd_read(0, &iovec, 1, &nread) != 0 || nread != 1 {
 				break
 			}
-			line << ch[0]
-			if ch[0] == `\n` {
+			line << ch
+			if ch == `\n` {
 				break
 			}
 		}
@@ -57,12 +51,16 @@ $if wasm32 {
 	pub fn get_raw_stdin() []u8 {
 		mut result := []u8{}
 		mut buf := []u8{len: 4096}
+		mut iovec := WasmIovec{
+			buf: unsafe { &buf[0] }
+			len: u32(buf.len)
+		}
 		for {
-			n := wasm_read(0, mut buf)
-			if n <= 0 {
+			mut nread := u32(0)
+			if WASM.fd_read(0, &iovec, 1, &nread) != 0 || nread == 0 || nread > u32(buf.len) {
 				break
 			}
-			result << buf[..n]
+			result << buf[..int(nread)]
 		}
 		return result
 	}
