@@ -195,6 +195,12 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		return g.failure(lhs, 'expected a single array index')
 	}
 	owner := g.a.child_node(lhs, 0)
+	if _ := g.opaque_operand(g.a.child(lhs, 0), state) {
+		// `s.items[i] = v` of an unmodeled array or map.
+		g.forget_value(g.a.child(lhs, 1), mut state)!
+		g.unmodeled_write(node, mut state)!
+		return
+	}
 	if owner.kind == .selector && owner.children_count == 1 {
 		g.write_field_element(node, lhs, owner, mut state)!
 		return

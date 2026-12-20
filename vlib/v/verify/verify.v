@@ -605,6 +605,10 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	lhs := g.a.child_node(node, 0)
 	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
+		if g.writes_unmodeled_memory(g.a.child(node, 0), state) {
+			g.unmodeled_write(node, mut state)!
+			return
+		}
 		g.assign_field(node, lhs, mut state)!
 		return
 	}

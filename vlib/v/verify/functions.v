@@ -496,6 +496,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 				if value.typ == .array && value.fixed_length < 0 && !g.alias_defines_method('clone') {
 					return value
 				}
+				// A string clone has the same bytes in a new buffer.
+				if value.typ == .text && !g.alias_defines_method('clone') {
+					return value
+				}
 			}
 			if method := g.abstract_methods[int(g.a.child(node, 0))] {
 				return g.abstract_method_call(node, callee, method, named || worker, mut state)

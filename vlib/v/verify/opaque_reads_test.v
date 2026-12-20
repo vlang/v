@@ -1588,3 +1588,59 @@ fn check_field() {
 		assert !statuses(program, name, config)!.all(it == .proved), name
 	}
 }
+
+const round18_source = 'struct Node {
+mut:
+	v    int
+	next &Node = unsafe { nil }
+}
+struct Cell {
+mut:
+	x int
+}
+struct Holder {
+mut:
+	cell &Cell = unsafe { nil }
+}
+fn days() int {
+	names := ["Mon", "Tue", "Wed"]
+	assert names.len == 3
+	return names.len
+}
+fn copy_text(s string) string {
+	t := s.clone()
+	assert t.len == s.len
+	return t
+}
+fn alloc() &Node {
+	return &Node{
+		v: 3
+	}
+}
+fn is_eof(ch int) bool {
+	return ch == C.EOF
+}
+fn through_alias(h Holder) {
+	mut c := Cell{}
+	keep(voidptr(&c))
+	c.x = 1
+	mut p := h.cell
+	p.x = 2
+	assert c.x == 1
+}
+fn keep(p voidptr) {
+	for {}
+}
+'
+
+fn test_string_arrays_heap_literals_c_constants_and_unmodeled_writes() ! {
+	program := generate_partial('round18.c.v', round18_source, 64)!
+	for skipped in program.skipped {
+		assert skipped.function_name == 'keep', skipped.str()
+	}
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'days', config)! == [Status.proved]
+	assert statuses(program, 'copy_text', config)! == [Status.proved]
+	// `h.cell` can point to `c`, which escaped through `keep`.
+	assert statuses(program, 'through_alias', config)! == [Status.disproved]
+}
