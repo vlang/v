@@ -252,6 +252,7 @@ struct V3ModuleCacheState {
 	silent                   bool
 	bundle_sources           []string
 	bundle_source_paths      map[string]bool
+	vroot                    string // resolves `@VROOT` in `$embed_dir` paths of cached modules
 mut:
 	c_build_dir               string
 	object_compiler           V3CachedObjectCompiler
@@ -15427,6 +15428,7 @@ pub fn run(args []string) {
 			&& os.getenv('V3_CACHE_REFRESH') != '1')
 		bundle_sources:            bundle_sources
 		bundle_source_paths:       module_cache_source_path_set(p.a, bundle_sources)
+		vroot:                     prefs.vroot
 		force_source:              force_cache_source
 		force_source_modules:      os.getenv(v_internal_cache_force_source_env).split_into_lines()
 		module_sources:            map[string][]string{}
@@ -23073,6 +23075,42 @@ fn (mut memo V3ObjectDependencyMemo) prepare(state &V3ModuleCacheState, a &flat.
 			}
 		} else {
 			memo.inputs << inputs
+		}
+	}
+	memo.add_embedded_dirs(state)
+}
+
+// add_embedded_dirs makes every directory of an `$embed_dir`/`$embed_files` tree an
+// input of the module that embeds it. A file added to the tree changes no file the
+// object already depends on, only the entries of one of these directories.
+fn (mut memo V3ObjectDependencyMemo) add_embedded_dirs(state &V3ModuleCacheState) {
+	mut module_names := state.module_sources.keys()
+	module_names.sort()
+	for module_name in module_names {
+		mut signatures := map[string]string{}
+		for source_file in state.module_sources[module_name] {
+			for dir in modulecache.embedded_source_dir_paths(source_file, state.vroot) {
+				signatures[dir] = modulecache.embedded_dir_signature(dir)
+			}
+		}
+		if signatures.len == 0 {
+			continue
+		}
+		mut merged := false
+		for mut input in memo.inputs {
+			if input.module_name == module_name {
+				for dir, signature in signatures {
+					input.signatures[dir] = signature
+				}
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			memo.inputs << V3ObjectExternalInputs{
+				module_name: module_name
+				signatures:  signatures
+			}
 		}
 	}
 }

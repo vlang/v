@@ -2981,7 +2981,7 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 		// run even when it appears in many transitive object stamps.
 		signature_key := '\x00${dependency.path}'
 		current_signature := dependency_metadata[signature_key] or {
-			signature := file_signature(dependency.path.clone())
+			signature := dependency_signature(dependency.path.clone())
 			dependency_metadata[signature_key] = signature
 			signature
 		}
@@ -7598,6 +7598,24 @@ fn add_embedded_dirs(mut dirs []string, mut seen map[string]bool, root string) {
 			dirs << real
 		}
 	}
+}
+
+// embedded_dir_signature signs the entry names of one directory of an embedded
+// tree. Adding, removing or renaming an entry changes it; the files themselves are
+// signed separately, and so is every directory below it.
+pub fn embedded_dir_signature(dir string) string {
+	mut names := os.ls(dir) or { return '' }
+	names.sort()
+	return hash_text('embedded-dir\n' + names.join('\n'))
+}
+
+// dependency_signature is file_signature for a stamp dependency, which can also be
+// a directory of an embedded tree.
+fn dependency_signature(path string) string {
+	if os.is_dir(path) {
+		return embedded_dir_signature(path)
+	}
+	return file_signature(path)
 }
 
 // embedded_source_dir_paths lists every directory below an `$embed_dir` or
