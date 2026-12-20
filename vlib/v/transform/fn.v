@@ -6585,6 +6585,10 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 					t.mark_fn_used_name(str_fn)
 					return t.make_call_typed(str_fn, [expr], flat.source_type_string)
 				}
+				if flat.source_type_query(aggregate_type_id).has(.c_prefix)
+					&& t.is_opaque_handle_deref(expr, aggregate_type_id) {
+					return t.make_string_literal('${qualified}{}')
+				}
 				if t.building_v && t.auto_str_synthesis_type != aggregate_type_id {
 					return t.request_auto_str_helper(expr, aggregate_type_id)
 				}
@@ -7113,6 +7117,19 @@ fn (mut t Transformer) build_auto_str_helper_fn(aggregate_id u32) {
 			t.tc_signature_names_log << helper_key
 		}
 	}
+}
+
+// The pointer printers have already evaluated the receiver into a temporary.
+// Only suppress their synthetic *tmp. A call returning a C struct by value
+// can have side effects and a real member named _.
+fn (t &Transformer) is_opaque_handle_deref(expr NodeId, aggregate_id u32) bool {
+	value := t.node_value(expr)
+	if value.kind != .prefix || value.op != .mul || value.pos.is_valid() || value.children_count != 1
+		|| t.first_child_node(value).kind != .ident {
+		return false
+	}
+	info := t.lookup_struct_info(aggregate_id) or { return false }
+	return info.fields.len == 0 || (info.fields.len == 1 && info.fields[0].name == '_')
 }
 
 fn (mut t Transformer) lower_ref_str_prefixed(expr NodeId, aggregate_id u32) NodeId {
