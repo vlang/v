@@ -411,15 +411,6 @@ fn take_into(mut w Worker, mut c Conn, mut out []u8) {
 	}
 }
 
-// On the final read, keep the first output buffer for the frame payloads.
-// The connection gets an empty buffer for any remaining frames.
-fn take_frames(mut w Worker, mut c Conn) []Frame {
-	mut out := []u8{}
-	out, c.wbuf = c.wbuf, out
-	take_into(mut w, mut c, mut out)
-	return parse(out)
-}
-
 struct FrameBatch {
 mut:
 	data   []u8
@@ -443,11 +434,13 @@ fn (mut batch FrameBatch) parse_frames() {
 	parse_into(http1.view(batch.data, 0, batch.data.len), mut batch.frames, true)
 }
 
-// Frame payloads are read-only slices of the captured output.
-fn parse(b []u8) []Frame {
-	mut fs := []Frame{}
-	parse_into(b, mut fs, true)
-	return fs
+// read_final takes the connection's output without copying the first buffer.
+// Consume the frames before reusing the batch.
+fn (mut batch FrameBatch) read_final(mut w Worker, mut c Conn) {
+	batch.data.clear()
+	batch.data, c.wbuf = c.wbuf, batch.data
+	take_into(mut w, mut c, mut batch.data)
+	batch.parse_frames()
 }
 
 // Header-only checks skip payload slices so clearing b can reuse its storage.
@@ -549,10 +542,12 @@ fn goaway_code(fs []Frame) i64 {
 
 fn test_prior_knowledge_request() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/baseline2?a=13&b=42')
-	r := cl.responses(take_frames(mut w, mut c))
+	batch.read_final(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[1].status == '200' && r[1].body_text() == '55' && r[1].ended
 	assert r[1].headers['content-type'] == 'text/plain; charset=utf-8'
 	assert r[1].headers['content-length'] == '2'
@@ -596,8 +591,9 @@ fn test_repeated_blocks_follow_the_table() {
 // request in between leaves the worker's Ctx with that request's head, not this one's.
 fn test_remembered_head_outlives_other_requests() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut a := open(mut w, [])
-	mut b := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut a := batch.open(mut w, [])
+	mut b := batch.open(mut w, [])
 	mut ca := Client{}
 	mut cb := Client{}
 	feed_headers(mut w, mut a, 1, ca.block(repeated_get_fields))
@@ -606,15 +602,18 @@ fn test_remembered_head_outlives_other_requests() {
 	assert a.h2.memo_parsed
 	cb.feed_get(mut w, mut b, 1, '/baseline2?a=20&b=22')
 	feed_headers(mut w, mut a, 5, again)
-	ra := ca.responses(take_frames(mut w, mut a), skip_headers: true)
+	batch.read_final(mut w, mut a)
+	ra := ca.responses(batch.frames, skip_headers: true)
 	for id in [u32(1), 3, 5]! {
 		assert ra[id].status == '200' && ra[id].body_text() == '2', 'stream ${id}'
 	}
-	assert cb.responses(take_frames(mut w, mut b), skip_headers: true)[1].body_text() == '42'
+	batch.read_final(mut w, mut b)
+	assert cb.responses(batch.frames, skip_headers: true)[1].body_text() == '42'
 }
 
 fn test_http1_on_an_h2_listener() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
+	mut batch := FrameBatch{ frames: []Frame{cap: 1} }
 	mut c := new_conn()
 	c.h2_ok = true
 	feed(mut w, mut c, literal_bytes('GET /baseline2?a=1&b=2 HTTP/1.1\r\nHost: x\r\n\r\n'))
@@ -623,24 +622,28 @@ fn test_http1_on_an_h2_listener() {
 	mut c2 := new_conn()
 	c2.h2_ok = true
 	feed(mut w, mut c2, literal_bytes('PRI * HTTP/2.0\r\n\r\nXX\r\n\r\n'))
-	assert goaway_code(take_frames(mut w, mut c2)) == http2.err_protocol && c2.close_after
+	batch.read_final(mut w, mut c2)
+	assert goaway_code(batch.frames) == http2.err_protocol && c2.close_after
 	// on an HTTP/2-only listener anything but the preface is refused the same way
 	mut c3 := new_conn()
 	c3.h2_ok = true
 	c3.h2_only = true
 	feed(mut w, mut c3, literal_bytes('INVALID CONNECTION PREFACE\r\n\r\n'))
-	assert goaway_code(take_frames(mut w, mut c3)) == http2.err_protocol && c3.close_after
+	batch.read_final(mut w, mut c3)
+	assert goaway_code(batch.frames) == http2.err_protocol && c3.close_after
 }
 
 fn test_many_streams_in_one_read() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{ frames: []Frame{cap: 200} }
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	for i in 0 .. 100 {
 		cl.append_get(mut c.rbuf, u32(2 * i + 1), '/baseline2?a=${i}&b=1')
 	}
 	process_pending(mut w, mut c)
-	r := cl.responses(take_frames(mut w, mut c), skip_headers: true)
+	batch.read_final(mut w, mut c)
+	r := cl.responses(batch.frames, skip_headers: true)
 	assert r.len == 100
 	for i in 0 .. 100 {
 		assert r[u32(2 * i + 1)].body_text() == '${i + 1}'
@@ -657,7 +660,8 @@ fn patterned_body(size int, step int) []u8 {
 
 fn test_body_across_frames_and_trailers() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	body := patterned_body(40000, 1)
 	c.rbuf.ensure_cap(body.len)
@@ -676,7 +680,8 @@ fn test_body_across_frames_and_trailers() {
 	// trailers end it
 	cl.append_headers(mut c.rbuf, 1, ['x-trailer: t'])
 	process_pending(mut w, mut c)
-	r := cl.responses(take_frames(mut w, mut c), skip_headers: true)
+	batch.read_final(mut w, mut c)
+	r := cl.responses(batch.frames, skip_headers: true)
 	assert r[1].status == '200' && r[1].body == body
 	assert !c.reading
 }
@@ -830,7 +835,8 @@ fn test_body_past_the_limit() {
 // to use.
 fn test_window_given_during_the_body_reaches_the_response() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, small_stream_window)
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, small_stream_window)
 	mut cl := Client{}
 	body := patterned_body(40000, 1)
 	c.rbuf.ensure_cap(request_headers_capacity(1) + 4 * http2.frame_header_len + 4 + body.len)
@@ -840,7 +846,8 @@ fn test_window_given_during_the_body_reaches_the_response() {
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, body[16000..32000])
 	append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, 1, body[32000..])
 	process_pending(mut w, mut c)
-	r := cl.responses(take_frames(mut w, mut c), skip_headers: true)
+	batch.read_final(mut w, mut c)
+	r := cl.responses(batch.frames, skip_headers: true)
 	assert r[1].ended && r[1].body == body
 }
 
@@ -990,13 +997,15 @@ fn test_frames_after_our_reset_are_ignored() {
 // A status HTTP/2 cannot carry ends the stream rather than the connection.
 fn test_unsendable_status() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/status/103')
 	cl.append_get(mut c.rbuf, 3, '/status/1000')
 	cl.append_get(mut c.rbuf, 5, '/status/204')
 	process_pending(mut w, mut c)
-	r := cl.response_summaries(take_frames(mut w, mut c))
+	batch.read_final(mut w, mut c)
+	r := cl.response_summaries(batch.frames)
 	assert r[1].reset == http2.err_internal && r[3].reset == http2.err_internal
 	assert r[5].status == '204' && r[5].ended
 }
@@ -1045,14 +1054,16 @@ const grpc_empty = [u8(0), 0, 0, 0, 0]
 // a trailer; a compressed or malformed message answered with its status and no body.
 fn test_grpc_call() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.feed_grpc(mut w, mut c, 1, grpc_sum_request)
 	cl.feed_grpc(mut w, mut c, 3, grpc_compressed)
 	cl.feed_grpc(mut w, mut c, 5, grpc_bad_length)
 	cl.feed_grpc(mut w, mut c, 7, grpc_missing_value)
 	cl.feed_grpc(mut w, mut c, 9, grpc_empty)
-	r := cl.responses(take_frames(mut w, mut c))
+	batch.read_final(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[1].status == '200' && r[1].headers['content-type'] == 'application/grpc'
 	// SumReply{result: -3}: ten-byte varint
 	assert r[1].body == [u8(0), 0, 0, 0, 11, 0x08, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
