@@ -426,6 +426,11 @@ mut:
 	frames []Frame
 }
 
+// open keeps the SETTINGS buffers for subsequent reads on this connection.
+fn (mut batch FrameBatch) open(mut w Worker, params [][2]u32) &Conn {
+	return open_into(mut w, params, mut batch.data, mut batch.frames)
+}
+
 // read reuses both buffers. Consume the frames and their payloads before the next read.
 fn (mut batch FrameBatch) read(mut w Worker, mut c Conn) {
 	batch.data.clear()
@@ -562,7 +567,8 @@ const repeated_get_fields = [':method: GET', ':scheme: http', ':path: /baseline2
 
 fn test_repeated_blocks_follow_the_table() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	first := cl.block(repeated_get_fields) // adds :path and :authority to both tables
 	feed_headers(mut w, mut c, 1, first)
@@ -571,7 +577,6 @@ fn test_repeated_blocks_follow_the_table() {
 	for id in [u32(3), 5, 7]! {
 		feed_headers(mut w, mut c, id, again)
 	}
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	mut r := cl.responses(batch.frames, skip_headers: true)
 	for id in [u32(1), 3, 5, 7]! {
@@ -678,12 +683,12 @@ fn test_body_across_frames_and_trailers() {
 
 fn test_content_length_must_match() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_echo(mut c.rbuf, 1, '5')
 	append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, 1, literal_bytes('abc'))
 	process_pending(mut w, mut c)
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	r := cl.response_summaries(batch.frames)
 	assert r[1].reset == http2.err_protocol && r[1].status == ''
@@ -806,12 +811,12 @@ fn test_body_past_the_limit() {
 			max_body_bytes: 1000
 		}
 	}, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_echo(mut c.rbuf, 1, '')
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, []u8{len: 1001})
 	process_pending(mut w, mut c)
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	r := cl.response_summaries(batch.frames)
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
@@ -957,12 +962,12 @@ fn test_frames_after_our_reset_are_ignored() {
 			max_body_bytes: 100
 		}
 	}, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_echo(mut c.rbuf, 1, '')
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, []u8{len: 200})
 	process_pending(mut w, mut c)
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	r := cl.response_summaries(batch.frames)
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
@@ -1120,7 +1125,8 @@ fn test_file_answer_streams() {
 
 fn test_continuation() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	blk := cl.block([':method: GET', ':scheme: http', ':path: /headers', ':authority: example.org',
 		'cookie: a=1', 'cookie: b=2', 'cookie: c=3'])
@@ -1128,7 +1134,6 @@ fn test_continuation() {
 	append_frame(mut c.rbuf, http2.frame_continuation, 0, 1, blk[5..9])
 	append_frame(mut c.rbuf, http2.frame_continuation, http2.flag_end_headers, 1, blk[9..])
 	process_pending(mut w, mut c)
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	r := cl.responses(batch.frames)
 	assert r[1].body_text() == 'example.org'
@@ -1156,10 +1161,10 @@ fn test_malformed_requests_reset_the_stream() {
 		'relative path':      [':method: GET', ':scheme: http', ':path: baseline2']
 	}
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	mut id := u32(1)
-	mut batch := FrameBatch{}
 	for name, fields in cases {
 		cl.append_headers(mut c.rbuf, id, fields)
 		process_pending(mut w, mut c)
@@ -1248,11 +1253,11 @@ fn test_connection_errors() {
 
 fn test_ping_and_flood() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	payload := literal_bytes('abcdefgh')
 	ping := frame(http2.frame_ping, 0, 0, payload)
 	feed(mut w, mut c, ping)
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	assert batch.frames.len == 1 && batch.frames[0].typ == http2.frame_ping && batch.frames[0].flags == http2.flag_ack
 	assert batch.frames[0].payload == payload
@@ -1268,11 +1273,11 @@ fn test_large_header_list_answers_431() {
 			max_header_bytes: 1000
 		}
 	}, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	feed_headers(mut w, mut c, 1, cl.block([':method: GET', ':scheme: http', ':path: /baseline2?a=1&b=1',
 		':authority: x', 'x-big: ${'y'.repeat(2000)}']))
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	r := cl.response_summaries(batch.frames)
 	assert r[1].status == '431'
@@ -1301,7 +1306,8 @@ fn fire(mut w Worker, mut c Conn) int {
 // at once, and it follows when its timer is due, deferred again or not.
 fn test_deferred_and_404() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/defer')
 	cl.append_get(mut c.rbuf, 3, '/nope')
@@ -1309,7 +1315,6 @@ fn test_deferred_and_404() {
 	cl.append_get(mut c.rbuf, 7, '/baseline2?a=1&b=2')
 	t0 := time.sys_mono_now()
 	process_pending(mut w, mut c)
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	r := cl.responses(batch.frames, skip_headers: true)
 	assert 1 !in r && 5 !in r && r[3].status == '404' && r[7].body_text() == '3'
@@ -1329,7 +1334,8 @@ fn test_deferred_and_404() {
 // SETTINGS_INITIAL_WINDOW_SIZE, is the window its response goes out on.
 fn test_deferred_follows_window() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, closed_stream_window)
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, closed_stream_window)
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/defer')
 	take(mut w, mut c)
@@ -1337,7 +1343,6 @@ fn test_deferred_follows_window() {
 	feed_window_update(mut w, mut c, 1, 2)
 	take(mut w, mut c)
 	fire(mut w, mut c)
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	r := cl.responses(batch.frames, skip_headers: true)
 	assert r[1].status == '200' && r[1].body_text() == 'lat' && !r[1].ended
