@@ -653,7 +653,8 @@ constrained only by the callee's postconditions.
 
 A call to a function whose body is skipped, to a `fn C.name` prototype, or to a builtin method
 of a string, array or scalar receiver, such as `s.starts_with('a')`, is an abstract call when
-the callee has one unambiguous, non-generic signature. The caller checks its arguments with
+the callee has one unambiguous signature; types that mention a generic type parameter are
+opaque. The caller checks its arguments with
 their own obligations and receives a fresh value of the declared result type. A variable
 passed to a `mut` parameter or receiver, as in `buf.clear()`, gets a fresh value too. The
 caller's proof does not depend on the callee, which is reported as skipped on its own when it
@@ -1042,7 +1043,14 @@ A generic function needs one type parameter used directly by a parameter. Use ex
 calls such as `identity[int](n)`. The verifier checks every requested specialization over
 all inputs of that type. All specializations share one dependency, so failure of any one
 blocks callers. This provides no guarantee for types absent from the checked calls.
-Inferred calls, unused templates, generic contracts and aggregate types are unsupported.
+
+Any other generic function, such as one with aggregate types or several type parameters, or a
+template without explicit calls, is checked once with every type parameter opaque, which
+covers every instantiation: values of a type parameter can only be forwarded, and `[]T` is an
+array of opaque elements. A type parameter never names a type there, even when a type of the
+same name exists. Calls to such functions, and to generic methods such as `l.push(x)` on a
+`List[int]`, are abstract calls. Inferred calls of scalar templates and generic contracts
+are unsupported.
 
 A parameter can use a local interface containing only immutable integer and Boolean fields.
 Its body is checked for arbitrary values of those fields. For an interface with methods,
