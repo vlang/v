@@ -2846,7 +2846,7 @@ pub fn (tc &TypeChecker) ownership_default_clone_missing_method(typ Type) ?strin
 		return none
 	}
 	mut seen := map[u64]bool{}
-	bad_type_id := tc.ownership_default_clone_missing_method_inner(typ, false, mut seen) or { return none }
+	bad_type_id := tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) or { return none }
 	return flat.source_type_name(bad_type_id)
 }
 
@@ -6437,6 +6437,23 @@ fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(fn_name string,
 	}
 	mut seen := map[u32]bool{}
 	if !tc.ownership_copy_has_independent_storage(typ, mut seen) { return false }
+	if literal := tc.ownership_fn_literal_node(fn_name) {
+		// A fn literal has no separate declaration: its parameters belong to the
+		// literal node, and its body already runs inside the enclosing function's
+		// cleanup policy.
+		if tc.ownership_cur_fn_is_manualfree() {
+			return false
+		}
+		mut idx := 0
+		for i in 0 .. literal.children_count {
+			param := tc.child_of_kind(literal, i, .param) or { break }
+			if idx == param_idx {
+				return !param.is_mut && param.op != .amp
+			}
+			idx++
+		}
+		return false
+	}
 	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
 	fn_node := tc.a.node(flat.NodeId(decl.idx))
 	if fn_node.skip_ownership_drops()
@@ -6831,6 +6848,27 @@ fn (tc &TypeChecker) ownership_autofree_copies_string_parameter(id flat.NodeId, 
 	return tc.ownership_autofree_copies_value_parameter(id, typ)
 }
 
+// ownership_autofree_returns_value_param_copy_in_body is the aggregate counterpart of
+// ownership_autofree_returns_string_param_copy_in_body for fn literals and lambdas: a
+// literal that returns its by-value parameter also returns storage that its caller (for
+// example `array.map`, which passes borrowed elements) keeps owning, so the returned
+// value needs an independent copy. A named function keeps the caller-side handling of
+// returned parameters, which moves a fresh argument into the result without a copy.
+fn (tc &TypeChecker) ownership_autofree_returns_value_param_copy_in_body(id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || unalias_type(typ) is String
+		|| !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	if _ := tc.fn_ret_types[tc.ownership.cur_fn] {
+		return false
+	}
+	// A fn literal has no fn_ret_types entry under its ownership name. A direct
+	// by-value read of its parameter is the value it returns, converted to the
+	// declared return type by the ordinary rules.
+	_ := tc.ownership_fn_literal_node(tc.ownership.cur_fn) or { return false }
+	return tc.ownership_autofree_copies_value_parameter(id, typ)
+}
+
 // ownership_autofree_copies_value_parameter reports whether `id` reads a visible
 // by-value parameter whose storage -autofree copies when it is stored (see
 // ownership_autofree_copies_parameter_storage).
@@ -6839,19 +6877,39 @@ fn (tc &TypeChecker) ownership_autofree_copies_value_parameter(id flat.NodeId, t
 		return false
 	}
 	fn_name := tc.ownership.cur_fn
-	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
-	fn_node := tc.a.node(flat.NodeId(decl.idx))
 	name := tc.a.node(tc.ownership_unwrap_expr(id)).value
-	mut param_idx := 0
+	param_idx := tc.ownership_param_index(fn_name, name) or { return false }
+	return tc.ownership_autofree_copies_parameter_storage(fn_name, param_idx, id, typ)
+}
+
+// ownership_param_index returns the declaration index of the parameter `name` of
+// `fn_name`. A fn literal or lambda has no separate declaration, so its parameters
+// are read from the literal node itself.
+fn (tc &TypeChecker) ownership_param_index(fn_name string, name string) ?int {
+	if literal := tc.ownership_fn_literal_node(fn_name) {
+		mut idx := 0
+		for i in 0 .. literal.children_count {
+			param := tc.a.child_node(&literal, i)
+			if param.kind != .param { continue }
+			if param.value == name {
+				return idx
+			}
+			idx++
+		}
+		return none
+	}
+	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return none }
+	fn_node := tc.a.node(flat.NodeId(decl.idx))
+	mut idx := 0
 	for i in 0 .. fn_node.children_count {
 		param := tc.a.child_node(fn_node, i)
 		if param.kind != .param { continue }
 		if param.value == name {
-			return tc.ownership_autofree_copies_parameter_storage(fn_name, param_idx, id, typ)
+			return idx
 		}
-		param_idx++
+		idx++
 	}
-	return false
+	return none
 }
 
 fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.NodeId, param_names []string, mut owned_locals map[string]bool, mut local_types map[string]Type) {
@@ -10113,6 +10171,36 @@ fn (mut tc TypeChecker) ownership_autofree_clone_capture(pos flat.NodeId, typ Ty
 
 fn ownership_fn_literal_name(cur_fn string, id flat.NodeId) string {
 	return '${cur_fn}__fn_literal_${int(id)}'
+}
+
+// ownership_fn_literal_node returns the fn literal or lambda that `fn_name` names,
+// or none when `fn_name` belongs to a regular function.
+fn (tc &TypeChecker) ownership_fn_literal_node(fn_name string) ?flat.Node {
+	suffix := if fn_name.contains('__fn_literal_') {
+		'__fn_literal_'
+	} else if fn_name.contains('__lambda_') {
+		'__lambda_'
+	} else {
+		return none
+	}
+	text := fn_name.all_after_last(suffix)
+	if text.len == 0 {
+		return none
+	}
+	for b in text.bytes() {
+		if b < `0` || b > `9` {
+			return none
+		}
+	}
+	id := flat.NodeId(text.int())
+	if !tc.valid_node_id(id) {
+		return none
+	}
+	node := tc.a.node(id)
+	if node.kind !in [.fn_literal, .lambda_expr] {
+		return none
+	}
+	return *node
 }
 
 // ownership_fn_literal_cleanup_name retains the checked identity of an autofree
@@ -20492,23 +20580,33 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 // resource twice (see ownership_type_drop_without_clone for the diagnostic). A
 // `@[manualfree]` body gets no implicit cleanup, so its reads keep their move semantics.
 fn (mut tc TypeChecker) ownership_autofree_clone_index_read(id flat.NodeId) bool {
-	if tc.ownership_cur_fn_is_manualfree() {
+	if tc.ownership_autofree_index_read_moves(tc.resolve_type(id)) {
 		return false
 	}
-	typ := tc.resolve_type(id)
-	mut seen := map[u32]bool{}
-	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
-		return false
-	}
-	mut resources := map[u64]bool{}
-	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut resources) {
-		return false
-	}
-	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
+	if _ := tc.ownership_borrowed_copy_missing_clone(id, tc.resolve_type(id)) {
 		return false
 	}
 	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+// ownership_autofree_index_read_moves reports whether an autofree read of a container
+// element of type `typ` moves the element out of its slot instead of cloning it: in a
+// `@[manualfree]` body, for a pointer sum, and for a type with its own `free()` but no
+// `clone()`, where a structural copy would release the same resource twice.
+fn (tc &TypeChecker) ownership_autofree_index_read_moves(typ Type) bool {
+	if tc.ownership_cur_fn_is_manualfree() {
+		return true
+	}
+	mut seen := map[u32]bool{}
+	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
+		return true
+	}
+	mut resources := map[u64]bool{}
+	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut resources) {
+		return true
+	}
+	return false
 }
 
 // ownership_autofree_clone_elem_copy marks the container element read `id` (whose
@@ -21557,6 +21655,17 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 	}
 	is_index := node.kind == .index && node.value != 'range' && node.children_count > 0
 	is_deref := node.kind == .prefix && node.op == .mul && node.children_count > 0
+	// In autofree a map keeps owning its slots, so a value read from one is a copy of
+	// storage that the map still destroys: it must be cloned or rejected, never released
+	// twice. Strict ownership keeps move semantics for map reads.
+	// A value that can't be cloned (see ownership_autofree_index_read_moves) keeps moving
+	// out of its slot instead; ownership_mark_index_move_read_in reports the types that
+	// can't move either, with a container-specific diagnostic.
+	if tc.autofree_mode && is_index && unalias_type(tc.resolve_type(tc.a.child(&node, 0))) is Map {
+		value_type := tc.ownership_projection_value_type(clean_id)
+		return tc.ownership_type_requires_destruction(value_type)
+			&& !tc.ownership_autofree_index_read_moves(value_type)
+	}
 	// A sum-type/interface cast from retained named storage copies its payload. An owned
 	// rvalue such as `make_entry() as T` instead transfers the projected payload.
 	variant_source_id := if node.kind == .as_expr && node.children_count > 0 {
@@ -21870,7 +21979,8 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 	typ := tc.resolve_type(clean_id)
 	if !tc.ownership_expr_projects_value_param(clean_id) {
 		if !(tc.ownership_autofree_copies_returned_receiver(st.cur_fn, clean_id, typ)
-			|| tc.ownership_autofree_returns_string_param_copy_in_body(clean_id, typ))
+			|| tc.ownership_autofree_returns_string_param_copy_in_body(clean_id, typ)
+			|| tc.ownership_autofree_returns_value_param_copy_in_body(clean_id, typ))
 			|| !tc.ownership_reads_visible_value_parameter(clean_id) {
 			return
 		}

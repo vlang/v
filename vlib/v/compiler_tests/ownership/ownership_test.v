@@ -64,6 +64,23 @@ fn run_autofree_check(v_bin string, name string, code string) os.Result {
 	return os.exec([v_bin, '-ownership', '-autofree', '-b', 'c', '-o', '${out}', '${src}'])
 }
 
+// run_autofree_program compiles `code` with -autofree and runs the result, so a
+// regression that only appears at runtime, such as a double free, fails the test.
+fn run_autofree_program(v_bin string, name string, code string) os.Result {
+	tmp_dir := os.join_path(ownership_work_dir, name)
+	os.rmdir_all(tmp_dir) or {}
+	os.mkdir_all(tmp_dir) or { panic(err) }
+	src := os.join_path(tmp_dir, 'main.v')
+	out := os.join_path(tmp_dir, 'out')
+	os.write_file(src, code) or { panic(err) }
+	build := os.exec([v_bin, '-ownership', '-autofree', '-b', 'c', '-o', '${out}', '${src}'])
+	if build.exit_code != 0 {
+		return build
+	}
+	exe := out + $if windows { '.exe' } $else { '' }
+	return os.exec([exe])
+}
+
 fn run_ownership_check_c_only(v_bin string, name string, code string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}
@@ -2953,6 +2970,178 @@ fn test_ownership_and_autofree_build_every_program_shape() {
 		freed := run_autofree_check(v_bin, 'shape_free_${name}', code)
 		assert freed.exit_code == 0, '${name} under -autofree:\n${freed.output}'
 	}
+}
+
+// A custom free() type has no way to duplicate its resource, so every autofree
+// path that would copy one into new owning storage must reject the program
+// instead of releasing the resource twice.
+const custom_free_resource = r"struct Resource {
+	id  int
+	ptr voidptr
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	unsafe { free(r.ptr) }
+}
+
+"
+
+fn test_autofree_custom_free_copies_require_clone() {
+	v_bin := ownership_compiler
+	filtered := run_autofree_check(v_bin, 'custom_free_filter_requires_clone', custom_free_resource + r"fn main() {
+	a := [Resource{id: 7, ptr: unsafe { malloc(64) }}]
+	out := a.filter(fn (r Resource) bool {
+		return r.id > 0
+	})
+	println(out.len)
+}
+")
+	assert filtered.exit_code != 0
+	assert filtered.output.contains('cannot filter array elements'), filtered.output
+	mapped := run_autofree_check(v_bin, 'custom_free_map_requires_clone', custom_free_resource + r"fn main() {
+	a := [Resource{id: 7, ptr: unsafe { malloc(64) }}]
+	out := a.map(fn (r Resource) Resource {
+		return r
+	})
+	println(out.len)
+}
+")
+	assert mapped.exit_code != 0
+	assert mapped.output.contains('cannot clone borrowed array.map result'), mapped.output
+	array_cloned := run_autofree_check(v_bin, 'custom_free_array_clone_requires_clone', custom_free_resource + r"fn main() {
+	a := [Resource{id: 7, ptr: unsafe { malloc(64) }}]
+	b := a.clone()
+	println(b.len)
+}
+")
+	assert array_cloned.exit_code != 0
+	assert array_cloned.output.contains('cannot clone array elements'), array_cloned.output
+	map_cloned := run_autofree_check(v_bin, 'custom_free_map_clone_requires_clone', custom_free_resource + r"fn main() {
+	m := {
+		'a': Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	b := m.clone()
+	println(b.len)
+}
+")
+	assert map_cloned.exit_code != 0
+	assert map_cloned.output.contains('cannot clone map values'), map_cloned.output
+	borrowed := run_autofree_check(v_bin, 'custom_free_borrowed_return_requires_clone', custom_free_resource + r"struct Holder {
+	r Resource
+}
+
+fn read(h &Holder) Resource {
+	return h.r
+}
+
+fn main() {
+	h := Holder{
+		r: Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	got := read(&h)
+	println(got.id)
+}
+")
+	assert borrowed.exit_code != 0
+	assert borrowed.output.contains('cannot copy borrowed `Resource` value'), borrowed.output
+}
+
+fn test_autofree_custom_free_iteration_runs_cleanly() {
+	v_bin := ownership_compiler
+	array_iter := run_autofree_program(v_bin, 'custom_free_for_array_runs', custom_free_resource + r"fn main() {
+	a := [Resource{id: 7, ptr: unsafe { malloc(64) }}]
+	for r in a {
+		println(r.id)
+	}
+}
+")
+	assert array_iter.exit_code == 0, array_iter.output
+	map_iter := run_autofree_program(v_bin, 'custom_free_for_map_runs', custom_free_resource + r"fn main() {
+	m := {
+		'a': Resource{id: 7, ptr: unsafe { malloc(64) }}
+	}
+	for k, v in m {
+		println(k)
+		println(v.id)
+	}
+}
+")
+	assert map_iter.exit_code == 0, map_iter.output
+}
+
+// A custom free() type without clone() keeps moving out of its map slot under
+// -autofree (the map read is not a borrowed copy), so it compiles and frees once.
+fn test_autofree_custom_free_map_read_moves_out() {
+	v_bin := ownership_compiler
+	res := run_autofree_program(v_bin, 'custom_free_map_or_moves', custom_free_resource + r"fn main() {
+	mut m := map[string]Resource{}
+	m['x'] = Resource{id: 7, ptr: unsafe { malloc(64) }}
+	got := m['x'] or { return }
+	println(got.id)
+}
+")
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '7', res.output
+}
+
+fn test_autofree_struct_container_reads_run_cleanly() {
+	v_bin := ownership_compiler
+	child := r"struct Child {
+	s string
+}
+
+"
+	map_read := run_autofree_program(v_bin, 'struct_map_or_runs', child + r"fn main() {
+	m := {'a': Child{s: 'x'.repeat(1000)}}
+	got := m['a'] or { panic('missing') }
+	println(got.s.len)
+}
+")
+	assert map_read.exit_code == 0, map_read.output
+	map_array_read := run_autofree_program(v_bin, 'struct_map_or_array_runs', child + r"fn main() {
+	m := {'a': [Child{s: 'x'.repeat(1000)}]}
+	got := m['a'] or { panic('missing') }
+	println(got.len)
+}
+")
+	assert map_array_read.exit_code == 0, map_array_read.output
+	mapped := run_autofree_program(v_bin, 'struct_array_map_runs', child + r"fn main() {
+	a := [Child{s: 'x'.repeat(1000)}]
+	out := a.map(fn (c Child) Child {
+		return c
+	})
+	println(out.len)
+}
+")
+	assert mapped.exit_code == 0, mapped.output
+}
+
+// A named function that returns its by-value aggregate parameter moves a fresh
+// argument into the result (no extra copy), and still runs cleanly for a named one.
+fn test_autofree_named_fn_returning_struct_param_runs_cleanly() {
+	v_bin := ownership_compiler
+	res := run_autofree_program(v_bin, 'named_identity_struct_param_runs', r"struct Child {
+	s string
+}
+
+fn make(v string) Child {
+	return Child{v.repeat(100)}
+}
+
+fn identity(c Child) Child {
+	return c
+}
+
+fn main() {
+	a := identity(make('a'))
+	x := make('b')
+	y := identity(x)
+	println(a.s.len + x.s.len + y.s.len)
+}
+")
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '300', res.output
 }
 
 fn test_ownership_projected_pointer_loans_reject_invalid_uses() {
