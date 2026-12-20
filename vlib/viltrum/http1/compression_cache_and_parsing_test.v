@@ -983,17 +983,31 @@ fn test_content_length_framing() {
 	assert frame_all(lower_cl)! == lower_cl.len
 }
 
+const post_length_header = 'POST / HTTP/1.1\r\nContent-Length: '
+
 fn test_framing_errors_carry_status() {
 	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello') == 400
 	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n') == 400
 	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n') == 400
 	// a length past i64 is malformed, not too large
-	for cl in ['abc', '+5', '-1', '5, 5', '5 5', '', '99999999999999999999'] {
-		assert status_of('POST / HTTP/1.1\r\nContent-Length: ${cl}\r\n\r\nhello') == 400, cl
+	for raw in [
+		post_length_header + 'abc\r\n\r\nhello',
+		post_length_header + '+5\r\n\r\nhello',
+		post_length_header + '-1\r\n\r\nhello',
+		post_length_header + '5, 5\r\n\r\nhello',
+		post_length_header + '5 5\r\n\r\nhello',
+		post_length_header + '\r\n\r\nhello',
+		post_length_header + '99999999999999999999\r\n\r\nhello',
+	]! {
+		assert status_of(raw) == 400, raw
 	}
 	// lengths past the limit are too large rather than malformed
-	for cl in ['2000000', '4294967301', '9223372036854775807'] {
-		assert status_of('POST / HTTP/1.1\r\nContent-Length: ${cl}\r\n\r\n') == 413, cl
+	for raw in [
+		post_length_header + '2000000\r\n\r\n',
+		post_length_header + '4294967301\r\n\r\n',
+		post_length_header + '9223372036854775807\r\n\r\n',
+	]! {
+		assert status_of(raw) == 413, raw
 	}
 	lead := 'POST / HTTP/1.1\r\nContent-Length: 00000000002\r\n\r\n20'
 	assert frame_all(lead)! == lead.len
