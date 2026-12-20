@@ -1,5 +1,6 @@
 module mqtt
 
+import io
 import json2
 import net
 import time
@@ -143,18 +144,24 @@ fn discovery_broker(mut conn net.Connection, captured chan CapturedPublish) ! {
 	}
 }
 
+// Each mock broker accepts one client and can release its listener immediately.
+fn accept_test_client(mut listener net.TcpListener) !&net.TcpConn {
+	defer { listener.close() or {} }
+	return listener.accept()
+}
+
 fn discovery_broker_loop(mut listener net.TcpListener, captured chan CapturedPublish) {
-	mut conn := listener.accept() or { return }
+	mut conn := accept_test_client(mut listener) or { return }
 	discovery_broker(mut conn, captured) or {}
 	conn.close() or {}
 }
 
-// start_discovery_broker listens on an ephemeral port and returns it.
-fn start_discovery_broker(captured chan CapturedPublish) !int {
+// start_discovery_broker returns the bound loopback address.
+fn start_discovery_broker(captured chan CapturedPublish) !string {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
-	port := listener.addr()!.str().all_after_last(':').int()
+	address := listener.addr()!.str()
 	spawn discovery_broker_loop(mut listener, captured)
-	return port
+	return address
 }
 
 // receive_publish waits for the broker to capture one PUBLISH.
@@ -172,8 +179,8 @@ fn receive_publish(captured chan CapturedPublish) !CapturedPublish {
 
 fn test_publish_and_remove_discovery_retained() ! {
 	captured := chan CapturedPublish{cap: 10}
-	port := start_discovery_broker(captured)!
-	mut client := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	address := start_discovery_broker(captured)!
+	mut client := dial_tcp(address, ClientOptions{
 		connect: ConnectOptions{
 			client_id:  'discovery-client'
 			keep_alive: 30 * time.second
@@ -458,9 +465,9 @@ fn test_broker_v5_client() ! {
 	defer {
 		tb.stop()
 	}
-	port := tb.broker.port()
+	address := '127.0.0.1:${tb.broker.port()}'
 	messages := chan Publish{cap: 16}
-	mut sub := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	mut sub := dial_tcp(address, ClientOptions{
 		connect:    ConnectOptions{
 			client_id:  'v5-sub'
 			version:    .v5_0
@@ -473,7 +480,7 @@ fn test_broker_v5_client() ! {
 			})
 		}
 	})!
-	mut publisher := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	mut publisher := dial_tcp(address, ClientOptions{
 		connect: ConnectOptions{
 			client_id:  'v5-pub'
 			version:    .v5_0
@@ -495,8 +502,8 @@ fn test_broker_v5_client() ! {
 
 // raw_connect opens a TCP connection and completes a CONNECT handshake with
 // the given options, returning the connection once CONNACK arrived.
-fn raw_connect(port int, options ConnectOptions) !&net.TcpConn {
-	mut conn := net.dial_tcp('127.0.0.1:${port}')!
+fn raw_connect(address string, options ConnectOptions) !&net.TcpConn {
+	mut conn := net.dial_tcp(address)!
 	write_all(mut conn, Packet(Connect{
 		options: options
 	}).encode(options.version)!)!
@@ -600,10 +607,11 @@ fn test_broker_publishes_will_on_abrupt_close() ! {
 		tb.stop()
 	}
 	port := tb.broker.port()
+	address := '127.0.0.1:${port}'
 	messages := chan Publish{cap: 16}
 	mut sub := connect_collector(port, 'will-sub', messages)!
 	sub.subscribe_topics(['will/#'], .at_most_once)!
-	mut conn := raw_connect(port, ConnectOptions{
+	mut conn := raw_connect(address, ConnectOptions{
 		client_id:  'will-owner'
 		keep_alive: 30 * time.second
 		will:       Will{
@@ -618,7 +626,7 @@ fn test_broker_publishes_will_on_abrupt_close() ! {
 	assert msg.topic == 'will/topic'
 	assert msg.payload == expected_payload('gone')
 	// A clean DISCONNECT discards the will.
-	mut clean_conn := raw_connect(port, ConnectOptions{
+	mut clean_conn := raw_connect(address, ConnectOptions{
 		client_id: 'will-clean'
 		will:      Will{
 			topic:   'will/clean'
@@ -636,21 +644,20 @@ fn test_broker_keep_alive_timeout() ! {
 	defer {
 		tb.stop()
 	}
-	port := tb.broker.port()
-	mut conn := raw_connect(port, ConnectOptions{
+	address := '127.0.0.1:${tb.broker.port()}'
+	// Start before CONNECT so the broker cannot have started its timer earlier.
+	watch := time.new_stopwatch()
+	mut conn := raw_connect(address, ConnectOptions{
 		client_id:  'idle-client'
 		keep_alive: 1 * time.second
 	})!
-	// Sending nothing for longer than 1.5x the keep-alive must make the
-	// broker close the connection.
-	time.sleep(2500 * time.millisecond)
-	conn.set_read_timeout(3 * time.second)
-	start := time.now()
+	// Wait for the broker to close the idle connection after 1.5 keep-alive
+	// periods. A read timeout or an unexpected packet must fail the test.
+	conn.set_read_timeout(4500 * time.millisecond)
 	mut buf := []u8{len: 2}
-	_ := conn.read(mut buf) or { 0 }
-	elapsed := time.now() - start
-	assert elapsed < 2 * time.second, 'the broker did not close an idle connection'
+	closed := if _ := conn.read(mut buf) { false } else { err is io.Eof }
 	conn.close()!
+	assert closed && watch.elapsed() >= 1500 * time.millisecond, 'expected EOF after the keep-alive grace period'
 }
 
 fn test_broker_overlapping_subscriptions_deliver_once() ! {
@@ -677,8 +684,8 @@ fn test_broker_ping() ! {
 	defer {
 		tb.stop()
 	}
-	port := tb.broker.port()
-	mut conn := raw_connect(port, ConnectOptions{
+	address := '127.0.0.1:${tb.broker.port()}'
+	mut conn := raw_connect(address, ConnectOptions{
 		client_id: 'ping-client'
 	})!
 	write_all(mut conn, Packet(PingReq{}).encode(.v3_1_1)!)!
@@ -853,23 +860,23 @@ fn run_broker(mut conn net.Connection) ! {
 }
 
 fn broker_loop(mut listener net.TcpListener) {
-	mut conn := listener.accept() or { return }
+	mut conn := accept_test_client(mut listener) or { return }
 	run_broker(mut conn) or {}
 	conn.close() or {}
 }
 
-// start_broker listens on an ephemeral port and returns it.
-fn start_broker() !int {
+// start_broker returns the bound loopback address.
+fn start_broker() !string {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
-	port := listener.addr()!.str().all_after_last(':').int()
+	address := listener.addr()!.str()
 	spawn broker_loop(mut listener)
-	return port
+	return address
 }
 
 fn test_client_publish_and_subscribe() ! {
-	port := start_broker()!
+	address := start_broker()!
 	messages := chan Publish{cap: 10}
-	mut client := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	mut client := dial_tcp(address, ClientOptions{
 		connect:    ConnectOptions{
 			client_id:  'test-client'
 			keep_alive: 30 * time.second
@@ -897,9 +904,9 @@ fn test_client_publish_and_subscribe() ! {
 }
 
 fn test_client_qos2_publish() ! {
-	port := start_broker()!
+	address := start_broker()!
 	messages := chan Publish{cap: 10}
-	mut client := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	mut client := dial_tcp(address, ClientOptions{
 		connect:    ConnectOptions{
 			client_id:  'qos2-client'
 			keep_alive: 30 * time.second
@@ -926,8 +933,8 @@ fn test_client_qos2_publish() ! {
 }
 
 fn test_client_v5_session() ! {
-	port := start_broker()!
-	mut client := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	address := start_broker()!
+	mut client := dial_tcp(address, ClientOptions{
 		connect: ConnectOptions{
 			client_id:  'v5-client'
 			version:    .v5_0
@@ -941,9 +948,9 @@ fn test_client_v5_session() ! {
 }
 
 fn test_ack_type_and_disconnect_cleanup() ! {
-	port := start_broker()!
+	address := start_broker()!
 	events := chan bool{cap: 2}
-	mut client := dial_tcp('127.0.0.1:${port}',
+	mut client := dial_tcp(address,
 		on_disconnect: fn [events] (reason ?IError) {
 			events.try_push(true)
 		}
