@@ -288,6 +288,11 @@ fn (mut cl Client) append_get(mut out []u8, stream u32, path string) {
 	append_frame(mut out, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, stream, cl.header_block)
 }
 
+fn literal_bytes(s string) []u8 {
+	// The literals have static storage and the tests only read these bytes.
+	return unsafe { s.str.vbytes(s.len) }
+}
+
 const preface_bytes = http2.preface.bytes()
 
 fn client_preface(extra int) []u8 {
@@ -494,18 +499,18 @@ fn test_http1_on_an_h2_listener() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := new_conn()
 	c.h2_ok = true
-	feed(mut w, mut c, 'GET /baseline2?a=1&b=2 HTTP/1.1\r\nHost: x\r\n\r\n'.bytes())
+	feed(mut w, mut c, literal_bytes('GET /baseline2?a=1&b=2 HTTP/1.1\r\nHost: x\r\n\r\n'))
 	assert isnil(c.h2) && c.wbuf.bytestr().ends_with('\r\n\r\n3')
 	// a preface that goes wrong after its first line is an HTTP/2 client refused
 	mut c2 := new_conn()
 	c2.h2_ok = true
-	feed(mut w, mut c2, 'PRI * HTTP/2.0\r\n\r\nXX\r\n\r\n'.bytes())
+	feed(mut w, mut c2, literal_bytes('PRI * HTTP/2.0\r\n\r\nXX\r\n\r\n'))
 	assert goaway_code(parse(take(mut w, mut c2))) == http2.err_protocol && c2.close_after
 	// on an HTTP/2-only listener anything but the preface is refused the same way
 	mut c3 := new_conn()
 	c3.h2_ok = true
 	c3.h2_only = true
-	feed(mut w, mut c3, 'INVALID CONNECTION PREFACE\r\n\r\n'.bytes())
+	feed(mut w, mut c3, literal_bytes('INVALID CONNECTION PREFACE\r\n\r\n'))
 	assert goaway_code(parse(take(mut w, mut c3))) == http2.err_protocol && c3.close_after
 }
 
@@ -559,7 +564,7 @@ fn test_content_length_must_match() {
 	mut cl := Client{}
 	mut b := []u8{cap: request_headers_capacity(1) + http2.frame_header_len + 3}
 	cl.append_echo(mut b, 1, '5')
-	append_frame(mut b, http2.frame_data, http2.flag_end_stream, 1, 'abc'.bytes())
+	append_frame(mut b, http2.frame_data, http2.flag_end_stream, 1, literal_bytes('abc'))
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].reset == http2.err_protocol && r[1].status == ''
@@ -1073,7 +1078,7 @@ fn test_connection_errors() {
 		'window overflow':          window_update(0, 0x7fffffff)
 		'zero increment':           window_update(0, 0)
 		'push promise':             frame(http2.frame_push_promise, 0, 1, []u8{len: 4})
-		'DATA on idle stream':      frame(http2.frame_data, 0, 9, 'x'.bytes())
+		'DATA on idle stream':      frame(http2.frame_data, 0, 9, literal_bytes('x'))
 		'bad SETTINGS length':      frame(http2.frame_settings, 0, 0, []u8{len: 5})
 		'stray CONTINUATION':       frame(http2.frame_continuation, http2.flag_end_headers, 1,
 			[]u8{})
@@ -1113,11 +1118,12 @@ fn test_connection_errors() {
 fn test_ping_and_flood() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
-	ping := frame(http2.frame_ping, 0, 0, 'abcdefgh'.bytes())
+	payload := literal_bytes('abcdefgh')
+	ping := frame(http2.frame_ping, 0, 0, payload)
 	feed(mut w, mut c, ping)
 	fs := parse(take(mut w, mut c))
 	assert fs.len == 1 && fs[0].typ == http2.frame_ping && fs[0].flags == http2.flag_ack
-	assert fs[0].payload == 'abcdefgh'.bytes()
+	assert fs[0].payload == payload
 	feed(mut w, mut c, ping.repeat(h2_flood + 1))
 	assert goaway_code(parse(take(mut w, mut c))) == http2.err_enhance_your_calm
 }
@@ -1724,7 +1730,7 @@ fn test_small_bodies_at_once_are_served() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	n := 100
-	payload := 'ninebytes'.bytes()
+	payload := literal_bytes('ninebytes')
 	mut b := []u8{cap: request_headers_capacity(n) + n * (http2.frame_header_len + payload.len)}
 	for i in 0 .. n {
 		cl.append_echo(mut b, u32(2 * i + 1), '9')
@@ -1742,7 +1748,7 @@ fn test_small_bodies_at_once_are_served() {
 	// more than it said: reset at the frame that goes past, not at the end
 	b.clear()
 	cl.append_echo(mut b, u32(2 * n + 1), '4')
-	append_frame(mut b, http2.frame_data, 0, u32(2 * n + 1), 'abcde'.bytes())
+	append_frame(mut b, http2.frame_data, 0, u32(2 * n + 1), literal_bytes('abcde'))
 	feed(mut w, mut c, b)
 	assert cl.responses(parse(take(mut w, mut c)))[u32(2 * n + 1)].reset == http2.err_protocol
 	assert c.h2.bodies == 0 && c.h2.reserved == 0
@@ -1757,7 +1763,7 @@ fn test_flood_counts_every_idle_frame() {
 		'goaway':                 frame(http2.frame_goaway, 0, 0, []u8{len: 8})
 		'window update, closed':  window_update(1, 1)
 		'priority, wrong length': frame(http2.frame_priority, 0, 3, []u8{len: 4})
-		'data, closed stream':    frame(http2.frame_data, 0, 1, 'x'.bytes())
+		'data, closed stream':    frame(http2.frame_data, 0, 1, literal_bytes('x'))
 	}
 	for name, f in kinds {
 		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
