@@ -62,18 +62,20 @@ fn test_decoder_fragmented_utf8_and_interleaved_controls() {
 	next_payload := fixture_bytes('next')
 	ping_wire := decoder_wire(ping_payload, 0x89)
 	next_wire := decoder_wire(next_payload, 0x81)
+	mut ping := []u8{len: ping_wire.len}
+	mut following := []u8{len: next_wire.len}
 	for split in 0 .. text.len + 1 {
 		mut decoder := ServerFrameDecoder{}
 		mut first := decoder_wire(text[..split], 0x01)
 		assert decoder.decode(mut first).kind == .fragment
-		mut ping := ping_wire.clone()
+		copy(mut ping, ping_wire)
 		control := decoder.decode(mut ping)
 		assert control.kind == .control && control.opcode == .ping
 		assert control.payload == ping_payload
 		mut last := decoder_wire(text[split..], 0x80)
 		result := decoder.decode(mut last)
 		assert result.kind == .message && result.payload == text
-		mut following := next_wire.clone()
+		copy(mut following, next_wire)
 		assert decoder.decode(mut following).payload == next_payload
 	}
 	mut bad := ServerFrameDecoder{}
@@ -111,12 +113,12 @@ fn test_decoder_invalid_headers_closes_and_utf8() {
 		mut decoder := ServerFrameDecoder{}
 		assert decoder.decode(mut input).close_code == 1002
 	}
-	for payload in [[u8(0xff)], [u8(0xc0), 0xaf], [u8(0xf4), 0x90, 0x80, 0x80], [u8(0xe2), 0x82]] {
+	for payload in [[u8(0xff)], [u8(0xc0), 0xaf], [u8(0xf4), 0x90, 0x80, 0x80], [u8(0xe2), 0x82]]! {
 		mut decoder := ServerFrameDecoder{}
 		mut wire := decoder_wire(payload, 0x81)
 		assert decoder.decode(mut wire).close_code == 1007
 	}
-	for payload in [[]u8{}, [u8(3), 232], [u8(3), 232, `b`, `y`, `e`]] {
+	for payload in [[]u8{}, [u8(3), 232], [u8(3), 232, `b`, `y`, `e`]]! {
 		mut decoder := ServerFrameDecoder{}
 		mut wire := decoder_wire(payload, 0x88)
 		assert decoder.decode(mut wire).payload == payload
@@ -198,9 +200,10 @@ fn test_decoder_fragmented_binary_at_limit_with_empty_continuation() {
 fn test_decoder_rejects_new_data_frames_during_fragmentation() {
 	first_wire := decoder_wire(fixture_bytes('first'), 0x01)
 	next_payload := fixture_bytes('next')
+	mut first := []u8{len: first_wire.len}
 	for opcode in data_frame_opcodes {
 		mut decoder := ServerFrameDecoder{}
-		mut first := first_wire.clone()
+		copy(mut first, first_wire)
 		assert decoder.decode(mut first).kind == .fragment
 		mut next := decoder_wire(next_payload, opcode)
 		assert decoder.decode(mut next).close_code == 1002
@@ -304,8 +307,8 @@ fn test_frame_utf8_unicode_truncations_and_random_inputs_match_validator() {
 fn test_frame_utf8_word_boundaries_with_no_trailing_allocation() {
 	alignment_count := 16
 	lengths := [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 511, 512, 513,
-		1023, 1024, 1025, 16383, 16384, 16385]
-	zeros := []u8{len: alignment_count - 1 + lengths.last()}
+		1023, 1024, 1025, 16383, 16384, 16385]!
+	zeros := []u8{len: alignment_count - 1 + lengths[lengths.len - 1]}
 	for alignment in 0 .. alignment_count {
 		for length in lengths {
 			// No readable suffix after the slice: ASan catches reads beyond its end.
@@ -441,10 +444,11 @@ fn control_length_send(mut ws Client, path int, opcode OPCode, payload []u8) ! {
 const close_reason_lengths = [123, 124]!
 const server_modes = [false, true]!
 const control_opcodes = [OPCode.ping, .pong, .close]!
-const oversized_control_lengths = [126, 200]!
 const masking_modes = [false, true]!
 
 fn test_control_boundaries_preserve_wire_payload_and_masking() ! {
+	payload := []u8{len: 125, init: u8(index % 127)}
+	oversized_payloads := [[]u8{len: 126}, []u8{len: 200}]!
 	for is_server in server_modes {
 		for path in 0 .. 3 {
 			for opcode in control_opcodes {
@@ -456,10 +460,9 @@ fn test_control_boundaries_preserve_wire_payload_and_masking() ! {
 				socket.set_write_timeout(2 * time.second)
 				mut ws := Client{ is_server: is_server, conn: socket }
 				ws.set_state(.open)
-				payload := []u8{len: 125, init: u8(index % 127)}
-				for size in oversized_control_lengths {
-					if _ := control_length_send(mut ws, path, opcode, []u8{len: size}) {
-						assert false, 'accepted control payload of ${size} bytes'
+				for oversized in oversized_payloads {
+					if _ := control_length_send(mut ws, path, opcode, oversized) {
+						assert false, 'accepted control payload of ${oversized.len} bytes'
 					} else {
 						assert err.msg() == 'control frame payload exceeds 125 bytes'
 					}
@@ -1211,7 +1214,7 @@ fn test_batch_preserves_messages_and_length_boundaries() ! {
 	for length in batch_payload_lengths {
 		messages << Message{ opcode: .binary_frame, payload: []u8{len: length, init: u8(index % 251)} }
 	}
-	messages << Message{ opcode: .ping, payload: 'probe'.bytes() }
+	messages << Message{ opcode: .ping, payload: fixture_bytes('probe') }
 	for server in batch_server_modes {
 		mut sender, mut receiver := batch_pair(server)!
 		mut writer := spawn send_batch(mut sender, messages)
@@ -1263,7 +1266,7 @@ fn test_batch_rejects_close_frames_before_sending_any_message() ! {
 	}
 	for server in batch_server_modes {
 		for messages in [[close_message], [close_message, data_message], [data_message, close_message],
-			[data_message, close_message, data_message]] {
+			[data_message, close_message, data_message]]! {
 			mut sender, mut receiver := batch_pair(server)!
 			defer {
 				sender.conn.close() or {}
