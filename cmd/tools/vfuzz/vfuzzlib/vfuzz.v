@@ -436,6 +436,10 @@ fn cmd_run(args []string) int {
 		return run_radamsa(engine_exe, harness, harness_exe, corpus, out, timeout_s, iterations)
 	}
 	engine_out := os.join_path(out, engine_name)
+	if engine == .afl && os.getenv('AFL_CRASH_EXITCODE') == '' {
+		// A V panic exits with code 1, which AFL does not save as a crash by default.
+		os.setenv('AFL_CRASH_EXITCODE', '1', true)
+	}
 	argv := engine_command(engine, harness_exe, corpus, engine_out)
 	println('vfuzz: running `${argv.join(' ')}`')
 	res := os.exec(argv)

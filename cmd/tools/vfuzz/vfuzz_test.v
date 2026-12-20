@@ -367,6 +367,31 @@ fn test_run_wires_the_engine_command() {
 	assert recorded.contains('-i ${corpus}'), recorded
 }
 
+fn test_afl_run_defaults_the_crash_exitcode() {
+	root := case_dir('afl_env')!
+	harness := write_demo_harness(root)!
+	corpus := os.join_path(root, 'corpus')
+	os.mkdir_all(corpus)!
+	os.write_file(os.join_path(corpus, 'seed'), 'hello')!
+	bin := os.join_path(root, 'bin')
+	os.mkdir_all(bin)!
+	build_fake_engine(bin, 'afl-fuzz', fake_engine_source())!
+	saved_path := set_fake_path(bin)
+	saved_env := os.getenv('AFL_CRASH_EXITCODE')
+	os.unsetenv('AFL_CRASH_EXITCODE')
+	defer {
+		restore_env(saved_path)
+		if saved_env == '' {
+			os.unsetenv('AFL_CRASH_EXITCODE')
+		} else {
+			os.setenv('AFL_CRASH_EXITCODE', saved_env, true)
+		}
+	}
+	out := os.join_path(root, 'out')
+	assert vfuzzlib.dispatch(['run', harness, '--engine', 'afl', '--corpus', corpus, '--out', out]) == 0
+	assert os.getenv('AFL_CRASH_EXITCODE') == '1'
+}
+
 fn test_run_with_radamsa_saves_crashes() {
 	root := case_dir('run_radamsa')!
 	harness := write_demo_harness(root)!

@@ -64,7 +64,9 @@ then starts the engine:
 Defaults: `--engine afl`, `--corpus fuzzdata/<name>`, `--out fuzz-out/<name>`,
 `--timeout 10` seconds for inputs vfuzz itself runs. For afl and honggfuzz the
 engine owns its per-input timeout, so `--timeout` only applies to radamsa (and
-to `repro`, `minimize` and `cover`). `--san` adds
+to `repro`, `minimize` and `cover`). For afl, vfuzz sets `AFL_CRASH_EXITCODE=1`
+when it is unset: a V panic exits with code 1, and AFL saves only signals as
+crashes by default. `--san` adds
 `-cflags "-fsanitize=address -fno-omit-frame-pointer"`; it needs a C toolchain
 with an ASan runtime (gcc inside WSL ships one; the msys gcc on some Windows
 hosts does not).
