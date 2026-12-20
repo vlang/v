@@ -553,10 +553,23 @@ fn from_struct_field() {
 	assert handler() == 'one'
 }
 
+fn from_nested_closure() {
+	values := map[string]string{'a': 'one'}
+	handler := fn [values] () string {
+		inner := fn [values] () string {
+			return values['a'] or { '' }
+		}
+		return inner() + inner()
+	}
+	assert handler() == 'oneone'
+	assert handler() == 'oneone'
+}
+
 fn main() {
 	from_map()
 	from_map_of_arrays()
 	from_struct_field()
+	from_nested_closure()
 }
 "
 	build := run_ownership_check(v_bin, name, code)
