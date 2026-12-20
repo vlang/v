@@ -34,6 +34,51 @@ fn test_noalloc_contracts_in_build_and_check() {
 			source:   'fn allocate() bool { return [1, 2].len > 0 }\n@[noalloc]\nfn handler(x bool) bool { return x && allocate() }\nfn main() { _ = handler(true) }\n'
 		}
 		NoallocCase{
+			name:     'chained_arithmetic'
+			accepted: true
+			source:   '@[noalloc]\nfn handler(a int, b int, c int) int { return a * b + c - a }\nfn main() { assert handler(2, 3, 4) == 8 }\n'
+		}
+		NoallocCase{
+			name:     'chained_field_arithmetic_in_cast'
+			accepted: true
+			source:   'struct P { x f64; y f64 }\n@[noalloc]\nfn handler(a P, b P) int { return int(a.x * b.x + a.y * b.y) }\nfn main() { assert handler(P{1, 2}, P{3, 4}) == 11 }\n'
+		}
+		NoallocCase{
+			name:     'chained_arithmetic_comparison'
+			accepted: true
+			source:   '@[noalloc]\nfn handler(a f32, b f32, c f32) bool { return (a + b) * c < a - b - c }\nfn main() { assert handler(1, 2, -3) }\n'
+		}
+		NoallocCase{
+			name:     'chained_arithmetic_with_literals'
+			accepted: true
+			source:   '@[noalloc]\nfn handler(a f64, b f64) f64 { return a * 2 + b * 0.5 - 1 + (b - 3.0) * (a + 1) }\nfn main() { assert handler(1.0, 2.0) == 0.0 }\n'
+		}
+		NoallocCase{
+			name:     'chained_literal_left_alias_operator'
+			accepted: false
+			source:   'type Meters = f64\nfn (a Meters) + (b Meters) Meters { x := [1, 2, 3]; return Meters(f64(a) - f64(b) - f64(x.len)) }\n@[noalloc]\nfn handler(m Meters) Meters { return 1 + m + m }\nfn main() { _ = handler(Meters(2)) }\n'
+		}
+		NoallocCase{
+			name:     'chained_literal_left_int_alias_operator'
+			accepted: false
+			source:   'type Id = int\nfn (a Id) * (b Id) Id { x := [1, 2, 3]; return Id(int(a) + int(b) + x.len) }\n@[noalloc]\nfn handler(m Id) Id { return 2 * m * m }\nfn main() { _ = handler(Id(2)) }\n'
+		}
+		NoallocCase{
+			name:     'chained_string_concatenation'
+			accepted: false
+			source:   "@[noalloc]\nfn handler(a string, b string, c string) string { return a + b + c }\nfn main() { _ = handler('a', 'b', 'c') }\n"
+		}
+		NoallocCase{
+			name:     'chained_struct_operator'
+			accepted: false
+			source:   'struct P { x []int }\nfn (a P) + (b P) P { mut x := a.x.clone(); x << b.x; return P{x} }\n@[noalloc]\nfn handler(a P, b P, c P) int { return (a + b + c).x.len }\nfn main() { _ = handler(P{[1]}, P{[2]}, P{[3]}) }\n'
+		}
+		NoallocCase{
+			name:     'chained_struct_comparison'
+			accepted: false
+			source:   'struct P { x []int }\nfn (a P) < (b P) bool { return a.x.clone().len < b.x.len }\n@[noalloc]\nfn handler(a P, b P, c bool) bool { return (a < b) == c }\nfn main() { _ = handler(P{[1]}, P{[2]}, true) }\n'
+		}
+		NoallocCase{
 			name:     'overridden_default'
 			accepted: true
 			source:   'fn allocating() int { return [1, 2].len }\nstruct Item { n int = allocating() }\n@[noalloc]\nfn handler() int { return Item{n: 3}.n }\nfn main() { assert handler() == 3 }\n'
