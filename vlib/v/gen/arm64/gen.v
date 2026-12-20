@@ -3444,8 +3444,12 @@ fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fil
 		return false
 	}
 	count := g.m.values[instr.operands[3]]
-	if count.kind != .constant || g.m.type_store.types[count.typ].kind != .int_t
-		|| count.name !in ['1', '2', '4', '8', '16', '24', '32', '48', '64'] {
+	if count.kind != .constant || g.m.type_store.types[count.typ].kind != .int_t {
+		return false
+	}
+	bytes := parse_arm64_int(count.name)
+	if bytes !in [1, 2, 4, 8, 16, 24, 32, 48, 64]
+		&& (zero_fill || bytes <= 64 || bytes > 128 || bytes % 8 != 0) {
 		return false
 	}
 	if g.m.type_store.types[g.m.values[instr.operands[1]].typ].kind != .ptr_t
@@ -3460,7 +3464,7 @@ fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fil
 	} else if g.m.type_store.types[arg.typ].kind != .ptr_t {
 		return false
 	}
-	size := count.name.int()
+	size := int(bytes)
 	dst := g.load_val(instr.operands[1], 0)
 	if zero_fill {
 		if size <= 8 {
@@ -3487,9 +3491,9 @@ fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fil
 			g.emit32(asm_ldp_q_offset(16, 17, Reg(src), 0))
 			g.emit32(asm_stp_q_offset(16, 17, Reg(dst), 0))
 		} else {
-			// LD1 reads all 24, 48 or 64 bytes before ST1, even for overlapping moves.
-			g.emit32(asm_vector_group(Reg(src), size, true))
-			g.emit32(asm_vector_group(Reg(dst), size, false))
+			// Read the entire source first so overlapping moves remain safe.
+			g.emit_grouped_copy(Reg(src), size, true)
+			g.emit_grouped_copy(Reg(dst), size, false)
 		}
 	}
 	if instr.typ != 0 && g.m.type_store.types[instr.typ].kind == .ptr_t {
@@ -3505,12 +3509,13 @@ fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fil
 // It returns the branches that must skip the call.
 fn (mut g Gen) emit_small_copy_prefix() []int {
 	mut done := []int{cap: 6}
-	g.emit32(asm_cmp_imm(Reg(2), 32))
-	to_call := g.text_words.len
-	g.emit32(0)
-	// SUBS checks each width and computes the tail offset without changing x2.
+	// Copies up to 16 bytes can skip the libc cutoff check. Keep x2
+	// unchanged for larger copies and use x5 for the tail offset.
 	g.emit32(asm_subs_imm(Reg(5), Reg(2), 16))
 	small := g.text_words.len
+	g.emit32(0)
+	g.emit32(asm_cmp_imm(Reg(2), 32))
+	to_call := g.text_words.len
 	g.emit32(0)
 	g.emit32(asm_ldr_q_imm(16, Reg(1), 0))
 	g.emit32(0x3ce06800 | (5 << 16) | (1 << 5) | 17) // ldr q17, [x1, x5]
@@ -3895,7 +3900,10 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		mut copied := []int{}
 		if is_c_extern && fn_name in ['memcpy', 'memmove'] && !g.freestanding
 			&& instr.operands.len == 4 && out_stack_size == 0 && fn_name !in g.m.export_c_names {
-			copied = g.emit_small_copy_prefix()
+			count := g.m.values[instr.operands[3]]
+			if count.kind != .constant || parse_arm64_int(count.name) <= 32 {
+				copied = g.emit_small_copy_prefix()
+			}
 		}
 		target := if is_c_extern { -1 } else { g.fn_offsets[fn_name] or { -1 } }
 		if target >= 0 {
