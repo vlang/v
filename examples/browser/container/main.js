@@ -4,16 +4,23 @@ function append(label, value) {
 	output.textContent += `${label}: ${value}\n`;
 }
 
-const container = VBrowserContainer.createContainer('./container_worker.js', './guest.wasm');
-container.on('stdout', (text) => append('stdout', text.trimEnd()));
-container.on('stderr', (text) => append('stderr', text.trimEnd()));
-container.on('exit', (code) => append('exit', code));
-container.on('error', (message) => append('error', message));
-container.start(['guest'], ['MODE=browser'], {
-	'/data.txt': { base64: btoa('hello from the in-memory VFS') },
+function run(name, wasmUrl, files) {
+	const container = VBrowserContainer.createContainer('./container_worker.js', wasmUrl);
+	container.on('stdout', (text) => append(`${name} stdout`, text.trimEnd()));
+	container.on('stderr', (text) => append(`${name} stderr`, text.trimEnd()));
+	container.on('exit', (code) => append(`${name} exit`, code));
+	container.on('error', (message) => append(`${name} error`, message));
+	container.start([name], ['MODE=browser'], files);
+	return container;
+}
+
+const host = run('host', './guest.wasm', { '/data.txt': 'hello from the in-memory VFS' });
+const files = run('files', './file_guest.wasm', {
+	'/data.txt': { base64: btoa('read through WASI path_open + fd_read') },
 });
 
 setTimeout(() => {
-	append('control', 'stopping worker');
-	container.stop();
+	append('control', 'stopping workers');
+	host.stop();
+	files.stop();
 }, 3000);

@@ -7,8 +7,9 @@ v run build.vsh
 v browser serve dist
 ```
 
-The guest imports `browser.host_seed` from the worker, prints its value, and exits. The page
-shows stdout, the exit code, and a controlled stop. Files may be passed as text or as
+The first guest imports `browser.host_seed` from the worker and prints its value. The
+second opens `/data.txt` with WASI `path_open` + `fd_read` and prints it. The page shows
+both stdouts, exit codes, and a controlled stop. Files may be passed as text or as
 `{"base64": "..."}` entries, the same form `rootfs_files_json` produces for an extracted
 OCI rootfs.
 
