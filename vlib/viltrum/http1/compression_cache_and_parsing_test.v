@@ -910,13 +910,25 @@ fn test_duplicate_framing_is_400() {
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n') == 400
 }
 
+const get_length_header = 'GET / HTTP/1.1\r\nHost: x\r\nContent-Length: '
+
 fn test_cl_value_must_be_digits() {
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n') == 0
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n') == 0
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length:  5\r\n\r\n') == 0
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5 \r\n\r\n') == 0
-	for v in ['abc', '5, 5', '5 5', '+5', '-1', '5.0', '', '0x5', '5\r\nContent-Length: 6'] {
-		assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: ${v}\r\n\r\n') == 400, v
+	for raw in [
+		get_length_header + 'abc\r\n\r\n',
+		get_length_header + '5, 5\r\n\r\n',
+		get_length_header + '5 5\r\n\r\n',
+		get_length_header + '+5\r\n\r\n',
+		get_length_header + '-1\r\n\r\n',
+		get_length_header + '5.0\r\n\r\n',
+		get_length_header + '\r\n\r\n',
+		get_length_header + '0x5\r\n\r\n',
+		get_length_header + '5\r\nContent-Length: 6\r\n\r\n',
+	]! {
+		assert parse_status(raw) == 400, raw
 	}
 }
 
@@ -1011,9 +1023,9 @@ fn test_framing_errors_carry_status() {
 	}
 	lead := 'POST / HTTP/1.1\r\nContent-Length: 00000000002\r\n\r\n20'
 	assert frame_all(lead)! == lead.len
-	big := 'GET / HTTP/1.1\r\nX: ' + 'a'.repeat(70000)
+	big := 'GET / HTTP/1.1\r\nX: ' + 'a'.repeat(70000) + '\r\n\r\n'
+	assert status_of(sub_view(big, 0, big.len - 4)) == 431
 	assert status_of(big) == 431
-	assert status_of(big + '\r\n\r\n') == 431
 	// past the head limit before the request line ends: no method (400), a long target (414)
 	assert status_of('G'.repeat(100000) + ' / HTTP/1.1\r\n\r\n') == 400
 	assert status_of('GET /' + 'a'.repeat(100000)) == 414
