@@ -242,9 +242,9 @@ struct Notification {
 
 struct TestServer {
 mut:
-	server &Server = unsafe { nil }
-	port   int
-	worker thread
+	server  &Server = unsafe { nil }
+	address string
+	worker  thread
 }
 
 fn (mut ts TestServer) stop() {
@@ -256,18 +256,18 @@ fn (mut ts TestServer) stop() {
 fn start_observe_server() !TestServer {
 	mut server := new_server('127.0.0.1:0', observe_handler, ServerOptions{})!
 	server.set_observable('/temp')
-	port := server.local_addr()!.str().all_after_last(':').int()
+	address := server.local_addr()!.str()
 	worker := spawn serve_server(mut server)
 	return TestServer{
-		worker: worker
-		server: server
-		port:   port
+		worker:  worker
+		server:  server
+		address: address
 	}
 }
 
 fn test_observe_notifications_and_cancel() ! {
 	mut ts := start_observe_server()!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -303,20 +303,13 @@ fn test_observe_notifications_and_cancel() ! {
 	handle.cancel()!
 	assert ts.server.observer_count('/temp') == 0
 	assert ts.server.notify('/temp', literal_payload('24.0'), none)! == 0
-	select {
-		late := <-notifications {
-			_ = late
-			assert false
-		}
-		200 * time.millisecond {
-			assert true
-		}
-	}
+	// cancel waits for the only sender to finish, so no more notifications can arrive.
+	assert notifications.len == 0
 }
 
 fn test_observe_requires_observable_resource() ! {
 	mut ts := start_observe_server()!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -359,12 +352,12 @@ fn block_handler(request Message, _addr net.Addr) Message {
 
 fn start_block_server(options ServerOptions) !TestServer {
 	mut server := new_server('127.0.0.1:0', block_handler, options)!
-	port := server.local_addr()!.str().all_after_last(':').int()
+	address := server.local_addr()!.str()
 	worker := spawn serve_server(mut server)
 	return TestServer{
-		worker: worker
-		server: server
-		port:   port
+		worker:  worker
+		server:  server
+		address: address
 	}
 }
 
@@ -404,7 +397,7 @@ fn test_server_slices_block2() ! {
 	defer {
 		ts.stop()
 	}
-	mut conn := net.dial_udp('127.0.0.1:${ts.port}')!
+	mut conn := net.dial_udp(ts.address)!
 	defer {
 		conn.close() or {}
 	}
@@ -427,7 +420,7 @@ fn test_server_slices_block2() ! {
 
 fn test_block2_download_large_payload() ! {
 	mut ts := start_block_server(ServerOptions{})!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -443,7 +436,7 @@ fn test_block2_download_large_payload() ! {
 
 fn test_block1_upload() ! {
 	mut ts := start_block_server(ServerOptions{})!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -457,7 +450,7 @@ fn test_block1_upload() ! {
 
 fn test_blockwise_roundtrip_echo() ! {
 	mut ts := start_block_server(ServerOptions{})!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -471,7 +464,7 @@ fn test_blockwise_roundtrip_echo() ! {
 
 fn test_block2_reassembly_cap() ! {
 	mut ts := start_block_server(ServerOptions{})!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -490,7 +483,7 @@ fn test_mismatched_block1_rejected() ! {
 	defer {
 		ts.stop()
 	}
-	mut conn := net.dial_udp('127.0.0.1:${ts.port}')!
+	mut conn := net.dial_udp(ts.address)!
 	defer {
 		conn.close() or {}
 	}
@@ -514,7 +507,7 @@ fn test_mismatched_block1_rejected() ! {
 
 fn test_block1_reassembly_cap() ! {
 	mut ts := start_block_server(ServerOptions{ max_block_payload: 256 })!
-	mut client := new_client('127.0.0.1:${ts.port}', ClientOptions{
+	mut client := new_client(ts.address, ClientOptions{
 		timeout: time.second
 	})!
 	defer {
@@ -533,7 +526,7 @@ fn test_block2_out_of_range_rejected() ! {
 	defer {
 		ts.stop()
 	}
-	mut conn := net.dial_udp('127.0.0.1:${ts.port}')!
+	mut conn := net.dial_udp(ts.address)!
 	defer {
 		conn.close() or {}
 	}
