@@ -1076,39 +1076,43 @@ fn test_frame_header_lengths() {
 	assert out == [u8(0x88), 0]
 }
 
-// msg is a backend message: type, length, body.
-fn msg(t u8, body []u8) []u8 {
-	n := body.len + 4
-	mut b := []u8{cap: 1 + n}
-	b << t
+fn append_pg_length(mut b []u8, n int) {
 	b << u8(n >> 24)
 	b << u8(n >> 16)
 	b << u8(n >> 8)
 	b << u8(n)
+}
+
+// msg is a backend message: type, length, body.
+fn msg(t u8, body []u8) []u8 {
+	mut b := []u8{cap: 5 + body.len}
+	b << t
+	append_pg_length(mut b, 4 + body.len)
 	b << body
 	return b
 }
 
-fn cstr(s string) []u8 {
-	mut b := []u8{cap: s.len + 1}
-	append_str(mut b, s)
-	b << 0
-	return b
-}
-
-// data_row is a DataRow; none is NULL.
-fn data_row(cols []?string) []u8 {
-	mut b := [u8(cols.len >> 8), u8(cols.len)]
+// append_data_row writes a DataRow directly into the reply. A NULL has length -1.
+fn append_data_row(mut b []u8, cols []?string) {
+	mut n := 4 + 2 + 4 * cols.len
 	for c in cols {
 		if v := c {
-			n := v.len
-			b << [u8(n >> 24), u8(n >> 16), u8(n >> 8), u8(n)]
-			append_str(mut b, v)
-		} else {
-			b << [u8(0xff), 0xff, 0xff, 0xff]
+			n += v.len
 		}
 	}
-	return msg(`D`, b)
+	b.ensure_cap(b.len + 1 + n)
+	b << `D`
+	append_pg_length(mut b, n)
+	b << u8(cols.len >> 8)
+	b << u8(cols.len)
+	for c in cols {
+		if v := c {
+			append_pg_length(mut b, v.len)
+			append_str(mut b, v)
+		} else {
+			append_pg_length(mut b, -1)
+		}
+	}
 }
 
 struct Person {
@@ -1121,9 +1125,9 @@ struct Person {
 
 fn test_rows_and_columns() {
 	mut msgs := msg(`2`, [])
-	msgs << data_row([?string('1'), 'ann', '2.5', 't', '9000000000'])
-	msgs << data_row([?string('2'), none, '-1', 'f', none])
-	msgs << msg(`C`, cstr('SELECT 2'))
+	append_data_row(mut msgs, [?string('1'), 'ann', '2.5', 't', '9000000000'])
+	append_data_row(mut msgs, [?string('2'), none, '-1', 'f', none])
+	msgs << msg(`C`, literal_bytes('SELECT 2\0'))
 	mut r := queried_from(msgs)
 	assert r.err == .none && r.affected == 2 && r.message == ''
 	assert r.next()
@@ -1150,14 +1154,15 @@ fn test_a_refused_query() {
 }
 
 fn test_command_tags() {
-	assert queried_from(msg(`C`, cstr('INSERT 0 7'))).affected == 7
-	assert queried_from(msg(`C`, cstr('UPDATE 12'))).affected == 12
-	assert queried_from(msg(`C`, cstr('CREATE TABLE'))).affected == 0
+	assert queried_from(msg(`C`, literal_bytes('INSERT 0 7\0'))).affected == 7
+	assert queried_from(msg(`C`, literal_bytes('UPDATE 12\0'))).affected == 12
+	assert queried_from(msg(`C`, literal_bytes('CREATE TABLE\0'))).affected == 0
 }
 
 fn test_truncated_messages_end_the_rows() {
-	mut msgs := data_row([?string('1')])
-	msgs << data_row([?string('22')])
+	mut msgs := []u8{}
+	append_data_row(mut msgs, [?string('1')])
+	append_data_row(mut msgs, [?string('22')])
 	// cut inside the second row
 	mut r := queried_from(msgs[..msgs.len - 1])
 	assert r.next() && r.col_int(0) == 1
