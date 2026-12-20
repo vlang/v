@@ -226,13 +226,16 @@ fn append_frame(mut out []u8, typ u8, flags u8, stream u32, payload []u8) {
 	out << payload
 }
 
-fn settings(params [][]u32) []u8 {
+const closed_stream_window = [[u32(http2.settings_initial_window_size), 0]!]
+const small_stream_window = [[u32(http2.settings_initial_window_size), 1000]!]
+
+fn settings(params [][2]u32) []u8 {
 	mut out := []u8{cap: http2.frame_header_len + 6 * params.len}
 	append_settings(mut out, params)
 	return out
 }
 
-fn append_settings(mut out []u8, params [][]u32) {
+fn append_settings(mut out []u8, params [][2]u32) {
 	http2.write_frame_header(mut out, 6 * params.len, http2.frame_settings, 0, 0)
 	for kv in params {
 		out << u8(kv[0] >> 8)
@@ -324,19 +327,19 @@ const preface_bytes = http2.preface.bytes()
 
 // open is a fresh h2 connection: its preface and SETTINGS already read, our
 // SETTINGS and its ACK taken off the output.
-fn open(mut w Worker, params [][]u32) &Conn {
+fn open(mut w Worker, params [][2]u32) &Conn {
 	mut out := []u8{}
 	mut fs := []Frame{}
 	return open_into(mut w, params, mut out, mut fs)
 }
 
-fn open_into(mut w Worker, params [][]u32, mut out []u8, mut fs []Frame) &Conn {
+fn open_into(mut w Worker, params [][2]u32, mut out []u8, mut fs []Frame) &Conn {
 	mut c := new_conn()
 	exchange_settings(mut w, mut c, params, mut out, mut fs)
 	return c
 }
 
-fn exchange_settings(mut w Worker, mut c Conn, params [][]u32, mut out []u8, mut fs []Frame) {
+fn exchange_settings(mut w Worker, mut c Conn, params [][2]u32, mut out []u8, mut fs []Frame) {
 	c.h2_ok = true
 	c.rbuf << preface_bytes
 	append_settings(mut c.rbuf, params)
@@ -717,7 +720,7 @@ fn test_parallel_uploads_finish() {
 	n := sent.len
 	c.rbuf << preface_bytes
 	// the echoes come back whole: our windows for them are wide open
-	append_settings(mut c.rbuf, [[u32(http2.settings_initial_window_size), u32(http2.max_window)]])
+	append_settings(mut c.rbuf, [[u32(http2.settings_initial_window_size), u32(http2.max_window)]!])
 	append_window_update(mut c.rbuf, 0, u32(http2.max_window - http2.default_window))
 	process_pending(mut w, mut c)
 	mut u := Uploader{}
@@ -803,7 +806,7 @@ fn test_body_past_the_limit() {
 // to use.
 fn test_window_given_during_the_body_reaches_the_response() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
+	mut c := open(mut w, small_stream_window)
 	mut cl := Client{}
 	body := patterned_body(40000, 1)
 	c.rbuf.ensure_cap(request_headers_capacity(1) + 4 * http2.frame_header_len + 4 + body.len)
@@ -823,7 +826,7 @@ fn test_held_output_is_bounded() {
 	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 	}, 0)
-	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 0]])
+	mut c := open(mut w, closed_stream_window)
 	mut cl := Client{}
 	for i in 0 .. 4 {
 		cl.append_repeated_get(mut c.rbuf, i, '/big')
@@ -972,7 +975,7 @@ fn test_unsendable_status() {
 
 fn test_flow_control_holds_and_releases() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
+	mut c := open(mut w, small_stream_window)
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/big')
 	mut r := map[u32]Response{}
@@ -1036,7 +1039,7 @@ fn test_grpc_call() {
 // control held the body back.
 fn test_trailers_follow_the_body() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
+	mut c := open(mut w, small_stream_window)
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/tr')
 	mut fs := parse(take(mut w, mut c))
@@ -1308,11 +1311,11 @@ fn test_deferred_and_404() {
 // SETTINGS_INITIAL_WINDOW_SIZE, is the window its response goes out on.
 fn test_deferred_follows_window() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 0]])
+	mut c := open(mut w, closed_stream_window)
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/defer')
 	take(mut w, mut c)
-	append_settings(mut c.rbuf, [[u32(http2.settings_initial_window_size), 1]])
+	append_settings(mut c.rbuf, [[u32(http2.settings_initial_window_size), 1]!])
 	feed_window_update(mut w, mut c, 1, 2)
 	take(mut w, mut c)
 	fire(mut w, mut c)
@@ -1499,7 +1502,7 @@ fn test_h2_fuzz() {
 	append_frame(mut data, http2.frame_data, http2.flag_end_stream, 3, literal_bytes('abc'))
 	append_window_update(mut data, 0, 1000)
 	append_frame(mut data, http2.frame_ping, 0, 0, []u8{len: 8})
-	append_settings(mut data, [[u32(http2.settings_initial_window_size), 10]])
+	append_settings(mut data, [[u32(http2.settings_initial_window_size), 10]!])
 	append_frame(mut data, http2.frame_rst_stream, 0, 1, []u8{len: 4})
 	cl.append_get(mut data, 5, '/sse')
 	cl.append_get(mut data, 7, '/gen')
@@ -1642,7 +1645,7 @@ fn test_h2_streams_share_the_connection() {
 // left to send, so it follows the stream's window.
 fn test_h2_generated_stream_follows_the_window() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 7]])
+	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 7]!])
 	mut cl := Client{}
 	closed := h2_counts.closed
 	cl.feed_get(mut w, mut c, 1, '/gen')
@@ -1752,7 +1755,7 @@ fn test_h2_slow_stream_is_reset() {
 		send_date:   false
 		max_pending: 1000
 	}, 0)
-	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 0]])
+	mut c := open(mut w, closed_stream_window)
 	mut cl := Client{}
 	closed := h2_counts.closed
 	cl.append_get(mut c.rbuf, 1, '/sub')
