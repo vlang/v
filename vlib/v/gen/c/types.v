@@ -53,7 +53,13 @@ fn (g &FlatGen) enum_backing_info(enum_name u32) ?EnumBackingInfo {
 	}
 	short := flat.source_type_syntax(enum_name).unqualified()
 	if info := g.enum_backing_infos[short] {
-		return info
+		// The short-name entry is shared by every module that declares an enum with
+		// this name, so it only describes this enum when both resolve to the same C
+		// type. Otherwise `a.Kind` would inherit the backing of a namesake `b.Kind`,
+		// which changes the layout of every struct that stores `a.Kind`.
+		if info.c_name == g.enum_typedef_c_name(flat.source_type_name(enum_name)) {
+			return info
+		}
 	}
 	return none
 }
