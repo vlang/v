@@ -8918,7 +8918,13 @@ fn (mut tc TypeChecker) ownership_prescan_assign_literal_to_name(lhs_name string
 			tc.ownership_prescan_mark_storage_from_expr(target_name, value_id, mut owned_locals, mut local_types)
 		}
 		local_types[lhs_name] = tc.resolve_type(id)
-		tc.ownership_prescan_note_literal_owner(lhs_name, id, mut owned_locals)
+		// Branch merging keeps owners from any path. For a map return, only
+		// the whole-function freshness check can rule out a borrowed reassignment.
+		if tc.ownership_state().prescan_map_returns == .not_tracked {
+			tc.ownership_prescan_note_literal_owner(lhs_name, id, mut owned_locals)
+		} else {
+			owned_locals.delete(lhs_name)
+		}
 		return true
 	}
 	if node.kind == .assoc {
@@ -17650,9 +17656,14 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 				// their return metadata for callers.
 				descendants := tc.ownership_owned_descendant_names(name)
 				if tc.ownership_move_var_result(name, st.cur_fn, id, true, st.cur_fn, false) {
-					st.mark_fn_return_owned(st.cur_fn)
-					for slot_idx in return_slots {
-						tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
+					// A moved local may borrow a map on another path. Preserve the
+					// prescan's decision regardless of the order bodies are checked.
+					if !tc.autofree_mode || unalias_type(tc.fn_context.return_type) !is Map
+						|| tc.a.node(expr_id).kind != .ident {
+						st.mark_fn_return_owned(st.cur_fn)
+						for slot_idx in return_slots {
+							tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
+						}
 					}
 					for source_name in descendants {
 						suffix := source_name[name.len..]
