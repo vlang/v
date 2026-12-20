@@ -405,14 +405,19 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 }
 
 // is_source_override_group mirrors the compiler's acceptance of one declaration
-// per file of a family that differs only by a backend or architecture suffix.
+// per file of a family: files that differ only by a backend or architecture
+// suffix, or that do once the OS qualifier of the one `.c.v` file among them is
+// cut (`bits_windows.c.v` beside `bits.v`).
 fn is_source_override_group(files []string) bool {
 	mut family := ''
+	mut os_family := ''
+	mut same_family := true
+	mut same_os_family := true
+	mut c_files := 0
 	mut specialized := false
 	mut seen := map[string]bool{}
 	for file in files {
 		if seen[file] || !file.ends_with('.v') { return false }
-		seen[file] = true
 		stem := file[..file.len - 2]
 		dot := stem.last_index_u8(`.`)
 		mut base := stem
@@ -420,13 +425,41 @@ fn is_source_override_group(files []string) bool {
 			base = stem[..dot]
 			specialized = true
 		}
-		if family == '' {
+		mut os_base := base
+		if file.ends_with('.c.v') {
+			os_base = source_override_base_without_os(base)
+			c_files++
+		}
+		if seen.len == 0 {
 			family = base
-		} else if base != family {
-			return false
+			os_family = os_base
+		} else {
+			same_family = same_family && base == family
+			same_os_family = same_os_family && os_base == os_family
+			if !same_family && !same_os_family { return false }
+		}
+		seen[file] = true
+	}
+	return specialized && (same_family || (same_os_family && c_files == 1))
+}
+
+// source_override_os_qualifiers lists the OS qualifiers a `.c.v` file name may
+// end with, the longer of two that share an ending first, as the compiler does.
+const source_override_os_qualifiers = ['_android_outside_termux', '_wasm32_emscripten', '_dragonfly',
+	'_serenity', '_freebsd', '_openbsd', '_solaris', '_windows', '_default', '_android', '_termux',
+	'_netbsd', '_darwin', '_linux', '_macos', '_haiku', '_vinix', '_nix', '_bsd', '_ios', '_qnx']
+
+// source_override_base_without_os returns the family of a `.c.v` file whose
+// `.c.v` is already cut off. Everything after `_d_`/`_notd_` names a define.
+fn source_override_base_without_os(base string) string {
+	name := base.all_after_last('/').all_after_last('\\')
+	if name.contains('_d_') || name.contains('_notd_') { return base }
+	for qualifier in source_override_os_qualifiers {
+		if name.len > qualifier.len && name.ends_with(qualifier) {
+			return base[..base.len - qualifier.len]
 		}
 	}
-	return specialized
+	return base
 }
 
 const source_override_suffixes = ['c', 'js', 'native', 'wasm', 'amd64', 'x64', 'x86_64', 'arm64',
