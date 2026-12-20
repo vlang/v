@@ -26,6 +26,14 @@ fn get_u32(data []u8, offset int) u32 {
 	return u32(data[offset]) | (u32(data[offset + 1]) << 8) | (u32(data[offset + 2]) << 16) | (u32(data[offset + 3]) << 24)
 }
 
+fn get_u64(data []u8, offset int) u64 {
+	mut value := u64(0)
+	for i in 0 .. 8 {
+		value |= u64(data[offset + i]) << (i * 8)
+	}
+	return value
+}
+
 fn fd_write(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
 	fd := args[0].as_i32()
 	if fd != 1 && fd != 2 { return [runtime.Value.i32(8)] }
@@ -117,6 +125,46 @@ fn clock_time_get(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Valu
 	return [runtime.Value.i32(0)]
 }
 
+fn poll_oneoff(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
+	in_addr := u32(args[0].bits)
+	out_addr := u32(args[1].bits)
+	nsubscriptions := u32(args[2].bits)
+	nevents_addr := u32(args[3].bits)
+	if nsubscriptions == 0 || nsubscriptions > 0xffff {
+		return [runtime.Value.i32(28)] // EINVAL
+	}
+	// Only clock subscriptions make the host wait. The subscription is 48
+	// bytes: type at 8, clock id at 16, timeout at 24, and both clocks count
+	// nanoseconds. The longest requested timeout is enough: all are relative.
+	mut wait_ns := u64(0)
+	for i in 0 .. int(nsubscriptions) {
+		sub := vm.read_memory(in_addr + u32(i) * 48, 48)!
+		if sub[8] != 0 {
+			continue
+		}
+		clock_id := get_u32(sub, 16)
+		timeout := get_u64(sub, 24)
+		if clock_id in [u32(0), u32(1)] && timeout > wait_ns {
+			wait_ns = timeout
+		}
+	}
+	if wait_ns > 0 {
+		time.sleep(time.Duration(i64(wait_ns)))
+	}
+	// Every subscription completes successfully; an event is 32 bytes and its
+	// userdata is copied from the subscription so the guest can match them.
+	for i in 0 .. int(nsubscriptions) {
+		sub := vm.read_memory(in_addr + u32(i) * 48, 48)!
+		mut event := []u8{len: 32}
+		for j in 0 .. 8 {
+			event[j] = sub[j]
+		}
+		vm.write_memory(out_addr + u32(i) * 32, event)!
+	}
+	put_u32(mut vm, nevents_addr, nsubscriptions)!
+	return [runtime.Value.i32(0)]
+}
+
 fn environ_sizes_get(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
 	envs := os.environ()
 	mut size := u64(0)
@@ -168,6 +216,7 @@ pub fn imports(args []string) []runtime.HostFunction {
 		host('proc_exit', [.i32], [], proc_exit),
 		host('random_get', [.i32, .i32], [.i32], random_get),
 		host('clock_time_get', [.i32, .i64, .i32], [.i32], clock_time_get),
+		host('poll_oneoff', [.i32, .i32, .i32, .i32], [.i32], poll_oneoff),
 		host('environ_sizes_get', [.i32, .i32], [.i32], environ_sizes_get),
 		host('environ_get', [.i32, .i32], [.i32], environ_get),
 		host('args_sizes_get', [.i32, .i32], [.i32], fn [guest_args] (mut vm runtime.Instance, values []runtime.Value) ![]runtime.Value {

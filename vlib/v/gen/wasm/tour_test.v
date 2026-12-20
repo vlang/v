@@ -311,6 +311,18 @@ const wasi = {
 			dv.setBigUint64(timePtr, clockId === 0 ? 1700000000123456789n : 42n, true);
 			return 0;
 		},
+		// Validates the sleep subscription instead of waiting, so the test is
+		// fast and asserts the exact layout the guest emits.
+		poll_oneoff(inPtr, outPtr, nsubs, neventsPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			if (nsubs !== 1) throw new Error('expected one subscription');
+			if (dv.getUint8(inPtr + 8) !== 0) throw new Error('expected a clock subscription');
+			if (dv.getUint32(inPtr + 16, true) !== 1) throw new Error('expected the monotonic clock');
+			if (dv.getBigUint64(inPtr + 24, true) !== 5000000n) throw new Error('unexpected timeout');
+			dv.setUint32(neventsPtr, 1, true);
+			return 0;
+		},
 		// Serves a fixed environment, so the guest reads exactly these entries.
 		environ_sizes_get(countPtr, sizePtr) {
 			memory = instance.exports.memory;
@@ -595,6 +607,17 @@ fn test_tour_time_reads_through_wasi_clock_time_get() {
 		'clock mono=42'], out
 }
 
+// time.sleep goes through poll_oneoff. The host validates the subscription the
+// guest wrote (clock type, id, relative timeout) instead of waiting, so a wrong
+// layout fails the test rather than passing with an accidental sleep.
+fn test_tour_time_sleep_calls_wasi_poll_oneoff() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('sleepget', module, 'sleepget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['sleep before', 'sleep after'], out
+}
+
 fn test_tour_fixed_float_is_refused_not_misanswered() {
 	source := 'fn main() {\n\tf := 1.5\n\tprintln("\${f:.2f}")\n}\n'
 	tour_compile('fixed_float', source) or {
@@ -725,6 +748,13 @@ fn clockget() {
 	println("clock unix=\${time.unix_now()}")
 	println("clock ticks=\${time.ticks()}")
 	println("clock mono=\${time.sys_mono_now()}")
+}
+
+@[export: "sleepget"]
+fn sleepget() {
+	println("sleep before")
+	time.sleep(time.Duration(5_000_000))
+	println("sleep after")
 }
 
 fn main() {}

@@ -1,6 +1,7 @@
 module wasi
 
 import os
+import time
 import wasm
 import wasm.runtime
 
@@ -103,4 +104,29 @@ fn test_wasi_read_skips_empty_buffers_and_reports_eof() ! {
 	// A read that starts at EOF must still store a zero byte count.
 	assert read_input(mut vm, args, input)![0].as_i32() == 0
 	assert get_u32(vm.read_memory(24, 4)!, 0) == 0
+}
+
+fn test_wasi_poll_oneoff_sleeps_for_a_clock_subscription() ! {
+	mut m := wasm.Module{}
+	m.assign_memory('memory', true, 1, 1)
+	m.new_function_import('wasi_snapshot_preview1', 'poll_oneoff', [.i32_t, .i32_t, .i32_t, .i32_t], [.i32_t])
+	mut f := m.new_function('wait', [], [])
+	f.i32_const(0) // subscriptions
+	f.i32_const(64) // events
+	f.i32_const(1) // one subscription
+	f.i32_const(96) // resulting event count
+	f.call_import('wasi_snapshot_preview1', 'poll_oneoff')
+	f.drop()
+	m.commit(f, true)
+	mut vm := runtime.instantiate(runtime.load(m.compile())!, imports([]), runtime.Config{})!
+	// A relative monotonic clock subscription for 10 ms: type 0 at offset 8,
+	// clock id 1 at 16, and the timeout as a little-endian u64 at 24.
+	put_u32(mut vm, 16, 1)!
+	put_u32(mut vm, 24, 10_000_000)!
+	put_u32(mut vm, 28, 0)!
+	started := time.sys_mono_now()
+	vm.call('wait', [])!
+	elapsed := time.sys_mono_now() - started
+	assert get_u32(vm.read_memory(96, 4)!, 0) == 1
+	assert elapsed >= 9_000_000, 'slept only ${elapsed} ns'
 }
