@@ -3232,6 +3232,8 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 		state: 20261104
 	}
 	mut trace, record_run := trace_flows()
+	// The executable stays the same across graphs. Hash it once for all the fresh contexts.
+	tool_key := new().tool_key
 	for round in 0 .. 1200 {
 		clear_keeping_state_dirs(dir)!
 		forward := round % 2 == 0
@@ -3282,7 +3284,9 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 				flow:  record_run
 			}
 		}
-		mut c := new()
+		mut c := Context{
+			tool_key: tool_key
+		}
 		for f in flows {
 			c.add_flow(f)
 		}
