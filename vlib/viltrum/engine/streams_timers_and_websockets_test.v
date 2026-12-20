@@ -1095,6 +1095,7 @@ fn process_input(mut w Worker, mut c Conn) {
 
 const ws_upgrade = upgrade_req('/ws', '')
 const small_upgrade = upgrade_req('/small', '')
+const chat_upgrade = upgrade_req('/chat', '')
 
 fn upgraded(request string) (&Worker, &Conn) {
 	mut w := new_ws_worker(Options{ send_date: false })
@@ -1410,7 +1411,7 @@ fn joined(mut w Worker, fd int, mut conns []&Conn) &Conn {
 	w.gen++
 	c.gen = w.gen
 	conns[fd] = c
-	feed_request(mut w, mut c, upgrade_req('/chat', ''))
+	feed_request(mut w, mut c, chat_upgrade)
 	unsafe {
 		c.wbuf.len = 0
 	}
@@ -1459,26 +1460,28 @@ fn test_publish_subscribe_and_direct_send() {
 	mut a := joined(mut w, 3, mut conns)
 	mut b := joined(mut w, 4, mut conns)
 	mut c := joined(mut w, 5, mut conns)
-	feed(mut w, mut a, ctext('sub:room'))
-	feed(mut w, mut b, ctext('sub:room'))
-	feed(mut w, mut b, ctext('sub:room')) // twice is once
+	clients := [a, b, c]
+	subscribe := ctext('sub:room')
+	feed(mut w, mut a, subscribe)
+	feed(mut w, mut b, subscribe)
+	feed(mut w, mut b, subscribe) // twice is once
 	assert topic_size(w, 'room') == 2 && b.subs.len == 1
-	clear_out([a, b, c])
-	feed(mut w, mut a, ctext('pub:room:hello'))
+	clear_out(clients)
+	feed_frame(mut w, mut a, http1.ws_text, true, 'pub:room:hello')
 	assert a.wbuf.len == 0 // nothing until the inbox is drained
 	touched := deliver_all(mut w, mut h, mut conns)
 	assert texts(b) == ['hello'] && texts(a).len == 0 && texts(c).len == 0
 	assert touched.len == 1 && voidptr(touched[0]) == voidptr(b)
 	// from outside a callback every subscriber gets it, the publisher too
-	clear_out([a, b, c])
+	clear_out(clients)
 	h.post(http1.ws_post('room', http1.WsId{}, http1.WsId{}, http1.ws_binary, c'x', 1))
 	h.post(http1.ws_post('nobody', http1.WsId{}, http1.WsId{}, http1.ws_text, c'y', 1))
 	deliver_all(mut w, mut h, mut conns)
 	assert sframes(a.wbuf)[0].op == http1.ws_binary && texts(a) == ['x'] && texts(b) == ['x']
 	assert texts(c).len == 0
 	// direct send by id; a stale id (the connection was replaced) is dropped
-	clear_out([a, b, c])
-	feed(mut w, mut c, ctext('id'))
+	clear_out(clients)
+	feed_frame(mut w, mut c, http1.ws_text, true, 'id')
 	parts := texts(c)[0].split(' ')
 	id := http1.WsId{
 		worker: parts[0].int()
@@ -1486,14 +1489,14 @@ fn test_publish_subscribe_and_direct_send() {
 		gen:    u32(parts[2].int())
 	}
 	assert id.fd == 5 && id.gen == c.gen
-	clear_out([c])
+	c.wbuf.clear()
 	h.post(http1.ws_post('', id, http1.WsId{}, http1.ws_text, c'dm', 2))
 	h.post(http1.ws_post('', http1.WsId{ fd: 5, gen: c.gen + 100 }, http1.WsId{}, http1.ws_text,
 		c'stale', 5))
 	deliver_all(mut w, mut h, mut conns)
 	assert texts(c) == ['dm']
 	// unsubscribe and close leave the topic, the last one out removes it
-	feed(mut w, mut b, ctext('unsub:room'))
+	feed_frame(mut w, mut b, http1.ws_text, true, 'unsub:room')
 	assert topic_size(w, 'room') == 1 && b.subs.len == 0
 	w.ws_end(mut a)
 	assert 'room' !in w.topics && a.subs.len == 0
@@ -1508,7 +1511,7 @@ fn test_publish_to_a_slow_client_closes_it() {
 	w.hub = h
 	mut conns := unsafe { []&Conn{len: 16} }
 	mut a := joined(mut w, 3, mut conns)
-	feed(mut w, mut a, ctext('sub:t'))
+	feed_frame(mut w, mut a, http1.ws_text, true, 'sub:t')
 	for _ in 0 .. 50 {
 		h.post(http1.ws_post('t', http1.WsId{}, http1.WsId{}, http1.ws_text, c'0123456789', 10))
 	}
