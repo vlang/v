@@ -1233,46 +1233,67 @@ fn test_client_close_is_answered() {
 	assert f2.len == 1 && f2[0].data.len == 0 && c2.ws_code == 1005
 }
 
-fn fails_with(b []u8, code int) {
-	mut w, mut c := fresh(small_upgrade)
-	feed(mut w, mut c, b)
-	f := sframes(c.wbuf)
+struct ProtocolErrorTest {
+mut:
+	worker &Worker = new_ws_worker(Options{ send_date: false })
+	conn   &Conn   = new_conn()
+	frame  []u8    = []u8{cap: 14 + 126}
+}
+
+// Each case starts with a new handshake on the reset connection.
+fn (mut t ProtocolErrorTest) open_small() {
+	t.conn.reset(3)
+	feed_request(mut t.worker, mut t.conn, small_upgrade)
+	t.conn.wbuf.clear()
+}
+
+fn (mut t ProtocolErrorTest) fails_with(b []u8, code int) {
+	t.open_small()
+	feed(mut t.worker, mut t.conn, b)
+	f := sframes(t.conn.wbuf)
 	assert f.len == 1 && f[0].op == http1.ws_close, b.hex()
 	got := int(u16(f[0].data[0]) << 8 | u16(f[0].data[1]))
-	assert got == code && c.close_after && c.ws_code == code, b.hex()
+	assert got == code && t.conn.close_after && t.conn.ws_code == code, b.hex()
+	t.worker.ws_end(mut t.conn)
+}
+
+fn (mut t ProtocolErrorTest) frame_fails_with[T](op u8, fin bool, payload T, code int) {
+	t.frame.clear()
+	append_cframe(mut t.frame, op, fin, payload)
+	t.fails_with(t.frame, code)
 }
 
 fn test_protocol_errors_close_the_connection() {
+	mut t := ProtocolErrorTest{}
 	mut unmasked := ctext('hi')
 	unmasked[1] &= 0x7f
-	fails_with(unmasked, 1002)
+	t.fails_with(unmasked, 1002)
 	mut rsv := ctext('hi')
 	rsv[0] |= 0x40
-	fails_with(rsv, 1002)
-	fails_with(cframe(3, true, []u8{}), 1002)
-	fails_with(cframe(0xb, true, []u8{}), 1002)
-	fails_with(cframe(http1.ws_ping, false, []u8{}), 1002)
-	fails_with(cframe(http1.ws_ping, true, []u8{len: 126}), 1002)
-	fails_with(cframe(0, true, 'x'), 1002)
+	t.fails_with(rsv, 1002)
+	t.frame_fails_with(3, true, []u8{}, 1002)
+	t.frame_fails_with(0xb, true, []u8{}, 1002)
+	t.frame_fails_with(http1.ws_ping, false, []u8{}, 1002)
+	t.frame_fails_with(http1.ws_ping, true, []u8{len: 126}, 1002)
+	t.frame_fails_with(0, true, 'x', 1002)
 	mut two_starts := cframe(http1.ws_text, false, 'a')
 	append_cframe(mut two_starts, http1.ws_text, true, 'b')
-	fails_with(two_starts, 1002)
-	fails_with(cframe(http1.ws_close, true, [u8(3)]), 1002)
-	fails_with(cclose(1005), 1002)
-	fails_with(cclose(999), 1002)
-	fails_with(cframe(http1.ws_text, true, [u8(0xc3), 0x28]), 1007)
+	t.fails_with(two_starts, 1002)
+	t.frame_fails_with(http1.ws_close, true, [u8(3)], 1002)
+	t.fails_with(cclose(1005), 1002)
+	t.fails_with(cclose(999), 1002)
+	t.frame_fails_with(http1.ws_text, true, [u8(0xc3), 0x28], 1007)
 	bad_reason := [u8(0x03), 0xe8, 0xff]
-	fails_with(cframe(http1.ws_close, true, bad_reason), 1007)
-	fails_with(ctext('y'.repeat(101)), 1009)
+	t.frame_fails_with(http1.ws_close, true, bad_reason, 1007)
+	t.frame_fails_with(http1.ws_text, true, 'y'.repeat(101), 1009)
 	mut grown := cframe(http1.ws_binary, false, []u8{len: 60})
 	append_cframe(mut grown, 0, true, []u8{len: 41})
-	fails_with(grown, 1009)
+	t.fails_with(grown, 1009)
 	// the size check comes from the header alone, before the payload arrives
-	mut w, mut c := fresh(small_upgrade)
-	mut header := []u8{cap: 14}
-	append_client_header(mut header, http1.ws_binary, true, 1 << 20)
-	feed(mut w, mut c, header)
-	assert c.close_after && c.ws_code == 1009
+	t.open_small()
+	append_client_header(mut t.conn.rbuf, http1.ws_binary, true, 1 << 20)
+	process_input(mut t.worker, mut t.conn)
+	assert t.conn.close_after && t.conn.ws_code == 1009
 }
 
 fn test_server_close_waits_for_the_client() {
