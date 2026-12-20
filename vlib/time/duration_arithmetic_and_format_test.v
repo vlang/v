@@ -796,12 +796,26 @@ fn test_parse_format_rejects_invalid_meridiem() {
 	assert false, 'lowercase meridiem requires lowercase input'
 }
 
-fn test_parse_format_preserves_unmarked_12_hour_values() {
-	assert time.parse_format('01:00', 'hh:mm')!.hour == 1
-	assert time.parse_format('12:30', 'hh:mm')!.hour == 12
-	if _ := time.parse_format('23:30', 'hh:mm') {
-		assert false, 'hh is a 12-hour clock'
+fn test_parse_format_preserves_unmarked_hours() {
+	assert time.parse_format('00:00', 'hh:mm')!.hour == 0
+	assert time.parse_format('23:30', 'hh:mm')!.hour == 23
+	assert time.parse_format('0:00', 'h:mm')!.hour == 0
+	assert time.parse_format('23:30', 'h:mm')!.hour == 23
+}
+
+fn test_parse_format_marked_hours_require_12_hour_clock() {
+	assert time.parse_format('12:30AM', 'hh:mmA')!.hour == 0
+	assert time.parse_format('11:30PM', 'h:mmA')!.hour == 23
+	if _ := time.parse_format('13:30PM', 'hh:mmA') {
+		assert false, 'hh with a marker is a 12-hour clock'
 	}
+	if _ := time.parse_format('0:30am', 'h:mma') {
+		assert false, 'h with a marker is a 12-hour clock'
+	}
+}
+
+fn test_absolute_zero_year_is_public() {
+	assert time.absolute_zero_year == i64(-292277022399)
 }
 
 const clock_round_trip_layouts = ['YYYY-MM-DD k:m:s', 'YYYY-MM-DD H:m:s', 'YYYY-MM-DD h:m:sA',

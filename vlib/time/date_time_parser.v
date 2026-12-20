@@ -196,8 +196,8 @@ fn extract_tokens(s string) ![]string {
 // dddd - day of week, Sunday..Saturday
 // H - hour, 0..23
 // HH - hour, 00..23
-// h - hour, 1..12 (12-hour clock)
-// hh - hour, 01..12
+// h - hour, 0..23 (1..12 with an A/a marker)
+// hh - hour, 00..23 (01..12 with an A/a marker)
 // k - hour, 0..24 (24 means midnight)
 // kk - hour, 00..24 (24 means midnight)
 // m - minute, 0..59
@@ -310,8 +310,8 @@ fn (mut p DateTimeParser) parse() !Time {
 					return error_invalid_time(0,
 						'end of string reached before hours where specified')
 				}
-				if hour_ < 1 || hour_ > 12 {
-					return error_invalid_time(0, 'hour must be  between 1 and 12')
+				if hour_ < 0 || hour_ > 23 {
+					return error_invalid_time(0, 'hour must be  between 0 and 23')
 				}
 			}
 			'hh' {
@@ -319,8 +319,8 @@ fn (mut p DateTimeParser) parse() !Time {
 					return error_invalid_time(0,
 						'end of string reached before hours where specified')
 				}
-				if hour_ < 1 || hour_ > 12 {
-					return error_invalid_time(0, 'hour must be  between 01 and 12')
+				if hour_ < 0 || hour_ > 23 {
+					return error_invalid_time(0, 'hour must be  between 00 and 23')
 				}
 			}
 			'k' {
