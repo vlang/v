@@ -112,8 +112,8 @@ fn assert_json5_parser_depth_error(text string, character int) {
 	}
 }
 
-const json5_over_limit_array = '['.repeat(max_nesting_depth + 1) + '0' + ']'.repeat(max_nesting_depth + 1)
-const json5_over_limit_object = '{key:'.repeat(max_nesting_depth + 1) + '0' + '}'.repeat(max_nesting_depth + 1)
+const json5_over_limit_array = strings.repeat(`[`, max_nesting_depth + 1) + '0' + strings.repeat(`]`, max_nesting_depth + 1)
+const json5_over_limit_object = '{key:'.repeat(max_nesting_depth + 1) + '0' + strings.repeat(`}`, max_nesting_depth + 1)
 
 fn test_json5_nesting_over_max_depth_returns_error() {
 	assert_json5_parser_depth_error(json5_over_limit_array, max_nesting_depth + 1)
@@ -154,7 +154,7 @@ fn test_json5_typed_decode_selects_json5_syntax_explicitly() {
 }
 
 fn test_json5_nesting_counts_tokens_not_delimiter_text() {
-	brackets := '['.repeat(max_nesting_depth + 1)
+	brackets := strings.repeat(`[`, max_nesting_depth + 1)
 	text := "['${brackets}']"
 	value := decode_json5[Any](text) or { panic('string delimiters are not nesting: ${err.msg()}') }
 	assert value is []Any
@@ -967,7 +967,7 @@ const metadata_escape_modes = [false, true]!
 fn test_string_metadata_roundtrips_boundaries_unicode_and_escape_positions() ! {
 	mut buffer := DecodeBuffer{}
 	for size in metadata_string_sizes {
-		plain := 'x'.repeat(size)
+		plain := strings.repeat(`x`, size)
 		for special in metadata_special_strings {
 			for text in [special + plain, plain + special, plain + special + plain]! {
 				for escape_unicode in metadata_escape_modes {
@@ -1071,8 +1071,9 @@ const preview_multibyte_chars = ['é', '界', '🎼']!
 fn test_json5_typed_error_preview_trims_prefix_by_code_points() {
 	padding := ' '.repeat(53)
 	for ch in preview_multibyte_chars {
-		input := "{'" + ch.repeat(75) + "': false}"
-		context := '...' + ch.repeat(47) + "': \\e[31mfalse\\e[0m}\n" +
+		key := ch.repeat(75)
+		input := "{'" + key + "': false}"
+		context := '...' + key[..47 * ch.len] + "': \\e[31mfalse\\e[0m}\n" +
 			padding + '\\e[31m~~~~~\\e[0m'
 		assert_json5_decode_error_context[map[string]int](input, 1, 81, context)
 	}
@@ -1094,7 +1095,7 @@ fn test_json5_typed_error_preview_prefix_cutoff_boundary() {
 		prefix := if count == 46 { "...'" } else { "{'" }
 		columns := if count == 46 { 53 } else { count + 5 }
 		context := prefix + key + "': \\e[31mfalse\\e[0m}\n" +
-			' '.repeat(columns) + '\\e[31m~~~~~\\e[0m'
+			strings.repeat(` `, columns) + '\\e[31m~~~~~\\e[0m'
 		assert_json5_decode_error_context[map[string]int](input, 1, count + 6, context)
 	}
 }
@@ -1119,9 +1120,9 @@ fn test_json5_typed_error_preview_tabs_use_visible_padding() {
 		cutoff := count > 6
 		padding := if cutoff { 51 } else { count * 8 }
 		prefix := if cutoff { '...' } else { '' }
-		context := prefix + ' '.repeat(if cutoff { 48 } else { count * 8 }) +
-			'\\e[31mfalse\\e[0m\n' + ' '.repeat(padding) + '\\e[31m~~~~~\\e[0m'
-		assert_json5_decode_error_context[int]('\t'.repeat(count) + 'false', 1, count * 8 + 1,
+		context := prefix + strings.repeat(` `, if cutoff { 48 } else { count * 8 }) +
+			'\\e[31mfalse\\e[0m\n' + strings.repeat(` `, padding) + '\\e[31m~~~~~\\e[0m'
+		assert_json5_decode_error_context[int](strings.repeat(`\t`, count) + 'false', 1, count * 8 + 1,
 			context)
 	}
 	input := '\t'.repeat(7) + ' /*é*/ false'
