@@ -967,9 +967,16 @@ fn up(h &http1.WsHandler) http1.Handler {
 	}
 }
 
-fn ws_router(mut seen Seen) &router.Router {
+const shared_echo_router = echo_router()
+
+fn echo_router() &router.Router {
 	mut r := &router.Router{}
 	r.add(.get, '/ws', [up(&http1.WsHandler{ on_message: echo_msg })]) or { panic(err) }
+	return r
+}
+
+fn ws_router(mut seen Seen) &router.Router {
+	mut r := echo_router()
 	r.add(.get, '/room/:room', [up(full_handler(mut seen))]) or { panic(err) }
 	r.add(.get, '/chat', [up(&http1.WsHandler{ on_message: chat_msg })]) or { panic(err) }
 	r.add(.get, '/small', [
@@ -1106,22 +1113,22 @@ const ws_upgrade = upgrade_req('/ws', '')
 const small_upgrade = upgrade_req('/small', '')
 const chat_upgrade = upgrade_req('/chat', '')
 
-fn upgraded(request string) (&Worker, &Conn) {
-	mut w := new_ws_worker(Options{ send_date: false })
+fn upgraded_echo() (&Worker, &Conn) {
+	mut w := new_worker(shared_echo_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	c.fd = 3
-	feed_request(mut w, mut c, request)
+	feed_request(mut w, mut c, ws_upgrade)
 	return w, c
 }
 
-fn fresh(request string) (&Worker, &Conn) {
-	w, mut c := upgraded(request)
+fn fresh_echo() (&Worker, &Conn) {
+	w, mut c := upgraded_echo()
 	c.wbuf.clear()
 	return w, c
 }
 
 fn test_handshake() {
-	_, c := upgraded(ws_upgrade)
+	_, c := upgraded_echo()
 	head := response_view(c)
 	assert head.starts_with('HTTP/1.1 101 Switching Protocols\r\n')
 	assert head.contains('Upgrade: websocket\r\n') && head.contains('Connection: Upgrade\r\n')
@@ -1131,7 +1138,7 @@ fn test_handshake() {
 }
 
 fn test_echo_text_binary_and_burst() {
-	mut w, mut c := fresh(ws_upgrade)
+	mut w, mut c := fresh_echo()
 	bin := []u8{len: 256, init: u8(index * 7)}
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'hello')
 	append_cframe(mut c.rbuf, http1.ws_binary, true, bin)
@@ -1160,7 +1167,7 @@ fn test_frames_behind_the_upgrade_in_one_read() {
 }
 
 fn test_frames_split_across_reads() {
-	mut w, mut c := fresh(ws_upgrade)
+	mut w, mut c := fresh_echo()
 	msg := 'x'.repeat(300) // 16-bit length
 	b := ctext(msg)
 	for i in 0 .. b.len {
@@ -1174,7 +1181,7 @@ fn test_frames_split_across_reads() {
 }
 
 fn test_large_message_uses_64_bit_length() {
-	mut w, mut c := fresh(ws_upgrade)
+	mut w, mut c := fresh_echo()
 	bin := []u8{len: 70000, init: u8(index)}
 	feed_frame(mut w, mut c, http1.ws_binary, true, bin)
 	f := sframes(c.wbuf)
@@ -1183,7 +1190,7 @@ fn test_large_message_uses_64_bit_length() {
 }
 
 fn test_fragments_with_ping_between() {
-	mut w, mut c := fresh(ws_upgrade)
+	mut w, mut c := fresh_echo()
 	append_cframe(mut c.rbuf, http1.ws_text, false, 'frag')
 	append_cframe(mut c.rbuf, 0, false, 'men')
 	append_cframe(mut c.rbuf, http1.ws_ping, true, 'p!')
@@ -1200,7 +1207,7 @@ fn test_fragments_with_ping_between() {
 // together; a message that would pass it closes with 1013, and what a connection held
 // is given back when it completes its message or goes away.
 fn test_fragments_share_a_budget() {
-	mut w, mut c := fresh(ws_upgrade)
+	mut w, mut c := fresh_echo()
 	feed_frame(mut w, mut c, http1.ws_text, false, 'abc')
 	assert w.ws_held == 3
 	feed_frame(mut w, mut c, 0, true, 'de')
@@ -1218,13 +1225,13 @@ fn test_fragments_share_a_budget() {
 }
 
 fn test_pong_is_absorbed() {
-	mut w, mut c := fresh(ws_upgrade)
+	mut w, mut c := fresh_echo()
 	feed_frame(mut w, mut c, http1.ws_pong, true, []u8{})
 	assert c.wbuf.len == 0 && !c.close_after
 }
 
 fn test_client_close_is_answered() {
-	mut w, mut c := fresh(ws_upgrade)
+	mut w, mut c := fresh_echo()
 	mut b := cclose(1000)
 	append_cframe(mut b, http1.ws_text, true, 'after close')
 	feed(mut w, mut c, b)
@@ -1232,7 +1239,7 @@ fn test_client_close_is_answered() {
 	assert f.len == 1 && f[0].op == http1.ws_close && f[0].data == [u8(0x03), 0xe8]
 	assert c.close_after && c.ws_code == 1000 && c.rbuf.len == 0
 	// a Close without a code is answered without one
-	mut w2, mut c2 := fresh(ws_upgrade)
+	mut w2, mut c2 := fresh_echo()
 	feed_frame(mut w2, mut c2, http1.ws_close, true, []u8{})
 	f2 := sframes(c2.wbuf)
 	assert f2.len == 1 && f2[0].data.len == 0 && c2.ws_code == 1005
@@ -1302,7 +1309,7 @@ fn test_protocol_errors_close_the_connection() {
 }
 
 fn test_server_close_waits_for_the_client() {
-	mut w, mut c := fresh(ws_upgrade)
+	mut w, mut c := fresh_echo()
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'bye')
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'ignored')
 	process_input(mut w, mut c)
@@ -1406,7 +1413,7 @@ fn test_backpressure_pauses_reading_frames() {
 }
 
 fn test_echo_allocates_nothing() {
-	mut w, mut c := fresh(ws_upgrade)
+	mut w, mut c := fresh_echo()
 	mut b := []u8{cap: 3 * 14 + 11 + 300 + 1}
 	append_cframe(mut b, http1.ws_text, true, 'hello there')
 	append_cframe(mut b, http1.ws_binary, true, []u8{len: 300})
