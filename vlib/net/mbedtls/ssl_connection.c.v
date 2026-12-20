@@ -980,6 +980,15 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 	defer {
 		C.mbedtls_ssl_conf_read_timeout(&s.conf, ssl_read_timeout_ms(s.duration))
 	}
+	// A TLS read can need to write as well as receive. Use nonblocking
+	// callbacks in both directions so a wait is retried on WANT_READ/WANT_WRITE
+	// below, where the socket wait can park a coroutine, instead of blocking
+	// inside mbedtls_net_recv_timeout.
+	C.v_mbedtls_ssl_set_bio_nonblocking(&s.ssl, &s.server_fd)
+	defer {
+		C.mbedtls_ssl_set_bio(&s.ssl, &s.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
+			C.mbedtls_net_recv_timeout)
+	}
 	// s.wait_for_read(deadline - time.now())!
 	for {
 		if deadline.unix() != 0 {
@@ -1004,6 +1013,10 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 			match res {
 				C.MBEDTLS_ERR_SSL_WANT_READ {
 					s.wait_for_read(ssl_remaining_timeout(deadline)) or {
+						if err.code() == net.err_timed_out_code {
+							// Let the deadline check above report the TLS timeout.
+							continue
+						}
 						$if trace_ssl ? {
 							eprintln('${@METHOD} ---> res: ${err}, C.MBEDTLS_ERR_SSL_WANT_READ')
 						}
@@ -1012,6 +1025,10 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 				}
 				C.MBEDTLS_ERR_SSL_WANT_WRITE {
 					s.wait_for_write(ssl_remaining_timeout(deadline)) or {
+						if err.code() == net.err_timed_out_code {
+							// Let the deadline check above report the TLS timeout.
+							continue
+						}
 						$if trace_ssl ? {
 							eprintln('${@METHOD} ---> res: ${err}, C.MBEDTLS_ERR_SSL_WANT_WRITE')
 						}
