@@ -1286,7 +1286,8 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		flat.source_type_unknown,
 	]
 		&& for_iter_type_is_container(container_type)
-		&& (actual_iter_type == 0 || for_iter_type_has_generic_placeholder(iter_type_id))
+		&& (actual_iter_type == 0 || for_iter_type_has_generic_placeholder(iter_type_id)
+			|| for_iter_type_has_unknown(iter_type_id))
 		&& !(t.is_fixed_array_type(iter_type_id) && !t.is_fixed_array_type(container_type)) {
 		actual_iter_type = container_type
 	}
@@ -1733,6 +1734,29 @@ fn for_iter_type_has_generic_placeholder(iter_type_id u32) bool {
 	}
 	if shape.has(.leading_bracket) {
 		return syntax.first_bracket_closed() && for_iter_type_has_generic_placeholder(syntax.first_bracket_base())
+	}
+	return false
+}
+
+// for_iter_type_has_unknown reports whether the iterable type still contains an
+// unresolved element type, as []unknown does in a generic body before the
+// container's concrete type is known.
+fn for_iter_type_has_unknown(iter_type_id u32) bool {
+	clean := transform_trimmed_type_id(iter_type_id)
+	if clean == 0 { return false }
+	if clean == flat.source_type_unknown { return true }
+	shape := source_type_shape(clean)
+	syntax := source_type_syntax(clean)
+	if shape.has(.pointer) || shape.has(.array_type) {
+		return for_iter_type_has_unknown(syntax.raw_base())
+	}
+	if shape.has(.map_type) {
+		return syntax.first_bracket_closed()
+			&& (for_iter_type_has_unknown(syntax.first_bracket_raw_inner())
+				|| for_iter_type_has_unknown(syntax.first_bracket_base()))
+	}
+	if shape.has(.leading_bracket) {
+		return syntax.first_bracket_closed() && for_iter_type_has_unknown(syntax.first_bracket_base())
 	}
 	return false
 }
