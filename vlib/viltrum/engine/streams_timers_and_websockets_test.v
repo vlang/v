@@ -975,9 +975,10 @@ fn echo_router() &router.Router {
 	return r
 }
 
-fn ws_router(mut seen Seen) &router.Router {
+const shared_ws_router = ws_router()
+
+fn ws_router() &router.Router {
 	mut r := echo_router()
-	r.add(.get, '/room/:room', [up(full_handler(mut seen))]) or { panic(err) }
 	r.add(.get, '/chat', [up(&http1.WsHandler{ on_message: chat_msg })]) or { panic(err) }
 	r.add(.get, '/small', [
 		up(&http1.WsHandler{ on_message: echo_msg, max_message: 100 }),
@@ -986,8 +987,7 @@ fn ws_router(mut seen Seen) &router.Router {
 }
 
 fn new_ws_worker(opts Options) &Worker {
-	mut seen := &Seen{}
-	return new_worker(ws_router(mut seen), opts, 0)
+	return new_worker(shared_ws_router, opts, 0)
 }
 
 const ws_test_key = 'dGhlIHNhbXBsZSBub25jZQ=='
@@ -1269,28 +1269,32 @@ fn (mut t ProtocolErrorTest) fails_with(b []u8, code int) {
 	t.worker.ws_end(mut t.conn)
 }
 
-fn (mut t ProtocolErrorTest) frame_fails_with[T](op u8, fin bool, payload T, code int) {
+fn (mut t ProtocolErrorTest) start_frame[T](op u8, fin bool, payload T) {
 	t.frame.clear()
 	append_cframe(mut t.frame, op, fin, payload)
+}
+
+fn (mut t ProtocolErrorTest) frame_fails_with[T](op u8, fin bool, payload T, code int) {
+	t.start_frame(op, fin, payload)
 	t.fails_with(t.frame, code)
 }
 
 fn test_protocol_errors_close_the_connection() {
 	mut t := ProtocolErrorTest{}
-	mut unmasked := ctext('hi')
-	unmasked[1] &= 0x7f
-	t.fails_with(unmasked, 1002)
-	mut rsv := ctext('hi')
-	rsv[0] |= 0x40
-	t.fails_with(rsv, 1002)
+	t.start_frame(http1.ws_text, true, 'hi')
+	t.frame[1] &= 0x7f
+	t.fails_with(t.frame, 1002)
+	t.start_frame(http1.ws_text, true, 'hi')
+	t.frame[0] |= 0x40
+	t.fails_with(t.frame, 1002)
 	t.frame_fails_with(3, true, []u8{}, 1002)
 	t.frame_fails_with(0xb, true, []u8{}, 1002)
 	t.frame_fails_with(http1.ws_ping, false, []u8{}, 1002)
 	t.frame_fails_with(http1.ws_ping, true, []u8{len: 126}, 1002)
 	t.frame_fails_with(0, true, 'x', 1002)
-	mut two_starts := cframe(http1.ws_text, false, 'a')
-	append_cframe(mut two_starts, http1.ws_text, true, 'b')
-	t.fails_with(two_starts, 1002)
+	t.start_frame(http1.ws_text, false, 'a')
+	append_cframe(mut t.frame, http1.ws_text, true, 'b')
+	t.fails_with(t.frame, 1002)
 	t.frame_fails_with(http1.ws_close, true, [u8(3)], 1002)
 	t.fails_with(cclose(1005), 1002)
 	t.fails_with(cclose(999), 1002)
@@ -1298,9 +1302,9 @@ fn test_protocol_errors_close_the_connection() {
 	bad_reason := [u8(0x03), 0xe8, 0xff]
 	t.frame_fails_with(http1.ws_close, true, bad_reason, 1007)
 	t.frame_fails_with(http1.ws_text, true, 'y'.repeat(101), 1009)
-	mut grown := cframe(http1.ws_binary, false, []u8{len: 60})
-	append_cframe(mut grown, 0, true, []u8{len: 41})
-	t.fails_with(grown, 1009)
+	t.start_frame(http1.ws_binary, false, []u8{len: 60})
+	append_cframe(mut t.frame, 0, true, []u8{len: 41})
+	t.fails_with(t.frame, 1009)
 	// the size check comes from the header alone, before the payload arrives
 	t.open_small()
 	append_client_header(mut t.conn.rbuf, http1.ws_binary, true, 1 << 20)
@@ -1325,7 +1329,9 @@ fn test_server_close_waits_for_the_client() {
 
 fn test_open_close_params_and_subprotocol() {
 	mut seen := &Seen{}
-	mut w := new_worker(ws_router(mut seen), Options{ send_date: false }, 0)
+	mut r := ws_router()
+	r.add(.get, '/room/:room', [up(full_handler(mut seen))]) or { panic(err) }
+	mut w := new_worker(r, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	feed_request(mut w, mut c,
 		upgrade_req('/room/blue', 'Sec-WebSocket-Protocol: chat, v2.chat\r\n'))
