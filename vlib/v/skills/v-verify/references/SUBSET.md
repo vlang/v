@@ -167,6 +167,31 @@ fn has_prefix(s string, limit int) bool {
 }
 ```
 
+Named `@[params]` fields, omitted trailing arguments, variadic tails and
+explicit generic calls with a non-scalar type argument are matched to the
+declared signature, so the call to `strconv.atof64` below, which omits its
+options struct, is abstract too.
+
+```v
+import strconv
+
+fn positive(s string) bool {
+	x := strconv.atof64(s) or { return false }
+	return x > 0
+}
+```
+
+A generic result `T` takes the type of the first non-literal scalar argument
+declared as `T`, so `math.abs(x)` below is an `f64` of unknown value.
+
+```v
+import math
+
+fn small(x f64) bool {
+	return math.abs(x) < 1.0
+}
+```
+
 ## Skipped, with reasons
 
 Check the diagnostics for each function and its callers. See the
@@ -223,3 +248,9 @@ Under `--allow-skips`, Stone permits skipping a public function with a checked p
 Bronze requires public coverage. Gold requires postconditions on public functions returning
 values and Platinum also requires them on private functions returning values. For example,
 a function returning its integer parameter can specify `ensures result == n`.
+
+## Experimental struct predicates
+
+For a single-file scalar struct with `} invariant lo <= hi`, the verifier assumes the
+ordering on record parameters and checks it when constructing a record. Check coverage
+and look for a counterexample when the field values come from unrestricted inputs.

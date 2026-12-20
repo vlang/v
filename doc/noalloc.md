@@ -63,7 +63,9 @@ Use `@[noalloc: strict]` to forbid buffer growth as well. Other attribute argume
 
 C declarations are assumed to allocate unless explicitly annotated with `@[noalloc]`. The
 annotation is a trusted foreign contract, so the declaration's author must verify it. Standard
-memory copying, comparison, searching, freeing, and string-length primitives have these contracts.
+memory copying, comparison, searching, freeing, and string-length primitives have these contracts,
+and so do the C math functions that `math` calls, such as `math.sqrt`, `math.sin`, `math.exp`,
+`math.log` and `math.pow`.
 
 Calls to the known `panic`, `exit`, `C.exit`, and `C.abort` functions are exempt, including their
 arguments, because they terminate execution. Statements before a terminating call remain checked;

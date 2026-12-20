@@ -120,6 +120,7 @@ mut:
 	public_type_fn               bool
 	cur_veb_ctx_name             string // source-level name of the active veb request context
 	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
+	has_invariants               bool
 	has_ranges                   bool
 	has_veb_template             bool
 	generated_template_sources   []GeneratedTemplateSource
@@ -680,6 +681,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 	if p.keep_source_texts {
 		p.a.source_texts[p.cur_file_id] = stable_src
 	}
+	p.has_invariants = false
 	p.has_ranges = false
 	p.has_veb_template = false
 	p.generated_template_sources.clear()
@@ -854,6 +856,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 				decl.call_pos, decl.source_lines, decl.mode, decl.helper, decl.signature)
 		}
 	}
+	if p.has_invariants && !p.prefs.is_fmt { p.lower_invariants(mut ids) }
 	if p.has_ranges && (!p.prefs.is_fmt || p.prefs.preserve_fn_contracts) {
 		p.lower_ranges(ids)
 	}
@@ -2427,14 +2430,23 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		}
 	}
 	if p.tok == .semicolon && (p.peek() == .lcbr || (p.peek() == .name
-		&& p.peek_lit in ['requires', 'ensures'])) {
+		&& p.peek_lit in ['requires', 'ensures', 'decreases', 'modifies'])) {
 		p.next()
 	}
 	mut contract_ids := []flat.NodeId{}
 	if p.is_fn_contract_keyword() {
 		contract_ids = p.parse_fn_contracts(param_ids, named_returns, ret_type, .lcbr)
-		p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
-			is_c_decl, generic_params.len > 0, disable_body, name_pos)
+		if contract_ids.any(p.a.node(it).value == 'modifies') {
+			if ret_type != 'void' || is_c_decl || generic_params.len > 0 || contract_ids.any(p.a.node(it).value !in [
+				'modifies',
+				'ensures',
+			]) {
+				p.record_diagnostic('modifies supports void functions with postconditions', name_pos)
+			}
+		} else {
+			p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
+				is_c_decl, generic_params.len > 0, disable_body, name_pos)
+		}
 	}
 	if named_returns.len > 0 {
 		if !contract_ids.any(p.a.node(it).value == 'ensures') {
@@ -2526,7 +2538,10 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 
 	// body
 	mut body_ids := []flat.NodeId{}
-	if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
+	mut framed := []flat.NodeId{}
+	if contract_ids.any(p.a.node(it).value == 'modifies') && (!p.prefs.is_fmt || p.prefs.preserve_fn_contracts) {
+		framed = p.lower_frame_checks(contract_ids)
+	} else if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
 		body_ids << p.lower_fn_contracts(contract_ids, named_returns)
 	}
 	mut formatter_end := 0
@@ -2610,6 +2625,12 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	p.defer_depth = outer_defer_depth
 	p.defer_result_allowed = outer_defer_result_allowed
 	p.nested_block_depth = outer_nested_block_depth
+
+	if contract_ids.len > 0 { p.check_write_frame(contract_ids, param_ids, body_ids) }
+	if framed.len > 0 {
+		body_ids.insert(0, framed)
+		contract_ids.clear()
+	}
 
 	start := p.add_children(param_ids)
 	if p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
@@ -3446,6 +3467,17 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 	p.check(.rcbr)
 	p.parsing_c_struct_fields = previously_parsing_c_struct_fields
 	p.pending_params = false
+	if p.tok == .name && p.lit == 'invariant' {
+		start_inv := p.tok_pos
+		p.next()
+		expression := p.expr(.lowest)
+		mut names := map[string]bool{}
+		for fid in ids { names[p.a.node(fid).value] = true }
+		p.validate_fn_contract_expr(expression, names, map[string]bool{}, false, 'void')
+		ids << p.add_node(flat.Node{ kind: .fn_contract, value: 'invariant', children_start: p.add_child(expression), children_count: 1, pos: p.span_to(start_inv) })
+		p.has_invariants = true
+	}
+
 	start := p.add_children(ids)
 	return p.add_node(flat.Node{
 		kind:           .struct_decl

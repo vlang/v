@@ -31,6 +31,10 @@ fn main() {
 	os.write_file(file_path, 'x')!
 	os.chmod(file_path, 0o600)!
 	assert os.stat(file_path)!.mode & 0o777 == 0o600
+	assert os.is_readable(file_path) && os.is_writable(file_path) && !os.is_executable(file_path)
+	os.chmod(file_path, 0o500)!
+	assert os.is_readable(file_path) && !os.is_writable(file_path) && os.is_executable(file_path)
+	os.chmod(file_path, 0o600)!
 	// chmod follows symlinks: the target changes, not the link.
 	file_link := os.join_path(root, 'file_link')
 	os.symlink(file_path, file_link)!

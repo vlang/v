@@ -195,6 +195,29 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		return g.failure(lhs, 'expected a single array index')
 	}
 	owner := g.a.child_node(lhs, 0)
+	if unmodeled := g.opaque_operand(g.a.child(lhs, 0), state) {
+		// `s.items[i] = v` of an unmodeled array or map. An array write panics
+		// out of bounds, so the index is checked against the snapshot length.
+		if node.op != .assign {
+			return g.failure(node, 'compound assignments into unmodeled memory are unsupported')
+		}
+		match container_kind(unmodeled.type_name) {
+			'map' {
+				g.forget_value(g.a.child(lhs, 1), mut state)!
+			}
+			'array' {
+				snapshot := g.snapshot(g.a.child(lhs, 0), state) or {
+					return g.failure(node, 'unsupported write to an unmodeled array')
+				}
+				g.checked_index(lhs, snapshot, mut state)!
+			}
+			else {
+				return g.failure(node, 'unsupported indexed write to an unmodeled value')
+			}
+		}
+		g.unmodeled_write(node, mut state)!
+		return
+	}
 	if owner.kind == .selector && owner.children_count == 1 {
 		g.write_field_element(node, lhs, owner, mut state)!
 		return
@@ -294,6 +317,8 @@ fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut s
 		term:         g.fresh_array(value.element_type)
 		length:       length
 		fixed_length: if value.typ == .text { -1 } else { value.fixed_length }
+		// The element type of an array of unmodeled elements stays known.
+		type_name:    value.type_name
 	}
 }
 

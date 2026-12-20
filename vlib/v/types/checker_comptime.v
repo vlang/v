@@ -15820,7 +15820,10 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		}
 		$if ownership ? {
 			if node.op != .amp {
-				tc.check_for_in_binding_clones(clean, key_id, val_id, has_val)
+				// Only a named container records the loan that keeps an interface view
+				// binding from being copied out; a temporary container has no owner.
+				views_named_storage := tc.ownership_expr_ident_name(container_id).len > 0
+				tc.check_for_in_binding_clones(clean, key_id, val_id, has_val, views_named_storage)
 			}
 			if clean is Map && tc.for_in_body_contains_map_delete(node, header, container_id) {
 				tc.check_map_delete_snapshot_clones(clean, container_id)
@@ -16284,29 +16287,29 @@ fn (mut tc TypeChecker) check_map_delete_snapshot_clones(map_type Map, pos flat.
 	tc.record_error(.call_arg_mismatch, 'cannot snapshot map values for iteration with delete: `${bad_type}` requires ownership destruction but has no `clone()` method', pos)
 }
 
-fn (mut tc TypeChecker) check_for_in_binding_clones(container Type, key_id flat.NodeId, val_id flat.NodeId, has_val bool) {
+fn (mut tc TypeChecker) check_for_in_binding_clones(container Type, key_id flat.NodeId, val_id flat.NodeId, has_val bool, views_named_storage bool) {
 	match container {
 		Array {
 			target_id := if has_val { val_id } else { key_id }
-			tc.check_for_in_binding_clone(target_id, container.elem_type, 'array element')
+			tc.check_for_in_binding_clone(target_id, container.elem_type, 'array element', views_named_storage)
 		}
 		ArrayFixed {
 			target_id := if has_val { val_id } else { key_id }
-			tc.check_for_in_binding_clone(target_id, container.elem_type, 'fixed-array element')
+			tc.check_for_in_binding_clone(target_id, container.elem_type, 'fixed-array element', views_named_storage)
 		}
 		Map {
 			if has_val {
-				tc.check_for_in_binding_clone(key_id, container.key_type, 'map key')
-				tc.check_for_in_binding_clone(val_id, container.value_type, 'map value')
+				tc.check_for_in_binding_clone(key_id, container.key_type, 'map key', views_named_storage)
+				tc.check_for_in_binding_clone(val_id, container.value_type, 'map value', views_named_storage)
 			} else {
-				tc.check_for_in_binding_clone(key_id, container.value_type, 'map value')
+				tc.check_for_in_binding_clone(key_id, container.value_type, 'map value', views_named_storage)
 			}
 		}
 		else {}
 	}
 }
 
-fn (mut tc TypeChecker) check_for_in_binding_clone(target_id flat.NodeId, typ Type, role string) {
+fn (mut tc TypeChecker) check_for_in_binding_clone(target_id flat.NodeId, typ Type, role string, views_named_storage bool) {
 	if !tc.valid_node_id(target_id) || tc.a.nodes[int(target_id)].value == '_' {
 		return
 	}
@@ -16314,6 +16317,14 @@ fn (mut tc TypeChecker) check_for_in_binding_clone(target_id flat.NodeId, typ Ty
 	// cloned. The ownership transformer already leaves those bindings out of
 	// cleanup; rejecting them here would break existing autofree-compatible V.
 	if tc.autofree_mode {
+		return
+	}
+	// Interface values have no compiler-default clone, so the transformer emits no
+	// clone for an interface loop binding: the binding only views the shared heap
+	// box owned by the container. Rejecting it would make every interface
+	// container impossible to iterate, even when the body only reads the value.
+	// A temporary container has no name to borrow from, so its views stay rejected.
+	if views_named_storage && unalias_type(typ) is Interface {
 		return
 	}
 	bad_type := tc.ownership_default_clone_missing_method(typ) or { return }

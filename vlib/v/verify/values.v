@@ -9,6 +9,12 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		|| target == .boolean) {
 		return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
 	}
+	// `u64(p)` of a pointer or another unmodeled value is any integer.
+	if target.is_integer() {
+		if _ := g.opaque_operand(operand_id, state) {
+			return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
+		}
+	}
 	if target.is_float() {
 		value := g.expression(operand_id, mut state)!
 		if !value.typ.is_float() {

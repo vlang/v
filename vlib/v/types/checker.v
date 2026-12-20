@@ -1202,6 +1202,10 @@ pub:
 @[heap]
 pub struct TypeChecker {
 pub mut:
+	// comptime_for_body_depth counts the `$for` bodies being checked. cgen unrolls a body
+	// once per member and gives its iterations no ownership drop records, so the checker
+	// must not record drop sites for it either.
+	comptime_for_body_depth int
 	// Receiver calls that call resolution already checked, so the argument check
 	// does not check them again. A second check records the scopes inside them,
 	// such as an `or` block, twice, which shifts every later scope's cleanup.
@@ -13498,8 +13502,20 @@ fn (mut tc TypeChecker) check_duplicate_fn_declarations() {
 	}
 }
 
+// fn_group_is_source_override reports whether the declarations at `indexes`
+// are the members of one source family, one per file, so that a build keeps
+// one of them. Two readings of a family are accepted. The files differ only
+// by a backend or architecture suffix: `rand.c.v` beside `rand.wasm.v`. Or
+// they do once the OS qualifier of the one `.c.v` file among them is cut:
+// `rand_windows.c.v` beside `rand.wasm.v`. A C build compiles every selected
+// `.c.v` file, so the second reading takes one of them only: `rand.c.v`
+// beside `rand_nix.c.v` is a redefinition.
 fn (tc &TypeChecker) fn_group_is_source_override(indexes []int) bool {
 	mut family := ''
+	mut os_family := ''
+	mut same_family := true
+	mut same_os_family := true
+	mut c_files := 0
 	mut has_specialized_file := false
 	mut seen_files := map[string]bool{}
 	for index in indexes {
@@ -13507,16 +13523,26 @@ fn (tc &TypeChecker) fn_group_is_source_override(indexes []int) bool {
 		if seen_files[file.name] {
 			return false
 		}
-		seen_files[file.name] = true
 		stem, specialized := source_override_stem(file.name)
-		if family == '' {
-			family = stem
-		} else if stem != family {
-			return false
+		mut os_stem := stem
+		if file.name.ends_with('.c.v') {
+			os_stem = source_override_base_without_os(stem)
+			c_files++
 		}
+		if seen_files.len == 0 {
+			family = stem
+			os_family = os_stem
+		} else {
+			same_family = same_family && stem == family
+			same_os_family = same_os_family && os_stem == os_family
+			if !same_family && !same_os_family {
+				return false
+			}
+		}
+		seen_files[file.name] = true
 		has_specialized_file = has_specialized_file || specialized
 	}
-	return has_specialized_file
+	return has_specialized_file && (same_family || (same_os_family && c_files == 1))
 }
 
 fn source_override_stem(file string) (string, bool) {
@@ -13537,6 +13563,30 @@ fn source_override_stem(file string) (string, bool) {
 		return stem[..dot], true
 	}
 	return stem, false
+}
+
+// source_override_os_qualifiers lists the OS qualifiers a selected `.c.v` file
+// name may end with, the longer of two that share an ending first.
+const source_override_os_qualifiers = ['_android_outside_termux', '_wasm32_emscripten', '_dragonfly',
+	'_serenity', '_freebsd', '_openbsd', '_solaris', '_windows', '_default', '_android', '_termux',
+	'_netbsd', '_darwin', '_linux', '_macos', '_haiku', '_vinix', '_nix', '_bsd', '_ios', '_qnx']
+
+// source_override_base_without_os returns the family of a `.c.v` file whose
+// `.c.v` is already cut off: `rand_windows` and `rand_default` belong to the
+// family `rand`, the one `rand.wasm.v` and `rand.js.v` implement for their
+// backends. Only the C family spells an OS in its file names. Everything after
+// `_d_`/`_notd_` names a define, also when the define is an OS name.
+fn source_override_base_without_os(base string) string {
+	name := base.all_after_last('/').all_after_last('\\')
+	if name.contains('_d_') || name.contains('_notd_') {
+		return base
+	}
+	for qualifier in source_override_os_qualifiers {
+		if name.len > qualifier.len && name.ends_with(qualifier) {
+			return base[..base.len - qualifier.len]
+		}
+	}
+	return base
 }
 
 fn (tc &TypeChecker) fn_group_contains_builtin_declaration(indexes []int) bool {
@@ -22611,6 +22661,10 @@ fn (mut tc TypeChecker) check_comptime_for_global_shadowing(id flat.NodeId, node
 }
 
 fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.Node) {
+	tc.comptime_for_body_depth++
+	defer {
+		tc.comptime_for_body_depth--
+	}
 	parts := node.value.split('|')
 	if parts.len != 2 || parts[0].len == 0 || node.children_count == 0 {
 		return

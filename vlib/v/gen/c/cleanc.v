@@ -1364,6 +1364,7 @@ mut:
 	ownership_loop_control_index   int
 	ownership_loop_iteration_index int
 	ownership_scope_index          int
+	comptime_for_iteration_depth   int
 	cur_return_drops               []types.OwnershipDropEntry
 	pending_return_scope_drops     []types.OwnershipDropEntry
 	expected_expr_type             types.Type = cgen_void_type
@@ -7613,6 +7614,13 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		'os/sleeping.c.v' { return include_arg == '<time.h>' }
 		'runtime/used_memory_windows.c.v' { return include_arg == '<psapi.h>' }
 		'crypto/rand/internal/rand_windows.c.v' { return include_arg == '<bcrypt.h>' }
+		// `headerless_crypto_getrandom_helper` replaces getrandom_linux.h, and the
+		// headerless preamble owns SYS_getrandom, errno and getentropy's types.
+		'crypto/rand/internal/rand_darwin.c.v' { return include_arg == '<sys/random.h>' }
+		'crypto/rand/internal/rand_linux.c.v', 'crypto/rand/internal/rand_android.c.v' {
+			return include_arg in ['<errno.h>', '<sys/random.h>', '<sys/syscall.h>', '<unistd.h>']
+				|| normalized_c_include_arg_path(include_arg) == root + '/vlib/crypto/rand/internal/getrandom_linux.h'
+		}
 		'time/timerfd.c.v' { return include_arg == '<sys/timerfd.h>' }
 		'v/workers/thread_nix.c.v' {
 			return include_arg == '<sys/prctl.h>'
@@ -7955,8 +7963,15 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 			}
 		}
 		include_dirs := c_flag_include_dirs(g.c_flags)
-		native_cache_insert := node.value == 'insert'
-			&& normalized_c_include_arg_path(include_arg) == g.compiler_vroot.replace('\\', '/').trim_right('/') + '/vlib/v/driver/native_object_cache.h'
+		insert_path := if node.value == 'insert' {
+			normalized_c_include_arg_path(include_arg)
+		} else {
+			''
+		}
+		vroot_prefix := g.compiler_vroot.replace('\\', '/').trim_right('/')
+		native_cache_insert := insert_path.len > 0 && (insert_path == vroot_prefix +
+			'/vlib/v/driver/native_object_cache.h'
+			|| insert_path == vroot_prefix + '/vlib/crypto/rand/internal/getrandom_linux.h')
 		if (node.value == 'include' || native_cache_insert)
 			&& g.core_native_header_is_redeclared(source_file, include_arg) {
 			// Native objects still compile against their SDK; only the generated V
@@ -17866,7 +17881,7 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 					g.value_c_type(unalias_type(shift_type))
 				}
 				op := if node.op == .left_shift { '<<' } else { '>>' }
-				'((u64)(${rhs}) >= ${bits} ? (${ct})0 : (${ct})((${ct})(${lhs}) ${op} (${rhs})))'
+				'((u64)(${rhs}) >= ${bits} ? (${ct})0 : (${ct})((${ut})(${lhs}) ${op} (${rhs})))'
 			} else if node.op == .right_shift_unsigned {
 				// `>>>` must stay a logical shift in const initializers too;
 				// op_str would map it to a plain arithmetic `>>`. The operands
@@ -22155,6 +22170,7 @@ fn (mut g FlatGen) preamble() {
 		g.headerless_libc_preamble()
 		g.headerless_cmdexec_poll_helper()
 		g.headerless_native_object_cache_helper()
+		g.headerless_crypto_getrandom_helper()
 		if g.headerless_compiler_bootstrap() {
 			g.portable_native_runtime_helpers()
 		}
@@ -30558,7 +30574,11 @@ fn (mut g FlatGen) gen_guarded_shift_from_text(lhs_text string, rhs_id flat.Node
 	ut, bits := g.unsigned_shift_type_parts(lhs_type)
 	value_type := g.value_c_type(unalias_type(lhs_type))
 	result_type := if op == .right_shift_unsigned { ut } else { value_type }
-	lhs_type_name := if op == .right_shift_unsigned { ut } else { value_type }
+	// Left shifts use the unsigned counterpart as the operand type so a
+	// negative signed value or an overflowing result never executes a signed
+	// C `<<`, which would be undefined behavior. The result is converted back
+	// to the signed destination type, giving defined wrapping semantics.
+	lhs_type_name := if op in [.left_shift, .right_shift_unsigned] { ut } else { value_type }
 	op_text := if op == .left_shift { '<<' } else { '>>' }
 	if count := g.shift_count_const_value(rhs_id, []string{}) {
 		if width := fixed_integer_c_type_width(value_type) {
@@ -30582,7 +30602,11 @@ fn (mut g FlatGen) gen_guarded_shift_from_text(lhs_text string, rhs_id flat.Node
 				kind.helper_suffix()
 			}
 			helper := if op == .left_shift { 'shl' } else { 'shr' }
-			g.write('({ ${lhs_type_name} ${lhs_tmp} = (${lhs_type_name})(${lhs_text}); i64 ${rhs_tmp} = (i64)(')
+			// The overflow helpers take the operand in its declared (possibly
+			// signed) type and perform the unsigned shift internally, so declare
+			// the temp with value_type here even though the non-checked path
+			// below shifts through the unsigned counterpart.
+			g.write('({ ${value_type} ${lhs_tmp} = (${value_type})(${lhs_text}); i64 ${rhs_tmp} = (i64)(')
 			g.gen_shift_count_value(rhs_id)
 			g.write('); (${result_type})builtin__overflow__${helper}_${suffix}(${lhs_tmp}, ${rhs_tmp}); })')
 			return
