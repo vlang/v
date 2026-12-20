@@ -235,27 +235,38 @@ fn test_a_retry_that_times_out_is_not_retried_either() {
 	for mode in ['', '-stats'] {
 		// with `-stats` the limit covers the compilation too
 		limit := if mode == '' { '3' } else { '15' }
-		for opt_in in [false, true] {
+		// Run the two retry policies together, with separate attempt logs.
+		policies := [false, true]
+		mut files := []string{}
+		for opt_in in policies {
 			dir := os.join_path(timeout_root, 'fail_hang_pass${mode}_${opt_in}')
 			os.mkdir_all(dir)!
 			file := os.join_path(dir, 'fail_hang_pass_test.v')
 			os.write_file(file, fail_hang_pass_test_source)!
-			os.setenv('VCOLORS', 'never', true)
-			os.setenv('VJOBS', '1', true)
-			os.unsetenv('VTEST_ONLY_FN')
-			os.unsetenv('VTEST_TIMEOUT')
-			os.unsetenv('VTEST_RETRY_TIMEOUT')
-			mut cmd_args := [vexe, '-no-prod-options']
+			files << file
+		}
+		mut workers := []thread os.Result{}
+		for i, opt_in in policies {
+			mut args := ['-no-prod-options']
 			if mode != '' {
-				cmd_args << mode
+				args << mode
 			}
-			cmd_args << ['-silent', 'test', '-timeout', limit]
+			args << ['-silent', 'test', '-timeout', limit]
 			if opt_in {
-				cmd_args << '-retry-timeouts'
+				args << '-retry-timeouts'
 			}
-			cmd_args << file
-			result := os.exec(cmd_args)
-			runs := os.read_file(os.join_path(dir, 'runs.txt'))!
+			args << files[i]
+			workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', {
+				'VCOLORS':             'never'
+				'VJOBS':               '1'
+				'VTEST_ONLY_FN':       ''
+				'VTEST_TIMEOUT':       ''
+				'VTEST_RETRY_TIMEOUT': ''
+			})
+		}
+		for i, result in workers.wait() {
+			opt_in := policies[i]
+			runs := os.read_file(os.join_path(os.dir(files[i]), 'runs.txt'))!
 			what := 'mode `${mode}`, -retry-timeouts ${opt_in}, runs `${runs}`:\n${result.output}'
 			if opt_in {
 				assert result.exit_code == 0, what
