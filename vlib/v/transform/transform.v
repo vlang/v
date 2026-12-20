@@ -5047,8 +5047,8 @@ fn (mut t Transformer) collect_types() {
 					ret_typ_id := t.normalize_type_in_module(node.typ, cur_mod)
 					name := node.value_text()
 					bare_name := if name.starts_with('C.') { name[2..] } else { name }
-					c_name := if name.starts_with('C.') { name } else { 'C.${name}' }
-					t.fn_ret_types.set_id(c_name, ret_typ_id)
+					c_fn_name := if name.starts_with('C.') { name } else { 'C.${name}' }
+					t.fn_ret_types.set_id(c_fn_name, ret_typ_id)
 					// A C alias must not replace a V function's return type, such as malloc's &u8.
 					if isnil(t.tc) || bare_name !in t.tc.v_fn_semantic_names {
 						t.fn_ret_types.set_id(bare_name, ret_typ_id)
@@ -9421,9 +9421,9 @@ fn (mut t Transformer) heap_value(value NodeId, typ_id u32) NodeId {
 	}
 	name := t.new_temp('heap_value')
 	t.pending_stmts << t.make_stack_value_decl_assign_typed(name, value, typ_id)
-	copy := t.make_memdup_call_for_type(t.make_prefix(.amp, t.make_ident(name)), typ_id)
+	heap_copy := t.make_memdup_call_for_type(t.make_prefix(.amp, t.make_ident(name)), typ_id)
 	ptr_typ := pointer_to(typ_id)
-	return t.cast_to(ptr_typ, copy)
+	return t.cast_to(ptr_typ, heap_copy)
 }
 
 // mark_escaping_amp_ptrs runs a structural pre-pass over a function body to find
@@ -15798,19 +15798,19 @@ fn (mut t Transformer) rewrite_escaping_interface_box_tail_child(node Node, min_
 fn (mut t Transformer) copy_node_with_children(node Node, children []NodeId) NodeId {
 	start := t.a.children.len
 	t.a.children << children
-	mut copy := node
-	copy.flags = 0
-	return t.add_clone(copy, start, flat.child_count(children.len))
+	mut copied_node := node
+	copied_node.flags = 0
+	return t.add_clone(copied_node, start, flat.child_count(children.len))
 }
 
 fn (mut t Transformer) add_clone(node Node, start int, count int) NodeId {
-	mut copy := node
-	copy.children_start = start
-	copy.children_count = count
+	mut copied_node := node
+	copied_node.children_start = start
+	copied_node.children_count = count
 	if node.payload != 0 {
-		copy.payload = node.clone_owned().payload
+		copied_node.payload = node.clone_owned().payload
 	}
-	return t.a.add_node(copy)
+	return t.a.add_node(copied_node)
 }
 
 fn return_expr_node_can_hold_escaping_interface_box(node Node) bool {
