@@ -11593,6 +11593,14 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 				t.mark_fn_used(method_name)
 				return t.make_call_typed(method_name, args, ret_type)
 			}
+			if t.validating_generic_spec && !isnil(t.tc) && is_array_type(clean_base_type) {
+				// The checker rejects a concrete clone/reverse without a clone method.
+				// A generic specialization only learns the concrete element type here.
+				if bad_type := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(raw_base(clean_base_type))) {
+					t.record_monomorph_error('cannot ${fn_node.value} array elements: `${bad_type}` requires ownership destruction but has no `clone()` method')
+					return t.make_empty()
+				}
+			}
 			if fn_node.value == 'clone' { return t.make_array_clone_call(base_id, base_type) }
 			return t.make_array_reverse_call(base_id, base_type)
 		}

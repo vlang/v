@@ -153,9 +153,15 @@ fn (mut t Transformer) try_lower_array_repeat_call(_id NodeId, node Node) ?NodeI
 	if !isnil(t.tc) && is_array_type(clean_base_type) {
 		elem := t.tc.parse_type(raw_base(clean_base_type))
 		if t.tc.ownership_type_requires_destruction(elem) {
-			// The checker reports the missing clone method. Do not lower the rejected
-			// repeat to byte copies while processing the invalid program.
-			if _ := t.tc.ownership_default_clone_missing_method(elem) { return t.make_empty() }
+			// The checker reports the missing clone method; a generic specialization
+			// only learns the concrete element type here, so report the same
+			// diagnostic instead of lowering the rejected call to a placeholder.
+			if bad_type := t.tc.ownership_default_clone_missing_method(elem) {
+				if t.validating_generic_spec {
+					t.record_monomorph_error('cannot repeat array elements: `${bad_type}` requires ownership destruction but has no `clone()` method')
+				}
+				return t.make_empty()
+			}
 			return t.make_owned_array_repeat_value(base_id, count_id, clean_base_type)
 		}
 		base_is_owned_temporary := !is_pointer_type(base_type) && t.expr_is_owned_temporary(base_id)
@@ -167,6 +173,7 @@ fn (mut t Transformer) try_lower_array_repeat_call(_id NodeId, node Node) ?NodeI
 	if depth == 0 { return none }
 	base := t.transform_expr(base_id)
 	count := t.transform_expr(count_id)
+	t.mark_fn_used('array__repeat_to_depth')
 	selector := t.make_selector(base, 'repeat_to_depth', 0)
 	return t.make_call_expr_typed(selector, [count, t.make_int_literal(depth)], node.typ)
 }
@@ -178,6 +185,7 @@ fn (mut t Transformer) make_plain_array_repeat_value(base_id NodeId, count_id No
 	source := t.transform_expr(base_id)
 	stable_source := t.stable_transformed_expr_for_reuse(source, array_type_id, 'plain_array_repeat_source')
 	count := t.transform_expr_for_type(count_id, flat.source_type_int)
+	t.mark_fn_used('array__repeat_to_depth')
 	repeat_selector := t.make_selector(stable_source, 'repeat_to_depth', 0)
 	clone_depth := array_repeat_clone_depth(array_type_id)
 	repeated := t.make_call_expr_typed(repeat_selector, [count, t.make_int_literal(clone_depth)], array_type_id)
@@ -204,6 +212,7 @@ fn (mut t Transformer) make_owned_array_repeat_value(base_id NodeId, count_id No
 	}
 	stable_source := t.stable_transformed_expr_for_reuse(source, array_type_id, 'owned_array_repeat_source')
 	count := t.transform_expr_for_type(count_id, flat.source_type_int)
+	t.mark_fn_used('array__repeat_to_depth')
 	repeat_selector := t.make_selector(stable_source, 'repeat_to_depth', 0)
 	storage_repeat := t.make_call_expr_typed(repeat_selector, [count, t.make_int_literal(0)], array_type_id)
 	out_name := t.new_temp('owned_array_repeat')
@@ -891,9 +900,15 @@ fn (mut t Transformer) append_array_literal_spread(out_name string, spread_id No
 		elem := t.tc.parse_type(elem_type_id)
 		needs_element_clone = t.tc.ownership_type_requires_destruction(elem)
 		if needs_element_clone {
-			// The checker reports the missing clone method. Do not append shallow element
-			// copies while processing the invalid spread.
-			if _ := t.tc.ownership_default_clone_missing_method(elem) { return }
+			// The checker reports the missing clone method; a generic specialization
+			// only learns the concrete element type here, so report the same diagnostic
+			// instead of appending an empty placeholder spread.
+			if bad_type := t.tc.ownership_default_clone_missing_method(elem) {
+				if t.validating_generic_spec {
+					t.record_monomorph_error('cannot clone array spread elements: `${bad_type}` requires ownership destruction but has no `clone()` method')
+				}
+				return
+			}
 		}
 	}
 	// A spread source is an element too: `[...unsafe { xs }, 3]` transforms the block
@@ -3364,9 +3379,13 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 	elem_needs_clone := !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type))
 	if elem_needs_clone {
-		// The checker reports the missing clone method. Do not lower the rejected call
-		// to a shallow element copy while processing the invalid program.
-		if _ := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(elem_type)) {
+		// The checker reports the missing clone method; a generic specialization
+		// only learns the concrete element type here, so report the same diagnostic
+		// instead of lowering the rejected call to a placeholder.
+		if bad_type := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(elem_type)) {
+			if t.validating_generic_spec {
+				t.record_monomorph_error('cannot filter array elements: `${bad_type}` requires ownership destruction but has no `clone()` method')
+			}
 			return t.make_empty()
 		}
 	}
@@ -3701,9 +3720,13 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 		&& (!autofree_map || t.autofree_array_map_value_needs_clone(map_id, elem_type, result_elem_type,
 			opaque_mapper, mapper_returns_owned, mapped_borrows_elem))
 	if mapped_result_needs_clone {
-		// The checker reports the missing clone method. Do not leave a shallow mapped
-		// owner in the result while transforming the invalid program.
-		if _ := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(result_elem_type)) {
+		// The checker reports the missing clone method; a generic specialization
+		// only learns the concrete result type here, so report the same diagnostic
+		// instead of leaving a placeholder result.
+		if bad_type := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(result_elem_type)) {
+			if t.validating_generic_spec {
+				t.record_monomorph_error('cannot clone borrowed array.map result: `${bad_type}` requires ownership destruction but has no `clone()` method')
+			}
 			return t.make_empty()
 		}
 	}
