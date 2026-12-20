@@ -1196,17 +1196,22 @@ fn test_get_close_matches_equal_scores_keep_order() {
 	assert strings.get_close_matches('', ['', 'a'], 100) == ['']
 }
 
-// Independent scalar oracle with the ordinary row recurrence.
-fn lev_reference(a string, b string) int {
+// A path with at most limit edits cannot stray more than limit columns
+// from the diagonal. Use the ordinary scalar recurrence inside that band.
+fn lev_reference(a string, b string, limit int) int {
 	mut row := []int{len: a.len + 1, init: index}
-	for j in 0 .. b.len {
-		mut diag := row[0]
-		row[0] = j + 1
-		for i in 1 .. a.len + 1 {
+	for j in 1 .. b.len + 1 {
+		start := if j > limit { j - limit } else { 1 }
+		end := if j + limit < a.len { j + limit } else { a.len }
+		mut diag := row[start - 1]
+		// Exclude stale cells just outside the band on either side.
+		row[start - 1] = if start == 1 { j } else { limit + 1 }
+		if end < a.len { row[end + 1] = limit + 1 }
+		for i in start .. end + 1 {
 			old := row[i]
 			mut best := row[i - 1] + 1
 			if old + 1 < best { best = old + 1 }
-			d := diag + int(a[i - 1] != b[j])
+			d := diag + int(a[i - 1] != b[j - 1])
 			if d < best { best = d }
 			row[i] = best
 			diag = old
@@ -1216,7 +1221,15 @@ fn lev_reference(a string, b string) int {
 }
 
 fn lev_check(a string, b string) {
-	expected := lev_reference(a, b)
+	lev_check_bounded(a, b, longer_len(a.len, b.len))
+}
+
+fn lev_check_bounded(a string, b string, limit int) {
+	if a.len - b.len > limit || b.len - a.len > limit {
+		panic('edit bound below length difference')
+	}
+	expected := lev_reference(a, b, limit)
+	if expected > limit { panic('reference distance exceeds edit bound ${limit}') }
 	assert strings.levenshtein_distance(a, b) == expected
 	assert strings.levenshtein_distance(b, a) == expected
 }
@@ -1279,11 +1292,11 @@ fn test_levenshtein_adaptive_wavefront_and_bytes() {
 			for i in 0 .. edits {
 				b[i * (n - 1) / 12] ^= u8(1)
 			}
-			lev_check(a, b.bytestr())
+			lev_check_bounded(a, b.bytestr(), edits)
 			if n > 0 {
-				lev_check(a, b[1..].bytestr())
+				lev_check_bounded(a, b[1..].bytestr(), edits + 1)
 				b << u8(123)
-				lev_check(a, b.bytestr())
+				lev_check_bounded(a, b.bytestr(), edits + 1)
 			}
 		}
 	}
@@ -1304,8 +1317,8 @@ fn test_levenshtein_intermediate_edits() {
 			for i in 0 .. edits {
 				b[i * (n - 1) / (edits - 1)] ^= u8(1)
 			}
-			lev_check(a, b.bytestr())
-			lev_check(a, b[1..].bytestr())
+			lev_check_bounded(a, b.bytestr(), edits)
+			lev_check_bounded(a, b[1..].bytestr(), edits + 1)
 		}
 	}
 }
@@ -1319,18 +1332,18 @@ fn test_levenshtein_wide_affix_boundaries() {
 		suffix := lev_bytes(n + 1, 256, mut rng)
 		with_a := prefix + 'a' + suffix
 		with_ab := prefix + 'ab' + suffix
-		lev_check(with_a, prefix + 'b' + suffix)
-		lev_check(with_ab, prefix + 'x' + suffix)
-		lev_check(with_a, with_ab)
+		lev_check_bounded(with_a, prefix + 'b' + suffix, 1)
+		lev_check_bounded(with_ab, prefix + 'x' + suffix, 2)
+		lev_check_bounded(with_a, with_ab, 1)
 	}
 }
 
 const lev_mask_alphabet_sizes = [31, 32]!
 
 fn test_levenshtein_mask_table_boundary() {
+	mut a := []u8{len: 1025}
+	mut b := []u8{len: 1031}
 	for alphabet in lev_mask_alphabet_sizes {
-		mut a := []u8{len: 1025}
-		mut b := []u8{len: 1031}
 		for i in 0 .. a.len {
 			a[i] = u8(i % alphabet)
 		}
