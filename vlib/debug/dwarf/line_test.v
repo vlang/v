@@ -1,5 +1,10 @@
 module dwarf
 
+// Minimum instruction length, max operations, default is_stmt, line base (-5),
+// line range, opcode base, then twelve standard opcode lengths.
+const line_program_parameters = [u8(1), 1, 1, 0xfb, 14, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const max_u64_uleb128 = [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]
+
 fn line_fixture() []u8 {
 	mut b := []u8{cap: 64}
 	// unit_length = 60 (patched below by construction)
@@ -8,12 +13,7 @@ fn line_fixture() []u8 {
 	b << [u8(4), 0]
 	// header_length = 34
 	b << [u8(34), 0, 0, 0]
-	// min_inst_len, max_ops, default_is_stmt, line_base(-5), range(14), opcode_base(13)
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	// std opcode lengths x12
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
+	b << line_program_parameters
 	// dirs: "src", end
 	b << 'src'.bytes()
 	b << [u8(0), 0]
@@ -149,10 +149,7 @@ fn test_line_truncated_extended_leb() {
 	header_len_pos := b.len
 	b << [u8(0), 0, 0, 0]
 	header_start := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
+	b << line_program_parameters
 	b << 'src'.bytes()
 	b << [u8(0), 0]
 	b << 'main.c'.bytes()
@@ -191,10 +188,7 @@ fn test_line_define_file() {
 	header_len_pos := b.len
 	b << [u8(0), 0, 0, 0]
 	header_start := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
+	b << line_program_parameters
 	b << 'src'.bytes()
 	b << [u8(0), 0]
 	b << 'main.c'.bytes()
@@ -232,10 +226,7 @@ fn v5_zero_based_fixture() []u8 {
 	header_len_pos := b.len
 	b << [u8(0), 0, 0, 0]
 	header_start := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
+	b << line_program_parameters
 	b << u8(1)
 	b << u8(1)
 	b << u8(0x08)
@@ -296,10 +287,7 @@ fn test_line_v5_bad_strp_offset() {
 	hlpos := d.len
 	d << [u8(0), 0, 0, 0]
 	hstart := d.len
-	d << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		d << u8(0)
-	}
+	d << line_program_parameters
 	d << u8(1)
 	d << u8(1)
 	d << u8(0x1f)
@@ -360,10 +348,7 @@ fn v5_two_file_header(mut b []u8) (int, int) {
 	hlpos := b.len
 	b << [u8(0), 0, 0, 0]
 	hstart := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
+	b << line_program_parameters
 	b << u8(1)
 	b << u8(1)
 	b << u8(0x08)
@@ -431,10 +416,7 @@ fn test_line_v5_huge_set_file_is_unknown() {
 	finish_line_unit(mut b, hlpos, hstart)
 	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
 	b << u8(4)
-	for _ in 0 .. 9 {
-		b << u8(0xff)
-	}
-	b << u8(0x01)
+	b << max_u64_uleb128
 	b << u8(1)
 	b << [u8(0), 1, 1]
 	ulen := b.len - 4
@@ -455,10 +437,7 @@ fn test_line_v5_huge_dir_index_is_unknown() {
 	hlpos := b.len
 	b << [u8(0), 0, 0, 0]
 	hstart := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
+	b << line_program_parameters
 	b << u8(1)
 	b << u8(1)
 	b << u8(0x08)
@@ -475,10 +454,7 @@ fn test_line_v5_huge_dir_index_is_unknown() {
 	b << u8(1)
 	b << 'a.c'.bytes()
 	b << u8(0)
-	for _ in 0 .. 9 {
-		b << u8(0xff)
-	}
-	b << u8(0x01)
+	b << max_u64_uleb128
 	finish_line_unit(mut b, hlpos, hstart)
 	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
 	b << [u8(0), 1, 1]
@@ -503,10 +479,7 @@ fn v5_md5_fixture() []u8 {
 	header_len_pos := b.len
 	b << [u8(0), 0, 0, 0]
 	header_start := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
+	b << line_program_parameters
 	// directory formats: path/string
 	b << u8(1)
 	b << [u8(1), 0x08]
