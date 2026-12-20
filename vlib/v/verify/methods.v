@@ -137,9 +137,6 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			return g.functions[members[0]].result_record
 		}
-		if callee.kind != .index && g.functions[target].template_name != '' {
-			return g.failure(node, 'generic calls require an explicit scalar type argument')
-		}
 		if !scalar_cast_name(target) && target !in calls { calls << target }
 		for child in g.a.children_of(node)[1..] {
 			g.collect_calls(child, mut locals, mut calls, mut generic_calls)!

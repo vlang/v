@@ -595,6 +595,14 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	} else {
 		g.functions[target] or { return g.failure(node, 'unknown function `${target}`') }
 	}
+	if declaration.template_name != '' && concrete == .void {
+		// An inferred call such as `same(x)` makes the template be checked
+		// with its type parameter unmodeled; the call uses its signature.
+		if named || worker || !g.can_abstract(target) || !g.template_is_opaque(target) {
+			return g.failure(node, 'generic calls require an explicit scalar type argument')
+		}
+		return g.abstract_call(node, target, argument_ids, mut state)
+	}
 	if declaration.generic_names.len > 0 {
 		// The body was checked with unmodeled type parameters; a call uses the
 		// declared signature only.

@@ -102,6 +102,9 @@ struct Value {
 	enum_name string
 	// An opaque value keeps its declared type, which resolves its methods.
 	type_name string
+	// An opaque value declared as a pointer, such as `&u8` or `voidptr`. Its
+	// comparisons and arithmetic run no code.
+	pointer bool
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted     bool
 	element_type Scalar

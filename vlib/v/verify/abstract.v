@@ -22,6 +22,9 @@ struct Signature {
 	// Declarations of one C function that disagree on the result type leave
 	// the result opaque.
 	result_unknown bool
+	// A generic result spelled as a bare type parameter `T`, with the index
+	// of the first parameter declared as exactly `T`; V infers `T` from it.
+	result_from int = -1
 }
 
 // merge_signature combines two declarations of one function. Parameter names
@@ -183,9 +186,26 @@ fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
 			is_mut: child.is_mut
 		}
 	}
+	// V infers a type parameter from the first argument whose type mentions
+	// it, also a receiver such as `Box[T]` or an array `[]T`.
+	mut result_from := -1
+	if node.typ_text() in generics {
+		mut index := 0
+		for child_id in a.children_of(node) {
+			child := a.node(child_id)
+			if child.kind != .param { continue }
+			if child.typ_text() == node.typ_text() && !child.is_mut {
+				result_from = index
+				break
+			}
+			if type_names(child.typ_text()).any(it in generics) { break }
+			index++
+		}
+	}
 	return Signature{
-		parameters: parameters
-		result:     if generics.len > 0 {
+		parameters:  parameters
+		result_from: result_from
+		result:      if generics.len > 0 {
 			replace_type_names(node.typ_text(), generics, unresolved_type)
 		} else {
 			node.typ_text()
@@ -381,7 +401,14 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	g.receiver_carries_pointers = false
 	mut writes_references := false
 	mut changed_fields := []ChangedField{}
-	for pair in matched {
+	// Explicit type arguments, as in `max[int](x, 1000)`, decide `T`.
+	explicit := node.kind == .call && node.children_count > 0
+		&& g.a.child_node(node, 0).kind == .index
+	// The scalar value of the argument a generic result's type is inferred
+	// from. An untyped literal can take its type from another argument.
+	mut inferred := Value{}
+	mut has_inferred := false
+	for index, pair in matched {
 		parameter := pair.parameter
 		argument_id := pair.id
 		argument := g.a.node(argument_id)
@@ -520,6 +547,12 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		} else {
 			g.expression(argument_id, mut state)!
 		}
+		if index == signature.result_from && index < argument_ids.len && !explicit
+			&& argument_id == argument_ids[index] && !value.is_literal
+			&& (value.typ.is_integer() || value.typ.is_float() || value.typ == .boolean) {
+			inferred = value
+			has_inferred = true
+		}
 		if value.typ in [.channel, .worker] {
 			return g.failure(argument, 'abstract calls cannot receive channel or thread handles')
 		}
@@ -532,6 +565,13 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	}
 	result := if signature.result_unknown {
 		Value{ typ: .opaque }
+	} else if has_inferred {
+		// `abs(x)` for `fn abs[T](a T) T` returns a fresh value of `x`'s type.
+		Value{
+			...g.fresh_scalar('${name} result', inferred.typ)
+			type_name: inferred.type_name
+			enum_name: inferred.enum_name
+		}
 	} else {
 		g.abstract_value(node, name, signature.result, mut state)!
 	}
@@ -638,6 +678,7 @@ fn (mut g Generator) builtin_abstract_value(node &flat.Node, name string, typ st
 	return Value{
 		typ:       .opaque
 		type_name: g.type_name_in(g.signatures[name].module_name, typ)
+		pointer:   is_pointer_type(typ)
 	}
 }
 
@@ -684,6 +725,7 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 	opaque := Value{
 		typ:       .opaque
 		type_name: g.type_name_in(g.signatures[name].module_name, typ)
+		pointer:   is_pointer_type(typ)
 	}
 	scalar := g.scalar(context, typ) or { return opaque }
 	if scalar.is_integer() || scalar == .boolean || scalar.is_float() {
@@ -807,7 +849,8 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		|| signature.parameters[0].typ.starts_with('&')
 	return g.abstract_call_with(node, target, Signature{
 		...signature
-		parameters: signature.parameters[1..]
+		parameters:  signature.parameters[1..]
+		result_from: signature.result_from - 1
 	}, argument_ids[1..], mut state)
 }
 
@@ -826,6 +869,7 @@ fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 			return Value{
 				typ:       .opaque
 				type_name: field.type_name
+				pointer:   field.pointer
 			}
 		}
 		layout := if owner.interface_name != '' { owner.interface_name } else { owner.record_name }
@@ -838,6 +882,7 @@ fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 			} else {
 				g.type_name_in(field.module_name, field.type_text)
 			}
+			pointer:   is_pointer_type(field.type_text)
 		}
 	}
 	if node.kind != .ident || node.children_count != 0 || node.is_mut { return none }
