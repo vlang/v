@@ -7,6 +7,8 @@
 // Last commit: https://github.com/golang/go/commit/3ce865d7a0b88714cc433454ae2370a105210c01
 module sha256
 
+import crypto.subtle
+
 // The size of a SHA256 checksum in bytes.
 pub const size = 32
 // The size of a SHA224 checksum in bytes.
@@ -44,9 +46,13 @@ mut:
 	is224 bool // mark if this digest is SHA-224
 }
 
-// free the resources taken by the Digest `d`
+// free wipes the state of the Digest `d`, then releases the resources taken by it.
+// The state can hold a secret that was written to `d`. Dont use `d` after calling free.
 @[unsafe]
 pub fn (mut d Digest) free() {
+	subtle.secure_zero(mut d.x)
+	// unsafe: `d.h` owns `d.h.len` words.
+	unsafe { subtle.secure_zero_memory(d.h.data, d.h.len * int(sizeof(u32))) }
 	$if prealloc {
 		return
 	}
