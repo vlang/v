@@ -692,7 +692,12 @@ an opaque value it is not expanded and the targets get fresh values. Passing one
 reference twice is skipped.
 
 A C global or macro such as `C.stdout` is an opaque value, and a cast such as `int(C.EOF)` is
-a fresh value. An enum shorthand argument such as `.not_found` takes the enum of the
+a fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a fresh `u32`, and
+an opaque parameter of a checked callee accepts any value, such as `none`, after checking it.
+`a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a mutable local array
+fresh elements of the same length, and `a.sorted()` and `a.reverse()` return such an array;
+a comparison that can call code runs like an abstract call. An enum shorthand argument such
+as `.not_found` takes the enum of the
 parameter, and `x in [a, b]` compares `x` with each element.
 
 A method call on an opaque value or field, such as `c.mu.lock()` or `sb.write_string(s)`,
