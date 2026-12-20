@@ -538,6 +538,11 @@ fn main() { mut out := []u8{}; handler(mut out, 1) }
 			source:   "struct SmallError { n int }\nfn (e SmallError) msg() string { return 'small' }\nfn (e SmallError) code() int { return e.n }\n@[noalloc]\nfn handler() !SmallError { return SmallError{n: 7} }\nfn main() { _ = handler() or { SmallError{n: 0} } }\n"
 		},
 		NoallocCase{
+			name:     'libm_math_functions'
+			accepted: true
+			source:   'import math\n@[noalloc]\nfn handler(x f64) f64 { root := math.sqrt(x); wave := math.sin(root) * math.cos(root); return math.pow(wave, 2.0) + math.exp(root) }\n@[noalloc]\nfn narrow(x f32) f32 { root := math.sqrtf(x); return math.powf(math.cosf(root), 2.0) + math.sinf(root) }\nfn main() { assert handler(0.0) == 1.0; assert narrow(0.0) == 1.0 }\n'
+		},
+		NoallocCase{
 			name:     'successful_error_pointer_payload'
 			accepted: true
 			source:   "struct SmallError { n int }\nfn (e SmallError) msg() string { return 'small' }\nfn (e SmallError) code() int { return e.n }\n@[noalloc]\nfn handler(value &SmallError) !&SmallError { return value }\nfn main() { _ = handler(&SmallError{n: 7}) or { &SmallError{n: 0} } }\n"
