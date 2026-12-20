@@ -3520,8 +3520,9 @@ fn is_test_harness_root_name(name string) bool {
 }
 
 // is_trivial_literal_output_program reports whether the selected source consists
-// only of literal print calls. It does not depend on semantic collection, so the
-// driver can select its non-generic check path before checking function bodies.
+// only of literal print calls, or has no executable content at all. It does not
+// depend on semantic collection, so the driver can select its non-generic check
+// path before checking function bodies.
 pub fn is_trivial_literal_output_program(a &flat.FlatAst, diagnostic_files map[string]bool) bool {
 	if diagnostic_files.len != 1 {
 		return false
@@ -3538,19 +3539,20 @@ pub fn is_trivial_literal_output_program(a &flat.FlatAst, diagnostic_files map[s
 		}
 		ids
 	}
+	mut saw_file := false
 	for id in file_ids {
 		node := a.nodes[id]
 		if node.kind != .file || node.value !in diagnostic_files {
 			continue
 		}
+		saw_file = true
 		for i in 0 .. node.children_count {
 			stack << a.child(&node, i)
 		}
 	}
 	if stack.len == 0 {
-		return false
+		return saw_file
 	}
-	mut output_calls := 0
 	mut main_fns := 0
 	for stack.len > 0 {
 		id := stack.pop()
@@ -3576,7 +3578,6 @@ pub fn is_trivial_literal_output_program(a &flat.FlatAst, diagnostic_files map[s
 					|| callee.value !in ['print', 'println', 'eprint', 'eprintln'] || arg.kind != .string_literal {
 					return false
 				}
-				output_calls++
 			}
 			.ident {
 				if node.value !in ['print', 'println', 'eprint', 'eprintln'] {
@@ -3591,7 +3592,9 @@ pub fn is_trivial_literal_output_program(a &flat.FlatAst, diagnostic_files map[s
 			stack << a.child(node, i)
 		}
 	}
-	return output_calls > 0
+	// Zero calls is the empty program: it needs no runtime either, so like a
+	// literal-output program it takes the minimal path.
+	return true
 }
 
 // enqueue_main_module_roots supports enqueue main module roots handling for markused.

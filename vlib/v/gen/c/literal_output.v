@@ -41,9 +41,8 @@ fn (mut g FlatGen) literal_output_program() ?string {
 			}
 		}
 	}
-	if calls.len == 0 {
-		return none
-	}
+	// No calls is still a complete program: an empty file only needs the entry
+	// point, not the V runtime and its initialization.
 	if g.target.os == 'android' {
 		return g.literal_android_output(calls)
 	}

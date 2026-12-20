@@ -386,6 +386,22 @@ fn test_posix_target_literal_output_has_no_includes() {
 	}
 }
 
+fn test_empty_program_uses_minimal_output_like_a_literal() {
+	for target_os in ['windows', 'linux', 'macos'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('// empty program\n', target, 'gcc') or {
+			panic('${target_os} must use minimal output for an empty program')
+		}
+		assert !code.contains('_vinit') && !code.contains('GC_') && !code.contains('#include'), code
+		if target_os == 'windows' {
+			assert code.contains('int wmain(void) {'), code
+		} else {
+			assert code.contains('int main(void) {'), code
+		}
+		assert code.contains('return 0;'), code
+	}
+}
+
 fn test_windows_literal_hello_has_no_headers_or_gc() {
 	code := windows_literal_output_source('fn main() { println("hello world") }') or {
 		panic('Windows ASCII hello must use minimal output')
