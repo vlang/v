@@ -625,8 +625,11 @@ leaves scope. For `t := spawn work(unsafe { &value })`, calling `t.wait()` relea
 requirement; a scope exit that drops `value`, or the function that declares it, while `t`
 has not been waited is rejected. This is tracked for handles bound to a local by
 declaration. Passing the handle on, as a call argument, by assigning it to another name,
-by appending it to an array, by storing it in a field, or by capturing it in a closure,
-ends the requirement: the receiver is then responsible for joining it, and is not checked.
+by appending it to an array, or by capturing it in a closure, ends the requirement: the
+receiver is then responsible for joining it, and is not checked. Returning the handle
+from the function that spawned it, or storing it into a struct field or a container
+element, is rejected because it escapes the scope it was spawned in:
+``thread handle `t` escapes its scope; join it with `t.wait()` before it leaves``.
 
 A handle bound to a local must also be joined, or passed on, before the local leaves
 scope. Dropping it without `wait()` would leak the thread and the heap storage of its
