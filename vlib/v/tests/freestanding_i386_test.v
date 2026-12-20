@@ -118,3 +118,72 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'true\ntrue', run.output
 }
+
+// spawn, channels and the futex sync shim must actually run on i386. Like the
+// time test, this needs an i386 Linux toolchain and is skipped without one.
+fn test_i386_freestanding_threads_run_when_the_toolchain_exists() {
+	$if !linux || !(amd64 || i386) {
+		eprintln('skipping: needs an x86 Linux host')
+		return
+	}
+	dir := os.join_path(os.vtmp_dir(), 'i386_freestanding_threads_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	probe := os.join_path(dir, 'probe.c')
+	os.write_file(probe, 'int main(void) { return 0; }\n')!
+	if os.exec(['cc', '-m32', '-o', os.join_path(dir, 'probe'), probe]).exit_code != 0 {
+		eprintln('skipping: no i386 C toolchain (cc -m32)')
+		return
+	}
+	source := os.join_path(dir, 'main.v')
+	os.write_file(source, 'import sync
+import time
+
+__global busy int
+
+fn worker(mutex &sync.Mutex) int {
+	mut violations := 0
+	for _ in 0 .. 50 {
+		mutex.lock()
+		if busy != 0 {
+			violations++
+		}
+		busy = 1
+		time.sleep(1 * time.millisecond)
+		busy = 0
+		mutex.unlock()
+	}
+	return violations
+}
+
+fn sender(ch chan int) {
+	ch <- 42
+}
+
+fn main() {
+	mutex := &sync.Mutex{}
+	mut tasks := []thread int{}
+	for _ in 0 .. 3 {
+		tasks << spawn worker(mutex)
+	}
+	values := tasks.wait()
+	mut violations := 0
+	for value in values {
+		violations += value
+	}
+	println(violations)
+	ch := chan int{cap: 1}
+	spawn sender(ch)
+	println(<-ch)
+}
+')!
+	exe := os.join_path(dir, 'main')
+	build := os.exec([vexe, '-nocache', '-enable-globals', '-cc', 'cc', '-os', 'linux', '-arch',
+		'i386', '-freestanding', '-o', exe, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '0\n42', run.output
+}
