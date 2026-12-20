@@ -35,19 +35,20 @@ fn test_vorm_dump_and_check() ! {
 	os.write_file(model_path, orm_tool_model)!
 	snapshot := os.join_path(dir, 'schema.txt')
 
-	dump_result := os.exec([@VEXE, 'orm', 'dump', '--sqlite', db_path, '-o', snapshot])
+	orm_cmd := [@VEXE, '-no-prod-options', 'orm']
+	dump_result := os.exec([...orm_cmd, 'dump', '--sqlite', db_path, '-o', snapshot])
 	assert dump_result.exit_code == 0, dump_result.output
 	assert os.exists(snapshot)
 
-	check_result := os.exec([@VEXE, 'orm', 'check', '--sqlite', db_path, '-check', model_path])
+	check_result := os.exec([...orm_cmd, 'check', '--sqlite', db_path, '-check', model_path])
 	assert check_result.exit_code == 0, check_result.output
 
-	check_file_result := os.exec([@VEXE, 'orm', 'check', '-orm-schema', snapshot, '-check', model_path])
+	check_file_result := os.exec([...orm_cmd, 'check', '-orm-schema', snapshot, '-check', model_path])
 	assert check_file_result.exit_code == 0, check_file_result.output
 
 	text := os.read_file(snapshot)!
 	os.write_file(snapshot, text.replace('column\tuser\tage\tINTEGER\t0\t0\t0\t\n', ''))!
-	broken_result := os.exec([@VEXE, 'orm', 'check', '-orm-schema', snapshot, '-check', model_path])
+	broken_result := os.exec([...orm_cmd, 'check', '-orm-schema', snapshot, '-check', model_path])
 	assert broken_result.exit_code != 0
 	assert broken_result.output.contains('column `user.age`')
 }
