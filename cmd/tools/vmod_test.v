@@ -250,18 +250,24 @@ fn test_v_mod_why_resolves_dependencies_from_bare_submodules() {
 	assert inner.output.trim_space().split_into_lines() == ['app', 'lib.inner'], inner.output
 }
 
-fn test_v_mod_why_reads_tab_separated_import_tokens() {
+fn test_v_mod_why_reads_tab_separated_and_keyword_imports() {
 	prepare_fixture()!
+	write_module('type', 'module type\npub fn value() string { return "keyword" }\n')!
+	write_module('pkg', 'module pkg\n')!
+	write_file(os.join_path(tfolder, 'pkg', 'type', 'type.v'), 'module type\npub fn value() string { return "keyword" }\n')!
 	app := os.join_path(tfolder, 'app')
-	write_file(os.join_path(app, 'main.v'), 'module main\nfn main() {\n\tdirect()\n\taliased()\n\tbraced()\n}\n')!
-	// Distinct dependencies make each import form observable in the shared project.
+	write_file(os.join_path(app, 'main.v'), 'module main\nfn main() {\n\tdirect()\n\taliased()\n\tbraced()\n\tkeyword_root()\n\tkeyword_submodule()\n}\n')!
+	// Each syntax has its own local dependency so one compiler check covers all five files.
 	probes := {
-		'os':      'import\tos\nfn direct() { println(os.getwd()) }\n'
-		'math':    'import\tmath as local_math\nfn aliased() { println(local_math.abs(-1.0)) }\n'
-		'strconv': "import\tstrconv { atoi }\nfn braced() { println(atoi('42') or { -1 }) }\n"
+		'orphan':   'import\torphan\nfn direct() { println(orphan.unused()) }\n'
+		'deeper':   'import\tdeeper as d\nfn aliased() { println(d.value()) }\n'
+		'helper':   "import\thelper { wrap }\nfn braced() { println(wrap('42')) }\n"
+		'type':     'import type as tp\nfn keyword_root() { println(tp.value()) }\n'
+		'pkg.type': 'import pkg.type as sub\nfn keyword_submodule() { println(sub.value()) }\n'
 	}
 	for dependency, probe in probes {
-		write_file(os.join_path(app, '${dependency}_probe.v'), 'module main\n${probe}')!
+		name := dependency.replace('.', '_')
+		write_file(os.join_path(app, '${name}_probe.v'), 'module main\n${probe}')!
 	}
 	checked := os.exec([@VEXE, '-check', '.'])
 	assert checked.exit_code == 0, checked.output
@@ -272,40 +278,24 @@ fn test_v_mod_why_reads_tab_separated_import_tokens() {
 	}
 }
 
-fn test_v_mod_why_reads_keyword_root_imports() {
-	prepare_fixture()!
-	write_module('type', 'module type\npub fn value() string { return "keyword" }\n')!
-	write_file(os.join_path(tfolder, 'app', 'main.v'), 'module main\nimport type as tp\nfn main() { println(tp.value()) }\n')!
-	checked := os.exec([@VEXE, '-check', '.'])
-	assert checked.exit_code == 0, checked.output
-	res := mod_why('type')
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space().split_into_lines() == ['app', 'type'], res.output
-}
-
-fn test_v_mod_why_reads_keyword_submodule_imports() {
-	prepare_fixture()!
-	write_module('pkg', 'module pkg\n')!
-	write_file(os.join_path(tfolder, 'pkg', 'type', 'type.v'), 'module type\npub fn value() string { return "keyword" }\n')!
-	write_file(os.join_path(tfolder, 'app', 'main.v'), 'module main\nimport pkg.type as tp\nfn main() { println(tp.value()) }\n')!
-	checked := os.exec([@VEXE, '-check', '.'])
-	assert checked.exit_code == 0, checked.output
-	res := mod_why('pkg.type')
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space().split_into_lines() == ['app', 'pkg.type'], res.output
-}
-
 fn test_v_mod_why_ignores_fields_named_import() {
-	for declaration in ['struct Example { import string }', 'struct Example {\n\timport string\n}'] {
-		prepare_fixture()!
-		write_module('string', 'module string\npub fn value() int { return 1 }\n')!
-		write_file(os.join_path(tfolder, 'app', 'main.v'), "module main\n${declaration}\nfn main() { println(Example{ import: 'value' }) }\n")!
-		checked := os.exec([@VEXE, '-check', '.'])
-		assert checked.exit_code == 0, checked.output
-		res := mod_why('string')
-		assert res.exit_code == 0, res.output
-		assert res.output.trim_space() == '(main module does not need module `string`)', res.output
-	}
+	prepare_fixture()!
+	write_module('string', 'module string\npub fn value() int { return 1 }\n')!
+	write_file(os.join_path(tfolder, 'app', 'main.v'), "module main
+struct InlineExample { import string }
+struct MultilineExample {
+	import string
+}
+fn main() {
+	println(InlineExample{ import: 'value' })
+	println(MultilineExample{ import: 'value' })
+}
+")!
+	checked := os.exec([@VEXE, '-check', '.'])
+	assert checked.exit_code == 0, checked.output
+	res := mod_why('string')
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '(main module does not need module `string`)', res.output
 }
 
 fn test_v_mod_why_preserves_imports_in_comptime_declaration_branches() {
