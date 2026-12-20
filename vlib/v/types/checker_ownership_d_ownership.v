@@ -6174,26 +6174,23 @@ fn (tc &TypeChecker) ownership_autofree_copies_string_parameter(id flat.NodeId, 
 }
 
 // ownership_autofree_returns_value_param_copy_in_body is the aggregate counterpart of
-// ownership_autofree_returns_string_param_copy_in_body: a function that returns a by-value
-// parameter also returns the caller's storage, while the caller keeps owning its argument
-// and the result. The returned value needs an independent copy for every destructible type,
-// not only strings.
+// ownership_autofree_returns_string_param_copy_in_body for fn literals and lambdas: a
+// literal that returns its by-value parameter also returns storage that its caller (for
+// example `array.map`, which passes borrowed elements) keeps owning, so the returned
+// value needs an independent copy. A named function keeps the caller-side handling of
+// returned parameters, which moves a fresh argument into the result without a copy.
 fn (tc &TypeChecker) ownership_autofree_returns_value_param_copy_in_body(id flat.NodeId, typ Type) bool {
 	if !tc.autofree_mode || unalias_type(typ) is String
 		|| !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}
-	if return_type := tc.fn_ret_types[tc.ownership.cur_fn] {
-		if !semantic_types_equal(typ, return_type) {
-			return false
-		}
-	} else if _ := tc.ownership_fn_literal_node(tc.ownership.cur_fn) {
-		// A fn literal has no fn_ret_types entry under its ownership name. A direct
-		// by-value read of its parameter is the value it returns, converted to the
-		// declared return type by the ordinary rules.
-	} else {
+	if _ := tc.fn_ret_types[tc.ownership.cur_fn] {
 		return false
 	}
+	// A fn literal has no fn_ret_types entry under its ownership name. A direct
+	// by-value read of its parameter is the value it returns, converted to the
+	// declared return type by the ordinary rules.
+	_ := tc.ownership_fn_literal_node(tc.ownership.cur_fn) or { return false }
 	return tc.ownership_autofree_copies_value_parameter(id, typ)
 }
 

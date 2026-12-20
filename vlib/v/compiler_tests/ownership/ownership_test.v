@@ -3042,6 +3042,33 @@ fn test_autofree_struct_container_reads_run_cleanly() {
 	assert mapped.exit_code == 0, mapped.output
 }
 
+// A named function that returns its by-value aggregate parameter moves a fresh
+// argument into the result (no extra copy), and still runs cleanly for a named one.
+fn test_autofree_named_fn_returning_struct_param_runs_cleanly() {
+	v_bin := ownership_compiler
+	res := run_autofree_program(v_bin, 'named_identity_struct_param_runs', r"struct Child {
+	s string
+}
+
+fn make(v string) Child {
+	return Child{v.repeat(100)}
+}
+
+fn identity(c Child) Child {
+	return c
+}
+
+fn main() {
+	a := identity(make('a'))
+	x := make('b')
+	y := identity(x)
+	println(a.s.len + x.s.len + y.s.len)
+}
+")
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '300', res.output
+}
+
 fn test_ownership_projected_pointer_loans_reject_invalid_uses() {
 	source := r'
 struct ProjectionItem {
