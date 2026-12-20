@@ -3471,7 +3471,15 @@ fn (mut t Transformer) refresh_interface_impl_indexes_for_boxed_types() {
 	mut iface_names := boxed_types.keys()
 	iface_names.sort_with_compare(compare_helper_source_types)
 	for iface_name_id in iface_names {
-		old_index := t.interface_impl_indexes[iface_name_id] or { continue }
+		// A specialized generic interface (`Gen[int]`) has no prepared index; start
+		// one from the checker's implementers so its boxed types are recorded too.
+		old_index := t.interface_impl_indexes[iface_name_id] or {
+			syntax := source_type_syntax(iface_name_id)
+			if !syntax.generic_app_valid() || syntax.generic_app_base() !in t.tc.interface_names {
+				continue
+			}
+			t.interface_impl_index_for_transform(iface_name_id)
+		}
 		mut impls := old_index.names.ids.clone()
 		mut seen := map[u32]bool{}
 		for name in impls {
