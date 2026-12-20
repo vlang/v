@@ -7656,3 +7656,127 @@ fn main() {
 		assert run.output.trim_space() == "{'k': [1, 2]}", run.output
 	}
 }
+
+
+const generic_collection_resource = r"
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+"
+
+// A generic specialization must report the same missing-clone diagnostics as a
+// concrete collection method call instead of lowering to an alias, a
+// placeholder or a skipped copy (#35345, #35346).
+fn test_ownership_generic_collection_methods_report_missing_clone() {
+	v_bin := ownership_compiler
+	rejection := '`Resource` requires ownership destruction but has no `clone()` method'
+	fixtures := {
+		'array_clone':   [
+			r"fn clone_generic[T](arr &[]T) []T {
+	return arr.clone()
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = clone_generic[Resource](&a)
+}",
+			'cannot clone array elements: ${rejection}',
+		]
+		'array_reverse': [
+			r"fn reverse_generic[T](arr &[]T) []T {
+	return arr.reverse()
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = reverse_generic[Resource](&a)
+}",
+			'cannot reverse array elements: ${rejection}',
+		]
+		'array_repeat':  [
+			r"fn repeat_generic[T](arr []T) []T {
+	return arr.repeat(2)
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = repeat_generic[Resource](a)
+}",
+			'cannot repeat array elements: ${rejection}',
+		]
+		'array_filter':  [
+			r"fn filter_generic[T](arr []T) []T {
+	return arr.filter(true)
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = filter_generic[Resource](a)
+}",
+			'cannot filter array elements: ${rejection}',
+		]
+		'array_map':     [
+			r"fn map_generic[T](arr []T) []T {
+	return arr.map(it)
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = map_generic[Resource](a)
+}",
+			'cannot clone borrowed array.map result: ${rejection}',
+		]
+		'array_spread':  [
+			r"fn spread_generic[T](arr []T) []T {
+	return [...arr]
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = spread_generic[Resource](a)
+}",
+			'cannot clone array spread elements: ${rejection}',
+		]
+		'map_clone':     [
+			r"fn clone_generic[T](m &map[string]T) map[string]T {
+	return m.clone()
+}
+
+fn main() {
+	m := {'a': Resource{id: 7}}
+	_ = clone_generic[Resource](&m)
+}",
+			'cannot clone map values: ${rejection}',
+		]
+		'map_values':    [
+			r"fn values_generic[T](m &map[string]T) []T {
+	return m.values()
+}
+
+fn main() {
+	m := {'a': Resource{id: 7}}
+	_ = values_generic[Resource](&m)
+}",
+			'cannot return independent map values: ${rejection}',
+		]
+		'map_spread':    [
+			r"fn spread_generic[T](m map[string]T) map[string]T {
+	return map[string]T{...m}
+}
+
+fn main() {
+	m := {'a': Resource{id: 7}}
+	_ = spread_generic[Resource](m)
+}",
+			'cannot clone map spread values: ${rejection}',
+		]
+	}
+	for fixture, data in fixtures {
+		result := run_ownership_check(v_bin, 'generic_collection_${fixture}',
+			generic_collection_resource + data[0])
+		assert result.exit_code != 0, '${fixture}: expected a missing-clone error'
+		assert result.output.contains(data[1]), '${fixture}: ${result.output}'
+	}
+}
