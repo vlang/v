@@ -4611,10 +4611,12 @@ fn main() {
 			"read": counter.read
 		}
 		counter.value++
-		total += callbacks["read"]()
+		// The key exists. Call the stored callback directly without creating an alias.
+		total += unsafe { callbacks["read"]() }
 		assert counter.value == i + 1
 	}
-	assert escaped["read"]() == 78
+	escaped_read := escaped["read"] or { panic("missing escaped callback") }
+	assert escaped_read() == 78
 	println(int_str(total))
 }
 '
@@ -4662,7 +4664,8 @@ fn main() {
 		key := "read"
 		callbacks[key] = counter.read
 		counter.value++
-		total += callbacks["read"]()
+		// The key exists. Call the stored callback directly without creating an alias.
+		total += unsafe { callbacks["read"]() }
 		assert counter.value == i + 1
 	}
 	println(int_str(total))
@@ -4689,7 +4692,8 @@ fn main() {
 		}
 		first.value += 10
 		second.value++
-		total += callbacks["read"]()
+		// The key exists. Call the stored callback directly without creating an alias.
+		total += unsafe { callbacks["read"]() }
 		assert first.value == i + 10
 		assert second.value == i + 1
 	}
@@ -8391,8 +8395,7 @@ fn main() {
 	flag := true
 	selected := make_items().map(match flag {
 		true {
-			mut values := [1]&Item{}
-			values[0] = unsafe { &external }
+			mut values := [unsafe { &external }]!
 			set(mut values, unsafe { &it })
 			values[0]
 		}
@@ -9273,7 +9276,8 @@ fn main() {
 			mut holder := {
 				"box": unsafe { &saved }
 			}
-			holder["box"].value = unsafe { &it }
+			// The key exists. Keep the indexed write so the test tracks its origin.
+			unsafe { holder["box"].value = &it }
 			0
 		}
 		else {
@@ -9316,7 +9320,8 @@ fn main() {
 				"x]": unsafe { &saved }
 			}
 			key := "x]"
-			holder[key].value = unsafe { &it }
+			// The key exists. Keep the indexed write so the test tracks its origin.
+			unsafe { holder[key].value = &it }
 			0
 		}
 		else {
@@ -9355,7 +9360,8 @@ fn main() {
 	}
 	selected := make_items().map(match true {
 		true {
-			mut holder := [1]&PointerBox{}
+			// Initialize the only slot by index before reading it.
+			mut holder := unsafe { [1]&PointerBox{} }
 			holder[0] = unsafe { &saved }
 			index := 0
 			holder[index].value = unsafe { &it }
@@ -9400,7 +9406,8 @@ fn main() {
 	}
 	selected := make_items().map(match true {
 		true {
-			mut holder := [1]&PointerBox{}
+			// Initialize the only slot by index before reading it.
+			mut holder := unsafe { [1]&PointerBox{} }
 			holder[0] = unsafe { &local }
 			index := 0
 			holder[index] = unsafe { &saved }
@@ -10196,8 +10203,7 @@ fn main() {
 	external := Item{
 		text: "external"
 	}
-	mut saved := []&Item{len: 1}
-	saved[0] = unsafe { &external }
+	mut saved := [unsafe { &external }]
 	selected := make_items().map(match true {
 		true {
 			mut alias := unsafe { saved[..] }
