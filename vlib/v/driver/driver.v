@@ -14783,7 +14783,17 @@ pub fn run(args []string) {
 	if prefs.backend_source != '' {
 		// `bin_file` is the requested output. `output_file` has already been
 		// rewritten to a `.c` intermediate for non-C backends.
-		run_inprocess_backend(prefs, bin_file, input_file, backend_explicit)
+		run_path := run_inprocess_backend(prefs, bin_file, input_file, backend_explicit)
+		if should_run {
+			if run_path == '' {
+				eprintln('`-backend-source` did not produce an executable to run')
+				exit(1)
+			}
+			run_result := run_binary(run_path, run_args, remove_binary_after_run)
+			if run_result != 0 {
+				exit(run_result)
+			}
+		}
 		return
 	}
 	if require_allocator && backend != 'c' {

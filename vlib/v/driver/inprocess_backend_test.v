@@ -7,27 +7,8 @@
 module driver
 
 import os
-import time
 import v.cmdexec
 import v.pref
-
-fn inprocess_backend_test_dir() !string {
-	root := os.join_path(os.vtmp_dir(), 'inprocess_backend_test_${os.getpid()}_${time.now().unix_nano()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root)!
-	return root
-}
-
-fn inprocess_backend_demo_dir() string {
-	return os.join_path(@VEXEROOT, 'examples', 'backend', 'inprocess_demo')
-}
-
-fn inprocess_backend_exe_suffix() string {
-	$if windows {
-		return '.exe'
-	}
-	return ''
-}
 
 fn inprocess_backend_args(backend_dir string, output string, source string, extra []string) []string {
 	mut args := ['-backend-source', backend_dir, '-b', 'demo', '-o', output]
@@ -45,12 +26,11 @@ fn test_inprocess_backend_registry() {
 		eprintln('skipping: the V source tree is not available')
 		return
 	}
-	root := inprocess_backend_test_dir()!
+	root := inprocess_backend_test_root('inprocess_backend_test')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	hello := os.join_path(root, 'hello.v')
-	os.write_file(hello, "fn main() {\n\tprintln('hello world')\n}\n")!
+	hello := inprocess_backend_hello_file(root)!
 	backend_dir := inprocess_backend_demo_dir()
 
 	// The backend is compiled on demand and the program it generates runs.
@@ -62,6 +42,11 @@ fn test_inprocess_backend_registry() {
 	first := os.exec([first_output])
 	assert first.exit_code == 0, first.output
 	assert first.output.trim_space() == 'hello from the in-process demo backend', first.output
+
+	// `v run` executes the artifact instead of only building it.
+	run := cmdexec.run(@VEXE, ['-backend-source', backend_dir, '-b', 'demo', 'run', hello])
+	assert run.exit_code == 0, run.output
+	assert run.output.contains('hello from the in-process demo backend'), run.output
 
 	// A target the backend does not support is refused before generation.
 	other_os := if pref.host_target().os == 'windows' { 'linux' } else { 'windows' }

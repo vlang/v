@@ -48,6 +48,9 @@ pub:
 
 // Backend is implemented by an in-process code generator.
 pub interface Backend {
+	// api_version returns the `api_version` this backend was written for.
+	// The driver refuses a backend that does not match the compiler's.
+	api_version() int
 	// name returns the name that `-b` selects, e.g. `demo`.
 	name() string
 	// supports reports whether this backend can generate code for `target`.
@@ -56,19 +59,4 @@ pub interface Backend {
 	// generate produces one artifact. A returned error is reported as a
 	// compilation error that names the backend.
 	generate(ctx &Context) !Artifact
-}
-
-// BackendError is the conventional error a backend returns from `generate`
-// when it wants its own name in the message.
-pub struct BackendError {
-pub:
-	// backend is the name returned by Backend.name.
-	backend string
-	// message describes what failed.
-	message string
-}
-
-// msg formats the error with the backend name.
-pub fn (e BackendError) msg() string {
-	return 'backend `${e.backend}`: ${e.message}'
 }

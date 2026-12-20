@@ -108,11 +108,11 @@ fn launch_inprocess_backend(args []string) {
 		eprintln('cannot read the backend sources in `${source_dir}`: ${err.msg()}')
 		exit(1)
 	}
-	// The build directory is keyed by the backend's location, not its contents:
-	// an edit keeps the same compiler arguments, so V's own module cache can
-	// supply every unchanged module to the rebuild. The content hash is written
-	// into the generated registry, and the tool cache manifest revalidates the
-	// whole source closure, so a stale compiler is never reused.
+	// The build directory is keyed by the backend's location, not its contents,
+	// so V's own module cache can supply every unchanged module to a rebuild.
+	// The content hash goes into the build arguments below: the tool cache keys
+	// on them, so a same-size edit (which mtime and size stamps cannot tell
+	// apart) still selects a fresh compiler.
 	location := sha256.hexhash(os.real_path(source_dir))
 	build_dir := os.join_path(os.vtmp_dir(), 'v_inprocess_backend', location)
 	write_inprocess_backend_registry(source_dir, build_dir, id) or {
@@ -126,8 +126,10 @@ fn launch_inprocess_backend(args []string) {
 	}
 	path_spec := '@vlib|@vmodules|' + search_roots.join('|')
 	// The helper is a single-shot compiler build, so use the same cheap
-	// allocation settings as the other on-demand compilers.
-	build_args := ['-d', inprocess_backend_definition, '-path', path_spec, '-gc', 'none', '-prealloc']
+	// allocation settings as the other on-demand compilers. The source hash is
+	// part of the arguments so the tool cache identity follows the content.
+	build_args := ['-d', inprocess_backend_definition, '-d', 'inprocess_backend_source_id=${id}',
+		'-path', path_spec, '-gc', 'none', '-prealloc']
 	launch_optional_compiler(vexe, vroot, 'v3_backend', 'in-process backend', build_args, args)
 }
 
@@ -136,7 +138,7 @@ fn launch_inprocess_backend(args []string) {
 // what the helper compiler is built from.
 fn inprocess_backend_source_id(dir string) !string {
 	mut files := []string{}
-	inprocess_backend_collect_files(dir, '', mut files)
+	inprocess_backend_collect_files(dir, '', mut files)!
 	files.sort()
 	mut digest := sha256.new()
 	for relative in files {
@@ -149,9 +151,12 @@ fn inprocess_backend_source_id(dir string) !string {
 	return digest.sum([]u8{}).hex()
 }
 
-fn inprocess_backend_collect_files(root string, relative string, mut files []string) {
+// inprocess_backend_collect_files lists the backend sources below `root`. An
+// unreadable directory is an error: its files cannot be hashed, and a partial
+// list would silently hide source changes from the cache identity.
+fn inprocess_backend_collect_files(root string, relative string, mut files []string) ! {
 	dir := if relative == '' { root } else { os.join_path(root, relative) }
-	entries := os.ls(dir) or { return }
+	entries := os.ls(dir)!
 	for entry in entries {
 		if entry.starts_with('.') {
 			continue
@@ -159,7 +164,7 @@ fn inprocess_backend_collect_files(root string, relative string, mut files []str
 		rel := if relative == '' { entry } else { os.join_path(relative, entry) }
 		path := os.join_path(root, rel)
 		if os.is_dir(path) {
-			inprocess_backend_collect_files(root, rel, mut files)
+			inprocess_backend_collect_files(root, rel, mut files)!
 			continue
 		}
 		if os.is_file(path) {
@@ -189,9 +194,9 @@ import v.backend as vbackend
 // source_id identifies the backend sources this compiler was built from.
 pub const source_id = \'${source_id}\'
 
-// new_backend returns the backend compiled in from `-backend-source`.
-pub fn new_backend() vbackend.Backend {
-	return backend.new_backend()
+// registered_backends returns the backends compiled in from `-backend-source`.
+pub fn registered_backends() []vbackend.Backend {
+	return [backend.new_backend()]
 }
 '
 	write_backend_build_file(os.join_path(build_dir, inprocess_backend_registry_module,
@@ -210,5 +215,8 @@ fn write_backend_build_file(path string, content string) ! {
 	os.mkdir_all(os.dir(path))!
 	staged := '${path}.${os.getpid()}.tmp'
 	os.write_file(staged, content)!
-	os.mv(staged, path) or { os.rm(staged) or {} }
+	os.mv(staged, path) or {
+		os.rm(staged) or {}
+		return error('cannot install `${path}`: ${err.msg()}')
+	}
 }
