@@ -3198,22 +3198,17 @@ fn (mut r Lcg) next(n int) int {
 	return int((r.state >> 33) % u64(n))
 }
 
-// clear_keeping_state_dirs removes everything under `dir` but the state
-// directories themselves, which are only emptied: recreating them for every
-// random graph costs more than the graph's own file operations.
-fn clear_keeping_state_dirs(dir string) ! {
-	for entry in os.ls(dir)! {
-		if entry != default_cache_dir {
-			remove(os.join_path(dir, entry))!
-			continue
-		}
-		for kind in os.ls(os.join_path(dir, default_cache_dir))! {
-			kind_dir := os.join_path(dir, default_cache_dir, kind)
-			for name in os.ls(kind_dir)! {
-				os.rm(os.join_path(kind_dir, name))!
-			}
-		}
-	}
+// Format the graph only when a pass fails.
+struct RandomPass {
+	round     int
+	requested string
+	skipping  bool
+	flows     []Flow
+}
+
+fn (pass RandomPass) str() string {
+	graph := pass.flows.map('${it.id} takes ${it.takes} pre ${it.pre} post ${it.post}').join('; ')
+	return 'round ${pass.round}, ${pass.requested} requested, skipping ${pass.skipping}; ${graph}'
 }
 
 // test_random_graphs_run_each_reachable_flow_once runs many random graphs of
@@ -3227,7 +3222,7 @@ fn clear_keeping_state_dirs(dir string) ! {
 // depth first walk. In the others, post hooks may name any flow; see
 // `check_random_pass` for what their order must satisfy.
 fn test_random_graphs_run_each_reachable_flow_once() {
-	dir := sandbox('random_graphs')
+	sandbox('random_graphs')
 	mut r := Lcg{
 		state: 20261104
 	}
@@ -3235,7 +3230,6 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 	// The executable stays the same across graphs. Hash it once for all the fresh contexts.
 	tool_key := new().tool_key
 	for round in 0 .. 1200 {
-		clear_keeping_state_dirs(dir)!
 		forward := round % 2 == 0
 		n := 2 + r.next(7)
 		mut flows := []Flow{}
@@ -3291,18 +3285,36 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 			c.add_flow(f)
 		}
 		requested := 'f${r.next(n)}'
-		graph := flows.map('${it.id} takes ${it.takes} pre ${it.pre} post ${it.post}').join('; ')
+		mut first_run := []string{}
 		for skipping in [false, true] {
-			what := 'round ${round}, ${requested} requested, skipping ${skipping}; ${graph}'
+			pass := RandomPass{
+				round:     round
+				requested: requested
+				skipping:  skipping
+				flows:     flows
+			}
 			trace.ran.clear()
-			c.execute([requested]) or { assert false, '${err.msg()}; ${what}' }
+			c.execute([requested]) or { assert false, '${err.msg()}; ${pass}' }
 			ran := trace.ran
-			check_random_pass(flows, requested, skipping, ran, what)
+			check_random_pass(pass, ran)
+			if !skipping {
+				first_run = ran.clone()
+			}
 			if forward {
 				mut seen := map[string]bool{}
 				mut want := []string{}
 				walk_forward(flows, requested, skipping, mut seen, mut want)
-				assert ran == want, 'ran ${ran}, want ${want}; ${what}'
+				assert ran == want, 'ran ${ran}, want ${want}; ${pass}'
+			}
+		}
+		// The second pass can only revisit flows from the first. Remove their
+		// outputs and hash stamps directly, keeping the state directories.
+		for f in flows {
+			if f.id in first_run {
+				for path in f.gives {
+					os.rm(path)!
+				}
+				os.rm(stamp_path_default(f))!
 			}
 		}
 	}
@@ -3356,7 +3368,10 @@ fn reach(from []string, edges map[string][]string, cut_from string, cut_to strin
 // check_random_pass checks the flows `ran` by a pass of a random graph against
 // what the pass reaches. With `skipping` set, every flow with outputs is
 // skipped: it does not run, and leaves out its optional pre and post hooks.
-fn check_random_pass(flows []Flow, requested string, skipping bool, ran []string, what string) {
+fn check_random_pass(pass RandomPass, ran []string) {
+	flows := pass.flows
+	requested := pass.requested
+	skipping := pass.skipping
 	mut needs := map[string][]string{} // what runs ahead of a flow, whether or not it is skipped
 	mut hooks := map[string][]string{} // the post hooks a flow runs
 	mut edges := map[string][]string{}
@@ -3375,15 +3390,15 @@ fn check_random_pass(flows []Flow, requested string, skipping bool, ran []string
 	reachable := reach([requested], edges, '', '')
 	mut seen := map[string]bool{}
 	for i, id in ran {
-		assert !seen[id], '${id} ran twice in ${ran}; ${what}'
+		assert !seen[id], '${id} ran twice in ${ran}; ${pass}'
 		seen[id] = true
-		assert reachable[id] && !skips[id], '${id} should not have run in ${ran}; ${what}'
+		assert reachable[id] && !skips[id], '${id} should not have run in ${ran}; ${pass}'
 		for dep in needs[id] {
-			assert skips[dep] || dep in ran[..i], '${id} ran before ${dep} in ${ran}; ${what}'
+			assert skips[dep] || dep in ran[..i], '${id} ran before ${dep} in ${ran}; ${pass}'
 		}
 	}
 	for id, _ in reachable {
-		assert skips[id] || seen[id], '${id} never ran in ${ran}; ${what}'
+		assert skips[id] || seen[id], '${id} never ran in ${ran}; ${pass}'
 	}
 	// A post hook `later` of a flow `x`, reached only through `x`, comes after
 	// the post work of each hook `h` before it: the flows its post hooks reach.
@@ -3402,7 +3417,7 @@ fn check_random_pass(flows []Flow, requested string, skipping bool, ran []string
 					continue
 				}
 				for y, _ in work {
-					assert !seen[y] || ran.index(y) < ran.index(later), '${later}, a post hook of ${x}, ran before ${y} from the post work of ${h} in ${ran}; ${what}'
+					assert !seen[y] || ran.index(y) < ran.index(later), '${later}, a post hook of ${x}, ran before ${y} from the post work of ${h} in ${ran}; ${pass}'
 				}
 			}
 		}
