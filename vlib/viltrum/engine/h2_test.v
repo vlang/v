@@ -847,7 +847,7 @@ fn test_held_output_is_bounded() {
 fn test_rapid_reset_ends_the_connection() {
 	// The last round sends six requests and two resets per cancellation limit.
 	mut b := []u8{cap: request_headers_capacity(6 * h2_cancels) + 2 * h2_cancels * (http2.frame_header_len + cancel_payload.len)}
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	mut cl := Client{}
 	mut batch := FrameBatch{}
@@ -902,7 +902,7 @@ fn (mut batch FrameBatch) feed_all(mut w Worker, mut c Conn, b []u8) {
 // The answers to one read go out a batch at a time: wbuf stays small enough to go back
 // to the pool, and the rest of the read waits in rbuf for the next round.
 fn test_one_read_is_answered_a_batch_at_a_time() {
-	mut w := new_worker(h2_router(), Options{
+	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 	}, 0)
 	mut c := open(mut w, [])
@@ -1078,7 +1078,7 @@ fn test_file_answer_streams() {
 	defer {
 		os.rm(h2_file_path) or {}
 	}
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	append_window_update(mut c.rbuf, 0, 1 << 20)
@@ -1226,7 +1226,7 @@ fn test_connection_errors() {
 }
 
 fn test_ping_and_flood() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	payload := literal_bytes('abcdefgh')
 	ping := frame(http2.frame_ping, 0, 0, payload)
@@ -1329,7 +1329,7 @@ fn test_deferred_follows_window() {
 // A stream the client resets while it waits drops its response: the timer finds
 // nothing to answer, and the slot is free again.
 fn test_deferred_stream_reset() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/defer')
@@ -1347,7 +1347,7 @@ fn test_deferred_stream_reset() {
 // Resetting a stream that waits does not hand its slot to the next request: the
 // timer (or fetch) it started is still out, and counts until it is due.
 fn test_reset_streams_keep_counting_until_due() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	// 150 cancels and refusals in all: under h2_cancels, so the connection stays
@@ -1468,7 +1468,7 @@ fn test_h2_allocates_nothing() {
 
 // and a deferred response: parked on its stream, answered when its timer is due
 fn test_h2_deferred_allocates_nothing() {
-	mut w := new_worker(h2_router(), Options{}, 0)
+	mut w := new_worker(shared_h2_router, Options{}, 0)
 	mut c := open(mut w, [])
 	reqs := requests('/defer', false)
 	mut before := u64(0)
@@ -1846,7 +1846,7 @@ fn test_h2_stream_allocates_nothing() {
 // windows they started with, hold more than max_body_bytes between them: a client
 // cannot park 128 bodies of 64 KiB on one connection.
 fn test_bodies_at_once_are_bounded() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	fit := int(c.h2.budget / c.h2.stream_win) // 16 at the defaults
@@ -1874,7 +1874,7 @@ fn test_bodies_at_once_are_bounded() {
 // budget: a gRPC client opens 100 streams, each with its 9-byte message to come, and
 // every one is served. DATA past the content-length resets the stream when it comes.
 fn test_small_bodies_at_once_are_served() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	n := 100
@@ -1916,7 +1916,7 @@ fn test_flood_counts_every_idle_frame() {
 	}
 	// A priority flood can trigger h2_cancels + 1 resets followed by GOAWAY.
 	mut batch := FrameBatch{ frames: []Frame{cap: h2_cancels + 2} }
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	mut cl := Client{}
 	mut responses := map[u32]Response{}
