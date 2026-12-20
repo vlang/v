@@ -12,6 +12,8 @@
 //   v mcp serve --http 127.0.0.1:0  serve over Streamable HTTP
 //   v mcp serve --root DIR          resolve relative paths against DIR
 //   v mcp serve --read-only         register no tool that writes a file
+//   v mcp serve --resource SPEC     expose only the matching built-in resources
+//   v mcp serve --docs SPEC         expose workspace documents as resources
 //   v mcp serve --instructions      print the model instructions and exit
 //   v mcp tools                     list the tools this server exposes
 module main
@@ -49,6 +51,14 @@ const usage = 'Usage: v mcp serve [options]\n' +
 	'                   preferred revision: 2026-07-28 or 2025-11-25 (default)\n' +
 	'  --read-only      register no tool that writes a file\n' +
 	'  --compact        expose only v_check and v_stdlib_doc\n' +
+	'  --resource <spec>\n' +
+	'                   expose only the built-in resources matching <spec>, a URI\n' +
+	'                   glob (repeatable). A bare name means v://help/<name>;\n' +
+	'                   `all` and `none` select everything or nothing. Default:\n' +
+	'                   v://version, v://help/*, v://docs/language\n' +
+	'  --no-resources   expose no document resources (same as --resource none)\n' +
+	'  --docs <spec>    expose workspace documents matching <spec>, a file,\n' +
+	'                   directory or glob relative to the root (repeatable)\n' +
 	'  --instructions   print the model instructions and exit\n' +
 	'  -h, --help       show this help and exit\n' +
 	'\n' +
@@ -114,6 +124,9 @@ fn serve(args []string) {
 	mut compact := false
 	mut show_instructions := false
 	mut protocol_version := ''
+	mut resource_values := []string{}
+	mut doc_values := []string{}
+	mut no_resources := false
 	mut i := 0
 	for i < args.len {
 		match args[i] {
@@ -148,6 +161,23 @@ fn serve(args []string) {
 			'--compact' {
 				compact = true
 			}
+			'--resource' {
+				i++
+				if i >= args.len {
+					fail('--resource needs a URI pattern')
+				}
+				resource_values << args[i]
+			}
+			'--no-resources' {
+				no_resources = true
+			}
+			'--docs' {
+				i++
+				if i >= args.len {
+					fail('--docs needs a path or glob')
+				}
+				doc_values << args[i]
+			}
 			'--instructions' {
 				show_instructions = true
 			}
@@ -168,7 +198,10 @@ fn serve(args []string) {
 	}
 	mut server := mcp.new_server(server_config(ws, protocol_version))
 	register_all(mut server, ws) or { fail(err.msg()) }
-	register_resources(mut server, ws) or { fail(err.msg()) }
+	selection := parse_resource_selection(resource_values, doc_values, no_resources) or {
+		fail(err.msg())
+	}
+	register_selected_resources(mut server, ws, selection) or { fail(err.msg()) }
 	if http_addr != '' {
 		eprintln('v mcp serving on http://${http_addr}/mcp')
 		server.serve_http(http_addr) or { fail(err.msg()) }
