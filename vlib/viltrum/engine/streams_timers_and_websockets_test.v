@@ -779,17 +779,21 @@ fn test_bind_execute_sync() {
 	x.bind_int(7)
 	x.bind_null()
 	x.bind_str('ab')
-	mut b := []u8{}
-	pg_put_query(mut b, &x, 12)
 	// Bind: portal "", statement "v12", no formats, 3 parameters, no result formats
-	mut want := [u8(`B`), 0, 0, 0, 30, 0, `v`, `1`, `2`, 0, 0, 0, 0, 3]
-	want << [u8(0), 0, 0, 1, `7`]
-	want << [u8(0xff), 0xff, 0xff, 0xff]
-	want << [u8(0), 0, 0, 2, `a`, `b`]
-	want << [u8(0), 0]
-	// Execute: portal "", every row; Sync
-	want << [u8(`E`), 0, 0, 0, 9, 0, 0, 0, 0, 0]
-	want << [u8(`S`), 0, 0, 0, 4]
+	// vfmt off
+	want := [
+		u8(`B`), 0, 0, 0, 30, 0, `v`, `1`, `2`, 0, 0, 0, 0, 3,
+		0, 0, 0, 1, `7`,
+		0xff, 0xff, 0xff, 0xff,
+		0, 0, 0, 2, `a`, `b`,
+		0, 0,
+		// Execute: portal "", every row; Sync
+		`E`, 0, 0, 0, 9, 0, 0, 0, 0, 0,
+		`S`, 0, 0, 0, 4,
+	]
+	// vfmt on
+	mut b := []u8{cap: want.len}
+	pg_put_query(mut b, &x, 12)
 	assert b == want
 }
 
@@ -797,10 +801,11 @@ fn test_startup_message() {
 	spec := new_postgres('postgres://bench:pw@127.0.0.1:5433/hello', PgOptions{}) or { panic(err) }
 	assert spec.user == 'bench' && spec.password == 'pw' && spec.database == 'hello'
 	assert spec.addr.port() or { 0 } == 5433
-	mut b := []u8{}
+	want := 'user\0bench\0database\0hello\0client_encoding\0UTF8\0\0'
+	mut b := []u8{cap: 8 + want.len}
 	pg_put_startup(mut b, &spec)
 	assert http1.pg_be32(b, 0) == b.len && http1.pg_be32(b, 4) == 196608
-	assert b[8..].bytestr() == 'user\0bench\0database\0hello\0client_encoding\0UTF8\0\0'
+	assert b[8..].bytestr() == want
 	// the database defaults to the user's name
 	spec2 := new_postgres('postgresql://ann@localhost', PgOptions{}) or { panic(err) }
 	assert spec2.database == 'ann' && spec2.addr.port() or { 0 } == 5432
@@ -853,10 +858,10 @@ fn test_md5_password() {
 	mut peer := PgPeer{}
 	assert !(peer.login(mut p, `R`, [u8(0), 0, 0, 5, `s`, `a`, `l`, `t`]) or { panic(err) })
 	// md5(md5("pwbench") + "salt"), as Postgres computes it
-	assert peer.wbuf[0] == `p` && peer.wbuf[5..8].bytestr() == 'md5' && peer.wbuf.len == 5 + 35 + 1
+	assert peer.wbuf.len == 5 + 35 + 1 && peer.wbuf[0] == `p`
+		&& peer.wbuf[5] == `m` && peer.wbuf[6] == `d` && peer.wbuf[7] == `5`
 	assert peer.login(mut p, `Z`, [u8(`I`)]) or { panic(err) }
-	mut e := 'Mno such user'.bytes()
-	e << [u8(0), 0]
+	e := 'Mno such user\0\0'.bytes()
 	if _ := peer.login(mut p, `E`, e) {
 		assert false
 	}
