@@ -49,10 +49,14 @@ fn cmap_test_put_u32(mut out []u8, v u32) {
 // computing each record's offset from the start of the table the way the
 // format expects.
 fn cmap_test_table(entries []CmapTestEntry) []u8 {
-	mut out := []u8{}
+	mut off := 4 + entries.len * 8
+	mut size := off
+	for e in entries {
+		size += e.sub.len
+	}
+	mut out := []u8{cap: size}
 	cmap_test_put_u16(mut out, 0)
 	cmap_test_put_u16(mut out, u16(entries.len))
-	mut off := 4 + entries.len * 8
 	for e in entries {
 		cmap_test_put_u16(mut out, e.platform)
 		cmap_test_put_u16(mut out, e.encoding)
@@ -69,8 +73,8 @@ fn cmap_test_table(entries []CmapTestEntry) []u8 {
 // (idRangeOffset path), 0x50..0x51 through idDelta, and the 0xFFFF terminator.
 fn cmap_test_format4() []u8 {
 	seg_count := 3
-	mut s := []u8{}
 	length := 14 + seg_count * 8 + 2 + 2 * 2
+	mut s := []u8{cap: length}
 	cmap_test_put_u16(mut s, 4)
 	cmap_test_put_u16(mut s, u16(length))
 	cmap_test_put_u16(mut s, 0) // language
@@ -78,11 +82,11 @@ fn cmap_test_format4() []u8 {
 	cmap_test_put_u16(mut s, 4) // searchRange, not read back
 	cmap_test_put_u16(mut s, 1) // entrySelector
 	cmap_test_put_u16(mut s, 0) // rangeShift
-	for end in [u16(0x42), u16(0x51), u16(0xffff)] {
+	for end in [u16(0x42), u16(0x51), u16(0xffff)]! {
 		cmap_test_put_u16(mut s, end)
 	}
 	cmap_test_put_u16(mut s, 0) // reservedPad
-	for start in [u16(0x41), u16(0x50), u16(0xffff)] {
+	for start in [u16(0x41), u16(0x50), u16(0xffff)]! {
 		cmap_test_put_u16(mut s, start)
 	}
 	cmap_test_put_u16(mut s, 0) // idDelta: identity for the glyphIdArray segment
@@ -97,23 +101,25 @@ fn cmap_test_format4() []u8 {
 }
 
 fn cmap_test_format6() []u8 {
-	mut s := []u8{}
+	length := 10 + 2 * 3
+	mut s := []u8{cap: length}
 	cmap_test_put_u16(mut s, 6)
-	cmap_test_put_u16(mut s, u16(10 + 2 * 3))
+	cmap_test_put_u16(mut s, u16(length))
 	cmap_test_put_u16(mut s, 0) // language
 	cmap_test_put_u16(mut s, 65) // firstCode
 	cmap_test_put_u16(mut s, 3) // entryCount
-	for gid in [u16(7), u16(8), u16(9)] {
+	for gid in [u16(7), u16(8), u16(9)]! {
 		cmap_test_put_u16(mut s, gid)
 	}
 	return s
 }
 
 fn cmap_test_format12() []u8 {
-	mut s := []u8{}
+	length := 16 + 2 * 12
+	mut s := []u8{cap: length}
 	cmap_test_put_u16(mut s, 12)
 	cmap_test_put_u16(mut s, 0) // reserved
-	cmap_test_put_u32(mut s, u32(16 + 2 * 12))
+	cmap_test_put_u32(mut s, u32(length))
 	cmap_test_put_u32(mut s, 0) // language
 	cmap_test_put_u32(mut s, 2) // numGroups
 	// 0x41..0x43 maps to 10, 11, 12.
@@ -135,9 +141,10 @@ fn cmap_test_format14() []u8 {
 	def_len := 4 + 4
 	nodef_off := def_off + def_len
 	nodef_len := 4 + 2 * 5
-	mut s := []u8{}
+	length := nodef_off + nodef_len
+	mut s := []u8{cap: length}
 	cmap_test_put_u16(mut s, 14)
-	cmap_test_put_u32(mut s, u32(nodef_off + nodef_len)) // length
+	cmap_test_put_u32(mut s, u32(length))
 	cmap_test_put_u32(mut s, 0) // language
 	// one record: selector, default-table offset, non-default-table offset
 	cmap_test_put_u24(mut s, 0xfe0f)
@@ -208,7 +215,7 @@ fn test_raw_cmap_formats_lists_every_subtable() {
 fn test_cmap_table_with_bad_records_is_dropped() {
 	assert parse_cmap([]u8{}).len == 0
 	// One record whose subtable offset is past the end of the table.
-	mut bad := []u8{}
+	mut bad := []u8{cap: 12}
 	cmap_test_put_u16(mut bad, 0)
 	cmap_test_put_u16(mut bad, 1)
 	cmap_test_put_u16(mut bad, 3)
@@ -216,7 +223,7 @@ fn test_cmap_table_with_bad_records_is_dropped() {
 	cmap_test_put_u32(mut bad, 1000)
 	assert parse_cmap(bad).len == 0
 	// A subtable of an unreadable format carries nothing useful and is dropped.
-	mut unknown := []u8{}
+	mut unknown := []u8{cap: 4}
 	cmap_test_put_u16(mut unknown, 99)
 	cmap_test_put_u16(mut unknown, 0)
 	table := cmap_test_table([CmapTestEntry{ platform: 3, encoding: 1, sub: unknown }])

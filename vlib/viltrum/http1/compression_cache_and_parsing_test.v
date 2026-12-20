@@ -2,25 +2,26 @@ module http1
 
 import compress.gzip as vgzip
 import os
-import time
 import strings
 
-// again readies c, which keeps its file cache, for the next request raw.
-fn again(mut c Ctx, raw string) {
-	buf := raw.bytes()
-	mut f := Frame{}
-	n := frame(buf, mut f, Limits{}) or { panic(err) }
-	unsafe {
-		c.out.len = 0
-	}
-	parse_head(buf, f.head_end, mut c.head) or { panic(err) }
-	c.begin(view(buf, 0, n))
+struct CacheRequest {
+	rel string
+	raw string
 }
 
-// static_get borrows the response until the next request on c.
-fn static_get(mut c Ctx, dir string, rel string, extra string) string {
-	again(mut c, 'GET /${rel} HTTP/1.1\r\nHost: x\r\n${extra}\r\n')
-	c.static_file(dir, rel, precompressed: true)
+fn cache_request(rel string, extra string) CacheRequest {
+	return CacheRequest{rel, 'GET /${rel} HTTP/1.1\r\nHost: x\r\n${extra}\r\n'}
+}
+
+// static_get parses the request afresh and borrows the response until the next request.
+fn static_get(mut c Ctx, dir string, req CacheRequest) string {
+	buf := request_bytes(req.raw)
+	mut f := Frame{}
+	n := frame(buf, mut f, Limits{}) or { panic(err) }
+	c.out.clear()
+	parse_head(buf, f.head_end, mut c.head) or { panic(err) }
+	c.begin(view(buf, 0, n))
+	c.static_file(dir, req.rel, precompressed: true)
 	return str_view(c.out, 0, c.out.len)
 }
 
@@ -31,6 +32,12 @@ fn cache_dir(name string) string {
 	return dir
 }
 
+// Set whole-second timestamps explicitly so rewrites work even on coarse filesystems.
+fn write_cache_file(path string, data string, stamp i64) {
+	os.write_file(path, data) or { panic(err) }
+	os.utime(path, stamp, stamp) or { panic(err) }
+}
+
 // Cached copies follow the disk: a rewrite of the same size, a file replaced by
 // another with the same size and mtime, a deleted file, a replaced .br copy.
 fn test_cache_follows_the_disk() {
@@ -39,38 +46,42 @@ fn test_cache_follows_the_disk() {
 		os.rmdir_all(dir) or {}
 	}
 	p := os.join_path(dir, 'a.txt')
-	os.write_file(p, 'aaaa') or { panic(err) }
+	br := p + '.br'
+	plain := cache_request('a.txt', '')
+	ranged := cache_request('a.txt', 'Range: bytes=1-2\r\n')
+	compressed := cache_request('a.txt', 'Accept-Encoding: br\r\n')
+	initial := i64(1_700_000_000)
+	updated := initial + 2
+	write_cache_file(p, 'aaaa', initial)
 	mut c := Ctx.new()
 	c.send_date = false
 	c.out = []u8{cap: 4096}
-	assert static_get(mut c, dir, 'a.txt', '').ends_with('\r\n\r\naaaa')
-	assert static_get(mut c, dir, 'a.txt', '').ends_with('\r\n\r\naaaa')
-	assert static_get(mut c, dir, 'a.txt', 'Range: bytes=1-2\r\n').ends_with('\r\n\r\naa')
+	assert static_get(mut c, dir, plain).ends_with('\r\n\r\naaaa')
+	assert static_get(mut c, dir, plain).ends_with('\r\n\r\naaaa')
+	assert static_get(mut c, dir, ranged).ends_with('\r\n\r\naa')
 	$if !windows {
 		assert c.fcache.len == 1
 	}
-	time.sleep(20 * time.millisecond) // past the filesystem's timestamp granularity
-	os.write_file(p, 'bbbb') or { panic(err) }
-	assert static_get(mut c, dir, 'a.txt', '').ends_with('\r\n\r\nbbbb')
+	write_cache_file(p, 'bbbb', updated)
+	assert static_get(mut c, dir, plain).ends_with('\r\n\r\nbbbb')
 	// another inode, with the old size and mtime
-	attr := os.stat(p) or { panic(err) }
 	tmp := os.join_path(dir, 'a.tmp')
-	os.write_file(tmp, 'cccc') or { panic(err) }
-	os.utime(tmp, int(attr.atime), int(attr.mtime)) or { panic(err) }
+	write_cache_file(tmp, 'cccc', updated)
 	os.mv(tmp, p) or { panic(err) }
-	assert static_get(mut c, dir, 'a.txt', '').ends_with('\r\n\r\ncccc')
+	assert static_get(mut c, dir, plain).ends_with('\r\n\r\ncccc')
 	// a .br copy, served from the cache and replaced like the file
-	os.write_file(p + '.br', 'BR-1') or { panic(err) }
-	assert static_get(mut c, dir, 'a.txt', 'Accept-Encoding: br\r\n').ends_with('\r\n\r\nBR-1')
-	assert static_get(mut c, dir, 'a.txt', 'Accept-Encoding: br\r\n').ends_with('\r\n\r\nBR-1')
-	time.sleep(20 * time.millisecond)
-	os.write_file(p + '.br', 'BR-2') or { panic(err) }
-	assert static_get(mut c, dir, 'a.txt', 'Accept-Encoding: br\r\n').ends_with('\r\n\r\nBR-2')
-	os.rm(p + '.br') or { panic(err) }
-	assert static_get(mut c, dir, 'a.txt', 'Accept-Encoding: br\r\n').ends_with('\r\n\r\ncccc')
+	write_cache_file(br, 'BR-1', initial)
+	assert static_get(mut c, dir, compressed).ends_with('\r\n\r\nBR-1')
+	assert static_get(mut c, dir, compressed).ends_with('\r\n\r\nBR-1')
+	write_cache_file(br, 'BR-2', updated)
+	assert static_get(mut c, dir, compressed).ends_with('\r\n\r\nBR-2')
+	os.rm(br) or { panic(err) }
+	assert static_get(mut c, dir, compressed).ends_with('\r\n\r\ncccc')
 	os.rm(p) or { panic(err) }
-	assert static_get(mut c, dir, 'a.txt', '').starts_with('HTTP/1.1 404 ')
+	assert static_get(mut c, dir, plain).starts_with('HTTP/1.1 404 ')
 }
+
+const budget_file_count = file_cache_max / file_inline_max + 3
 
 // Past file_cache_max, files are still served, from disk.
 fn test_cache_stays_within_its_budget() {
@@ -78,19 +89,19 @@ fn test_cache_stays_within_its_budget() {
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	n := file_cache_max / file_inline_max + 3
-	for i in 0 .. n {
-		os.write_file(os.join_path(dir, '${i}.bin'), '${i % 10}'.repeat(file_inline_max)) or {
-			panic(err)
-		}
+	requests := [budget_file_count]CacheRequest{init: cache_request('${index}.bin', '')}
+	contents := [10]string{init: strings.repeat(u8(`0` + index), file_inline_max)}
+	suffixes := [10]string{init: '${index}'.repeat(64)}
+	for i, req in requests {
+		os.write_file(os.join_path(dir, req.rel), contents[i % 10]) or { panic(err) }
 	}
 	mut c := Ctx.new()
 	c.send_date = false
 	c.out = []u8{cap: file_inline_max + 4096}
 	for _ in 0 .. 2 {
-		for i in 0 .. n {
-			r := static_get(mut c, dir, '${i}.bin', '')
-			assert r.starts_with('HTTP/1.1 200 ') && r.ends_with('${i % 10}'.repeat(64)), '${i}'
+		for i, req in requests {
+			r := static_get(mut c, dir, req)
+			assert r.starts_with('HTTP/1.1 200 ') && r.ends_with(suffixes[i % 10]), '${i}'
 		}
 	}
 	assert c.fcache_bytes <= file_cache_max
@@ -99,35 +110,40 @@ fn test_cache_stays_within_its_budget() {
 	}
 }
 
+struct RangeCase {
+	header string
+	start  i64
+	end    i64
+}
+
+const range_cases = [
+	RangeCase{'bytes=0-0', 0, 0},
+	RangeCase{'bytes=0-99', 0, 99},
+	RangeCase{'bytes=10-', 10, 99},
+	RangeCase{'bytes=90-500', 90, 99},
+	RangeCase{'bytes=-10', 90, 99},
+	RangeCase{'bytes=-1000', 0, 99},
+	RangeCase{'Bytes=1-2', 1, 2},
+	RangeCase{' bytes=1-2 ', 1, 2},
+	RangeCase{'bytes=100-', range_unsatisfiable, range_unsatisfiable},
+	RangeCase{'bytes=-0', range_unsatisfiable, range_ignore},
+	RangeCase{'bytes=5-4', range_ignore, range_ignore},
+	RangeCase{'bytes=1-2,4-5', range_ignore, range_ignore},
+	RangeCase{'bytes=-', range_ignore, range_ignore},
+	RangeCase{'bytes=a-b', range_ignore, range_ignore},
+	RangeCase{'bytes 1-2', range_ignore, range_ignore},
+	RangeCase{'lines=1-2', range_ignore, range_ignore},
+	RangeCase{'bytes=1 -2', range_ignore, range_ignore},
+	RangeCase{'bytes=99999999999999999999999-', range_unsatisfiable, range_unsatisfiable},
+]!
+
 fn test_parse_range() {
-	cases := {
-		'bytes=0-0':                      [i64(0), 0]
-		'bytes=0-99':                     [i64(0), 99]
-		'bytes=10-':                      [i64(10), 99]
-		'bytes=90-500':                   [i64(90), 99]
-		'bytes=-10':                      [i64(90), 99]
-		'bytes=-1000':                    [i64(0), 99]
-		'Bytes=1-2':                      [i64(1), 2]
-		' bytes=1-2 ':                    [i64(1), 2]
-		'bytes=100-':                     [range_unsatisfiable, range_unsatisfiable]
-		'bytes=-0':                       [range_unsatisfiable, range_ignore]
-		'bytes=5-4':                      [range_ignore, range_ignore]
-		'bytes=1-2,4-5':                  [range_ignore, range_ignore]
-		'bytes=-':                        [range_ignore, range_ignore]
-		'bytes=a-b':                      [range_ignore, range_ignore]
-		'bytes 1-2':                      [range_ignore, range_ignore]
-		'lines=1-2':                      [range_ignore, range_ignore]
-		'bytes=1 -2':                     [range_ignore, range_ignore]
-		'bytes=99999999999999999999999-': [range_unsatisfiable, range_unsatisfiable]
-	}
-	for v, want in cases {
-		s, e := parse_range(v, 100)
-		if want[0] == range_unsatisfiable {
-			assert s == range_unsatisfiable, v
-		} else if want[0] == range_ignore {
-			assert s == range_ignore, v
+	for tc in range_cases {
+		start, end := parse_range(tc.header, 100)
+		if tc.start == range_unsatisfiable || tc.start == range_ignore {
+			assert start == tc.start, tc.header
 		} else {
-			assert s == want[0] && e == want[1], v
+			assert start == tc.start && end == tc.end, tc.header
 		}
 	}
 }
@@ -189,17 +205,27 @@ fn rand_bytes(n int, k int, seed u32) []u8 {
 
 fn fill_rand_bytes(mut out []u8, n int, k int, seed u32) {
 	mut x := seed
-	for i in 0 .. n {
+	// Most fixture alphabets are powers of two. Keep the modulo path for the rest.
+	mask := u32(k - 1)
+	if u32(k) & mask == 0 {
+		for mut byte in out[..n] {
+			x = x * 1664525 + 1013904223
+			byte = u8((x >> 16) & mask)
+		}
+		return
+	}
+	for mut byte in out[..n] {
 		x = x * 1664525 + 1013904223
-		out[i] = u8((x >> 16) % u32(k))
+		byte = u8((x >> 16) % u32(k))
 	}
 }
 
-fn round_trip(mut d Deflater, src []u8, label string) {
+fn round_trip(mut d Deflater, src []u8, label string) int {
 	packed := d.gzip(src) or { panic(err) }
 	assert packed.len <= 10 + src.len + 5 * (src.len / max_chunk + 1) + 8, label
 	back := vgzip.decompress(packed) or { panic('${label}: ${err}') }
 	assert back == src, label
+	return packed.len
 }
 
 // match_len against a byte-by-byte count: a difference at every offset across the
@@ -209,7 +235,7 @@ fn test_match_len() {
 	mut other := base.clone()
 	for diff in 4 .. 41 {
 		other[diff] ^= 0x5a
-		for lim in [diff, diff + 1, 40, 41, 64] {
+		for lim in [diff, diff + 1, 40, 41, 64]! {
 			mut want := 4
 			for want < lim && base[want] == other[want] {
 				want++
@@ -222,39 +248,45 @@ fn test_match_len() {
 	assert match_len(&u8(same.data), &u8(same.data), 258) == 258
 }
 
-const test_deflate_lengths = [3, 4, 5, 257, 258, 259, 260, 1000, 70000]!
+const longest_test_run = 70000
+const test_deflate_lengths = [3, 4, 5, 257, 258, 259, 260, 1000, longest_test_run]!
 
 fn test_round_trips_edge_shapes() {
 	mut d := new_deflater()
 	round_trip(mut d, []u8{}, 'empty')
 	round_trip(mut d, [u8(7)], 'one byte')
+	run := request_bytes('a'.repeat(longest_test_run))
 	for n in test_deflate_lengths {
-		round_trip(mut d, []u8{len: n, init: `a`}, 'run ${n}')
+		round_trip(mut d, view(run, 0, n), 'run ${n}')
 	}
-	round_trip(mut d, 'abcabcabcabcabcabcabcabcabcabcabcabcabcabcabc'.bytes(), 'period 3')
-	round_trip(mut d, '{"a":1}'.bytes().repeat(5000), 'json repeat')
+	round_trip(mut d, request_bytes('abcabcabcabcabcabcabcabcabcabcabcabcabcabcabc'), 'period 3')
+	round_trip(mut d, request_bytes('{"a":1}'.repeat(5000)), 'json repeat')
 }
 
 fn test_round_trips_across_chunks() {
 	mut d := new_deflater()
 	mut src := []u8{len: 200000}
-	for n in [max_chunk - 1, max_chunk, max_chunk + 1, 2 * max_chunk + 7, src.len] {
+	for n in [max_chunk - 1, max_chunk, max_chunk + 1, 2 * max_chunk + 7, src.len]! {
 		fill_rand_bytes(mut src, n, 256, u32(n))
-		round_trip(mut d, src[..n], 'random ${n}')
-		fill_rand_bytes(mut src, n, 4, u32(n))
-		round_trip(mut d, src[..n], 'alphabet 4, ${n}')
+		mut block := view(src, 0, n)
+		round_trip(mut d, block, 'random ${n}')
+		// The same seed modulo four gives the low two bits of each byte.
+		for mut byte in block {
+			byte &= 3
+		}
+		round_trip(mut d, block, 'alphabet 4, ${n}')
 	}
 }
 
 fn test_round_trips_mixed() {
 	mut d := new_deflater()
-	alphabets := [2, 3, 16, 64, 256]
+	alphabets := [2, 3, 16, 64, 256]!
 	mut src := []u8{len: 20000}
 	for seed in 0 .. 200 {
 		n := int((u32(seed) * 2654435761) % u32(src.len))
 		k := alphabets[seed % alphabets.len]
 		fill_rand_bytes(mut src, n, k, u32(seed))
-		round_trip(mut d, src[..n], 'seed ${seed}')
+		round_trip(mut d, view(src, 0, n), 'seed ${seed}')
 	}
 }
 
@@ -271,9 +303,8 @@ fn test_round_trips_json_pages() {
 	page.write_string('],"count":50}')
 	// The finished builder transfers its buffer to src and is never used again.
 	src := unsafe { page.reuse_as_plain_u8_array() }
-	round_trip(mut d, src, 'json page')
-	packed := d.gzip(src)!
-	assert packed.len * 4 < src.len // compresses like JSON should
+	packed_len := round_trip(mut d, src, 'json page')
+	assert packed_len * 4 < src.len // compresses like JSON should
 }
 
 fn test_crc32() {
@@ -308,12 +339,13 @@ const test_crc_offsets = [0, 1, 7, 15]!
 // has it; every length and alignment around the block sizes must agree with the
 // plain table method.
 fn test_crc32_matches_the_table_method_at_every_length() {
-	src := rand_bytes(4096 + 64, 256, 77)
+	lengths := 1100
+	src := rand_bytes(lengths + test_crc_offsets.last(), 256, 77)
 	for off in test_crc_offsets {
-		suffix := src[off..]
+		suffix := view(src, off, lengths)
 		// Extend the reference CRC by one byte for each successive prefix.
 		mut c := u32(0xffffffff)
-		for n in 0 .. 1100 {
+		for n in 0 .. lengths {
 			if n > 0 {
 				c = crc_table[(c ^ suffix[n - 1]) & 0xff] ^ (c >> 8)
 			}
@@ -358,16 +390,16 @@ fn gz_run(raw string, h Handler) !Ctx {
 fn test_gzip_round_trips() {
 	mut d := new_deflater()
 	for src in ['', 'hello', '{"a":1}'.repeat(5000)] {
-		packed := d.gzip(src.bytes())!
+		packed := d.gzip(request_bytes(src))!
 		back := vgzip.decompress(packed)!
 		assert str_view(back, 0, back.len) == src
 	}
 }
 
 fn test_accepts_gzip() {
-	yes := ['gzip', 'gzip, br', 'br;q=1, gzip;q=0.8', 'GZIP', '*', 'identity, *;q=0.5', 'gzip;q=1.0']
+	yes := ['gzip', 'gzip, br', 'br;q=1, gzip;q=0.8', 'GZIP', '*', 'identity, *;q=0.5', 'gzip;q=1.0']!
 	no := ['', 'br', 'gzip;q=0', 'gzip; q=0.000, *', '*;q=0.5, gzip;q=0', '*;q=0', 'gzipx', 'x-gzip',
-		'gzip;q=0\t, br']
+		'gzip;q=0\t, br']!
 	for v in yes {
 		assert accepts_gzip(v), v
 	}
@@ -464,7 +496,7 @@ fn test_put_spare_full_and_slice() {
 }
 
 fn test_views_share_memory() {
-	buf := 'GET /abc HTTP/1.1'.bytes()
+	buf := request_bytes('GET /abc HTTP/1.1')
 	v := view(buf, 4, 4)
 	assert str_view(v, 0, v.len) == '/abc'
 	assert unsafe { &u8(v.data) } == unsafe { &u8(buf.data) + 4 }
@@ -573,6 +605,8 @@ fn test_form_needs_a_form_content_type() {
 	assert !it.malformed()
 }
 
+const multipart_names = ['title', 'doc', 'empty', 'n']
+
 fn test_multipart_parts() {
 	mut c := post('multipart/form-data; boundary=XyZ', mp_body)!
 	assert c.form_value('title')? == 'Hello, world'
@@ -591,13 +625,13 @@ fn test_multipart_parts() {
 	if _ := e.safe_filename() {
 		assert false
 	}
-	mut names := []string{}
+	mut names := []string{cap: multipart_names.len}
 	mut it := c.form_parts()
 	for {
 		p := it.next() or { break }
 		names << p.name
 	}
-	assert names == ['title', 'doc', 'empty', 'n']
+	assert names == multipart_names
 	assert !it.malformed()
 }
 
@@ -616,26 +650,31 @@ fn test_multipart_boundary_forms() {
 	assert str_view(data, 0, data.len) == 'yes'
 }
 
+struct MultipartCase {
+	name         string
+	content_type string
+	body         string
+}
+
+const malformed_parts = [
+	MultipartCase{'no boundary', 'multipart/form-data', '--b\r\n\r\nx\r\n--b--'},
+	MultipartCase{'empty boundary', 'multipart/form-data; boundary=""', '--\r\n\r\nx\r\n----'},
+	MultipartCase{'no delimiter', 'multipart/form-data; boundary=b', 'just text'},
+	MultipartCase{'unterminated part', 'multipart/form-data; boundary=b', '--b\r\nContent-Disposition: form-data; name="a"\r\n\r\nvalue'},
+	MultipartCase{'unended headers', 'multipart/form-data; boundary=b', '--b\r\nContent-Disposition: form-data; name="a"'},
+	MultipartCase{'junk after delim', 'multipart/form-data; boundary=b', '--bjunk\r\n\r\nx\r\n--b--'},
+]!
+
 fn test_malformed_multipart_stops() {
-	cases := {
-		'no boundary':       ['multipart/form-data', '--b\r\n\r\nx\r\n--b--']
-		'empty boundary':    ['multipart/form-data; boundary=""', '--\r\n\r\nx\r\n----']
-		'no delimiter':      ['multipart/form-data; boundary=b', 'just text']
-		'unterminated part': ['multipart/form-data; boundary=b',
-			'--b\r\nContent-Disposition: form-data; name="a"\r\n\r\nvalue']
-		'unended headers':   ['multipart/form-data; boundary=b',
-			'--b\r\nContent-Disposition: form-data; name="a"']
-		'junk after delim':  ['multipart/form-data; boundary=b', '--bjunk\r\n\r\nx\r\n--b--']
-	}
-	for name, cs in cases {
-		mut c := post(cs[0], cs[1])!
+	for tc in malformed_parts {
+		mut c := post(tc.content_type, tc.body)!
 		mut it := c.form_parts()
 		if _ := it.next() {
-			assert false, name
+			assert false, tc.name
 		}
-		assert it.malformed(), name
+		assert it.malformed(), tc.name
 		if _ := c.form_value('a') {
-			assert false, name
+			assert false, tc.name
 		}
 	}
 	// the parts before the damage are still returned
@@ -662,24 +701,30 @@ fn test_param_parsing() {
 	assert !is_media('form-database', 'form-data')
 }
 
+struct FilenameCase {
+	raw  string
+	want string
+}
+
+const filename_cases = [
+	FilenameCase{'a.txt', 'a.txt'},
+	FilenameCase{'dir/sub/a.txt', 'a.txt'},
+	FilenameCase{'..\\..\\x.exe', 'x.exe'},
+	FilenameCase{'/etc/passwd', 'passwd'},
+	FilenameCase{'..', ''},
+	FilenameCase{'a/.', ''},
+	FilenameCase{'a/', ''},
+	FilenameCase{'', ''},
+	FilenameCase{'a\x00b', ''},
+]!
+
 fn test_safe_filename() {
-	cases := {
-		'a.txt':         'a.txt'
-		'dir/sub/a.txt': 'a.txt'
-		'..\\..\\x.exe': 'x.exe'
-		'/etc/passwd':   'passwd'
-		'..':            ''
-		'a/.':           ''
-		'a/':            ''
-		'':              ''
-		'a\x00b':        ''
-	}
-	for raw, want in cases {
+	for tc in filename_cases {
 		p := FormPart{
-			filename: raw
+			filename: tc.raw
 		}
 		got := p.safe_filename() or { '' }
-		assert got == want, raw
+		assert got == tc.want, tc.raw
 	}
 }
 
@@ -734,7 +779,10 @@ fn parse_request_bytes(buf []u8) !Head {
 }
 
 fn span_str(raw string, s Span) string {
-	return raw[s.start..s.start + s.len]
+	if s.start < 0 || s.len < 0 || s.start > raw.len - s.len {
+		panic('invalid request span ${s} for ${raw.len} bytes')
+	}
+	return sub_view(raw, s.start, s.len)
 }
 
 fn test_request_line() {
@@ -790,20 +838,43 @@ fn parse_status(raw string) int {
 
 // What Http11Probe (HttpArena's compliance column) holds a server to.
 fn test_malformed_request_lines_are_400() {
-	for line in ['GET / HTTP/1', 'GET / HTTP/01.01', 'GET / http/1.1', 'GET / HTTP/1.1.1',
-		'GET * HTTP/1.1', 'GET /caf\xc3\xa9 HTTP/1.1', 'GET /\xc0\xaf HTTP/1.1'] {
-		assert parse_status(line + '\r\nHost: x\r\n\r\n') == 400, line
+	for raw in [
+		'GET / HTTP/1\r\nHost: x\r\n\r\n',
+		'GET / HTTP/01.01\r\nHost: x\r\n\r\n',
+		'GET / http/1.1\r\nHost: x\r\n\r\n',
+		'GET / HTTP/1.1.1\r\nHost: x\r\n\r\n',
+		'GET * HTTP/1.1\r\nHost: x\r\n\r\n',
+		'GET /caf\xc3\xa9 HTTP/1.1\r\nHost: x\r\n\r\n',
+		'GET /\xc0\xaf HTTP/1.1\r\nHost: x\r\n\r\n',
+	]! {
+		assert parse_status(raw) == 400, raw
 	}
 	assert parse_status('GET / HTTP/3.0\r\nHost: x\r\n\r\n') == 505
 	assert parse_status('OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n') == 0
 }
 
+const host_header = 'GET / HTTP/1.1\r\nHost: '
+
 fn test_host_values() {
-	for v in ['', 'user@x', 'x/path', 'a, b', 'a b', 'x?y', 'x#y'] {
-		assert parse_status('GET / HTTP/1.1\r\nHost: ${v}\r\n\r\n') == 400, v
+	for raw in [
+		host_header + '\r\n\r\n',
+		host_header + 'user@x\r\n\r\n',
+		host_header + 'x/path\r\n\r\n',
+		host_header + 'a, b\r\n\r\n',
+		host_header + 'a b\r\n\r\n',
+		host_header + 'x?y\r\n\r\n',
+		host_header + 'x#y\r\n\r\n',
+	]! {
+		assert parse_status(raw) == 400, raw
 	}
-	for v in ['localhost', 'localhost:8080', '127.0.0.1:1', '[::1]:8443', 'xn--d1a.example'] {
-		assert parse_status('GET / HTTP/1.1\r\nHost: ${v}\r\n\r\n') == 0, v
+	for raw in [
+		host_header + 'localhost\r\n\r\n',
+		host_header + 'localhost:8080\r\n\r\n',
+		host_header + '127.0.0.1:1\r\n\r\n',
+		host_header + '[::1]:8443\r\n\r\n',
+		host_header + 'xn--d1a.example\r\n\r\n',
+	]! {
+		assert parse_status(raw) == 0, raw
 	}
 }
 
@@ -870,12 +941,22 @@ fn test_smuggling_cl_and_te_is_400() {
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n') == 400
 }
 
+const transfer_encoding_header = 'GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: '
+
 fn test_te_value_must_be_chunked() {
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n') == 0
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n\r\n') == 0
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding:  chunked  \r\n\r\n') == 0
-	for v in ['gzip', 'identity', 'foo', 'chunked, gzip', 'gzip, chunked', 'chunked chunked', ''] {
-		assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: ${v}\r\n\r\n') == 400, v
+	for raw in [
+		transfer_encoding_header + 'gzip\r\n\r\n',
+		transfer_encoding_header + 'identity\r\n\r\n',
+		transfer_encoding_header + 'foo\r\n\r\n',
+		transfer_encoding_header + 'chunked, gzip\r\n\r\n',
+		transfer_encoding_header + 'gzip, chunked\r\n\r\n',
+		transfer_encoding_header + 'chunked chunked\r\n\r\n',
+		transfer_encoding_header + '\r\n\r\n',
+	]! {
+		assert parse_status(raw) == 400, raw
 	}
 }
 
@@ -887,13 +968,25 @@ fn test_duplicate_framing_is_400() {
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n') == 400
 }
 
+const get_length_header = 'GET / HTTP/1.1\r\nHost: x\r\nContent-Length: '
+
 fn test_cl_value_must_be_digits() {
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n') == 0
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n') == 0
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length:  5\r\n\r\n') == 0
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5 \r\n\r\n') == 0
-	for v in ['abc', '5, 5', '5 5', '+5', '-1', '5.0', '', '0x5', '5\r\nContent-Length: 6'] {
-		assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: ${v}\r\n\r\n') == 400, v
+	for raw in [
+		get_length_header + 'abc\r\n\r\n',
+		get_length_header + '5, 5\r\n\r\n',
+		get_length_header + '5 5\r\n\r\n',
+		get_length_header + '+5\r\n\r\n',
+		get_length_header + '-1\r\n\r\n',
+		get_length_header + '5.0\r\n\r\n',
+		get_length_header + '\r\n\r\n',
+		get_length_header + '0x5\r\n\r\n',
+		get_length_header + '5\r\nContent-Length: 6\r\n\r\n',
+	]! {
+		assert parse_status(raw) == 400, raw
 	}
 }
 
@@ -902,7 +995,7 @@ fn test_frame_fast_resumes_with_the_same_head() {
 	mut f := Frame{}
 	mut h := Head{}
 	for i in 0 .. buf.len {
-		assert frame_fast(buf[..i], mut f, mut h, Limits{})! == -1
+		assert frame_fast(view(buf, 0, i), mut f, mut h, Limits{})! == -1
 	}
 	assert f.head_end == buf.len - 2
 	assert h.content_length == 2
@@ -920,7 +1013,7 @@ fn test_scan_words_keep_input_byte_order() {
 
 fn test_value_end_matches_bytewise_control_boundary() {
 	mut buf := []u8{len: 32, init: `a`}
-	for c in [u8(0x1f), 0x20, 0x7f, 0x80, 0x09] {
+	for c in [u8(0x1f), 0x20, 0x7f, 0x80, 0x09]! {
 		for offset in 0 .. 24 {
 			buf[offset] = c
 			expected := if c == 0x1f || c == 0x7f { offset } else { buf.len }
@@ -960,80 +1053,122 @@ fn test_content_length_framing() {
 	assert frame_all(lower_cl)! == lower_cl.len
 }
 
+const post_length_header = 'POST / HTTP/1.1\r\nContent-Length: '
+
 fn test_framing_errors_carry_status() {
 	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello') == 400
 	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n') == 400
 	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n') == 400
 	// a length past i64 is malformed, not too large
-	for cl in ['abc', '+5', '-1', '5, 5', '5 5', '', '99999999999999999999'] {
-		assert status_of('POST / HTTP/1.1\r\nContent-Length: ${cl}\r\n\r\nhello') == 400, cl
+	for raw in [
+		post_length_header + 'abc\r\n\r\nhello',
+		post_length_header + '+5\r\n\r\nhello',
+		post_length_header + '-1\r\n\r\nhello',
+		post_length_header + '5, 5\r\n\r\nhello',
+		post_length_header + '5 5\r\n\r\nhello',
+		post_length_header + '\r\n\r\nhello',
+		post_length_header + '99999999999999999999\r\n\r\nhello',
+	]! {
+		assert status_of(raw) == 400, raw
 	}
 	// lengths past the limit are too large rather than malformed
-	for cl in ['2000000', '4294967301', '9223372036854775807'] {
-		assert status_of('POST / HTTP/1.1\r\nContent-Length: ${cl}\r\n\r\n') == 413, cl
+	for raw in [
+		post_length_header + '2000000\r\n\r\n',
+		post_length_header + '4294967301\r\n\r\n',
+		post_length_header + '9223372036854775807\r\n\r\n',
+	]! {
+		assert status_of(raw) == 413, raw
 	}
 	lead := 'POST / HTTP/1.1\r\nContent-Length: 00000000002\r\n\r\n20'
 	assert frame_all(lead)! == lead.len
-	big := 'GET / HTTP/1.1\r\nX: ' + 'a'.repeat(70000)
+	big := 'GET / HTTP/1.1\r\nX: ' + 'a'.repeat(70000) + '\r\n\r\n'
+	assert status_of(sub_view(big, 0, big.len - 4)) == 431
 	assert status_of(big) == 431
-	assert status_of(big + '\r\n\r\n') == 431
 	// past the head limit before the request line ends: no method (400), a long target (414)
 	assert status_of('G'.repeat(100000) + ' / HTTP/1.1\r\n\r\n') == 400
 	assert status_of('GET /' + 'a'.repeat(100000)) == 414
 }
 
+const chunked_post_head = 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
+
 fn test_chunk_errors_carry_status() {
-	head := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
-	for body in ['0x5\r\nhello\r\n0\r\n\r\n', '-5\r\nhello\r\n0\r\n\r\n', '000000005\r\nhello\r\n0\r\n\r\n',
-		'5\r\nhelloX0\r\n\r\n', '5\nhello\r\n0\r\n\r\n', '5 x\r\nhello\r\n0\r\n\r\n',
-		'0\r\nBad Trailer\r\n\r\n', '5 \r\nhello\r\n0\r\n\r\n', '5;\r\nhello\r\n0\r\n\r\n',
-		'5;a=\r\nhello\r\n0\r\n\r\n', '5;a b\r\nhello\r\n0\r\n\r\n', '5;a@b\r\nhello\r\n0\r\n\r\n',
-		'5;a="x\r\nhello\r\n0\r\n\r\n', '5;a;\r\nhello\r\n0\r\n\r\n'] {
-		assert status_of(head + body) == 400, body
+	// Reject prefixed, signed and overlong chunk sizes.
+	for raw in [
+		chunked_post_head + '0x5\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '-5\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '000000005\r\nhello\r\n0\r\n\r\n',
+	]! {
+		assert status_of(raw) == 400, raw
 	}
-	assert status_of(head + 'ffffff\r\n') == 413
-	assert status_of(head + '0\r\nX: ' + 'a'.repeat(9000) + '\r\n\r\n') == 431
-	assert status_of(head + '5;' + 'e'.repeat(5000)) == 400
-	assert status_of(head + '5;' + 'e'.repeat(5000) + '\r\nhello\r\n0\r\n\r\n') == 400
+	for raw in [
+		chunked_post_head + '5\r\nhelloX0\r\n\r\n',
+		chunked_post_head + '5\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5 x\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '0\r\nBad Trailer\r\n\r\n',
+		chunked_post_head + '5 \r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;a=\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;a b\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;a@b\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;a="x\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '5;a;\r\nhello\r\n0\r\n\r\n',
+	]! {
+		assert status_of(raw) == 400, raw
+	}
+	oversize_body := chunked_post_head + 'ffffff\r\n'
+	assert status_of(oversize_body) == 413
+	oversize_trailer := chunked_post_head + '0\r\nX: ' + 'a'.repeat(9000) + '\r\n\r\n'
+	assert status_of(oversize_trailer) == 431
+	extension := chunked_post_head + '5;' + 'e'.repeat(5000)
+	assert status_of(extension) == 400
+	complete_extension := chunked_post_head + '5;' + 'e'.repeat(5000) + '\r\nhello\r\n0\r\n\r\n'
+	assert status_of(complete_extension) == 400
 }
 
 // The body and trailer caps add up over chunks and trailer lines that are each under
 // them, also when the message arrives one byte at a time.
 fn test_chunk_caps_add_up_across_reads() {
-	head := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
+	check_chunk_cap('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n12345678\r\n8\r\n12345678\r\n0\r\n\r\n', 413)
+	check_chunk_cap('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n' + 'X-T: aaaaaaaaaa\r\n'.repeat(600) + '\r\n', 431)
+}
+
+fn check_chunk_cap(msg string, want int) {
 	small := Limits{
 		max_body_bytes: 10
 	}
-	for msg, want in {
-		head + '8\r\n12345678\r\n8\r\n12345678\r\n0\r\n\r\n':        413
-		head + '0\r\n' + 'X-T: aaaaaaaaaa\r\n'.repeat(600) + '\r\n': 431
-	} {
-		raw := request_bytes(msg)
-		mut whole := Frame{}
-		assert frame(raw, mut whole, small) or { err.code() } == want
-		mut f := Frame{}
-		mut got := 0
-		for n in 1 .. raw.len + 1 {
-			frame(view(raw, 0, n), mut f, small) or {
-				got = err.code()
-				break
-			}
+	raw := request_bytes(msg)
+	mut whole := Frame{}
+	assert frame(raw, mut whole, small) or { err.code() } == want
+	mut f := Frame{}
+	mut got := 0
+	for n in 1 .. raw.len + 1 {
+		frame(view(raw, 0, n), mut f, small) or {
+			got = err.code()
+			break
 		}
-		assert got == want
 	}
+	assert got == want
 }
 
 // A body of 1-byte chunks is too large once its framing passes 16 KiB and outweighs its
 // data; small chunks with real data in them are not.
 fn test_tiny_chunks_are_refused() {
-	head := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
-	assert status_of(head + '1\r\na\r\n'.repeat(4000)) == 413
-	assert frame_all(head + '1\r\na\r\n'.repeat(2000) + '0\r\n\r\n')! > 0
-	// 16-byte chunks: 6 bytes of framing each, under the data
-	body := '10\r\n' + 'x'.repeat(16) + '\r\n'
-	msg := head + body.repeat(30000) + '0\r\n\r\n'
+	too_many_chunks := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + '1\r\na\r\n'.repeat(4000)
+	assert status_of(too_many_chunks) == 413
+	terminated := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + '1\r\na\r\n'.repeat(2000) + '0\r\n\r\n'
+	assert frame_all(terminated)! > 0
+	// 16-byte chunks: 6 bytes of framing each, under the data.
+	// Append 30,000 chunks in batches without a second full-size body.
+	batch := '10\r\nxxxxxxxxxxxxxxxx\r\n'.repeat(100)
+	end := '0\r\n\r\n'
+	mut msg := []u8{cap: chunked_post_head.len + batch.len * 300 + end.len}
+	append_str(mut msg, chunked_post_head)
+	for _ in 0 .. 300 {
+		append_str(mut msg, batch)
+	}
+	append_str(mut msg, end)
 	mut f := Frame{}
-	assert frame(request_bytes(msg), mut f, Limits{ max_body_bytes: 1 << 20 })! == msg.len
+	assert frame(msg, mut f, Limits{ max_body_bytes: 1 << 20 })! == msg.len
 }
 
 fn test_expect_continue_is_flagged_once_head_is_complete() {
@@ -1043,19 +1178,21 @@ fn test_expect_continue_is_flagged_once_head_is_complete() {
 	assert f.expect_continue
 }
 
+const fixed_length_req = 'POST /p HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello'
+const next_req = 'GET /next HTTP/1.1\r\n\r\n'
+
 // Feeding one byte at a time must end exactly at the message end, never earlier.
 fn test_frame_resumes_byte_by_byte() {
-	post := 'POST /p HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello'
-	for msg in [chunked_req, post] {
-		pipeline := msg + 'GET /next HTTP/1.1\r\n\r\n'
+	for pipeline in [chunked_req + next_req, fixed_length_req + next_req]! {
+		msg_len := pipeline.len - next_req.len
 		raw := request_bytes(pipeline)
 		mut f := Frame{}
 		mut done := false
 		for n in 1 .. raw.len + 1 {
 			got := frame(view(raw, 0, n), mut f, Limits{})!
 			if got >= 0 {
-				assert n == msg.len
-				assert got == msg.len
+				assert n == msg_len
+				assert got == msg_len
 				done = true
 				break
 			}
@@ -1069,9 +1206,9 @@ fn test_decode_chunked() {
 	mut f := Frame{}
 	assert frame(raw, mut f, Limits{})! == raw.len
 	assert f.chunked
-	mut out := []u8{}
+	mut out := []u8{cap: raw.len - f.head_end}
 	decode_chunked(raw, f.head_end, mut out)
-	assert out.bytestr() == 'Wikipedia in\r\n\r\nchunks.'
+	assert str_view(out, 0, out.len) == 'Wikipedia in\r\n\r\nchunks.'
 }
 
 fn test_header_value_skips_request_line_and_trims() {

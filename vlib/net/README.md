@@ -67,11 +67,14 @@ on the host's resolver configuration and can contain more than one address.
 ## TLS trust stores
 
 TLS clients that do not receive an explicit CA bundle use the operating system
-trust store: `SSL_CERT_FILE` when set, otherwise the well-known bundle paths on
-Unix-like systems. An existing but empty or unreadable store is an error; it is
-never replaced with public roots. An explicitly configured CA bundle always
-replaces the default store, and a bundle containing any unparseable certificate
-is rejected rather than partially trusted.
+trust store: `SSL_CERT_FILE` when set, then `SSL_CERT_DIR` (a platform-separated
+list of OpenSSL `c_rehash`-style directories), otherwise the Windows ROOT store
+on Windows and the well-known bundle paths on Unix-like systems. An existing but
+empty or unreadable store is an error; it is never replaced with public roots.
+An explicitly configured CA bundle always replaces the default store, and a
+bundle containing any unparseable certificate is rejected rather than partially
+trusted. `default_ca_store()` returns a `CaTrustStore` whose `description()`
+names the selected source for diagnostics.
 
 Applications that need roots on a system with no trust store can opt in to the
 embedded Mozilla snapshot. Only binaries that import this module contain the
@@ -85,10 +88,13 @@ fn main() {
 }
 ```
 
-On Windows, the mbedTLS/HTTP-3 path does not read the Windows certificate store
-yet: HTTP/1.1 and HTTP/2 use SChannel there, while HTTP/3 needs
-`SSL_CERT_FILE` or the opt-in fallback. Native CryptoAPI and macOS Keychain
-integration is follow-up work.
+On Windows, the mbedTLS/HTTP-3 path reads the administrator-managed ROOT
+certificate store through CryptoAPI. A ROOT certificate mbedTLS cannot parse is
+omitted from the bundle, so one unusable OS entry cannot break the whole store;
+when no certificate is usable the store is reported as empty, not available.
+`SSL_CERT_FILE` remains authoritative when set, and the opt-in fallback is used
+only when no store exists. HTTP/1.1 and HTTP/2 keep using SChannel there. macOS
+Keychain integration is follow-up work.
 
 ## IPv4 subnets
 

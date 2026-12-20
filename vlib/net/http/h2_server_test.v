@@ -5,16 +5,16 @@ module http
 
 import arrays
 import sync
-import time
 
 // PipeBuf is a one-way in-memory FIFO between a writer and a reader.
-// `read` blocks (poll-with-sleep) until data is available, mirroring socket
+// `read` blocks until data is available, mirroring socket
 // semantics so the h2 client and server can drive each other to completion.
 struct PipeBuf {
 mut:
-	mu     &sync.Mutex = sync.new_mutex()
-	data   []u8
-	closed bool
+	mu       &sync.Mutex = sync.new_mutex()
+	data     []u8
+	readable chan bool = chan bool{cap: 1}
+	closed   bool
 }
 
 fn (mut p PipeBuf) write(buf []u8) !int {
@@ -26,6 +26,7 @@ fn (mut p PipeBuf) write(buf []u8) !int {
 		return error('pipe: write to closed pipe')
 	}
 	p.data << buf
+	p.readable.try_push(true)
 	return buf.len
 }
 
@@ -43,7 +44,7 @@ fn (mut p PipeBuf) read(mut buf []u8) !int {
 			return error('eof')
 		}
 		p.mu.unlock()
-		time.sleep(time.millisecond)
+		_ := <-p.readable
 	}
 	return 0
 }

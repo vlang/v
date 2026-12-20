@@ -53,11 +53,17 @@ fn test_native_fcntl_and_signal_constants_are_resolved() {
 		'FD_CLOEXEC': i64(1)
 		'SIGKILL':    i64(9)
 		'SIGTERM':    i64(15)
+		'BRKINT':     i64(2)
 		'NULL':       i64(0)
 	} {
 		assert native_linux_constant(name)? == value, name
 		assert native_darwin_constant(name)? == value, name
 	}
+}
+
+fn test_native_signal_stop_uses_the_target_abi() {
+	assert native_platform_constant('SIGSTOP', TargetData{ os: 'macos', arch: 'arm64' })? == 17
+	assert native_platform_constant('SIGSTOP', TargetData{ os: 'linux', arch: 'arm64' })? == 19
 }
 
 fn test_native_sync_constants_match_the_compiler_runtime() {

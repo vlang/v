@@ -1,5 +1,6 @@
 import os
 import time
+import v.cmdexec
 
 const vexe = @VEXE
 const timeout_root = os.join_path(os.vtmp_dir(), 'vtest_timeout_${os.getpid()}')
@@ -135,33 +136,36 @@ fn test_a_stats_retry_is_under_the_limit_too() {
 	$if windows {
 		return
 	}
-	routes := {
-		'flags':       ['-timeout', '10', '-retry-timeouts']
-		'environment': []string{}
-	}
-	for route, flags in routes {
+	// Overlap the timeout waits, keeping the two retry settings local to each child.
+	routes := ['flags', 'environment']
+	mut files := []string{}
+	for route in routes {
 		dir := os.join_path(timeout_root, 'stats_retry_${route}')
 		os.mkdir_all(dir)!
 		file := os.join_path(dir, 'slow_test.v')
 		os.write_file(file, slow_test_source)!
-		os.setenv('VCOLORS', 'never', true)
-		os.setenv('VJOBS', '1', true)
-		// the inner run is its own: not this file's function filter, not an outer limit
-		os.unsetenv('VTEST_ONLY_FN')
-		os.unsetenv('VTEST_TIMEOUT')
-		os.unsetenv('VTEST_RETRY_TIMEOUT')
-		if route == 'environment' {
-			os.setenv('VTEST_TIMEOUT', '10', true)
-			os.setenv('VTEST_RETRY_TIMEOUT', '1', true)
+		files << file
+	}
+	sw := time.new_stopwatch()
+	mut workers := []thread os.Result{}
+	for i, route in routes {
+		mut args := ['-no-prod-options', '-stats', '-silent', 'test']
+		if route == 'flags' {
+			args << ['-timeout', '10', '-retry-timeouts']
 		}
-		sw := time.new_stopwatch()
-		mut cmd_args := [vexe, '-no-prod-options', '-stats', '-silent', 'test']
-		cmd_args << flags
-		cmd_args << file
-		result := os.exec(cmd_args)
+		args << files[i]
+		env := {
+			'VCOLORS':             'never'
+			'VJOBS':               '1'
+			'VTEST_ONLY_FN':       ''
+			'VTEST_TIMEOUT':       if route == 'environment' { '10' } else { '' }
+			'VTEST_RETRY_TIMEOUT': if route == 'environment' { '1' } else { '' }
+		}
+		workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', env)
+	}
+	for i, result in workers.wait() {
+		route := routes[i]
 		seconds := sw.elapsed().seconds()
-		os.unsetenv('VTEST_TIMEOUT')
-		os.unsetenv('VTEST_RETRY_TIMEOUT')
 		assert result.exit_code == 1, '${route}, after ${seconds:.0f} s:\n${result.output}'
 		assert result.output.contains('timed out after 10 s'), '${route}:\n${result.output}'
 	}

@@ -242,6 +242,7 @@ fn test_my_counting_handler_on_random_port() {
 	}
 	mut server := &http.Server{
 		worker_num:           1
+		pool_channel_slots:   1
 		show_startup_message: false
 		addr:                 ''
 		accept_timeout:       atimeout
@@ -283,10 +284,11 @@ fn test_host_header_sent_to_server() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
-		worker_num:     1
-		handler:        MyCustomHttpHostHandler{}
-		addr:           '127.0.0.1:0'
-		accept_timeout: atimeout
+		worker_num:         1
+		pool_channel_slots: 1
+		handler:            MyCustomHttpHostHandler{}
+		addr:               '127.0.0.1:0'
+		accept_timeout:     atimeout
 	}
 	t := start_test_server(mut server)!
 	defer {
@@ -353,6 +355,7 @@ fn test_server_normalizes_invalid_handler_response() {
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       atimeout
 		handler:              InvalidResponseHandler{}
 		addr:                 '127.0.0.1:0'
@@ -383,6 +386,7 @@ fn test_server_coerces_invalid_status_code_to_internal_server_error() {
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       atimeout
 		handler:              InvalidStatusCodeHandler{}
 		addr:                 '127.0.0.1:0'
@@ -514,6 +518,7 @@ fn test_server_keep_alive() {
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       atimeout
 		handler:              KeepAliveHandler{}
 		addr:                 '127.0.0.1:0'
@@ -526,11 +531,12 @@ fn test_server_keep_alive() {
 	defer { conn.close() or {} }
 	conn.set_read_timeout(5 * time.second)
 	conn.set_write_timeout(5 * time.second)
+	mut buf := []u8{len: 1024}
 
 	// Send first request with Connection: keep-alive
 	request1 := 'GET /test1 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
 	conn.write_string(request1)!
-	mut resp1 := read_http_response(mut conn)!
+	mut resp1 := read_http_response_with_buffer(mut conn, mut buf)!
 	log.info('Response 1: ${resp1}')
 	assert resp1.contains('request #1')
 	assert resp1.to_lower_ascii().contains('connection: keep-alive')
@@ -538,7 +544,7 @@ fn test_server_keep_alive() {
 	// Send second request on the same connection
 	request2 := 'GET /test2 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
 	conn.write_string(request2)!
-	mut resp2 := read_http_response(mut conn)!
+	mut resp2 := read_http_response_with_buffer(mut conn, mut buf)!
 	log.info('Response 2: ${resp2}')
 	assert resp2.contains('request #2')
 	assert resp2.to_lower_ascii().contains('connection: keep-alive')
@@ -546,7 +552,7 @@ fn test_server_keep_alive() {
 	// Send third request with Connection: close to end the connection
 	request3 := 'GET /test3 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
 	conn.write_string(request3)!
-	mut resp3 := read_http_response(mut conn)!
+	mut resp3 := read_http_response_with_buffer(mut conn, mut buf)!
 	log.info('Response 3: ${resp3}')
 	assert resp3.contains('request #3')
 	assert resp3.to_lower_ascii().contains('connection: close')
@@ -568,6 +574,7 @@ fn test_server_keep_alive_many_requests() {
 	total_requests := 64
 	mut server := &http.Server{
 		worker_num:              1
+		pool_channel_slots:      1
 		accept_timeout:          atimeout
 		handler:                 KeepAliveHandler{}
 		addr:                    '127.0.0.1:0'
@@ -580,12 +587,13 @@ fn test_server_keep_alive_many_requests() {
 	defer { conn.close() or {} }
 	conn.set_read_timeout(5 * time.second)
 	conn.set_write_timeout(5 * time.second)
+	mut buf := []u8{len: 1024}
 
 	for i in 0 .. total_requests {
 		path := if i % 2 == 0 { '/left' } else { '/right' }
 		request := 'GET ${path}?n=${i} HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
 		conn.write_string(request)!
-		resp := read_http_response(mut conn)!
+		resp := read_http_response_with_buffer(mut conn, mut buf)!
 		assert resp.contains('request #${i + 1}')
 		assert resp.contains(path)
 		assert resp.to_lower_ascii().contains('connection: keep-alive')
@@ -593,7 +601,7 @@ fn test_server_keep_alive_many_requests() {
 
 	request_done := 'GET /done HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
 	conn.write_string(request_done)!
-	resp_done := read_http_response(mut conn)!
+	resp_done := read_http_response_with_buffer(mut conn, mut buf)!
 	assert resp_done.contains('request #${total_requests + 1}')
 	assert resp_done.contains('/done')
 	assert resp_done.to_lower_ascii().contains('connection: close')
@@ -607,13 +615,14 @@ fn test_server_keep_alive_many_requests() {
 	}
 }
 
-const keep_alive_header_timeout = 100 * time.millisecond
+const keep_alive_header_timeout = 60 * time.millisecond
 
 fn test_server_max_keep_alive_requests() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
 		worker_num:              1
+		pool_channel_slots:      1
 		accept_timeout:          atimeout
 		read_header_timeout:     keep_alive_header_timeout
 		handler:                 DelayedRequestHeadDeadlineHandler{}
@@ -628,11 +637,12 @@ fn test_server_max_keep_alive_requests() {
 	defer { conn.close() or {} }
 	conn.set_read_timeout(5 * time.second)
 	conn.set_write_timeout(5 * time.second)
+	mut buf := []u8{len: 1024}
 
 	// Send first request
 	request1 := 'GET /test1 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
 	conn.write_string(request1)!
-	mut resp1 := read_http_response(mut conn)!
+	mut resp1 := read_http_response_with_buffer(mut conn, mut buf)!
 	log.info('Response 1: ${resp1}')
 	assert resp1.contains('request #1')
 	assert resp1.to_lower_ascii().contains('connection: keep-alive')
@@ -640,7 +650,7 @@ fn test_server_max_keep_alive_requests() {
 	// Send second request
 	request2 := 'GET /test2 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
 	conn.write_string(request2)!
-	mut resp2 := read_http_response(mut conn)!
+	mut resp2 := read_http_response_with_buffer(mut conn, mut buf)!
 	log.info('Response 2: ${resp2}')
 	assert resp2.contains('request #2')
 	assert resp2.to_lower_ascii().contains('connection: keep-alive')
@@ -648,7 +658,7 @@ fn test_server_max_keep_alive_requests() {
 	// Send third request - should get Connection: close since max is reached
 	request3 := 'GET /test3 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
 	conn.write_string(request3)!
-	mut resp3 := read_http_response(mut conn)!
+	mut resp3 := read_http_response_with_buffer(mut conn, mut buf)!
 	log.info('Response 3: ${resp3}')
 	assert resp3.contains('request #3')
 	assert resp3.to_lower_ascii().contains('connection: close'), 'Expected connection: close after max requests reached'
@@ -692,6 +702,7 @@ fn test_server_rejects_oversized_http1_body_before_handler() {
 		accept_timeout:              atimeout
 		read_timeout:                5 * time.second
 		worker_num:                  1
+		pool_channel_slots:          1
 		max_http1_request_body_size: 4
 		handler:                     RequestBodyEchoHandler{}
 		addr:                        '127.0.0.1:0'
@@ -746,12 +757,12 @@ fn (mut _ RequestHeadLimitHandler) handle(_ http.Request) http.Response {
 
 fn drip_request_head(mut conn net.TcpConn, stop chan bool) {
 	// Keep sending for twice the waiting client's one-second timeout.
-	for _ in 0 .. 80 {
+	for _ in 0 .. 125 {
 		select {
 			_ := <-stop {
 				return
 			}
-			25 * time.millisecond {
+			16 * time.millisecond {
 			}
 		}
 		conn.write_string('a') or { return }
@@ -762,8 +773,9 @@ fn test_server_bounds_http1_request_head_size_and_duration() {
 	mut server := &http.Server{
 		accept_timeout:       atimeout
 		read_timeout:         5 * time.second
-		read_header_timeout:  150 * time.millisecond
+		read_header_timeout:  100 * time.millisecond
 		worker_num:           1
+		pool_channel_slots:   1
 		handler:              RequestHeadLimitHandler{}
 		addr:                 '127.0.0.1:0'
 		show_startup_message: false
@@ -802,8 +814,12 @@ fn test_server_bounds_http1_request_head_size_and_duration() {
 }
 
 fn read_http_response(mut conn net.TcpConn) !string {
-	mut response := []u8{}
 	mut buf := []u8{len: 1024}
+	return read_http_response_with_buffer(mut conn, mut buf)
+}
+
+fn read_http_response_with_buffer(mut conn net.TcpConn, mut buf []u8) !string {
+	mut response := []u8{}
 	mut content_length := -1
 	mut headers_end := -1
 
@@ -835,7 +851,7 @@ fn read_http_response(mut conn net.TcpConn) !string {
 			body_start := headers_end + 4
 			body_received := response.len - body_start
 			if body_received >= content_length {
-				break
+				return response_str
 			}
 		}
 	}

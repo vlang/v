@@ -1,0 +1,214 @@
+module parser
+
+import strconv
+import v.flat
+
+fn (mut p Parser) range_bound() int {
+	start := p.tok_pos
+	negative := p.tok == .minus
+	if negative { p.next() }
+	digits := p.expect(.number)
+	text := if negative { '-' + digits } else { digits }
+	value := strconv.parse_int(text, 10, 32) or {
+		p.record_diagnostic_span('expected a decimal int range bound', start, p.prev_tok_end)
+		return 0
+	}
+	return int(value)
+}
+
+struct RangeFile {
+mut:
+	bounds    map[string]string
+	functions map[string]flat.Node
+}
+
+// Lower explicit conversions and scalar stores before type checking. Verification
+// keeps the casts, so it can prove their safety independently of the runtime.
+fn (mut p Parser) lower_ranges(ids []flat.NodeId) {
+	mut file := RangeFile{}
+	for id in ids {
+		n := p.a.node(id)
+		if n.integer_range() != '' { file.bounds[n.value] = n.integer_range() }
+		// Direct calls use bare identifiers. Instance methods have qualified names.
+		if n.kind == .fn_decl && !n.is_static_type_method() && !n.value.contains('.') {
+			file.functions[n.value] = n
+		}
+	}
+	for id in ids {
+		mut locals := map[string]string{}
+		p.range_expr(id, file, mut locals, p.a.node(id).typ_text())
+	}
+}
+
+fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[string]string, result string) string {
+	if int(id) < 0 { return '' }
+	n := *p.a.node(id)
+	if n.kind == .for_in_stmt && n.value == '3' {
+		container := p.a.child(n, 2)
+		site := *p.a.node(container)
+		if site.kind == .selector && site.value == 'range' && site.children_count == 1 {
+			base := p.a.child_node(site, 0)
+			if base.kind == .ident && base.value in file.bounds {
+				bounds := file.bounds[base.value]
+				high := bounds.all_after('..').int()
+				if high == max_int || n.op == .amp || int(p.a.child(n, 1)) >= 0 {
+					p.record_diagnostic('range iteration requires one immutable variable and an upper bound below max_int', site.pos.offset)
+					return ''
+				}
+				first := p.range_number(site, bounds.all_before('..'))
+				end := p.range_number(site, (high + 1).str())
+				p.a.nodes[container] = flat.Node{ kind: .range, children_start: p.add_children2(first, end), children_count: 2, pos: site.pos }
+			}
+		}
+	}
+	if n.kind == .fn_literal {
+		// Only explicit captures (leading identifiers) share outer range bindings.
+		mut inner := map[string]string{}
+		for i in 0 .. n.children_count {
+			capture := p.a.child_node(n, i)
+			if capture.kind != .ident { break }
+			if name := locals[capture.value] { inner[capture.value] = name }
+		}
+		for i in 0 .. n.children_count {
+			p.range_expr(p.a.child(n, i), file, mut inner, n.typ_text())
+		}
+		return ''
+	}
+	if n.kind == .ident { return locals[n.value] }
+	if n.kind == .param && n.typ_text() in file.bounds { locals[n.value] = n.typ_text() }
+	if n.kind == .selector && n.children_count == 1 && n.value in ['min', 'max'] {
+		base := p.a.child_node(n, 0)
+		if base.kind == .ident && base.value in file.bounds {
+			bounds := file.bounds[base.value]
+			number := if n.value == 'min' {
+				bounds.all_before('..')
+			} else {
+				bounds.all_after('..')
+			}
+			p.a.nodes[id] = p.a.node(p.range_number(n, number))
+			return ''
+		}
+	}
+	mut types := []string{}
+	for i in 0 .. n.children_count {
+		child := p.a.child(n, i)
+		types << p.range_expr(child, file, mut locals, result)
+	}
+	if n.kind == .match_stmt && types.len > 0 && types[0] in file.bounds {
+		p.check_range_patterns(n, file.bounds[types[0]])
+	}
+	if n.kind == .cast_expr && n.children_count == 1 && n.value_text() in file.bounds {
+		name := n.value_text()
+		if !p.prefs.is_fmt { p.checked_operand(n, 0, name, file.bounds[name], false) }
+		return name
+	}
+	if n.kind == .decl_assign && n.children_count == 2 {
+		locals[p.a.child_node(n, 0).value] = types[1]
+	}
+	if n.kind == .assign && n.children_count == 2 && types[0] in file.bounds {
+		if n.op !in [.assign, .none] {
+			p.record_diagnostic_span('use a simple assignment for a range subtype', n.pos.offset, n.pos.end)
+		} else {
+			p.checked_operand(n, 1, types[0], file.bounds[types[0]], true)
+		}
+	}
+	if n.kind == .postfix && types.len > 0 && types[0] in file.bounds {
+		p.record_diagnostic_span('use a simple assignment for a range subtype', n.pos.offset, n.pos.end)
+	}
+	if n.kind == .return_stmt && n.children_count == 1 && result in file.bounds {
+		p.checked_operand(n, 0, result, file.bounds[result], true)
+	}
+	if n.kind == .call && n.children_count > 0 {
+		callee := p.a.child_node(n, 0)
+		if callee.kind == .ident && callee.value in file.functions {
+			decl := file.functions[callee.value]
+			mut index := 1
+			for j in 0 .. decl.children_count {
+				param := p.a.child_node(decl, j)
+				if param.kind != .param || index >= n.children_count { break }
+				name := param.typ_text()
+				if name in file.bounds {
+					p.checked_operand(n, index, name, file.bounds[name], true)
+				}
+				index++
+			}
+			return decl.typ_text()
+		}
+	}
+	return ''
+}
+
+fn (mut p Parser) range_number(site flat.Node, text string) flat.NodeId {
+	literal := p.add_node(flat.Node{ kind: .int_literal, value: text.trim_left('-'), pos: site.pos })
+	if !text.starts_with('-') { return literal }
+	return p.add_node(flat.Node{ kind: .prefix, op: .minus, children_start: p.add_child(literal), children_count: 1, pos: site.pos })
+}
+
+fn (mut p Parser) checked_operand(parent flat.Node, index int, name string, bounds string, wrap bool) {
+	slot := parent.children_start + index
+	mut value := p.a.children[slot]
+	n := p.a.node(value)
+	if wrap && n.kind == .cast_expr && n.value_text() == name { return }
+	low := bounds.all_before('..')
+	high := bounds.all_after('..')
+	if !p.prefs.is_fmt {
+		if n.kind == .int_literal && n.value.bytes().all(it.is_digit()) {
+			number := strconv.parse_int(n.value, 10, 32) or { i64(2147483648) }
+			if number < low.int() || number > high.int() {
+				p.record_diagnostic_span('value ${n.value} outside ${name} range ${bounds}', n.pos.offset, n.pos.end)
+			}
+		} else {
+			helper := p.add_node(flat.Node{ kind: .ident, value: 'v_checked_range', pos: n.pos })
+			args := [helper, value, p.range_number(n, low), p.range_number(n, high)]
+			value = p.add_node(flat.Node{ kind: .call, children_start: p.add_children(args), children_count: 4, pos: n.pos })
+		}
+	}
+	if wrap {
+		value = p.add_node(flat.Node{ kind: .cast_expr, value: name, children_start: p.add_child(value), children_count: 1, pos: n.pos })
+	}
+	p.a.children[slot] = value
+}
+
+struct CoveredInterval {
+	low  i64
+	high i64
+}
+
+fn (p &Parser) pattern_bound(n flat.Node) ?i64 {
+	if n.kind == .int_literal { return strconv.parse_int(n.value, 10, 32) or { return none } }
+	if n.kind == .prefix && n.op == .minus && n.children_count == 1 {
+		child := p.a.child_node(n, 0)
+		if child.kind == .int_literal {
+			return strconv.parse_int('-' + child.value, 10, 32) or { return none }
+		}
+	}
+	return none
+}
+
+fn (mut p Parser) check_range_patterns(n flat.Node, bounds string) {
+	mut intervals := []CoveredInterval{}
+	for i in 1 .. n.children_count {
+		branch := p.a.child_node(n, i)
+		if branch.value == 'else' { return }
+		for j in 0 .. branch.value.int() {
+			pattern := p.a.child_node(branch, j)
+			if pattern.kind == .range && pattern.children_count == 2 {
+				lo := p.pattern_bound(p.a.child_node(pattern, 0)) or { continue }
+				hi := p.pattern_bound(p.a.child_node(pattern, 1)) or { continue }
+				intervals << CoveredInterval{lo, hi}
+			} else {
+				single := p.pattern_bound(pattern) or { continue }
+				intervals << CoveredInterval{single, single}
+			}
+		}
+	}
+	intervals.sort(a.low < b.low)
+	mut next := bounds.all_before('..').i64()
+	for span in intervals {
+		if span.low > next { break }
+		if span.high >= next { next = span.high + 1 }
+	}
+	if next <= bounds.all_after('..').i64() {
+		p.record_diagnostic_span('range match does not cover ${next}; add a pattern or an else branch', n.pos.offset, n.pos.offset + 5)
+	}
+}

@@ -599,6 +599,28 @@ fn test_lock_colliding_main_generic_type_text_locks_args_behind_qualified_base()
 	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('AliasContext'), 'callee')) == 'main.AliasContext'
 }
 
+fn test_lock_colliding_main_generic_type_text_locks_one_letter_types_only_on_a_declared_param() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.structs[flat.source_type_id('P')] = StructInfo{}
+	t.structs[flat.source_type_id('T')] = StructInfo{}
+	t.structs[flat.source_type_id('K')] = StructInfo{}
+	tc.fn_generic_params['callee.sample'] = types.generic_param_ids(['T'])
+	tc.struct_generic_params[flat.source_type_id('callee.Box')] = types.generic_param_ids(['K'])
+	tc.fn_generic_params['other.pick'] = types.generic_param_ids(['P'])
+
+	// `callee` declares no parameter `P`, so main's `P` keeps its bare spelling.
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('P'), 'callee')) == 'P'
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('callee.Gen[P]'), 'callee')) == 'callee.Gen[P]'
+	// A function or struct parameter of the same name in `callee` locks it.
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('T'), 'callee')) == 'main.T'
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('K'), 'callee')) == 'main.K'
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('callee.Gen[T]'), 'callee')) == 'callee.Gen[main.T]'
+	// Only the specialization's own module counts.
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('P'), 'other')) == 'main.P'
+}
+
 fn test_lock_colliding_main_generic_type_text_locks_program_aliases() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)

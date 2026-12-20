@@ -417,11 +417,12 @@ fn main() {
 	raw_product := json2.decode[json2.Any](resp.body)!
 
 	product := raw_product.as_map()
-	data := product['data'] as map[string]json2.Any
+	// Indexing a map of `Any` values needs an `or {}` block for a missing key.
+	data := (product['data'] or { json2.null }).as_map()
 
-	id := data['id'].int() // 1
-	name := data['name'].str() // cerulean
-	year := data['year'].int() // 2000
+	id := (data['id'] or { json2.null }).int() // 1
+	name := (data['name'] or { json2.null }).str() // cerulean
+	year := (data['year'] or { json2.null }).int() // 2000
 }
 ```
 

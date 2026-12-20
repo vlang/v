@@ -1,5 +1,7 @@
 module verify
 
+import v.flat
+
 fn (typ Scalar) is_integer() bool {
 	return typ in [.integer, .unsigned, .signed8, .signed16, .signed32, .signed64, .unsigned8,
 		.unsigned16, .unsigned64, .native_unsigned, .size_integer]
@@ -91,4 +93,22 @@ fn (g &Generator) widen_operand(value Value, target Scalar) Value {
 fn (mut g Generator) define_promoted(term string, typ Scalar) Value {
 	value := g.define(term, .signed32)
 	return Value{ ...value, typ: typ, promoted: true }
+}
+
+// range_condition uses signed comparisons at the target int width.
+fn (g &Generator) range_condition(site &flat.Node, name string, value Value) ?string {
+	_, decl := g.alias_resolution(site, name) or { return none }
+	bounds := g.a.node(decl).integer_range()
+	if bounds == '' || value.typ != .integer { return none }
+	width := g.width(.integer)
+	mut limits := []string{}
+	for part in bounds.split('..') {
+		number := part.i64()
+		limits << if number < 0 {
+			'(bvneg (_ bv${-number} ${width}))'
+		} else {
+			'(_ bv${number} ${width})'
+		}
+	}
+	return '(and (bvsle ${limits[0]} ${value.term}) (bvsle ${value.term} ${limits[1]}))'
 }
