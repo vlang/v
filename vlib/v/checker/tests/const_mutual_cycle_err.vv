@@ -1,0 +1,6 @@
+const a = b + 1
+const b = a + 1
+
+fn main() {
+	println(a)
+}
