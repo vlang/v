@@ -12056,6 +12056,9 @@ fn (tc &TypeChecker) const_uint_value_in_module(name string, module_name string,
 
 // const_int_value_in_module supports const int value handling for a specific module.
 pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name string, seen []string) ?int {
+	if key := tc.main_const_key(name) {
+		return tc.const_int_value_in_module(key, 'main', seen)
+	}
 	if name in seen {
 		return none
 	}
@@ -20740,6 +20743,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if tc.bare_const_key_is_visible(name) {
 					return typ
 				}
+			}
+			if key := tc.main_const_key(name) {
+				return tc.const_types[key] or { builtin_void_type }
 			}
 			// A `.vsh` script uses `os` constants such as `args` unqualified.
 			if key := tc.vsh_os_const_key(name) {
