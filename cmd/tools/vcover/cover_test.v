@@ -1,4 +1,6 @@
 // vtest retry: 2
+module main
+
 import os
 import v.cmdexec
 
@@ -17,6 +19,11 @@ fn np(path string) string {
 }
 
 fn testsuite_begin() {
+	// Run the linked CLI in a child before creating any suite fixtures.
+	if os.getenv('VTEST_VCOVER_CLI') == '1' {
+		main()
+		exit(0)
+	}
 	os.setenv('VCOLORS', 'never', true)
 	os.chdir(vroot)!
 	os.rmdir_all(tfolder) or {}
@@ -318,10 +325,15 @@ fn test_the_generated_tests_leave_a_comment_where_no_call_can_be_built() {
 }
 
 fn execute(cmd string) os.Result {
-	// Avoid optimizing the temporary helpers for these small fixtures.
 	mut args := os.split_args(cmd) or { panic(err) }
+	eprintln('Executing: ' + cmd)
+	if args[1] == 'cover' {
+		// The launcher strips the subcommand before passing arguments to vcover.
+		return cmdexec.run_in_merged_with_env(os.executable(), args[2..], vroot, {
+			'VTEST_VCOVER_CLI': '1'
+		})
+	}
 	args.insert(1, '-no-prod-options')
-	eprintln('Executing: ' + args.map(os.quoted_path(it)).join(' '))
 	// Suite selection applies to this test file; fixtures need to run in full.
 	return cmdexec.run_in_merged_with_env(args[0], args[1..], vroot, {
 		'VTOOLS_CACHE_DIR': os.join_path(tfolder, 'tools')
