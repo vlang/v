@@ -319,3 +319,24 @@ fn execute(cmd string) os.Result {
 		'VTEST_ONLY_FN':    ''
 	})
 }
+
+fn test_fail_under_and_metadata_errors_gate_the_cli() {
+	dir := np(os.join_path(tfolder, 'fail_under'))
+	os.mkdir_all(dir)!
+	os.write_file(os.join_path(dir, 'm1.json'), '{"file":"source.v","fhash":"m1","v_version":"0.5.3","build_options":"","npoints":4,"points":[1,2,3,4],"functions":[]}')!
+	os.write_file(os.join_path(dir, 'vcounters_1.csv'), 'meta,point,hits\nm1,0,1\nm1,1,1\n')!
+	cover := '${os.quoted_path(vexe)} cover ${os.quoted_path(dir)}'
+	ok := execute('${cover} --fail-under 50')
+	assert ok.exit_code == 0, ok.str()
+	low := execute('${cover} --fail-under 50.1')
+	assert low.exit_code != 0, low.str()
+	empty := execute('${cover} --fail-under=')
+	assert empty.exit_code != 0, empty.str()
+	invalid := execute('${cover} --fail-under abc')
+	assert invalid.exit_code != 0, invalid.str()
+	no_points := execute('${cover} --fail-under 0 --filter does_not_match')
+	assert no_points.exit_code != 0, no_points.str()
+	os.write_file(os.join_path(dir, 'bad.json'), '{not valid json')!
+	bad_meta := execute(cover)
+	assert bad_meta.exit_code != 0, bad_meta.str()
+}

@@ -227,3 +227,103 @@ fn test_malformed_line_counter_rows_do_not_discard_valid_counters() ! {
 	assert ctx.counters['${file}:20:'] == 3
 	assert ctx.lines_per_file[file].len == 2
 }
+
+fn test_non_numeric_counter_fields_do_not_mark_lines_covered() ! {
+	root := os.join_path(os.vtmp_dir(), 'vcover-invalid-fields-${rand.ulid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := 'C:/project/source.v'
+	os.write_file(os.join_path(root, 'm1.json'), json2.encode(MetaData{
+		file:   r'C:\project\source.v'
+		points: [10, 20]
+	}))!
+	mut ctx := Context{}
+	ctx.load_meta(root)
+	assert ctx.meta_errors == 0
+	counters := os.join_path(root, 'vcounters_1.csv')
+	os.write_file(counters, 'meta,point,hits\nm1,notanint,notau64\nm1,0,notau64\nm1,0,0\nm1,1,3\n')!
+	ctx.process_target(counters)!
+	// Only the two rows with numeric fields are processed; the 0 hits row
+	// records a counter but does not mark its line as covered.
+	assert ctx.processed_points == 2
+	assert ctx.lines_per_file[file].len == 1
+	assert ctx.lines_per_file[file][20] == 1
+	assert ctx.counters['${file}:20:'] == 3
+}
+
+fn test_unreadable_metadata_file_is_counted_as_an_error() ! {
+	root := os.join_path(os.vtmp_dir(), 'vcover-bad-meta-${rand.ulid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'good.json'), json2.encode(MetaData{
+		file:   'good.v'
+		points: [1]
+	}))!
+	os.write_file(os.join_path(root, 'bad.json'), '{not valid json')!
+	mut ctx := Context{}
+	ctx.load_meta(root)
+	assert ctx.meta.len == 1
+	assert ctx.meta_errors == 1
+}
+
+fn test_malformed_function_fields_report_an_error() ! {
+	root := os.join_path(os.vtmp_dir(), 'vcover-invalid-fn-fields-${rand.ulid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	counters := os.join_path(root, 'functions.fcount')
+	os.write_file(counters, 'meta,position,hits\nfirst,notanint,2\n')!
+	mut ctx := Context{}
+	if _ := ctx.process_target(counters) {
+		assert false, 'a non numeric function position was accepted'
+	} else {
+		assert err.msg().contains('invalid function position')
+	}
+	os.write_file(counters, 'meta,position,hits\nfirst,0,notau64\n')!
+	if _ := ctx.process_target(counters) {
+		assert false, 'a non numeric function hit count was accepted'
+	} else {
+		assert err.msg().contains('invalid function hits')
+	}
+}
+
+fn test_fail_under_validation() {
+	for bad in ['', 'abc', 'nan', 'inf', '-inf', '-1', '100.1', '101'] {
+		if _ := parse_fail_under(bad) {
+			assert false, '${bad} was accepted'
+		}
+	}
+	for good, expected in {
+		'0':    0.0
+		'55.5': 55.5
+		'80':   80.0
+		'100':  100.0
+	} {
+		assert parse_fail_under(good)! == expected
+	}
+}
+
+fn test_fail_under_gate() ! {
+	check_fail_under(FileReport{
+		points:  10
+		covered: 4
+		percent: 40.0
+	}, 40.0)!
+
+	mut gate_err := ''
+	check_fail_under(FileReport{
+		points:  10
+		covered: 4
+		percent: 40.0
+	}, 40.5) or { gate_err = err.msg() }
+	assert gate_err.contains('below'), gate_err
+
+	gate_err = ''
+	check_fail_under(FileReport{}, 0.0) or { gate_err = err.msg() }
+	assert gate_err.contains('no instrumented points'), gate_err
+}

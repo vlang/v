@@ -9,8 +9,16 @@ files write while they are being run, aggregates them, and prints a
 report. Directories are searched for coverage files automatically;
 individual coverage files can be given too.
 
-Line-counter rows must have three fields. Rows with another field count
-are skipped; -v reports the invalid row and its coverage file.
+Line-counter rows must have three fields with a numeric point index and a
+non negative integer hit count. Rows with another field count or a
+malformed field are skipped; -v reports the invalid row and its coverage
+file. A row with 0 hits does not mark its line as covered.
+
+Function-counter rows must have three fields with a numeric position and
+hit count; malformed rows fail the run.
+
+Metadata .json files that cannot be read or decoded fail the run with a
+non zero exit code.
 
 Options:
   -h, --help              Show this help text.
@@ -26,6 +34,9 @@ Options:
                           current folder. By default, files inside the
                           current folder are shown with a relative path.
   -f, --filter <pattern>  Filter only the matching source path patterns.
+      --fail-under <pct>  Exit with a non zero code when total line
+                          coverage is below <pct> (0..100), or when no
+                          instrumented point matched.
       --lcov <path>       Write an LCOV line coverage report to the
                           specified file path.
       --json <path>       Write the whole report as JSON to the
