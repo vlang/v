@@ -19,7 +19,8 @@ fn woff_test_ttf() []u8 {
 // woff_test_header writes the 44-byte WOFF1 header. The length and
 // totalSfntSize fields are not read back by the unwrapper, so they stay zero.
 fn woff_test_header(flavor u32, num_tables u16) []u8 {
-	mut out := []u8{}
+	// Reserve the header and one 20-byte directory entry per table.
+	mut out := []u8{cap: 44 + 20 * int(num_tables)}
 	woff_append_u32(mut out, woff_signature)
 	woff_append_u32(mut out, flavor)
 	woff_append_u32(mut out, 0) // length
@@ -43,16 +44,20 @@ fn woff_test_append_entry(mut out []u8, tag string, off u32, clen u32, orig u32)
 	woff_append_u32(mut out, 0) // origChecksum, recomputed on rebuild
 }
 
+const woff_test_magic = 'wOFF'.bytes()
+const woff2_test_magic = 'wOF2'.bytes()
+
 fn test_woff_magic_predicates() {
+	short_magic := woff_test_magic[..2]
 	ttf := woff_test_ttf()
 	assert !is_woff(ttf)
 	assert !is_woff2(ttf)
-	assert is_woff('wOFF'.bytes())
-	assert !is_woff('wOF2'.bytes())
-	assert is_woff2('wOF2'.bytes())
-	assert !is_woff2('wOFF'.bytes())
-	assert !is_woff([u8(`w`), `O`])
-	assert !is_woff2([u8(`w`), `O`])
+	assert is_woff(woff_test_magic)
+	assert !is_woff(woff2_test_magic)
+	assert is_woff2(woff2_test_magic)
+	assert !is_woff2(woff_test_magic)
+	assert !is_woff(short_magic)
+	assert !is_woff2(short_magic)
 }
 
 fn test_maybe_woff_to_sfnt_passes_plain_sfnt_through() {
@@ -61,7 +66,7 @@ fn test_maybe_woff_to_sfnt_passes_plain_sfnt_through() {
 	assert out.len == ttf.len
 	assert out == ttf
 	// The WOFF2 branch is reached from here too, and a truncated one refuses.
-	if _ := maybe_woff_to_sfnt('wOF2'.bytes()) {
+	if _ := maybe_woff_to_sfnt(woff2_test_magic) {
 		assert false, 'a truncated WOFF2 must not unwrap'
 	} else {
 		assert err.msg().contains('woff2: truncated header')
@@ -96,8 +101,8 @@ fn test_woff_to_sfnt_rebuilds_tables() {
 	}
 	// The stamped adjustment makes the whole file sum to the sfnt magic.
 	assert woff_checksum(out) == woff_head_adjustment_magic
-	for tag in sfnt.tables.keys() {
-		assert sfnt.tables[tag].offset % 4 == 0
+	for _, table in sfnt.tables {
+		assert table.offset % 4 == 0
 	}
 }
 
@@ -127,7 +132,7 @@ fn test_woff_to_sfnt_rejects_bad_containers() {
 	} else {
 		assert err.msg().contains('not a WOFF container')
 	}
-	if _ := woff_to_sfnt('wOFF'.bytes()) {
+	if _ := woff_to_sfnt(woff_test_magic) {
 		assert false, 'a truncated header must not unwrap'
 	} else {
 		assert err.msg().contains('truncated header')
