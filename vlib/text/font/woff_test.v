@@ -35,16 +35,12 @@ fn woff_test_header(flavor u32, num_tables u16) []u8 {
 	return out
 }
 
-fn woff_test_entry(tag string, off u32, clen u32, orig u32) []u8 {
-	mut out := []u8{}
-	for b in tag.bytes() {
-		out << b
-	}
+fn woff_test_append_entry(mut out []u8, tag string, off u32, clen u32, orig u32) {
+	out << tag.bytes()
 	woff_append_u32(mut out, off)
 	woff_append_u32(mut out, clen)
 	woff_append_u32(mut out, orig)
 	woff_append_u32(mut out, 0) // origChecksum, recomputed on rebuild
-	return out
 }
 
 fn test_woff_magic_predicates() {
@@ -80,8 +76,8 @@ fn test_woff_to_sfnt_rebuilds_tables() {
 	packed := zlib.compress(cmap) or { panic(err) }
 	assert packed.len != cmap.len
 	mut woff := woff_test_header(sfnt_version_truetype, 2)
-	woff << woff_test_entry('head', 84, u32(head.len), u32(head.len))
-	woff << woff_test_entry('cmap', u32(84 + head.len), u32(packed.len), u32(cmap.len))
+	woff_test_append_entry(mut woff, 'head', 84, u32(head.len), u32(head.len))
+	woff_test_append_entry(mut woff, 'cmap', u32(84 + head.len), u32(packed.len), u32(cmap.len))
 	woff << head
 	woff << packed
 	out := woff_to_sfnt(woff)!
@@ -156,7 +152,7 @@ fn test_woff_to_sfnt_rejects_bad_containers() {
 fn test_woff_to_sfnt_rejects_bad_table_entries() {
 	// A table body past the end of the file.
 	mut overrun := woff_test_header(sfnt_version_truetype, 1)
-	overrun << woff_test_entry('cmap', 100, 10, 10)
+	woff_test_append_entry(mut overrun, 'cmap', 100, 10, 10)
 	if _ := woff_to_sfnt(overrun) {
 		assert false, 'an overrunning table must not unwrap'
 	} else {
@@ -164,7 +160,7 @@ fn test_woff_to_sfnt_rejects_bad_table_entries() {
 	}
 	// A claimed inflated length past the 64 MB limit, refused before inflating.
 	mut bomb := woff_test_header(sfnt_version_truetype, 1)
-	bomb << woff_test_entry('cmap', 64, 1, u32(65 << 20))
+	woff_test_append_entry(mut bomb, 'cmap', 64, 1, u32(65 << 20))
 	bomb << u8(0)
 	if _ := woff_to_sfnt(bomb) {
 		assert false, 'an oversized table must not unwrap'
@@ -173,9 +169,9 @@ fn test_woff_to_sfnt_rejects_bad_table_entries() {
 	}
 	// Two tables sharing the same bytes.
 	mut overlap := woff_test_header(sfnt_version_truetype, 2)
-	overlap << woff_test_entry('cmap', 84, 2, 2)
-	overlap << woff_test_entry('head', 84, 2, 2)
-	overlap << [u8(1), 2]
+	woff_test_append_entry(mut overlap, 'cmap', 84, 2, 2)
+	woff_test_append_entry(mut overlap, 'head', 84, 2, 2)
+	overlap << '\x01\x02'.bytes()
 	if _ := woff_to_sfnt(overlap) {
 		assert false, 'overlapping tables must not unwrap'
 	} else {
@@ -183,8 +179,8 @@ fn test_woff_to_sfnt_rejects_bad_table_entries() {
 	}
 	// Compressed bytes that are not a zlib stream.
 	mut broken := woff_test_header(sfnt_version_truetype, 1)
-	broken << woff_test_entry('cmap', 64, 2, 3)
-	broken << [u8(0xff), 0xff]
+	woff_test_append_entry(mut broken, 'cmap', 64, 2, 3)
+	broken << '\xff\xff'.bytes()
 	if _ := woff_to_sfnt(broken) {
 		assert false, 'a broken zlib stream must not unwrap'
 	} else {
@@ -193,7 +189,7 @@ fn test_woff_to_sfnt_rejects_bad_table_entries() {
 	// A stream that inflates to a different length than the header claims.
 	short := zlib.compress([u8(1), 2, 3]) or { panic(err) }
 	mut lying := woff_test_header(sfnt_version_truetype, 1)
-	lying << woff_test_entry('cmap', 64, u32(short.len), 4)
+	woff_test_append_entry(mut lying, 'cmap', 64, u32(short.len), 4)
 	lying << short
 	if _ := woff_to_sfnt(lying) {
 		assert false, 'a length mismatch must not unwrap'
