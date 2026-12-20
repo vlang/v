@@ -238,3 +238,9 @@ selected solver. The command trusts the solver's result; it does not
 independently check a proof certificate.
 
 Check the number of obligations and skipped functions before reporting coverage.
+
+## Experimental struct predicates
+
+For a single-file scalar struct with `} invariant lo <= hi`, the verifier assumes the
+ordering on record parameters and checks it when constructing a record. Check coverage
+and look for a counterexample when the field values come from unrestricted inputs.
