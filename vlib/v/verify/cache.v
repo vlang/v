@@ -2,7 +2,6 @@ module verify
 
 import crypto.sha256
 import os
-import rand
 
 const proof_cache_schema = 'v.verify exact unsat cache v1'
 const max_solver_identity_bytes = u64(1024 * 1024 * 1024)
@@ -157,7 +156,13 @@ fn (cache ProofCache) path() string {
 fn (cache ProofCache) contains_proof() bool {
 	if cache.key == '' { return false }
 	validate_proof_cache_directory(cache.directory) or { return false }
-	stat := os.lstat(cache.path()) or { return false }
+	path := cache.path()
+	mut stat := os.lstat(path) or { return false }
+	// A concurrent rename can unlink the old inode while lstat is in
+	// progress. Look up the replacement by name, keeping retries bounded.
+	for attempt := 0; stat.nlink == 0 && attempt < 3; attempt++ {
+		stat = os.lstat(path) or { return false }
+	}
 	if stat.get_filetype() != .regular || stat.nlink != 1 || stat.size != u64(cache.record().len) {
 		return false
 	}
@@ -165,7 +170,7 @@ fn (cache ProofCache) contains_proof() bool {
 		if stat.uid != u32(os.geteuid()) || (stat.mode & 0o022) != 0 { return false }
 	}
 	// Read only the exact bounded record length; no parser defaults can mean proof.
-	mut file := os.open_file(cache.path(), 'rb') or { return false }
+	mut file := os.open_file(path, 'rb') or { return false }
 	defer { file.close() }
 	mut buffer := []u8{len: cache.record().len + 1}
 	read := file.read(mut buffer) or { return false }
@@ -180,25 +185,28 @@ fn (cache ProofCache) store_proof(executable string) ! {
 		return error('solver identity changed during proof checking; result was not cached')
 	}
 	if cache.contains_proof() { return }
-	// The temporary file lives in the destination directory, so rename publishes
-	// a complete record atomically. Concurrent identical writers are harmless.
-	// Its name stays short: the cache directory can already be near the Windows
-	// path length limit, and a key-sized name pushed it over.
-	temporary := os.join_path(cache.directory, '${rand.uuid_v4()}.tmp')
-	defer { os.rm(temporary) or {} }
-	write_proof_record(temporary, cache.record())!
+	// Acquire a short, exclusive name in the destination directory. Cleanup
+	// owns the name only until rename publishes the completed record.
+	temporary, mut file := os.create_temp_file(cache.directory)!
+	mut published := false
+	defer {
+		if !published { os.rm(temporary) or {} }
+	}
+	record := cache.record()
+	write_proof_record(mut file, record)!
+	if os.file_size(temporary) != record.len {
+		return error('incomplete proof cache write')
+	}
 	// A symlink or non-regular existing entry is never followed or overwritten.
 	if existing := os.lstat(cache.path()) {
 		if existing.get_filetype() != .regular { return }
 	}
 	os.rename(temporary, cache.path())!
+	published = true
 }
 
-// write_proof_record creates `path` exclusively and writes the exact record bytes.
-// Binary mode matters on Windows: text mode turns every newline into CRLF, and
-// contains_proof compares both the size and the bytes.
-fn write_proof_record(path string, record string) ! {
-	mut file := os.open_file(path, 'wbx', 0o600)!
+// Close before rename on Windows and before any cleanup on a write error.
+fn write_proof_record(mut file os.File, record string) ! {
 	defer { file.close() }
 	if file.write_string(record)! != record.len {
 		return error('incomplete proof cache write')
