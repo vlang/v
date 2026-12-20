@@ -237,28 +237,6 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 			p.errors++
 			return
 		}
-		manifest_path := os.join_path(tmp_path, 'v.mod')
-		manifest := vmod.from_file(manifest_path) or {
-			if os.exists(manifest_path) {
-				p.module_error('invalid `v.mod` for `${m}`: ${err.msg()}')
-				rmdir_all(tmp_path) or {}
-				p.errors++
-				return
-			}
-			// Add link with issue template requesting to add a manifest.
-			mut details := ''
-			new_issue_url := '${info.url}/issues/new'
-			verbose_println_more(@FILE_LINE, @FN, 'making a HEAD request to: ${new_issue_url} ...')
-			if resp := http.head(new_issue_url) {
-				if resp.status_code == 200 {
-					issue_tmpl_url := '${info.url}/issues/new?title=Missing%20Manifest&body=${info.name}%20is%20missing%20a%20manifest,%20please%20consider%20adding%20a%20v.mod%20file%20with%20the%20modules%20metadata.'
-					details = 'Please help us ensure future-compatibility, by adding a `v.mod` file or opening an issue at:\n`${issue_tmpl_url}`'
-				}
-			}
-			vpm_warn('`${info.name}` is missing a manifest file.', details: details)
-			vpm_log(@FILE_LINE, @FN, 'vpm manifest detection error: ${err}')
-			vmod.Manifest{}
-		}
 		Module{
 			name:          info.name
 			url:           info.url
@@ -267,7 +245,6 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 			vcs:           vcs
 			install_path:  os.abs_path(os.join_path(settings.vmodules_path, mod_path))
 			tmp_path:      tmp_path
-			manifest:      manifest
 		}
 	}
 	mod.install_path_fmted = fmt_mod_path(mod.install_path)
@@ -280,6 +257,21 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 			p.parse_module(d, mut selector, mut scope)
 		}
 	}
+}
+
+fn (m Module) warn_missing_manifest(reason string) {
+	// Add link with issue template requesting to add a manifest.
+	mut details := ''
+	new_issue_url := '${m.url}/issues/new'
+	verbose_println_more(@FILE_LINE, @FN, 'making a HEAD request to: ${new_issue_url} ...')
+	if resp := http.head(new_issue_url) {
+		if resp.status_code == 200 {
+			issue_tmpl_url := '${m.url}/issues/new?title=Missing%20Manifest&body=${m.name}%20is%20missing%20a%20manifest,%20please%20consider%20adding%20a%20v.mod%20file%20with%20the%20modules%20metadata.'
+			details = 'Please help us ensure future-compatibility, by adding a `v.mod` file or opening an issue at:\n`${issue_tmpl_url}`'
+		}
+	}
+	vpm_warn('`${m.name}` is missing a manifest file.', details: details)
+	vpm_log(@FILE_LINE, @FN, 'vpm manifest detection error: ${reason}')
 }
 
 fn is_local_repository(query string) bool {

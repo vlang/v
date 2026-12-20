@@ -214,3 +214,25 @@ fn test_registered_manifest_with_subdirs_must_parse_before_install() {
 		}
 	}
 }
+
+fn test_registered_release_with_invalid_default_branch_manifest() {
+	repo := override_repo('release-source')!
+	revision := override_tag(repo, 'pkg', 'v1.0.0', '0.0.1', [], [])!
+	os.write_file(os.join_path(repo, 'v.mod'), "Module { name: 'pkg' value_semantics: invalid }")!
+	override_git(repo, ['commit', '-am', 'break default branch manifest'])
+	override_project('release-project', [], [])!
+	for index, version in ['^1.0.0', revision] {
+		store := os.join_path(override_test_root, 'release-store-${index}')
+		test_utils.set_test_env(store)
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+		address := listener.addr()!.str()
+		server := spawn override_metadata_once(mut listener, repo)
+		result := os.exec([override_vpm_exe, '--server-url', 'http://${address}', 'install',
+			'publisher.pkg@${version}'])
+		server.wait()
+		listener.close()!
+		assert result.exit_code == 0, result.output
+		assert !result.output.contains('missing a manifest'), result.output
+		assert override_git(os.join_path(store, 'publisher', 'pkg'), ['rev-parse', 'HEAD']) == revision
+	}
+}
