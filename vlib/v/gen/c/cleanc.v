@@ -7613,6 +7613,13 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		'os/sleeping.c.v' { return include_arg == '<time.h>' }
 		'runtime/used_memory_windows.c.v' { return include_arg == '<psapi.h>' }
 		'crypto/rand/internal/rand_windows.c.v' { return include_arg == '<bcrypt.h>' }
+		// `headerless_crypto_getrandom_helper` replaces getrandom_linux.h, and the
+		// headerless preamble owns SYS_getrandom, errno and getentropy's types.
+		'crypto/rand/internal/rand_darwin.c.v' { return include_arg == '<sys/random.h>' }
+		'crypto/rand/internal/rand_linux.c.v', 'crypto/rand/internal/rand_android.c.v' {
+			return include_arg in ['<errno.h>', '<sys/random.h>', '<sys/syscall.h>', '<unistd.h>']
+				|| normalized_c_include_arg_path(include_arg) == root + '/vlib/crypto/rand/internal/getrandom_linux.h'
+		}
 		'time/timerfd.c.v' { return include_arg == '<sys/timerfd.h>' }
 		'v/workers/thread_nix.c.v' {
 			return include_arg == '<sys/prctl.h>'
@@ -7955,8 +7962,15 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 			}
 		}
 		include_dirs := c_flag_include_dirs(g.c_flags)
-		native_cache_insert := node.value == 'insert'
-			&& normalized_c_include_arg_path(include_arg) == g.compiler_vroot.replace('\\', '/').trim_right('/') + '/vlib/v/driver/native_object_cache.h'
+		insert_path := if node.value == 'insert' {
+			normalized_c_include_arg_path(include_arg)
+		} else {
+			''
+		}
+		vroot_prefix := g.compiler_vroot.replace('\\', '/').trim_right('/')
+		native_cache_insert := insert_path.len > 0 && (insert_path == vroot_prefix +
+			'/vlib/v/driver/native_object_cache.h'
+			|| insert_path == vroot_prefix + '/vlib/crypto/rand/internal/getrandom_linux.h')
 		if (node.value == 'include' || native_cache_insert)
 			&& g.core_native_header_is_redeclared(source_file, include_arg) {
 			// Native objects still compile against their SDK; only the generated V
@@ -22155,6 +22169,7 @@ fn (mut g FlatGen) preamble() {
 		g.headerless_libc_preamble()
 		g.headerless_cmdexec_poll_helper()
 		g.headerless_native_object_cache_helper()
+		g.headerless_crypto_getrandom_helper()
 		if g.headerless_compiler_bootstrap() {
 			g.portable_native_runtime_helpers()
 		}
