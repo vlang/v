@@ -693,7 +693,9 @@ and the callee's view of each target is written back; when it returns an array, 
 an opaque value it is not expanded and the targets get fresh values. Passing one local by
 reference twice is skipped.
 
-A C global or macro such as `C.stdout` is an opaque value, and a cast such as `int(C.EOF)` is
+A read of a `__global` with a declared type is a fresh value each time, since any thread or
+call can change it. A C global or macro such as `C.stdout` is an opaque value, and a cast
+such as `int(C.EOF)` is
 a fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a fresh `u32`, and
 an opaque parameter of a checked callee accepts any value, such as `none`, after checking it.
 `a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a mutable local array
@@ -830,7 +832,10 @@ A `for condition` loop without leading invariants is expanded instead. Each of a
 iterations evaluates the guard and runs the body on the paths where it holds. Paths that
 leave by a false guard or an unlabelled `break` merge after the loop, and `continue` joins
 the next guard test. A separate goal, `loop exits within 8 iterations`, proves that the guard
-is false after the last expansion, so the expansion covers every execution.
+is false after the last expansion, so the expansion covers every execution. A C-style loop
+`for init; condition; post {}` is expanded the same way: `init` runs once in the loop's
+scope and `post` runs after the body and after every `continue`. A `for {}` without a
+condition is expanded when its body can leave through `break` or `return`.
 
 ```v shared
 module properties
