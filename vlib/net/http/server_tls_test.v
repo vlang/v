@@ -129,6 +129,7 @@ fn test_server_tls_round_trip() {
 		return
 	}
 	mut srv := &http.Server{
+		worker_num:             1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -260,6 +261,7 @@ fn test_server_tls_rejects_oversized_and_malformed_http1_framing() {
 		return
 	}
 	mut srv := &http.Server{
+		worker_num:                  1
 		addr:                        '127.0.0.1:${port}'
 		cert:                        server_tls_cert
 		cert_key:                    server_tls_key
@@ -320,6 +322,7 @@ fn test_default_fetch_rejects_the_untrusted_server_certificate() {
 		return
 	}
 	mut srv := &http.Server{
+		worker_num:             1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -433,6 +436,7 @@ fn test_server_tls_close_waits_for_active_request() {
 	release := chan bool{cap: 1}
 	done := chan string{cap: 1}
 	mut srv := &http.Server{
+		worker_num:             1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -501,6 +505,7 @@ fn test_server_tls_close_during_silent_handshake() {
 		return
 	}
 	mut srv := &http.Server{
+		worker_num:             1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -607,6 +612,7 @@ fn test_server_tls_close_interrupts_idle_keep_alive() {
 		return
 	}
 	mut srv := &http.Server{
+		worker_num:             1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -686,6 +692,7 @@ fn test_server_tls_close_interrupts_idle_h2() {
 		return
 	}
 	mut srv := &http.Server{
+		worker_num:             1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -772,6 +779,7 @@ fn test_server_tls_close_interrupts_incomplete_h2_request() {
 		return
 	}
 	mut srv := &http.Server{
+		worker_num:             1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -881,7 +889,7 @@ fn test_server_tls_parallel_handshakes() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut stalled := []&net.TcpConn{}
@@ -1047,6 +1055,7 @@ fn test_server_tls_sets_remote_addr() {
 		return
 	}
 	mut srv := &http.Server{
+		worker_num:             1
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
