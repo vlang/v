@@ -215,6 +215,7 @@ mut:
 	// Bounds checks of array, string and fixed array indexes (see bounds_check.v).
 	bounds_checks       bool
 	force_bounds_checks bool
+	checked_unsafe      bool
 	// `@[direct_array_access]` declarations by node index and by source position;
 	// the position also covers the concrete copies of generic functions.
 	direct_array_access_nodes     map[int]bool
@@ -280,6 +281,7 @@ pub:
 	literal_output         bool // driver-proved literal printing; requires a checker
 	bounds_checks          bool // panic on out-of-range array, string and fixed array indexes
 	force_bounds_checks    bool // `-force-bounds-checking`: ignore `@[direct_array_access]`
+	checked_unsafe         bool // `-checked-unsafe`: keep index checks in `unsafe` and `@[direct_array_access]`
 	// c_constants holds values of `C.NAME` constants that the driver read from
 	// the program's C headers with the C compiler (see the arm64 driver's
 	// arm64_probe_c_constants): name -> value text.
@@ -375,6 +377,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 		use_native_c_sources:     opts.use_native_c_sources
 		bounds_checks:            opts.bounds_checks
 		force_bounds_checks:      opts.force_bounds_checks
+		checked_unsafe:           opts.checked_unsafe
 		c_constants:              opts.c_constants
 		c_struct_layouts:         opts.c_struct_layouts
 	}

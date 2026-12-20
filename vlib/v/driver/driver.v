@@ -14647,6 +14647,12 @@ pub fn run(args []string) {
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.checked_unsafe = checked_unsafe
+	if checked_unsafe && backend in ['amd64', 'arm64'] {
+		// The native backends currently implement the bounds-check half of the
+		// mode. Say so instead of letting a hardening build believe that the
+		// allocator and pointer checks are active.
+		eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only; manual memory and pointer checks are not enforced yet')
+	}
 	prefs.enable_globals = enable_globals_compat
 	// Older bootstrap compilers still require the stdlib's compatibility headers.
 	if backend != 'fastc' {
@@ -18402,6 +18408,7 @@ pub fn run(args []string) {
 				use_native_c_sources: true
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				checked_unsafe:       prefs.checked_unsafe
 				target:               ssa.TargetData{
 					os:   prefs.target.os
 					arch: 'amd64'
@@ -18683,6 +18690,7 @@ pub fn run(args []string) {
 				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				checked_unsafe:       prefs.checked_unsafe
 				c_constants:          arm64_ssa_c_constants
 				c_struct_layouts:     arm64_ssa_c_struct_layouts
 				target:               ssa.TargetData{
