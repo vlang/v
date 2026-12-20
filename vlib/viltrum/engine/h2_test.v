@@ -607,11 +607,14 @@ fn test_content_length_must_match() {
 	cl.append_echo(mut c.rbuf, 1, '5')
 	append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, 1, literal_bytes('abc'))
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[1].reset == http2.err_protocol && r[1].status == ''
 	// the connection goes on
 	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
-	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
+	batch.read(mut w, mut c)
+	assert cl.responses(batch.frames)[3].body_text() == '2'
 }
 
 // Uploader sends bodies the way a client must: within the windows the server gives.
@@ -733,10 +736,13 @@ fn test_body_past_the_limit() {
 	cl.append_echo(mut c.rbuf, 1, '')
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, []u8{len: 1001})
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
 	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
-	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
+	batch.read(mut w, mut c)
+	assert cl.responses(batch.frames)[3].body_text() == '2'
 	assert c.h2.buffered == 0
 }
 
@@ -875,7 +881,9 @@ fn test_frames_after_our_reset_are_ignored() {
 	cl.append_echo(mut c.rbuf, 1, '')
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, []u8{len: 200})
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, []u8{len: 50})
 	append_frame(mut c.rbuf, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
@@ -883,9 +891,9 @@ fn test_frames_after_our_reset_are_ignored() {
 	]))
 	cl.append_get(mut c.rbuf, 3, '/baseline2?a=1&b=2')
 	process_pending(mut w, mut c)
-	fs := parse(take(mut w, mut c))
-	assert goaway_code(fs) == -1 && !c.close_after
-	r2 := cl.responses(fs)
+	batch.read(mut w, mut c)
+	assert goaway_code(batch.frames) == -1 && !c.close_after
+	r2 := cl.responses(batch.frames)
 	assert r2[3].body_text() == '3' && 1 !in r2
 }
 
@@ -1759,12 +1767,15 @@ fn test_bodies_at_once_are_bounded() {
 		cl.append_echo(mut c.rbuf, u32(2 * i + 1), '')
 	}
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r.len == 1 && r[u32(2 * fit + 1)].reset == http2.err_refused_stream
 	assert c.h2.bodies == fit && c.h2.open == fit
 	// a GET beside them is served, and a reset body makes room for one more
 	cl.feed_get(mut w, mut c, u32(2 * fit + 3), '/baseline2')
-	assert cl.responses(parse(take(mut w, mut c)))[u32(2 * fit + 3)].status == '200'
+	batch.read(mut w, mut c)
+	assert cl.responses(batch.frames)[u32(2 * fit + 3)].status == '200'
 	feed_reset(mut w, mut c, 1)
 	assert c.h2.bodies == fit - 1
 	cl.append_echo(mut c.rbuf, u32(2 * fit + 5), '')
@@ -1788,7 +1799,9 @@ fn test_small_bodies_at_once_are_served() {
 		append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, u32(2 * i + 1), payload)
 	}
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	mut batch := FrameBatch{}
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r.len == n
 	for _, x in r {
 		assert x.status == '200' && x.body == payload && x.ended
@@ -1798,7 +1811,8 @@ fn test_small_bodies_at_once_are_served() {
 	cl.append_echo(mut c.rbuf, u32(2 * n + 1), '4')
 	append_frame(mut c.rbuf, http2.frame_data, 0, u32(2 * n + 1), literal_bytes('abcde'))
 	process_pending(mut w, mut c)
-	assert cl.responses(parse(take(mut w, mut c)))[u32(2 * n + 1)].reset == http2.err_protocol
+	batch.read(mut w, mut c)
+	assert cl.responses(batch.frames)[u32(2 * n + 1)].reset == http2.err_protocol
 	assert c.h2.bodies == 0 && c.h2.reserved == 0
 }
 
