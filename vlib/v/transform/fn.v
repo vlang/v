@@ -8180,8 +8180,8 @@ fn (mut t Transformer) stringify_expansion_estimate_at(typ_id u32, depth_left in
 // whether unresolved or inline auto-str work requires serial deferred lowering.
 // A part whose value type cannot be resolved at collection time is treated as
 // heavy: the transform can still resolve it to an aggregate (e.g. through a
-// smartcast or a method return) and inline-expand it, which must not land in a
-// bounded worker region. Scalar / str-method interpolations reserve their bounded
+// smartcast or a method return) and inline-expand it, which is left to the serial
+// pass after the workers. Scalar / str-method interpolations reserve their bounded
 // joins and temporary declarations while remaining eligible for parallel lowering.
 fn (mut t Transformer) fn_span_interp_estimate(lo int, hi int) (int, bool) {
 	mut est := 0
@@ -8202,7 +8202,7 @@ fn (mut t Transformer) fn_span_interp_estimate(lo int, hi int) (int, bool) {
 	}
 	// A reflected `$for` substitutes its loop metadata after this estimate. An
 	// interpolation that looks bounded here can become a large aggregate in every
-	// iteration, so keep it out of fixed `.nogrow` worker regions.
+	// iteration, so leave the function to the serial pass after the workers.
 	if has_comptime_for && has_interp {
 		if est == 0 {
 			est = unresolved_interp_expansion_estimate
