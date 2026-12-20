@@ -16764,6 +16764,16 @@ fn (t &Transformer) assignment_reuses_owned_storage(node flat.Node) bool {
 	return t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
 }
 
+// Match transform_assoc_expr's clone decision on the original base node.
+// A shallow update still needs its source's inherited fields.
+fn (t &Transformer) autofree_clones_indexed_assoc_base(base_id NodeId) bool {
+	if !t.valid_node_id(base_id) || t.node_value(t.unwrap_parens(base_id)).kind != .index {
+		return false
+	}
+	base_type := t.node_type(base_id)
+	return !is_pointer_type(base_type) && t.borrowed_projection_clone_required(base_id, base_type)
+}
+
 // assoc_target_overwritten_fields reports the fields to drop when `rhs_id` is a struct
 // update spreading the assignment target (`h = T{...h, f: v}`). The replacement shares
 // every retained field with the old value, so only fields replaced by unrelated values
@@ -16781,6 +16791,11 @@ fn (t &Transformer) assoc_target_overwritten_fields(rhs_id NodeId, lhs_id NodeId
 	if node.kind != .assoc || node.children_count == 0 { return none }
 	base_id := t.unwrap_parens(t.first_child(node))
 	if !t.tc.ownership_expr_moves_storage(base_id, lhs_id) { return none }
+	if t.tc.autofree_enabled() && t.node_value(lhs_id).kind == .index
+		&& t.autofree_clones_indexed_assoc_base(t.first_child(node)) {
+		// Only explicit initializers can still retain fields of the old element.
+		return t.struct_init_target_overwritten_fields(src_id, node, lhs_id)
+	}
 	mut fields := []string{}
 	if t.tc.autofree_enabled() && t.tc.ownership_assoc_base_moves_value(base_id) {
 		// The struct update lowering already drops the moved base's replaced fields.
@@ -16914,10 +16929,11 @@ fn (t &Transformer) autofree_index_value_reuses_storage(id flat.NodeId, target_i
 		return false
 	}
 	if node.kind == .assoc && node.children_count > 0 {
-		// A struct update may keep shallow fields from its base. Only a recorded
-		// indexed move guarantees that the base storage was cleared before this drop.
-		base_id := t.unwrap_parens(t.a.child(&node, 0))
-		if !t.tc.ownership_index_read_moves_value(base_id) {
+		// A move clears the source slot. A clone gives the update independent
+		// storage. In either case, still inspect the replacement fields below.
+		base_id := t.a.child(&node, 0)
+		if !t.tc.ownership_index_read_moves_value(t.unwrap_parens(base_id))
+			&& !t.autofree_clones_indexed_assoc_base(base_id) {
 			return true
 		}
 	}
