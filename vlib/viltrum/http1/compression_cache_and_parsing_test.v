@@ -813,9 +813,16 @@ fn parse_status(raw string) int {
 
 // What Http11Probe (HttpArena's compliance column) holds a server to.
 fn test_malformed_request_lines_are_400() {
-	for line in ['GET / HTTP/1', 'GET / HTTP/01.01', 'GET / http/1.1', 'GET / HTTP/1.1.1',
-		'GET * HTTP/1.1', 'GET /caf\xc3\xa9 HTTP/1.1', 'GET /\xc0\xaf HTTP/1.1'] {
-		assert parse_status(line + '\r\nHost: x\r\n\r\n') == 400, line
+	for raw in [
+		'GET / HTTP/1\r\nHost: x\r\n\r\n',
+		'GET / HTTP/01.01\r\nHost: x\r\n\r\n',
+		'GET / http/1.1\r\nHost: x\r\n\r\n',
+		'GET / HTTP/1.1.1\r\nHost: x\r\n\r\n',
+		'GET * HTTP/1.1\r\nHost: x\r\n\r\n',
+		'GET /caf\xc3\xa9 HTTP/1.1\r\nHost: x\r\n\r\n',
+		'GET /\xc0\xaf HTTP/1.1\r\nHost: x\r\n\r\n',
+	]! {
+		assert parse_status(raw) == 400, raw
 	}
 	assert parse_status('GET / HTTP/3.0\r\nHost: x\r\n\r\n') == 505
 	assert parse_status('OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n') == 0
@@ -955,7 +962,7 @@ fn test_scan_words_keep_input_byte_order() {
 
 fn test_value_end_matches_bytewise_control_boundary() {
 	mut buf := []u8{len: 32, init: `a`}
-	for c in [u8(0x1f), 0x20, 0x7f, 0x80, 0x09] {
+	for c in [u8(0x1f), 0x20, 0x7f, 0x80, 0x09]! {
 		for offset in 0 .. 24 {
 			buf[offset] = c
 			expected := if c == 0x1f || c == 0x7f { offset } else { buf.len }
@@ -1091,19 +1098,21 @@ fn test_expect_continue_is_flagged_once_head_is_complete() {
 	assert f.expect_continue
 }
 
+const fixed_length_req = 'POST /p HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello'
+const next_req = 'GET /next HTTP/1.1\r\n\r\n'
+
 // Feeding one byte at a time must end exactly at the message end, never earlier.
 fn test_frame_resumes_byte_by_byte() {
-	post := 'POST /p HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello'
-	for msg in [chunked_req, post] {
-		pipeline := msg + 'GET /next HTTP/1.1\r\n\r\n'
+	for pipeline in [chunked_req + next_req, fixed_length_req + next_req]! {
+		msg_len := pipeline.len - next_req.len
 		raw := request_bytes(pipeline)
 		mut f := Frame{}
 		mut done := false
 		for n in 1 .. raw.len + 1 {
 			got := frame(view(raw, 0, n), mut f, Limits{})!
 			if got >= 0 {
-				assert n == msg.len
-				assert got == msg.len
+				assert n == msg_len
+				assert got == msg_len
 				done = true
 				break
 			}
