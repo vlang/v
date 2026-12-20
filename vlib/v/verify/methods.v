@@ -89,7 +89,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		if callee.kind == .index {
 			name, typ := g.generic_target(callee)!
 			target = name
-			if typ !in generic_calls[name] { generic_calls[name] << typ }
+			if typ != .void && typ !in generic_calls[name] { generic_calls[name] << typ }
 		} else if callee.kind == .selector && callee.children_count == 1
 			&& g.a.child_node(callee, 0).kind == .ident && g.a.child_node(callee, 0).value == 'C'
 			&& 'C' !in locals {

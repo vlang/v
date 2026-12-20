@@ -566,12 +566,26 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		return g.failure(node, 'calls through local bindings are unsupported')
 	}
 	argument_ids << g.a.children_of(node)[1..]
+	if callee.kind == .index && concrete == .void {
+		// An explicit instantiation other than a scalar one uses the generic
+		// signature only, whose type parameters are unmodeled.
+		// A template body was proved for every instantiation only if some
+		// call made it check the type parameter unmodeled.
+		if named || worker || !g.can_abstract(target) || (g.functions[target].template_name != ''
+			&& !g.template_is_opaque(target)) {
+			return g.failure(node, 'unsupported generic call target')
+		}
+		return g.abstract_call(node, target, argument_ids, mut state)
+	}
 	if target in g.abstract_targets || (target !in g.functions && target !in g.override_groups
 		&& g.can_abstract(target)) || (target in g.functions && !named && !worker
 		&& concrete == .void && g.can_abstract(target)
-		&& g.has_element_address_argument(g.functions[target], argument_ids)) {
-		if named || worker || concrete != .void {
-			return g.failure(node, 'abstract calls cannot be spawned, destructured or specialized')
+		&& g.has_element_address_argument(g.functions[target], argument_ids)
+		&& !g.has_range_parameter(g.functions[target])) {
+		// A skipped template is called through its generic signature, even
+		// with a scalar type argument.
+		if named || worker {
+			return g.failure(node, 'abstract calls cannot be spawned or destructured')
 		}
 		return g.abstract_call(node, target, argument_ids, mut state)
 	}
@@ -587,6 +601,13 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if named || worker || concrete != .void || !g.can_abstract(target) {
 			return g.failure(node, 'calls to generic functions with unmodeled type parameters are unsupported')
 		}
+		return g.abstract_call(node, target, argument_ids, mut state)
+	}
+	if !is_group && !named && !worker && concrete == .void && declaration.requires.len == 0
+		&& g.can_abstract(target) && g.omits_or_names_arguments(declaration, argument_ids)
+		&& !g.has_range_parameter(declaration) {
+		// Defaults and named fields of a trailing `@[params]` struct, or a
+		// variadic tail, are matched to the declared signature only.
 		return g.abstract_call(node, target, argument_ids, mut state)
 	}
 	function := if concrete == .void { declaration } else { declaration.specialize(concrete) }
@@ -969,6 +990,24 @@ fn (g &Generator) same_interface(a Function, b Function) bool {
 		if g.source_text(g.a.node(clause)) != g.source_text(g.a.node(b.ensures[i])) { return false }
 	}
 	return true
+}
+
+// omits_or_names_arguments reports whether a call leaves out trailing
+// parameters, passes extra variadic arguments or names struct fields.
+fn (g &Generator) omits_or_names_arguments(function Function, argument_ids []flat.NodeId) bool {
+	return argument_ids.len != function.parameters.len
+		|| argument_ids.any(g.a.node(it).kind == .field_init)
+}
+
+// has_range_parameter reports whether a parameter has an integer range type,
+// whose bounds only a checked call proves for the argument.
+fn (g &Generator) has_range_parameter(function Function) bool {
+	for parameter in function.parameters {
+		param := g.a.node(parameter.node)
+		_, decl := g.alias_resolution(param, param.typ_text()) or { continue }
+		if g.a.node(decl).integer_range() != '' { return true }
+	}
+	return false
 }
 
 // has_element_address_argument reports whether a reference parameter receives

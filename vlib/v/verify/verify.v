@@ -196,34 +196,37 @@ mut:
 	constants        map[string]flat.NodeId
 	constant_scopes  map[string]map[string]flat.NodeId
 	// `__global` declarations by module and name.
-	global_decls         map[string]map[string]flat.NodeId
-	constant_values      map[string]Value
-	constant_stack       []string
-	function_name        string
-	return_mode          string
-	return_type          Scalar
-	return_element       Scalar
-	return_fixed         int = -1
-	return_bindings      []ReturnBinding
-	return_record        string
-	inline_exit          InlineExit
-	inline_steps_left    int
-	inputs               []Input
-	definitions          []string
-	next_symbol          int
-	obligations          []Obligation
-	functions            map[string]Function
-	order                []string
-	dependencies         []string
-	ensures              []flat.NodeId
-	entry_bindings       map[string]Binding
-	in_contract          bool
-	assume_safety        bool
-	range_steps_left     int
-	deferred             []DeferredBlock
-	in_defer             bool
-	validating_defer     bool
-	validation_constants []DeferredConstant
+	global_decls      map[string]map[string]flat.NodeId
+	constant_values   map[string]Value
+	constant_stack    []string
+	function_name     string
+	return_mode       string
+	return_type       Scalar
+	return_element    Scalar
+	return_fixed      int = -1
+	return_bindings   []ReturnBinding
+	return_record     string
+	inline_exit       InlineExit
+	inline_steps_left int
+	inputs            []Input
+	definitions       []string
+	next_symbol       int
+	obligations       []Obligation
+	functions         map[string]Function
+	order             []string
+	dependencies      []string
+	ensures           []flat.NodeId
+	entry_bindings    map[string]Binding
+	in_contract       bool
+	assume_safety     bool
+	range_steps_left  int
+	// Set for the next abstract call when its receiver, evaluated by the
+	// caller, can carry a pointer.
+	receiver_carries_pointers bool
+	deferred                  []DeferredBlock
+	in_defer                  bool
+	validating_defer          bool
+	validation_constants      []DeferredConstant
 }
 
 // generate translates contracts, assertions and safety checks into SMT-LIB queries.
