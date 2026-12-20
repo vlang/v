@@ -178,21 +178,18 @@ fn run_vup(root string, home string, tool string, bin_dir string, extra ...strin
 	return os.exec(args)
 }
 
-fn test_vup_preserves_caches_without_updates_and_wipes_after_rebuilds() ! {
-	$if windows {
-		return
-	}
-	// Build the two independent tools concurrently on a cold run.
-	os.mkdir_all(vup_test_tools_dir)!
-	wipe_build := spawn vup_test_tool('vwipe-cache')
-	root, home, tool, bin_dir := vup_report_fixture() or {
-		wipe_build.wait() or {}
-		return err
-	}
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	wipe_tool := wipe_build.wait()!
+struct VupCacheFixture {
+	command     []string
+	log         string
+	cache       string
+	tmp         string
+	v3cache     string
+	targets     []string
+	config_dirs []string
+}
+
+fn vup_cache_fixture(name string, tool string, wipe_tool string) !VupCacheFixture {
+	root, home, bin_dir := vup_report_checkout(os.join_path(vup_test_tools_dir, name))!
 	write_executable(os.join_path(bin_dir, 'cc'), '#!/bin/sh\nexit 0\n')!
 	log := os.join_path(root, 'compiler_calls.log')
 	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
@@ -209,47 +206,94 @@ fn test_vup_preserves_caches_without_updates_and_wipes_after_rebuilds() ! {
 		os.join_path(home, '.v', 'tools')]
 	config_root := os.join_path(v3cache, 'v3_module_cache_deadbeef')
 	config_dirs := []string{len: 128, init: os.join_path(config_root, 'configuration_${index}')}
-	mut seed_cache := true
-	// Repeat the already-current path, and exercise forced rebuilds and verbose updates too.
-	for options in [[]string{}, []string{}, ['-skip_current'], ['-prod'], ['-skip_v_self'], ['-v']] {
-		should_wipe := options.any(it in ['-skip_current', '-prod', '-skip_v_self'])
-		// Reuse the verified cache until an update wipes it.
-		if seed_cache {
-			for target in targets {
-				os.mkdir_all(target)!
-				os.write_file(os.join_path(target, 'stale'), 'old cache data')!
-			}
-			// Historical configurations, including test selectors, must never be replayed.
-			for dir in config_dirs {
-				os.mkdir_all(dir)!
-				os.write_file(os.join_path(dir, 'stale'), '-gc none -run-only test_selected')!
-			}
-		}
-		os.write_file(log, '')!
-		result := os.exec(['env', 'PATH=${bin_dir}', 'HOME=${home}', 'XDG_CACHE_HOME=${xdg_cache}',
-			'VCACHE=${cache}', 'VTMP=${tmp}', 'V3CACHE=${v3cache}', 'VTOOLS_CACHE_DIR=${tools}',
-			'VEXE=' + os.join_path(root, 'v'), tool, ...options])
-		assert result.exit_code == 0, result.output
-		for target in targets {
-			assert os.exists(os.join_path(target, 'stale')) == !should_wipe, target
-		}
-		if should_wipe {
-			assert os.ls(cache)!.len == 0
-			assert os.ls(tmp)!.len == 0
-			assert os.ls(v3cache)!.len == 0
-		} else {
-			for dir in config_dirs {
-				assert os.read_file(os.join_path(dir, 'stale'))! == '-gc none -run-only test_selected'
-			}
-		}
-		seed_cache = should_wipe
-		calls := os.read_file(log)!.split_into_lines()
-		assert calls.filter(it == 'wipe-cache').len == if should_wipe { 1 } else { 0 }, calls.str()
-		assert !calls.any(it.contains('vup_cache_refresh_') || it.contains('-run-only')), calls.str()
-		assert !result.output.contains('Refreshing module cache'), result.output
-		assert !result.output.contains('build configurations checked'), result.output
-		assert result.output.contains('was wiped.') == should_wipe, result.output
+	command := ['env', 'PATH=${bin_dir}', 'HOME=${home}', 'XDG_CACHE_HOME=${xdg_cache}',
+		'VCACHE=${cache}', 'VTMP=${tmp}', 'V3CACHE=${v3cache}', 'VTOOLS_CACHE_DIR=${tools}',
+		'VEXE=' + os.join_path(root, 'v'), tool]
+	return VupCacheFixture{
+		command:     command
+		log:         log
+		cache:       cache
+		tmp:         tmp
+		v3cache:     v3cache
+		targets:     targets
+		config_dirs: config_dirs
 	}
+}
+
+fn (f VupCacheFixture) seed() ! {
+	for target in f.targets {
+		os.mkdir_all(target)!
+		os.write_file(os.join_path(target, 'stale'), 'old cache data')!
+	}
+	// Historical configurations, including test selectors, must never be replayed.
+	for dir in f.config_dirs {
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'stale'), '-gc none -run-only test_selected')!
+	}
+}
+
+fn (f VupCacheFixture) check_update(result os.Result, should_wipe bool) ! {
+	assert result.exit_code == 0, result.output
+	for target in f.targets {
+		assert os.exists(os.join_path(target, 'stale')) == !should_wipe, target
+	}
+	if should_wipe {
+		assert os.ls(f.cache)!.len == 0
+		assert os.ls(f.tmp)!.len == 0
+		assert os.ls(f.v3cache)!.len == 0
+	} else {
+		for dir in f.config_dirs {
+			assert os.read_file(os.join_path(dir, 'stale'))! == '-gc none -run-only test_selected'
+		}
+	}
+
+	calls := os.read_file(f.log)!.split_into_lines()
+	assert calls.filter(it == 'wipe-cache').len == if should_wipe { 1 } else { 0 }, calls.str()
+	assert !calls.any(it.contains('vup_cache_refresh_') || it.contains('-run-only')), calls.str()
+	assert !result.output.contains('Refreshing module cache'), result.output
+	assert !result.output.contains('build configurations checked'), result.output
+	assert result.output.contains('was wiped.') == should_wipe, result.output
+}
+
+fn test_vup_preserves_caches_without_updates_and_wipes_after_rebuilds() ! {
+	$if windows {
+		return
+	}
+	// Build the two independent tools concurrently on a cold run.
+	os.mkdir_all(vup_test_tools_dir)!
+	wipe_build := spawn vup_test_tool('vwipe-cache')
+	tool := vup_test_tool('vup') or {
+		wipe_build.wait() or {}
+		return err
+	}
+	wipe_tool := wipe_build.wait()!
+	primary := vup_cache_fixture('current', tool, wipe_tool)!
+	primary.seed()!
+	// Repeat the already-current path against the same cache.
+	for _ in 0 .. 2 {
+		os.write_file(primary.log, '')!
+		primary.check_update(os.exec(primary.command), false)!
+	}
+	// Each forced rebuild needs its own checkout, compiler log and wipe targets.
+	fixtures := [primary, vup_cache_fixture('prod', tool, wipe_tool)!,
+		vup_cache_fixture('skip_self', tool, wipe_tool)!]
+	options := ['-skip_current', '-prod', '-skip_v_self']
+	for i, fixture in fixtures {
+		if i != 0 {
+			fixture.seed()!
+		}
+		os.write_file(fixture.log, '')!
+	}
+	mut workers := []thread os.Result{}
+	for i, fixture in fixtures {
+		workers << spawn os.exec([...fixture.command, options[i]])
+	}
+	for i, result in workers.wait() {
+		fixtures[i].check_update(result, true)!
+	}
+	primary.seed()!
+	os.write_file(primary.log, '')!
+	primary.check_update(os.exec([...primary.command, '-v']), false)!
 }
 
 fn test_vup_resolves_relative_cache_paths_before_entering_checkout() ! {
