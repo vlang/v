@@ -976,8 +976,7 @@ fn test_mux_goaway_mid_flight() ! {
 	mut out := &MuxResults{}
 	w1 := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/g0' }, mut out)
 	peer.read_preface()!
-	first := peer.wait_for_headers(1)!
-	low := first[0]
+	low := peer.wait_for_first_stream()!
 	// Admit the higher stream after the peer has seen the lower stream.
 	w2 := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/g1' }, mut out)
 	peer.wait_for_headers(2)!
@@ -1116,16 +1115,16 @@ fn test_mux_cancel_credits_all_received_data() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		peer.respond_headers(ids[0], false) or {
+		peer.respond_headers(id, false) or {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
 		for _ in 0 .. 3 {
-			peer.write_data(ids[0], 'xxxxxxxxxx', false) or {
+			peer.write_data(id, 'xxxxxxxxxx', false) or {
 				peer.fail('data: ${err.msg()}')
 				return
 			}
@@ -1184,11 +1183,10 @@ fn test_mux_peer_header_table_size_keeps_decoder_limit() {
 			peer.fail('settings: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		peer.respond_headers(id, false) or {
 			peer.fail('respond: ${err.msg()}')
 			return
@@ -1229,11 +1227,10 @@ fn test_mux_goaway_preserves_retryable_for_blocked_upload() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		// Let the upload exhaust both windows so the sender blocks in
 		// send_body_on_stream waiting for a WINDOW_UPDATE.
 		for {
@@ -1287,7 +1284,7 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 		}
 		// Only after the request: a client that reads these SETTINGS before it has
 		// written its HEADERS fails the connection and never sends them.
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
@@ -1304,8 +1301,8 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 		}
 		// A perfectly valid response — the client must still have failed the
 		// connection on the illegal SETTINGS processed before it.
-		peer.respond_headers(ids[0], false) or {}
-		peer.write_data(ids[0], 'nope', true) or {}
+		peer.respond_headers(id, false) or {}
+		peer.write_data(id, 'nope', true) or {}
 	}(mut peer)
 	worker.wait()
 	peer_thread.wait()
@@ -1331,11 +1328,10 @@ fn test_mux_continuation_assembly() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		block := peer.encoder.encode([H2HeaderField{':status', '200'},
 			H2HeaderField{'x-long-header', 'v'.repeat(64)}])
 		half := block.len / 2
@@ -1509,18 +1505,18 @@ fn test_mux_peer_exceeding_recv_window_fails_connection() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		peer.respond_headers(ids[0], false) or {
+		peer.respond_headers(id, false) or {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
 		// 2-byte DATA frame: connection window is 1 byte, so this exceeds it
 		// and must trigger FLOW_CONTROL_ERROR on the client.
 		peer.write_frame(H2DataFrame{
-			stream_id: ids[0]
+			stream_id: id
 			data:      [u8(0), 0]
 		}) or { peer.fail('data: ${err.msg()}') }
 	}(mut peer)
@@ -1557,11 +1553,10 @@ fn test_mux_stream_window_violation_resets_only_that_stream() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		peer.respond_headers(id, false) or {
 			peer.fail('respond: ${err.msg()}')
 			return
@@ -2166,7 +2161,7 @@ fn test_mux_read_timeout_excludes_upload_blocked_phase() {
 		// Withhold credit well past read_timeout to simulate a slow
 		// but healthy peer; the upload-blocked wait must not be charged
 		// against the response-read deadline.
-		time.sleep(read_timeout + 100 * time.millisecond)
+		time.sleep(read_timeout + 60 * time.millisecond)
 		peer.write_frame(H2WindowUpdateFrame{
 			stream_id:             0
 			window_size_increment: u32(body_len)
@@ -2485,7 +2480,7 @@ fn test_mux_cancel_stream_stops_pending_watchdog() ! {
 		stop_receiving_limit: 4
 	}, mut out)
 	peer.read_preface()!
-	id := peer.wait_for_headers(1)![0]
+	id := peer.wait_for_first_stream()!
 	conn.smu.lock()
 	mut stream := conn.streams[id] or {
 		conn.smu.unlock()
