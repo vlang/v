@@ -716,6 +716,25 @@ fn (g &Parser) substitute_comptime_field(source_file FastcSourceFile, loop_var s
 					tok = s.scan()
 					continue
 				}
+				if member == .name && s.lit == 'attributes' {
+					// The typed attributes (`[]VAttribute`) of the field that FastC records:
+					// `skip` and `required`, as with `attrs`.
+					mut attributes := []string{}
+					if field.is_skip {
+						attributes << 'skip'
+					}
+					if field.is_required {
+						attributes << 'required'
+					}
+					edits << FastcSourceEdit{
+						start:       var_pos
+						end:         s.offset
+						replacement: fastc_attribute_array_literal(attributes)
+					}
+					previous = .rsbr
+					tok = s.scan()
+					continue
+				}
 				if member == .name && s.lit == 'attrs' {
 					attrs_end := s.offset
 					attrs_scan := s
@@ -848,9 +867,9 @@ fn fastc_comptime_type_spelling(typ u32) string {
 
 // substitute_comptime_enum_value rewrites one `$for x in Enum.values { ... }` body
 // for a single enum value: `<var>.name` becomes the value-name string literal,
-// `<var>.value` becomes the enum's C constant, and `<var>.attrs` becomes a string array
-// literal of the value's attributes. Other `<var>.<member>` forms are left as-is so they
-// surface as unsupported when re-parsed.
+// `<var>.value` becomes the enum's C constant, and `<var>.attrs` (`<var>.attributes`)
+// becomes a string (`VAttribute`) array literal of the value's attributes. Other
+// `<var>.<member>` forms are left as-is so they surface as unsupported when re-parsed.
 fn (g &Parser) substitute_comptime_enum_value(source_file FastcSourceFile, loop_var string, enum_c_type string, value_name string, attrs []string) FastcSourceFile {
 	body := source_file.source
 	mut file_set := token.FileSet.new()
@@ -884,11 +903,15 @@ fn (g &Parser) substitute_comptime_enum_value(source_file FastcSourceFile, loop_
 					tok = s.scan()
 					continue
 				}
-				if member == .name && s.lit == 'attrs' {
+				if member == .name && s.lit in ['attrs', 'attributes'] {
 					edits << FastcSourceEdit{
 						start:       var_pos
 						end:         s.offset
-						replacement: fastc_string_array_literal(attrs)
+						replacement: if s.lit == 'attrs' {
+							fastc_string_array_literal(attrs)
+						} else {
+							fastc_attribute_array_literal(attrs)
+						}
 					}
 					tok = s.scan()
 					continue
@@ -1257,6 +1280,20 @@ fn fastc_string_array_literal(values []string) string {
 		quoted << fastc_string_literal(value)
 	}
 	return '[${quoted.join(', ')}]'
+}
+
+// fastc_attribute_array_literal returns a `[]VAttribute` literal of attribute entries
+// (`skip`, `json: 'Red'`).
+fn fastc_attribute_array_literal(attrs []string) string {
+	if attrs.len == 0 {
+		return '[]VAttribute{}'
+	}
+	mut values := []string{cap: attrs.len}
+	for attr in attrs {
+		name, arg, has_arg := fastc_attribute_parts(attr)
+		values << 'VAttribute{name: ${fastc_string_literal(name)}, has_arg: ${has_arg}, arg: ${fastc_string_literal(arg)}}'
+	}
+	return '[${values.join(', ')}]'
 }
 
 // read_comptime_is_type reads the type on the right of `<var>.typ is <Type>` and
