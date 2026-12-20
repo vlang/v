@@ -556,7 +556,7 @@ fn test_escapes_are_found_at_every_offset() {
 fn test_integers_at_every_digit_count() {
 	mut p := u64(1)
 	for _ in 0 .. 19 {
-		for v in [p - 1, p, p + 1] {
+		for v in [p - 1, p, p + 1]! {
 			check_encoding(v, v.str())
 		}
 		p *= 10
@@ -565,16 +565,21 @@ fn test_integers_at_every_digit_count() {
 	check_encoding(i64(-9223372036854775807) - 1, '-9223372036854775808')
 }
 
+fn round_trip_float(f f64) f64 {
+	out := encoded_bytes(f)
+	return json_output(out).f64()
+}
+
 fn test_floats_round_trip() {
-	for f in [0.0, 1.5, -2.25, 0.1, 1e300, 123456.789] {
-		assert encoded_bytes(f).bytestr().f64() == f, f.str()
+	for f in [0.0, 1.5, -2.25, 0.1, 1e300, 123456.789]! {
+		assert round_trip_float(f) == f, f.str()
 	}
 	check_encoding(0.1, '0.1')
 	check_encoding(29.99, '29.99')
 	check_encoding(f32(0.1), '0.1')
 	third := 1.0 / 3.0
-	assert encoded_bytes(third).bytestr().f64() == third
-	assert encoded_bytes(1e300).bytestr().f64() == 1e300
+	assert round_trip_float(third) == third
+	assert round_trip_float(1e300) == 1e300
 	check_encoding(math.nan(), 'null')
 	check_encoding(math.inf(1), 'null')
 }
