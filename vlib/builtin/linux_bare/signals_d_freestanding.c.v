@@ -1,6 +1,6 @@
 module builtin
 
-$if linux && (amd64 || arm64) && !v_bare_no_startup ? {
+$if linux && (amd64 || arm64 || i386) && !v_bare_no_startup ? {
 	#include "@DIR/libc_signal_abi.h"
 	fn C.v_signal_action_get(uint, uint)
 	fn C.v_signal_action_set(uint, uint)
@@ -27,18 +27,26 @@ $if linux && (amd64 || arm64) && !v_bare_no_startup ? {
 	@[export: 'v_native_pthread_kill'; markused]
 	fn bare_native_pthread_kill(handle uint, number i32) i32 {
 		if number < 0 || number > 64 || bare_reserved_signal(number) { return i32(C.EINVAL) }
-		pid := sys_call0(u64(C.SYS_getpid))
-		// A synchronous handler may call pthread APIs. Never hold the target's
-		// metadata lock when delivering a signal to the calling thread.
-		if handle == uint(bare_pthread_current_get()) {
+		$if i386 {
+			_ = handle
+			// i386 has no pthread metadata to resolve a handle yet, and a
+			// synchronous handler can only target the calling thread.
+			pid := sys_call0(u64(C.SYS_getpid))
 			return i32(-i64(sys_call3(u64(C.SYS_tgkill), pid, sys_call0(u64(C.SYS_gettid)), u64(number))))
+		} $else {
+			pid := sys_call0(u64(C.SYS_getpid))
+			// A synchronous handler may call pthread APIs. Never hold the target's
+			// metadata lock when delivering a signal to the calling thread.
+			if handle == uint(bare_pthread_current_get()) {
+				return i32(-i64(sys_call3(u64(C.SYS_tgkill), pid, sys_call0(u64(C.SYS_gettid)), u64(number))))
+			}
+			mut thread := unsafe { &BarePthread(handle) }
+			bare_compat_lock(&thread.metadata_lock)
+			defer { bare_compat_unlock(&thread.metadata_lock) }
+			tid := bare_load_u32(&thread.tid)
+			if tid == 0 { return 0 }
+			return i32(-i64(sys_call3(u64(C.SYS_tgkill), pid, u64(tid), u64(number))))
 		}
-		mut thread := unsafe { &BarePthread(handle) }
-		bare_compat_lock(&thread.metadata_lock)
-		defer { bare_compat_unlock(&thread.metadata_lock) }
-		tid := bare_load_u32(&thread.tid)
-		if tid == 0 { return 0 }
-		return i32(-i64(sys_call3(u64(C.SYS_tgkill), pid, u64(tid), u64(number))))
 	}
 
 	struct BareNativeSignalAction {
@@ -48,22 +56,58 @@ $if linux && (amd64 || arm64) && !v_bare_no_startup ? {
 		restorer uint
 		mask     u64
 	}
+	$if i386 {
+		// The 32-bit kernel's legacy sigaction: handler, a 32-bit signal mask
+		// for signals 1..32, flags and restorer. Without SA_RESTORER the kernel
+		// writes its own sigreturn stub into the frame.
+		struct BareI386OldSigAction {
+			handler  uint
+			mask     u32
+			flags    u32
+			restorer u32
+		}
+	}
 	@[export: 'v_native_sigaction'; markused]
 	fn bare_native_sigaction(number i32, input uint, output uint) i32 {
 		if number < 1 || number > 64 || bare_reserved_signal(number) {
 			bf_native_errno_cell = i32(C.EINVAL)
 			return -1
 		}
+		$if i386 {
+			// The i386 runtime uses the kernel's legacy sigaction ABI, whose
+			// frame returns through the kernel's own stub. It is the 32-bit
+			// interface that glibc also drives, and the one whose sigset_t is
+			// a single 32-bit word.
+			mut action := BareNativeSignalAction{}
+			mut previous := BareI386OldSigAction{}
+			if input != 0 {
+				C.v_signal_action_get(input, uint(&action))
+			}
+			legacy := BareI386OldSigAction{
+				handler: action.handler
+				mask:    u32(action.mask)
+				flags:   action.flags & ~u32(0x04000000) // SA_RESTORER
+			}
+			result := bare_native_result(sys_call3(u64(C.SYS_sigaction), u64(number), if input != 0 {
+				u64(&legacy)
+			} else {
+				u64(0)
+			}, if output != 0 { u64(&previous) } else { u64(0) }))
+			if result >= 0 && output != 0 {
+				converted := BareNativeSignalAction{
+					handler:  previous.handler
+					flags:    previous.flags
+					restorer: previous.restorer
+					mask:     u64(previous.mask)
+				}
+				C.v_signal_action_set(output, uint(&converted))
+			}
+			return i32(result)
+		}
 		mut action := BareNativeSignalAction{}
 		mut previous := BareNativeSignalAction{}
 		if input != 0 {
 			C.v_signal_action_get(input, uint(&action))
-			$if amd64 {
-				if action.flags & 0x04000000 == 0 || action.restorer == 0 {
-					action.flags |= 0x04000000
-					action.restorer = C.v_signal_restorer()
-				}
-			}
 		}
 		result := bare_native_result(sys_call4(u64(C.SYS_rt_sigaction), u64(number), if input != 0 {
 			u64(&action)
@@ -78,6 +122,18 @@ $if linux && (amd64 || arm64) && !v_bare_no_startup ? {
 		if number < 1 || number > 64 || bare_reserved_signal(number) || number == i32(C.SIGKILL) || number == i32(C.SIGSTOP) || handler == ~uint(0) {
 			bf_native_errno_cell = i32(C.EINVAL)
 			return ~uint(0)
+		}
+		$if i386 {
+			action := BareI386OldSigAction{
+				handler: handler
+				mask:    u32(u64(1) << (number - 1))
+				flags:   u32(C.SA_RESTART)
+			}
+			mut previous := BareI386OldSigAction{}
+			if bare_native_result(sys_call3(u64(C.SYS_sigaction), u64(number), u64(&action), u64(&previous))) < 0 {
+				return ~uint(0)
+			}
+			return previous.handler
 		}
 		mut action := BareNativeSignalAction{ handler: handler, flags: uint(C.SA_RESTART), mask: u64(1) << (number - 1) }
 		mut previous := BareNativeSignalAction{}
