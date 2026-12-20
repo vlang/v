@@ -307,12 +307,15 @@ fn test_sanitize_cookie_value_filters_bytes_and_preserves_edge_quoting() {
 	assert http.sanitize_cookie_value('a,;') == '"a,"'
 }
 
+const valid_ipv4_domains = ['0.0.0.0', '127.0.0.1', '255.255.255.255']!
+const invalid_ipv4_domains = ['256.0.0.1', '127.0.0', '127.0.0.1.2', '1..2.3', '-1.2.3.4', '1234.1.1.1']!
+
 fn test_cookie_ipv4_domain_boundaries() {
-	for domain in ['0.0.0.0', '127.0.0.1', '255.255.255.255'] {
+	for domain in valid_ipv4_domains {
 		cookie := http.Cookie{ name: 'a', value: 'b', domain: domain }
 		assert cookie.str() == 'a=b; Domain=${domain}'
 	}
-	for domain in ['256.0.0.1', '127.0.0', '127.0.0.1.2', '1..2.3', '-1.2.3.4', '1234.1.1.1'] {
+	for domain in invalid_ipv4_domains {
 		cookie := http.Cookie{ name: 'a', value: 'b', domain: domain }
 		assert cookie.str() == 'a=b'
 	}
@@ -339,6 +342,8 @@ fn assert_attributes_after_max_age_are_read(c http.Cookie, line string) {
 	assert c.same_site == .same_site_lax_mode, line
 }
 
+const max_age_spellings = ['Max-Age', 'max-age', 'MAX-AGE']!
+
 fn test_set_cookie_max_age_is_read() {
 	// A value of zero or less means "delete now", which `Cookie.max_age` stores as -1.
 	expected := {
@@ -352,7 +357,7 @@ fn test_set_cookie_max_age_is_read() {
 		'-1':         -1
 		'-3600':      -1
 	}
-	for name in ['Max-Age', 'max-age', 'MAX-AGE'] {
+	for name in max_age_spellings {
 		for val, max_age in expected {
 			line := 'a=b; ${name}=${val}; HttpOnly; Secure; SameSite=Lax'
 			c := set_cookie(line)
@@ -363,10 +368,12 @@ fn test_set_cookie_max_age_is_read() {
 	}
 }
 
+// A nonzero Max-Age must not start with a zero.
+const invalid_max_age_values = ['03', '007', 'abc', '12abc', 'abc12', '', '+', '-', '--5', '1_000',
+	'0x10', '3.5', '1e3', '5 0', '99999999999999999999', '-99999999999999999999']!
+
 fn test_set_cookie_max_age_that_is_not_an_integer_stays_unparsed() {
-	// `03`: a number other than zero must not start with `0`.
-	for val in ['03', '007', 'abc', '12abc', 'abc12', '', '+', '-', '--5', '1_000', '0x10', '3.5',
-		'1e3', '5 0', '99999999999999999999', '-99999999999999999999'] {
+	for val in invalid_max_age_values {
 		line := 'a=b; Max-Age=${val}; HttpOnly; Secure; SameSite=Lax'
 		c := set_cookie(line)
 		assert c.max_age == 0, line
@@ -392,13 +399,15 @@ fn test_set_cookie_max_age_wider_than_32_bits_is_not_clamped() {
 	}
 }
 
+const max_age_position_cases = [
+	'a=b; Max-Age=60; Path=/x; Domain=example.com; HttpOnly; Secure; SameSite=Strict',
+	'a=b; Path=/x; Domain=example.com; Max-Age=60; HttpOnly; Secure; SameSite=Strict',
+	'a=b; Path=/x; Domain=example.com; HttpOnly; Secure; SameSite=Strict; Max-Age=60',
+	'a=b;Max-Age=60;Path=/x;Domain=example.com;HttpOnly;Secure;SameSite=Strict',
+]!
+
 fn test_set_cookie_max_age_at_any_position() {
-	for line in [
-		'a=b; Max-Age=60; Path=/x; Domain=example.com; HttpOnly; Secure; SameSite=Strict',
-		'a=b; Path=/x; Domain=example.com; Max-Age=60; HttpOnly; Secure; SameSite=Strict',
-		'a=b; Path=/x; Domain=example.com; HttpOnly; Secure; SameSite=Strict; Max-Age=60',
-		'a=b;Max-Age=60;Path=/x;Domain=example.com;HttpOnly;Secure;SameSite=Strict',
-	] {
+	for line in max_age_position_cases {
 		c := set_cookie(line)
 		assert c.max_age == 60, line
 		assert c.path == '/x', line
@@ -477,9 +486,13 @@ fn test_set_cookie_unparsed_holds_only_what_was_not_read() {
 	assert unknown.unparsed == ['foo=bar', 'baz', 'Max-Age=x', 'Domain="quoted"']
 }
 
+const roundtrip_same_site_modes = [http.SameSite.same_site_lax_mode, .same_site_strict_mode,
+	.same_site_none_mode]!
+const roundtrip_max_ages = [3600, 1, 0, -1]!
+
 fn test_cookie_str_is_read_back_by_response_cookies() {
-	for same_site in [http.SameSite.same_site_lax_mode, .same_site_strict_mode, .same_site_none_mode] {
-		for max_age in [3600, 1, 0, -1] {
+	for same_site in roundtrip_same_site_modes {
+		for max_age in roundtrip_max_ages {
 			c := http.Cookie{
 				name:      'sid'
 				value:     'abc123'
@@ -562,18 +575,22 @@ fn test_cookie_str_writes_path_domain_and_expires_alone() {
 	assert expires_cookie.str() == 'c8=; Expires=Tue, 10 Nov 2009 23:00:00 GMT'
 }
 
+const path_spellings = ['Path', 'path', 'PATH']!
+const domain_spellings = ['Domain', 'domain', 'DOMAIN']!
+const expires_spellings = ['Expires', 'expires', 'EXPIRES']!
+
 fn test_response_cookies_read_path_domain_and_expires_in_any_case() {
-	for attribute in ['Path', 'path', 'PATH'] {
+	for attribute in path_spellings {
 		cookie := parse_set_cookie('a=b; ${attribute}=/p')!
 		assert cookie.path == '/p', attribute
 		assert '${attribute}=/p' !in cookie.unparsed, attribute
 	}
-	for attribute in ['Domain', 'domain', 'DOMAIN'] {
+	for attribute in domain_spellings {
 		cookie := parse_set_cookie('a=b; ${attribute}=example.com')!
 		assert cookie.domain == 'example.com', attribute
 		assert '${attribute}=example.com' !in cookie.unparsed, attribute
 	}
-	for attribute in ['Expires', 'expires', 'EXPIRES'] {
+	for attribute in expires_spellings {
 		cookie := parse_set_cookie('a=b; ${attribute}=Tue, 10 Nov 2009 23:00:00 GMT')!
 		assert cookie.expires.unix() == 1257894000, attribute
 		assert cookie.raw_expires == 'Tue, 10 Nov 2009 23:00:00 GMT', attribute

@@ -244,6 +244,16 @@ const wasi = {
 			dv.setUint32(nwritten, total, true);
 			return 0;
 		},
+		// Fills the guest buffer with a fixed sequence, so the test asserts the
+		// exact bytes the guest asked for rather than merely that some arrived.
+		random_get(ptr, len) {
+			memory = instance.exports.memory;
+			const bytes = new Uint8Array(memory.buffer, ptr, len);
+			for (let i = 0; i < len; i++) {
+				bytes[i] = (i + 1) & 0xff;
+			}
+			return 0;
+		},
 		proc_exit(code) {
 			throw new ProcExit(code);
 		},
@@ -450,6 +460,17 @@ fn test_tour_option_return_carries_its_payload() {
 	tour_check_value('optret', '42')
 }
 
+// crypto.rand reads entropy through WASI random_get. The host serves a fixed
+// sequence, so the assertion is on the exact bytes the guest received, and an
+// empty request must not reach the host at all.
+fn test_tour_crypto_rand_reads_through_wasi_random_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('randget', module, 'randget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['rand 1 2 3 4', 'rand empty ok'], out
+}
+
 fn test_tour_struct_primitive_pointer_field_roundtrips() {
 	tour_check_value('primitive_pointer', '42')
 }
@@ -465,6 +486,8 @@ fn test_tour_fixed_float_is_refused_not_misanswered() {
 }
 
 const tour_values_program = '
+import crypto.rand
+
 struct ParameterPoint {
 	x int
 	y int
@@ -539,6 +562,22 @@ fn fold_print() {
 	}
 	iopt := "hello".index("zz")
 	println("fold indexopt=\${iopt}")
+}
+
+@[export: "randget"]
+fn randget() {
+	mut b := []u8{len: 4}
+	crypto.rand.read(mut b) or {
+		println("rand error")
+		return
+	}
+	println("rand \${b[0]} \${b[1]} \${b[2]} \${b[3]}")
+	mut empty := []u8{}
+	crypto.rand.read(mut empty) or {
+		println("rand empty error")
+		return
+	}
+	println("rand empty ok")
 }
 
 fn main() {}

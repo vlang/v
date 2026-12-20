@@ -284,3 +284,18 @@ int v_run_sigemptyset(void*) __asm__(V3_RUN_LIBC_SYMBOL("sigemptyset"));
 int v_run_sigaddset(void*, int) __asm__(V3_RUN_LIBC_SYMBOL("sigaddset"));
 #endif
 '
+
+// headerless_crypto_getrandom_helper replaces crypto.rand's getrandom_linux.h
+// when the standalone preamble owns libc declarations and SYS_getrandom.
+fn (mut g FlatGen) headerless_crypto_getrandom_helper() {
+	header := g.compiler_vroot.replace('\\', '/').trim_right('/') + '/vlib/crypto/rand/internal/getrandom_linux.h'
+	// Portable C wraps the deferred include in the target condition of its `$if`.
+	if !g.core_header_directives.any(it.directive.text.replace('\\', '/').contains('"${header}"')) {
+		return
+	}
+	g.writeln('#if defined(__linux__)')
+	g.writeln(g.cpp_c_linkage('long syscall(long, ...);'))
+	g.writeln('static inline long v_crypto_getrandom(void* buf, size_t n) { return syscall(SYS_getrandom, buf, n, 0); }')
+	g.writeln('#endif')
+	g.collect_preserved_c_fns(['v_crypto_getrandom', 'syscall'])
+}

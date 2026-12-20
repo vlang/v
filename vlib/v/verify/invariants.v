@@ -64,6 +64,8 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 			state.bindings[name] = Binding{ is_mut: true, value: g.fresh_scalar('loop ${name}', value.typ) }
 		}
 	}
+	// The head stands for any iteration, after any writes of the body.
+	g.memory_epoch++
 	g.loop_conditions(invariants, 'assume', mut state)!
 	guard := g.expression(parts[1], mut state)!
 	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }

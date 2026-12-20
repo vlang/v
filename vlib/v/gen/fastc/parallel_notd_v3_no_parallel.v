@@ -1023,17 +1023,28 @@ struct FastcReferencePartial {
 mut:
 	references           map[string]map[string]bool
 	top_level_references map[string]bool
+	// The cache entries of the chunk's files, and whether any is new.
+	cache_entries map[string]string
+	cache_changed bool
 }
 
-fn fastc_collect_reference_chunk(sources []FastcSourceFile, prefs &pref.Preferences, available_names map[string]bool, start int, end int) FastcReferencePartial {
+fn fastc_collect_reference_chunk(cache &FastcFileCache, table &FastcCacheTable, sources []FastcSourceFile, prefs &pref.Preferences, available_names map[string]bool, start int, end int) FastcReferencePartial {
 	mut references := map[string]map[string]bool{}
 	mut top_level_references := map[string]bool{}
+	mut entries := map[string]string{}
+	mut changed := false
 	for idx in start .. end {
-		fastc_collect_file_references(sources[idx], prefs, available_names, mut references, mut top_level_references)
+		if fastc_collect_file_references_cached(cache, table, sources[idx], prefs, available_names, mut
+			references, mut top_level_references, mut entries)
+		{
+			changed = true
+		}
 	}
 	return FastcReferencePartial{
 		references:           references
 		top_level_references: top_level_references
+		cache_entries:        entries
+		cache_changed:        changed
 	}
 }
 
@@ -1057,26 +1068,52 @@ fn fastc_merge_reference_partial(chunk FastcReferencePartial, mut references map
 // size-balanced chunks and unions the partials in file order. Reference sets
 // union commutatively, so the merged result matches a serial scan exactly.
 fn fastc_collect_reference_partials(sources []FastcSourceFile, prefs &pref.Preferences, available_names map[string]bool, mut references map[string]map[string]bool, mut top_level_references map[string]bool) {
+	cache := fastc_open_reference_cache(prefs, available_names) or { unsafe { nil } }
+	table := if cache == unsafe { nil } { &FastcCacheTable{} } else { cache.open_table('refs') }
+	mut entries := map[string]string{}
+	mut changed := false
 	jobs := fastc_parallel_jobs(sources, prefs)
 	if jobs <= 1 {
 		for source_file in sources {
-			fastc_collect_file_references(source_file, prefs, available_names, mut references, mut top_level_references)
+			if fastc_collect_file_references_cached(cache, table, source_file, prefs, available_names, mut
+				references, mut top_level_references, mut entries)
+			{
+				changed = true
+			}
 		}
-		return
+	} else {
+		bounds := fastc_chunk_bounds(sources, jobs)
+		second_thread := spawn fastc_collect_reference_chunk(cache, table, sources, prefs, available_names,
+			bounds[2], bounds[3])
+		mut chunk_threads := [second_thread]
+		for chunk_idx in 2 .. bounds.len / 2 {
+			chunk_thread := spawn fastc_collect_reference_chunk(cache, table, sources, prefs, available_names,
+				bounds[chunk_idx * 2], bounds[chunk_idx * 2 + 1])
+			chunk_threads << chunk_thread
+		}
+		first := fastc_collect_reference_chunk(cache, table, sources, prefs, available_names, bounds[0],
+			bounds[1])
+		fastc_merge_reference_partial(first, mut references, mut top_level_references)
+		changed = fastc_add_cache_entries(first, mut entries) || changed
+		for chunk_thread in chunk_threads {
+			chunk := chunk_thread.wait()
+			fastc_merge_reference_partial(chunk, mut references, mut top_level_references)
+			changed = fastc_add_cache_entries(chunk, mut entries) || changed
+		}
 	}
-	bounds := fastc_chunk_bounds(sources, jobs)
-	second_thread := spawn fastc_collect_reference_chunk(sources, prefs, available_names, bounds[2], bounds[3])
-	mut chunk_threads := [second_thread]
-	for chunk_idx in 2 .. bounds.len / 2 {
-		chunk_thread := spawn fastc_collect_reference_chunk(sources, prefs, available_names, bounds[chunk_idx * 2], bounds[chunk_idx * 2 + 1])
-		chunk_threads << chunk_thread
+	if cache != unsafe { nil } {
+		fastc_save_cache_table(table, entries, changed)
 	}
-	first := fastc_collect_reference_chunk(sources, prefs, available_names, bounds[0], bounds[1])
-	fastc_merge_reference_partial(first, mut references, mut top_level_references)
-	for chunk_thread in chunk_threads {
-		chunk := chunk_thread.wait()
-		fastc_merge_reference_partial(chunk, mut references, mut top_level_references)
+}
+
+// fastc_add_cache_entries adds the cache entries of a chunk and reports whether any
+// of them is new.
+fn fastc_add_cache_entries(chunk FastcReferencePartial, mut entries map[string]string) bool {
+	for name, payload in chunk.cache_entries {
+		entries[name] = payload
 	}
+	return chunk.cache_changed
+
 }
 
 struct FastcIndexedDeclarationPartial {

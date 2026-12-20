@@ -1,5 +1,6 @@
 module db
 
+import context
 import sync
 import time
 
@@ -30,6 +31,15 @@ pub:
 struct PoolSlot {
 	driver     &Driver = unsafe { nil }
 	created_at time.Time
+	id         u64
+	state      &SlotState = unsafe { nil }
+}
+
+// PoolWaiter is one caller queued for pool capacity. ch receives either a
+// connection or an empty slot that asks the waiter to retry. Cancellation
+// removes the waiter from the queue under the pool lock.
+struct PoolWaiter {
+	ch chan PoolSlot
 }
 
 // Pool manages independent Driver connections supplied by a DriverFactory.
@@ -39,8 +49,10 @@ pub struct Pool {
 mut:
 	mu           &sync.Mutex = sync.new_mutex()
 	idle         []PoolSlot
-	waiters      []chan PoolSlot
+	waiters      []&PoolWaiter
 	open_count   int
+	next_slot_id u64
+	next_stmt_id u64
 	max_open     int
 	max_idle     int
 	max_lifetime time.Duration
@@ -62,16 +74,38 @@ fn pool_slot_expired(slot PoolSlot, lifetime time.Duration) bool {
 }
 
 fn pool_close_slot(slot PoolSlot) {
+	// Prepared statements belong to the physical connection, so release them
+	// before the driver closes it.
+	if !isnil(slot.state) {
+		mut state := slot.state
+		state.close_all()
+	}
 	mut driver := slot.driver
 	driver.close() or {}
+}
+
+// new_stmt_id returns a process-unique id for a pooled statement.
+fn (mut p Pool) new_stmt_id() u64 {
+	p.mu.lock()
+	defer { p.mu.unlock() }
+	p.next_stmt_id++
+	return p.next_stmt_id
 }
 
 // wake_waiters must be called with mu locked. A nil slot means retry acquisition.
 fn (mut p Pool) wake_waiters() {
 	for waiter in p.waiters {
-		waiter <- PoolSlot{}
+		waiter.ch <- PoolSlot{}
 	}
-	p.waiters = []chan PoolSlot{}
+	p.waiters = []&PoolWaiter{}
+}
+
+// check_context returns the context's cancellation error, if any.
+fn check_context(mut ctx context.Context) ! {
+	err := ctx.err()
+	if err !is none {
+		return err
+	}
 }
 
 fn (mut p Pool) discard(slot PoolSlot) {
@@ -87,13 +121,25 @@ fn (p &Pool) wrap(slot PoolSlot) &Conn {
 		state:      &ConnState{ driver: slot.driver }
 		pool:       p
 		created_at: slot.created_at
+		id:         slot.id
+		slot:       slot.state
 	}
 }
 
 // acquire returns a fresh handle, waiting when the physical connection limit is reached.
 // Reused connections are validated before they are handed to the caller.
 pub fn (mut p Pool) acquire() !&Conn {
+	mut ctx := context.background()
+	return p.acquire_ctx(mut ctx)
+}
+
+// acquire_ctx returns a fresh handle like acquire, but stops waiting when ctx is
+// canceled or its deadline passes. Cancellation covers waiting for pool capacity
+// and the checkout checks; it does not interrupt a query that is already running,
+// because Driver has no interrupt hook.
+pub fn (mut p Pool) acquire_ctx(mut ctx context.Context) !&Conn {
 	for {
+		check_context(mut ctx)!
 		p.mu.lock()
 		if p.closed {
 			p.mu.unlock()
@@ -116,10 +162,12 @@ pub fn (mut p Pool) acquire() !&Conn {
 				p.discard(slot)
 				return error('db: pool is closed')
 			}
-			return p.wrap(slot)
+			return p.finish_acquire(slot, mut ctx)
 		}
 		if p.max_open == 0 || p.open_count < p.max_open {
 			p.open_count++
+			p.next_slot_id++
+			slot_id := p.next_slot_id
 			p.mu.unlock()
 			driver := p.factory.connect() or {
 				p.mu.lock()
@@ -135,7 +183,12 @@ pub fn (mut p Pool) acquire() !&Conn {
 				p.mu.unlock()
 				return error('db: driver factory returned a nil connection')
 			}
-			slot := PoolSlot{ driver: driver, created_at: time.now() }
+			slot := PoolSlot{
+				driver:     driver
+				created_at: time.now()
+				id:         slot_id
+				state:      &SlotState{}
+			}
 			p.mu.lock()
 			closed := p.closed
 			p.mu.unlock()
@@ -143,12 +196,29 @@ pub fn (mut p Pool) acquire() !&Conn {
 				p.discard(slot)
 				return error('db: pool is closed')
 			}
-			return p.wrap(slot)
+			return p.finish_acquire(slot, mut ctx)
 		}
-		waiter := chan PoolSlot{cap: 1}
+		waiter := &PoolWaiter{
+			ch: chan PoolSlot{cap: 1}
+		}
 		p.waiters << waiter
 		p.mu.unlock()
-		slot := <-waiter or { return error('db: pool is closed') }
+		done := ctx.done()
+		mut slot := PoolSlot{}
+		mut canceled := false
+		select {
+			received := <-waiter.ch {
+				slot = received
+			}
+			_ := <-done {
+				canceled = true
+			}
+		}
+		if canceled {
+			p.abandon(waiter)
+			check_context(mut ctx)!
+			return error('db: acquire canceled')
+		}
 		if !isnil(slot.driver) {
 			mut driver := slot.driver
 			valid := driver.validate() or { false }
@@ -161,10 +231,22 @@ pub fn (mut p Pool) acquire() !&Conn {
 				if closed { return error('db: pool is closed') }
 				continue
 			}
-			return p.wrap(slot)
+			return p.finish_acquire(slot, mut ctx)
 		}
 	}
 	return error('db: unreachable')
+}
+
+// finish_acquire returns a checked-out handle unless ctx was canceled during
+// checkout, in which case the connection goes back to the pool first.
+fn (mut p Pool) finish_acquire(slot PoolSlot, mut ctx context.Context) !&Conn {
+	err := ctx.err()
+	if err !is none {
+		mut conn := p.wrap(slot)
+		p.release(conn)
+		return err
+	}
+	return p.wrap(slot)
 }
 
 // release detaches the handle, resets its session, and returns or closes the connection.
@@ -179,7 +261,12 @@ pub fn (mut p Pool) release(conn &Conn) {
 		state.mu.unlock()
 		return
 	}
-	slot := PoolSlot{ driver: state.driver, created_at: conn.created_at }
+	slot := PoolSlot{
+		driver:     state.driver
+		created_at: conn.created_at
+		id:         conn.id
+		state:      conn.slot
+	}
 	state.driver = unsafe { nil }
 	state.mu.unlock()
 	mut driver := slot.driver
@@ -187,6 +274,12 @@ pub fn (mut p Pool) release(conn &Conn) {
 		p.discard(slot)
 		return
 	}
+	p.return_slot(slot)
+}
+
+// return_slot hands an already reset connection to a waiter, keeps it idle, or
+// closes it when the pool is closed, shrunk, or out of idle capacity.
+fn (mut p Pool) return_slot(slot PoolSlot) {
 	p.mu.lock()
 	if p.closed || pool_slot_expired(slot, p.max_lifetime)
 		|| (p.max_open > 0 && p.open_count > p.max_open) {
@@ -197,7 +290,7 @@ pub fn (mut p Pool) release(conn &Conn) {
 	if p.waiters.len > 0 {
 		waiter := p.waiters[0]
 		p.waiters.delete(0)
-		waiter <- slot
+		waiter.ch <- slot
 		p.mu.unlock()
 		return
 	}
@@ -208,6 +301,29 @@ pub fn (mut p Pool) release(conn &Conn) {
 	}
 	p.idle << slot
 	p.mu.unlock()
+}
+
+// abandon removes a canceled waiter from the queue. A releaser may deliver a
+// connection before the cancellation is observed; that connection is returned
+// to the pool instead of being leaked.
+fn (mut p Pool) abandon(waiter &PoolWaiter) {
+	p.mu.lock()
+	mut index := -1
+	for i, queued in p.waiters {
+		if queued == waiter {
+			index = i
+			break
+		}
+	}
+	if index >= 0 {
+		p.waiters.delete(index)
+	}
+	mut slot := PoolSlot{}
+	delivered := waiter.ch.try_pop(mut slot) == .success
+	p.mu.unlock()
+	if delivered && !isnil(slot.driver) {
+		p.return_slot(slot)
+	}
 }
 
 // close stops acquisition, wakes waiting callers, and closes idle connections.
@@ -222,8 +338,8 @@ pub fn (mut p Pool) close() {
 	slots := p.idle.clone()
 	p.open_count -= slots.len
 	p.idle = []PoolSlot{}
-	for waiter in p.waiters { waiter.close() }
-	p.waiters = []chan PoolSlot{}
+	for waiter in p.waiters { waiter.ch.close() }
+	p.waiters = []&PoolWaiter{}
 	p.mu.unlock()
 	for slot in slots { pool_close_slot(slot) }
 }
