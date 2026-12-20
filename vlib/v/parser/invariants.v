@@ -19,11 +19,18 @@ fn (mut p Parser) lower_invariants(mut ids []flat.NodeId) {
 		check := p.invariant_check(condition, 'instance')
 		instance := p.add_node(flat.Node{ kind: .ident, value: 'instance', pos: decl.pos })
 		ret := p.add_node(flat.Node{ kind: .return_stmt, children_start: p.add_child(instance), children_count: 1, pos: decl.pos })
-		helpers << p.add_node(flat.Node{ kind: .fn_decl, value: 'v_invariant_' + decl.value.bytes().hex(), typ: typ, children_start: p.add_children([
-			param,
-			check,
-			ret,
-		]), children_count: 3, pos: decl.pos })
+		helpers << p.add_node(flat.Node{
+			kind:           .fn_decl
+			value:          'v_invariant_' + decl.value.bytes().hex()
+			typ:            typ
+			children_start: p.add_children([
+				param,
+				check,
+				ret,
+			])
+			children_count: 3
+			pos:            decl.pos
+		})
 	}
 	for id in ids { p.check_constructors(id, invariants) }
 	ids << helpers
