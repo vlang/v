@@ -12280,13 +12280,22 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 			t.annotate(source, clean_type)
 		}
 		// The checker rejects this call. Do not lower it to the unsafe raw clone while
-		// processing the invalid program.
-		if _ := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(key_type_source_id_6)) {
-			return source
+		// processing the invalid program. A generic specialization only learns the
+		// concrete key/value types here, so report the same missing-clone diagnostics.
+		mut missing_clone := false
+		if bad_type := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(key_type_source_id_6)) {
+			if t.validating_generic_spec {
+				t.record_monomorph_error('cannot clone map keys: `${bad_type}` requires ownership destruction but has no `clone()` method')
+			}
+			missing_clone = true
 		}
-		if _ := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(value_type)) {
-			return source
+		if bad_type := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(value_type)) {
+			if t.validating_generic_spec {
+				t.record_monomorph_error('cannot clone map values: `${bad_type}` requires ownership destruction but has no `clone()` method')
+			}
+			missing_clone = true
 		}
+		if missing_clone { return source }
 		return t.make_compiler_default_map_clone_value(source, clean_type, source_is_owned_temporary)
 	}
 	if fn_node.value == 'delete' {
@@ -12398,6 +12407,14 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 		t.map_value_type(clean_type)
 	})
 	if elem_type == 0 { return none }
+	if !isnil(t.tc) && t.validating_generic_spec {
+		// The checker rejects this call for a concrete missing clone method. A
+		// generic specialization only learns the concrete element type here.
+		if bad_type := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(elem_type)) {
+			t.record_monomorph_error('cannot return independent map ${fn_node.value}: `${bad_type}` requires ownership destruction but has no `clone()` method')
+			return t.make_empty()
+		}
+	}
 	if !isnil(t.tc) && t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type))
 		&& t.compiler_default_clone_type_needs_work(elem_type)
 		&& (fn_node.value == 'values' || t.trimmed_alias_type(elem_type) != flat.source_type_string) {

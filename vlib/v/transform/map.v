@@ -3476,13 +3476,22 @@ fn (mut t Transformer) lower_map_init_to_runtime(id NodeId, node Node) NodeId {
 	if first.kind == .prefix && first.value == '...' && first.children_count > 0 {
 		if !isnil(t.tc) {
 			// The checker reports these errors. Do not lower a rejected spread to a
-			// map containing shallow ownership-bearing entries.
-			if _ := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(key_type_source_id_10)) {
-				return t.make_empty()
+			// map containing shallow ownership-bearing entries. A generic
+			// specialization only learns the concrete key/value types here.
+			mut missing_clone := false
+			if bad_type := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(key_type_source_id_10)) {
+				if t.validating_generic_spec {
+					t.record_monomorph_error('cannot clone map spread keys: `${bad_type}` requires ownership destruction but has no `clone()` method')
+				}
+				missing_clone = true
 			}
-			if _ := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(value_type)) {
-				return t.make_empty()
+			if bad_type := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(value_type)) {
+				if t.validating_generic_spec {
+					t.record_monomorph_error('cannot clone map spread values: `${bad_type}` requires ownership destruction but has no `clone()` method')
+				}
+				missing_clone = true
 			}
+			if missing_clone { return t.make_empty() }
 		}
 		source_id := t.first_child(first)
 		source_is_owned_temporary := t.expr_is_owned_temporary(source_id)
