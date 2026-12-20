@@ -338,6 +338,8 @@ const invalid_blocks = [
 	InvalidBlock{'bad huffman value', [u8(0x40), 0x01, `a`, 0x81, 0x18]},
 ]!
 
+const size_updates_then_get = [u8(0x20), 0x3f, 0xe1, 0x1f, 0x82]
+
 fn test_decode_errors() {
 	mut d := new_decoder(default_table_size)
 	mut out := []u8{}
@@ -350,9 +352,11 @@ fn test_decode_errors() {
 	// a size update at the start is fine, and so are two in a row
 	d.reset()
 	out.clear()
-	assert d.decode([u8(0x20), 0x3f, 0xe1, 0x1f, 0x82], mut out, mut fs, 1 << 20) == hpack_ok
+	assert d.decode(size_updates_then_get, mut out, mut fs, 1 << 20) == hpack_ok
 	assert d.t.max == default_table_size && fields_match(out, fs, ExpectedField{':method', 'GET'})
 }
+
+const indexed_big_and_after = [u8(0x80 | (static_len + 2)), u8(0x80 | (static_len + 1))]
 
 // A list over the limit is refused, but what it added to the table is kept, so the
 // next block that refers to it still decodes.
@@ -360,30 +364,33 @@ fn test_too_large_keeps_the_table() {
 	mut e := new_encoder(default_table_size)
 	mut d := new_decoder(default_table_size)
 	big := 'x'.repeat(300)
-	mut b1 := []u8{cap: big.len + 32}
-	e.field(mut b1, ':method', 'GET', .incremental)
-	e.field(mut b1, 'big', big, .incremental)
-	e.field(mut b1, 'after', 'kept', .incremental)
-	mut out := []u8{}
+	mut block := []u8{cap: big.len + 32}
+	e.field(mut block, ':method', 'GET', .incremental)
+	e.field(mut block, 'big', big, .incremental)
+	e.field(mut block, 'after', 'kept', .incremental)
+	// The last block reports up to max_block_fields copies of :method GET.
+	mut out := []u8{cap: max_block_fields * (':method'.len + 'GET'.len)}
 	mut fs := Fields{}
-	assert d.decode(b1, mut out, mut fs, 250) == hpack_too_large
+	assert d.decode(block, mut out, mut fs, 250) == hpack_too_large
 	assert fields_match(out, fs, ExpectedField{':method', 'GET'})
 	assert d.t.size == e.t.size && d.t.count == 2
-	mut b2 := []u8{cap: 2}
-	e.field(mut b2, 'big', big, .incremental)
-	e.field(mut b2, 'after', 'kept', .incremental)
-	assert b2 == [u8(0x80 | (static_len + 2)), u8(0x80 | (static_len + 1))]
+	block.clear()
+	e.field(mut block, 'big', big, .incremental)
+	e.field(mut block, 'after', 'kept', .incremental)
+	assert block == indexed_big_and_after
 	out.clear()
-	assert d.decode(b2, mut out, mut fs, 1 << 20) == hpack_ok
+	assert d.decode(block, mut out, mut fs, 1 << 20) == hpack_ok
 	assert fields_match(out, fs, ExpectedField{'big', big}, ExpectedField{'after', 'kept'})
 	// more fields than a block reports is the same refusal
-	mut b3 := []u8{cap: max_block_fields + 1}
+	block.clear()
 	for _ in 0 .. max_block_fields + 1 {
-		e.field(mut b3, ':method', 'GET', .incremental)
+		e.field(mut block, ':method', 'GET', .incremental)
 	}
 	out.clear()
-	assert d.decode(b3, mut out, mut fs, 1 << 20) == hpack_too_large && fs.n == max_block_fields
+	assert d.decode(block, mut out, mut fs, 1 << 20) == hpack_too_large && fs.n == max_block_fields
 }
+
+const repeated_index = []u8{len: 1020, init: 0x80 | u8(static_len + 1)}
 
 // One byte can name a 4 KB entry: a block that refers to it over and over is refused
 // as malformed once its list is far past the limit, instead of decoded to the end.
@@ -391,18 +398,14 @@ fn test_amplified_block_is_refused() {
 	mut d := new_decoder(default_table_size)
 	value := 'y'.repeat(4000)
 	// The literal uses six framing bytes, then each indexed field uses one.
-	mut b := []u8{cap: value.len + 6 + 20 + 1000}
+	mut b := []u8{cap: value.len + 6 + repeated_index.len}
 	mut e := new_encoder(default_table_size)
 	e.field(mut b, 'x', value, .incremental)
-	for _ in 0 .. 20 {
-		b << 0x80 | u8(static_len + 1)
-	}
+	b << repeated_index[..20]
 	mut out := []u8{cap: 64 * 1024}
 	mut fs := Fields{}
 	assert d.decode(b, mut out, mut fs, 64 * 1024) == hpack_too_large // 21 x 4 KB: past the limit, not far past it
-	for _ in 0 .. 1000 {
-		b << 0x80 | u8(static_len + 1)
-	}
+	b << repeated_index[20..]
 	out.clear()
 	assert d.decode(b, mut out, mut fs, 64 * 1024) == hpack_bad
 	assert out.len < 70 * 1024 // what was over the limit was never copied
@@ -422,7 +425,7 @@ fn test_encoder_size_updates() {
 	out.clear()
 	e.begin(mut out)
 	e.field(mut out, 'a', 'b', .incremental)
-	assert out[..4] == [u8(0x20), 0x3f, 0xe1, 0x1f]
+	assert out[..4] == size_updates_then_get[..4]
 	dec.clear()
 	assert d.decode(out, mut dec, mut fs, 1 << 20) == hpack_ok
 	assert fields_match(dec, fs, ExpectedField{'a', 'b'}) && d.t.size == e.t.size && d.t.count == 1
@@ -446,6 +449,9 @@ fn enc_block(mut e Encoder, text string, fields []string, mut out []u8) bool {
 	return false
 }
 
+const replay_mon = ['content-type', 'text/plain', 'date', 'Mon']
+const replay_tue = ['content-type', 'text/plain', 'date', 'Tue']
+
 // A block is replayed only when encoding it again would write the same bytes: its own
 // encoding left the table alone and nothing changed it since. A decoder in step reads
 // the replayed block as it read the first.
@@ -455,12 +461,11 @@ fn test_encoder_replays_unchanged_blocks() {
 	mut out := []u8{cap: 32}
 	mut dec := []u8{cap: 32}
 	mut fs := Fields{}
-	head := ['content-type', 'text/plain', 'date', 'Mon']
 	head_text := '200 OK|text/plain|Mon'
 	// first: adds entries, so not remembered; second: all indexed, remembered; third: replayed
 	mut indexed := []u8{}
 	for i, want in [false, false, true] {
-		assert enc_block(mut e, head_text, head, mut out) == want
+		assert enc_block(mut e, head_text, replay_mon, mut out) == want
 		if i == 1 {
 			indexed = out.clone()
 		}
@@ -470,26 +475,25 @@ fn test_encoder_replays_unchanged_blocks() {
 	}
 	assert indexed == out
 	// another text is encoded, not replayed
-	other := ['content-type', 'text/plain', 'date', 'Tue']
-	assert !enc_block(mut e, 'other', other, mut out)
+	assert !enc_block(mut e, 'other', replay_tue, mut out)
 	dec.clear()
 	assert d.decode(out, mut dec, mut fs, 1 << 20) == hpack_ok
 	// Tue was added: the table changed, so the first text is encoded again
-	assert !enc_block(mut e, head_text, head, mut out)
+	assert !enc_block(mut e, head_text, replay_mon, mut out)
 	dec.clear()
 	assert d.decode(out, mut dec, mut fs, 1 << 20) == hpack_ok
 	assert fields_match(dec, fs, ExpectedField{'content-type', 'text/plain'}, ExpectedField{'date', 'Mon'})
-	assert enc_block(mut e, head_text, head, mut out)
+	assert enc_block(mut e, head_text, replay_mon, mut out)
 	// a size update owed: begin writes it, so no replay, and the update reaches the decoder
 	e.set_limit(1024)
-	assert !enc_block(mut e, head_text, head, mut out)
+	assert !enc_block(mut e, head_text, replay_mon, mut out)
 	assert out[0] & 0xe0 == 0x20
 	dec.clear()
 	assert d.decode(out, mut dec, mut fs, 1 << 20) == hpack_ok
 	assert d.t.max == 1024 && d.t.size == e.t.size
 	// and a reset forgets the block
 	e.reset()
-	assert !enc_block(mut e, head_text, head, mut out)
+	assert !enc_block(mut e, head_text, replay_mon, mut out)
 }
 
 fn test_decoder_generation() {
