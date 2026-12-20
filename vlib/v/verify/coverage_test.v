@@ -65,7 +65,8 @@ fn rebuilds(x i32) i32 { return scale(map[string]int{}, x) }
 	assert skip_reason(program, 'forward') == ''
 	// The length of an unmodeled map is a fresh nonnegative int.
 	assert skip_reason(program, 'reads') == ''
-	assert skip_reason(program, 'rebuilds').contains('unmodeled parameter')
+	// A map literal cannot become an unmodeled value.
+	assert skip_reason(program, 'rebuilds').contains('map')
 }
 
 fn test_struct_fields_of_unmodeled_types_are_opaque() ! {

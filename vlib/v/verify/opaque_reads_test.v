@@ -1387,3 +1387,47 @@ fn test_forwarded_results_nil_references_and_loops_over_values() ! {
 	assert statuses(program, 'user', config)! == [Status.proved]
 	assert statuses(program, 'literal_loop', config)! == [Status.proved]
 }
+
+const round16_source = 'struct Foo {
+	x int
+}
+fn takes(x ?int) int {
+	return 1
+}
+fn sizes() {
+	a := sizeof(int)
+	assert a == 8
+	b := sizeof(Foo)
+	_ = b
+	_ := takes(none)
+}
+fn order() {
+	mut a := [3, 1, 2]
+	a.sort()
+	assert a.len == 3
+	b := a.reverse()
+	assert b.len == 3
+}
+fn sorted_first() {
+	mut a := [3, 1, 2]
+	a.sort()
+	assert a[0] == 3
+}
+fn first_flag(attrs []string) bool {
+	for attr in attrs {
+		if attr.len > 0 && attr[0] == `-` {
+			return true
+		}
+	}
+	return false
+}
+'
+
+fn test_sizes_discards_none_arguments_and_reordering() ! {
+	program := generate_partial('round16.v', round16_source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'sizes', config)!.all(it == .proved)
+	assert statuses(program, 'order', config)!.all(it == .proved)
+	assert statuses(program, 'sorted_first', config)! == [Status.disproved]
+}

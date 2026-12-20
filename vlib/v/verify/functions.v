@@ -255,16 +255,25 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	}
 }
 
-// opaque_argument forwards an unmodeled caller parameter to an unmodeled
-// callee parameter. Other arguments of unmodeled types cannot be evaluated.
-fn (g &Generator) opaque_argument(call &flat.Node, id flat.NodeId, state State) !Value {
+// opaque_argument passes a value to an unmodeled parameter of a checked
+// callee: an unmodeled value as it is, or any other value after checking it.
+fn (mut g Generator) opaque_argument(call &flat.Node, id flat.NodeId, mut state State) !Value {
 	argument := g.a.node(id)
 	if argument.kind == .ident && argument.children_count == 0 && !argument.is_mut {
 		if binding := state.bindings[argument.value] {
 			if binding.value.typ == .opaque { return binding.value }
 		}
 	}
-	return g.failure(call, 'an argument of a type outside the verification model must forward an unmodeled parameter')
+	if argument.is_mut {
+		return g.failure(call, 'an argument of a type outside the verification model must forward an unmodeled parameter')
+	}
+	// Any other value, such as `none` or a field, is checked and then not
+	// modeled in the callee; locals it points to escape.
+	if value := g.opaque_operand(id, state) { return value }
+	g.forget_value(id, mut state)!
+	return Value{
+		typ: .opaque
+	}
 }
 
 fn (mut g Generator) order_function(name string, mut colors map[string]int) ! {
@@ -555,7 +564,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		if parameter.typ == .opaque {
 			argument_bindings[parameter.name] = Binding{
-				value: g.opaque_argument(node, argument_ids[index], state)!
+				value: g.opaque_argument(node, argument_ids[index], mut state)!
 			}
 			continue
 		}

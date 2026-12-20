@@ -273,6 +273,8 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 }
 
 fn (g &Generator) record_type(node &flat.Node, name string) string {
+	// `builtin` declares `string` as a struct; it is still the string type.
+	if name == 'string' { return '' }
 	key := g.type_key_at(node, name)
 	return if key in g.structs { key } else { '' }
 }

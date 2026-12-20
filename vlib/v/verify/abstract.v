@@ -612,6 +612,10 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		}, .boolean)
 	}
 	target := g.abstract_method_target(value, method)
+	if value.typ == .array && method in ['sort', 'sort_with_compare', 'reverse_in_place', 'sorted',
+		'sorted_with_compare', 'reverse'] {
+		return g.array_order_method(node, receiver, value, method, mut state)
+	}
 	if target == '' || !g.can_abstract(target) {
 		return g.failure(callee, 'unsupported method receiver')
 	}
@@ -903,4 +907,38 @@ fn (mut g Generator) call_effects(node &flat.Node, argument_ids []flat.NodeId, m
 		}
 	}
 	g.havoc_written(node, changed, keep_length, receives_opaque, writes_references, mut state)!
+}
+
+// array_order_method translates the builtin array methods that reorder the
+// elements, which V implements in the compiler: `sort`, `sort_with_compare`
+// and `reverse_in_place` give a mutable local array fresh contents of the same
+// length, and `sorted` and `reverse` return such a fresh array. A comparison
+// that can call code, such as `a.name() < b.name()` or an `<` overload of the
+// elements, runs like an abstract call.
+fn (mut g Generator) array_order_method(node &flat.Node, receiver &flat.Node, value Value, method string, mut state State) !Value {
+	arguments := g.a.children_of(node)[1..]
+	if arguments.any(g.contains_call(it)) || value.element_type == .opaque
+		|| method.ends_with('with_compare') {
+		g.unseen_effect(node, value.element_type == .opaque || method.ends_with('with_compare'), mut
+			state)!
+	}
+	if method in ['sorted', 'sorted_with_compare', 'reverse'] {
+		return g.loop_sequence('${g.source_text(node)}', value, false, mut state)
+	}
+	if receiver.kind != .ident || receiver.children_count != 0 {
+		return g.failure(node, 'sorting requires a mutable local array')
+	}
+	binding := state.bindings[receiver.value] or {
+		return g.failure(node, 'sorting requires a mutable local array')
+	}
+	if !binding.is_mut || binding.value.typ != .array || binding.value.fixed_length >= 0 {
+		return g.failure(node, 'sorting requires a mutable local array')
+	}
+	g.check_local_effect(node)!
+	g.havoc_written(node, [receiver.value], {
+		receiver.value: true
+	}, false, false, mut state)!
+	return Value{
+		typ: .void
+	}
 }
