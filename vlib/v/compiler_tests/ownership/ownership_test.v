@@ -4664,7 +4664,7 @@ fn test_unrelated_zero_argument_result_keeps_local_storage() {
 	v_bin := ownership_compiler
 	name := 'unrelated_zero_argument_result_storage'
 	compiled := run_ownership_check(v_bin, name, '
-fn C.memset(voidptr, int, u64)
+fn C.memset(voidptr, int, u64) voidptr
 
 struct Owner {
 mut:
