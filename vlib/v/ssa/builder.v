@@ -16520,6 +16520,8 @@ fn (mut b Builder) build_thread_array_wait(threads_id flat.NodeId, thread_type u
 	b.emit2(.store, b.void_type, zero, i_alloca)
 	loop := b.m.add_block(b.cur_func, 'thread_array_wait_loop')
 	body := b.m.add_block(b.cur_func, 'thread_array_wait_body')
+	join := b.m.add_block(b.cur_func, 'thread_array_wait_join')
+	step := b.m.add_block(b.cur_func, 'thread_array_wait_step')
 	done := b.m.add_block(b.cur_func, 'thread_array_wait_done')
 	b.emit1(.jmp, b.void_type, ValueID(loop))
 
@@ -16533,6 +16535,11 @@ fn (mut b Builder) build_thread_array_wait(threads_id flat.NodeId, thread_type u
 	handle_raw := b.emit2(.add, ptr_i8, data, handle_offset)
 	handle_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(b.u64_type), handle_raw)
 	handle := b.emit1(.load, b.u64_type, handle_ptr)
+	// Empty slots have no pthread to join. array_new already zeroed their results.
+	empty := b.emit2(.eq, b.i1_type, handle, b.m.get_or_add_const(b.u64_type, '0'))
+	b.emit3(.br, b.void_type, empty, ValueID(step), ValueID(join))
+
+	b.cur_block = join
 	join_ref := b.m.add_value(.func_ref, b.void_type, 'pthread_join', b.fn_ids['pthread_join'])
 	status := b.emit3(.call, b.i32_type, join_ref, handle, result_slot)
 	b.check_thread_status(status)
@@ -16549,6 +16556,9 @@ fn (mut b Builder) build_thread_array_wait(threads_id flat.NodeId, thread_type u
 		free_ref := b.m.add_value(.func_ref, b.void_type, 'free', b.fn_ids['free'])
 		b.emit2(.call, b.void_type, free_ref, box_raw)
 	}
+	b.emit1(.jmp, b.void_type, ValueID(step))
+
+	b.cur_block = step
 	next_i := b.emit2(.add, b.i64_type, i_val, one)
 	b.emit2(.store, b.void_type, next_i, i_alloca)
 	b.emit1(.jmp, b.void_type, ValueID(loop))
