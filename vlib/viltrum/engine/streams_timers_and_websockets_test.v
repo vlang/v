@@ -1575,13 +1575,8 @@ fn upgrade(mut w Worker, mut c Conn, request []u8) {
 
 const fuzz_mask = [u8(0x5a), 0x01, 0xc3, 0x7e]
 
-fn fuzz_frame(op u8, fin bool, payload string) []u8 {
-	mut out := []u8{cap: 14 + payload.len}
-	append_fuzz_frame(mut out, op, fin, payload)
-	return out
-}
-
-fn append_fuzz_frame(mut out []u8, op u8, fin bool, payload string) {
+// Return the end offset so a seed can span several frames.
+fn append_fuzz_frame(mut out []u8, op u8, fin bool, payload string) int {
 	n := payload.len
 	out << u8((if fin { 0x80 } else { 0 }) | op)
 	if n < 126 {
@@ -1600,6 +1595,7 @@ fn append_fuzz_frame(mut out []u8, op u8, fin bool, payload string) {
 	for i, b in payload {
 		out << b ^ fuzz_mask[i & 3]
 	}
+	return out.len
 }
 
 // frame_size is the length of the frame at the start of b, 0 when its header is not
@@ -1625,9 +1621,12 @@ fn frame_size(b []u8) u64 {
 	return 14 + m
 }
 
-// server_frames checks whole, unmasked frames. Payloads borrow b until the next write.
-fn server_frames(b []u8, mut out []SFrameF) {
-	out.clear()
+// Check each server frame in place. A closing connection must end with exactly one Close.
+fn check_server_frames(c &Conn, input []u8) {
+	b := c.wbuf
+	mut closes := 0
+	mut close_start := 0
+	mut close_end := 0
 	mut i := 0
 	for i < b.len {
 		assert b.len - i >= 2, b.hex()
@@ -1647,17 +1646,25 @@ fn server_frames(b []u8, mut out []SFrameF) {
 			h = 10
 		}
 		assert u64(b.len - i - h) >= n, 'truncated server frame'
-		out << SFrameF{
-			op:   b[i] & 0x0f
-			data: http1.view(b, i + h, int(n))
+		op := b[i] & 0x0f
+		i += h
+		if !c.close_after {
+			assert op in [http1.ws_text, http1.ws_binary, http1.ws_pong], input.hex()
+		} else if op == http1.ws_close {
+			closes++
+			close_start = i
+			close_end = i + int(n)
 		}
-		i += h + int(n)
+		i += int(n)
 	}
-}
-
-struct SFrameF {
-	op   u8
-	data []u8
+	if c.close_after {
+		assert closes == 1 && close_end == b.len, input.hex()
+		if close_end - close_start >= 2 {
+			code := int(u16(b[close_start]) << 8 | u16(b[close_start + 1]))
+			assert code == c.ws_code, input.hex()
+			assert http1.ws_valid_close_code(code), input.hex()
+		}
+	}
 }
 
 const ws_fuzz_tokens = [[u8(0x81)], [u8(0x82)], [u8(0x80)], [u8(0x01)], [u8(0x88)], [u8(0x89)],
@@ -1666,24 +1673,27 @@ const ws_fuzz_tokens = [[u8(0x81)], [u8(0x82)], [u8(0x80)], [u8(0x01)], [u8(0x88
 	[u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]]
 
 fn ws_fuzz_seeds() [][]u8 {
-	mut seeds := [][]u8{cap: 9}
-	seeds << fuzz_frame(http1.ws_text, true, 'hello')
-	seeds << fuzz_frame(http1.ws_binary, true, '\x00\x01\x02\xff')
-	seeds << fuzz_frame(http1.ws_text, true, 'caf\xc3\xa9 \xf0\x9f\x98\x80')
-	seeds << fuzz_frame(http1.ws_text, true, 'a'.repeat(200))
-	// Each short masked frame has a six-byte header.
-	mut frag := []u8{cap: 3 * 6 + 3 + 1 + 2}
-	append_fuzz_frame(mut frag, http1.ws_text, false, 'hel')
-	append_fuzz_frame(mut frag, http1.ws_ping, true, 'p')
-	append_fuzz_frame(mut frag, 0, true, 'lo')
-	seeds << frag
-	seeds << fuzz_frame(http1.ws_ping, true, 'ping')
-	seeds << fuzz_frame(http1.ws_pong, true, '')
-	seeds << fuzz_frame(http1.ws_close, true, '\x03\xe8ok')
-	mut two := []u8{cap: 2 * (6 + 1)}
-	append_fuzz_frame(mut two, http1.ws_text, true, 'a')
-	append_fuzz_frame(mut two, http1.ws_binary, true, 'b')
-	seeds << two
+	mut data := []u8{cap: 320}
+	mut ends := []int{cap: 9}
+	ends << append_fuzz_frame(mut data, http1.ws_text, true, 'hello')
+	ends << append_fuzz_frame(mut data, http1.ws_binary, true, '\x00\x01\x02\xff')
+	ends << append_fuzz_frame(mut data, http1.ws_text, true, 'caf\xc3\xa9 \xf0\x9f\x98\x80')
+	ends << append_fuzz_frame(mut data, http1.ws_text, true, 'a'.repeat(200))
+	append_fuzz_frame(mut data, http1.ws_text, false, 'hel')
+	append_fuzz_frame(mut data, http1.ws_ping, true, 'p')
+	ends << append_fuzz_frame(mut data, 0, true, 'lo')
+	ends << append_fuzz_frame(mut data, http1.ws_ping, true, 'ping')
+	ends << append_fuzz_frame(mut data, http1.ws_pong, true, '')
+	ends << append_fuzz_frame(mut data, http1.ws_close, true, '\x03\xe8ok')
+	append_fuzz_frame(mut data, http1.ws_text, true, 'a')
+	ends << append_fuzz_frame(mut data, http1.ws_binary, true, 'b')
+	// Take the read-only slices after the buffer has finished growing.
+	mut seeds := [][]u8{cap: ends.len}
+	mut start := 0
+	for end in ends {
+		seeds << data[start..end]
+		start = end
+	}
 	return seeds
 }
 
@@ -1730,7 +1740,6 @@ fn test_fuzz_ws_frames() {
 	seeds := ws_fuzz_seeds()
 	requests := [fuzz_upgrade_request('/ws'), fuzz_upgrade_request('/small')]!
 	mut b := []u8{cap: 256}
-	mut frames := []SFrameF{cap: 4}
 	mut w := fuzz_worker()
 	mut c := new_conn()
 	for _ in 0 .. iters {
@@ -1746,19 +1755,8 @@ fn test_fuzz_ws_frames() {
 			fuzz_feed(mut w, mut c, http1.view(b, at, step))
 			at += step
 		}
-		server_frames(c.wbuf, mut frames)
-		if c.close_after {
-			assert frames.count(it.op == http1.ws_close) == 1 && frames.last().op == http1.ws_close, b.hex()
-			cl := frames.last().data
-			if cl.len >= 2 {
-				code := int(u16(cl[0]) << 8 | u16(cl[1]))
-				assert code == c.ws_code, b.hex()
-				assert http1.ws_valid_close_code(code), b.hex()
-			}
-		} else {
-			for f in frames {
-				assert f.op in [http1.ws_text, http1.ws_binary, http1.ws_pong], b.hex()
-			}
+		check_server_frames(c, b)
+		if !c.close_after {
 			size := frame_size(c.rbuf)
 			assert size == 0 || size > u64(c.rbuf.len), b.hex()
 		}
