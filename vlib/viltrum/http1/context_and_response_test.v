@@ -681,6 +681,8 @@ fn test_content_range_of_a_huge_file() {
 	assert c.crange.len >= 24 + 6 + 20 + 1 + 20 + 1 + 20
 }
 
+const plain_get_request = 'GET /p HTTP/1.1\r\nHost: h\r\n\r\n'
+
 fn get_with(headers string) !Ctx {
 	return test_ctx('GET /p HTTP/1.1\r\nHost: h\r\n${headers}\r\n')!
 }
@@ -692,28 +694,28 @@ fn test_method_names() {
 	c := test_ctx('PROPFIND /p HTTP/1.1\r\nHost: h\r\n\r\n')!
 	assert c.method() == .other
 	assert c.method_name() == 'PROPFIND'
-	assert get_with('')!.method_name() == 'GET'
+	assert test_ctx(plain_get_request)!.method_name() == 'GET'
 }
 
 fn test_body_text_is_a_view() {
 	c := test_ctx('POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 13\r\n\r\n{"name":"Ad"}')!
 	assert c.body_text() == '{"name":"Ad"}'
 	assert c.body_text().str == unsafe { &u8(c.body_bytes.data) }
-	assert get_with('')!.body_text() == ''
+	assert test_ctx(plain_get_request)!.body_text() == ''
 }
 
 fn test_html() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
 	c.html(200, '<p>hi</p>')
 	assert output_view(c.out) == 'HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 9\r\n\r\n<p>hi</p>'
 }
 
 fn test_redirect() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
 	c.redirect(303, '/items?flash=saved')
 	assert output_view(c.out) == 'HTTP/1.1 303 See Other\r\nContent-Length: 0\r\nLocation: /items?flash=saved\r\n\r\n'
 	// a Location that would split the response is dropped, the redirect still answers
-	mut bad := get_with('')!
+	mut bad := test_ctx(plain_get_request)!
 	bad.redirect(302, '/x\r\nSet-Cookie: a=b')
 	out := output_view(bad.out)
 	assert !out.contains('Set-Cookie') && out.starts_with('HTTP/1.1 302 ')
@@ -733,20 +735,20 @@ fn test_cookie_reads_every_cookie_header() {
 			assert false, '${miss} -> ${v}'
 		}
 	}
-	if _ := get_with('')!.cookie('a') {
+	if _ := test_ctx(plain_get_request)!.cookie('a') {
 		assert false
 	}
 }
 
 fn test_set_cookie_defaults_are_the_safe_ones() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
 	c.set_cookie(name: 'session', value: 'vt_1')
 	c.no_content(204)
 	assert output_view(c.out).contains('\r\nSet-Cookie: session=vt_1; Path=/; HttpOnly; SameSite=Lax\r\n')
 }
 
 fn test_set_cookie_attributes() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
 	c.set_cookie(
 		name:      'pref'
 		value:     'a-b'
@@ -770,7 +772,7 @@ fn test_set_cookie_attributes() {
 }
 
 fn test_invalid_cookies_are_dropped() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
 	c.set_cookie(name: 'a b', value: '1')
 	c.set_cookie(name: 'a', value: 'x;y')
 	c.set_cookie(name: 'a', value: 'x y')
@@ -784,8 +786,8 @@ fn test_invalid_cookies_are_dropped() {
 }
 
 fn test_header_buffer_is_reused_across_requests() {
-	mut c := get_with('')!
-	buf := literal_bytes('GET /p HTTP/1.1\r\nHost: h\r\n\r\n')
+	mut c := test_ctx(plain_get_request)!
+	buf := literal_bytes(plain_get_request)
 	for i in 0 .. 3 {
 		c.begin(buf)
 		unsafe {
