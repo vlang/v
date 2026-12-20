@@ -4869,6 +4869,126 @@ fn main() {
 	assert run.output.trim_space() == '3', run.output
 }
 
+fn test_mut_guard_through_pointer_cannot_move_out() {
+	v_bin := ownership_compiler
+	// `if mut v := ptr.field` aliases the pointee's payload: moving the binding into
+	// another owner would let both owners drop the same heap box.
+	prelude := r'
+interface Drop {
+mut:
+	drop()
+}
+
+interface Value {
+	name() string
+}
+
+struct Res implements Drop {
+mut:
+	s string
+}
+
+fn (mut r Res) drop() {}
+
+fn (r &Res) name() string {
+	return r.s
+}
+
+struct Box {
+mut:
+	v ?Value
+}
+
+fn take(v Value) int {
+	return v.name().len
+}
+'
+	cases := {
+		'mut_guard_ptr_push':   r'
+fn run(b &Box) []Value {
+	mut keep := []Value{}
+	if mut v := b.v {
+		keep << v
+	}
+	return keep
+}
+
+fn main() {
+	bx := Box{v: Value(Res{s: "a".repeat(3)})}
+	k := run(&bx)
+	println(k.len)
+}
+'
+		'mut_guard_ptr_copy':   r'
+fn run(b &Box) []Value {
+	mut keep := []Value{}
+	if mut v := b.v {
+		w := v
+		keep << w
+	}
+	return keep
+}
+
+fn main() {
+	bx := Box{v: Value(Res{s: "a".repeat(3)})}
+	println(run(&bx).len)
+}
+'
+		'mut_guard_ptr_return': r'
+fn run(b &Box) ?Value {
+	if mut v := b.v {
+		return v
+	}
+	return none
+}
+
+fn main() {
+	bx := Box{v: Value(Res{s: "a".repeat(3)})}
+	k := run(&bx) or { return }
+	println(k.name())
+}
+'
+		'mut_guard_ptr_pass':   r'
+fn run(b &Box) int {
+	if mut v := b.v {
+		return take(v)
+	}
+	return 0
+}
+
+fn main() {
+	bx := Box{v: Value(Res{s: "a".repeat(3)})}
+	println(run(&bx))
+}
+'
+	}
+	for name, body in cases {
+		result := run_ownership_check(v_bin, name, prelude + body)
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		// `w := v` re-lends the mutable guard borrow, which conflicts with the guard itself.
+		assert result.output.contains('cannot copy borrowed')
+			|| result.output.contains('cannot borrow `b.v` as mutable'), '${name}: ${result.output}'
+	}
+	readonly := prelude + r'
+fn run(b &Box) int {
+	if mut v := b.v {
+		return v.name().len * 2
+	}
+	return 0
+}
+
+fn main() {
+	bx := Box{v: Value(Res{s: "a".repeat(3)})}
+	println(run(&bx))
+}
+'
+	ok := run_ownership_check(v_bin, 'mut_guard_ptr_readonly', readonly)
+	assert ok.exit_code == 0, ok.output
+	run := os.exec([os.join_path(ownership_work_dir, 'mut_guard_ptr_readonly', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '6', run.output
+}
+
 fn test_ownership_sum_pointer_payload_moves_with_wrapper() {
 	v_bin := ownership_compiler
 	// A sum with a pointer variant carries its loan: a by-value method call on

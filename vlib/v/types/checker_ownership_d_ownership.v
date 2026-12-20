@@ -11380,6 +11380,31 @@ fn (tc &TypeChecker) ownership_name_is_mut_loop_binding(name string) bool {
 	return false
 }
 
+// ownership_name_is_mut_guard_view_binding reports whether `name` is a `mut` optional
+// guard binding (`if mut v := p.field`) recorded as a mutable borrow of the storage it
+// aliases. The binding shares that storage's heap box, so it cannot be copied out.
+fn (tc &TypeChecker) ownership_name_is_mut_guard_view_binding(name string) bool {
+	if name == '' || tc.ownership == unsafe { nil } || tc.ownership.borrowed_vars.len == 0 {
+		return false
+	}
+	for _, borrows in tc.ownership.borrowed_vars {
+		for borrow in borrows {
+			if !borrow.is_mut || borrow.borrower != name || !tc.valid_node_id(borrow.pos) {
+				continue
+			}
+			guard := tc.a.node(borrow.pos)
+			if guard.kind != .decl_assign || guard.children_count < 2 {
+				continue
+			}
+			lhs := tc.a.child_node(guard, 0)
+			if lhs.kind == .ident && lhs.is_mut && lhs.value == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ownership_name_is_loop_view_binding reports whether `name` is a `for` value binding
 // that views its container slot without a clone, recorded as an immutable borrow.
 fn (tc &TypeChecker) ownership_name_is_loop_view_binding(name string) bool {
@@ -21126,8 +21151,10 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 	}
 	// A `for mut` binding reads its container slot through a pointer, like `*ptr`.
 	// A non-clonable `for` value binding is a shallow view of its container slot.
+	// A `mut` optional guard over pointer-reached storage aliases that storage too.
 	is_loop_binding := node.kind == .ident && (tc.ownership_name_is_mut_loop_binding(node.value)
-		|| tc.ownership_name_is_loop_view_binding(node.value))
+		|| tc.ownership_name_is_loop_view_binding(node.value)
+		|| tc.ownership_name_is_mut_guard_view_binding(node.value))
 	if !is_field && !is_slice && !is_index && !is_deref && !is_variant_cast && !is_smartcast_variant
 		&& !is_const_read && !is_loop_binding {
 		return false
