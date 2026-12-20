@@ -7,6 +7,18 @@ The verifier is experimental and partial by design. It lists unsupported
 functions with a source location and a reason, keeps checking the supported
 ones, and never turns a skipped function into a proof.
 
+## Experimental integer range subtypes
+
+Keep the declaration and every use in a single file. Compile with
+`v -d experimental_ranges file.v` and run `v verify --experimental-ranges file.v`.
+Limit range proofs to private `int` aliases and direct scalar uses. Avoid cross-file
+uses, indirect calls, aggregate storage and writes through references.
+
+For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
+on a `Percent` parameter at function entry. It checks that arguments and conversions
+such as `Percent(n)` satisfy those bounds. For an unrestricted `int` input, guard
+the conversion or add `requires n >= 0 && n <= 100` to the converting function.
+
 ## Examples of supported features
 
 | Area | Supported |

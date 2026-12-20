@@ -29,7 +29,10 @@ fn (mut p Parser) lower_ranges(ids []flat.NodeId) {
 	for id in ids {
 		n := p.a.node(id)
 		if n.integer_range() != '' { file.bounds[n.value] = n.integer_range() }
-		if n.kind == .fn_decl { file.functions[n.value] = n }
+		// Direct calls use bare identifiers. Instance methods have qualified names.
+		if n.kind == .fn_decl && !n.is_static_type_method() && !n.value.contains('.') {
+			file.functions[n.value] = n
+		}
 	}
 	for id in ids {
 		mut locals := map[string]string{}
@@ -40,6 +43,19 @@ fn (mut p Parser) lower_ranges(ids []flat.NodeId) {
 fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[string]string, result string) string {
 	if int(id) < 0 { return '' }
 	n := p.a.node(id)
+	if n.kind == .fn_literal {
+		// Only explicit captures (leading identifiers) share outer range bindings.
+		mut inner := map[string]string{}
+		for i in 0 .. n.children_count {
+			capture := p.a.child_node(n, i)
+			if capture.kind != .ident { break }
+			if name := locals[capture.value] { inner[capture.value] = name }
+		}
+		for i in 0 .. n.children_count {
+			p.range_expr(p.a.child(n, i), file, mut inner, n.typ_text())
+		}
+		return ''
+	}
 	if n.kind == .ident { return locals[n.value] }
 	if n.kind == .param && n.typ_text() in file.bounds { locals[n.value] = n.typ_text() }
 	if n.kind == .selector && n.children_count == 1 && n.value in ['min', 'max'] {
