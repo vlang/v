@@ -431,8 +431,20 @@ fn overlaps_any(path string, others []string) bool {
 	return others.any(paths_overlap(path, it))
 }
 
+// is_plain_name excludes directory references, separators and Windows drive prefixes.
+fn is_plain_name(path string) bool {
+	return path != '' && path != '.' && path != '..' && !path.contains_any(r'/\:')
+}
+
 // paths_overlap reports whether the paths are equal or one contains the other.
 fn paths_overlap(a string, b string) bool {
+	if a == b {
+		return true
+	}
+	// Distinct names in the same directory cannot contain one another.
+	if is_plain_name(a) && is_plain_name(b) {
+		return false
+	}
 	x, y := path_key(a), path_key(b)
 	return contains_path(x, y) || contains_path(y, x)
 }

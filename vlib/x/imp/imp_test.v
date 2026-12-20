@@ -146,6 +146,13 @@ fn restore_env(name string, value ?string) {
 // test_paths_overlap covers equal, nested and merely similar paths.
 fn test_paths_overlap() {
 	assert paths_overlap('src', 'src')
+	assert !paths_overlap('src', 'srcs')
+	assert !paths_overlap('f1.txt', 'f2.txt')
+	assert paths_overlap('', 'app')
+	assert paths_overlap('..', 'app')
+	$if windows {
+		assert paths_overlap('src', r'src\gen.v')
+	}
 	assert paths_overlap('src', './src/')
 	assert paths_overlap('src', 'src/gen.v')
 	assert paths_overlap('src/gen.v', 'src')
