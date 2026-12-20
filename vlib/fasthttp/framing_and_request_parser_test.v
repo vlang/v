@@ -1,5 +1,10 @@
 module fasthttp
 
+fn frame_fixture_bytes(request string) []u8 {
+	// These fixtures are string literals and the framing checks only read them.
+	return unsafe { request.str.vbytes(request.len) }
+}
+
 // Split-point fuzzing for the exact-length request framing layer: feed every
 // growing prefix of a request and assert the framer says "incomplete" (-1) until
 // the exact final byte, then reports exactly the message length. This is the
@@ -152,9 +157,9 @@ fn test_frame_chunk_offset_overflow_rejected() {
 }
 
 fn test_frame_conflicting_content_lengths_rejected() {
-	conflicting := 'POST / HTTP/1.1\r\nContent-Length: 4\r\nContent-Length: 0\r\n\r\n'.bytes()
+	conflicting := frame_fixture_bytes('POST / HTTP/1.1\r\nContent-Length: 4\r\nContent-Length: 0\r\n\r\n')
 	assert frame_request_length_lim_idx(conflicting, 0, 0) == frame_err_malformed
-	identical := 'POST / HTTP/1.1\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\ntest'.bytes()
+	identical := frame_fixture_bytes('POST / HTTP/1.1\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\ntest')
 	assert frame_request_length_lim_idx(identical, 0, 0) == identical.len
 }
 
@@ -167,7 +172,7 @@ fn test_frame_content_length_accepts_tab_ows_and_waits_for_body() {
 }
 
 fn test_frame_malformed_content_length_rejected() {
-	req := 'POST / HTTP/1.1\r\nContent-Length: nope\r\n\r\n'.bytes()
+	req := frame_fixture_bytes('POST / HTTP/1.1\r\nContent-Length: nope\r\n\r\n')
 	assert frame_request_length_lim_idx(req, 0, 0) == frame_err_malformed
 }
 
@@ -177,25 +182,25 @@ fn test_frame_transfer_encoding_uses_exact_final_token() {
 		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked, gzip\r\n\r\n',
 		'POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n',
 	] {
-		assert frame_request_length_lim_idx(raw.bytes(), 0, 0) == frame_err_malformed
+		assert frame_request_length_lim_idx(frame_fixture_bytes(raw), 0, 0) == frame_err_malformed
 	}
-	valid := 'POST / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n'.bytes()
+	valid := frame_fixture_bytes('POST / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n')
 	assert frame_request_length_lim_idx(valid, 0, 0) == valid.len
 }
 
 fn test_frame_transfer_encoding_with_content_length_rejected() {
-	req := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n'.bytes()
+	req := frame_fixture_bytes('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n')
 	assert frame_request_length_lim_idx(req, 0, 0) == frame_err_malformed
 	assert frame_expected_total(req) == -1
 }
 
 fn test_frame_empty_chunk_size_rejected() {
-	req := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n\r\n0\r\n\r\n'.bytes()
+	req := frame_fixture_bytes('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n\r\n0\r\n\r\n')
 	assert frame_request_length_lim_idx(req, 0, 0) == frame_err_malformed
 }
 
 fn test_frame_chunk_data_requires_crlf() {
-	req := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWikiXX0\r\n\r\n'.bytes()
+	req := frame_fixture_bytes('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWikiXX0\r\n\r\n')
 	assert frame_request_length_lim_idx(req, 0, 0) == frame_err_malformed
 }
 
@@ -207,9 +212,9 @@ fn test_frame_chunk_body_limit_ignores_pipelined_suffix() {
 }
 
 fn test_frame_head_limit_covers_request_line_and_final_blank_line() {
-	unterminated := 'GET /a-very-long-target-without-a-line-ending HTTP/1.1'.bytes()
+	unterminated := frame_fixture_bytes('GET /a-very-long-target-without-a-line-ending HTTP/1.1')
 	assert frame_request_length_lim_idx(unterminated, 16, 0) == frame_err_header
-	req := 'GET / HTTP/1.1\r\nHost: h\r\n\r\n'.bytes()
+	req := frame_fixture_bytes('GET / HTTP/1.1\r\nHost: h\r\n\r\n')
 	assert frame_request_length_lim_idx(req, req.len - 1, 0) == frame_err_header
 	assert frame_request_length_lim_idx(req, req.len, 0) == req.len
 }
