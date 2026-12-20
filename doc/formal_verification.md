@@ -846,9 +846,10 @@ is false after the last expansion, so the expansion covers every execution. A C-
 `for init; condition; post {}` is expanded the same way: `init` runs once in the loop's
 scope and `post` runs after the body and after every `continue`. A `for {}` without a
 condition is expanded when its body can leave through `break` or `return`. A range
-`for i in low .. high` evaluates `low` once and, like V, reads a variable or field `high` again
-before every iteration, so a body that changes the bound changes the iteration count; a bound
-that calls a function is skipped.
+`for i in low .. high` evaluates `low` once. Like V, it reads a bound `high` that is a variable,
+a field chain such as `a.len`, or a cast or index of those again before every iteration, so a
+body that changes it changes the iteration count; any other bound, such as `n - 1` or a call,
+is evaluated once before the loop.
 
 ```v shared
 module properties
