@@ -307,9 +307,10 @@ exit_code: ${result.exit_code}
 output:
 ${result.output}'
 
-	generated := legacy_generated_code_without_path_metadata(os.read_file(c_path) or { panic(err) })
+	// Removing line directives and masking paths cannot introduce a forbidden marker.
+	generated := os.read_file(c_path) or { panic(err) }
 	for forbidden in legacy_multiwindow_forbidden_markers() {
-		assert !generated.contains(forbidden), '${label} legacy gg import leaked `${forbidden}` into generated C'
+		assert !generated.contains(forbidden) || !legacy_generated_code_without_path_metadata(generated).contains(forbidden), '${label} legacy gg import leaked `${forbidden}` into generated C'
 	}
 }
 

@@ -438,11 +438,10 @@ fn test_multiwindow_render_runtime_no_flag_generated_c_is_isolated() {
 			cmd := '${os.quoted_path(@VEXE)}${render_runtime_child_flags(false)} -cc clang -os ${target} -b c -path "${vlib_dir}|@vlib|@vmodules" -o ${os.quoted_path(c_path)} ${os.quoted_path(fixture)}'
 			result := render_runtime_execute_child(cmd, false)
 			assert result.exit_code == 0, 'no-flag ${target} ${label} consumer C generation failed\ncommand: ${cmd}\noutput:\n${result.output}'
-			generated := render_runtime_generated_c_without_paths(os.read_file(c_path) or {
-				panic(err)
-			})
+			// Removing line directives and masking paths cannot introduce a forbidden marker.
+			generated := os.read_file(c_path) or { panic(err) }
 			for marker in render_runtime_forbidden_no_flag_markers() {
-				assert !generated.contains(marker), 'no-flag ${target} ${label} consumer leaked `${marker}` into generated C'
+				assert !generated.contains(marker) || !render_runtime_generated_c_without_paths(generated).contains(marker), 'no-flag ${target} ${label} consumer leaked `${marker}` into generated C'
 			}
 		}
 	}
