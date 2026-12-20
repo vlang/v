@@ -4660,6 +4660,255 @@ fn main() {
 	}
 }
 
+fn test_ownership_container_reference_borrows_end_at_last_use() {
+	check_ownership_module_acceptances('container_reference_borrows_end', [
+		OwnershipModuleCase{'array_reference_loop', r'
+fn main() {
+	mut row := [3, 5]
+	mut entries := [&row]
+	for mut values in &entries {
+		assert values.len == 2
+	}
+	row[0] = 9
+	assert row == [9, 5]
+}
+'},
+		OwnershipModuleCase{'map_reference_loop', r'
+fn main() {
+	mut row := [3, 5]
+	mut entries := map[string]&[]int{
+		"a": &row
+	}
+	for _, mut values in &entries {
+		assert values.len == 2
+	}
+	row[0] = 9
+	assert row == [9, 5]
+}
+'},
+		OwnershipModuleCase{'array_reference_discarded', r'
+fn main() {
+	mut row := [3, 5]
+	entries := [&row]
+	_ = entries
+	row[0] = 9
+	assert row == [9, 5]
+}
+'},
+	])
+}
+
+fn test_ownership_heap_reference_forwarded_through_call() {
+	check_ownership_module_acceptances('heap_reference_forwarded', [
+		OwnershipModuleCase{'forward_heap_item', r'
+@[heap]
+struct HeapForwardItem {
+	value int
+}
+
+fn forward(item &HeapForwardItem) &HeapForwardItem {
+	return item
+}
+
+fn make_item() &HeapForwardItem {
+	item := HeapForwardItem{
+		value: 7
+	}
+	return forward(&item)
+}
+
+fn main() {
+	item := make_item()
+	assert item.value == 7
+}
+'},
+	])
+}
+
+// A forwarded `@[heap]` value without owned storage stays readable after the
+// function that created it returns.
+fn test_ownership_heap_reference_forwarded_through_call_runs() {
+	v_bin := ownership_compiler
+	name := 'heap_reference_forwarded_runs'
+	build := run_ownership_check_with_flags(v_bin, name, r'
+@[heap]
+struct HeapForwardRunItem {
+	value int
+	extra i64
+}
+
+fn forward(item &HeapForwardRunItem) &HeapForwardRunItem {
+	return item
+}
+
+fn make_item(value int) &HeapForwardRunItem {
+	item := HeapForwardRunItem{
+		value: value
+		extra: i64(value) * 3
+	}
+	return forward(&item)
+}
+
+fn main() {
+	first := make_item(7)
+	mut others := []&HeapForwardRunItem{}
+	for i in 0 .. 64 {
+		others << make_item(i)
+	}
+	println(first.value)
+	println(first.extra)
+	println(others[63].extra)
+}
+', ['-ownership', '-gc', 'none'])
+	assert build.exit_code == 0, build.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '7\n21\n189', run.output
+}
+
+// A `@[heap]` local that owns storage is still dropped when its function returns,
+// so a reference forwarded through a call must not escape it. An element type
+// that is dropped (here with a Drop that reads the reference) keeps the loan of
+// a container alive until the container's scope ends.
+fn test_ownership_dropped_storage_keeps_forwarded_and_container_loans() {
+	check_ownership_module_rejections('dropped_storage_keeps_loans', [
+		OwnershipModuleRejection{'forward_heap_item_with_string', r"
+@[heap]
+struct HeapOwnedItem {
+	value int
+	name  string
+}
+
+fn forward(item &HeapOwnedItem) &HeapOwnedItem {
+	return item
+}
+
+fn make_item() &HeapOwnedItem {
+	item := HeapOwnedItem{
+		value: 7
+		name:  'n'.repeat(5)
+	}
+	return forward(&item)
+}
+
+fn main() {
+	item := make_item()
+	println(item.name.clone())
+}
+", 'return forward(&item)', 'cannot return a reference to local storage `item`'},
+		OwnershipModuleRejection{'forward_heap_item_field', r"
+@[heap]
+struct HeapOwnedField {
+	value int
+	name  string
+}
+
+fn forward_s(s &string) &string {
+	return s
+}
+
+fn field_ref() &string {
+	item := HeapOwnedField{
+		value: 7
+		name:  'n'.repeat(5)
+	}
+	return forward_s(&item.name)
+}
+
+fn main() {
+	name := field_ref()
+	println(name.clone())
+}
+", 'return forward_s(&item.name)', 'cannot return a reference to local storage `item`'},
+		OwnershipModuleRejection{'drop_element_container_loan', r"
+struct DropReader implements Drop {
+	p &[]string
+}
+
+fn (mut w DropReader) drop() {
+	println((*w.p)[0])
+}
+
+fn main() {
+	mut row := ['abc'.repeat(3), 'def'.repeat(2)]
+	entries := [DropReader{&row}]
+	println(entries.len)
+	mut other := row
+	other = ['y'.repeat(2)]
+	println(other.len)
+}
+", 'mut other := row', 'cannot move `row` because it is borrowed by `entries[0].p`'},
+	])
+}
+
+// https://github.com/vlang/v/issues/34064 : reusing a result guard binding name in
+// sibling guards must keep each cleanup inside the scope that owns it.
+fn test_ownership_result_guard_cleanup_stays_in_scope() {
+	check_ownership_module_acceptances('result_guard_cleanup_scope', [
+		OwnershipModuleCase{'sibling_result_guards', r"
+struct GuardPayload {
+	reason string
+}
+
+fn payload_pair() (int, !GuardPayload) {
+	return 1, GuardPayload{'payload'}
+}
+
+fn main() {
+	for flag in [true, false] {
+		_, item := match flag {
+			true { payload_pair() }
+			else { 2, unsafe { error('failed') } }
+		}
+		if got := item {
+			assert got.reason == 'payload'
+		} else {
+			assert err.msg() == 'failed'
+		}
+		_, other_item := if flag {
+			payload_pair()
+		} else {
+			2, unsafe { error('other failure') }
+		}
+		if got := other_item {
+			assert got.reason == 'payload'
+		} else {
+			assert err.msg() == 'other failure'
+		}
+	}
+}
+"},
+	])
+}
+
+fn test_ownership_thread_panic_recovery_is_independent() {
+	v_bin := ownership_compiler
+	name := 'thread_panic_recovery'
+	build := run_ownership_check_with_flags(v_bin, name, r"
+fn worker(id int) string {
+	defer {
+		recover()
+	}
+	panic('odd ${id}')
+}
+
+fn main() {
+	mut threads := []thread string{}
+	for _ in 0 .. 10 {
+		threads << spawn worker(1)
+	}
+	results := threads.wait()
+	assert results.all(it == '')
+}
+", ['-ownership', '-gc', 'none'])
+	assert build.exit_code == 0, build.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	for _ in 0 .. 5 {
+		run := os.exec([binary])
+		assert run.exit_code == 0, run.output
+	}
+}
+
 fn test_ownership_sum_pointer_payload_moves_with_wrapper() {
 	v_bin := ownership_compiler
 	// A sum with a pointer variant carries its loan: a by-value method call on

@@ -21565,9 +21565,16 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, loans []Borro
 		&& !ownership_storage_key_is_descendant(borrow.borrower, lhs.value)) {
 		return false
 	}
-	// An implicit destructor may still read the reference on scope exit.
+	// An implicit destructor may still read the reference on scope exit. An
+	// aggregate that stores the reference as a plain pointer releases none of
+	// the borrowed storage, so the loan can still end at its last use.
 	typ := unalias_type(tc.resolve_type(tc.a.child(decl, 1)))
-	if (typ !is Pointer && typ !is Struct) || tc.ownership_type_requires_destruction(typ) {
+	if typ is Pointer {
+	} else if typ is Struct {
+		if tc.ownership_type_requires_destruction(typ) {
+			return false
+		}
+	} else if !tc.ownership_loan_aggregate_stores_reference(typ, borrow, lhs.value) {
 		return false
 	}
 	mut current := pos
@@ -21652,6 +21659,34 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, loans []Borro
 	return false
 }
 
+// ownership_loan_aggregate_stores_reference reports whether aggregate `typ`
+// stores the loan `borrow` of `owner` as a plain reference at the loan's
+// projected element, so dropping the aggregate frees none of the borrowed
+// storage. Only containers whose elements need no destruction are accepted; a
+// struct path keeps the older, stricter rule in ownership_loan_ends_before.
+fn (tc &TypeChecker) ownership_loan_aggregate_stores_reference(typ Type, borrow BorrowInfo, owner string) bool {
+	clean := unalias_type(typ)
+	elem := match clean {
+		Array { clean.elem_type }
+		ArrayFixed { clean.elem_type }
+		Map { clean.value_type }
+		else { return false }
+	}
+	// Dropping an element that owns storage or implements Drop may still read the
+	// reference at scope exit. Every struct on the projected path is part of the
+	// element, so checking the element covers the whole path.
+	if tc.ownership_type_requires_destruction(unalias_type(elem)) {
+		return false
+	}
+	if !borrow.borrower.starts_with(owner) {
+		return false
+	}
+	stored := tc.returned_receiver_projection_type(clean, borrow.borrower[owner.len..]) or {
+		return false
+	}
+	return unalias_type(stored) is Pointer
+}
+
 // A direct copy t := s is checked independently only when the same owner
 // still has a loan for t at this exact declaration. Any escape of t keeps
 // that loan live, even when the original pointer s has no later reads.
@@ -21703,6 +21738,45 @@ fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read 
 		.ident, .param { return read || node.value != name }
 		.expr_stmt, .selector, .paren, .assert_stmt, .block, .if_expr, .match_branch, .match_stmt {}
 		.prefix { allow = read && node.op == .mul }
+		.for_in_stmt {
+			// A `for ... in &container` borrow lasts only for the loop, so reading the
+			// container in the header cannot extend a loan past the loop, as long as
+			// the body lets none of the loop bindings escape. The body runs again on
+			// the next iteration, so it is otherwise scanned as no longer read.
+			if read && node.children_count > 0 {
+				first := int_min(node.value.int(), node.children_count)
+				mut bindings := []string{}
+				for i in 0 .. first {
+					mut child_id := tc.a.child(node, i)
+					if i == 2 {
+						expr := tc.a.node(child_id)
+						if expr.kind == .prefix && expr.op == .amp && expr.children_count == 1 {
+							child_id = tc.a.child(expr, 0)
+						}
+					} else {
+						binding := tc.a.node(child_id)
+						if binding.kind == .ident && binding.value.len > 0 && binding.value != '_' {
+							bindings << binding.value
+						}
+					}
+					if !tc.ownership_loan_uses_safe(child_id, name, true, inspect_method, scan, depth + 1, mut budget) {
+						return false
+					}
+				}
+				for i in first .. node.children_count {
+					stmt := tc.a.child(node, i)
+					for binding in bindings {
+						if !tc.ownership_loan_uses_safe(stmt, binding, true, false, scan, depth + 1, mut budget) {
+							return false
+						}
+					}
+					if !tc.ownership_loan_uses_safe(stmt, name, false, inspect_method, scan, depth + 1, mut budget) {
+						return false
+					}
+				}
+				return true
+			}
+		}
 		.infix { allow = read && node.op in [.eq, .ne] }
 		.is_expr { allow = read && scan.loan }
 		.decl_assign {
