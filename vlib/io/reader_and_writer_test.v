@@ -728,31 +728,52 @@ fn (mut s TestStringReader) read(mut buf []u8) !int {
 	return read
 }
 
-fn read_one_byte_at_a_time(data []u8, capacity int, mut buf []u8, mut res []u8) {
+fn matches_one_byte_at_a_time(data []u8, capacity int, mut buf []u8) bool {
 	mut stream := new_buffered_reader(reader: TestStringReader{ data: data }, cap: capacity)
 
 	mut i := 0
 	for {
 		z := stream.read(mut buf) or { break }
-		res << buf[0]
+		if z != 1 || i >= data.len || buf[0] != data[i] {
+			return false
+		}
 		$if debug {
 			println('capacity: ${capacity}, i: ${i}, buf: ${buf} | z: ${z}')
 		}
 		i++
 	}
+	return i == data.len
+}
+
+fn check_reader_capacities(inputs [][]u8, start int, end int) []bool {
+	mut buf := [1]u8{}
+	mut results := []bool{cap: (end - start) * inputs.len}
+	for capacity in start .. end {
+		for input in inputs {
+			results << matches_one_byte_at_a_time(input, capacity, mut buf)
+		}
+	}
+	return results
 }
 
 // test_reading_from_a_string checks byte-by-byte reads across a range of buffer capacities.
 pub fn test_reading_from_a_string() {
 	inputs := [copy_fixture_bytes('a'), copy_fixture_bytes('ab'), copy_fixture_bytes('abc'),
 		copy_fixture_bytes('abcde'), []u8{len: 1000, init: `x`}]!
-	mut buf := []u8{len: 1}
-	mut res := []u8{cap: inputs[inputs.len - 1].len}
-	for capacity in 1 .. 1000 {
-		for input in inputs {
-			res.clear()
-			read_one_byte_at_a_time(input, capacity, mut buf, mut res)
-			assert res == input, 'capacity ${capacity}, input of ${input.len} bytes'
+	// Keep each reader local to its worker and report assertions in capacity order.
+	mut workers := []thread []bool{cap: 4}
+	for start := 1; start < 1000; start += 250 {
+		end := if start + 250 < 1000 { start + 250 } else { 1000 }
+		workers << spawn check_reader_capacities(inputs[..], start, end)
+	}
+	mut capacity := 1
+	for worker in workers {
+		results := worker.wait()
+		for i, ok in results {
+			assert ok, 'capacity ${capacity}, input of ${inputs[i % inputs.len].len} bytes'
+			if (i + 1) % inputs.len == 0 {
+				capacity++
+			}
 		}
 	}
 }
@@ -1188,7 +1209,7 @@ fn new_array_buffered_reader(a []u8, cap ?int) &BufferedReader {
 fn test_read_basic() {
 	data := reader_input
 	mut br := new_array_buffered_reader(data)
-	mut res := []u8{len: 16}
+	mut res := [16]u8{}
 	r := br.read(mut res)!
 	assert r == 16
 	for i, _ in res {
@@ -1199,7 +1220,7 @@ fn test_read_basic() {
 fn test_empty() {
 	data := []u8{}
 	mut br := new_array_buffered_reader(data, 32)
-	mut res := []u8{len: 16}
+	mut res := [16]u8{}
 	br.read(mut res) or { assert err is Eof }
 }
 
@@ -1211,7 +1232,7 @@ fn test_peek_basic() {
 		assert data[i] == p[i]
 	}
 
-	mut read := []u8{len: 2}
+	mut read := [2]u8{}
 	br.read(mut read)!
 
 	p = br.peek(4)!
@@ -1227,7 +1248,7 @@ fn test_peek_does_not_advance_offset() {
 	for i, _ in p {
 		assert data[i] == p[i]
 	}
-	mut res := []u8{len: 8}
+	mut res := [8]u8{}
 	r := br.read(mut res)!
 	assert r == 8
 	for i, _ in res {
@@ -1241,13 +1262,13 @@ fn test_buffered_counts_only_unread_bytes_already_in_memory() {
 	assert reader.buffered() == 0
 	assert reader.peek(2)! == expected_bytes('ab')
 	assert reader.buffered() == 4
-	mut buf := []u8{len: 2}
+	mut buf := [2]u8{}
 	assert reader.read(mut buf)! == 2
 	assert reader.buffered() == 2
 	assert reader.read(mut buf)! == 2
 	assert reader.buffered() == 0
 	assert reader.read(mut buf)! == 2
-	assert buf == expected_bytes('ef')
+	assert buf[..] == expected_bytes('ef')
 }
 
 fn test_peek_refill_buffer() {
@@ -1258,7 +1279,7 @@ fn test_peek_refill_buffer() {
 		assert data[i] == p[i]
 	}
 
-	mut read := []u8{len: 4}
+	mut read := [4]u8{}
 	br.read(mut read)!
 
 	p = br.peek(4)!
@@ -1270,7 +1291,7 @@ fn test_peek_refill_buffer() {
 fn test_peek_reaches_eof() {
 	data := reader_input[..8]
 	mut br := new_array_buffered_reader(data, 6)
-	mut res := []u8{len: 4}
+	mut res := [4]u8{}
 	br.read(mut res)!
 
 	p := br.peek(4)! // offset now at 4, buffer has 2 bytes, need to read source for more
