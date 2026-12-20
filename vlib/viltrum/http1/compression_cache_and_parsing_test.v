@@ -99,35 +99,40 @@ fn test_cache_stays_within_its_budget() {
 	}
 }
 
+struct RangeCase {
+	header string
+	start  i64
+	end    i64
+}
+
+const range_cases = [
+	RangeCase{'bytes=0-0', 0, 0},
+	RangeCase{'bytes=0-99', 0, 99},
+	RangeCase{'bytes=10-', 10, 99},
+	RangeCase{'bytes=90-500', 90, 99},
+	RangeCase{'bytes=-10', 90, 99},
+	RangeCase{'bytes=-1000', 0, 99},
+	RangeCase{'Bytes=1-2', 1, 2},
+	RangeCase{' bytes=1-2 ', 1, 2},
+	RangeCase{'bytes=100-', range_unsatisfiable, range_unsatisfiable},
+	RangeCase{'bytes=-0', range_unsatisfiable, range_ignore},
+	RangeCase{'bytes=5-4', range_ignore, range_ignore},
+	RangeCase{'bytes=1-2,4-5', range_ignore, range_ignore},
+	RangeCase{'bytes=-', range_ignore, range_ignore},
+	RangeCase{'bytes=a-b', range_ignore, range_ignore},
+	RangeCase{'bytes 1-2', range_ignore, range_ignore},
+	RangeCase{'lines=1-2', range_ignore, range_ignore},
+	RangeCase{'bytes=1 -2', range_ignore, range_ignore},
+	RangeCase{'bytes=99999999999999999999999-', range_unsatisfiable, range_unsatisfiable},
+]!
+
 fn test_parse_range() {
-	cases := {
-		'bytes=0-0':                      [i64(0), 0]
-		'bytes=0-99':                     [i64(0), 99]
-		'bytes=10-':                      [i64(10), 99]
-		'bytes=90-500':                   [i64(90), 99]
-		'bytes=-10':                      [i64(90), 99]
-		'bytes=-1000':                    [i64(0), 99]
-		'Bytes=1-2':                      [i64(1), 2]
-		' bytes=1-2 ':                    [i64(1), 2]
-		'bytes=100-':                     [range_unsatisfiable, range_unsatisfiable]
-		'bytes=-0':                       [range_unsatisfiable, range_ignore]
-		'bytes=5-4':                      [range_ignore, range_ignore]
-		'bytes=1-2,4-5':                  [range_ignore, range_ignore]
-		'bytes=-':                        [range_ignore, range_ignore]
-		'bytes=a-b':                      [range_ignore, range_ignore]
-		'bytes 1-2':                      [range_ignore, range_ignore]
-		'lines=1-2':                      [range_ignore, range_ignore]
-		'bytes=1 -2':                     [range_ignore, range_ignore]
-		'bytes=99999999999999999999999-': [range_unsatisfiable, range_unsatisfiable]
-	}
-	for v, want in cases {
-		s, e := parse_range(v, 100)
-		if want[0] == range_unsatisfiable {
-			assert s == range_unsatisfiable, v
-		} else if want[0] == range_ignore {
-			assert s == range_ignore, v
+	for tc in range_cases {
+		start, end := parse_range(tc.header, 100)
+		if tc.start == range_unsatisfiable || tc.start == range_ignore {
+			assert start == tc.start, tc.header
 		} else {
-			assert s == want[0] && e == want[1], v
+			assert start == tc.start && end == tc.end, tc.header
 		}
 	}
 }
@@ -618,26 +623,31 @@ fn test_multipart_boundary_forms() {
 	assert str_view(data, 0, data.len) == 'yes'
 }
 
+struct MultipartCase {
+	name         string
+	content_type string
+	body         string
+}
+
+const malformed_parts = [
+	MultipartCase{'no boundary', 'multipart/form-data', '--b\r\n\r\nx\r\n--b--'},
+	MultipartCase{'empty boundary', 'multipart/form-data; boundary=""', '--\r\n\r\nx\r\n----'},
+	MultipartCase{'no delimiter', 'multipart/form-data; boundary=b', 'just text'},
+	MultipartCase{'unterminated part', 'multipart/form-data; boundary=b', '--b\r\nContent-Disposition: form-data; name="a"\r\n\r\nvalue'},
+	MultipartCase{'unended headers', 'multipart/form-data; boundary=b', '--b\r\nContent-Disposition: form-data; name="a"'},
+	MultipartCase{'junk after delim', 'multipart/form-data; boundary=b', '--bjunk\r\n\r\nx\r\n--b--'},
+]!
+
 fn test_malformed_multipart_stops() {
-	cases := {
-		'no boundary':       ['multipart/form-data', '--b\r\n\r\nx\r\n--b--']
-		'empty boundary':    ['multipart/form-data; boundary=""', '--\r\n\r\nx\r\n----']
-		'no delimiter':      ['multipart/form-data; boundary=b', 'just text']
-		'unterminated part': ['multipart/form-data; boundary=b',
-			'--b\r\nContent-Disposition: form-data; name="a"\r\n\r\nvalue']
-		'unended headers':   ['multipart/form-data; boundary=b',
-			'--b\r\nContent-Disposition: form-data; name="a"']
-		'junk after delim':  ['multipart/form-data; boundary=b', '--bjunk\r\n\r\nx\r\n--b--']
-	}
-	for name, cs in cases {
-		mut c := post(cs[0], cs[1])!
+	for tc in malformed_parts {
+		mut c := post(tc.content_type, tc.body)!
 		mut it := c.form_parts()
 		if _ := it.next() {
-			assert false, name
+			assert false, tc.name
 		}
-		assert it.malformed(), name
+		assert it.malformed(), tc.name
 		if _ := c.form_value('a') {
-			assert false, name
+			assert false, tc.name
 		}
 	}
 	// the parts before the damage are still returned
@@ -664,24 +674,30 @@ fn test_param_parsing() {
 	assert !is_media('form-database', 'form-data')
 }
 
+struct FilenameCase {
+	raw  string
+	want string
+}
+
+const filename_cases = [
+	FilenameCase{'a.txt', 'a.txt'},
+	FilenameCase{'dir/sub/a.txt', 'a.txt'},
+	FilenameCase{'..\\..\\x.exe', 'x.exe'},
+	FilenameCase{'/etc/passwd', 'passwd'},
+	FilenameCase{'..', ''},
+	FilenameCase{'a/.', ''},
+	FilenameCase{'a/', ''},
+	FilenameCase{'', ''},
+	FilenameCase{'a\x00b', ''},
+]!
+
 fn test_safe_filename() {
-	cases := {
-		'a.txt':         'a.txt'
-		'dir/sub/a.txt': 'a.txt'
-		'..\\..\\x.exe': 'x.exe'
-		'/etc/passwd':   'passwd'
-		'..':            ''
-		'a/.':           ''
-		'a/':            ''
-		'':              ''
-		'a\x00b':        ''
-	}
-	for raw, want in cases {
+	for tc in filename_cases {
 		p := FormPart{
-			filename: raw
+			filename: tc.raw
 		}
 		got := p.safe_filename() or { '' }
-		assert got == want, raw
+		assert got == tc.want, tc.raw
 	}
 }
 
@@ -736,7 +752,10 @@ fn parse_request_bytes(buf []u8) !Head {
 }
 
 fn span_str(raw string, s Span) string {
-	return raw[s.start..s.start + s.len]
+	if s.start < 0 || s.len < 0 || s.start > raw.len - s.len {
+		panic('invalid request span ${s} for ${raw.len} bytes')
+	}
+	return sub_view(raw, s.start, s.len)
 }
 
 fn test_request_line() {
