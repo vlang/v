@@ -1866,6 +1866,9 @@ mut:
 	generated_mono   map[string]bool
 	mono_functions   map[string]FastcFunctionSignature
 	mono_definitions map[string]string
+	// used_generic_sources lists the generics whose source this file read, for the
+	// file output cache.
+	used_generic_sources []string
 	// fixed_array_alias_state caches whether any alias names a fixed array: 0 unknown, 1 no,
 	// 2 yes (see has_fixed_array_alias).
 	fixed_array_alias_state u8
@@ -2139,6 +2142,9 @@ struct FastcFileGenContext {
 	// The generic instances that runtime constant initializers call, by the path of the
 	// file declaring the generic: that file's parser generates them.
 	constant_mono_requests map[string][]FastcMonoRequest
+mut:
+	// file_cache keeps file outputs between builds; it is not read by generation.
+	file_cache &FastcFileCache = unsafe { nil }
 }
 
 // FastcFileGenOutput is one source file's generation result. The sequential
@@ -2197,7 +2203,10 @@ mut:
 	mono_definitions  map[string]string
 	c_flags           []string
 	preinclude_lines  []string
-	failed            bool
+	// generic_sources are the generics whose source text and offsets the output
+	// depends on; the file output cache checks them.
+	generic_sources []string
+	failed          bool
 	error_message     string
 }
 
@@ -2377,7 +2386,21 @@ fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceF
 		mono_definitions:  gen.mono_definitions
 		c_flags:           gen.c_flags
 		preinclude_lines:  gen.preinclude_lines
+		generic_sources:   fastc_unique_strings(gen.used_generic_sources)
 	}
+}
+
+// fastc_unique_strings returns values without repetitions, in first-seen order.
+fn fastc_unique_strings(values []string) []string {
+	mut seen := map[string]bool{}
+	mut unique := []string{cap: values.len}
+	for value in values {
+		if value !in seen {
+			seen[value] = true
+			unique << value
+		}
+	}
+	return unique
 }
 
 // generate_source_files emits the program as one C string; tests and the
@@ -2752,7 +2775,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	} else {
 		map[string]int{}
 	}
-	ctx := FastcFileGenContext{
+	mut ctx := FastcFileGenContext{
 		prefs:                     unsafe { prefs }
 		function_ids:              function_ids
 		prune_unreachable:         prune_unreachable
@@ -2813,6 +2836,10 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	// assembling the head, retaining the same deterministic definition order.
 	mut pending_payloads := fastc_start_embedded_payloads(sources, prefs)
 	defer { fastc_wait_embedded_payloads(mut pending_payloads) or {} }
+	if cache := fastc_open_file_cache(prefs, &ctx) {
+		ctx.file_cache = cache
+	}
+	timer.mark('file_cache')
 	generation := fastc_generate_file_outputs(&ctx, generation_sources)
 	mut outputs := generation.outputs.clone()
 	fastc_deduplicate_fragment_prototypes(mut outputs, generation_sources)
