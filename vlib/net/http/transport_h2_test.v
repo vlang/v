@@ -32,6 +32,13 @@ const h2t_key_path = @VEXEROOT +
 	'/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/server.key'
 
 const h2t_body = 'h2 pool hello'
+const h2t_body_bytes = h2t_body.bytes()
+const h2t_response_headers = [H2HeaderField{':status', '200'},
+	H2HeaderField{'content-length', h2t_body.len.str()}]
+const h2t_settings = H2Frame(H2SettingsFrame{
+	settings: [H2Setting{h2_settings_max_concurrent_streams, 100}]
+}).encode()
+const h2t_settings_ack = H2Frame(H2SettingsFrame{ ack: true }).encode()
 
 struct H2ResponseGate {
 	stream_id u32
@@ -103,27 +110,33 @@ fn (mut s H2PoolSrv) done_count() int {
 // be consumed at frame granularity (mirrors H2Conn.fill_at_least/read_frame).
 struct H2PoolSrvConn {
 mut:
-	rbuf []u8
+	rbuf    []u8
+	offset  int
+	scratch []u8 = []u8{len: 16384}
 }
 
 fn (mut st H2PoolSrvConn) fill(mut conn mbedtls.SSLConn, n int) ! {
-	for st.rbuf.len < n {
-		mut tmp := []u8{len: 16384}
-		got := conn.read(mut tmp)!
+	if st.offset == st.rbuf.len {
+		st.rbuf.clear()
+		st.offset = 0
+	}
+	for st.rbuf.len - st.offset < n {
+		got := conn.read(mut st.scratch)!
 		if got <= 0 {
 			return error('closed')
 		}
-		st.rbuf << tmp[..got]
+		st.rbuf << st.scratch[..got]
 	}
 }
 
 fn (mut st H2PoolSrvConn) read_frame(mut conn mbedtls.SSLConn) !H2Frame {
 	st.fill(mut conn, h2_frame_header_len)!
-	header := h2_parse_frame_header(st.rbuf)!
+	header := h2_parse_frame_header(st.rbuf[st.offset..])!
 	total := h2_frame_header_len + int(header.length)
 	st.fill(mut conn, total)!
-	frame := h2_parse_frame(header, st.rbuf[h2_frame_header_len..total])!
-	st.rbuf = st.rbuf[total..].clone()
+	end := st.offset + total
+	frame := h2_parse_frame(header, st.rbuf[st.offset + h2_frame_header_len..end])!
+	st.offset = end
 	return frame
 }
 
@@ -148,17 +161,13 @@ fn h2_pool_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 	conn.set_read_timeout(10 * time.second)
 	// Server connection preface: a SETTINGS frame (RFC 9113 §3.4), advertising
 	// a stream limit high enough that concurrent pooled requests never hit it.
-	h2_pool_srv_write(mut conn, H2Frame(H2SettingsFrame{
-		settings: [
-			H2Setting{h2_settings_max_concurrent_streams, 100},
-		]
-	}).encode()) or { return }
+	h2_pool_srv_write(mut conn, h2t_settings) or { return }
 	mut st := H2PoolSrvConn{}
 	st.fill(mut conn, h2_client_preface.len) or { return }
 	if !bytes.has_prefix(st.rbuf, pool_client_preface) {
 		return
 	}
-	st.rbuf = st.rbuf[h2_client_preface.len..].clone()
+	st.offset = h2_client_preface.len
 	mut enc := H2HpackEncoder{}
 	mut first_stream := u32(0)
 	for {
@@ -166,9 +175,7 @@ fn h2_pool_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 		match frame {
 			H2SettingsFrame {
 				if !frame.ack {
-					h2_pool_srv_write(mut conn, H2Frame(H2SettingsFrame{
-						ack: true
-					}).encode()) or { return }
+					h2_pool_srv_write(mut conn, h2t_settings_ack) or { return }
 				}
 			}
 			H2PingFrame {
@@ -205,10 +212,7 @@ fn h2_pool_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 						_ := <-gate.release
 					}
 				}
-				block := enc.encode([
-					H2HeaderField{':status', '200'},
-					H2HeaderField{'content-length', h2t_body.len.str()},
-				])
+				block := enc.encode(h2t_response_headers)
 				h2_pool_srv_write(mut conn, H2Frame(H2HeadersFrame{
 					stream_id:   sid
 					fragment:    block
@@ -216,7 +220,7 @@ fn h2_pool_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 				}).encode()) or { return }
 				h2_pool_srv_write(mut conn, H2Frame(H2DataFrame{
 					stream_id:  sid
-					data:       h2t_body.bytes()
+					data:       h2t_body_bytes
 					end_stream: true
 				}).encode()) or { return }
 			}
@@ -303,9 +307,10 @@ fn h2t_h1only_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 		conn.shutdown() or {}
 	}
 	conn.set_read_timeout(10 * time.second)
+	mut buf := []u8{len: 4096}
+	mut sofar := []u8{}
 	for {
-		mut buf := []u8{len: 4096}
-		mut sofar := []u8{}
+		sofar.clear()
 		for !bytes.contains(sofar, header_terminator) {
 			n := conn.read(mut buf) or { return }
 			if n <= 0 {
@@ -1538,20 +1543,24 @@ fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 	mut pt := new_h2_pooled_transport(mut sconn)
 	payload := []u8{len: 512 * 1024, init: u8(0xab)}
 
+	started := chan bool{cap: 1}
 	write_done := chan bool{cap: 1}
-	writer := spawn fn [mut pt, payload, write_done] () {
+	writer := spawn fn [mut pt, payload, started, write_done] () {
+		started <- true
 		pt.write(payload) or {}
 		write_done <- true
 	}()
 
 	// A write still in progress after several read-poll intervals proves the
 	// short reader timeout has not replaced its separate write budget.
+	_ = <-started
+	stall_window := 3 * h2_pooled_io_timeout
 	mut returned_early := false
 	select {
 		_ := <-write_done {
 			returned_early = true
 		}
-		250 * time.millisecond {
+		stall_window {
 			// still in flight, as expected on fixed code
 		}
 	}
@@ -1561,5 +1570,5 @@ fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 	pt.close()
 	writer.wait()
 	th.wait()
-	assert !returned_early, 'write() returned within 250ms while the peer was still connected'
+	assert !returned_early, 'write() returned within ${stall_window} while the peer was still connected'
 }
