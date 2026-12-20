@@ -659,6 +659,12 @@ their own obligations and receives a fresh value of the declared result type. A 
 passed to a `mut` parameter or receiver, as in `buf.clear()`, gets a fresh value too. The
 caller's proof does not depend on the callee, which is reported as skipped on its own when it
 belongs to the selection. A callee that panics or never returns only removes paths.
+Named arguments such as `f(x, n: 4)` are fields of the trailing `@[params]` struct, an omitted
+trailing argument only runs its defaults, and extra arguments go to a variadic tail; each one
+is handled like a separate argument. A call to a checked function without `requires` clauses
+or range-typed parameters that names, omits or adds variadic arguments is an abstract call too.
+A struct value passed to a `&T` parameter or receiver, as in `c.add()` for
+`fn (c &Counter) add()`, passes its address like `&c`.
 
 An abstract call does not see the callee, so it assumes the callee writes all memory it can
 reach, whatever V's mutability says: V lets a callee store an immutable array in a `mut`
@@ -1053,8 +1059,11 @@ array of opaque elements, which can alias any array or reference parameter. A me
 generic struct, such as `fn (l List[T]) get() T`, is checked this way too. A type parameter
 never names a type, even when a type of the same name exists. Calls to such functions, and
 to generic methods such as `l.push(x)` on a
-`List[int]`, are abstract calls. Inferred calls of scalar templates and generic contracts
-are unsupported.
+`List[int]`, are abstract calls, and so are explicit calls with any other type argument,
+such as `decode[Config](s)`. A scalar template called that way, used as a function value,
+or public in a module verified on its own, whose importers can instantiate any type, is
+checked with its type parameter opaque, like one with inferred calls. Inferred calls of
+scalar templates and generic contracts are unsupported.
 
 A parameter can use a local interface containing only immutable integer and Boolean fields.
 Its body is checked for arbitrary values of those fields. For an interface with methods,

@@ -167,6 +167,20 @@ fn has_prefix(s string, limit int) bool {
 }
 ```
 
+Named `@[params]` fields, omitted trailing arguments, variadic tails and
+explicit generic calls with a non-scalar type argument are matched to the
+declared signature, so the call to `strconv.atof64` below, which omits its
+options struct, is abstract too.
+
+```v
+import strconv
+
+fn positive(s string) bool {
+	x := strconv.atof64(s) or { return false }
+	return x > 0
+}
+```
+
 ## Skipped, with reasons
 
 Check the diagnostics for each function and its callers. See the
