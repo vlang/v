@@ -20066,7 +20066,11 @@ fn (tc &TypeChecker) ownership_index_key_part_depth(id flat.NodeId, depth int) s
 		}
 		.ident {
 			// A compile-time constant has one value, so two distinct constant keys
-			// must not collapse to the same wildcard element.
+			// must not collapse to the same wildcard element. A local or parameter
+			// may shadow a constant name, so fold only names that are not in scope.
+			if tc.ident_resolves_to_value(node.value) {
+				return '*'
+			}
 			if key := tc.const_key_for_name(node.value) {
 				if expr_id := tc.const_exprs[key] {
 					if expr_id != id {

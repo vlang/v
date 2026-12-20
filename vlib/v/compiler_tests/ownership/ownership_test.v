@@ -4883,6 +4883,27 @@ fn main() {
 	println(first + second)
 }
 ', 'second := values[first_key] or { "" }', 'use of moved value: `values[a]`'},
+		OwnershipModuleRejection{'local_shadowing_builtin_const_map_key', '
+fn main() {
+	mut arr := map[int]string{}
+	arr[5] = "x".repeat(2)
+	max_u8 := 5
+	a := arr[max_u8] or { "" }
+	b := arr[5] or { "" }
+	println(a)
+	println(b)
+}
+', 'b := arr[5] or { "" }', 'use of moved value: `arr[*]`'},
+		OwnershipModuleRejection{'local_shadowing_builtin_const_array_index', '
+fn main() {
+	mut arr := []string{len: 6, init: "x".repeat(2)}
+	max_u8 := 5
+	a := arr[max_u8]
+	b := arr[5]
+	println(a)
+	println(b)
+}
+', 'b := arr[5]', 'use of moved value: `arr[*]`'},
 	])
 }
 
