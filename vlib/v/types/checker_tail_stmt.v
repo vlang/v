@@ -10982,7 +10982,16 @@ fn (tc &TypeChecker) type_compatible(actual &Type, expected &Type) bool {
 	return semantic_types_equal(actual, expected) || tc.type_compatible_unequal(actual, expected)
 }
 
+fn (tc &TypeChecker) distinct_mismatch(a &Type, b &Type) bool {
+	if tc.distinct_types.len == 0 || (a !is Alias && b !is Alias) { return false }
+	if !(a is Alias && tc.distinct_types[a.name_id]) && !(b is Alias && tc.distinct_types[b.name_id]) {
+		return false
+	}
+	return a.source_type_id() != b.source_type_id() && call_arg_numeric_type(a) && call_arg_numeric_type(b)
+}
+
 fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool {
+	if tc.distinct_mismatch(actual, expected) { return false }
 	actual_raw := actual
 	expected_raw := expected
 	// One memoized spelling per side: the former per-comparison name() calls

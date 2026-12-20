@@ -4053,8 +4053,20 @@ fn (mut p Parser) type_decl() flat.NodeId {
 		p.record_diagnostic_span('unexpected ${unexpected}, expecting `=`', p.tok_pos, p.tok_end)
 	}
 	type_start := p.span_start()
+	distinct := p.tok == .name && p.lit == 'distinct' && p.peek() == .name
+	if distinct {
+		if !p.prefs.is_fmt && 'experimental_distinct' !in p.prefs.user_defines {
+			p.record_diagnostic_span('distinct types require -d experimental_distinct', type_start, p.tok_end)
+		}
+		p.next()
+	}
 	first_type_id := p.parse_type_name()
 	is_sum_type := p.tok == .pipe || (p.tok == .semicolon && p.peek_is(token.Token.pipe))
+	if distinct && (is_sum_type || p.tok in [.lpar, .key_in] || generic_params.len != 0
+		|| flat.source_type_name(first_type_id) !in ['int', 'i8', 'i16', 'i32', 'i64', 'isize',
+			'u8', 'u16', 'u32', 'u64', 'usize', 'f32', 'f64']) {
+		p.record_diagnostic_span('distinct types require a builtin numeric base', type_start, p.prev_tok_end)
+	}
 	if !p.prefs.is_fmt && flat.source_type_shape(first_type_id).has(.function_compact) && !is_sum_type {
 		first_type_syntax := flat.source_type_syntax(first_type_id)
 		if first_type_syntax.parser_fn_decl_valid() {
@@ -4152,6 +4164,7 @@ fn (mut p Parser) type_decl() flat.NodeId {
 		value:   name
 		typ:     first_type_id
 		payload: alias_payload
+		flags:   if distinct { flat.node_flag_distinct } else { u8(0) }
 		pos:     p.span_to(type_start)
 	})
 }
