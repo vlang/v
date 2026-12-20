@@ -4,6 +4,7 @@
 module asn1
 
 import os
+import strings
 import time
 
 fn test_serialize_utctime_basic() ! {
@@ -197,7 +198,7 @@ fn test_new_bitstring() ! {
 			data: [u8(0x03), 0x02, 0x05, 0x80]
 			pad:  5
 		}, none},
-	]
+	]!
 	for c in ds {
 		out := BitString.new_with_pad(c.inp, c.pad) or {
 			assert err == c.err
@@ -230,7 +231,7 @@ fn test_serialize_and_decode_bitstring() ! {
 		// bad args
 		BSParse{[u8(0x03), 0x02, 0x08, 0x00], [u8(0x81)], 0, error('BitString: bad pad bits or zero length')},
 		// bad args
-	]
+	]!
 	for i, c in ds {
 		bs, idx := BitString.decode(c.inp) or {
 			assert err == c.err
@@ -313,7 +314,7 @@ const binstring_data = [
 	BinaryStringTest{'011010001', [u8(0x03), 0x03, 0x07, 0x68, 0x80], none},
 	BinaryStringTest{'101100001001', [u8(0x03), 0x03, 0x04, 0xb0, 0x90], none},
 	BinaryStringTest{'011011100101110111', [u8(0x03), 0x04, 0x06, 0x6e, 0x5d, 0xc0], none},
-]
+]!
 
 fn test_bitstring_from_binary_string() ! {
 	for item in binstring_data {
@@ -483,59 +484,22 @@ fn test_encode_decode_numericstring_basic() {
 	assert nsback.value == str
 }
 
-struct NumericalTest {
-	inp            string
-	exp_length     int
-	exp_bytelength []u8
-	exp_values     []u8
-	exp_out        []u8
-	err            IError
-}
-
 fn test_encode_decode_numericstring_advanced() ! {
-	// maps string to repeat
-	m := {
-		'1': 1
-		'2': 10
-		'3': 128
-		'4': 256
-		'5': 65536 // its too long to repeat
-		//'6': 16777215
-	}
-	mut exp := []NumericalTest{}
-	for k, v in m {
-		s := k.repeat(v) // strings.repeat_string(k, v)
-		b := s.bytes()
-		ln := Length.new(b.len)!
-		mut dst := []u8{}
-		ln.encode(mut dst)!
+	digits := '12345'
+	for i, size in [1, 10, 128, 256, 65536]! {
+		s := strings.repeat(digits[i], size)
+		length := Length.new(size)!
+		mut expected := []u8{cap: 1 + length.length_size()! + size}
+		expected << u8(TagType.numericstring)
+		length.encode(mut expected)!
+		expected << s.bytes()
 
-		d := NumericalTest{
-			inp:            s
-			exp_length:     dst.len
-			exp_bytelength: dst
-			exp_values:     b
-			err:            none
-		}
-
-		exp << d
-	}
-
-	for c in exp {
-		mut exp_out := [u8(TagType.numericstring)]
-		exp_out << c.exp_bytelength
-		exp_out << c.exp_values
-		ns := NumericString.new(c.inp) or {
-			assert err == c.err
-			continue
-		}
+		ns := NumericString.new(s)!
 		out := encode(ns)!
-		assert out == exp_out
+		assert out == expected
 
-		// decode back
 		back, _ := NumericString.decode(out)!
-
-		assert back.value == c.inp
+		assert back.value == s
 	}
 }
 
@@ -709,7 +673,7 @@ fn test_for_inner_tag_marker() ! {
 		InnerMarker{'inner:12', '12', none},
 		InnerMarker{'inner:private,true,14', 'private,true,14', none},
 		InnerMarker{'inner:universal,true,14', 'universal,true,14', none},
-		InnerMarker{'inner:invalid,true,14', '', error('Your first ext inner is not extended cls')}]
+		InnerMarker{'inner:invalid,true,14', '', error('Your first ext inner is not extended cls')}]!
 	for i, item in data {
 		// dump(i)
 		k, v := parse_inner_tag_marker(item.src) or {
@@ -822,7 +786,7 @@ const encode_with_field_options_cases = [
 		opt:  'private:4;explicit;inner:12'
 		want: 'e4040c026869'
 	},
-]
+]!
 
 fn test_encode_with_field_options_matches_the_plain_and_wrapped_forms() {
 	for c in encode_with_field_options_cases {
@@ -1206,7 +1170,7 @@ const enumerated_payload_cases = [
 		value: 300
 		want:  'b060'
 	},
-]
+]!
 
 fn test_enumerated_carries_the_universal_tag_ten_in_primitive_form() {
 	e := Enumerated.new(2)
