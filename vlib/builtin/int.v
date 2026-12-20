@@ -172,6 +172,9 @@ pub fn (nn int) hex_full() string {
 pub fn (n int) str() string {
 	$if new_int ? {
 		return impl_i64_to_string(n)
+	} $else $if native ? {
+		// Use the native integer formatting helper when `new_int` is off.
+		return impl_i64_to_string(i64(n))
 	} $else {
 		return n.str_l(11)
 	}

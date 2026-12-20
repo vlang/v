@@ -145,7 +145,7 @@ fn C.sqlite3_vfs_unregister(&C.sqlite3_vfs) i32
 // when such vfs is not known, `none` is returned
 pub fn get_vfs(name string) !&Sqlite3_vfs {
 	res := C.sqlite3_vfs_find(name.str)
-	if res != unsafe { nil } {
+	if res != nil {
 		return res
 	}
 	return error('sqlite3_vfs_find returned 0')
@@ -154,8 +154,8 @@ pub fn get_vfs(name string) !&Sqlite3_vfs {
 // get_default_vfs Asks sqlite for default VFS instance
 @[unsafe]
 pub fn get_default_vfs() !&Sqlite3_vfs {
-	res := C.sqlite3_vfs_find(unsafe { nil })
-	if res != unsafe { nil } {
+	res := C.sqlite3_vfs_find(nil)
+	if res != nil {
 		return res
 	}
 	return error('sqlite3_vfs_find(0) returned 0')
@@ -204,7 +204,7 @@ pub enum OpenModeFlag {
 // (which is equivalent to 'win32' on Windows, and 'unix' on !Windows systems).
 @[unsafe]
 pub fn connect_full(path string, mode_flags []OpenModeFlag, vfs_name string) !DB {
-	db := &C.sqlite3(unsafe { nil })
+	db := &C.sqlite3(nil)
 	path_cstr := sqlite_cstring(path)
 	defer {
 		unsafe { free(path_cstr) }
@@ -216,7 +216,7 @@ pub fn connect_full(path string, mode_flags []OpenModeFlag, vfs_name string) !DB
 		flags = flags | int(flag)
 	}
 
-	mut pstr := unsafe { &char(0) }
+	mut pstr := &char(0)
 	if vfs_name != '' {
 		pstr = sqlite_cstring(vfs_name)
 	}

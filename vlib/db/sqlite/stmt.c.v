@@ -13,7 +13,7 @@ fn C.sqlite3_bind_text(&C.sqlite3_stmt, i32, &char, i32, voidptr) i32
 // Only for V ORM
 fn (db &DB) init_stmt(query string) (&C.sqlite3_stmt, int) {
 	// println('init_stmt("${query}")')
-	stmt := &C.sqlite3_stmt(unsafe { nil })
+	stmt := &C.sqlite3_stmt(nil)
 	err := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
 	return stmt, err
 }
@@ -84,7 +84,7 @@ fn (stmt &Stmt) get_text(idx int) ?string {
 		return none
 	} else {
 		b := &char(C.sqlite3_column_text(stmt.stmt, idx))
-		if b == &char(unsafe { nil }) {
+		if b == &char(nil) {
 			return ''
 		}
 		l := C.sqlite3_column_bytes(stmt.stmt, idx)
@@ -113,4 +113,56 @@ fn (stmt &Stmt) orm_step(query string) ! {
 
 fn (stmt &Stmt) finalize() {
 	C.sqlite3_finalize(stmt.stmt)
+}
+
+fn C.sqlite3_clear_bindings(&C.sqlite3_stmt) i32
+
+// prepare_stmt creates a reusable prepared statement. The caller must close it.
+pub fn (db &DB) prepare_stmt(query string) !Stmt {
+	return db.new_init_stmt(query)
+}
+
+// exec_param_many executes the prepared statement with params and returns all rows.
+// Bindings and the statement are reset afterwards, so it can be executed again.
+pub fn (stmt &Stmt) exec_param_many(params []string) ![]Row {
+	defer {
+		C.sqlite3_reset(stmt.stmt)
+		C.sqlite3_clear_bindings(stmt.stmt)
+	}
+	for i, param in params {
+		code := stmt.bind_text(i + 1, param)
+		if code != sqlite_ok {
+			return stmt.db.error_message(code, '')
+		}
+	}
+	nr_cols := stmt.get_count()
+	mut names := []string{cap: nr_cols}
+	for i in 0 .. nr_cols {
+		col := &u8(C.sqlite3_column_name(stmt.stmt, i))
+		names << if col != nil { unsafe { tos_clone(col) } } else { '' }
+	}
+	mut rows := []Row{}
+	for {
+		code := stmt.step()
+		if is_error(code) {
+			return stmt.db.error_message(code, '')
+		}
+		if code == sqlite_done {
+			break
+		}
+		mut row := Row{
+			names: names
+		}
+		for i in 0 .. nr_cols {
+			text := stmt.get_text(i) or { '' }
+			row.vals << text.clone()
+		}
+		rows << row
+	}
+	return rows
+}
+
+// close finalizes the prepared statement.
+pub fn (stmt &Stmt) close() {
+	stmt.finalize()
 }

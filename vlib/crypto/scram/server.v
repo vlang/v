@@ -31,21 +31,22 @@ pub:
 	// prepare_username applies SASLprep (RFC 4013) to the authentication identity
 	// before `lookup`. When omitted, the server accepts only printable ASCII,
 	// whose SASLprep form is unchanged; non-ASCII identities require a callback.
-	prepare_username fn (username string) !string = unsafe { nil }
+	prepare_username fn (username string) !string = nil
 	// prepare_authzid applies the application protocol's preparation profile to
 	// a requested authorization identity before `authzid()` exposes it. When
 	// omitted, only printable ASCII is accepted. The callback is not called when
 	// the client sends no authorization identity.
-	prepare_authzid fn (authzid string) !string = unsafe { nil }
+	prepare_authzid fn (authzid string) !string = nil
 	// lookup returns the credentials stored for `username`, which arrives
 	// already unescaped and prepared.
 	//
 	// Returning an error aborts the exchange before a server challenge exists;
 	// report that through the enclosing SASL protocol, not as a SCRAM
-	// server-final-message. To avoid revealing which user names exist, RFC 5802
-	// §7 suggests returning credentials derived from a server-side secret for
-	// unknown users and continuing the exchange. That policy belongs to the
-	// application, which is why it lives in this callback.
+	// server-final-message. To avoid revealing which user names exist, return
+	// `dummy_credentials` for an unknown user instead, remember for this
+	// exchange that the name is unknown, and refuse the authentication after
+	// `final`. That policy belongs to the application, which is why it lives
+	// in this callback.
 	lookup fn (username string) !Credentials @[required]
 }
 
@@ -68,9 +69,9 @@ pub struct Server {
 	channel_binding  ChannelBinding
 	advertises_plus  bool
 	server_nonce     string
-	lookup           fn (username string) !Credentials = unsafe { nil }
-	prepare_username fn (username string) !string      = unsafe { nil }
-	prepare_authzid  fn (authzid string) !string       = unsafe { nil }
+	lookup           fn (username string) !Credentials = nil
+	prepare_username fn (username string) !string      = nil
+	prepare_authzid  fn (authzid string) !string       = nil
 mut:
 	username     string
 	authzid      string
@@ -104,12 +105,12 @@ pub fn new_server(config ServerConfig) !&Server {
 		advertises_plus:  config.advertises_plus || config.channel_binding.mode == .required
 		server_nonce:     nonce
 		lookup:           config.lookup
-		prepare_username: if config.prepare_username == unsafe { nil } {
+		prepare_username: if config.prepare_username == nil {
 			prepare_ascii_username
 		} else {
 			config.prepare_username
 		}
-		prepare_authzid:  if config.prepare_authzid == unsafe { nil } {
+		prepare_authzid:  if config.prepare_authzid == nil {
 			prepare_ascii_authzid
 		} else {
 			config.prepare_authzid

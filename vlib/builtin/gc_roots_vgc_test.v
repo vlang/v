@@ -14,7 +14,7 @@ __global vgc_test_root = unsafe { nil }
 fn vgc_test_marked_from_data(p voidptr) bool {
 	vgc_clear_mark_bits()
 	vgc_mark_data_segments()
-	C.v3_vgc_mark_global_arrays()
+	C.v_vgc_mark_global_arrays()
 	vgc_drain_mark_work()
 	return vgc_test_is_marked(p)
 }

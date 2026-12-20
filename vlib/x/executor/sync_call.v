@@ -11,7 +11,7 @@ import sync
 // That inline execution is outside FIFO queue ordering.
 @[unsafe]
 pub fn (mut e Executor) run_sync(f JobFn) ! {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 	thread_id := sync.thread_id()

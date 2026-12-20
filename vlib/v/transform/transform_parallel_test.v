@@ -81,16 +81,16 @@ fn test_generated_calls_publish_exact_resolution_except_cgen_intrinsics() {
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	call_id := t.make_call('main.helper', []flat.NodeId{})
 	assert tc.resolved_call_name(call_id)? == 'main.helper'
-	intrinsic_id := t.make_call('__v3_clone_owned_ierror', []flat.NodeId{})
+	intrinsic_id := t.make_call('__v_clone_owned_ierror', []flat.NodeId{})
 	assert tc.resolved_call_name(intrinsic_id) == none
 }
 
 fn test_forwarded_optional_conversion_propagates_borrowed_clone() {
 	payload := types.Type(types.string_)
-	option := types.Type(types.OptionType{ base_type: &types.Type(payload) })
-	result := types.Type(types.ResultType{ base_type: &types.Type(payload) })
+	option := types.Type(types.OptionType{ base_type: types.new_type_reference(payload) })
+	result := types.Type(types.ResultType{ base_type: types.new_type_reference(payload) })
 	option_clones := ['string__clone']
-	result_clones := ['__v3_clone_owned_ierror', 'string__clone']
+	result_clones := ['__v_clone_owned_ierror', 'string__clone']
 	assert forwarded_wrapper_clone_calls(option, true) == option_clones
 	assert forwarded_wrapper_clone_calls(result, true) == result_clones
 	assert forwarded_wrapper_clone_calls(option, false) == []string{}
@@ -132,7 +132,7 @@ fn forwarded_wrapper_clone_calls(wrapper types.Type, clone_borrowed bool) []stri
 	if wrapper is types.ResultType {
 		assert forwarded_wrapper_error_reads(&a, else_id) == 1
 		assert else_calls == if clone_borrowed {
-			['__v3_clone_owned_ierror']
+			['__v_clone_owned_ierror']
 		} else {
 			[]string{}
 		}
@@ -768,7 +768,7 @@ fn test_fn_span_map_expansion_estimate_includes_fixed_array_runtime_init() {
 fn test_fn_span_map_expansion_estimate_includes_comptime_zero_value_markers() {
 	mut a := flat.FlatAst.new()
 	mut markers := []flat.NodeId{}
-	for marker_name in ['__v3_comptime_zero', '__v3_comptime_new'] {
+	for marker_name in ['__v_comptime_zero', '__v_comptime_new'] {
 		target := a.add_node(flat.Node{
 			kind:  .ident
 			value: '[4096][]int'
@@ -5148,12 +5148,12 @@ fn test_merge_worker_signatures_updates_checker_method_suffix_index() {
 
 	assert 'widgets.Box.open' !in master.tc.fn_ret_types
 	assert 'widgets.Box.open' !in master.tc.fn_param_types
-	assert 'Box.open' !in master.tc.receiver_method_suffix_index
-	assert worker.tc.receiver_method_suffix_index['Box.open'] == 'widgets.Box.open'
+	assert !master.tc.has_receiver_method_suffix('Box.open')
+	assert (worker.tc.receiver_method_suffix('Box.open') or { '' }) == 'widgets.Box.open'
 	master.merge_worker_signatures(worker)
 
 	assert master.tc.fn_param_types_for_name('widgets.Box.open') == params
-	assert master.tc.receiver_method_suffix_index['Box.open'] == 'widgets.Box.open'
+	assert (master.tc.receiver_method_suffix('Box.open') or { '' }) == 'widgets.Box.open'
 	assert master.tc.fn_param_types_for_name('Box.open') == params
 	assert master.tc.fn_param_types_for_name('open') == params
 }

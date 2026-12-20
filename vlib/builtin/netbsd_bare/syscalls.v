@@ -114,6 +114,7 @@ $if !i386 {
 	const nb_nr_dup = u64(41)
 	const nb_nr_pipe = u64(42)
 	const nb_nr_getgid = u64(47)
+	const nb_nr_getegid = u64(43)
 	const nb_nr_ioctl = u64(54)
 	const nb_nr_symlink = u64(57)
 	const nb_nr_readlink = u64(58)
@@ -719,36 +720,6 @@ $if !i386 {
 		return res, err
 	}
 
-	$if freestanding {
-		$if amd64 {
-			asm amd64 {
-				.pushsection .text
-				.globl _start
-				_start:
-				xor rbp, rbp
-				mov rdi, [rsp]
-				lea rsi, [rsp + 8]
-				and rsp, -16
-				call main
-				mov rdi, rax
-				mov rax, 1
-				syscall
-				.popsection
-			}
-		} $else $if arm64 {
-			asm arm64 {
-				.pushsection .text
-				.globl _start
-				_start:
-				mov x29, 0
-				mov x30, 0
-				ldr x0, [sp]
-				add x1, sp, 8
-				bl main
-				mov x17, 1
-				svc 0
-				.popsection
-			}
-		}
-	}
+	// The process entry point for freestanding NetBSD executables is generated
+	// by the C backend (see vlib/v/gen/c/startup.v).
 }

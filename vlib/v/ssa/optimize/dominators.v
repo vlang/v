@@ -117,6 +117,7 @@ fn compute_dominators(mut m ssa.Module, cfg &CfgData) DomInfo {
 			}
 		}
 		if !valid {
+			m.fallbacks.record('dominators', 'invalid CFG', func.name, '', 0)
 			continue
 		}
 

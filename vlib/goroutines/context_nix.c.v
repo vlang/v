@@ -10,13 +10,24 @@ module goroutines
 #flag -D_XOPEN_SOURCE=700
 #flag darwin -D_DARWIN_C_SOURCE
 #include "@VMODROOT/vlib/goroutines/context_nix.h"
+#include "@VMODROOT/vlib/goroutines/stack_guard.h"
 
 fn C.goroutines_context_alloc() voidptr
 fn C.goroutines_context_free(p voidptr)
+fn C.goroutines_context_can_reuse() i32
 fn C.goroutines_run_with_scheduler_context(run voidptr, arg voidptr)
 fn C.goroutines_context_init(ctx voidptr, stack voidptr, stack_size int, entry_fn voidptr, arg voidptr)
 fn C.goroutines_context_switch(from voidptr, to voidptr)
 fn C.goroutines_context_set(to voidptr)
+fn C.v_goroutines_guarded_stack_alloc(size uint) voidptr
+
+// guarded_stack_alloc returns a stack of `size` bytes whose lowest page is
+// inaccessible, so an overflow faults instead of corrupting neighbouring
+// memory. It returns nil when the mapping fails, and the caller falls back to
+// an ordinary allocation.
+fn guarded_stack_alloc(size int) voidptr {
+	return C.v_goroutines_guarded_stack_alloc(uint(size))
+}
 
 // Context wraps ucontext_t for goroutine context switching.
 // C owns the storage: user contexts are heap-allocated and the worker's
@@ -54,6 +65,10 @@ pub fn context_set(to &Context) {
 // it only after switching back to g0.
 @[unsafe]
 fn context_detach_dead(mut ctx Context) voidptr {
+	// The small register context can be initialized again when its G is reused.
+	if C.goroutines_context_can_reuse() != 0 {
+		return unsafe { nil }
+	}
 	buffer := ctx.uctx
 	ctx.uctx = unsafe { nil }
 	return buffer

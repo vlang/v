@@ -348,9 +348,12 @@ pub:
 type TopLevelExceptionFilter = fn (&ExceptionPointers) C.LONG
 
 fn C.SetUnhandledExceptionFilter(TopLevelExceptionFilter) voidptr
-fn C.v_set_unhandled_exception_filter(TopLevelExceptionFilter) voidptr
 
-@[callconv: stdcall]
+// The WINAPI thunk in core_windows.c calls the V handler with the ordinary C ABI.
+type WindowsExceptionCallback = fn (&ExceptionPointers) C.LONG
+
+fn C.v_set_unhandled_exception_filter(WindowsExceptionCallback) voidptr
+
 fn unhandled_exception_handler(e &ExceptionPointers) C.LONG {
 	match e.exception_record.code {
 		// These are 'used' by the backtrace printer

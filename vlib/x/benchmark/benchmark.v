@@ -39,7 +39,7 @@ pub:
 // - params - structure of benchmark parameters
 @[unsafe]
 pub fn setup(bench_func fn () !, params BenchmarkDefaults) !Benchmark {
-	if bench_func == unsafe { nil } {
+	if bench_func == nil {
 		return error('Benchmark function cannot be `nil`')
 	}
 

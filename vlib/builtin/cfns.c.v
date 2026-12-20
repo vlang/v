@@ -19,25 +19,25 @@ __global C.environ &&char
 __global C._wyp &u64
 
 // <string.h>
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.memcpy(dest voidptr, const_src voidptr, n uint) voidptr
 
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.memcmp(const_s1 voidptr, const_s2 voidptr, n uint) i32
 
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.memmove(dest voidptr, const_src voidptr, n uint) voidptr
 
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.memset(str voidptr, c i32, n uint) voidptr
 
-@[noalloc]
+@[noalloc; nosuspend]
 fn C.memchr(str voidptr, c i32, n uint) voidptr
 
-@[noalloc]
+@[noalloc; nosuspend]
 fn C.memmem(haystack voidptr, haystacklen uint, needle voidptr, needlelen uint) voidptr
 
-@[noalloc]
+@[noalloc; nosuspend]
 fn C.mempcpy(dest voidptr, src voidptr, n uint) voidptr
 
 @[markused; trusted]
@@ -51,7 +51,7 @@ fn C.malloc(uint) voidptr
 @[markused]
 fn C.realloc(a voidptr, b uint) voidptr
 
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.free(ptr voidptr)
 
 @[markused]
@@ -86,7 +86,7 @@ fn C.exit(code i32)
 @[markused]
 fn C.qsort(base voidptr, items uint, item_size uint, cb C.qsort_callback_func)
 
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.strlen(const_s &char) uint
 
 @[trusted]
@@ -119,6 +119,7 @@ fn C.snprintf(str &char, size uint, const_format &char, opt ...voidptr) i32
 fn C.wprintf(const_format &u16, opt ...voidptr) i32
 
 // used by Android for (e)println to output to the Android log system / logcat
+@[c_extern]
 pub fn C.android_print(fstream voidptr, const_format &char, opt ...voidptr) i32
 
 fn C.sscanf(str &char, const_format &char, opt ...voidptr) i32
@@ -201,7 +202,7 @@ fn C._execve(cmd_path &char, args voidptr, envs voidptr) i32
 fn C._execvp(cmd_path &char, args voidptr) i32
 
 // The generated test runner compares environment values without V AST calls.
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.strcmp(const_s1 &char, const_s2 &char) i32
 
 @[trusted]
@@ -328,7 +329,13 @@ fn C.WTERMSIG(status i32) i32
 @[trusted]
 fn C.isatty(fd i32) i32
 
-fn C.syscall(number i32, va ...voidptr) i32
+// Linux libc uses long for both the syscall number and its return value.
+// x32 covers every 32-bit target, including RV32 and PowerPC.
+$if linux && !x32 {
+	fn C.syscall(number i64, va ...voidptr) i64
+} $else {
+	fn C.syscall(number i32, va ...voidptr) i32
+}
 
 fn C.sysctl(name &i32, namelen u32, oldp voidptr, oldlenp voidptr, newp voidptr, newlen uint) i32
 
@@ -509,13 +516,13 @@ fn C.CreateDirectory(const_path &u16, security_attributes voidptr) bool
 fn C.BCryptGenRandom(voidptr, voidptr, u32, u32) i32
 
 // win synchronization
-fn C.CreateMutex(i32, bool, &u8) voidptr
+fn C.CreateMutex(i32, bool, &u16) voidptr
 
 fn C.WaitForSingleObject(voidptr, i32) i32
 
 fn C.ReleaseMutex(voidptr) bool
 
-fn C.CreateEvent(i32, bool, bool, &u8) voidptr
+fn C.CreateEvent(i32, bool, bool, &u16) voidptr
 
 fn C.SetEvent(voidptr) i32
 
@@ -700,16 +707,16 @@ fn C.abort()
 @[markused]
 fn C.getenv(const_name &char) &char
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.pow(x f64, y f64) f64
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.fabs(x f64) f64
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.floor(x f64) f64
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.ceil(x f64) f64
 
 @[markused]

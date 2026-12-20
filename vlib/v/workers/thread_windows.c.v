@@ -2,9 +2,9 @@ module workers
 
 #flag @VMODROOT/vlib/v/winthread_helper_windows.o
 
-fn C.v3_win_thread_create(stack_size uint, start_routine fn (voidptr) voidptr, arg voidptr, thread_id &u32) voidptr
-fn C.v3_win_thread_join(handle voidptr) int
-fn C.v3_win_thread_is_current(thread_id u32) int
+fn C.v_win_thread_create(stack_size uint, start_routine fn (voidptr) voidptr, arg voidptr, thread_id &u32) voidptr
+fn C.v_win_thread_join(handle voidptr) int
+fn C.v_win_thread_is_current(thread_id u32) int
 
 // WorkerThread is one joinable persistent pool worker.
 struct WorkerThread {
@@ -22,7 +22,7 @@ struct WorkerThread {
 @[unsafe]
 fn worker_thread_create(stack_size uint, start_routine fn (voidptr) voidptr, arg voidptr) (WorkerThread, int) {
 	mut id := u32(0)
-	handle := C.v3_win_thread_create(stack_size, start_routine, arg, &id)
+	handle := C.v_win_thread_create(stack_size, start_routine, arg, &id)
 	if handle == unsafe { nil } {
 		return WorkerThread{}, 1
 	}
@@ -34,12 +34,12 @@ fn worker_thread_create(stack_size uint, start_routine fn (voidptr) voidptr, arg
 
 // worker_thread_join waits for the worker to exit and releases its handle.
 fn worker_thread_join(worker WorkerThread) int {
-	return C.v3_win_thread_join(worker.handle)
+	return C.v_win_thread_join(worker.handle)
 }
 
 // worker_thread_is_current reports whether the calling thread is `worker`.
 fn worker_thread_is_current(worker WorkerThread) bool {
-	return C.v3_win_thread_is_current(worker.id) != 0
+	return C.v_win_thread_is_current(worker.id) != 0
 }
 
 // name_worker_thread leaves the worker unnamed: diagnostics servers, which look

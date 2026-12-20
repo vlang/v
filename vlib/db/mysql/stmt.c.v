@@ -70,15 +70,15 @@ fn C.mysql_stmt_store_result(&C.MYSQL_STMT) i32
 fn C.mysql_stmt_fetch_column(&C.MYSQL_STMT, &C.MYSQL_BIND, u32, u64) i32
 
 pub struct Stmt {
-	stmt  &C.MYSQL_STMT = &C.MYSQL_STMT(unsafe { nil })
+	stmt  &C.MYSQL_STMT = &C.MYSQL_STMT(nil)
 	query string
 mut:
 	binds            []C.MYSQL_BIND
 	res              []C.MYSQL_BIND
 	auto_res_lengths []C.v_mysql_ulong
 	auto_res_is_null []C.v_mysql_bool
-	compat_lengths   &u32  = unsafe { nil }
-	compat_is_null   &bool = unsafe { nil }
+	compat_lengths   &u32  = nil
+	compat_is_null   &bool = nil
 	compat_res_count int
 }
 
@@ -107,7 +107,7 @@ pub fn (stmt Stmt) prepare() ! {
 
 // bind_params binds all the parameters in `stmt`.
 pub fn (stmt Stmt) bind_params() ! {
-	result := C.mysql_stmt_bind_param(stmt.stmt, unsafe { &C.MYSQL_BIND(stmt.binds.data) })
+	result := C.mysql_stmt_bind_param(stmt.stmt, &C.MYSQL_BIND(stmt.binds.data))
 
 	if result && stmt.get_error_msg() != '' {
 		return stmt.error(1)
@@ -311,11 +311,11 @@ pub fn (mut stmt Stmt) bind_res(fields &C.MYSQL_FIELD, dataptr []&u8, lengths []
 	stmt.auto_res_lengths = []C.v_mysql_ulong{len: count}
 	stmt.auto_res_is_null = []C.v_mysql_bool{len: count}
 	stmt.compat_res_count = int_min(count, int_min(lengths.len, is_null.len))
-	stmt.compat_lengths = unsafe { nil }
-	stmt.compat_is_null = unsafe { nil }
+	stmt.compat_lengths = nil
+	stmt.compat_is_null = nil
 	if stmt.compat_res_count > 0 {
-		stmt.compat_lengths = unsafe { &lengths[0] }
-		stmt.compat_is_null = unsafe { &is_null[0] }
+		stmt.compat_lengths = &lengths[0]
+		stmt.compat_is_null = &is_null[0]
 	}
 	stmt.bind_res_abi_arrays(fields, dataptr, stmt.auto_res_lengths, stmt.auto_res_is_null,
 		num_fields)
@@ -325,8 +325,8 @@ pub fn (mut stmt Stmt) bind_res(fields &C.MYSQL_FIELD, dataptr []&u8, lengths []
 fn (mut stmt Stmt) bind_res_abi(fields &C.MYSQL_FIELD, dataptr []&u8, lengths []C.v_mysql_ulong, is_null []C.v_mysql_bool, num_fields int) {
 	stmt.auto_res_lengths = []C.v_mysql_ulong{}
 	stmt.auto_res_is_null = []C.v_mysql_bool{}
-	stmt.compat_lengths = unsafe { nil }
-	stmt.compat_is_null = unsafe { nil }
+	stmt.compat_lengths = nil
+	stmt.compat_is_null = nil
 	stmt.compat_res_count = 0
 	stmt.bind_res_abi_arrays(fields, dataptr, lengths, is_null, num_fields)
 }
@@ -363,8 +363,8 @@ fn (mut stmt Stmt) ensure_default_result_binds() {
 			buffer_type:   mysql_type_string
 			buffer:        0
 			buffer_length: 0
-			length:        unsafe { &stmt.auto_res_lengths[i] }
-			is_null:       unsafe { &stmt.auto_res_is_null[i] }
+			length:        &stmt.auto_res_lengths[i]
+			is_null:       &stmt.auto_res_is_null[i]
 		}
 	}
 }
@@ -376,7 +376,7 @@ pub fn (mut stmt Stmt) bind_result_buffer() ! {
 	if stmt.res.len == 0 {
 		return
 	}
-	result := C.mysql_stmt_bind_result(stmt.stmt, unsafe { &C.MYSQL_BIND(stmt.res.data) })
+	result := C.mysql_stmt_bind_result(stmt.stmt, &C.MYSQL_BIND(stmt.res.data))
 
 	if result && stmt.get_error_msg() != '' {
 		return stmt.error(1)

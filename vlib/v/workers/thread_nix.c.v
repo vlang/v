@@ -17,16 +17,16 @@ fn C.pthread_join(worker C.pthread_t, retval voidptr) int
 
 // Keep linked-object prototypes explicit alongside unrelated system headers.
 @[c_extern]
-fn C.v3_linux_name_worker() int
+fn C.v_linux_name_worker() int
 
 @[c_extern]
-fn C.v3_pthread_zero() C.pthread_t
+fn C.v_pthread_zero() C.pthread_t
 
 @[c_extern]
-fn C.v3_pthread_create(worker &C.pthread_t, stack_size uint, start_routine fn (voidptr) voidptr, arg voidptr) int
+fn C.v_pthread_create_with_stack(worker &C.pthread_t, stack_size uint, start_routine fn (voidptr) voidptr, arg voidptr) int
 
 @[c_extern]
-fn C.v3_pthread_is_current(worker C.pthread_t) int
+fn C.v_pthread_is_current(worker C.pthread_t) int
 
 // WorkerThread is one joinable persistent pool worker.
 struct WorkerThread {
@@ -36,8 +36,8 @@ struct WorkerThread {
 // worker_thread_create starts a joinable worker with an explicit stack
 // reservation. A non-zero result is the pthread error code.
 fn worker_thread_create(stack_size uint, start_routine fn (voidptr) voidptr, arg voidptr) (WorkerThread, int) {
-	mut thread_id := C.v3_pthread_zero()
-	rc := C.v3_pthread_create(&thread_id, stack_size, start_routine, arg)
+	mut thread_id := C.v_pthread_zero()
+	rc := C.v_pthread_create_with_stack(&thread_id, stack_size, start_routine, arg)
 	return WorkerThread{
 		id: thread_id
 	}, rc
@@ -52,13 +52,13 @@ fn worker_thread_join(worker WorkerThread) int {
 
 // worker_thread_is_current reports whether the calling thread is `worker`.
 fn worker_thread_is_current(worker WorkerThread) bool {
-	return C.v3_pthread_is_current(worker.id) != 0
+	return C.v_pthread_is_current(worker.id) != 0
 }
 
 // name_worker_thread names the calling pool worker `v3-pool`: a diagnostics
 // server forks only when every other thread of the process is one of these.
 fn name_worker_thread() {
 	$if linux {
-		C.v3_linux_name_worker()
+		C.v_linux_name_worker()
 	}
 }

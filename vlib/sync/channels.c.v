@@ -18,12 +18,12 @@ enum BufferElemStat {
 
 struct Subscription {
 mut:
-	sem    &Semaphore = unsafe { nil }
-	state  &u32       = unsafe { nil }
+	sem    &Semaphore = nil
+	state  &u32       = nil
 	objref voidptr
 	index  u32
-	prev   voidptr       = unsafe { nil }
-	nxt    &Subscription = unsafe { nil }
+	prev   voidptr       = nil
+	nxt    &Subscription = nil
 }
 
 // append_subscription keeps select waiters in FIFO order, so the oldest waiter
@@ -49,8 +49,8 @@ pub enum Direction {
 pub struct C.atomic_uintptr_t {}
 
 pub struct Channel {
-	ringbuf   &u8 = unsafe { nil } // queue for buffered channels
-	statusbuf &u8 = unsafe { nil } // flags to synchronize write/read in ringbuf
+	ringbuf   &u8 = nil // queue for buffered channels
+	statusbuf &u8 = nil // flags to synchronize write/read in ringbuf
 	objsize   u32
 mut:
 	// atomic
@@ -67,8 +67,8 @@ mut:
 	buf_elem_write_idx u32
 	buf_elem_read_idx  u32
 	// for select
-	write_subscriber &Subscription = unsafe { nil }
-	read_subscriber  &Subscription = unsafe { nil }
+	write_subscriber &Subscription = nil
+	read_subscriber  &Subscription = nil
 	write_sub_mtx    &SpinLock
 	read_sub_mtx     &SpinLock
 	closed           u16
@@ -87,39 +87,36 @@ pub fn new_channel[T](n u32) &Channel {
 	}
 }
 
-@[unsafe]
 fn new_channel_st(n u32, st u32) &Channel {
 	wsem := if n > 0 { n } else { 1 }
 	rsem := if n > 0 { u32(0) } else { 1 }
-	rbuf := if n > 0 { unsafe { malloc(int(n * st)) } } else { &u8(unsafe { nil }) }
-	sbuf := if n > 0 { vcalloc_noscan(int(n * 2)) } else { &u8(unsafe { nil }) }
-	mut ch := &Channel(unsafe { vcalloc(int(sizeof(Channel))) })
-	unsafe {
-		ch.objsize = st
-		ch.cap = n
-		ch.write_free = n
-		ch.read_avail = 0
-		ch.ringbuf = rbuf
-		ch.statusbuf = sbuf
-		ch.write_subscriber = unsafe { nil }
-		ch.read_subscriber = unsafe { nil }
-		ch.write_sub_mtx = new_spin_lock()
-		ch.read_sub_mtx = new_spin_lock()
+	rbuf := if n > 0 { unsafe { malloc(int(n * st)) } } else { &u8(nil) }
+	sbuf := if n > 0 { vcalloc_noscan(int(n * 2)) } else { &u8(nil) }
+	mut ch := Channel{
+		objsize:          st
+		cap:              n
+		write_free:       n
+		read_avail:       0
+		ringbuf:          rbuf
+		statusbuf:        sbuf
+		write_subscriber: nil
+		read_subscriber:  nil
+		write_sub_mtx:    new_spin_lock()
+		read_sub_mtx:     new_spin_lock()
 	}
 	ch.writesem.init(wsem)
 	ch.readsem.init(rsem)
 	ch.writesem_im.init(0)
 	ch.readsem_im.init(0)
-	return ch
+	return &ch
 }
 
-@[unsafe]
 fn new_channel_st_noscan(n u32, st u32) &Channel {
 	$if gcboehm_opt ? {
 		wsem := if n > 0 { n } else { 1 }
 		rsem := if n > 0 { u32(0) } else { 1 }
-		rbuf := if n > 0 { unsafe { malloc_noscan(int(n * st)) } } else { &u8(unsafe { nil }) }
-		sbuf := if n > 0 { vcalloc_noscan(int(n * 2)) } else { &u8(unsafe { nil }) }
+		rbuf := if n > 0 { unsafe { malloc_noscan(int(n * st)) } } else { &u8(nil) }
+		sbuf := if n > 0 { vcalloc_noscan(int(n * 2)) } else { &u8(nil) }
 		mut ch := Channel{
 			objsize:          st
 			cap:              n
@@ -127,8 +124,8 @@ fn new_channel_st_noscan(n u32, st u32) &Channel {
 			read_avail:       0
 			ringbuf:          rbuf
 			statusbuf:        sbuf
-			write_subscriber: unsafe { nil }
-			read_subscriber:  unsafe { nil }
+			write_subscriber: nil
+			read_subscriber:  nil
 			write_sub_mtx:    new_spin_lock()
 			read_sub_mtx:     new_spin_lock()
 		}
@@ -145,7 +142,6 @@ fn new_channel_st_noscan(n u32, st u32) &Channel {
 // close closes the channel and optionally stores an error that will be
 // returned by receive operations that use `or {}` or `?` after the
 // buffered values have been drained.
-@[unsafe]
 pub fn (mut ch Channel) close(errs ...IError) {
 	$if race ? {
 		racedisable()
@@ -178,26 +174,29 @@ pub fn (mut ch Channel) close(errs ...IError) {
 		racerelease(ch.race_addr())
 		racedisable()
 	}
+	$if vrace ? {
+		vrace_release(ch.race_addr())
+	}
 	C.atomic_store_u16(&ch.closed, 1)
 	mut nulladr := unsafe { nil }
 	for !C.atomic_compare_exchange_weak_ptr(voidptr(&ch.adr_written), voidptr(&nulladr), int(-1)) {
-		nulladr = unsafe { nil }
+		nulladr = nil
 	}
 	ch.readsem_im.post()
 	ch.readsem.post()
 	ch.read_sub_mtx.lock()
-	if ch.read_subscriber != unsafe { nil } {
+	if ch.read_subscriber != nil {
 		ch.read_subscriber.sem.post()
 	}
 	ch.read_sub_mtx.unlock()
 	ch.write_sub_mtx.lock()
-	if ch.write_subscriber != unsafe { nil } {
+	if ch.write_subscriber != nil {
 		ch.write_subscriber.sem.post()
 	}
 	ch.write_sub_mtx.unlock()
 	ch.writesem.post()
 	if ch.cap == 0 {
-		C.atomic_store_ptr(unsafe { &voidptr(&ch.read_adr) }, unsafe { nil })
+		C.atomic_store_ptr(&voidptr(&ch.read_adr), nil)
 	}
 	ch.writesem_im.post()
 	$if race ? {
@@ -243,7 +242,7 @@ pub fn (mut ch Channel) closed() bool {
 // `c.raceaddr()` in Go's runtime: sends read it, close writes it.
 @[inline]
 fn (ch &Channel) race_addr() voidptr {
-	return unsafe { voidptr(&ch.ringbuf) }
+	return voidptr(&ch.ringbuf)
 }
 
 // With `-race`, the channel implementation is invisible to the race detector, like Go's
@@ -255,7 +254,7 @@ fn (ch &Channel) race_addr() voidptr {
 // race_sync_on synchronizes both ways with the other side of a transfer through `addr`: a
 // buffer slot (the k-th receive happens after the k-th send, and before the send k+cap
 // completes), or the object of an unbuffered handoff.
-@[if race ?]
+@[if race ? || vrace ?]
 fn race_sync_on(addr voidptr) {
 	$if race ? {
 		raceenable()
@@ -263,25 +262,35 @@ fn race_sync_on(addr voidptr) {
 		racerelease(addr)
 		racedisable()
 	}
+	$if vrace ? {
+		vrace_acquire(addr)
+		vrace_release(addr)
+	}
 }
 
 // race_release_on publishes the state of a thread that offers `addr` for a handoff.
-@[if race ?]
+@[if race ? || vrace ?]
 fn race_release_on(addr voidptr) {
 	$if race ? {
 		raceenable()
 		racerelease(addr)
 		racedisable()
 	}
+	$if vrace ? {
+		vrace_release(addr)
+	}
 }
 
 // race_acquire_on completes a handoff of `addr` that another thread performed.
-@[if race ?]
+@[if race ? || vrace ?]
 fn race_acquire_on(addr voidptr) {
 	$if race ? {
 		raceenable()
 		raceacquire(addr)
 		racedisable()
+	}
+	$if vrace ? {
+		vrace_acquire(addr)
 	}
 }
 
@@ -297,14 +306,13 @@ pub fn (mut ch Channel) try_push(src voidptr) ChanState {
 	return ch.try_push_priv(src, true)
 }
 
-@[unsafe]
 fn (mut ch Channel) try_push_to_select(src voidptr) bool {
 	ch.read_sub_mtx.lock()
 	defer {
 		ch.read_sub_mtx.unlock()
 	}
 	mut sub := ch.read_subscriber
-	for sub != unsafe { nil } {
+	for sub != nil {
 		mut expected := select_state_waiting
 		if C.atomic_compare_exchange_strong_u32(sub.state, &expected, select_state_claimed) {
 			race_sync_on(sub.objref)
@@ -320,12 +328,11 @@ fn (mut ch Channel) try_push_to_select(src voidptr) bool {
 	return false
 }
 
-@[unsafe]
 fn (mut ch Channel) try_push_priv(src voidptr, no_block bool) ChanState {
 	$if race ? {
 		// Like Go: a send is a read of the channel, which races with an unsynchronized close.
 		raceread(ch.race_addr())
-		if src != unsafe { nil } {
+		if src != nil {
 			// The implementation is hidden, but the sent value is the caller's memory. Like Go,
 			// read it before the send, which the receive happens after.
 			racereadrange(src, int(ch.objsize))
@@ -340,10 +347,16 @@ fn (mut ch Channel) try_push_priv(src voidptr, no_block bool) ChanState {
 		}
 		return res
 	}
+	$if vrace ? {
+		res := ch.try_push_impl(src, no_block)
+		if res == .closed {
+			vrace_acquire(ch.race_addr())
+		}
+		return res
+	}
 	return ch.try_push_impl(src, no_block)
 }
 
-@[unsafe]
 fn (mut ch Channel) try_push_impl(src voidptr, no_block bool) ChanState {
 	if C.atomic_load_u16(&ch.closed) != 0 {
 		return .closed
@@ -352,8 +365,8 @@ fn (mut ch Channel) try_push_impl(src voidptr, no_block bool) ChanState {
 	mut have_swapped := false
 	for {
 		mut got_sem := false
-		mut wradr := C.atomic_load_ptr(unsafe { &voidptr(&ch.write_adr) })
-		for wradr != unsafe { nil } {
+		mut wradr := C.atomic_load_ptr(&voidptr(&ch.write_adr))
+		for wradr != nil {
 			if C.atomic_compare_exchange_strong_ptr(voidptr(&ch.write_adr), voidptr(&wradr),
 				int(0))
 			{
@@ -363,7 +376,7 @@ fn (mut ch Channel) try_push_impl(src voidptr, no_block bool) ChanState {
 				mut nulladr := unsafe { nil }
 				for !C.atomic_compare_exchange_weak_ptr(voidptr(&ch.adr_written),
 					voidptr(&nulladr), int(wradr)) {
-					nulladr = unsafe { nil }
+					nulladr = nil
 				}
 				ch.readsem_im.post()
 				return .success
@@ -392,13 +405,13 @@ fn (mut ch Channel) try_push_impl(src voidptr, no_block bool) ChanState {
 			ch.writesem.post()
 			return .closed
 		}
-		if ch.ringbuf == unsafe { nil } {
+		if ch.cap == 0 {
 			// try to advertise current object as readable
 			mut read_in_progress := false
 			race_release_on(src)
-			C.atomic_store_ptr(unsafe { &voidptr(&ch.read_adr) }, src)
-			wradr = C.atomic_load_ptr(unsafe { &voidptr(&ch.write_adr) })
-			if wradr != unsafe { nil } {
+			C.atomic_store_ptr(&voidptr(&ch.read_adr), src)
+			wradr = C.atomic_load_ptr(&voidptr(&ch.write_adr))
+			if wradr != nil {
 				mut src2 := src
 				if C.atomic_compare_exchange_strong_ptr(voidptr(&ch.read_adr), voidptr(&src2),
 					int(0))
@@ -411,7 +424,7 @@ fn (mut ch Channel) try_push_impl(src voidptr, no_block bool) ChanState {
 			}
 			if !read_in_progress {
 				ch.read_sub_mtx.lock()
-				if ch.read_subscriber != unsafe { nil } {
+				if ch.read_subscriber != nil {
 					ch.read_subscriber.sem.post()
 				}
 				ch.read_sub_mtx.unlock()
@@ -505,11 +518,11 @@ fn (mut ch Channel) try_push_impl(src voidptr, no_block bool) ChanState {
 				unsafe {
 					C.memcpy(wr_ptr, src, ch.objsize)
 				}
-				C.atomic_store_u16(unsafe { &u16(status_adr) }, u16(BufferElemStat.written))
+				C.atomic_store_u16(&u16(status_adr), u16(BufferElemStat.written))
 				C.atomic_fetch_add_u32(voidptr(&ch.read_avail), 1)
 				ch.readsem.post()
 				ch.read_sub_mtx.lock()
-				if ch.read_subscriber != unsafe { nil } {
+				if ch.read_subscriber != nil {
 					ch.read_subscriber.sem.post()
 				}
 				ch.read_sub_mtx.unlock()
@@ -538,14 +551,13 @@ pub fn (mut ch Channel) try_pop(dest voidptr) ChanState {
 	return ch.try_pop_priv(dest, true)
 }
 
-@[unsafe]
 fn (mut ch Channel) try_pop_from_select(dest voidptr) bool {
 	ch.write_sub_mtx.lock()
 	defer {
 		ch.write_sub_mtx.unlock()
 	}
 	mut sub := ch.write_subscriber
-	for sub != unsafe { nil } {
+	for sub != nil {
 		mut expected := select_state_waiting
 		if C.atomic_compare_exchange_strong_u32(sub.state, &expected, select_state_claimed) {
 			race_sync_on(sub.objref)
@@ -570,13 +582,12 @@ fn (mut ch Channel) try_pop_select_priv(dest voidptr) ChanState {
 	return ch.try_pop_impl(dest, true)
 }
 
-@[unsafe]
 fn (mut ch Channel) try_pop_priv(dest voidptr, no_block bool) ChanState {
 	$if race ? {
 		racedisable()
 		res := ch.try_pop_impl(dest, no_block)
 		raceenable()
-		if res == .success && dest != unsafe { nil } {
+		if res == .success && dest != nil {
 			// The implementation is hidden, but the destination is the caller's memory.
 			racewriterange(dest, int(ch.objsize))
 		}
@@ -587,20 +598,26 @@ fn (mut ch Channel) try_pop_priv(dest voidptr, no_block bool) ChanState {
 		}
 		return res
 	}
+	$if vrace ? {
+		res := ch.try_pop_impl(dest, no_block)
+		if res == .closed {
+			vrace_acquire(ch.race_addr())
+		}
+		return res
+	}
 	return ch.try_pop_impl(dest, no_block)
 }
 
-@[unsafe]
 fn (mut ch Channel) try_pop_impl(dest voidptr, no_block bool) ChanState {
 	spinloops_sem_, spinloops_ := if no_block { u32(1), u32(1) } else { spinloops, spinloops_sem }
 	mut have_swapped := false
 	mut write_in_progress := false
 	for {
 		mut got_sem := false
-		if ch.ringbuf == unsafe { nil } {
+		if ch.cap == 0 {
 			// unbuffered channel - first see if a `push()` has adversized
-			mut rdadr := C.atomic_load_ptr(unsafe { &voidptr(&ch.read_adr) })
-			for rdadr != unsafe { nil } {
+			mut rdadr := C.atomic_load_ptr(&voidptr(&ch.read_adr))
+			for rdadr != nil {
 				if C.atomic_compare_exchange_strong_ptr(voidptr(&ch.read_adr), voidptr(&rdadr),
 					int(0))
 				{
@@ -610,7 +627,7 @@ fn (mut ch Channel) try_pop_impl(dest voidptr, no_block bool) ChanState {
 					mut nulladr := unsafe { nil }
 					for !C.atomic_compare_exchange_weak_ptr(voidptr(&ch.adr_read),
 						voidptr(&nulladr), int(rdadr)) {
-						nulladr = unsafe { nil }
+						nulladr = nil
 					}
 					ch.writesem_im.post()
 					return .success
@@ -683,11 +700,11 @@ fn (mut ch Channel) try_pop_impl(dest voidptr, no_block bool) ChanState {
 				unsafe {
 					C.memcpy(dest, rd_ptr, ch.objsize)
 				}
-				C.atomic_store_u16(unsafe { &u16(status_adr) }, u16(BufferElemStat.unused))
+				C.atomic_store_u16(&u16(status_adr), u16(BufferElemStat.unused))
 				C.atomic_fetch_add_u32(voidptr(&ch.write_free), 1)
 				ch.writesem.post()
 				ch.write_sub_mtx.lock()
-				if ch.write_subscriber != unsafe { nil } {
+				if ch.write_subscriber != nil {
 					ch.write_subscriber.sem.post()
 				}
 				ch.write_sub_mtx.unlock()
@@ -696,10 +713,10 @@ fn (mut ch Channel) try_pop_impl(dest voidptr, no_block bool) ChanState {
 		}
 		// try to advertise `dest` as writable
 		race_release_on(dest)
-		C.atomic_store_ptr(unsafe { &voidptr(&ch.write_adr) }, dest)
-		if ch.ringbuf == unsafe { nil } {
-			mut rdadr := C.atomic_load_ptr(unsafe { &voidptr(&ch.read_adr) })
-			if rdadr != unsafe { nil } {
+		C.atomic_store_ptr(&voidptr(&ch.write_adr), dest)
+		if ch.cap == 0 {
+			mut rdadr := C.atomic_load_ptr(&voidptr(&ch.read_adr))
+			if rdadr != nil {
 				mut dest2 := dest
 				if C.atomic_compare_exchange_strong_ptr(voidptr(&ch.write_adr), voidptr(&dest2),
 					int(0))
@@ -713,7 +730,7 @@ fn (mut ch Channel) try_pop_impl(dest voidptr, no_block bool) ChanState {
 		}
 		if ch.cap == 0 && !write_in_progress {
 			ch.write_sub_mtx.lock()
-			if ch.write_subscriber != unsafe { nil } {
+			if ch.write_subscriber != nil {
 				ch.write_subscriber.sem.post()
 			}
 			ch.write_sub_mtx.unlock()
@@ -768,7 +785,6 @@ fn (mut ch Channel) try_pop_impl(dest voidptr, no_block bool) ChanState {
 // both missed each other while their state was still `select_state_scanning`.
 // The select with the lowest state address rescans; later selects wake it and
 // remain in the claimable waiting state.
-@[unsafe]
 fn select_recheck_after_waiting(mut channels []&Channel, dir []Direction, state &u32) bool {
 	mut found_later_waiter := false
 	for i, mut ch in channels {
@@ -786,7 +802,7 @@ fn select_recheck_after_waiting(mut channels []&Channel, dir []Direction, state 
 		} else {
 			ch.write_subscriber
 		}
-		for sub != unsafe { nil } {
+		for sub != nil {
 			if sub.state != state && C.atomic_load_u32(sub.state) == select_state_waiting {
 				if uint(sub.state) < uint(state) {
 					sub.sem.post()
@@ -843,7 +859,6 @@ fn channel_select_lang(mut channels []&Channel, dir []Direction, mut objrefs []v
 	return channel_select_priv(mut channels, dir, mut objrefs, actual_timeout, closed_pop_mode)
 }
 
-@[unsafe]
 fn channel_select_priv(mut channels []&Channel, dir []Direction, mut objrefs []voidptr, timeout i64, closed_pop_mode SelectClosedPopMode) int {
 	$if debug_channels ? {
 		assert channels.len == dir.len
@@ -852,19 +867,19 @@ fn channel_select_priv(mut channels []&Channel, dir []Direction, mut objrefs []v
 	$if race ? {
 		// Like Go's select, which evaluates the values to send before it selects a case.
 		for i, ch in channels {
-			if dir[i] == .push && objrefs[i] != unsafe { nil } {
+			if dir[i] == .push && objrefs[i] != nil {
 				racereadrange(objrefs[i], int(ch.objsize))
 			}
 		}
 		racedisable()
 	}
 	mut subscr := []Subscription{len: channels.len}
-	mut sem := unsafe { Semaphore{} }
+	mut sem := Semaphore{}
 	sem.init(0)
 	mut select_state := select_state_scanning
 	for i, ch in channels {
-		subscr[i].sem = unsafe { &sem }
-		subscr[i].state = unsafe { &select_state }
+		subscr[i].sem = &sem
+		subscr[i].state = &select_state
 		subscr[i].objref = objrefs[i]
 		subscr[i].index = u32(i)
 		// Another thread can complete this case while the select waits.
@@ -998,7 +1013,7 @@ fn channel_select_priv(mut channels []&Channel, dir []Direction, mut objrefs []v
 			mut prev := &&Subscription(subscr[i].prev)
 			*prev = subscr[i].nxt
 		}
-		if unsafe { subscr[i].nxt != 0 } {
+		if subscr[i].nxt != 0 {
 			subscr[i].nxt.prev = subscr[i].prev
 			subscr[i].nxt.sem.post()
 		}
@@ -1007,7 +1022,7 @@ fn channel_select_priv(mut channels []&Channel, dir []Direction, mut objrefs []v
 	sem.destroy()
 	$if race ? {
 		raceenable()
-		if event_idx >= 0 && dir[event_idx] == .pop && objrefs[event_idx] != unsafe { nil } {
+		if event_idx >= 0 && dir[event_idx] == .pop && objrefs[event_idx] != nil {
 			// Like Go's select: the selected receive writes its variable (also with the zero
 			// value of a closed channel).
 			racewriterange(objrefs[event_idx], int(channels[event_idx].objsize))

@@ -5,8 +5,8 @@ module types
 // canonical table; promotion clears the cache before releasing a stage arena.
 @[direct_array_access; inline; unsafe]
 fn (i &TypeInterner) recent_canonical_type(t &Type) &CanonicalTypeEntry {
-	if t is Primitive && u32(t.props) < 32 {
-		// Properties and size are the complete primitive identity. Each slot
+	if t is Primitive && t.size < 256 && u32(t.props) < 32 {
+		// Widths above 255 use the structurally checked recent cache. Each slot
 		// contains an immutable owned entry and needs no structural comparison.
 		slot := (int(t.props) << 8) | int(t.size)
 		entry := unsafe { &CanonicalTypeEntry(C.atomic_load_ptr(&i.primitives[slot])) }
@@ -25,7 +25,7 @@ fn (i &TypeInterner) recent_canonical_type(t &Type) &CanonicalTypeEntry {
 
 @[direct_array_access; inline]
 fn (i &TypeInterner) remember_canonical_type(t &Type, entry &CanonicalTypeEntry) {
-	if t is Primitive && u32(t.props) < 32 {
+	if t is Primitive && t.size < 256 && u32(t.props) < 32 {
 		slot := (int(t.props) << 8) | int(t.size)
 		unsafe {
 			C.atomic_store_ptr(&i.primitives[slot], entry)
@@ -65,7 +65,7 @@ fn (i &TypeInterner) clear_recent_canonical_types() {
 fn canonical_intern_cache_key(t &Type) u64 {
 	mut key := u64(0)
 	if t is Primitive {
-		key = u64(3) ^ (u64(t.props) << 16) ^ (u64(t.size) << 8)
+		key = u64(3) ^ (u64(t.props) << 24) ^ (u64(t.size) << 8)
 	} else if t is Struct {
 		key = u64(19) ^ (u64(t.name_id) << 8)
 	} else {
@@ -80,7 +80,7 @@ fn canonical_intern_cache_key_composite(t &Type) u64 {
 	mut key := match t {
 		Void { u64(1) }
 		Unknown { u64(2) ^ (u64(t.reason.len) << 8) }
-		Primitive { u64(3) ^ (u64(t.props) << 16) ^ (u64(t.size) << 8) }
+		Primitive { u64(3) ^ (u64(t.props) << 24) ^ (u64(t.size) << 8) }
 		String { u64(4) }
 		Char { u64(5) }
 		Rune { u64(6) }
@@ -132,7 +132,7 @@ fn canonical_intern_cache_key_composite(t &Type) u64 {
 @[inline]
 fn canonical_intern_child_key(t &Type) u64 {
 	return match t {
-		Primitive { u64(3) ^ (u64(t.props) << 16) ^ (u64(t.size) << 8) }
+		Primitive { u64(3) ^ (u64(t.props) << 24) ^ (u64(t.size) << 8) }
 		Void { u64(1) }
 		String { u64(4) }
 		Char { u64(5) }

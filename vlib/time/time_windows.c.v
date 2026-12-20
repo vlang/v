@@ -14,12 +14,15 @@ fn C.v_time_ticks_ms() u64
 
 pub struct C.tm {
 pub mut:
-	tm_year i32
-	tm_mon  i32
-	tm_mday i32
-	tm_hour i32
-	tm_min  i32
-	tm_sec  i32
+	tm_year  i32
+	tm_mon   i32
+	tm_mday  i32
+	tm_hour  i32
+	tm_min   i32
+	tm_sec   i32
+	tm_wday  i32
+	tm_yday  i32
+	tm_isdst i32
 }
 
 pub struct C._FILETIME {
@@ -139,7 +142,7 @@ pub fn (t Time) local() Time {
 		millisecond: u16(utc_time.nanosecond / 1_000_000)
 	}
 	st_local := SystemTime{}
-	C.SystemTimeToTzSpecificLocalTime(unsafe { nil }, voidptr(&st_utc), voidptr(&st_local))
+	C.SystemTimeToTzSpecificLocalTime(nil, voidptr(&st_utc), voidptr(&st_local))
 	t_local := Time{
 		year:       st_local.year
 		month:      st_local.month
@@ -164,7 +167,7 @@ fn win_now() Time {
 	st_utc := SystemTime{}
 	C.FileTimeToSystemTime(&ft_utc, voidptr(&st_utc))
 	st_local := SystemTime{}
-	C.SystemTimeToTzSpecificLocalTime(unsafe { nil }, voidptr(&st_utc), voidptr(&st_local))
+	C.SystemTimeToTzSpecificLocalTime(nil, voidptr(&st_utc), voidptr(&st_local))
 	t := Time{
 		year:       st_local.year
 		month:      st_local.month

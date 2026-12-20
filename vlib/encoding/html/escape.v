@@ -1,5 +1,7 @@
 module html
 
+import strings
+
 @[params]
 pub struct EscapeConfig {
 pub:
@@ -15,8 +17,6 @@ pub:
 	all bool
 }
 
-const escape_seq = ['&', '&amp;', '<', '&lt;', '>', '&gt;']
-const escape_quote_seq = ['"', '&#34;', "'", '&#39;']
 const unescape_seq = ['&amp;', '&', '&lt;', '<', '&gt;', '>']
 const unescape_quote_seq = ['&#34;', '"', '&#39;', "'"]
 
@@ -25,11 +25,46 @@ const unescape_quote_seq = ['&#34;', '"', '&#39;', "'"]
 // HTML will also be translated. Both double and single quotes will be affected.
 // **Note:** escape() supports funky accents by doing nothing about them. V's UTF-8
 // support through `string` is robust enough to deal with these cases.
+@[direct_array_access]
 pub fn escape(input string, config EscapeConfig) string {
-	return if config.quote {
-		input.replace_each(escape_seq).replace_each(escape_quote_seq)
-	} else {
-		input.replace_each(escape_seq)
+	// Templates call this for every interpolated value, so scan the input once
+	// instead of running a `replace_each` pass per sequence list.
+	mut extra := 0
+	for c in input {
+		extra += escape_entity(c, config.quote).len
+	}
+	if extra == 0 {
+		return input.clone()
+	}
+	mut sb := strings.new_builder(input.len + extra + 1)
+	defer {
+		unsafe { sb.free() }
+	}
+	for c in input {
+		entity := escape_entity(c, config.quote)
+		if entity.len == 0 {
+			sb.write_u8(c)
+		} else {
+			sb.write_string(entity)
+		}
+	}
+	return sb.str()
+}
+
+// escape_entity returns the entity that replaces `c`, or an empty string when `c` is kept.
+@[inline]
+fn escape_entity(c u8, quote bool) string {
+	return match c {
+		`&` { '&amp;' }
+		`<` { '&lt;' }
+		`>` { '&gt;' }
+		`"` {
+			if quote { '&#34;' } else { '' }
+		}
+		`'` {
+			if quote { '&#39;' } else { '' }
+		}
+		else { '' }
 	}
 }
 
@@ -37,7 +72,9 @@ pub fn escape(input string, config EscapeConfig) string {
 // Each entity is decoded once; decoding `&amp;#34;` returns `&#34;`.
 // If `all` is set to true, it handles named, numeric, and hex values - for example,
 // `'&apos;'`, `'&#39;'`, and `'&#x27;'` then unescape to "'".
-// Unknown entities are preserved, including a trailing `&` or unterminated name.
+// Unknown entities and a trailing `&` are preserved. With `all`, another `&` starts a new
+// reference and leaves the interrupted name unchanged. A known name at the end of the input
+// can omit its semicolon.
 pub fn unescape(input string, config UnescapeConfig) string {
 	if config.all {
 		return unescape_all(input)
@@ -56,17 +93,21 @@ fn unescape_all(input string) string {
 	for i < runes.len {
 		if runes[i] == `&` {
 			mut j := i + 1
-			for j < runes.len && runes[j] != `;` {
+			// A reference cannot contain `&`, so a stray `&` does not swallow the next entity.
+			for j < runes.len && runes[j] != `;` && runes[j] != `&` {
 				j++
 			}
-			end := if j < runes.len { j + 1 } else { j }
-			if j < runes.len && runes[i + 1] == `#` {
+			terminated := j < runes.len && runes[j] == `;`
+			end := if terminated { j + 1 } else { j }
+			if !terminated && j < runes.len {
+				result << runes[i..end]
+			} else if terminated && runes[i + 1] == `#` {
 				// Numeric escape sequences (e.g., &#39; or &#x27;)
 				if v := unescape_numeric(runes[i + 2..j].string()) {
 					result << v
 				} else {
 					// Leave invalid sequences unchanged
-					result << runes[i..j + 1]
+					result << runes[i..end]
 				}
 			} else {
 				// Named entity (e.g., &lt;)
@@ -117,5 +158,19 @@ fn unescape_numeric(input string) ?rune {
 	if value == 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff) {
 		return rune(0xfffd)
 	}
+	if value >= 0x80 && value <= 0x9f {
+		// HTML reads these C1 control references as Windows-1252 (`&#150;` is `–`).
+		// The five codes that Windows-1252 leaves undefined keep their value (0).
+		replacement := windows_1252_c1_references[value - 0x80]
+		if replacement != 0 {
+			return replacement
+		}
+	}
 	return rune(value)
 }
+
+// windows_1252_c1_references maps the numeric references 0x80 to 0x9F to the characters
+// that the HTML standard gives them, or to 0 where it keeps the code point.
+const windows_1252_c1_references = [rune(0x20ac), 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+	0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017d, 0, 0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022,
+	0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0, 0x017e, 0x0178]!

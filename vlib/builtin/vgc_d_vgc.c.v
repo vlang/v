@@ -9,7 +9,6 @@ module builtin
 #include "vgc_platform.h"
 
 // C interop declarations for platform header
-@[unsafe]
 fn C.vgc_get_cache_idx() int
 fn C.vgc_set_cache_idx(idx int)
 fn C.vgc_atomic_load_u32(ptr &u32) u32
@@ -24,6 +23,7 @@ fn C.vgc_atomic_exchange_u32(ptr &u32, val u32) u32
 fn C.vgc_atomic_fence()
 fn C.vgc_counter_load(ptr &u64) u64
 fn C.vgc_counter_add(ptr &u64, val u64)
+fn C.vgc_counter_add_atomic(ptr &u64, val u64)
 fn C.vgc_count_alloc(live &u64, allocated &u64, size u64, n u64)
 fn C.vgc_os_alloc(size uint) voidptr
 fn C.vgc_os_alloc_heap(size uint) voidptr
@@ -36,6 +36,7 @@ fn C.vgc_bitmap_get(bits &u8, idx u32) int
 fn C.vgc_bitmap_set(bits &u8, idx u32)
 fn C.vgc_bitmap_clear(bits &u8, idx u32)
 fn C.vgc_bitmap_test_and_set(bits &u8, idx u32) int
+fn C.vgc_bitmap_atomic_test_set(bits &u8, idx u32) int
 fn C.vgc_popcount8(x u8) int
 fn C.vgc_size_class(size u32) u8
 fn C.vgc_get_class_size(cls int) u32
@@ -51,7 +52,7 @@ fn C.vgc_now_ns() u64
 fn C.vgc_set_thread_exit_hook(f fn (voidptr))
 fn C.vgc_watch_thread_exit(idx int)
 fn C.vgc_call_with_registers_spilled(f fn (voidptr, voidptr), arg voidptr)
-fn C.vgc_start_thread(f voidptr)
+fn C.vgc_start_thread(f fn ())
 fn C.vgc_num_cpus() int
 
 // ============================================================
@@ -125,11 +126,24 @@ mut:
 	// 0 when no thread does. Only that thread changes the span's alloc bits, and the sweep
 	// skips the span.
 	cached_by int
-	// Linked list pointers for central free lists
+	// Linked list pointers for central free lists. In vgc_greentea mode,
+	// `next` doubles as the span work-queue link while `queued` is set.
 	next &VGC_Span = unsafe { nil }
 	prev &VGC_Span = unsafe { nil }
-	// Storage for alloc_bits (the first half) and mark_bits (the second half).
-	bits [256]u8
+	// GreenTea span-queue state (only used behind -d vgc_greentea):
+	// mark_bits is the "seen" bitmap. A second bitmap holds the "scanned"
+	// bits, so pending objects are seen & ~scanned; we need no third bitmap.
+	// The span is on the FIFO work queue at most once at a time (queued
+	// flag), so pointers found while it waits accumulate into a single
+	// locality-friendly pass. `hit` means two objects were seen while the
+	// span was queued; without it the representative is scanned directly.
+	scanned_bits &u8 = unsafe { nil }
+	queued       bool
+	hit          bool
+	rep_addr     uint // representative object address when the span was enqueued
+	// Storage for alloc/mark (first 256 bytes) and scanned (last 128 bytes)
+	// in greentea mode. Kept unconditional so the struct layout is simple for C.
+	bits [384]u8
 }
 
 // VGC_Cache is a per-thread allocation cache.
@@ -257,13 +271,33 @@ mut:
 	work_full  &VGC_WorkBuf = unsafe { nil }
 	work_empty &VGC_WorkBuf = unsafe { nil }
 	work_lock  u32
+	// GreenTea span work queue (only used behind -d vgc_greentea).
+	// The work_full/work_empty object queues above stay for the default
+	// object-centric path and as the fallback when the span bitmap is
+	// unavailable (large objects).
+	spanq_head &VGC_Span = unsafe { nil }
+	spanq_tail &VGC_Span = unsafe { nil }
+	spanq_len  u64
+	// GreenTea counters: density measured at dequeue.
+	gc_span_enqueues    u64
+	gc_span_dequeues    u64
+	gc_multi_obj_spans  u64
+	gc_single_obj_spans u64
 	// GC worker coordination
 	gc_workers_done u32 // atomic
 	gc_nworkers     int
+	gc_mark_done    u32 // atomic: main drained its queue; workers may exit when empty
 	gc_stop_flag    u32 // atomic: tells threads to stop for GC
 	gc_stop_epoch   u32 // atomic: numbers the stop-the-world requests, skipping 0
 	// Sweep state
 	sweep_done u32 // atomic
+	// GreenTea baseline metrics (P0): object-queue density proxy.
+	// Counted with vgc_counter_add_atomic, read with vgc_counter_load. The
+	// default object-queue marker only counts with -d vgc_mark_stats.
+	gc_work_puts     u64 // objects enqueued for scanning
+	gc_work_gets     u64 // objects dequeued for scanning
+	gc_spans_visited u64 // dequeued objects whose span was scanable
+	gc_objs_scanned  u64 // objects actually scanned (precise or conservative)
 	// Default GC trigger: collect when heap doubles (GOGC=100 equivalent)
 	gc_percent int // like Go's GOGC, default 100
 }
@@ -358,7 +392,6 @@ fn vgc_on_thread_exit(value voidptr) {
 // vgc_unregister_thread frees the slot of an exiting thread, so that the collector no longer
 // scans its stack, which the system is about to unmap. The spans that the thread had cached
 // stay in use until a sweep finds them empty, like the spans that a thread filled.
-@[unsafe]
 fn vgc_unregister_thread(idx int) {
 	if idx < 0 || idx >= vgc_max_threads {
 		return
@@ -435,21 +468,24 @@ fn vgc_total_alloc() u64 {
 	return sum
 }
 
-fn vgc_ensure_registered() {
-	if C.vgc_get_cache_idx() < 0 {
+fn vgc_ensure_registered() int {
+	idx := C.vgc_get_cache_idx()
+	if idx < 0 {
 		vgc_register_thread()
+		return C.vgc_get_cache_idx()
 	}
+	return idx
 }
 
 // vgc_enter starts an allocator operation: it registers the thread, and stops it while a
 // collection runs, before it touches its cache or a span. Returns the thread's cache index.
 @[inline]
 fn vgc_enter() int {
-	vgc_ensure_registered()
+	idx := vgc_ensure_registered()
 	if C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) != 0 {
 		vgc_safepoint()
 	}
-	return C.vgc_get_cache_idx()
+	return idx
 }
 
 fn vgc_refresh_stack_range_for_sp(cache_idx int, sp uint) {
@@ -481,7 +517,6 @@ fn vgc_refresh_stack_range_for_sp(cache_idx int, sp uint) {
 // ============================================================
 
 // Try to get a recycled span from the free list
-@[unsafe]
 fn vgc_get_free_span(npages u32, owner int) &VGC_Span {
 	mut span := vgc_take_free_span(npages, owner)
 	if span == unsafe { nil } {
@@ -497,7 +532,6 @@ fn vgc_get_free_span(npages u32, owner int) &VGC_Span {
 	return span
 }
 
-@[unsafe]
 fn vgc_take_free_span(npages u32, owner int) &VGC_Span {
 	if npages == 0 {
 		return unsafe { nil }
@@ -547,7 +581,6 @@ fn vgc_take_free_span(npages u32, owner int) &VGC_Span {
 }
 
 // Return a fully-empty span to the free list for reuse
-@[unsafe]
 fn vgc_put_free_span(mut span VGC_Span) {
 	npages := span.npages
 	if npages == 0 {
@@ -565,6 +598,10 @@ fn vgc_put_free_span(mut span VGC_Span) {
 	span.has_ptrmap = false
 	span.ptrmap = 0
 	span.ptr_words = 0
+	// A recycled span must not inherit span-queue state from an aborted cycle.
+	span.queued = false
+	span.hit = false
+	span.rep_addr = 0
 	// Decommit pages to return physical memory to OS
 	page_bytes := uint(npages) * vgc_page_size
 	C.vgc_os_decommit(voidptr(span.base), page_bytes)
@@ -595,7 +632,6 @@ fn vgc_push_free_span(mut span VGC_Span) {
 
 // Allocate a new span with the given number of pages. `owner` is the cache index + 1 of the
 // thread that sets it up: the sweep leaves the span alone until that thread is done with it.
-@[unsafe]
 fn vgc_span_alloc(npages u32, owner int) &VGC_Span {
 	// First try to reuse a free span
 	recycled := vgc_get_free_span(npages, owner)
@@ -665,7 +701,6 @@ fn vgc_span_alloc(npages u32, owner int) &VGC_Span {
 
 // vgc_new_arena gets an arena for a span of nbytes from the OS: vgc_arena_size bytes, or
 // nbytes for a larger object. The caller holds vgc_heap.lock.
-@[unsafe]
 fn vgc_new_arena(nbytes uint) &VGC_Arena {
 	if vgc_heap.narenas == vgc_heap.arenas_cap {
 		new_cap := if vgc_heap.arenas_cap == 0 { 8 } else { vgc_heap.arenas_cap * 2 }
@@ -719,7 +754,6 @@ fn vgc_new_arena(nbytes uint) &VGC_Arena {
 // vgc_arena_map_add enters an arena in the arena map. It returns false when the arena lies above
 // the map, or a chunk of the map cannot be allocated; vgc_find_arena then searches the table for
 // it. The caller holds vgc_heap.lock.
-@[unsafe]
 fn vgc_arena_map_add(arena &VGC_Arena) bool {
 	first := arena.base >> vgc_granule_shift
 	last := (arena.base + arena.size - 1) >> vgc_granule_shift
@@ -752,7 +786,6 @@ fn vgc_arena_map_add(arena &VGC_Arena) bool {
 // freed, so the metadata comes from large chunks; a page of its own for each span (and one for
 // each of its two bitmaps) used more memory than the span's objects. The caller holds
 // vgc_heap.lock.
-@[unsafe]
 fn vgc_meta_alloc(size uint) voidptr {
 	n := (size + 15) & ~uint(15)
 	if vgc_heap.meta_left < n {
@@ -796,10 +829,12 @@ fn vgc_span_init(mut span VGC_Span, class_idx u8, noscan bool) {
 fn vgc_span_set_bitmaps(mut span VGC_Span) {
 	span.alloc_bits = unsafe { &u8(&span.bits[0]) }
 	span.mark_bits = unsafe { &u8(&span.bits[vgc_bitmap_bytes]) }
+	$if vgc_greentea ? {
+		span.scanned_bits = unsafe { &u8(&span.bits[vgc_bitmap_bytes * 2]) }
+	}
 }
 
 // Find a free slot in a span and allocate it
-@[unsafe]
 fn vgc_span_alloc_obj(mut span VGC_Span) voidptr {
 	if span.alloc_bits == unsafe { nil } {
 		return unsafe { nil }
@@ -832,6 +867,12 @@ fn vgc_span_alloc_obj(mut span VGC_Span) voidptr {
 					}
 					span.alloc_count++
 					span.free_index = i + 1
+					$if vgc_greentea ? {
+						scanned := unsafe { span.scanned_bits }
+						if scanned != unsafe { nil } {
+							C.vgc_bitmap_clear(scanned, i)
+						}
+					}
 					addr := span.base + uint(i) * uint(span.elem_size)
 					return unsafe { voidptr(addr) }
 				}
@@ -847,7 +888,6 @@ fn vgc_span_alloc_obj(mut span VGC_Span) voidptr {
 // ============================================================
 
 // Get a span with free objects for the given span class, for the cache with index owner - 1.
-@[unsafe]
 fn vgc_central_get_span(span_class int, owner int) &VGC_Span {
 	central := unsafe { &vgc_heap.central[span_class] }
 	C.vgc_mutex_lock(&central.lock)
@@ -903,7 +943,6 @@ fn vgc_central_return_span(span_class int, mut span VGC_Span) {
 
 // vgc_central_file_span puts a span that no thread allocates from on the partial or the full
 // list of its class. The caller holds the central lock.
-@[unsafe]
 fn vgc_central_file_span(span_class int, mut span VGC_Span) {
 	if span.alloc_count < span.nelems {
 		// Has free objects - add to partial
@@ -940,7 +979,7 @@ fn vgc_central_file_span(span_class int, mut span VGC_Span) {
 // Cache operations (translated from Go's mcache)
 // ============================================================
 
-@[unsafe]
+@[inline]
 fn vgc_cache_get_span(cache_idx int, span_class int) &VGC_Span {
 	span := unsafe { vgc_heap.caches[cache_idx].alloc[span_class] }
 	if span != unsafe { nil } {
@@ -978,7 +1017,6 @@ fn vgc_malloc_typed(n uint, ptrmap u64, ptr_words u8) voidptr {
 	return vgc_malloc_typed_opts(n, ptrmap, ptr_words, true)
 }
 
-@[unsafe]
 fn vgc_malloc_typed_opts(n uint, ptrmap u64, ptr_words u8, zero_fill bool) voidptr {
 	if n == 0 {
 		return unsafe { nil }
@@ -1005,8 +1043,19 @@ fn vgc_malloc_typed_opts(n uint, ptrmap u64, ptr_words u8, zero_fill bool) voidp
 		return unsafe { nil }
 	}
 
-	// Set precise pointer map on span (first typed allocation wins)
-	if ptrmap != 0 && !span.has_ptrmap {
+	// Precise maps are per-span: equal-sized structs with different pointer
+	// offsets share a size class and span. If a new allocation disagrees with
+	// the installed map (or is untyped), revert the whole span to conservative
+	// scanning so no live pointer is missed. Only install a map on a fresh span.
+	if span.has_ptrmap {
+		if ptrmap == 0 || ptrmap != span.ptrmap || ptr_words != span.ptr_words {
+			unsafe {
+				(&VGC_Span(span)).has_ptrmap = false
+				(&VGC_Span(span)).ptrmap = 0
+				(&VGC_Span(span)).ptr_words = 0
+			}
+		}
+	} else if ptrmap != 0 && span.alloc_count == 0 {
 		unsafe {
 			(&VGC_Span(span)).has_ptrmap = true
 			(&VGC_Span(span)).ptrmap = ptrmap
@@ -1048,7 +1097,6 @@ fn vgc_malloc_noscan(n uint) voidptr {
 	return vgc_malloc_noscan_opts(n, true)
 }
 
-@[unsafe]
 fn vgc_malloc_noscan_opts(n uint, zero_fill bool) voidptr {
 	if n == 0 {
 		return unsafe { nil }
@@ -1142,7 +1190,6 @@ fn vgc_malloc_noscan_opts(n uint, zero_fill bool) voidptr {
 }
 
 // Allocate a large object (> 32KB) with its own span
-@[unsafe]
 fn vgc_alloc_large(n uint, noscan bool, zero_fill bool, cache_idx int) voidptr {
 	npages := u32((n + vgc_page_size - 1) / vgc_page_size)
 	span := vgc_span_alloc(npages, cache_idx + 1)
@@ -1183,7 +1230,6 @@ fn vgc_alloc_large(n uint, noscan bool, zero_fill bool, cache_idx int) voidptr {
 }
 
 // Realloc for VGC-managed memory
-@[unsafe]
 fn vgc_realloc(old_ptr voidptr, new_size uint) voidptr {
 	if old_ptr == unsafe { nil } {
 		return vgc_malloc(new_size)
@@ -1218,7 +1264,6 @@ fn vgc_realloc(old_ptr voidptr, new_size uint) voidptr {
 }
 
 // Free is mostly a no-op for GC, but can hint at deallocation
-@[unsafe]
 fn vgc_free(ptr voidptr) {
 	if ptr == unsafe { nil } {
 		return
@@ -1261,7 +1306,6 @@ fn vgc_free(ptr voidptr) {
 }
 
 // vgc_free_obj frees the object at ptr for the thread with cache index cache_idx.
-@[unsafe]
 fn vgc_free_obj(span &VGC_Span, ptr voidptr, cache_idx int) {
 	obj_idx := u32((uint(ptr) - span.base) / uint(span.elem_size))
 	if obj_idx < span.nelems && span.alloc_bits != unsafe { nil } {
@@ -1284,9 +1328,15 @@ fn vgc_calloc(n uint) voidptr {
 	return vgc_malloc(n) // vgc_malloc already zeroes memory
 }
 
+// vgc_calloc_noscan zeroes pointer-free storage on a noscan span, so the
+// marker never scans it. Backs vcalloc_noscan under -gc vgc.
+fn vgc_calloc_noscan(n uint) voidptr {
+	return vgc_malloc_noscan_opts(n, true)
+}
+
 // Typed memdup: allocate with pointer map and copy source data.
 // Used by HEAP_vgc() macro for struct allocations with known layout.
-@[markused; unsafe]
+@[markused]
 fn vgc_memdup_typed(src voidptr, n int, ptrmap u64, ptr_words u8) voidptr {
 	if src == unsafe { nil } || n <= 0 {
 		return unsafe { nil }
@@ -1299,7 +1349,7 @@ fn vgc_memdup_typed(src voidptr, n int, ptrmap u64, ptr_words u8) voidptr {
 }
 
 // Memdup variants that skip zero-fill when the destination will be overwritten.
-@[markused; unsafe]
+@[markused]
 fn vgc_memdup(src voidptr, n int) voidptr {
 	if src == unsafe { nil } || n <= 0 {
 		return unsafe { nil }
@@ -1311,7 +1361,7 @@ fn vgc_memdup(src voidptr, n int) voidptr {
 	return mem
 }
 
-@[markused; unsafe]
+@[markused]
 fn vgc_memdup_noscan(src voidptr, n int) voidptr {
 	if src == unsafe { nil } || n <= 0 {
 		return unsafe { nil }
@@ -1332,7 +1382,6 @@ fn vgc_memdup_noscan(src voidptr, n int) voidptr {
 // a recycled span keeps its page count, so the page map holds every span exactly once. The
 // position is returned rather than kept in an iterator, because the compiler may move a local
 // whose address is taken to the heap, and the collector must not allocate.
-@[unsafe]
 fn vgc_next_span(arena int, page uint) (&VGC_Span, int, uint) {
 	mut ai := arena
 	mut p := page
@@ -1353,7 +1402,7 @@ fn vgc_next_span(arena int, page uint) (&VGC_Span, int, uint) {
 	return unsafe { nil }, ai, p
 }
 
-@[direct_array_access; unsafe]
+@[direct_array_access]
 fn vgc_find_span(ptr voidptr) &VGC_Span {
 	addr := uint(ptr)
 	// Fast reject: most probed words are not heap pointers at all.
@@ -1388,7 +1437,7 @@ fn vgc_find_span(ptr voidptr) &VGC_Span {
 }
 
 // vgc_find_arena returns the arena that holds addr, or nil.
-@[direct_array_access; unsafe]
+@[direct_array_access]
 fn vgc_find_arena(addr uint) &VGC_Arena {
 	g := addr >> vgc_granule_shift
 	if g < vgc_arena_map_granules {
@@ -1420,7 +1469,6 @@ fn vgc_find_arena(addr uint) &VGC_Arena {
 }
 
 // Get the allocation size of an object
-@[unsafe]
 fn vgc_get_obj_size(ptr voidptr) uint {
 	span := vgc_find_span(ptr)
 	if span == unsafe { nil } {
@@ -1430,7 +1478,6 @@ fn vgc_get_obj_size(ptr voidptr) uint {
 }
 
 // Check if an address is within the GC heap - O(1) with fast bounds reject
-@[unsafe]
 fn vgc_is_heap_ptr(addr uint) bool {
 	// Fast reject: most words on the stack are NOT heap pointers
 	if addr < vgc_arena_lo || addr >= vgc_arena_hi {

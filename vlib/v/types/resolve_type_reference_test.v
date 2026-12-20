@@ -67,13 +67,13 @@ fn test_resolved_references_do_not_publish_provisional_unknowns() {
 	mut tc := TypeChecker.new(&a)
 	tc.reset_node_caches(a.nodes.len)
 	tc.trust_checked_expr_types = true
-	tc.remember_expr_type(id, Type(Array{ elem_type: &Type(unknown_type('T')) }))
+	tc.remember_expr_type(id, Type(Array{ elem_type: new_type_reference(unknown_type('T')) }))
 	tc.arm_body_resolve_memo(0, a.nodes.len - 1)
 	first := tc.resolve_type_reference(id)
 	assert *first == tc.resolve_type(id)
 	assert tc.body_resolve_memo.filled[int(id)] == 0
 	tc.invalidate_checked_expr_type(int(id))
-	tc.cur_scope.insert('missing', Type(bool_))
+	tc.cur_scope.insert_id(flat.source_type_id('missing'), 'missing', Type(bool_))
 	assert *tc.resolve_type_reference(id) == Type(bool_)
 	assert first.name() != 'bool'
 }

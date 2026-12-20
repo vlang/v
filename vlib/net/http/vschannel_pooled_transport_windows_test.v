@@ -99,7 +99,7 @@ fn vpt_start_listener() (int, &mbedtls.SSLListener) {
 // reason. On a hypothetical broken version that copied VSchannelPooledTransport
 // by value somewhere in its own methods, this would catch the divergence.
 fn test_vschannel_pooled_transport_stable_address() {
-	port, mut listener := vpt_start_listener()
+	port, mut listener := unsafe { vpt_start_listener() }
 	th := spawn vpt_echo_loop(mut listener)
 	mut t := new_vschannel_pooled_transport('127.0.0.1', port, false, ['h2', 'http/1.1'],
 		h2_pooled_io_timeout, h2_pooled_write_stall_limit) or {
@@ -137,7 +137,7 @@ fn test_vschannel_pooled_transport_stable_address() {
 // forever past the harness timeout -- is the property under test.
 fn test_vschannel_pooled_transport_concurrent_read_write_close() {
 	for round in 0 .. 3 {
-		port, mut listener := vpt_start_listener()
+		port, mut listener := unsafe { vpt_start_listener() }
 		th := spawn vpt_echo_loop(mut listener)
 		mut t := new_vschannel_pooled_transport('127.0.0.1', port, false, ['h2', 'http/1.1'],
 			h2_pooled_io_timeout, h2_pooled_write_stall_limit) or {
@@ -164,7 +164,7 @@ fn test_vschannel_pooled_transport_concurrent_read_write_close() {
 // retiring connection, and close() (which needs the same io_mu a blocked
 // reader would be holding) would deadlock.
 fn test_vschannel_pooled_transport_read_times_out() {
-	port, mut listener := vpt_start_listener()
+	port, mut listener := unsafe { vpt_start_listener() }
 	th := spawn vpt_echo_loop(mut listener)
 	mut t := new_vschannel_pooled_transport('127.0.0.1', port, false, ['h2', 'http/1.1'],
 		h2_pooled_io_timeout, h2_pooled_write_stall_limit) or {
@@ -193,7 +193,7 @@ fn test_vschannel_pooled_transport_read_times_out() {
 // V), so this relies on the OS's default buffers filling from payload size
 // alone.
 fn test_vschannel_pooled_transport_write_survives_stall_past_io_timeout() {
-	port, mut listener := vpt_start_listener()
+	port, mut listener := unsafe { vpt_start_listener() }
 	// Server: complete the handshake, then go captive -- never read again,
 	// simulating a healthy-but-slow peer that has stopped draining its
 	// receive buffer (not a dead or closed one).

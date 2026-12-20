@@ -16,7 +16,7 @@ fn unpoison_output(data voidptr, len uint) {
 	$if !native {
 		if len > 0 {
 			// The cast adds the sanitizer interface's C pointer qualifiers.
-			C.v_brotli_msan_unpoison(unsafe { &C.V_BROTLI_MSAN_DATA(data) }, len)
+			C.v_brotli_msan_unpoison(&C.V_BROTLI_MSAN_DATA(data), len)
 		}
 	}
 }
@@ -55,7 +55,7 @@ mut:
 }
 
 fn append_decompressed_chunk(chunk []u8, userdata voidptr) int {
-	mut buffer := unsafe { &DecompressedBuffer(userdata) }
+	mut buffer := &DecompressedBuffer(userdata)
 	buffer.data << chunk
 	return chunk.len
 }
@@ -254,7 +254,7 @@ pub fn decompress_with_callback(data []u8, cb DecompressCallback, userdata voidp
 		'decoder')!)
 	decoder_error_string := FNDecoderErrorString(library_symbol(dec, 'BrotliDecoderErrorString',
 		'decoder')!)
-	state := decoder_create(unsafe { nil }, unsafe { nil }, unsafe { nil })
+	state := decoder_create(nil, nil, nil)
 	if state == 0 {
 		return error('brotli: could not create decoder state')
 	}
@@ -266,11 +266,11 @@ pub fn decompress_with_callback(data []u8, cb DecompressCallback, userdata voidp
 		unsafe { chunk.free() }
 	}
 	mut available_in := uint(data.len)
-	mut next_in := unsafe { &u8(data.data) }
+	mut next_in := &u8(data.data)
 	mut delivered := 0
 	for {
 		mut available_out := uint(chunk.len)
-		mut next_out := unsafe { &u8(chunk.data) }
+		mut next_out := &u8(chunk.data)
 		mut total_out := uint(0)
 		result := decoder_stream(state, &available_in, &next_in, &available_out, &next_out,
 			&total_out)

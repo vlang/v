@@ -2,12 +2,12 @@ import os
 import v.tempname
 
 fn ierror_payload_rejection(name string, source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_payload_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_payload_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, source) or { panic(err) }
-	bin := os.join_path(root, 'v3_ierror_payload_${name}_out')
+	bin := os.join_path(root, 'v_ierror_payload_${name}_out')
 	compile := os.exec([@VEXE, src, '-b', 'c', '-nocolor', '-o', bin])
 	assert compile.exit_code != 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
@@ -15,7 +15,7 @@ fn ierror_payload_rejection(name string, source string) string {
 }
 
 fn test_ierror_payloads_are_preserved_for_typed_and_void_results() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_payload_compat_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_payload_compat_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
@@ -141,7 +141,7 @@ fn main() {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'v3_ierror_payload_compat_input')
+	bin := os.join_path(root, 'v_ierror_payload_compat_input')
 	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
@@ -264,7 +264,7 @@ fn main() {
 }
 
 fn test_imported_ierror_payload_resolution() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_payload_imports_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_payload_imports_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	errmod_dir := os.join_path(root, 'errmod')
@@ -409,7 +409,7 @@ fn main() {
 }
 
 fn test_imported_error_embeds_are_not_result_payloads() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_payload_imported_embeds_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_payload_imported_embeds_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	mod_dir := os.join_path(root, 'fake')

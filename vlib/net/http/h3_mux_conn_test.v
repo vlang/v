@@ -229,6 +229,67 @@ fn test_fail_conn_is_idempotent() {
 	assert c.conn_err == 'first'
 }
 
+// --- dispatch_h3_event: certificate failures stay non-retryable ----------
+// The QUIC CONNECTION_CLOSE wire code (RFC 9001 §4.8: 0x100 + TLS alert)
+// must still reach the peer, but a local HTTP/3 caller must not retry a
+// deterministic certificate/trust-store failure (request.v's
+// is_no_need_retry_error).
+
+fn test_h3_connection_close_local_code_classifies_only_certificate_alerts() {
+	assert h3_connection_close_local_code(0x100 + 42) == net.err_tls_certificate_invalid_code // bad_certificate
+	assert h3_connection_close_local_code(0x100 + 48) == net.err_tls_certificate_invalid_code // unknown_ca
+	assert h3_connection_close_local_code(0x100 + 40) == 0 // handshake_failure is not certificate-specific
+	assert h3_connection_close_local_code(0x0a) == 0 // H3_INTERNAL_ERROR, an application code
+	assert h3_connection_close_local_code(0x200) == 0 // outside the CRYPTO_ERROR range
+}
+
+fn test_dispatch_connection_error_bad_certificate_is_not_retryable() {
+	mut c := new_test_h3_mux_conn_no_driver()
+	mut s := new_h3_mux_stream()
+	c.streams[0] = s
+	c.dispatch_h3_event(quic.H3Event{
+		kind:       .connection_error
+		error_code: u64(0x100 + 42) // CRYPTO_ERROR + bad_certificate
+		reason:     'certificate verification failed'
+	})
+	c.wait_response(mut s, H3ClientRequest{}) or {
+		assert err.code() == net.err_tls_certificate_invalid_code, 'got ${err.code()}'
+		assert err.msg().contains('certificate verification failed')
+		return
+	}
+	assert false, 'expected the certificate close to fail the waiting request'
+}
+
+fn test_do_after_certificate_close_keeps_the_classification() {
+	mut c := new_test_h3_mux_conn_no_driver()
+	c.dispatch_h3_event(quic.H3Event{
+		kind:       .connection_error
+		error_code: u64(0x100 + 48) // CRYPTO_ERROR + unknown_ca
+		reason:     'unknown ca'
+	})
+	c.do(H3ClientRequest{ authority: 'example.com' }) or {
+		assert err.code() == net.err_tls_certificate_invalid_code, 'got ${err.code()}'
+		return
+	}
+	assert false, 'expected do() to report the certificate failure'
+}
+
+fn test_dispatch_connection_error_without_a_certificate_alert_stays_retryable() {
+	mut c := new_test_h3_mux_conn_no_driver()
+	mut s := new_h3_mux_stream()
+	c.streams[0] = s
+	c.dispatch_h3_event(quic.H3Event{
+		kind:       .connection_error
+		error_code: u64(0x100 + 40) // CRYPTO_ERROR + handshake_failure
+		reason:     'handshake failed'
+	})
+	c.wait_response(mut s, H3ClientRequest{}) or {
+		assert err.code() == h3_err_retryable_code, 'got ${err.code()}'
+		return
+	}
+	assert false, 'expected the connection error to fail the waiting request'
+}
+
 // --- real driver thread: no-hang guarantee under a dying transport -----
 
 // new_handshaking_h3_conn builds a real (never-established) QuicConn/

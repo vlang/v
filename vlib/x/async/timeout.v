@@ -20,7 +20,7 @@ pub fn with_timeout(timeout time.Duration, f JobFn) ! {
 // x.async does not kill spawned work.
 @[unsafe]
 pub fn with_timeout_context(parent context.Context, timeout time.Duration, f JobFn) ! {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 	async_ctx, cancel := new_timeout_context(parent, timeout)

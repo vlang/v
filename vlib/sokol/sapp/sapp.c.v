@@ -7,6 +7,7 @@ import sokol.memory
 // Android needs a global reference to `g_desc`
 __global g_desc C.sapp_desc
 
+// create_desc returns a gfx.Desc configured from the current sapp environment.
 pub fn create_desc() gfx.Desc {
 	return gfx.Desc{
 		environment:     glue_environment()
@@ -164,11 +165,13 @@ pub fn mouse_shown() bool {
 	return C.sapp_mouse_shown()
 }
 
+// lock_mouse locks or unlocks the mouse cursor to the window.
 @[inline]
 pub fn lock_mouse(locked bool) {
 	C.sapp_lock_mouse(locked)
 }
 
+// mouse_locked reports whether the mouse cursor is currently locked.
 @[inline]
 pub fn mouse_locked() bool {
 	return C.sapp_mouse_locked()
@@ -274,7 +277,7 @@ pub fn ios_get_window() voidptr {
 // Win32: get the HWND window handle
 @[inline]
 pub fn win32_get_hwnd() voidptr {
-	return voidptr(C.sapp_win32_get_hwnd())
+	return C.v_sapp_win32_get_hwnd()
 }
 
 // GL: get framebuffer object
@@ -313,11 +316,13 @@ pub fn is_fullscreen() bool {
 	return C.sapp_is_fullscreen()
 }
 
+// get_num_dropped_files returns how many files were dropped onto the window.
 @[inline]
 pub fn get_num_dropped_files() int {
 	return C.sapp_get_num_dropped_files()
 }
 
+// get_dropped_file_path returns the path of a file dropped onto the window.
 @[inline]
 pub fn get_dropped_file_path(index int) string {
 	unsafe {

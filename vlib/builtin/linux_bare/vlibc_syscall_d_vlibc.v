@@ -12,6 +12,9 @@ $if !i386 {
 	$if arm64 {
 		const vlibc_sys_nr_openat = u64(56)
 		const vlibc_sys_nr_close = u64(57)
+		const vlibc_sys_nr_fchmodat = u64(53)
+		const vlibc_sys_nr_readlinkat = u64(78)
+		const vlibc_sys_nr_symlinkat = u64(36)
 		const vlibc_sys_nr_lseek = u64(62)
 		const vlibc_sys_nr_statx = u64(291)
 		const vlibc_sys_nr_getcwd = u64(17)
@@ -28,12 +31,13 @@ $if !i386 {
 		const vlibc_sys_nr_gettid = u64(178)
 		const vlibc_sys_nr_getuid = u64(174)
 		const vlibc_sys_nr_geteuid = u64(175)
+		const vlibc_sys_nr_getgid = u64(176)
+		const vlibc_sys_nr_getegid = u64(177)
 		const vlibc_sys_nr_kill = u64(129)
 		const vlibc_sys_nr_tgkill = u64(131)
 		const vlibc_sys_nr_rt_sigaction = u64(134)
 		const vlibc_sys_nr_rt_sigprocmask = u64(135)
 		const vlibc_sys_nr_sigaltstack = u64(132)
-		const vlibc_sys_nr_futex = u64(98)
 		const vlibc_sys_nr_set_tid_address = u64(96)
 		const vlibc_sys_nr_clone = u64(220)
 		const vlibc_sys_nr_exit = u64(93)
@@ -68,6 +72,9 @@ $if !i386 {
 	} $else {
 		const vlibc_sys_nr_openat = u64(257)
 		const vlibc_sys_nr_close = u64(3)
+		const vlibc_sys_nr_fchmodat = u64(268)
+		const vlibc_sys_nr_readlink = u64(89)
+		const vlibc_sys_nr_symlinkat = u64(266)
 		const vlibc_sys_nr_lseek = u64(8)
 		const vlibc_sys_nr_statx = u64(332)
 		const vlibc_sys_nr_getcwd = u64(79)
@@ -84,12 +91,13 @@ $if !i386 {
 		const vlibc_sys_nr_gettid = u64(186)
 		const vlibc_sys_nr_getuid = u64(102)
 		const vlibc_sys_nr_geteuid = u64(107)
+		const vlibc_sys_nr_getgid = u64(104)
+		const vlibc_sys_nr_getegid = u64(108)
 		const vlibc_sys_nr_kill = u64(62)
 		const vlibc_sys_nr_tgkill = u64(234)
 		const vlibc_sys_nr_rt_sigaction = u64(13)
 		const vlibc_sys_nr_rt_sigprocmask = u64(14)
 		const vlibc_sys_nr_sigaltstack = u64(131)
-		const vlibc_sys_nr_futex = u64(202)
 		const vlibc_sys_nr_set_tid_address = u64(218)
 		const vlibc_sys_nr_clone = u64(56)
 		const vlibc_sys_nr_exit = u64(60)
@@ -273,6 +281,16 @@ $if !i386 {
 		return i64(sys_call0(vlibc_sys_nr_geteuid))
 	}
 
+	// vlibc_sys_getgid returns the real group ID.
+	pub fn vlibc_sys_getgid() i64 {
+		return i64(sys_call0(vlibc_sys_nr_getgid))
+	}
+
+	// vlibc_sys_getegid returns the effective group ID.
+	pub fn vlibc_sys_getegid() i64 {
+		return i64(sys_call0(vlibc_sys_nr_getegid))
+	}
+
 	// vlibc_sys_kill sends a signal to a process or process group.
 	pub fn vlibc_sys_kill(pid i64, sig int) VlibcErrno {
 		rc := sys_call2(vlibc_sys_nr_kill, u64(pid), u64(sig))
@@ -293,7 +311,7 @@ $if !i386 {
 
 	// vlibc_sys_futex performs a native futex operation and returns the raw result.
 	pub fn vlibc_sys_futex(uaddr voidptr, op int, val u32, timeout voidptr, uaddr2 voidptr, val3 u32) i64 {
-		return i64(sys_call6(vlibc_sys_nr_futex, u64(uaddr), u64(op), u64(val), u64(timeout), u64(uaddr2), u64(val3)))
+		return bf_futex_raw(uaddr, op, val, timeout, uaddr2, val3)
 	}
 
 	// vlibc_sys_set_tid_address sets the address the kernel clears when the calling thread exits.
@@ -312,7 +330,7 @@ $if !i386 {
 		}
 	}
 
-	// vlibc_sys_exit terminates the calling process with the given exit code.
+	// vlibc_sys_exit terminates only the calling thread with the given exit code.
 	pub fn vlibc_sys_exit(code int) {
 		sys_call1(vlibc_sys_nr_exit, u64(code))
 		for {}

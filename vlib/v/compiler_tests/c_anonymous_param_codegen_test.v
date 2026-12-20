@@ -3,10 +3,10 @@ import v.tempname
 
 @[unsafe]
 fn test_c_anonymous_params_keep_pointer_call_shape() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_anon_param_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_anon_param_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_c_anon_param.v')
+	src := os.join_path(root, 'v_c_anon_param.v')
 	os.write_file(src, 'module main
 
 @[typedef]
@@ -80,7 +80,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	c_path := os.join_path(root, 'v3_c_anon_param.c')
+	c_path := os.join_path(root, 'v_c_anon_param.c')
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', c_path])
 	assert compile.exit_code == 0, compile.output
 	generated := os.read_file(c_path) or { panic(err) }

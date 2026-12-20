@@ -90,6 +90,8 @@ pub fn get_cursor_position() !Coord {
 // set_terminal_title changes the terminal title.
 pub fn set_terminal_title(title string) bool {
 	wide_title := title.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wide_title) } }
 	return C.SetConsoleTitle(wide_title)
 }
 

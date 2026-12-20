@@ -27,11 +27,11 @@ fn test_runq_put_slow_accepts_wrapped_counters() {
 		gsched.mu.release()
 	}
 	for i in 0 .. local_queue_size / 2 {
-		gp := gsched.runq.pop()
+		gp := unsafe { gsched.runq.pop() }
 		assert gp != unsafe { nil }
 		assert gp.id == u64(i)
 	}
-	gp := gsched.runq.pop()
+	gp := unsafe { gsched.runq.pop() }
 	assert gp == extra
 	assert gsched.runq.empty()
 }

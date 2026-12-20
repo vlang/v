@@ -3,6 +3,27 @@ module workers
 import os
 import time
 
+fn test_pool_size_limit_is_process_local_and_only_lowers_future_pool_sizes() {
+	legacy_env_name := 'V3_INTERNAL_POOL_SIZE_LIMIT'
+	old_value := os.getenv_opt(legacy_env_name)
+	old_limit := v_pool_size_limit
+	defer {
+		v_pool_size_limit = old_limit
+		if value := old_value {
+			os.setenv(legacy_env_name, value, true)
+		} else {
+			os.unsetenv(legacy_env_name)
+		}
+	}
+	os.setenv(legacy_env_name, 'caller-value', true)
+	limit_pool_size(2)
+	limit_pool_size(4)
+	assert os.getenv(legacy_env_name) == 'caller-value'
+	mut pool := new(5)
+	assert pool.stats().launch_attempts == 2
+	pool.close()
+}
+
 struct PoolTestArg {
 mut:
 	value int
@@ -312,8 +333,8 @@ fn test_batches_in_disposable_scopes_outlive_their_completion_pushes() {
 }
 
 fn open_pool_is_registered(pool &Pool) bool {
-	for i in 0 .. v3_open_pools_len {
-		if v3_open_pools[i] == voidptr(pool) {
+	for i in 0 .. v_open_pools_len {
+		if v_open_pools[i] == voidptr(pool) {
 			return true
 		}
 	}

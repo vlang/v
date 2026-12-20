@@ -10,6 +10,42 @@ import term.termios
 
 #include <signal.h>
 
+fn C.raise(sig i32) i32
+fn C._exit(status i32)
+
+$if macos {
+	fn C.sigemptyset(set &u32)
+	fn C.sigaddset(set &u32, signum i32) i32
+	fn C.sigprocmask(how i32, set &u32, oldset &u32) i32
+} $else {
+	@[typedef]
+	pub struct C.sigset_t {}
+
+	fn C.sigemptyset(set &C.sigset_t)
+	fn C.sigaddset(set &C.sigset_t, signum i32) i32
+	fn C.sigprocmask(how i32, set &C.sigset_t, oldset &C.sigset_t) i32
+}
+
+fn set_signal_mask(how i32, sig i32) {
+	$if macos {
+		mut mask := u32(0)
+		// `mask` is a stack-local sigset_t; `how` updates only `sig` on this thread.
+		unsafe {
+			C.sigemptyset(&mask)
+			C.sigaddset(&mask, sig)
+			C.sigprocmask(how, &mask, nil)
+		}
+	} $else {
+		mut mask := C.sigset_t{}
+		// `mask` is a stack-local sigset_t; `how` updates only `sig` on this thread.
+		unsafe {
+			C.sigemptyset(&mask)
+			C.sigaddset(&mask, sig)
+			C.sigprocmask(how, &mask, nil)
+		}
+	}
+}
+
 pub struct C.winsize {
 	ws_row u16
 	ws_col u16
@@ -144,12 +180,31 @@ fn (mut ctx Context) termios_setup() ! {
 		}
 	}) or {}
 	for code in ctx.cfg.reset {
-		os.signal_opt(code, fn (_ os.Signal) {
+		os.signal_opt(code, fn (sig os.Signal) {
+			sig_num := i32(sig)
+			// Block SIGTTOU before restoring terminal attributes so a backgrounded
+			// process calling `tcsetattr()` does not suspend mid-cleanup.
+			set_signal_mask(C.SIG_BLOCK, C.SIGTTOU)
 			mut c := ctx_ptr
 			if unsafe { c != 0 } {
 				c.cleanup()
 			}
-			exit(0)
+			restore_terminal_state()
+			// Stop-default signals would suspend instead of terminating if re-raised
+			// under SIG_DFL (and SIGCONT would re-enter termios_setup before `_exit`),
+			// so exit immediately with `128 + sig`. Use native C constants so BSD
+			// signal numbers match even where `os.Signal` uses Linux numbering.
+			if sig_num == i32(C.SIGTSTP) || sig_num == i32(C.SIGTTIN) || sig_num == i32(C.SIGTTOU) {
+				C._exit(128 + sig_num)
+			}
+			// Restore default disposition and unblock `sig` so `raise()` ends the process
+			// synchronously by that signal (skipping `at_exit` and avoiding UB on returning
+			// from fault handlers). If a custom reset signal defaults to Ignore (e.g. SIGURG),
+			// `_exit` ensures the paused app exits instead of hanging.
+			unsafe { C.signal(sig_num, C.SIG_DFL) }
+			set_signal_mask(C.SIG_UNBLOCK, sig_num)
+			C.raise(sig_num)
+			C._exit(128 + sig_num)
 		}) or {}
 	}
 

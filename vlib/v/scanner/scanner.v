@@ -28,11 +28,16 @@ pub struct Scanner {
 	pref               &pref.Preferences
 	mode               Mode
 	skip_interpolation bool
+	scan_lifetimes     bool
 mut:
 	file           &token.File = unsafe { nil }
 	insert_semi    bool
 	after_dot      bool
 	lifetime_probe bool
+	// -1 while reading a type header, 1 at member level, deeper in nested expressions.
+	member_depth       int
+	member_group_depth int // parentheses and brackets inside a type body
+	member_boundary    int // opening brace or last top-level member semicolon
 pub mut:
 	src                 string
 	offset              int
@@ -71,6 +76,7 @@ pub fn new_scanner(prefs &pref.Preferences, mode Mode) Scanner {
 			pref:               prefs
 			mode:               mode
 			skip_interpolation: mode.has(.skip_interpolation)
+			scan_lifetimes:     !isnil(prefs) && (prefs.is_fmt || 'ownership' in prefs.user_defines)
 		}
 	}
 }
@@ -85,6 +91,9 @@ pub fn (mut s Scanner) skip_block_to(offset int) {
 	s.lit = ''
 	s.insert_semi = true
 	s.after_dot = false
+	s.member_depth = 0
+	s.member_group_depth = 0
+	s.member_boundary = 0
 }
 
 // init resets the scanner for src, ignoring a leading UTF-8 byte order mark.
@@ -96,6 +105,9 @@ pub fn (mut s Scanner) init(file &token.File, src string) {
 	s.insert_semi = false
 	s.after_dot = false
 	s.lifetime_probe = false
+	s.member_depth = 0
+	s.member_group_depth = 0
+	s.member_boundary = 0
 	s.in_str_incomplete = false
 	s.in_str_inter = false
 	s.in_str_inter_format = false
@@ -404,6 +416,8 @@ pub fn (mut s Scanner) scan() token.Token {
 	preserve_insert_semi := s.insert_semi
 	s.insert_semi = false
 	if c == `\n` {
+		// A continuation inside () or [] is not the start of another member.
+		if s.member_depth == 1 && s.member_group_depth == 0 { s.member_boundary = s.pos }
 		s.lit = ''
 		return .semicolon
 	} else if c == `/` {
@@ -434,6 +448,7 @@ pub fn (mut s Scanner) scan() token.Token {
 	} else if (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || c == `_` || c == `@` {
 		s.offset++
 		if c == `@` && s.peek_byte(0) == `[` {
+			if s.member_depth > 0 { s.member_group_depth++ }
 			s.offset++
 			return .attribute
 		}
@@ -496,14 +511,20 @@ pub fn (mut s Scanner) scan() token.Token {
 			&& token.Token.from_string_tinyv(s.lit[1..]).is_keyword() {
 			s.lit = s.lit[1..]
 		}
+		if s.scan_lifetimes && !s.lifetime_probe && s.member_depth == 0 && !follows_dot
+			&& tok in [.key_struct, .key_union, .key_interface]
+			&& s.lifetime_name_starts(s.lifetime_after(s.offset)) {
+			s.member_depth = -1
+		}
+		// `module` and `type` end a line only as identifiers (`owner := module`).
 		if tok in [.key_break, .key_continue, .key_nil, .key_none, .key_return, .key_false, .key_true,
-			.name]
+			.name, .key_module, .key_type]
 			|| (follows_dot && tok.is_keyword()) {
 			s.insert_semi = true
 		}
 		return tok
 	} else if c == `'` || c == `"` {
-		if c == `'` && !s.lifetime_probe {
+		if c == `'` && s.scan_lifetimes && !s.lifetime_probe {
 			if end := s.lifetime_name_end() {
 				s.offset = end
 				s.lit = s.source_lit(s.pos, end)
@@ -707,6 +728,7 @@ pub fn (mut s Scanner) scan() token.Token {
 		}
 		`#` {
 			if s.peek_byte(0) == `[` {
+				if s.member_depth > 0 { s.member_group_depth++ }
 				s.offset++
 				// gated index `a#[..]`; the parser reads the marker from lit
 				s.lit = '#'
@@ -736,12 +758,23 @@ pub fn (mut s Scanner) scan() token.Token {
 			return .dollar
 		}
 		`{` {
+			if s.member_depth < 0 {
+				s.member_depth = 1
+				s.member_group_depth = 0
+				s.member_boundary = s.pos
+			} else if s.member_depth > 0 {
+				s.member_depth++
+			}
 			if s.in_str_inter {
 				s.str_inter_cbr_depth++
 			}
 			return .lcbr
 		}
 		`}` {
+			if s.member_depth > 0 {
+				s.member_depth--
+				if s.member_depth == 0 { s.member_group_depth = 0 }
+			}
 			if s.in_str_inter {
 				s.str_inter_cbr_depth--
 				if s.str_inter_cbr_depth == 0 {
@@ -754,21 +787,26 @@ pub fn (mut s Scanner) scan() token.Token {
 			return .rcbr
 		}
 		`(` {
+			if s.member_depth > 0 { s.member_group_depth++ }
 			return .lpar
 		}
 		`)` {
+			if s.member_group_depth > 0 { s.member_group_depth-- }
 			s.insert_semi = true
 			return .rpar
 		}
 		`[` {
+			if s.member_depth > 0 { s.member_group_depth++ }
 			s.lit = ''
 			return .lsbr
 		}
 		`]` {
+			if s.member_group_depth > 0 { s.member_group_depth-- }
 			s.insert_semi = true
 			return .rsbr
 		}
 		`;` {
+			if s.member_depth == 1 && s.member_group_depth == 0 { s.member_boundary = s.pos }
 			return .semicolon
 		}
 		`?` {
@@ -808,7 +846,7 @@ fn (s &Scanner) lifetime_name_end() ?int {
 		`(`])
 		&& (src[left] == `&` || mut_parameter)
 	if !generic && !reference { return none }
-	if (generic && s.lifetime_declaration_generic(opening))
+	if (generic && s.lifetime_declaration(opening, false))
 		|| (reference && (mut_parameter || s.lifetime_reference_type(left))) {
 		return end
 	}
@@ -941,7 +979,58 @@ fn (s &Scanner) lifetime_generic_opening(left int) int {
 	return -1
 }
 
-fn (s &Scanner) lifetime_declaration_generic(opening int) bool {
+// lifetime_member recognizes a field or method name after a member boundary,
+// including inline access modifiers, attributes and grouped names. A comma or
+// named argument in a call does not start a member declaration.
+fn (s &Scanner) lifetime_member(name_start int) bool {
+	// A leading infix operator can continue the previous line's initializer.
+	if s.member_depth != 1 || name_start <= s.member_boundary { return false }
+	if s.lifetime_before(name_start) <= s.member_boundary { return true }
+	// Reuse the lexer for the prefix so comments and attribute literals cannot
+	// masquerade as commas, modifiers or closing brackets.
+	mut look := new_scanner(s.pref, .skip_interpolation)
+	look.init(s.file, s.src)
+	look.offset = s.member_boundary + 1
+	look.lifetime_probe = true
+	mut tok := look.scan()
+	for look.pos < name_start {
+		if tok == .attribute {
+			mut depth := 1
+			for depth > 0 {
+				tok = look.scan()
+				if tok == .eof || look.pos >= name_start { return false }
+				if tok in [.attribute, .lsbr] {
+					depth++
+				} else if tok == .rsbr {
+					depth--
+				}
+			}
+			tok = look.scan()
+			continue
+		}
+		if tok !in [.key_pub, .key_mut, .key_volatile, .key_global, .key_module] { break }
+		// Keywords can also be field names, for example `mut, y int`.
+		mut next := look
+		if next.scan() == .comma { break }
+		was_pub := tok == .key_pub
+		tok = look.scan()
+		if was_pub && tok == .name && look.lit == 'module_mut' {
+			tok = look.scan()
+		}
+		if tok == .colon {
+			tok = look.scan()
+		}
+	}
+	// Only a comma-separated list of names can precede the candidate.
+	for tok == .name || tok.is_keyword() {
+		if look.pos == name_start { return look.diagnostics.len == 0 }
+		if look.pos > name_start || look.scan() != .comma { return false }
+		tok = look.scan()
+	}
+	return false
+}
+
+fn (s &Scanner) lifetime_declaration(opening int, parameters bool) bool {
 	mut i := s.lifetime_before(opening)
 	for i >= 0 {
 		name, start := s.lifetime_word_before(i)
@@ -952,21 +1041,18 @@ fn (s &Scanner) lifetime_declaration_generic(opening int) bool {
 			continue
 		}
 		word, _ := s.lifetime_word_before(i)
+		if s.lifetime_member(start) { return true }
+		// Outside a type body a bare name from the previous statement cannot declare a function.
+		if parameters && i >= 0 && s.src[i] != `)` {
+			return word == 'fn'
+		}
 		if word in ['fn', 'struct', 'interface', 'type', 'union']
 			|| s.lifetime_reference_type(start) {
 			return true
 		}
 		if i >= 0 && s.src[i] in [`[`, `,`] {
 			outer := s.lifetime_generic_opening(i)
-			return outer >= 0 && outer < opening && s.lifetime_declaration_generic(outer)
-		}
-		// The first interface member follows its declaration's opening brace.
-		if i >= 0 && s.src[i] == `{` {
-			header := s.lifetime_before(i)
-			name_before, name_start := s.lifetime_word_before(header)
-			before := s.lifetime_before(name_start)
-			decl, _ := s.lifetime_word_before(before)
-			return name_before == 'interface' || decl == 'interface'
+			return outer >= 0 && outer < opening && s.lifetime_declaration(outer, false)
 		}
 		return false
 	}
@@ -993,6 +1079,11 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 					depth--
 				}
 				prev = s.lifetime_before(prev)
+			}
+			// Include the map prefix when walking back from a value type.
+			if prev >= 0 {
+				prefix, start := s.lifetime_word_before(prev)
+				if prefix == 'map' { prev = s.lifetime_before(start) }
 			}
 			continue
 		}
@@ -1031,27 +1122,29 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 			opening = s.lifetime_before(opening)
 		}
 		if opening < 0 { return false }
-		mut owner := s.lifetime_before(opening)
-		if owner >= 0 && s.src[owner] == `]` {
-			depth = 1
-			owner = s.lifetime_before(owner)
-			for owner >= 0 {
-				if s.src[owner] == `]` {
-					depth++
-				} else if s.src[owner] == `[` {
-					depth--
-				}
-				if depth == 0 { break }
-				owner = s.lifetime_before(owner)
-			}
-			return owner >= 0 && s.lifetime_declaration_generic(owner)
-		}
-		word, _ := s.lifetime_word_before(owner)
-		return word == 'fn' || s.lifetime_declaration_generic(opening)
+		return s.lifetime_parameter_list(opening)
 	}
-	name, _ := s.lifetime_word_before(prev)
-	if name.len > 0 && token.Token.from_string_tinyv(name) == .name { return true }
-	if s.src[prev] !in [`(`, `,`] { return false }
+	name, start := s.lifetime_word_before(prev)
+	if name.len > 0 && token.Token.from_string_tinyv(name) == .name {
+		// In `p && 'a ...`, p may also be the left operand of logical AND.
+		// Give declared fields and parameters priority over a possible string.
+		if s.src[left] != `&` || left == 0 || s.src[left - 1] != `&` { return true }
+		if s.member_group_depth == 0 && s.lifetime_member(start) { return true }
+		// Parameter modifiers precede the name. Newlines can separate parameters too.
+		mut param_start := start
+		prev = s.lifetime_before(param_start)
+		for prev >= 0 {
+			modifier, modifier_start := s.lifetime_word_before(prev)
+			if modifier !in ['mut', 'shared', 'atomic'] { break }
+			param_start = modifier_start
+			prev = s.lifetime_before(param_start)
+		}
+		if prev < 0 || (s.src[prev] !in [`(`, `,`] && !s.src[prev + 1..param_start].contains('\n')) {
+			return false
+		}
+	} else if prev < 0 || s.src[prev] !in [`(`, `,`] {
+		return false
+	}
 	// C declarations and function types may have unnamed parameters.
 	mut depth := 0
 	for prev >= 0 {
@@ -1060,9 +1153,7 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 			depth++
 		} else if c == `(` {
 			if depth == 0 {
-				before := s.lifetime_before(prev)
-				word, _ := s.lifetime_word_before(before)
-				return word == 'fn' || s.lifetime_declaration_generic(prev)
+				return s.lifetime_parameter_list(prev)
 			}
 			depth--
 		} else if depth == 0 && c in [`{`, `}`, `;`] {
@@ -1071,6 +1162,26 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 		prev = s.lifetime_before(prev)
 	}
 	return false
+}
+
+fn (s &Scanner) lifetime_parameter_list(opening int) bool {
+	mut owner := s.lifetime_before(opening)
+	if owner >= 0 && s.src[owner] == `]` {
+		mut depth := 1
+		owner = s.lifetime_before(owner)
+		for owner >= 0 {
+			if s.src[owner] == `]` {
+				depth++
+			} else if s.src[owner] == `[` {
+				depth--
+			}
+			if depth == 0 { break }
+			owner = s.lifetime_before(owner)
+		}
+		return owner >= 0 && s.lifetime_declaration(owner, true)
+	}
+	word, _ := s.lifetime_word_before(owner)
+	return word == 'fn' || s.lifetime_declaration(opening, true)
 }
 
 fn (s &Scanner) lifetime_after_mut_parameter(left int) bool {

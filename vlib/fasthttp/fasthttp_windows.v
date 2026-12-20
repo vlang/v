@@ -36,7 +36,7 @@ mut:
 	closing        &stdatomic.AtomicVal[bool] = stdatomic.new_atomic(false)
 	// The registry keeps the connection reachable, and this pointer keeps the one
 	// outstanding kernel-owned operation reachable until IOCP completes it.
-	pending_op  &stdatomic.AtomicVal[voidptr] = stdatomic.new_atomic(voidptr(unsafe { nil }))
+	pending_op  &stdatomic.AtomicVal[voidptr] = stdatomic.new_atomic(voidptr(nil))
 	file_handle voidptr
 	has_file    bool
 	file_len    i64
@@ -75,9 +75,9 @@ mut:
 	iocp            voidptr
 	threads         []thread                       = []thread{len: iocp_thread_count, cap: iocp_thread_count}
 	registry        &IocpConnRegistry              = &IocpConnRegistry{}
-	request_handler fn (HttpRequest) !HttpResponse = unsafe { nil }
-	append_handler  AppendHandler                  = unsafe { nil }
-	make_state      fn () voidptr                  = unsafe { nil }
+	request_handler fn (HttpRequest) !HttpResponse = nil
+	append_handler  AppendHandler                  = nil
+	make_state      fn () voidptr                  = nil
 	running         &stdatomic.AtomicVal[bool]     = stdatomic.new_atomic(false)
 	shutting_down   &stdatomic.AtomicVal[bool]     = stdatomic.new_atomic(false)
 	stopped         &stdatomic.AtomicVal[bool]     = stdatomic.new_atomic(true)
@@ -93,8 +93,8 @@ pub fn new_server(config ServerConfig) !&Server {
 	if config.max_request_body_size < 0 {
 		return error('max_request_body_size must not be negative')
 	}
-	has_handler := config.handler != unsafe { nil }
-	has_append := config.append_handler != unsafe { nil }
+	has_handler := config.handler != nil
+	has_append := config.append_handler != nil
 	if !has_handler && !has_append {
 		return error('a handler is required: set exactly one of `handler` or `append_handler`')
 	}
@@ -120,9 +120,8 @@ pub fn new_server(config ServerConfig) !&Server {
 			mutex: sync.new_mutex()
 		}
 	}
-	unsafe {
-		server.threads.flags.set(.noslices | .noshrink | .nogrow)
-	}
+	server.threads.flags.set(.noslices | .noshrink | .nogrow)
+
 	return server
 }
 
@@ -144,10 +143,10 @@ fn get_transmit_file_fn(fd C.SOCKET) ?IocpTransmitFileFn {
 		Data3: 0x11cf
 		Data4: [u8(0x95), 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92]!
 	}
-	mut transmit_file := voidptr(unsafe { nil })
+	mut transmit_file := voidptr(nil)
 	mut bytes_returned := C.DWORD(0)
-	rc := C.WSAIoctl(fd, C.SIO_GET_EXTENSION_FUNCTION_POINTER, voidptr(&transmit_file_guid), C.DWORD(sizeof(C.GUID)), voidptr(&transmit_file), C.DWORD(sizeof(voidptr)), &bytes_returned, unsafe { nil }, unsafe { nil })
-	if rc == C.SOCKET_ERROR || transmit_file == unsafe { nil } {
+	rc := C.WSAIoctl(fd, C.SIO_GET_EXTENSION_FUNCTION_POINTER, voidptr(&transmit_file_guid), C.DWORD(sizeof(C.GUID)), voidptr(&transmit_file), C.DWORD(sizeof(voidptr)), &bytes_returned, nil, nil)
+	if rc == C.SOCKET_ERROR || transmit_file == nil {
 		return none
 	}
 	return IocpTransmitFileFn(transmit_file)
@@ -163,16 +162,13 @@ fn create_server_socket(server &Server) !C.SOCKET {
 	// family, and a configured host may resolve to a different family than
 	// server.family (e.g. an IPv4 host with the default family: .ip6).
 	addr := resolve_bind_addr(server.host, server.family, server.port)!
-	server_fd := C.WSASocketW(i32(addr.family()), i32(net.SocketType.tcp), 0, unsafe { nil }, 0, u32(C.WSA_FLAG_OVERLAPPED))
+	server_fd := C.WSASocketW(i32(addr.family()), i32(net.SocketType.tcp), 0, nil, 0, u32(C.WSA_FLAG_OVERLAPPED))
 	if server_fd == iocp_invalid_socket {
 		return error(wsa_error_message('WSASocketW'))
 	}
 
-	opt := 1
-	if C.v_fasthttp_setsockopt(server_fd, C.SOL_SOCKET, C.SO_REUSEADDR, voidptr(&opt), sizeof(opt)) < 0 {
-		close_socket(server_fd)
-		return error(wsa_error_message('setsockopt SO_REUSEADDR'))
-	}
+	// No SO_REUSEADDR: on Windows it lets a second server bind a port that is
+	// already listening, and Windows rebinds recently used addresses without it.
 	if addr.family() == .ip6 {
 		ipv6_only := 0
 		C.v_fasthttp_setsockopt(server_fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, voidptr(&ipv6_only), sizeof(ipv6_only))
@@ -191,7 +187,7 @@ fn create_server_socket(server &Server) !C.SOCKET {
 
 @[unsafe]
 fn associate_socket_with_iocp(iocp voidptr, fd C.SOCKET) bool {
-	return C.CreateIoCompletionPort(socket_handle(fd), iocp, C.ULONG_PTR(fd), 0) != unsafe { nil }
+	return C.CreateIoCompletionPort(socket_handle(fd), iocp, C.ULONG_PTR(fd), 0) != nil
 }
 
 fn (mut conn IocpConn) mark_closing() bool {
@@ -207,7 +203,7 @@ fn (conn &IocpConn) is_closing() bool {
 @[unsafe]
 fn (mut conn IocpConn) register_op(op &IocpOperation) {
 	mut pending_op := conn.pending_op
-	if !pending_op.compare_and_swap(voidptr(unsafe { nil }), voidptr(op)) {
+	if !pending_op.compare_and_swap(voidptr(nil), voidptr(op)) {
 		panic('fasthttp: attempted to post concurrent operations on one IOCP connection')
 	}
 }
@@ -215,7 +211,7 @@ fn (mut conn IocpConn) register_op(op &IocpOperation) {
 @[unsafe]
 fn (mut conn IocpConn) unregister_op(op &IocpOperation) {
 	mut pending_op := conn.pending_op
-	if !pending_op.compare_and_swap(voidptr(op), voidptr(unsafe { nil })) {
+	if !pending_op.compare_and_swap(voidptr(op), voidptr(nil)) {
 		panic('fasthttp: pending IOCP operation changed before submission failed')
 	}
 }
@@ -224,7 +220,7 @@ fn (mut conn IocpConn) unregister_op(op &IocpOperation) {
 fn (mut conn IocpConn) take_op(overlapped &C.OVERLAPPED) bool {
 	mut pending_op := conn.pending_op
 	raw_op := voidptr(overlapped)
-	return pending_op.compare_and_swap(raw_op, voidptr(unsafe { nil }))
+	return pending_op.compare_and_swap(raw_op, voidptr(nil))
 }
 
 fn close_conn_socket(fd C.SOCKET) {
@@ -303,7 +299,7 @@ fn (mut registry IocpConnRegistry) sweep_timed_out_io(timeout_ns u64) {
 fn (mut conn IocpConn) close_response_file() {
 	if conn.has_file {
 		C.CloseHandle(conn.file_handle)
-		conn.file_handle = unsafe { nil }
+		conn.file_handle = nil
 		conn.has_file = false
 		conn.file_len = 0
 		conn.file_pos = 0
@@ -315,8 +311,10 @@ fn (mut conn IocpConn) open_response_file(path string) bool {
 	conn.close_response_file()
 	st := os.stat(path) or { return false }
 	path_wide := path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(path_wide) } }
 	handle := C.CreateFileW(path_wide, C.GENERIC_READ, C.FILE_SHARE_READ, 0, C.OPEN_EXISTING, C.FILE_ATTRIBUTE_NORMAL, 0)
-	if handle == C.INVALID_HANDLE_VALUE || handle == unsafe { nil } {
+	if handle == C.INVALID_HANDLE_VALUE || handle == nil {
 		return false
 	}
 	conn.file_handle = handle
@@ -337,11 +335,11 @@ fn (mut op IocpOperation) free() {
 @[unsafe]
 fn (mut conn IocpConn) free_request_arena() {
 	$if prealloc {
-		if conn.request_arena != unsafe { nil } {
+		if conn.request_arena != nil {
 			unsafe { prealloc_scope_free_after(conn.request_arena) }
 		}
 	}
-	conn.request_arena = unsafe { nil }
+	conn.request_arena = nil
 }
 
 fn (mut conn IocpConn) end_active_request() {
@@ -364,27 +362,27 @@ fn free_conn_storage(mut conn IocpConn) {
 		unsafe { conn.request_buf.free() }
 		conn.request_buf = []u8{}
 	}
-	if conn.closing != unsafe { nil } {
+	if conn.closing != nil {
 		unsafe { free(conn.closing) }
 		conn.closing = unsafe { nil }
 	}
-	if conn.pending_op != unsafe { nil } {
+	if conn.pending_op != nil {
 		mut pending_op := conn.pending_op
-		if pending_op.load() != unsafe { nil } {
+		if pending_op.load() != nil {
 			panic('fasthttp: freeing an IOCP connection with a pending operation')
 		}
 		unsafe { free(conn.pending_op) }
 		conn.pending_op = unsafe { nil }
 	}
-	if conn.read_start != unsafe { nil } {
+	if conn.read_start != nil {
 		unsafe { free(conn.read_start) }
 		conn.read_start = unsafe { nil }
 	}
-	if conn.write_start != unsafe { nil } {
+	if conn.write_start != nil {
 		unsafe { free(conn.write_start) }
 		conn.write_start = unsafe { nil }
 	}
-	if conn.request_active != unsafe { nil } {
+	if conn.request_active != nil {
 		unsafe { free(conn.request_active) }
 		conn.request_active = unsafe { nil }
 	}
@@ -436,7 +434,7 @@ fn post_recv(mut conn IocpConn) bool {
 	mut flags := C.DWORD(0)
 	mut bytes_read := C.DWORD(0)
 	conn.register_op(op)
-	ret := C.WSARecv(conn.fd, &op.wsabuf, 1, &bytes_read, &flags, &op.overlapped, unsafe { nil })
+	ret := C.WSARecv(conn.fd, &op.wsabuf, 1, &bytes_read, &flags, &op.overlapped, nil)
 	if ret == C.SOCKET_ERROR {
 		code := C.WSAGetLastError()
 		if code != C.WSA_IO_PENDING {
@@ -457,12 +455,12 @@ fn post_write_op(mut op IocpOperation) bool {
 	remaining := op.buf.len - op.pos
 	op.wsabuf = C.WSABUF{
 		len: u32(remaining)
-		buf: unsafe { &char(&op.buf[op.pos]) }
+		buf: &char(&op.buf[op.pos])
 	}
 	mut bytes_sent := C.DWORD(0)
 	op.conn.write_start.store(time.sys_mono_now())
 	op.conn.register_op(op)
-	ret := C.WSASend(op.conn.fd, &op.wsabuf, 1, &bytes_sent, 0, &op.overlapped, unsafe { nil })
+	ret := C.WSASend(op.conn.fd, &op.wsabuf, 1, &bytes_sent, 0, &op.overlapped, nil)
 	if ret == C.SOCKET_ERROR {
 		code := C.WSAGetLastError()
 		if code != C.WSA_IO_PENDING {
@@ -499,7 +497,7 @@ fn post_transmit_file(mut conn IocpConn) bool {
 		return false
 	}
 	conn.register_op(op)
-	ret := transmit_file(conn.fd, conn.file_handle, C.DWORD(chunk_size), 0, &op.overlapped, unsafe { nil }, 0)
+	ret := transmit_file(conn.fd, conn.file_handle, C.DWORD(chunk_size), 0, &op.overlapped, nil, 0)
 	if ret == 0 {
 		code := C.WSAGetLastError()
 		if code != C.WSA_IO_PENDING {
@@ -576,8 +574,8 @@ fn process_request(mut conn IocpConn, frame_total int, worker_state voidptr) {
 	conn.request_len = frame_total
 	// The append handler manages its own -prealloc scope; only the legacy path
 	// uses the reactor arena.
-	using_append := conn.server.append_handler != unsafe { nil }
-	mut request_arena := voidptr(unsafe { nil })
+	using_append := conn.server.append_handler != nil
+	mut request_arena := voidptr(nil)
 	$if prealloc {
 		if !using_append {
 			request_arena = unsafe { prealloc_scope_begin() }
@@ -773,8 +771,8 @@ fn run_iocp_housekeeping(server &Server) bool {
 
 @[unsafe]
 fn process_iocp_events(server &Server) {
-	mut worker_state := voidptr(unsafe { nil })
-	if server.make_state != unsafe { nil } {
+	mut worker_state := voidptr(nil)
+	if server.make_state != nil {
 		worker_state = server.make_state()
 	}
 	for {
@@ -785,7 +783,7 @@ fn process_iocp_events(server &Server) {
 		mut completion_key := C.ULONG_PTR(0)
 		mut overlapped := &C.OVERLAPPED(unsafe { nil })
 		ok := C.GetQueuedCompletionStatus(server.iocp, &bytes_transferred, &completion_key, &overlapped, iocp_wait_timeout_ms)
-		if overlapped == unsafe { nil } {
+		if overlapped == nil {
 			if run_iocp_housekeeping(server) {
 				return
 			}
@@ -838,7 +836,7 @@ fn accept_loop(server &Server) {
 			fd:          client_fd
 			request_buf: []u8{cap: server.max_request_buffer_size}
 			closing:     stdatomic.new_atomic(false)
-			pending_op:  stdatomic.new_atomic(voidptr(unsafe { nil }))
+			pending_op:  stdatomic.new_atomic(voidptr(nil))
 		}
 		if !associate_socket_with_iocp(server.iocp, client_fd) {
 			close_socket(client_fd)
@@ -860,7 +858,7 @@ fn (mut server Server) stop_accepting() {
 		close_socket(server.listen_fd)
 		server.listen_fd = iocp_invalid_socket
 	}
-	if server.iocp != unsafe { nil } {
+	if server.iocp != nil {
 		for _ in 0 .. max_thread_pool_size {
 			C.PostQueuedCompletionStatus(server.iocp, 0, 0, &C.OVERLAPPED(unsafe { nil }))
 		}
@@ -871,8 +869,8 @@ fn (mut server Server) stop_accepting() {
 @[unsafe]
 pub fn (mut server Server) run() ! {
 	server.listen_fd = create_server_socket(server)!
-	server.iocp = C.CreateIoCompletionPort(C.INVALID_HANDLE_VALUE, unsafe { nil }, 0, C.DWORD(max_thread_pool_size))
-	if server.iocp == unsafe { nil } {
+	server.iocp = C.CreateIoCompletionPort(C.INVALID_HANDLE_VALUE, nil, 0, C.DWORD(max_thread_pool_size))
+	if server.iocp == nil {
 		close_socket(server.listen_fd)
 		server.listen_fd = iocp_invalid_socket
 		return error('CreateIoCompletionPort failed with error ${C.GetLastError()}')
@@ -890,9 +888,9 @@ pub fn (mut server Server) run() ! {
 	for i in 0 .. max_thread_pool_size + 1 {
 		server.threads[i].wait()
 	}
-	if server.iocp != unsafe { nil } {
+	if server.iocp != nil {
 		C.CloseHandle(server.iocp)
-		server.iocp = unsafe { nil }
+		server.iocp = nil
 	}
 	server.mark_stopped()
 }

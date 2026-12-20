@@ -2,7 +2,7 @@ module mysql
 
 pub struct Result {
 pub:
-	result &C.MYSQL_RES = unsafe { nil }
+	result &C.MYSQL_RES = nil
 }
 
 pub struct Row {
@@ -72,7 +72,7 @@ pub:
 
 @[unsafe]
 fn fields_from_result(result &C.MYSQL_RES) []Field {
-	if result == unsafe { nil } {
+	if result == nil {
 		return []Field{}
 	}
 	mut fields := []Field{}
@@ -110,7 +110,7 @@ fn fields_from_result(result &C.MYSQL_RES) []Field {
 // fetch_row fetches the next row from a result.
 @[unsafe]
 pub fn (r Result) fetch_row() &charptr {
-	mut thread_guard := mysql_thread_guard() or { return unsafe { nil } }
+	mut thread_guard := mysql_thread_guard() or { return nil }
 	defer {
 		thread_guard.release()
 	}
@@ -188,7 +188,7 @@ pub fn (r Result) fields() []Field {
 // field_names returns the column names for this result set.
 @[unsafe]
 pub fn (r Result) field_names() []string {
-	if r.result == unsafe { nil } {
+	if r.result == nil {
 		return []string{}
 	}
 	fields := r.fields()

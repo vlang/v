@@ -40,7 +40,7 @@ fn testsuite_begin() {
 
 // write_project writes `files` into a new directory and returns its path.
 fn write_project(name string, files map[string]string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_json_errors_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_json_errors_${name}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	for path, source in files {
 		full_path := os.join_path(dir, path)
@@ -122,9 +122,8 @@ fn test_json_errors_of_a_build_are_only_json() {
 	assert !os.exists(os.join_path(dir, 'main_bin.exe'))
 }
 
-// An error found while generic functions are specialized, after the checker, is a
-// diagnostic without a position.
-fn test_json_errors_reports_errors_of_the_monomorphization() {
+// Errors found in a concrete specialization point back to the generic source.
+fn test_json_errors_positions_generic_method_arity_errors() {
 	dir := write_project('monomorph', {
 		'main.v': 'fn add[T](a T, b T) T {
 	return a.plus(b, 1)
@@ -150,9 +149,11 @@ fn main() {
 	assert res.exit_code == 1, res.output
 	diagnostics := decode_diagnostics(res.output)
 	assert diagnostics.len == 1, res.output
-	assert diagnostics[0].file == ''
-	assert diagnostics[0].severity == 'error'
-	assert diagnostics[0].message == 'argument count mismatch for `a.plus`: expected 1, got 2'
+	assert diagnostics[0].file == 'main.v', res.output
+	assert diagnostics[0].line == 2, res.output
+	assert diagnostics[0].col == 19, res.output
+	assert diagnostics[0].severity == 'error', res.output
+	assert diagnostics[0].message == 'expected 1 argument, but got 2', res.output
 }
 
 fn test_json_errors_positions_compile_errors_selected_by_generic_reflection() {
@@ -371,12 +372,13 @@ fn main() {
 	res := run_in(dir, ['-check', '-json-errors', '.'])
 	assert res.exit_code == 1, res.output
 	diagnostics := decode_diagnostics(res.output)
-	in_module := diagnostics.filter(it.file == 'mymod/mymod.v')
+	// The compiler spells a reported path with the separator of the host.
+	in_module := diagnostics.filter(it.file == os.join_path('mymod', 'mymod.v'))
 	assert in_module.len == 1, res.output
 	assert in_module[0].line == 4
 	assert in_module[0].message == 'cannot use `string` as type `int` in return argument'
 	assert in_module[0].called_from.len == 0
-	in_template := diagnostics.filter(it.file == 'templates/t.txt')
+	in_template := diagnostics.filter(it.file == os.join_path('templates', 't.txt'))
 	assert in_template.len > 0, res.output
 	assert in_template[0].message.starts_with('undefined ident: `missing_var`'), res.output
 	assert in_template[0].called_from == [
@@ -390,7 +392,7 @@ fn main() {
 	os.setenv('VERROR_PATHS', 'absolute', true)
 	absolute := run_in(dir, ['-check', '-json-errors', '.'])
 	os.unsetenv('VERROR_PATHS')
-	expected := os.real_path(os.join_path(dir, 'mymod', 'mymod.v')).replace('\\', '/')
+	expected := os.real_path(os.join_path(dir, 'mymod', 'mymod.v'))
 	assert decode_diagnostics(absolute.output).any(it.file == expected), absolute.output
 }
 

@@ -27,7 +27,7 @@ fn C.atomic_fetch_sub_u32(voidptr, u32) u32
 
 fn C.cpu_relax()
 
-__global v3_pool_size_limit int
+__global v_pool_size_limit int
 
 // Pools that are still running when the process exits. `exit()` skips the
 // deferred Pool.close calls, and the exit handlers then free the -prealloc arena
@@ -35,19 +35,19 @@ __global v3_pool_size_limit int
 // Fixed storage keeps the registry itself out of any (possibly disposable) arena.
 const max_open_pools = 64
 
-__global v3_open_pools [64]voidptr
-__global v3_open_pools_len int
-__global v3_open_pools_hook_registered bool
+__global v_open_pools [64]voidptr
+__global v_open_pools_len int
+__global v_open_pools_hook_registered bool
 
 // fork() copies a pool into the child but not the threads serving it. A child
 // counts one more fork generation, and a pool from an earlier one gets new
 // queues and workers the first time it runs a batch (see revive).
-__global v3_fork_generation int
+__global v_fork_generation int
 
 // limit_pool_size caps pools created after this call to at most `size` workers.
 pub fn limit_pool_size(size int) {
-	if size > 0 && (v3_pool_size_limit == 0 || size < v3_pool_size_limit) {
-		v3_pool_size_limit = size
+	if size > 0 && (v_pool_size_limit == 0 || size < v_pool_size_limit) {
+		v_pool_size_limit = size
 	}
 }
 
@@ -228,8 +228,8 @@ fn wait_for_completion_pushes(pushes_in_flight &u32) {
 // the available parallelism; run executes synchronously if none launch.
 pub fn new(size int) &Pool {
 	mut wanted := if size < 0 { 0 } else { size }
-	if v3_pool_size_limit > 0 && wanted > v3_pool_size_limit {
-		wanted = v3_pool_size_limit
+	if v_pool_size_limit > 0 && wanted > v_pool_size_limit {
+		wanted = v_pool_size_limit
 	}
 	// Compiler phases deliberately oversubscribe the workers with small chunks
 	// so that uneven AST bodies do not leave cores idle. Buffer the whole normal
@@ -241,7 +241,7 @@ pub fn new(size int) &Pool {
 		launch_attempt_count: u64(wanted)
 		started_at_ns:        time.sys_mono_now()
 		caller_steals:        os.getenv('V3_NO_POOL_STEAL') == ''
-		generation:           v3_fork_generation
+		generation:           v_fork_generation
 	}
 	fail := os.getenv('V3_TEST_PTHREAD_CREATE_FAIL')
 	stack_size := worker_stack_size()
@@ -265,25 +265,25 @@ pub fn new(size int) &Pool {
 }
 
 fn register_open_pool(pool &Pool) {
-	if !v3_open_pools_hook_registered {
-		v3_open_pools_hook_registered = true
+	if !v_open_pools_hook_registered {
+		v_open_pools_hook_registered = true
 		// Exit handlers run in reverse registration order, so this runs before the
 		// prealloc cleanup that builtin registered at startup.
 		at_exit(close_open_pools_at_exit) or {}
 	}
-	if v3_open_pools_len < max_open_pools {
-		v3_open_pools[v3_open_pools_len] = voidptr(pool)
-		v3_open_pools_len++
+	if v_open_pools_len < max_open_pools {
+		v_open_pools[v_open_pools_len] = voidptr(pool)
+		v_open_pools_len++
 	}
 }
 
 @[unsafe]
 fn unregister_open_pool(pool &Pool) {
-	for i in 0 .. v3_open_pools_len {
-		if v3_open_pools[i] == voidptr(pool) {
-			v3_open_pools_len--
-			v3_open_pools[i] = v3_open_pools[v3_open_pools_len]
-			v3_open_pools[v3_open_pools_len] = unsafe { nil }
+	for i in 0 .. v_open_pools_len {
+		if v_open_pools[i] == voidptr(pool) {
+			v_open_pools_len--
+			v_open_pools[i] = v_open_pools[v_open_pools_len]
+			v_open_pools[v_open_pools_len] = unsafe { nil }
 			return
 		}
 	}
@@ -294,8 +294,8 @@ fn unregister_open_pool(pool &Pool) {
 // left alone: joining it from that worker would never return.
 fn close_open_pools_at_exit() {
 	// Pool.close unregisters the pool, so walk the registry from its end.
-	for i := v3_open_pools_len - 1; i >= 0; i-- {
-		mut pool := unsafe { &Pool(v3_open_pools[i]) }
+	for i := v_open_pools_len - 1; i >= 0; i-- {
+		mut pool := unsafe { &Pool(v_open_pools[i]) }
 		if pool.is_closed || pool.has_current_worker() {
 			continue
 		}
@@ -315,9 +315,9 @@ fn (p &Pool) has_current_worker() bool {
 // note_fork tells the pools that this process is a child created by fork():
 // the threads they list belong to the parent and do not exist here.
 pub fn note_fork() {
-	v3_fork_generation++
-	for i in 0 .. v3_open_pools_len {
-		mut pool := unsafe { &Pool(v3_open_pools[i]) }
+	v_fork_generation++
+	for i in 0 .. v_open_pools_len {
+		mut pool := unsafe { &Pool(v_open_pools[i]) }
 		pool.revive()
 	}
 }
@@ -327,10 +327,10 @@ pub fn note_fork() {
 // that stayed in the parent. Completions need nothing: every batch makes its
 // own channel.
 fn (mut p Pool) revive() {
-	if p.generation == v3_fork_generation {
+	if p.generation == v_fork_generation {
 		return
 	}
-	p.generation = v3_fork_generation
+	p.generation = v_fork_generation
 	wanted := p.threads.len
 	queue_cap := if wanted > 0 { wanted * 16 } else { 1 }
 	p.jobs = chan Task{cap: queue_cap}
@@ -526,7 +526,7 @@ pub fn (mut p Pool) stop() {
 	}
 	p.is_closed = true
 	unregister_open_pool(p)
-	if p.generation != v3_fork_generation {
+	if p.generation != v_fork_generation {
 		// Those threads stayed in the parent: there is nothing here to join.
 		p.threads.clear()
 		return

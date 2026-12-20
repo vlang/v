@@ -81,7 +81,7 @@ pub fn (o &ORSet[T]) len() int {
 }
 
 // == checks whether two ORSets have identical add-tags and remove-tags.
-pub fn (l ORSet[T]) == (r ORSet[T]) bool {
+pub fn (l &ORSet[T]) == (r &ORSet[T]) bool {
 	if l.add_tags.len != r.add_tags.len || l.rm_tags.len != r.rm_tags.len {
 		return false
 	}

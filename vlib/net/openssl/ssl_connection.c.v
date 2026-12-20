@@ -4,17 +4,25 @@ import io
 import net
 import time
 
+$if is_coroutine ? {
+	import coroutines
+	import goroutines
+}
+
 // SSLConn is a TLS connection. It does not synchronize access to its TLS context.
 // Calls on the same connection must be serialized, including read, write, timeout
 // changes, and close/shutdown. One reader and one writer must not call it concurrently.
 pub struct SSLConn {
+mut:
+	write_failed bool
 pub:
 	config SSLConnectConfig
 pub mut:
-	sslctx        &C.SSL_CTX = unsafe { nil }
-	ssl           &C.SSL     = unsafe { nil }
+	sslctx        &C.SSL_CTX = nil
+	ssl           &C.SSL     = nil
 	handle        int
 	duration      time.Duration
+	write_timeout time.Duration = net.tcp_default_write_timeout
 	read_deadline time.Time
 
 	owns_socket bool
@@ -36,6 +44,8 @@ pub:
 
 	in_memory_verification bool // if true, verify, cert, and cert_key are read from memory, not from a file
 
+	write_timeout time.Duration = net.tcp_default_write_timeout // the SSL write timeout
+
 	alpn_protocols []string // the list of ALPN protocols to advertise, e.g. ['h2', 'http/1.1']; empty means no ALPN extension is sent
 }
 
@@ -46,10 +56,11 @@ pub fn new_ssl_conn(config SSLConnectConfig) !&SSLConn {
 		eprintln(@METHOD)
 	}
 	mut conn := &SSLConn{
-		config: config
-		sslctx: unsafe { nil }
-		ssl:    unsafe { nil }
-		handle: 0
+		config:        config
+		write_timeout: config.write_timeout
+		sslctx:        nil
+		ssl:           nil
+		handle:        0
 	}
 	conn.init() or { return err }
 	return conn
@@ -103,10 +114,10 @@ pub fn (mut s SSLConn) close() ! {
 // was negotiated.
 @[unsafe]
 pub fn (s &SSLConn) negotiated_alpn() string {
-	mut data := &u8(unsafe { nil })
+	mut data := &u8(nil)
 	mut length := u32(0)
 	C.v_net_openssl_get0_alpn_selected(voidptr(s.ssl), voidptr(&data), &length)
-	if length == 0 || data == unsafe { nil } {
+	if length == 0 || data == nil {
 		return ''
 	}
 	// data points into OpenSSL-owned memory and is not NUL-terminated; copy it.
@@ -120,11 +131,14 @@ pub fn (mut s SSLConn) shutdown() ! {
 		eprintln(@METHOD)
 	}
 
-	if s.ssl != unsafe { nil } {
+	if s.ssl != nil {
 		deadline := ssl_timeout_deadline(s.duration)
 		mut shutdown_done := false
 
-		for !shutdown_done {
+		// A failed write can leave an incomplete TLS record. Do not spend a
+		// fresh read-timeout budget trying to send close_notify after its
+		// write deadline has already expired. Release the connection below.
+		for !shutdown_done && !s.write_failed {
 			// Clear the thread's OpenSSL error queue so ssl_error()/SSL_get_error()
 			// below reflect only this call and not a stale entry from an earlier
 			// operation, which could be misread as a fatal SSL_ERROR_SSL.
@@ -158,15 +172,15 @@ pub fn (mut s SSLConn) shutdown() ! {
 		}
 
 		// Always free SSL object first.
-		if s.ssl != unsafe { nil } {
-			unsafe { C.SSL_free(voidptr(s.ssl)) }
-			s.ssl = unsafe { nil }
+		if s.ssl != nil {
+			C.SSL_free(voidptr(s.ssl))
+			s.ssl = nil
 		}
 	}
 
-	if s.sslctx != unsafe { nil } {
+	if s.sslctx != nil {
 		C.SSL_CTX_free(s.sslctx)
-		s.sslctx = unsafe { nil }
+		s.sslctx = nil
 	}
 
 	if s.owns_socket {
@@ -184,24 +198,24 @@ fn (mut s SSLConn) init() ! {
 	if s.config.validate && C.v_net_openssl_has_x509_identity_checks() != 1 {
 		return error('net.openssl SSLConn.init, certificate identity validation requires OpenSSL 1.0.2 or newer')
 	}
-	s.sslctx = unsafe { C.SSL_CTX_new(C.SSLv23_client_method()) }
+	s.sslctx = C.SSL_CTX_new(C.SSLv23_client_method())
 	if s.sslctx == 0 {
 		return error('net.openssl Could not get ssl context')
 	}
 	mut initialized := false
 	defer {
 		if !initialized {
-			if s.ssl != unsafe { nil } {
+			if s.ssl != nil {
 				C.SSL_free(voidptr(s.ssl))
-				s.ssl = unsafe { nil }
+				s.ssl = nil
 			}
 			C.SSL_CTX_free(s.sslctx)
-			s.sslctx = unsafe { nil }
+			s.sslctx = nil
 		}
 	}
 
 	if s.config.validate {
-		C.SSL_CTX_set_verify(s.sslctx, C.SSL_VERIFY_PEER, unsafe { nil })
+		C.SSL_CTX_set_verify(s.sslctx, C.SSL_VERIFY_PEER, nil)
 		C.SSL_CTX_set_verify_depth(s.sslctx, 4)
 		C.SSL_CTX_set_options(s.sslctx, C.SSL_OP_NO_COMPRESSION)
 		res := if s.config.verify == '' {
@@ -210,7 +224,7 @@ fn (mut s SSLConn) init() ! {
 			C.v_net_openssl_SSL_CTX_load_verify_memory(s.sslctx, s.config.verify.str,
 				uint(s.config.verify.len))
 		} else {
-			C.SSL_CTX_load_verify_locations(s.sslctx, &char(s.config.verify.str), unsafe { nil })
+			C.SSL_CTX_load_verify_locations(s.sslctx, &char(s.config.verify.str), nil)
 		}
 		if res != 1 {
 			return error('net.openssl SSLConn.init, could not load root CA')
@@ -245,7 +259,7 @@ fn (mut s SSLConn) init() ! {
 		}
 	}
 
-	s.ssl = unsafe { &C.SSL(C.SSL_new(s.sslctx)) }
+	s.ssl = &C.SSL(C.SSL_new(s.sslctx))
 	if s.ssl == 0 {
 		return error('net.openssl Could not create OpenSSL instance')
 	}
@@ -295,18 +309,19 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 	defer {
 		if !connected {
 			if s.ssl != 0 {
-				unsafe { C.SSL_free(voidptr(s.ssl)) }
-				s.ssl = unsafe { nil }
+				C.SSL_free(voidptr(s.ssl))
+				s.ssl = nil
 			}
 			if s.sslctx != 0 {
 				C.SSL_CTX_free(s.sslctx)
-				s.sslctx = unsafe { nil }
+				s.sslctx = nil
 			}
 			s.handle = 0
 		}
 	}
 	s.handle = tcp_conn.sock.handle
 	s.duration = tcp_conn.read_timeout()
+	s.write_timeout = tcp_conn.write_timeout()
 	mut res := C.SSL_set_tlsext_host_name(voidptr(s.ssl), voidptr(hostname.str))
 	if res != 1 {
 		return error('net.openssl SSLConn.connect, could not set host name')
@@ -327,7 +342,7 @@ fn (s &SSLConn) verify_hostname(hostname string) ! {
 		return
 	}
 	cert := C.v_net_openssl_get1_peer_certificate(s.ssl)
-	if cert == unsafe { nil } {
+	if cert == nil {
 		return error('net.openssl SSLConn.verify_hostname, the peer sent no certificate')
 	}
 	defer {
@@ -336,7 +351,7 @@ fn (s &SSLConn) verify_hostname(hostname string) ! {
 	ip_result := C.v_net_openssl_x509_check_ip_asc(cert, &char(hostname.str), 0)
 	verified := if ip_result == -2 {
 		C.v_net_openssl_x509_check_host(cert, &char(hostname.str), uint(hostname.len), 0,
-			unsafe { nil }) == 1
+			nil) == 1
 	} else {
 		ip_result == 1
 	}
@@ -355,17 +370,18 @@ pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 	// the code of the failing connect (ECONNREFUSED etc), which callers use to
 	// classify the failure, just like for a plain net.dial_tcp call.
 	mut tcp_conn := net.dial_tcp('${hostname}:${port}') or { return err }
+	tcp_conn.set_write_timeout(s.write_timeout)
 	mut connected := false
 	defer {
 		if !connected {
 			tcp_conn.close() or {}
 			if s.ssl != 0 {
-				unsafe { C.SSL_free(voidptr(s.ssl)) }
-				s.ssl = unsafe { nil }
+				C.SSL_free(voidptr(s.ssl))
+				s.ssl = nil
 			}
 			if s.sslctx != 0 {
 				C.SSL_CTX_free(s.sslctx)
-				s.sslctx = unsafe { nil }
+				s.sslctx = nil
 			}
 			s.handle = 0
 			s.owns_socket = false
@@ -404,7 +420,7 @@ fn (mut s SSLConn) complete_connect() ! {
 	}
 
 	if s.config.validate {
-		mut pcert := &C.X509(unsafe { nil })
+		mut pcert := &C.X509(nil)
 		for {
 			// Clear the error queue so SSL_get_error() reflects only this call.
 			C.ERR_clear_error()
@@ -447,6 +463,17 @@ pub fn (mut s SSLConn) set_read_timeout(timeout time.Duration) {
 	s.duration = timeout
 }
 
+// write_timeout returns the current SSL write timeout.
+pub fn (s &SSLConn) write_timeout() time.Duration {
+	return s.write_timeout
+}
+
+// set_write_timeout sets the timeout for subsequent SSL writes, independently of reads.
+// A value of 0, or net.infinite_timeout means "wait forever".
+pub fn (mut s SSLConn) set_write_timeout(timeout time.Duration) {
+	s.write_timeout = timeout
+}
+
 // set_read_deadline sets an absolute deadline for subsequent reads.
 pub fn (mut s SSLConn) set_read_deadline(deadline time.Time) {
 	s.read_deadline = deadline
@@ -454,7 +481,7 @@ pub fn (mut s SSLConn) set_read_deadline(deadline time.Time) {
 
 // addr retrieves the local ip address and port number for this connection
 pub fn (s &SSLConn) addr() !net.Addr {
-	return net.addr_from_socket_handle(s.handle)
+	return net.addr_from_socket_handle(s.handle)!
 }
 
 // peer_addr retrieves the ip address and port number used by the peer
@@ -467,7 +494,7 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 	$if trace_ssl ? {
 		defer(fn) {
 			if len > 0 {
-				eprintln('${@METHOD} res: ${res}: buf_ptr: ${voidptr(buf_ptr):x}, len: ${len}, hex: ${unsafe { buf_ptr.vbytes(len).hex() }} data: `${unsafe { buf_ptr.vstring_with_len(len) }}`')
+				eprintln('${@METHOD} res: ${res}: buf_ptr: ${voidptr(buf_ptr):x}, len: ${len}, hex: ${unsafe { buf_ptr.vbytes(len) }.hex()} data: `${unsafe { buf_ptr.vstring_with_len(len) }}`')
 			}
 		}
 	}
@@ -539,15 +566,22 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 	mut total_sent := 0
 	$if trace_ssl ? {
 		defer(fn) {
-			eprintln('${@METHOD} total_sent: ${total_sent}, bytes: ${voidptr(bytes):x}, len: ${len}, hex: ${unsafe { bytes.vbytes(len).hex() }}, data:-=-=-=-\n${unsafe { bytes.vstring_with_len(len) }}\n-=-=-=-')
+			eprintln('${@METHOD} total_sent: ${total_sent}, bytes: ${voidptr(bytes):x}, len: ${len}, hex: ${unsafe { bytes.vbytes(len) }.hex()}, data:-=-=-=-\n${unsafe { bytes.vstring_with_len(len) }}\n-=-=-=-')
 		}
 	}
 
 	s.last_write_sent = 0
-	deadline := ssl_timeout_deadline(s.duration)
+	if len <= 0 {
+		return 0
+	}
+	s.write_failed = true
+	deadline := ssl_timeout_deadline(s.write_timeout)
 	unsafe {
 		mut ptr_base := bytes
 		for total_sent < len {
+			if deadline.unix() != 0 && time.now() >= deadline {
+				return error_with_code(net.err_timed_out.msg(), net.err_timed_out_code)
+			}
 			ptr := ptr_base + total_sent
 			remaining := len - total_sent
 			// Clear the error queue so SSL_get_error() reflects only this call.
@@ -583,6 +617,7 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 			s.last_write_sent = total_sent
 		}
 	}
+	s.write_failed = false
 	return total_sent
 }
 
@@ -599,6 +634,58 @@ pub fn (mut s SSLConn) write_string(str string) !int {
 	return s.write_ptr(str.str, str.len)
 }
 
+// SelectOnceResult is the outcome of one raw C.select call.
+enum SelectOnceResult {
+	ready
+	not_ready
+	timed_out
+	interrupted
+}
+
+// select_once makes one C.select call with the given timeval: nil waits
+// forever, otherwise the timeval is this call's literal timeout.
+fn select_once(handle int, test Select, timeval_timeout &C.timeval) !SelectOnceResult {
+	set := C.fd_set{}
+
+	// (Re)arm the set on every call: select() leaves its contents
+	// unspecified after a failure, so a retry after EINTR must not reuse it.
+	C.FD_ZERO(&set)
+	C.FD_SET(handle, &set)
+	// Inspect the raw result here instead of wrapping the call in
+	// net.socket_error()!, which would turn EINTR (a spurious wakeup, e.g.
+	// from the GC signalling another thread) into a hard error before the
+	// retry in select() could ever run.
+	mut res := -1
+	match test {
+		.read {
+			res = C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, timeval_timeout)
+		}
+		.write {
+			res = C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, timeval_timeout)
+		}
+		.except {
+			res = C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, timeval_timeout)
+		}
+	}
+
+	if res < 0 {
+		if C.errno == C.EINTR {
+			// errno is 4, Spurious wakeup from signal, keep waiting
+			return SelectOnceResult.interrupted
+		}
+		net.socket_error(res)!
+		return error_with_code('net.openssl select, failed: ${res}', C.errno)
+	} else if res == 0 {
+		return SelectOnceResult.timed_out
+	}
+
+	res = C.FD_ISSET(handle, &set)
+	$if trace_ssl ? {
+		eprintln('${@METHOD} ---> res: ${res}')
+	}
+	return if res != 0 { SelectOnceResult.ready } else { SelectOnceResult.not_ready }
+}
+
 // Select waits for an io operation (specified by parameter `test`) to be available
 @[unsafe]
 fn select(handle int, test Select, timeout time.Duration) !bool {
@@ -613,10 +700,43 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 			return error_with_code('net.openssl: socket handle exceeds FD_SETSIZE', C.EINVAL)
 		}
 	}
-	set := C.fd_set{}
-
 	is_infinite := timeout <= 0 || timeout == net.infinite_timeout
 	deadline := ssl_timeout_deadline(timeout)
+
+	$if is_coroutine ? {
+		if goroutines.in_local_scheduler() {
+			// Cooperative builds poll in slices so sibling coroutines run.
+			mono_deadline := if is_infinite {
+				u64(0)
+			} else {
+				time.sys_mono_now() + u64(timeout)
+			}
+			for {
+				zero_tt := C.timeval{}
+				result := select_once(handle, test, &zero_tt)!
+				if result == .ready {
+					return true
+				}
+				if result == .not_ready {
+					return false
+				}
+				// .timed_out and .interrupted fall through to the deadline check.
+				mut slice := time.millisecond
+				if !is_infinite {
+					now := time.sys_mono_now()
+					if now >= mono_deadline {
+						return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())
+					}
+					remaining := mono_deadline - now
+					if remaining < u64(time.millisecond) {
+						slice = time.Duration(remaining)
+					}
+				}
+				coroutines.sleep(slice)
+			}
+		}
+	}
+
 	mut remaining_time := if is_infinite { i64(0) } else { timeout.milliseconds() }
 	for is_infinite || remaining_time > 0 {
 		seconds := remaining_time / 1000
@@ -627,51 +747,21 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 			tv_usec: u64(microseconds)
 		}
 		timeval_timeout := if is_infinite {
-			&C.timeval(unsafe { nil })
+			&C.timeval(nil)
 		} else {
 			&tt
 		}
 
-		// (Re)arm the set on every iteration: select() leaves its contents
-		// unspecified after a failure, so a retry after EINTR must not reuse it.
-		C.FD_ZERO(&set)
-		C.FD_SET(handle, &set)
-		// Inspect the raw result here instead of wrapping the call in
-		// net.socket_error()!, which would turn EINTR (a spurious wakeup, e.g.
-		// from the GC signalling another thread) into a hard error before the
-		// retry below could ever run.
-		mut res := -1
-		match test {
-			.read {
-				res = C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, timeval_timeout)
+		result := select_once(handle, test, timeval_timeout)!
+		if result == .interrupted {
+			if !is_infinite {
+				remaining_time = ssl_remaining_timeout(deadline).milliseconds()
 			}
-			.write {
-				res = C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, timeval_timeout)
-			}
-			.except {
-				res = C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, timeval_timeout)
-			}
-		}
-
-		if res < 0 {
-			if C.errno == C.EINTR {
-				// errno is 4, Spurious wakeup from signal, keep waiting
-				if !is_infinite {
-					remaining_time = ssl_remaining_timeout(deadline).milliseconds()
-				}
-				continue
-			}
-			net.socket_error(res)!
-			return error_with_code('net.openssl select, failed: ${res}', C.errno)
-		} else if res == 0 {
+			continue
+		} else if result == .timed_out {
 			return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())
 		}
-
-		res = C.FD_ISSET(handle, &set)
-		$if trace_ssl ? {
-			eprintln('${@METHOD} ---> res: ${res}')
-		}
-		return res != 0
+		return result == .ready
 	}
 
 	return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())

@@ -3,7 +3,7 @@ import v.tempname
 
 @[unsafe]
 fn c_pointer_null_write_source(root string) string {
-	src := os.join_path(root, 'v3_c_pointer_null.v')
+	src := os.join_path(root, 'v_c_pointer_null.v')
 	os.write_file(src, 'module main
 
 fn C.take_charptr(ptr &char)
@@ -22,7 +22,7 @@ fn main() {
 }
 
 fn test_nil_for_c_pointer_to_pointer_arg_emits_null() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_pointer_null_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_pointer_null_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := c_pointer_null_write_source(root)
@@ -32,9 +32,9 @@ fn test_nil_for_c_pointer_to_pointer_arg_emits_null() {
 
 	c_code := os.read_file(c_path) or { panic(err) }
 	compact := c_code.replace('\t', '').replace(' ', '').replace('\n', '')
-	assert compact.contains('take_charptrptr(NULL);'), c_code
+	assert compact.contains('take_charptrptr(V_NULL);'), c_code
 	assert !compact.contains('take_charptrptr((char*)(0));'), c_code
-	assert compact.contains('take_charptr(NULL);'), c_code
-	assert compact.contains('take_voidptr(NULL);'), c_code
+	assert compact.contains('take_charptr(V_NULL);'), c_code
+	assert compact.contains('take_voidptr(V_NULL);'), c_code
 	assert !compact.contains('&NULL'), c_code
 }

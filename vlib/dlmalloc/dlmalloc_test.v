@@ -230,7 +230,6 @@ fn check_new_block(blocks []Block, idx int, b Block, align uint) {
 	}
 }
 
-@[unsafe]
 fn stress(mut dl Dlmalloc, rounds int, seed u32, max_huge uint) {
 	mut rng := Rng{seed}
 	mut blocks := []Block{len: 256}
@@ -313,7 +312,7 @@ fn new_test_arena(size uint) &TestArena {
 
 fn (a &TestArena) allocator() Allocator {
 	return Allocator{
-		alloc:            arena_alloc
+		alloc:            allocate_test_arena_chunk
 		remap:            system_remap
 		free_part:        arena_free_part
 		free_:            arena_free
@@ -332,8 +331,7 @@ fn (mut a TestArena) release() {
 	unsafe { a.buf.free() }
 }
 
-@[unsafe]
-fn arena_alloc(data voidptr, size uint) (voidptr, uint, u32) {
+fn allocate_test_arena_chunk(data voidptr, size uint) (voidptr, uint, u32) {
 	mut a := unsafe { &TestArena(data) }
 	a.calls++
 	mut addr := uint(0)

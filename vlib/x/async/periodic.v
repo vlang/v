@@ -24,7 +24,7 @@ pub struct PeriodicHandle {
 mut:
 	parent           context.Context
 	ctx              context.Context
-	cancel           context.CancelFn = unsafe { nil }
+	cancel           context.CancelFn = nil
 	result_ch        chan PeriodicResult
 	mutex            &sync.Mutex = sync.new_mutex()
 	stopped          bool
@@ -43,7 +43,7 @@ pub fn every(parent context.Context, interval time.Duration, f JobFn) ! {
 	if interval.nanoseconds() <= 0 {
 		return error(err_interval_invalid)
 	}
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 
@@ -100,7 +100,7 @@ pub fn start_every(parent context.Context, interval time.Duration, f JobFn) !&Pe
 	if interval.nanoseconds() <= 0 {
 		return error(err_interval_invalid)
 	}
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 

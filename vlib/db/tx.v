@@ -175,7 +175,12 @@ fn (mut c Conn) discard() {
 		state.mu.unlock()
 		return
 	}
-	slot := PoolSlot{ driver: state.driver, created_at: c.created_at }
+	slot := PoolSlot{
+		driver:     state.driver
+		created_at: c.created_at
+		id:         c.id
+		state:      c.slot
+	}
 	state.driver = unsafe { nil }
 	state.mu.unlock()
 	mut pool := c.pool

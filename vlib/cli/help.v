@@ -30,12 +30,9 @@ fn help_cmd() Command {
 @[unsafe]
 pub fn print_help_for_command(cmd Command) ! {
 	if cmd.args.len > 0 {
-		for sub_cmd in cmd.commands {
-			if sub_cmd.matches(cmd.args[0]) {
-				cmd_ := unsafe { &sub_cmd }
-				print(cmd_.help_message())
-				return
-			}
+		if sub_cmd := cmd.resolve_sub_command(cmd.args[0]) {
+			print(sub_cmd.help_message())
+			return
 		}
 		print('Invalid command: ${cmd.args.join(' ')}')
 	} else if cmd.parent != unsafe { nil } {

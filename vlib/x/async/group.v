@@ -19,7 +19,7 @@ pub:
 pub struct Group {
 mut:
 	ctx    context.Context
-	cancel context.CancelFn = unsafe { nil }
+	cancel context.CancelFn = nil
 	wg     &sync.WaitGroup  = sync.new_waitgroup()
 	// Protects both WaitGroup lifecycle state and first_err. WaitGroup.add()
 	// must not race with WaitGroup.wait(), so go() and wait() share this lock.
@@ -71,7 +71,7 @@ fn new_group_internal(parent context.Context, config GroupConfig) &Group {
 // panic; panics in spawned work are not recovered by x.async.
 @[unsafe]
 pub fn (mut g Group) go(f JobFn) ! {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 	g.mutex.lock()

@@ -78,6 +78,15 @@ fn (err KeyWordsLengthError) msg() string {
 	return 'key_words length, ${err.length} bytes, must be 8 32-bit words'
 }
 
+struct KeyLengthError {
+	Error
+	length u32
+}
+
+fn (err KeyLengthError) msg() string {
+	return 'key length, ${err.length} bytes, must be ${key_length} bytes'
+}
+
 struct DigestFlagsError {
 	Error
 	flags u32
@@ -136,6 +145,11 @@ pub fn Digest.new_hash() !Digest {
 
 // Digest.new_keyed_hash initializes a Digest structure for a Blake3 keyed hash
 pub fn Digest.new_keyed_hash(key []u8) !Digest {
+	if key.len != key_length {
+		return KeyLengthError{
+			length: u32(key.len)
+		}
+	}
 	// treat the key bytes as little endian u32 values
 	mut key_words := []u32{len: 8}
 	for i in 0 .. 8 {

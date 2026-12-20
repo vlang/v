@@ -84,13 +84,12 @@ pub fn eprint(s string) {
 
 // flush_stdout flushes the stdout buffer, ensuring all remaining data is written.
 // See also unbuffer_stdout() .
-@[unsafe]
+// Freestanding streams write directly to their descriptors and need no flush.
 pub fn flush_stdout() {
 	$if v2_native_windows_pe_minimal ? {
 		return
 	} $else $if freestanding {
-		not_implemented := 'flush_stdout is not implemented\n'
-		bare_eprint(not_implemented.str, u64(not_implemented.len))
+		return
 	} $else $if builtin_write_buf_to_fd_should_use_c_write ? {
 		// Native backends do not reliably resolve C.stdout/C.stderr data symbols.
 		// Flush all libc output streams without referencing those globals directly.
@@ -101,13 +100,12 @@ pub fn flush_stdout() {
 }
 
 // flush_stderr flushes the stderr buffer, ensuring all remaining data is written.
-@[unsafe]
+// Freestanding streams write directly to their descriptors and need no flush.
 pub fn flush_stderr() {
 	$if v2_native_windows_pe_minimal ? {
 		return
 	} $else $if freestanding {
-		not_implemented := 'flush_stderr is not implemented\n'
-		bare_eprint(not_implemented.str, u64(not_implemented.len))
+		return
 	} $else $if builtin_write_buf_to_fd_should_use_c_write ? {
 		// Native backends do not reliably resolve C.stdout/C.stderr data symbols.
 		// Flush all libc output streams without referencing those globals directly.
@@ -207,7 +205,7 @@ fn _writeln_to_fd(fd int, s string) {
 	}
 }
 
-@[manualfree; unsafe]
+@[manualfree]
 fn _write_buf_to_fd(fd int, buf &u8, buf_len int) {
 	if buf_len <= 0 {
 		return

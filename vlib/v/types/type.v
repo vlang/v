@@ -113,7 +113,7 @@ pub enum Properties {
 pub struct Primitive {
 pub:
 	props Properties
-	size  u8
+	size  u16
 }
 
 // Array represents array data used by types.
@@ -144,6 +144,7 @@ pub:
 	elem_type &Type = empty_type
 	len       int
 	len_expr  string
+	is_packed bool
 }
 
 // Channel represents channel data used by types.
@@ -307,7 +308,7 @@ pub type MultiReturnDataRef = &MultiReturnData
 // MultiReturnData stores the immutable fields of MultiReturn.
 pub struct MultiReturnData {
 pub:
-	types []types.Type
+	types []Type
 }
 
 // new_type_reference allocates a shallow copy of value with stable reference storage.
@@ -366,6 +367,7 @@ pub fn clone_owned_type(value &Type) Type {
 				elem_type: new_type_reference(Type(clone_owned_type(value.elem_type)))
 				len:       value.len
 				len_expr:  value.len_expr.clone()
+				is_packed: value.is_packed
 			})
 		}
 		Channel {
@@ -410,14 +412,10 @@ pub fn clone_owned_type(value &Type) Type {
 			})
 		}
 		Struct {
-			Type(Struct{
-				name_id: value.name_id
-			})
+			make_struct_type(value.name_id)
 		}
 		Interface {
-			Type(Interface{
-				name_id: value.name_id
-			})
+			make_interface_type(value.name_id)
 		}
 		Enum {
 			Type(Enum{
@@ -426,9 +424,7 @@ pub fn clone_owned_type(value &Type) Type {
 			})
 		}
 		SumType {
-			Type(SumType{
-				name_id: value.name_id
-			})
+			make_sum_type(value.name_id)
 		}
 		Alias {
 			Type(Alias{
@@ -437,9 +433,7 @@ pub fn clone_owned_type(value &Type) Type {
 			})
 		}
 		MultiReturn {
-			Type(MultiReturn{
-				types: clone_owned_types(value.types)
-			})
+			make_multi_return_type(clone_owned_types(value.types))
 		}
 	}
 }
@@ -541,25 +535,21 @@ pub fn unsigned_shift_result_type(t Type) Type {
 			}
 			64 { Type(u64_) }
 			128 { Type(u128_) }
-			else { Type(u32_) }
+			32 { Type(u32_) }
+			else { Type(Primitive{ props: t.props | .unsigned, size: t.size }) }
 		}
 	}
-	if t is Rune {
-		return Type(u32_)
+	return match t {
+		Rune { Type(u32_) }
+		ISize { Type(usize_) }
+		else { t }
 	}
-	if t is ISize {
-		return Type(usize_)
-	}
-	return t
 }
 
 // is_float reports whether is float applies in types.
 @[inline]
 pub fn (t &Type) is_float() bool {
-	if t is Primitive {
-		return t.props.has(.float)
-	}
-	return false
+	return t is Primitive && t.props.has(.float)
 }
 
 // name returns name data for Type.
@@ -632,6 +622,9 @@ fn (t &Type) composite_source_type_id() u32 {
 	}
 	if t is ArrayFixed {
 		// Keep the canonical prefix form: ?[3]u8 and [3]?u8 have different nesting.
+		if t.is_packed {
+			return flat.source_type_id(flat.packed_array_name(t.len.str(), t.elem_type.name()))
+		}
 		return flat.source_type_fixed_array(t.len, t.len_expr, t.elem_type.source_type_id(), false)
 	}
 	if t is Channel {
@@ -657,7 +650,7 @@ fn (t &Type) composite_source_type_id() u32 {
 }
 
 // prim_name_from supports prim name from handling for types.
-fn prim_name_from(props Properties, size u8) string {
+fn prim_name_from(props Properties, size u16) string {
 	if props.has(.boolean) {
 		return 'bool'
 	}
@@ -690,7 +683,7 @@ fn prim_name_from(props Properties, size u8) string {
 	return 'int'
 }
 
-fn primitive_source_type_id(props Properties, size u8) u32 {
+fn primitive_source_type_id(props Properties, size u16) u32 {
 	if props.has(.boolean) {
 		return flat.source_type_bool
 	}
@@ -721,40 +714,6 @@ fn primitive_source_type_id(props Properties, size u8) u32 {
 		}
 	}
 	return flat.source_type_int
-}
-
-// prim_name supports prim name handling for types.
-fn prim_name(t Primitive) string {
-	if t.props.has(.boolean) {
-		return 'bool'
-	}
-	if t.props.has(.integer) {
-		if t.props.has(.unsigned) {
-			return match t.size {
-				8 { 'u8' }
-				16 { 'u16' }
-				32 { 'u32' }
-				64 { 'u64' }
-				else { 'u${t.size}' }
-			}
-		}
-		return match t.size {
-			0 { 'int' }
-			8 { 'i8' }
-			16 { 'i16' }
-			32 { 'i32' }
-			64 { 'i64' }
-			else { 'i${t.size}' }
-		}
-	}
-	if t.props.has(.float) {
-		return match t.size {
-			32 { 'f32' }
-			64 { 'f64' }
-			else { 'f${t.size}' }
-		}
-	}
-	return 'int'
 }
 
 pub const empty_type = &builtin_void_type

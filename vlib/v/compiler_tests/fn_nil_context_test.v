@@ -3,9 +3,9 @@ import os
 import v.tempname
 
 fn fn_nil_run_good(root string, name string, src string) string {
-	good_src := os.join_path(root, 'v3_${name}.v')
+	good_src := os.join_path(root, 'v_${name}.v')
 	os.write_file(good_src, src) or { panic(err) }
-	good_bin := os.join_path(root, 'v3_${name}')
+	good_bin := os.join_path(root, 'v_${name}')
 	compile := os.exec([@VEXE, '${good_src}', '-b', 'c', '-o', good_bin])
 	assert compile.exit_code == 0, '${name}: compile failed: ${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed: ${compile.output}'
@@ -61,7 +61,7 @@ fn fn_nil_check_rejections(root string, cases []FnNilRejection) {
 
 @[unsafe]
 fn test_unsafe_nil_contextually_matches_fn_fields() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fn_nil_context_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fn_nil_context_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	out := fn_nil_run_good(root, 'fn_nil_fields', 'struct DefaultField {

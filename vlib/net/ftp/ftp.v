@@ -28,6 +28,7 @@ const anonymous = 530
 const open_data_connection = 150
 const close_data_connection = 226
 const command_ok = 200
+const file_action_ok = 250
 const denied = 550
 const passive_mode = 227
 const complete = 226
@@ -55,7 +56,7 @@ fn (mut dtp DTP) read() ![]u8 {
 
 @[unsafe]
 fn (mut dtp DTP) close() {
-	if dtp.conn != unsafe { nil } {
+	if dtp.conn != nil {
 		dtp.conn.close() or { panic(err) }
 	}
 }
@@ -152,7 +153,7 @@ pub fn (mut zftp FTP) login(user string, passwd string) !bool {
 // close closes the FTP connection.
 @[unsafe]
 pub fn (mut zftp FTP) close() ! {
-	if zftp.conn != unsafe { nil } {
+	if zftp.conn != nil {
 		zftp.write('QUIT')!
 		zftp.conn.close()!
 	}
@@ -170,23 +171,24 @@ pub fn (mut zftp FTP) pwd() !string {
 }
 
 // cd changes the current working directory to the specified remote directory `dir`.
+// It returns an error when the server denies the change or replies with an
+// unexpected code.
 pub fn (mut zftp FTP) cd(dir string) ! {
-	zftp.write('CWD ${dir}') or { return }
+	zftp.write('CWD ${dir}')!
 	mut code, mut data := zftp.read()!
-	match int(code) {
-		denied {
-			$if debug {
-				println('CD ${dir} denied!')
-			}
-		}
-		complete {
-			code, data = zftp.read()!
-		}
-		else {}
+	if code == complete {
+		code, data = zftp.read()!
 	}
 
 	$if debug {
 		println('CD ${data}')
+	}
+
+	if code == denied {
+		return error('CD ${dir} denied')
+	}
+	if code != file_action_ok && code != command_ok {
+		return error('CD ${dir} failed: ${code} ${data}')
 	}
 }
 

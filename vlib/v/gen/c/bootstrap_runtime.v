@@ -30,8 +30,8 @@ fn (mut g FlatGen) portable_windows_runtime_helpers() {
 	g.write($embed_file('@VEXEROOT/cmd/v/toolcache_windows_helpers.h').to_string())
 	g.writeln('#endif')
 	g.collect_preserved_c_fns(['v_builtin_windows_stream', 'v_builtin_windows_debugbreak',
-		'v_set_unhandled_exception_filter', 'v_time_ticks_ms', 'v3_win_thread_create',
-		'v3_win_thread_join', 'v3_win_thread_is_current', 'v_toolcache_move_file_ex_w',
+		'v_set_unhandled_exception_filter', 'v_time_ticks_ms', 'v_win_thread_create',
+		'v_win_thread_join', 'v_win_thread_is_current', 'v_toolcache_move_file_ex_w',
 		'v_toolcache_create_file_w', 'v_toolcache_get_file_information', 'v_toolcache_close_handle',
 		'v_toolcache_file_is_disk', 'v_toolcache_read_file', 'v_toolcache_root_is_private'])
 }
@@ -54,10 +54,13 @@ fn (mut g FlatGen) headerless_compiler_runtime_helpers() {
 	// This V-owned process facade already declares posix_spawn's opaque actions
 	// and contains no include directives. Its libc dependencies are declared above.
 	g.write($embed_file('@VEXEROOT/vlib/os/execute_capture_nix.h').to_string())
+	// The headerless compiler has no target siginfo_t layout.
+	g.writeln('static int v_cmdexec_child_has_exited(int pid) { (void)pid; return -1; }')
+	g.collect_preserved_c_fns(['v_cmdexec_child_has_exited'])
 	g.writeln('#endif')
 	g.write(headerless_compiler_detached_thread_helpers)
-	g.collect_preserved_c_fns(['getrusage', 'pthread_attr_set_qos_class_np', 'v3_pthread_zero',
-		'v3_pthread_create', 'v3_pthread_is_current', 'v3_bench_peak_rss_kb',
+	g.collect_preserved_c_fns(['getrusage', 'pthread_attr_set_qos_class_np', 'v_pthread_zero',
+		'v_pthread_create_with_stack', 'v_pthread_is_current', 'v_bench_peak_rss_kb',
 		'v_sync_thread_create_detached', 'v_sync_thread_create_detached_with_stack',
 		'v_os_execute_capture_start', 'v_os_exec_capture_start', 'v_os_exec_capture_input_start',
 		'v_os_fd_write_all'])
@@ -67,11 +70,11 @@ fn (mut g FlatGen) headerless_compiler_runtime_helpers() {
 }
 
 const headerless_compiler_pthread_helpers = r'
-static inline pthread_t v3_pthread_zero(void) {
+static inline pthread_t v_pthread_zero(void) {
 	return (pthread_t)0;
 }
 
-static inline int v3_pthread_create(pthread_t* thread, size_t stack_size,
+static inline int v_pthread_create_with_stack(pthread_t* thread, size_t stack_size,
 	void* (*start_routine)(void*), void* arg) {
 	pthread_attr_t attr;
 	int rc = pthread_attr_init(&attr);
@@ -85,11 +88,11 @@ static inline int v3_pthread_create(pthread_t* thread, size_t stack_size,
 	return rc;
 }
 
-static inline int v3_pthread_is_current(pthread_t thread) {
+static inline int v_pthread_is_current(pthread_t thread) {
 	return pthread_equal((pthread_t)pthread_self(), thread);
 }
 
-static inline i64 v3_bench_peak_rss_kb(void) {
+static inline i64 v_bench_peak_rss_kb(void) {
 	struct rusage usage;
 	if (getrusage(RUSAGE_SELF, &usage) != 0) return -1;
 #ifdef __APPLE__
@@ -101,7 +104,15 @@ static inline i64 v3_bench_peak_rss_kb(void) {
 '
 
 const headerless_compiler_detached_thread_helpers = r'
-#ifdef _WIN32
+#if defined(CUSTOM_DEFINE_freestanding) && defined(__linux__) && !defined(CUSTOM_DEFINE_v_bare_no_startup)
+void* v_bare_thread_create(void* (*)(void*), void*, size_t, int, int*);
+static inline int v_sync_thread_create_detached_with_stack(void* start, void* arg,
+	size_t stack_size) {
+	int error = 0;
+	v_bare_thread_create((void* (*)(void*))start, arg, stack_size, 1, &error);
+	return error;
+}
+#elif defined(_WIN32)
 #ifndef ERROR_NOT_ENOUGH_MEMORY
 #define ERROR_NOT_ENOUGH_MEMORY 8
 #endif
@@ -156,10 +167,10 @@ static inline int v_sync_thread_create_detached(void* start, void* arg) {
 // headerless_cmdexec_poll_helper replaces the shipped poll headers when the
 // standalone ABI owns libc declarations; SDK-backed units keep the native helper.
 fn (mut g FlatGen) headerless_cmdexec_poll_helper() {
+	cmdexec := g.core_header_directives.any(it.directive.module == 'cmdexec')
 	os_poll := g.core_header_directives.any(it.directive.module == 'os'
 		&& normalized_c_include_arg_path(it.directive.text.all_after('#include').trim_space()) == g.compiler_vroot.replace('\\', '/').trim_right('/') + '/vlib/os/fd_poll.h')
-	if g.target.os == 'windows'
-		|| (!os_poll && !g.core_header_directives.any(it.directive.module == 'cmdexec')) {
+	if g.target.os == 'windows' || (!os_poll && !cmdexec) {
 		return
 	}
 	g.write(headerless_cmdexec_poll)
@@ -212,23 +223,23 @@ fn (mut g FlatGen) portable_run_signal_helpers(headerless bool) {
 			}
 		}
 		source = lines.join('\n').replace('sig_atomic_t', 'i32')
-			.replace('sigset_t', 'v3_run_signal_set')
+			.replace('sigset_t', 'v_run_signal_set')
 	}
-	g.write(source.replace('int v3_run_signals_begin(', 'static int v3_run_signals_begin(')
-		.replace('int v3_run_signals_set_pid(', 'static int v3_run_signals_set_pid(')
-		.replace('void v3_run_signals_kill(', 'static void v3_run_signals_kill(')
-		.replace('int v3_run_signals_wait(', 'static int v3_run_signals_wait(')
-		.replace('int v3_run_signals_finish(', 'static int v3_run_signals_finish('))
+	g.write(source.replace('int v_run_signals_begin(', 'static int v_run_signals_begin(')
+		.replace('int v_run_signals_set_pid(', 'static int v_run_signals_set_pid(')
+		.replace('void v_run_signals_kill(', 'static void v_run_signals_kill(')
+		.replace('int v_run_signals_wait(', 'static int v_run_signals_wait(')
+		.replace('int v_run_signals_finish(', 'static int v_run_signals_finish('))
 	g.writeln('')
-	g.collect_preserved_c_fns(['v3_run_signals_begin', 'v3_run_signals_set_pid', 'v3_run_signals_wait',
-		'v3_run_signals_finish', 'v3_run_signals_kill'])
+	g.collect_preserved_c_fns(['v_run_signals_begin', 'v_run_signals_set_pid', 'v_run_signals_wait',
+		'v_run_signals_finish', 'v_run_signals_kill'])
 }
 
 // Use libc aliases with opaque arguments so V's partial C bindings do not own the ABI.
 const headerless_run_signal_declarations = r'
 #define V3_RUN_SIGNALS_HEADERLESS 1
 /* libc owns the signal-set layout; reserve aligned storage without an SDK typedef. */
-typedef union { unsigned char bytes[128]; long double alignment; } v3_run_signal_set;
+typedef union { unsigned char bytes[128]; long double alignment; } v_run_signal_set;
 #ifndef SIG_SETMASK
 #if defined(__linux__) || defined(__ANDROID__) || defined(__QNX__) || defined(__QNXNTO__)
 #define SIG_SETMASK 2
@@ -243,33 +254,48 @@ typedef union { unsigned char bytes[128]; long double alignment; } v3_run_signal
 #endif
 /* Solaris signal() resets caught handlers; bsd_signal keeps them installed. */
 #ifdef __sun
-void (*v3_run_bsd_signal(int, void (*)(int)))(int) __asm__("bsd_signal");
-#define v3_run_set_signal v3_run_bsd_signal
+void (*v_run_bsd_signal(int, void (*)(int)))(int) __asm__("bsd_signal");
+#define v_run_set_signal v_run_bsd_signal
 #endif
-int v3_run_siginterrupt(int, int) __asm__(V3_RUN_LIBC_SYMBOL("siginterrupt"));
-int v3_run_setpgid(int, int) __asm__(V3_RUN_LIBC_SYMBOL("setpgid"));
-int v3_run_getpgid(int) __asm__(V3_RUN_LIBC_SYMBOL("getpgid"));
-int v3_run_getpgrp(void) __asm__(V3_RUN_LIBC_SYMBOL("getpgrp"));
-int v3_run_tcgetpgrp(int) __asm__(V3_RUN_LIBC_SYMBOL("tcgetpgrp"));
-int v3_run_tcsetpgrp(int, int) __asm__(V3_RUN_LIBC_SYMBOL("tcsetpgrp"));
-int v3_run_open(const char*, int, ...) __asm__(V3_RUN_LIBC_SYMBOL("open"));
-int v3_run_close(int) __asm__(V3_RUN_LIBC_SYMBOL("close"));
-int v3_run_fcntl(int, int, ...) __asm__(V3_RUN_LIBC_SYMBOL("fcntl"));
-int v3_run_waitpid(int, int*, int) __asm__(V3_RUN_LIBC_SYMBOL("waitpid"));
-int v3_run_fork(void) __asm__(V3_RUN_LIBC_SYMBOL("fork"));
-int v3_run_pipe(int*) __asm__(V3_RUN_LIBC_SYMBOL("pipe"));
-long v3_run_read(int, void*, size_t) __asm__(V3_RUN_LIBC_SYMBOL("read"));
-long v3_run_write(int, const void*, size_t) __asm__(V3_RUN_LIBC_SYMBOL("write"));
+int v_run_siginterrupt(int, int) __asm__(V3_RUN_LIBC_SYMBOL("siginterrupt"));
+int v_run_setpgid(int, int) __asm__(V3_RUN_LIBC_SYMBOL("setpgid"));
+int v_run_getpgid(int) __asm__(V3_RUN_LIBC_SYMBOL("getpgid"));
+int v_run_getpgrp(void) __asm__(V3_RUN_LIBC_SYMBOL("getpgrp"));
+int v_run_tcgetpgrp(int) __asm__(V3_RUN_LIBC_SYMBOL("tcgetpgrp"));
+int v_run_tcsetpgrp(int, int) __asm__(V3_RUN_LIBC_SYMBOL("tcsetpgrp"));
+int v_run_open(const char*, int, ...) __asm__(V3_RUN_LIBC_SYMBOL("open"));
+int v_run_close(int) __asm__(V3_RUN_LIBC_SYMBOL("close"));
+int v_run_fcntl(int, int, ...) __asm__(V3_RUN_LIBC_SYMBOL("fcntl"));
+int v_run_waitpid(int, int*, int) __asm__(V3_RUN_LIBC_SYMBOL("waitpid"));
+int v_run_fork(void) __asm__(V3_RUN_LIBC_SYMBOL("fork"));
+int v_run_pipe(int*) __asm__(V3_RUN_LIBC_SYMBOL("pipe"));
+long v_run_read(int, void*, size_t) __asm__(V3_RUN_LIBC_SYMBOL("read"));
+long v_run_write(int, const void*, size_t) __asm__(V3_RUN_LIBC_SYMBOL("write"));
 #ifdef __NetBSD__
 /* The 14 ABI retains the full sigaction/sigset_t layouts on old and current libc. */
-int v3_run_sigaction(int, const void*, void*) __asm__("__sigaction14");
-int v3_run_sigprocmask(int, const void*, void*) __asm__("__sigprocmask14");
-int v3_run_sigemptyset(void*) __asm__("__sigemptyset14");
-int v3_run_sigaddset(void*, int) __asm__("__sigaddset14");
+int v_run_sigaction(int, const void*, void*) __asm__("__sigaction14");
+int v_run_sigprocmask(int, const void*, void*) __asm__("__sigprocmask14");
+int v_run_sigemptyset(void*) __asm__("__sigemptyset14");
+int v_run_sigaddset(void*, int) __asm__("__sigaddset14");
 #else
-int v3_run_sigaction(int, const void*, void*) __asm__(V3_RUN_LIBC_SYMBOL("sigaction"));
-int v3_run_sigprocmask(int, const void*, void*) __asm__(V3_RUN_LIBC_SYMBOL("sigprocmask"));
-int v3_run_sigemptyset(void*) __asm__(V3_RUN_LIBC_SYMBOL("sigemptyset"));
-int v3_run_sigaddset(void*, int) __asm__(V3_RUN_LIBC_SYMBOL("sigaddset"));
+int v_run_sigaction(int, const void*, void*) __asm__(V3_RUN_LIBC_SYMBOL("sigaction"));
+int v_run_sigprocmask(int, const void*, void*) __asm__(V3_RUN_LIBC_SYMBOL("sigprocmask"));
+int v_run_sigemptyset(void*) __asm__(V3_RUN_LIBC_SYMBOL("sigemptyset"));
+int v_run_sigaddset(void*, int) __asm__(V3_RUN_LIBC_SYMBOL("sigaddset"));
 #endif
 '
+
+// headerless_crypto_getrandom_helper replaces crypto.rand's getrandom_linux.h
+// when the standalone preamble owns libc declarations and SYS_getrandom.
+fn (mut g FlatGen) headerless_crypto_getrandom_helper() {
+	header := g.compiler_vroot.replace('\\', '/').trim_right('/') + '/vlib/crypto/rand/internal/getrandom_linux.h'
+	// Portable C wraps the deferred include in the target condition of its `$if`.
+	if !g.core_header_directives.any(it.directive.text.replace('\\', '/').contains('"${header}"')) {
+		return
+	}
+	g.writeln('#if defined(__linux__)')
+	g.writeln(g.cpp_c_linkage('long syscall(long, ...);'))
+	g.writeln('static inline long v_crypto_getrandom(void* buf, size_t n) { return syscall(SYS_getrandom, buf, n, 0); }')
+	g.writeln('#endif')
+	g.collect_preserved_c_fns(['v_crypto_getrandom', 'syscall'])
+}

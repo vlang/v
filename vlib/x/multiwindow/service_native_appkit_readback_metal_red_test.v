@@ -443,8 +443,10 @@ fn test_appkit_metal_readback_uses_render_command_buffer_before_present_red() {
 	assert between.contains('_sg.mtl.cur_drawable'), 'pre-present readback hook does not receive the current drawable'
 }
 
+const appkit_metal_readback_source = appkit_readback_module_source('appkit_backend.m')
+
 fn test_appkit_metal_readback_hook_is_link_guarded_red() {
-	native := appkit_readback_module_source('appkit_backend.m')
+	native := appkit_metal_readback_source
 	sokol := appkit_readback_sokol_source()
 	for needle in [
 		'typedef void (*v_sokol_mtl_end_pass_hook_t)(',
@@ -474,7 +476,7 @@ fn test_appkit_metal_readback_hook_is_link_guarded_red() {
 }
 
 fn test_appkit_metal_readback_native_cancel_is_non_terminal_red() {
-	native := appkit_readback_module_source('appkit_backend.m')
+	native := appkit_metal_readback_source
 	cancel := appkit_readback_last_body(native, '- (BOOL)cancel')
 	assert cancel != ''
 	assert !cancel.contains('V_MULTIWINDOW_APPKIT_READBACK_CANCELLED'), 'native cancel must not publish a terminal result'
@@ -485,7 +487,7 @@ fn test_appkit_metal_readback_native_cancel_is_non_terminal_red() {
 }
 
 fn test_appkit_metal_readback_cancel_preserves_matching_sibling_slot_red() {
-	native := appkit_readback_module_source('appkit_backend.m')
+	native := appkit_metal_readback_source
 	service_cancel := appkit_readback_body(native,
 		'int v_multiwindow_appkit_service_cancel_readback(')
 	assert service_cancel.contains('v_multiwindow_appkit_offscreen_slot_has_active_record'), 'cancelling one staged image must preserve the slot while a matching sibling remains'
@@ -499,28 +501,28 @@ fn test_appkit_metal_readback_cancel_preserves_matching_sibling_slot_red() {
 }
 
 fn test_appkit_metal_readback_quiesce_reaps_ready_results_red() {
-	native := appkit_readback_module_source('appkit_backend.m')
+	native := appkit_metal_readback_source
 	quiesce := appkit_readback_last_body(native, '- (void)quiesceReadbacks')
 	assert quiesce != ''
 	assert quiesce.contains('removeAllObjects'), 'quiesce must make ready-but-undelivered results non-observable'
 }
 
 fn test_appkit_metal_readback_hook_reclaims_stale_local_installation_red() {
-	native := appkit_readback_module_source('appkit_backend.m')
+	native := appkit_metal_readback_source
 	register := appkit_readback_last_body(native, '- (BOOL)registerReadbackHook')
 	assert register != ''
 	assert register.count('v_sokol_mtl_set_end_pass_hook') >= 2, 'renderer restart must verify/reclaim the native hook before reinstalling it'
 }
 
 fn test_appkit_metal_readback_failed_submit_has_no_frame_red() {
-	native := appkit_readback_module_source('appkit_backend.m')
+	native := appkit_metal_readback_source
 	resolve := appkit_readback_last_body(native, '- (void)resolveSubmissionFrame:')
 	assert resolve != ''
 	assert resolve.contains('self.submittedFrame = succeeded ? submittedFrame : 0;'), 'failed submission must expose submitted_frame=0'
 }
 
 fn test_appkit_metal_readback_completion_publishes_pixels_atomically_red() {
-	native := appkit_readback_module_source('appkit_backend.m')
+	native := appkit_metal_readback_source
 	completion := appkit_readback_last_body(native, '- (void)completeCommandBuffer:')
 	assert completion != ''
 	pixels := completion.index('self.publicPixels = pixels;') or { -1 }
@@ -530,7 +532,7 @@ fn test_appkit_metal_readback_completion_publishes_pixels_atomically_red() {
 }
 
 fn test_appkit_metal_readback_encoding_failure_waits_for_resolve_red() {
-	native := appkit_readback_module_source('appkit_backend.m')
+	native := appkit_metal_readback_source
 	assert native.contains('@property(assign) BOOL encodingFailed;'), 'record needs a non-terminal encoding failure state'
 	encode := appkit_readback_last_body(native, '- (void)encodeReadbacksWithCommandBuffer:')
 	assert encode != ''
@@ -538,7 +540,7 @@ fn test_appkit_metal_readback_encoding_failure_waits_for_resolve_red() {
 }
 
 fn test_appkit_metal_readback_offscreen_hook_is_state_scoped_red() {
-	native := appkit_readback_module_source('appkit_backend.m')
+	native := appkit_metal_readback_source
 	hook := appkit_readback_last_body(native,
 		'static void v_multiwindow_appkit_readback_end_pass_hook(')
 	assert hook != ''
@@ -554,7 +556,7 @@ fn test_appkit_metal_readback_offscreen_hook_is_state_scoped_red() {
 }
 
 fn test_appkit_metal_readback_2d_copy_uses_compact_checked_rows_red() {
-	native := appkit_readback_module_source('appkit_backend.m')
+	native := appkit_metal_readback_source
 	encode := appkit_readback_last_body(native, '- (void)encodeReadbacksWithCommandBuffer:')
 	assert encode != ''
 	assert !encode.contains('minimumTextureBufferAlignmentForPixelFormat'), 'texture-buffer alignment is not a texture-to-buffer blit row-pitch requirement'

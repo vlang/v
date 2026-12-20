@@ -266,6 +266,12 @@ pub fn (ctx &Context) register_image(id int, data voidptr, width int, height int
 	}
 }
 
+// unregister_image drops the CPU copy after the last batch using an image has drawn.
+pub fn (ctx &Context) unregister_image(id int) {
+	mut st := ctx.st
+	st.image_data.delete(id)
+}
+
 // is_image_registered reports whether a CPU-side copy of `id` already exists.
 pub fn (ctx &Context) is_image_registered(id int) bool {
 	return id in ctx.st.image_data

@@ -1,6 +1,7 @@
 // vtest vflags: -w
 // Exercise the deprecated shell-string API separately from strict OS tests.
 import os
+import time
 
 const tfolder = os.join_path(os.vtmp_dir(), 'os_execute_legacy_${os.getpid()}')
 const output_exe = os.join_path(tfolder, $if windows { 'stream output.exe' } $else { 'stream output' })
@@ -11,6 +12,10 @@ fn emit_probe_output(mode string) {
 		'nul' {
 			mut out := os.stdout()
 			out.write('start\x00MIDDLE\x00finish\nxx'.bytes()) or { panic(err) }
+		}
+		'nul_delimited' {
+			mut out := os.stdout()
+			out.write('0\t0\t\x00id\x00ids\x000\t0\t\x00go\x00run\x00'.bytes()) or { panic(err) }
 		}
 		'streams' {
 			println('stdout')
@@ -43,7 +48,46 @@ fn testsuite_begin() {
 
 fn testsuite_end() {
 	os.chdir(os.wd_at_startup) or { panic(err) }
-	os.rmdir_all(tfolder) or { panic(err) }
+	remove_folder(tfolder, 10 * time.second) or { panic(err) }
+}
+
+// remove_folder deletes `folder`, and tries again until `limit` has passed before it reports a
+// failure. On Windows an open file can refuse to be deleted, and deleting `output_exe` after the
+// tests was seen to fail and to work 10 ms later.
+fn remove_folder(folder string, limit time.Duration) ! {
+	sw := time.new_stopwatch()
+	for {
+		os.rmdir_all(folder) or {
+			if sw.elapsed() >= limit {
+				return err
+			}
+			time.sleep(10 * time.millisecond)
+			continue
+		}
+		return
+	}
+}
+
+fn test_remove_folder_waits_for_an_open_file() {
+	if os.user_os() != 'windows' {
+		return
+	}
+	folder := os.join_path(tfolder, 'open file')
+	os.mkdir(folder)!
+	path := os.join_path(folder, 'held')
+	os.write_file(path, 'held')!
+	mut held := os.open(path)!
+	mut failed := false
+	remove_folder(folder, 50 * time.millisecond) or { failed = true }
+	assert failed
+	assert os.exists(path)
+	closer := spawn fn [mut held] () {
+		time.sleep(100 * time.millisecond)
+		held.close()
+	}()
+	remove_folder(folder, 10 * time.second)!
+	closer.wait()
+	assert !os.exists(folder)
 }
 
 fn output_probe_command(mode string) string {
@@ -59,6 +103,15 @@ fn test_execute() {
 	assert result.exit_code == 0
 	assert hexresult.contains('7374617274004d4944444c450066696e697368')
 	assert hexresult.ends_with('0a7878')
+}
+
+fn test_execute_preserves_nul_delimited_output() {
+	// A quarter of this payload is NUL, which used to trigger the Windows
+	// UTF-16 recovery heuristic and silently drop the delimiters.
+	expected := '0\t0\t\x00id\x00ids\x000\t0\t\x00go\x00run\x00'
+	result := os.execute(output_probe_command('nul_delimited'))
+	assert result.exit_code == 0, result.output
+	assert result.output == expected, result.output.hex()
 }
 
 fn test_execute_with_stderr_redirection() {
@@ -167,4 +220,36 @@ fn test_execute_decodes_utf16le_output() {
 	result := os.execute(output_probe_command('utf16le'))
 	assert result.exit_code == 0, result.output
 	assert result.output == 'OK\n', result.output
+}
+
+// Exercise the deprecated Command compatibility API, including its shell-string input.
+fn test_command() {
+	if os.user_os() == 'windows' {
+		eprintln('>>> skipping command test on windows')
+		return
+	}
+
+	mut cmd := os.start_new_command('ls')!
+	for !cmd.eof {
+		line := cmd.read_line()
+		if line == '' {
+			continue
+		}
+		dump(line)
+	}
+	cmd.close()!
+	assert cmd.exit_code == 0
+
+	eprintln('-------------------------')
+	// This will return a non 0 code
+	mut cmd_to_fail := os.start_new_command('ls -M')!
+	for !cmd_to_fail.eof {
+		line := cmd_to_fail.read_line()
+		if line == '' {
+			continue
+		}
+		dump(line)
+	}
+	cmd_to_fail.close()!
+	assert cmd_to_fail.exit_code != 0 // 2 on linux, 1 on macos
 }

@@ -1,7 +1,9 @@
 @[has_globals]
 module os
 
-#flag -lpthread
+$if !freestanding {
+	#flag -lpthread
+}
 
 fn C.pthread_self() uint
 
@@ -27,6 +29,8 @@ fn signal_thread_id() u64 {
 pub fn is_main_thread() bool {
 	return g_main_thread_id == signal_thread_id()
 }
+
+#include <signal.h>
 
 @[typedef]
 pub struct C.sigset_t {}

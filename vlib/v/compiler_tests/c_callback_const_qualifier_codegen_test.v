@@ -4,7 +4,7 @@ import v.cmdexec
 import v.tempname
 
 fn const_cb_write_project(source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_const_callback_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_const_callback_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	header := '#ifndef V3_CONST_CALLBACK_NATIVE_H
 #define V3_CONST_CALLBACK_NATIVE_H
@@ -137,7 +137,7 @@ fn main() {
 	assert generated.contains('.cb = erased_event_callback_adapter_'), generated
 	assert generated.contains('desc.cb = erased_event_callback_adapter_'), generated
 	assert generated.contains('concrete.cb = concrete_event_callback_adapter_'), generated
-	assert generated.contains('__v3_internal_symbol_local_alias_desc.cb = concrete_event_callback_adapter_'), generated
+	assert generated.contains('__internal_symbol_local_alias_desc.cb = concrete_event_callback_adapter_'), generated
 	assert generated.contains('.plain = plain_event'), generated
 	assert !generated.contains('.cb = (_fn_ptr'), generated
 	assert !generated.contains('desc.cb = (_fn_ptr'), generated

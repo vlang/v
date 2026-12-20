@@ -97,6 +97,7 @@ mut:
 	has_main        bool
 	init_fns        []int // function indices of init() entry points, in call order
 	warnings        []string
+	vroot           string
 }
 
 pub fn Gen.new(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool) &Gen {
@@ -106,6 +107,69 @@ pub fn Gen.new(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool)
 		used_fns: used_fns
 		mod:      Module.new()
 	}
+}
+
+// set_vroot records the compiler's V root so stdlib-only intrinsics (such as
+// `vlib/math/bits`) are verified against their actual defining directory rather
+// than matched by module name alone.
+pub fn (mut g Gen) set_vroot(vroot string) {
+	g.vroot = vroot
+}
+
+// bits_intrinsic_source_sig_ok checks that a `math.bits` helper has the exact
+// V source signature `(u32) int` or `(u64) int`, rejecting distinct source types
+// such as `rune`, `isize`, signed integers, or aliases that lower to the same
+// 32/64-bit SSA integer width.
+fn (g &Gen) bits_intrinsic_source_sig_ok(f FnInfo, width int) bool {
+	node := g.a.nodes[int(f.node_id)]
+	if node.kind != .fn_decl || node.is_static_type_method() || node.generic_params().len > 0 {
+		return false
+	}
+	mut param_count := 0
+	mut param_ok := false
+	for i in 0 .. node.children_count {
+		child := g.a.child_node(&node, i)
+		if child.kind != .param {
+			continue
+		}
+		param_count++
+		if param_count > 1 {
+			return false
+		}
+		pt := g.tc.parse_type(child.typ)
+		if pt is types.Primitive {
+			param_ok = pt.props == (types.Properties.integer | types.Properties.unsigned)
+				&& int(pt.size) == width
+		}
+	}
+	if param_count != 1 || !param_ok || node.typ == 0 || node.typ == flat.source_type_void {
+		return false
+	}
+	rt := g.tc.parse_type(node.typ)
+	if rt is types.Primitive {
+		return rt.props == types.Properties.integer && rt.size == 0
+	}
+	return false
+}
+
+fn (g &Gen) sqrt_intrinsic_op(f FnInfo) u8 {
+	if f.name !in ['sqrt', 'sqrtf'] || g.vroot.len == 0 || f.file.len == 0
+		|| os.real_path(f.file) != os.real_path(os.join_path(g.vroot, 'vlib', 'math', 'sqrt.v')) {
+		return 0
+	}
+	node := g.a.nodes[int(f.node_id)]
+	expected := if f.name == 'sqrt' { 'f64' } else { 'f32' }
+	if node.kind != .fn_decl || node.is_static_type_method() || node.generic_params().len > 0
+		|| node.typ_text() != expected || f.params.len != 1 {
+		return 0
+	}
+	for i in 0 .. node.children_count {
+		child := g.a.child_node(&node, i)
+		if child.kind == .param && child.typ_text() == expected {
+			return if f.name == 'sqrt' { u8(0x9f) } else { u8(0x91) }
+		}
+	}
+	return 0
 }
 
 // WasmImport is a host function that V source declared with
@@ -126,13 +190,14 @@ pub:
 // SSAConfiguration carries source-level entry points and export names into SSA code generation.
 pub struct SSAConfiguration {
 pub:
-	exports        map[string]string
-	init_fns       []string
-	main_fn        string
-	used_fns       map[string]bool
-	source_modules map[string]string
-	source_imports map[string]map[string]string
-	imports        []WasmImport
+	exports         map[string]string
+	init_fns        []string
+	main_fn         string
+	used_fns        map[string]bool
+	source_modules  map[string]string
+	source_imports  map[string]map[string]string
+	imports         []WasmImport
+	bits_intrinsics map[string]u8
 }
 
 // ssa_configuration collects export and initialization metadata without emitting instructions.
@@ -144,6 +209,14 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 	// SSA supplies its own runtime helpers. AST reachability includes C runtime
 	// implementations that are not dependencies of the selected WASM functions.
 	mut used := map[string]bool{}
+	// Integer operations and packed field copies become runtime calls in SSA,
+	// after the traversal of user function bodies. Keep the private helpers
+	// without adding them to the module's public exports.
+	for name, live in g.used_fns {
+		if live && (name.starts_with('v3_packed_') || name.starts_with('v3_multi_')) {
+			used[name] = true
+		}
+	}
 	mut module_init := map[string]string{}
 	mut main_fn := ''
 	mut source_modules := map[string]string{}
@@ -168,10 +241,23 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 			source_imports[file][alias] = node.value
 		}
 	}
+	mut bits_intrinsics := map[string]u8{}
 	for f in fns {
 		key := qualified_fn_key(f.module, f.name)
 		exports[key] = g.explicit_export_fn_name(f) or { export_fn_name(f.module, f.name) }
 		used[key] = true
+		if f.module == 'math' {
+			op := g.sqrt_intrinsic_op(f)
+			if op != 0 {
+				bits_intrinsics[key] = op
+			}
+		} else if f.module in ['bits', 'math.bits'] {
+			op, width := bits_intrinsic_leaf_op(f.name)
+			if op != 0 && is_vlib_math_bits_file(f.file, g.vroot)
+				&& g.bits_intrinsic_source_sig_ok(f, width) {
+				bits_intrinsics[key] = op
+			}
+		}
 		if f.name == 'main' && f.module in ['', 'main'] {
 			main_fn = key
 		} else if f.name == 'init' && f.params.len == 0 {
@@ -182,13 +268,14 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 	mut visited := map[string]bool{}
 	g.ssa_init_order('', module_init, mut visited, mut init_fns)
 	return SSAConfiguration{
-		exports:        exports
-		init_fns:       init_fns
-		main_fn:        main_fn
-		used_fns:       used
-		source_modules: source_modules
-		source_imports: source_imports
-		imports:        imports
+		exports:         exports
+		init_fns:        init_fns
+		main_fn:         main_fn
+		used_fns:        used
+		source_modules:  source_modules
+		source_imports:  source_imports
+		imports:         imports
+		bits_intrinsics: bits_intrinsics
 	}
 }
 
@@ -573,6 +660,36 @@ fn (g &Gen) wasm_param_may_be_aggregate(t types.Type) bool {
 	return wasm_aggregate_param_ok(g.tc, t, 0)
 }
 
+fn wasm_map_key_ok(typ types.Type) bool {
+	return match typ {
+		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
+		types.String {
+			true
+		}
+		types.Alias {
+			wasm_map_key_ok(typ.base_type)
+		}
+		else {
+			false
+		}
+	}
+}
+
+fn wasm_type_is_map(typ types.Type) bool {
+	return match typ {
+		types.Map { true }
+		types.Alias { wasm_type_is_map(typ.base_type) }
+		else { false }
+	}
+}
+
+const wasm_param_array_types = [flat.source_type_id('[]int'), flat.source_type_id('[]i8'),
+	flat.source_type_id('[]i16'), flat.source_type_id('[]i32'), flat.source_type_id('[]i64'),
+	flat.source_type_id('[]u8'), flat.source_type_id('[]u16'), flat.source_type_id('[]u32'),
+	flat.source_type_id('[]u64'), flat.source_type_id('[]isize'), flat.source_type_id('[]uint'),
+	flat.source_type_id('[]f32'), flat.source_type_id('[]f64'), flat.source_type_id('[]bool'),
+	flat.source_type_id('[]char'), flat.source_type_id('[]rune'), flat.source_type_id('[]string')]
+
 fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) bool {
 	if depth > 8 {
 		return false
@@ -581,6 +698,14 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
 		types.String {
 			return true
+		}
+		// Void carries nothing: a `!void` result is the SSA struct `{ok, err}`,
+		// whose payload is absent, so it lowers like any other small struct.
+		types.Void {
+			return true
+		}
+		types.ArrayFixed {
+			return typ.is_packed
 		}
 		types.Alias {
 			return wasm_aggregate_param_ok(tc, typ.base_type, depth)
@@ -597,6 +722,20 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		types.Pointer {
 			return wasm_aggregate_param_ok(tc, typ.base_type, depth + 1)
 		}
+		// A dynamic array is a runtime header struct passed by pointer like any
+		// other aggregate. Only the single-dimension primitive element types
+		// that the driver admits for array literals lower in this backend.
+		types.Array {
+			return typ.source_type_id() in wasm_param_array_types
+		}
+		// A map is a runtime struct passed by pointer like any other aggregate.
+		// It lowers when its key is a scalar or a string, the keys the shared
+		// map runtime hashes, and its value lowers. Map-valued maps stay refused:
+		// assigning through them needs `map__get_and_set`, which has no body here.
+		types.Map {
+			return wasm_map_key_ok(*typ.key_type) && !wasm_type_is_map(*typ.value_type)
+				&& wasm_aggregate_param_ok(tc, *typ.value_type, depth + 1)
+		}
 		// An option or a result is a struct_t in SSA with a leading `ok`, so it
 		// travels the same way a struct does. Its payload decides whether the
 		// whole thing lowers, which is what makes `?int` and `!int` representable
@@ -606,6 +745,35 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		}
 		types.ResultType {
 			return wasm_aggregate_param_ok(tc, typ.base_type, depth + 1)
+		}
+		// A multi return is a tuple returned through the same aggregate
+		// channel, so every component has to lower.
+		types.MultiReturn {
+			if typ.types.len == 0 {
+				return false
+			}
+			for component in typ.types {
+				if !wasm_aggregate_param_ok(tc, component, depth + 1) {
+					return false
+				}
+			}
+			return true
+		}
+		// A sum type is an aggregate payload plus a type index. Validate every
+		// variant the way struct fields are validated, so a sum type whose
+		// variant holds an unlifted type stays refused.
+		types.SumType {
+			variants := tc.sum_types.type_ids(typ.name_id) or { return false }
+			if variants.len == 0 {
+				return false
+			}
+			for variant in variants {
+				parsed := tc.parse_canonical_type_cached(variant)
+				if !wasm_aggregate_param_ok(tc, *parsed, depth + 1) {
+					return false
+				}
+			}
+			return true
 		}
 		else {
 			return false
@@ -2311,8 +2479,11 @@ fn (g &Gen) resolve_call_keys(callee &flat.Node, cur_mod string, cur_file string
 	}
 	if callee.kind == .selector && callee.children_count > 0 {
 		base := g.a.child_node(callee, 0)
-		if base.kind == .ident {
-			real := g.resolve_module_alias(cur_file, base.value)
+		// The qualifier can be a whole module path (`crypto.rand.read`), not
+		// just one ident, so rebuild the dotted prefix before resolving it.
+		prefix := g.selector_path(base)
+		if prefix.len > 0 {
+			real := g.resolve_module_alias(cur_file, prefix)
 			return ['${real}.${callee.value}']
 		}
 	}
@@ -2328,6 +2499,24 @@ fn (g &Gen) resolve_module_alias(cur_file string, name string) string {
 		}
 	}
 	return name
+}
+
+// selector_path rebuilds the dotted text of a selector chain rooted at an
+// ident: `crypto.rand` for the base of `crypto.rand.read`. It returns '' when
+// the chain has any other shape, so a call on a non-module expression is left
+// to the existing resolution.
+fn (g &Gen) selector_path(node &flat.Node) string {
+	if node.kind == .ident {
+		return node.value
+	}
+	if node.kind == .selector && node.children_count > 0 {
+		base := g.selector_path(g.a.child_node(node, 0))
+		if base.len == 0 {
+			return ''
+		}
+		return '${base}.${node.value}'
+	}
+	return ''
 }
 
 // ---- print intrinsics ----
@@ -2897,7 +3086,8 @@ fn prim_wtype(t_ types.Type) ?WType {
 			return if t.size == 32 { WType.f32 } else { WType.f64 }
 		}
 		if t.props.has(.integer) {
-			return if t.size == 64 { WType.i64 } else { WType.i32 }
+			if t.size > 64 { return none }
+			return if t.size > 32 { WType.i64 } else { WType.i32 }
 		}
 		if t.props.has(.boolean) {
 			return WType.i32

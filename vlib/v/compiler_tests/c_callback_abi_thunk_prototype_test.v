@@ -4,7 +4,7 @@ const thunk_vexe = @VEXE
 
 @[unsafe]
 fn thunk_write_project() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_callback_abi_thunk_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_callback_abi_thunk_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	// The header prototype has a `const char *` parameter and a C `int` result,

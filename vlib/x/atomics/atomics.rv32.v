@@ -1,0 +1,95 @@
+module atomics
+
+// Ordered 32-bit word primitives for RISC-V 32 with the A extension.
+// Relaxed emits no fence; acquire/release/acq_rel use the `.aqrl` LR/SC
+// variants; seq_cst additionally uses `fence rw,rw`.
+// 64-bit primitives come from the documented C fallback in atomics.fallback.c.v.
+// Pointers must be naturally aligned.
+
+fn load_u32o(ptr &u32, order Ordering) u32 {
+	mut out := u32(0)
+	o := int(order)
+	asm volatile rv32 {
+		li t0, 4
+		beq o, t0, '1f'
+		j '2f'
+		1:
+		fence rw, rw
+		2:
+		lw out, (ptr)
+		li t0, 4
+		beq o, t0, '3f'
+		beqz o, '5f'
+		fence r, rw
+		j '5f'
+		3:
+		fence r, rw
+		5:
+		; =r (out)
+		; r (ptr)
+		  r (o)
+		; t0
+		  memory
+	}
+	return out
+}
+
+fn store_u32o(ptr &u32, val u32, order Ordering) {
+	o := int(order)
+	asm volatile rv32 {
+		li t0, 4
+		beq o, t0, '1f'
+		li t0, 2
+		beq o, t0, '2f'
+		j '3f'
+		1:
+		fence rw, rw
+		j '3f'
+		2:
+		fence rw, w
+		3:
+		sw val, (ptr)
+		; ; r (ptr)
+		  r (val)
+		  r (o)
+		; t0
+		  memory
+	}
+}
+
+fn cas_u32o(ptr &u32, old u32, new u32, order Ordering) bool {
+	mut out := false
+	o := int(order)
+	asm volatile rv32 {
+		li t0, 4
+		beq o, t0, '1f'
+		j '2f'
+		1:
+		fence rw, rw
+		2:
+		lr.w.aqrl t1, (ptr)
+		bne t1, old, '3f'
+		sc.w.aqrl t2, new, (ptr)
+		bnez t2, '2b'
+		3:
+		li t0, 4
+		beq o, t0, '4f'
+		j '5f'
+		4:
+		fence rw, rw
+		5:
+		xor t3, t1, old
+		seqz out, t3
+		; =r (out)
+		; r (ptr)
+		  r (old)
+		  r (new)
+		  r (o)
+		; t0
+		  t1
+		  t2
+		  t3
+		  memory
+	}
+	return out
+}

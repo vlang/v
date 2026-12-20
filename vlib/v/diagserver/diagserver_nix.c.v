@@ -32,10 +32,10 @@ fn C.kill(pid int, sig int) int
 
 // v.workers links the Linux syscall helpers.
 @[c_extern]
-fn C.v3_linux_parent_death_signal(signal_number int) int
+fn C.v_linux_parent_death_signal(signal_number int) int
 
 @[c_extern]
-fn C.v3_linux_memory_file(const_name &char) int
+fn C.v_linux_memory_file(const_name &char) int
 
 fn C.lseek(fd int, offset i64, whence int) i64
 fn C.flock(i32, i32) i32
@@ -263,7 +263,7 @@ pub fn serve() Request {
 			// the child asks: one that ended since the fork left the child to another
 			// parent, and the child ends at once.
 			$if linux && !cross ? {
-				if C.v3_linux_parent_death_signal(C.SIGKILL) != 0 {
+				if C.v_linux_parent_death_signal(C.SIGKILL) != 0 {
 					eprintln('v-diagnostics-server: a child cannot follow the server')
 					exit(2)
 				}
@@ -375,7 +375,7 @@ pub fn (mut r Request) diagnose_in_grandchild() bool {
 		// and a child that ended since the fork leaves it to end at once, as
 		// serve's children do with the server.
 		$if linux && !cross ? {
-			if C.v3_linux_parent_death_signal(C.SIGKILL) != 0 {
+			if C.v_linux_parent_death_signal(C.SIGKILL) != 0 {
 				C._exit(2)
 			}
 		}
@@ -414,7 +414,7 @@ pub fn (mut r Request) diagnose_in_grandchild() bool {
 // descriptor, and returns that descriptor, or -1 where it cannot be made.
 fn memory_file(name &char) int {
 	$if linux && !cross ? {
-		return C.v3_linux_memory_file(name)
+		return C.v_linux_memory_file(name)
 	} $else {
 		return -1
 	}
