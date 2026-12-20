@@ -8880,6 +8880,10 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			rhs_type = raw_rhs_type
 		}
 	}
+	if tc.distinct_mismatch(lhs_type, rhs_type) {
+		tc.record_error_at(.assignment_mismatch, 'cannot mix `${lhs_type.name()}` and `${rhs_type.name()}` without explicit conversion', id, node.pos)
+		return
+	}
 	lhs_clean := unalias_type(lhs_type)
 	rhs_clean := unalias_type(rhs_type)
 	if lhs_clean is MultiReturn || rhs_clean is MultiReturn {

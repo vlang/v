@@ -434,6 +434,8 @@ pub fn node_payload_at(id u32) &NodePayload {
 	return unsafe { &NodePayload(payload_ptr_get(chunk, uint(idx & node_payload_chunk_mask))) }
 }
 
+// node_flag_distinct marks a nominal numeric type declaration.
+pub const node_flag_distinct = u8(4)
 // node_flag_skip_ownership_drops marks a block/if/for/fn node whose scope must
 // not consume ownership drops (see Node.skip_ownership_drops()).
 pub const node_flag_skip_ownership_drops = u8(1)
