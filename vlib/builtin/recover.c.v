@@ -236,6 +236,11 @@ fn panic_unwind(msg string, debug PanicDebugInfo) {
 			panic_frames_reset()
 			panic(msg)
 		}
+		// Ownership drops the previous value of a record when it assigns one.
+		// The new slots are uninitialized C memory, so clear them first.
+		unsafe {
+			C.memset(&records[g_panic_state.cap], 0, uint((new_cap - g_panic_state.cap) * int(sizeof(PanicRecord))))
+		}
 		g_panic_state.records = records
 		g_panic_state.cap = new_cap
 	}
