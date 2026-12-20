@@ -1049,30 +1049,42 @@ fn (f SFrame) text() string {
 	return http1.str_view(f.data, 0, f.data.len)
 }
 
+// read_sframe returns the frame at i and the offset of the next frame.
+fn read_sframe(b []u8, i int) (SFrame, int) {
+	assert b[i + 1] & 0x80 == 0, 'server frames are not masked'
+	mut n := u64(b[i + 1] & 0x7f)
+	mut h := 2
+	if n == 126 {
+		n = u64(b[i + 2]) << 8 | u64(b[i + 3])
+		h = 4
+	} else if n == 127 {
+		n = 0
+		for k in 2 .. 10 {
+			n = n << 8 | u64(b[i + k])
+		}
+		h = 10
+	}
+	return SFrame{
+		op:   b[i] & 0x0f
+		fin:  b[i] & 0x80 != 0
+		data: b[i + h..i + h + int(n)]
+	}, i + h + int(n)
+}
+
+fn single_sframe(b []u8) SFrame {
+	f, end := read_sframe(b, 0)
+	assert end == b.len, 'expected exactly one server frame'
+	return f
+}
+
 // sframes splits server output after the 101 head into frames, checking each is unmasked.
 fn sframes(b []u8) []SFrame {
 	mut i := 0
 	mut out := []SFrame{}
 	for i < b.len {
-		assert b[i + 1] & 0x80 == 0, 'server frames are not masked'
-		mut n := u64(b[i + 1] & 0x7f)
-		mut h := 2
-		if n == 126 {
-			n = u64(b[i + 2]) << 8 | u64(b[i + 3])
-			h = 4
-		} else if n == 127 {
-			n = 0
-			for k in 2 .. 10 {
-				n = n << 8 | u64(b[i + k])
-			}
-			h = 10
-		}
-		out << SFrame{
-			op:   b[i] & 0x0f
-			fin:  b[i] & 0x80 != 0
-			data: b[i + h..i + h + int(n)]
-		}
-		i += h + int(n)
+		f, next := read_sframe(b, i)
+		out << f
+		i = next
 	}
 	return out
 }
@@ -1162,8 +1174,8 @@ fn test_frames_behind_the_upgrade_in_one_read() {
 	http1.append_str(mut c.rbuf, ws_upgrade)
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'early')
 	process_input(mut w, mut c)
-	f := sframes(after_head(c.wbuf))
-	assert f.len == 1 && f[0].text() == 'early'
+	f := single_sframe(after_head(c.wbuf))
+	assert f.text() == 'early'
 }
 
 fn test_frames_split_across_reads() {
@@ -1176,16 +1188,16 @@ fn test_frames_split_across_reads() {
 			assert c.wbuf.len == 0
 		}
 	}
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].text() == msg
+	f := single_sframe(c.wbuf)
+	assert f.text() == msg
 }
 
 fn test_large_message_uses_64_bit_length() {
 	mut w, mut c := fresh_echo()
 	bin := []u8{len: 70000, init: u8(index)}
 	feed_frame(mut w, mut c, http1.ws_binary, true, bin)
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].data == bin
+	f := single_sframe(c.wbuf)
+	assert f.data == bin
 	assert c.wbuf[1] == 127
 }
 
@@ -1211,7 +1223,7 @@ fn test_fragments_share_a_budget() {
 	feed_frame(mut w, mut c, http1.ws_text, false, 'abc')
 	assert w.ws_held == 3
 	feed_frame(mut w, mut c, 0, true, 'de')
-	assert w.ws_held == 0 && sframes(c.wbuf)[0].text() == 'abcde'
+	assert w.ws_held == 0 && single_sframe(c.wbuf).text() == 'abcde'
 	unsafe {
 		c.wbuf.len = 0
 	}
@@ -1219,8 +1231,8 @@ fn test_fragments_share_a_budget() {
 	feed_frame(mut w, mut c, http1.ws_text, false, 'abcd')
 	assert !c.close_after && w.ws_held == ws_held_max
 	feed_frame(mut w, mut c, 0, false, 'e')
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].op == http1.ws_close
+	f := single_sframe(c.wbuf)
+	assert f.op == http1.ws_close
 	assert c.close_after && c.ws_code == 1013
 }
 
@@ -1235,14 +1247,14 @@ fn test_client_close_is_answered() {
 	mut b := cclose(1000)
 	append_cframe(mut b, http1.ws_text, true, 'after close')
 	feed(mut w, mut c, b)
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].op == http1.ws_close && f[0].data == [u8(0x03), 0xe8]
+	f := single_sframe(c.wbuf)
+	assert f.op == http1.ws_close && f.data == [u8(0x03), 0xe8]
 	assert c.close_after && c.ws_code == 1000 && c.rbuf.len == 0
 	// a Close without a code is answered without one
 	mut w2, mut c2 := fresh_echo()
 	feed_frame(mut w2, mut c2, http1.ws_close, true, []u8{})
-	f2 := sframes(c2.wbuf)
-	assert f2.len == 1 && f2[0].data.len == 0 && c2.ws_code == 1005
+	f2 := single_sframe(c2.wbuf)
+	assert f2.data.len == 0 && c2.ws_code == 1005
 }
 
 struct ProtocolErrorTest {
@@ -1262,9 +1274,9 @@ fn (mut t ProtocolErrorTest) open_small() {
 fn (mut t ProtocolErrorTest) fails_with(b []u8, code int) {
 	t.open_small()
 	feed(mut t.worker, mut t.conn, b)
-	f := sframes(t.conn.wbuf)
-	assert f.len == 1 && f[0].op == http1.ws_close, b.hex()
-	got := int(u16(f[0].data[0]) << 8 | u16(f[0].data[1]))
+	f := single_sframe(t.conn.wbuf)
+	assert f.op == http1.ws_close, b.hex()
+	got := int(u16(f.data[0]) << 8 | u16(f.data[1]))
 	assert got == code && t.conn.close_after && t.conn.ws_code == code, b.hex()
 	t.worker.ws_end(mut t.conn)
 }
@@ -1317,8 +1329,8 @@ fn test_server_close_waits_for_the_client() {
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'bye')
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'ignored')
 	process_input(mut w, mut c)
-	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].op == http1.ws_close && f[0].text()[2..] == 'done'
+	f := single_sframe(c.wbuf)
+	assert f.op == http1.ws_close && f.text()[2..] == 'done'
 	assert c.ws_closing && !c.close_after
 	unsafe {
 		c.wbuf.len = 0
@@ -1338,8 +1350,8 @@ fn test_open_close_params_and_subprotocol() {
 	assert response_view(c).contains('Sec-WebSocket-Protocol: v2.chat\r\n')
 	assert seen.opened == 1 && seen.room == 'blue'
 	// on_open's message follows the 101 in the same output
-	f := sframes(after_head(c.wbuf))
-	assert f.len == 1 && f[0].text() == 'hi blue'
+	f := single_sframe(after_head(c.wbuf))
+	assert f.text() == 'hi blue'
 	assert w.ws.protocol() == 'v2.chat'
 	unsafe {
 		c.wbuf.len = 0
