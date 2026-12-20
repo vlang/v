@@ -19825,6 +19825,11 @@ fn (mut b Builder) index_elem_type(id flat.NodeId, node flat.Node) TypeID {
 	if node.children_count > 0 {
 		base_type := b.checked_expr_type_name(b.a.child(&node, 0))
 		elem_type := indexed_elem_type_name(base_type)
+		if b.is_fixed_array_type_name(elem_type) {
+			// A fixed row occupies its full width in the dynamic array, even
+			// though a local fixed array is represented by an element pointer.
+			return b.resolve_struct_storage_type(elem_type, b.cur_module)
+		}
 		if elem_type != 0 {
 			return b.resolve_type(elem_type)
 		}
