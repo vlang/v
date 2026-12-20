@@ -474,20 +474,22 @@ fn test_prior_knowledge_request() {
 
 // A repeated request is answered from the head h2_block remembered, and the same
 // bytes after the table changed are decoded again: they now mean another request.
+const repeated_get_fields = [':method: GET', ':scheme: http', ':path: /baseline2?a=1&b=1',
+	':authority: x']
+
 fn test_repeated_blocks_follow_the_table() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	fields := [':method: GET', ':scheme: http', ':path: /baseline2?a=1&b=1', ':authority: x']
-	first := cl.block(fields) // adds :path and :authority to both tables
+	first := cl.block(repeated_get_fields) // adds :path and :authority to both tables
 	feed_headers(mut w, mut c, 1, first)
-	again := cl.block(fields) // all indexed now: decoding it changes nothing
+	again := cl.block(repeated_get_fields) // all indexed now: decoding it changes nothing
 	assert again.len == 4
-	for id in [u32(3), 5, 7] {
+	for id in [u32(3), 5, 7]! {
 		feed_headers(mut w, mut c, id, again)
 	}
 	mut r := cl.responses(parse(take(mut w, mut c)))
-	for id in [u32(1), 3, 5, 7] {
+	for id in [u32(1), 3, 5, 7]! {
 		assert r[id].status == '200' && r[id].body_text() == '2', 'stream ${id}'
 	}
 	assert c.h2.memo_bn == again.len // streams 5 and 7 came from it
@@ -507,18 +509,14 @@ fn test_remembered_head_outlives_other_requests() {
 	mut b := open(mut w, [])
 	mut ca := Client{}
 	mut cb := Client{}
-	fields := [':method: GET', ':scheme: http', ':path: /baseline2?a=1&b=1', ':authority: x']
-	feed(mut w, mut a, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
-		1, ca.block(fields)))
-	again := ca.block(fields)
-	feed(mut w, mut a, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
-		3, again))
+	feed_headers(mut w, mut a, 1, ca.block(repeated_get_fields))
+	again := ca.block(repeated_get_fields)
+	feed_headers(mut w, mut a, 3, again)
 	assert a.h2.memo_parsed
-	feed(mut w, mut b, cb.get(1, '/baseline2?a=20&b=22'))
-	feed(mut w, mut a, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
-		5, again))
+	cb.feed_get(mut w, mut b, 1, '/baseline2?a=20&b=22')
+	feed_headers(mut w, mut a, 5, again)
 	ra := ca.responses(parse(take(mut w, mut a)))
-	for id in [u32(1), 3, 5] {
+	for id in [u32(1), 3, 5]! {
 		assert ra[id].status == '200' && ra[id].body_text() == '2', 'stream ${id}'
 	}
 	assert cb.responses(parse(take(mut w, mut b)))[1].body_text() == '42'
@@ -768,7 +766,7 @@ fn test_held_output_is_bounded() {
 	r := cl.responses(parse(take(mut w, mut c)))
 	// h2_max_held: the first body waits on the closed window, the rest are refused
 	assert r[1].status == '200'
-	for id in [u32(3), 5, 7] {
+	for id in [u32(3), 5, 7]! {
 		assert r[id].reset == http2.err_refused_stream
 	}
 	assert c.h2.held == big_body.len && c.h2.sending == 1
