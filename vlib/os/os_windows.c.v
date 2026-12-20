@@ -1644,6 +1644,74 @@ pub fn link(origin string, target string) ! {
 	}
 }
 
+fn C._open_osfhandle(osfhandle voidptr, flags int) int
+
+fn C.SetEndOfFile(handle voidptr) int
+
+// windows_open_no_follow opens `path` with `flags`, an _wopen style flag set,
+// without following a reparse point as the final component, and returns the CRT
+// descriptor of the opened file. Components before the last one still resolve.
+fn windows_open_no_follow(path string, flags int) !int {
+	w_path := path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_path) } }
+	mut access := u32(C.GENERIC_READ)
+	if flags & o_rdwr != 0 {
+		access = u32(C.GENERIC_READ | C.GENERIC_WRITE)
+	} else if flags & o_wronly != 0 {
+		access = u32(C.GENERIC_WRITE)
+	}
+	share_mode := u32(C.FILE_SHARE_READ | C.FILE_SHARE_WRITE | C.FILE_SHARE_DELETE)
+	// FILE_FLAG_OPEN_REPARSE_POINT opens a link itself instead of its target, so the
+	// final component is never followed. FILE_FLAG_BACKUP_SEMANTICS is what opens a
+	// directory, and a junction is one. Nothing is created or truncated yet: a link
+	// has to be rejected first.
+	mut handle := C.CreateFileW(w_path, access, share_mode, unsafe { nil }, u32(C.OPEN_EXISTING),
+		u32(C.FILE_ATTRIBUTE_NORMAL) | u32(C.FILE_FLAG_OPEN_REPARSE_POINT) | u32(C.FILE_FLAG_BACKUP_SEMANTICS),
+		unsafe { nil })
+	if handle == invalid_handle_value {
+		open_error := int(C.GetLastError())
+		if open_error != int(C.ERROR_FILE_NOT_FOUND) && open_error != int(C.ERROR_PATH_NOT_FOUND) {
+			return error_win32(code: open_error)
+		}
+		if flags & o_create == 0 {
+			return error_win32(code: open_error)
+		}
+		// Nothing was at the path. CREATE_NEW is atomic, and with OPEN_REPARSE_POINT it
+		// fails instead of following a link that appeared in the meantime.
+		handle = C.CreateFileW(w_path, access, share_mode, unsafe { nil }, u32(C.CREATE_NEW),
+			u32(C.FILE_ATTRIBUTE_NORMAL) | u32(C.FILE_FLAG_OPEN_REPARSE_POINT), unsafe { nil })
+		if handle == invalid_handle_value {
+			return error_win32(code: int(C.GetLastError()))
+		}
+	} else {
+		if flags & o_excl != 0 {
+			C.CloseHandle(handle)
+			C.errno = int(C.EEXIST)
+			return error_posix()
+		}
+		mut information := WindowsFileInformation{}
+		if C.GetFileInformationByHandle(handle, voidptr(&information)) != 0
+			&& information.file_attributes & windows_file_attribute_reparse_point != 0 {
+			C.CloseHandle(handle)
+			return error_with_code('os.open_file_opts: "${path}" is a symbolic link', int(C.ELOOP))
+		}
+		if flags & o_trunc != 0 {
+			if C.SetEndOfFile(handle) == 0 {
+				code := int(C.GetLastError())
+				C.CloseHandle(handle)
+				return error_win32(code: code)
+			}
+		}
+	}
+	fd := C._open_osfhandle(handle, flags & (o_append | o_binary | o_wronly | o_rdwr))
+	if fd == -1 {
+		C.CloseHandle(handle)
+		return error('Failed to open or create file "${path}"')
+	}
+	return fd
+}
+
 pub fn (mut f File) close() {
 	if !f.is_opened {
 		return

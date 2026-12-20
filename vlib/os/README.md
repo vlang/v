@@ -429,6 +429,18 @@ defer {
 }
 ```
 
+To open a path without following a link as its final component, use `os.open_file_opts`
+with `no_follow: true`. It closes the check-then-open race of readers that verify a path
+is inside a root before opening it: a link swapped in after the check makes the open fail
+instead of escaping the root. On Windows a symbolic link or junction as the final
+component is rejected the same way. `no_follow` is not available in `-freestanding`
+builds.
+
+`File.stat()` returns the metadata of the open descriptor (`fstat`), so it describes the
+file that was opened even if its path is renamed or replaced afterwards. On POSIX, its
+`dev` and `inode` match `os.lstat()` of the path when nothing was swapped between the
+open and the stat.
+
 **Proven affected functions** <br>
 The following functions should be used with care and only when used correctly.
 
