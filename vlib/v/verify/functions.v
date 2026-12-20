@@ -12,6 +12,8 @@ struct Parameter {
 	enum_name    string
 	// The alias a parameter is declared with, which resolves its methods.
 	type_name string
+	// The alias of an array parameter, such as `strings.Builder` for `[]u8`.
+	alias_name string
 	// A `mut` parameter is a mutable local of the callee. Its updates reach the
 	// caller, so calls to such functions are not modeled yet.
 	is_mut bool
@@ -40,11 +42,14 @@ struct Function {
 	// Element type and fixed length of a string or scalar array result.
 	result_element Scalar
 	result_fixed   int = -1
-	requires       []flat.NodeId
-	ensures        []flat.NodeId
-	body           []flat.NodeId
-	calls          []string
-	generic_calls  map[string][]Scalar
+	// The declared type of an array or unmodeled result, which types its
+	// unmodeled elements and resolves its methods.
+	result_type_name string
+	requires         []flat.NodeId
+	ensures          []flat.NodeId
+	body             []flat.NodeId
+	calls            []string
+	generic_calls    map[string][]Scalar
 }
 
 fn (g &Generator) mentions_receiver(id flat.NodeId, name string) bool {
@@ -283,21 +288,27 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 		return g.failure(node, 'generic verification requires scalar parameters and a single scalar result without contracts')
 	}
 	return Function{
-		generic_names:   if opaque_generics { generics } else { []string{} }
-		template_name:   template_name
-		return_mode:     mode
-		node:            id
-		name:            node.value
-		parameters:      parameters
-		result_type:     result_type
-		requires:        requires
-		ensures:         ensures
-		body:            body
-		result_record:   result_record
-		result_enum:     g.enum_key(node, result_name)
-		result_element:  if result_type == .text { Scalar.unsigned8 } else { result_element }
-		result_fixed:    result_fixed
-		return_bindings: return_bindings
+		generic_names:    if opaque_generics { generics } else { []string{} }
+		template_name:    template_name
+		return_mode:      mode
+		node:             id
+		name:             node.value
+		parameters:       parameters
+		result_type:      result_type
+		requires:         requires
+		ensures:          ensures
+		body:             body
+		result_record:    result_record
+		result_enum:      g.enum_key(node, result_name)
+		result_element:   if result_type == .text { Scalar.unsigned8 } else { result_element }
+		result_fixed:     result_fixed
+		return_bindings:  return_bindings
+		result_type_name: if result_type in [.array, .opaque] && !generic_result {
+			file, _ := g.node_source(node)
+			g.type_name_in(g.modules[file], result_name)
+		} else {
+			''
+		}
 	}
 }
 
@@ -766,7 +777,11 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		result = g.symbolic_record(function.result_record, 'result of ${function.name}')
 		contract.bindings['result'] = Binding{ value: result }
 	} else if function.result_type == .opaque {
-		result = Value{ typ: .opaque }
+		result = Value{
+			typ:       .opaque
+			type_name: function.result_type_name
+			pointer:   is_pointer_type(g.a.node(function.node).typ_text())
+		}
 		contract.bindings['result'] = Binding{ value: result }
 	} else if container_result {
 		// Calls to container-returning functions are never expanded.
@@ -775,6 +790,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			typ:          function.result_type
 			element_type: function.result_element
 			fixed_length: function.result_fixed
+			type_name:    function.result_type_name
 		}, true, mut contract)
 		contract.bindings['result'] = Binding{ value: result }
 	} else if function.result_type.is_float() {
