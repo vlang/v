@@ -178,7 +178,13 @@ fn (mut driver SqliteDriver) exec(query string) ![]DriverRow {
 }
 
 fn (mut driver SqliteDriver) exec_one(query string) !DriverRow {
-	return sqlite_row_to_row(driver.conn.exec_one(query)!)
+	row := driver.conn.exec_one(query) or {
+		if err.code() == sqlite.sqlite_done {
+			return ErrNoRows{}
+		}
+		return err
+	}
+	return sqlite_row_to_row(row)
 }
 
 fn (mut driver SqliteDriver) exec_param_many(query string, params []string) ![]DriverRow {
@@ -222,7 +228,7 @@ fn (mut prepared SqlitePreparedStmt) exec(params []string) ![]DriverRow {
 fn (mut prepared SqlitePreparedStmt) exec_one(params []string) !DriverRow {
 	rows := prepared.exec(params)!
 	if rows.len == 0 {
-		return error('db: query returned no rows')
+		return ErrNoRows{}
 	}
 	return rows[0]
 }
@@ -332,7 +338,7 @@ $if db_mysql ? {
 	fn (mut driver MysqlDriver) exec_one(query string) !DriverRow {
 		rows := driver.exec(query)!
 		if rows.len == 0 {
-			return DriverRow{}
+			return ErrNoRows{}
 		}
 		return rows[0]
 	}
@@ -425,7 +431,7 @@ $if db_pg ? {
 	fn (mut driver PgDriver) exec_one(query string) !DriverRow {
 		rows := driver.exec(query)!
 		if rows.len == 0 {
-			return error('no row')
+			return ErrNoRows{}
 		}
 		return rows[0]
 	}
@@ -501,7 +507,7 @@ $if db_mssql ? {
 	fn (mut driver MssqlDriver) exec_one(query string) !DriverRow {
 		rows := driver.exec(query)!
 		if rows.len == 0 {
-			return error('db: query returned no rows')
+			return ErrNoRows{}
 		}
 		return rows[0]
 	}

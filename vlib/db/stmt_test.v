@@ -360,7 +360,7 @@ fn test_stmt_sqlite_exec_and_exec_one() {
 	if _ := select_stmt.exec_one(['99']) {
 		assert false, 'a missing row must be an error'
 	} else {
-		assert err.msg() == 'db: query returned no rows'
+		assert err is ErrNoRows
 	}
 	insert.close()!
 	select_stmt.close()!
