@@ -856,6 +856,10 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 				decl.call_pos, decl.source_lines, decl.mode, decl.helper, decl.signature)
 		}
 	}
+	if !p.prefs.is_fmt && 'experimental_associations' in p.prefs.user_defines && p.cur_module in ['',
+		'main'] {
+		p.lower_associations(ids)
+	}
 	if p.has_invariants && !p.prefs.is_fmt { p.lower_invariants(mut ids) }
 	if p.has_ranges && (!p.prefs.is_fmt || p.prefs.preserve_fn_contracts) {
 		p.lower_ranges(ids)
