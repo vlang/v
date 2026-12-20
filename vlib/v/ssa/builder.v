@@ -16752,7 +16752,13 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 			panic('ssa: unknown function `${actual_name}` (called from `${caller}` in module `${b.cur_module}`)')
 		}
 	}
-	fn_ref := b.m.add_value(.func_ref, b.void_type, resolved_name, fn_idx)
+	// Native backends also use the reference name to resolve direct calls.
+	ref_name := if is_c_call && !b.m.funcs[fn_idx].is_c_extern {
+		b.m.funcs[fn_idx].name
+	} else {
+		resolved_name
+	}
+	fn_ref := b.m.add_value(.func_ref, b.void_type, ref_name, fn_idx)
 	ret_type := b.m.funcs[fn_idx].typ
 
 	mut param_types := []TypeID{}
@@ -21490,9 +21496,11 @@ fn (mut b Builder) register_synthetic_function(name string, ret TypeID, params [
 }
 
 fn (mut b Builder) register_synthetic_c_function(name string, ret TypeID, params []TypeID) int {
-	func_id := b.register_synthetic_function(name, ret, params)
-	fn_type := b.fn_types[name]
 	extern_name := 'C.${name}'
+	// Only the C-qualified call should reach the helper when V owns the bare name.
+	synthetic_name := if b.source_fn_names[name] { extern_name } else { name }
+	func_id := b.register_synthetic_function(synthetic_name, ret, params)
+	fn_type := b.fn_types[synthetic_name]
 	b.fn_ids[extern_name] = func_id
 	b.fn_types[extern_name] = fn_type
 	b.c_fn_ids[name] = func_id
