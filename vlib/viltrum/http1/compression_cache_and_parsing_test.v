@@ -195,11 +195,12 @@ fn fill_rand_bytes(mut out []u8, n int, k int, seed u32) {
 	}
 }
 
-fn round_trip(mut d Deflater, src []u8, label string) {
+fn round_trip(mut d Deflater, src []u8, label string) int {
 	packed := d.gzip(src) or { panic(err) }
 	assert packed.len <= 10 + src.len + 5 * (src.len / max_chunk + 1) + 8, label
 	back := vgzip.decompress(packed) or { panic('${label}: ${err}') }
 	assert back == src, label
+	return packed.len
 }
 
 // match_len against a byte-by-byte count: a difference at every offset across the
@@ -222,17 +223,19 @@ fn test_match_len() {
 	assert match_len(&u8(same.data), &u8(same.data), 258) == 258
 }
 
-const test_deflate_lengths = [3, 4, 5, 257, 258, 259, 260, 1000, 70000]!
+const longest_test_run = 70000
+const test_deflate_lengths = [3, 4, 5, 257, 258, 259, 260, 1000, longest_test_run]!
 
 fn test_round_trips_edge_shapes() {
 	mut d := new_deflater()
 	round_trip(mut d, []u8{}, 'empty')
 	round_trip(mut d, [u8(7)], 'one byte')
+	run := []u8{len: longest_test_run, init: `a`}
 	for n in test_deflate_lengths {
-		round_trip(mut d, []u8{len: n, init: `a`}, 'run ${n}')
+		round_trip(mut d, run[..n], 'run ${n}')
 	}
 	round_trip(mut d, 'abcabcabcabcabcabcabcabcabcabcabcabcabcabcabc'.bytes(), 'period 3')
-	round_trip(mut d, '{"a":1}'.bytes().repeat(5000), 'json repeat')
+	round_trip(mut d, request_bytes('{"a":1}'.repeat(5000)), 'json repeat')
 }
 
 fn test_round_trips_across_chunks() {
@@ -271,9 +274,8 @@ fn test_round_trips_json_pages() {
 	page.write_string('],"count":50}')
 	// The finished builder transfers its buffer to src and is never used again.
 	src := unsafe { page.reuse_as_plain_u8_array() }
-	round_trip(mut d, src, 'json page')
-	packed := d.gzip(src)!
-	assert packed.len * 4 < src.len // compresses like JSON should
+	packed_len := round_trip(mut d, src, 'json page')
+	assert packed_len * 4 < src.len // compresses like JSON should
 }
 
 fn test_crc32() {
