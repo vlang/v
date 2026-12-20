@@ -1,7 +1,7 @@
 module fasthttp
 
 fn frame_fixture_bytes(request string) []u8 {
-	// These fixtures are string literals and the framing checks only read them.
+	// These fixtures are string literals and the framing and request parsers only read them.
 	return unsafe { request.str.vbytes(request.len) }
 }
 
@@ -242,7 +242,7 @@ fn test_frame_content_length_trailing_ows() {
 }
 
 fn test_parse_http1_request_line_valid_request() {
-	buffer := 'GET /path/to/resource HTTP/1.1\r\n'.bytes()
+	buffer := frame_fixture_bytes('GET /path/to/resource HTTP/1.1\r\n')
 	mut req := HttpRequest{
 		buffer: buffer
 	}
@@ -255,7 +255,7 @@ fn test_parse_http1_request_line_valid_request() {
 }
 
 fn test_parse_http1_request_line_invalid_request() {
-	buffer := 'INVALID REQUEST LINE'.bytes()
+	buffer := frame_fixture_bytes('INVALID REQUEST LINE')
 	mut req := HttpRequest{
 		buffer: buffer
 	}
@@ -269,7 +269,7 @@ fn test_parse_http1_request_line_invalid_request() {
 }
 
 fn test_decode_http_request_valid_request() {
-	buffer := 'POST /api/resource HTTP/1.0\r\n'.bytes()
+	buffer := frame_fixture_bytes('POST /api/resource HTTP/1.0\r\n')
 	req := decode_http_request(buffer) or { panic(err) }
 
 	assert req.method.to_string(req.buffer) == 'POST'
@@ -278,7 +278,7 @@ fn test_decode_http_request_valid_request() {
 }
 
 fn test_decode_http_request_invalid_request() {
-	buffer := 'INVALID REQUEST LINE'.bytes()
+	buffer := frame_fixture_bytes('INVALID REQUEST LINE')
 
 	mut has_error := false
 	decode_http_request(buffer) or {
@@ -472,7 +472,7 @@ fn test_run_errors_on_unresolvable_host() {
 fn test_parse_http1_request_line_edge_forms() ! {
 	// Request line shorter than the minimum length.
 	mut short_req := HttpRequest{
-		buffer: 'GET /'.bytes()
+		buffer: frame_fixture_bytes('GET /')
 	}
 	if _ := parse_http1_request_line(mut short_req) {
 		return error('expected too-short request line to fail')
@@ -481,7 +481,7 @@ fn test_parse_http1_request_line_edge_forms() ! {
 	}
 
 	mut no_method := HttpRequest{
-		buffer: '   / HTTP/1.1\r\n'.bytes()
+		buffer: frame_fixture_bytes('   / HTTP/1.1\r\n')
 	}
 	if _ := parse_http1_request_line(mut no_method) {
 		return error('expected missing method to fail')
@@ -490,7 +490,7 @@ fn test_parse_http1_request_line_edge_forms() ! {
 	}
 
 	mut no_path := HttpRequest{
-		buffer: 'GET          \r\n'.bytes()
+		buffer: frame_fixture_bytes('GET          \r\n')
 	}
 	if _ := parse_http1_request_line(mut no_path) {
 		return error('expected missing path to fail')
@@ -499,7 +499,7 @@ fn test_parse_http1_request_line_edge_forms() ! {
 	}
 
 	mut no_version := HttpRequest{
-		buffer: 'GET /          \r\n'.bytes()
+		buffer: frame_fixture_bytes('GET /          \r\n')
 	}
 	if _ := parse_http1_request_line(mut no_version) {
 		return error('expected missing HTTP version to fail')
@@ -509,7 +509,7 @@ fn test_parse_http1_request_line_edge_forms() ! {
 
 	// HTTP/0.9-style request line with only method and path.
 	mut path_only := HttpRequest{
-		buffer: 'GET /only/path\r\n'.bytes()
+		buffer: frame_fixture_bytes('GET /only/path\r\n')
 	}
 	next_pos := parse_http1_request_line(mut path_only)!
 	assert next_pos == path_only.buffer.len
@@ -519,7 +519,7 @@ fn test_parse_http1_request_line_edge_forms() ! {
 
 	// Bare LF line ending is accepted without a preceding CR.
 	mut lf_only := HttpRequest{
-		buffer: 'GET /lf HTTP/1.1\n'.bytes()
+		buffer: frame_fixture_bytes('GET /lf HTTP/1.1\n')
 	}
 	assert parse_http1_request_line(mut lf_only)! == lf_only.buffer.len
 	assert lf_only.path.to_string(lf_only.buffer) == '/lf'
