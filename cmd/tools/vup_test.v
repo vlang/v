@@ -1,5 +1,6 @@
 import arrays
 import os
+import v.cmdexec
 import v.skills
 
 const vexe = @VEXE
@@ -413,37 +414,55 @@ fn test_vup_wipes_caches_when_the_checkout_changes_without_rebuilding() ! {
 	assert !os.read_file(log)!.contains('v wipe-cache\n')
 }
 
-fn test_vup_wipes_default_cache_from_relative_vmodules() ! {
-	$if windows {
-		return
-	}
-	root, home, tool, bin_dir := vup_report_fixture()!
-	previous_dir := os.getwd()
-	defer {
-		os.chdir(previous_dir) or {}
-		os.rmdir_all(root) or {}
-	}
+struct VupRelativeCacheCase {
+	args           []string
+	project        string
+	caller_cache   string
+	checkout_cache string
+}
+
+fn vup_relative_cache_case(tool string, option string) !VupRelativeCacheCase {
+	root, home, bin_dir := vup_report_checkout(os.join_path(vup_test_tools_dir, 'relative_${option}'))!
 	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
 		'if [ "\$1" = "wipe-cache" ]; then exec ' + os.quoted_path(vexe) + ' wipe-cache; fi\n' +
 		'echo "V 0.5.2 abcdef0"\nexit 0\n')!
 	project := os.join_path(root, 'project')
 	os.mkdir_all(project)!
-	os.chdir(project)!
 	caller_cache := os.join_path(project, '.vmodules with spaces', '.cache')
 	checkout_cache := os.join_path(root, '.vmodules with spaces', '.cache')
-	for options in [['-prod'], ['-skip_current']] {
-		for cache in [caller_cache, checkout_cache] {
-			os.mkdir_all(cache)!
-			os.write_file(os.join_path(cache, 'stale'), 'cached object')!
-		}
-		result := os.exec(['env', '-u', 'VCACHE', 'PATH=${bin_dir}', 'HOME=${home}',
-			'XDG_CACHE_HOME=' + os.join_path(home, '.cache'), 'VEXE=' + os.join_path(root, 'v'),
-			'VMODULES=.vmodules with spaces${os.path_delimiter}.other modules',
-			'VTMP=' + os.join_path(root, 'tmp'), 'V3CACHE=' + os.join_path(root, 'v3cache'),
-			'VTOOLS_CACHE_DIR=' + os.join_path(root, 'tools'), tool, ...options])
+	for cache in [caller_cache, checkout_cache] {
+		os.mkdir_all(cache)!
+		os.write_file(os.join_path(cache, 'stale'), 'cached object')!
+	}
+	args := ['-u', 'VCACHE', 'PATH=${bin_dir}', 'HOME=${home}',
+		'XDG_CACHE_HOME=' + os.join_path(home, '.cache'), 'VEXE=' + os.join_path(root, 'v'),
+		'VMODULES=.vmodules with spaces${os.path_delimiter}.other modules',
+		'VTMP=' + os.join_path(root, 'tmp'), 'V3CACHE=' + os.join_path(root, 'v3cache'),
+		'VTOOLS_CACHE_DIR=' + os.join_path(root, 'tools'), tool, option]
+	return VupRelativeCacheCase{
+		args:           args
+		project:        project
+		caller_cache:   caller_cache
+		checkout_cache: checkout_cache
+	}
+}
+
+fn test_vup_wipes_default_cache_from_relative_vmodules() ! {
+	$if windows {
+		return
+	}
+	tool := vup_test_tool('vup')!
+	cases := [vup_relative_cache_case(tool, '-prod')!, vup_relative_cache_case(tool, '-skip_current')!]
+	// Resolve relative VMODULES from each child project without changing the test process's cwd.
+	mut workers := []thread os.Result{}
+	for c in cases {
+		workers << spawn cmdexec.run_in_merged('env', c.args, c.project)
+	}
+	for i, result in workers.wait() {
+		caller_cache := cases[i].caller_cache
 		assert result.exit_code == 0, result.output
 		assert !os.exists(os.join_path(caller_cache, 'stale')), result.output
-		assert os.read_file(os.join_path(checkout_cache, 'stale'))! == 'cached object'
+		assert os.read_file(os.join_path(cases[i].checkout_cache, 'stale'))! == 'cached object'
 		assert result.output.contains('V cache folder ${caller_cache} was wiped.'), result.output
 	}
 }
