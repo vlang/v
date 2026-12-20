@@ -7243,3 +7243,217 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == ['3', '9'], run.output
 }
+
+// Read-only standard library helpers inspect their arguments instead of taking
+// ownership of them. Every case reuses the value after the call.
+fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {
+	cases := {
+		'print_arguments':     '
+fn main() {
+	value := "one".to_owned()
+	println(value)
+	println(value)
+	print(value)
+	eprintln(value)
+	eprint(value)
+	assert value.len == 3
+}
+'
+		'os_path_inspection':  '
+import os
+
+fn main() {
+	path := "./etc/config_dev.toml".to_owned()
+	directory := os.dir(path)
+	assert path.len > 0
+	assert directory == "./etc"
+}
+'
+		'os_filesystem_paths': '
+import os
+
+fn main() {
+	path := "./ownership-borrow-file.txt".to_owned()
+	os.write_file(path, "value") or { panic(err) }
+	assert path.len > 0
+	os.rm(path) or { panic(err) }
+	assert path.len > 0
+	old := "./ownership-borrow-old.txt".to_owned()
+	target := "./ownership-borrow-new.txt".to_owned()
+	os.mv(old, target) or { panic(err) }
+	assert old.len > 0
+	assert target.len > 0
+	os.cp(target, old) or { panic(err) }
+	assert old.len > 0
+	assert target.len > 0
+}
+'
+		'toml_parsing':        '
+import toml
+
+struct Item {
+	name string
+}
+
+fn main() {
+	text := "name = \\"one\\"".to_owned()
+	doc := toml.parse_text(text) or { panic(err) }
+	assert text.len > 0
+	item := toml.decode[Item](text) or { panic(err) }
+	assert text.len > 0
+	assert item.name == "one"
+	_ = doc
+}
+'
+		'yaml_codec':          '
+import yaml
+
+struct Item {
+	name string
+}
+
+fn main() {
+	text := "name: one".to_owned()
+	item := yaml.decode[Item](text) or { panic(err) }
+	assert text.len > 0
+	assert item.name == "one"
+	encoded := yaml.encode(item)
+	assert item.name == "one"
+	assert encoded.len > 0
+}
+'
+		'xml_parsing':         '
+import encoding.xml
+
+fn main() {
+	text := "<root><item>one</item></root>".to_owned()
+	doc := xml.XMLDocument.from_string(text) or { panic(err) }
+	assert text.len > 0
+	escaped := xml.escape_text(text)
+	assert text.len > 0
+	unescaped := xml.unescape_text(escaped) or { panic(err) }
+	assert text.len > 0
+	_ = doc
+	_ = unescaped
+}
+'
+		'regex_matching':      '
+import regex
+
+fn main() {
+	pattern := "^one$".to_owned()
+	text := "one".to_owned()
+	matcher := regex.regex_opt(pattern) or { panic(err) }
+	found := matcher.matches_string(text)
+	assert pattern.len == 5
+	assert text.len == 3
+	assert found
+}
+'
+		'urllib_parsing':      '
+import net.urllib
+
+fn main() {
+	raw := "https://example.com/path".to_owned()
+	url := urllib.parse(raw) or { panic(err) }
+	assert raw.len > 0
+	assert url.str().len > 0
+}
+'
+		'http_requests':       '
+import net.http
+
+fn main() {
+	url := "https://example.com".to_owned()
+	_ := http.get(url) or { http.Response{} }
+	assert url.len > 0
+}
+'
+		'term_formatting':     '
+import term
+
+fn main() {
+	text := "one".to_owned()
+	styled := term.bold(text)
+	assert text.len == 3
+	formatted := term.format(text, "\\x1b[1m", "\\x1b[0m")
+	assert text.len == 3
+	assert styled.len >= text.len
+	assert formatted.len >= text.len
+}
+'
+		'compress_sources':    '
+import compress.gzip
+import compress.snappy
+
+fn main() {
+	data := [u8(1), 2, 3]
+	compressed := gzip.compress(data) or { panic(err) }
+	assert data.len == 3
+	_ := gzip.decompress(compressed) or { panic(err) }
+	assert data.len == 3
+	snappy_data := [u8(4), 5, 6]
+	snappy_compressed := snappy.compress(snappy_data)
+	assert snappy_data.len == 3
+	_ := snappy.decompress(snappy_compressed) or { panic(err) }
+	assert snappy_data.len == 3
+}
+'
+		'array_queries':       '
+import arrays
+
+fn main() {
+	values := ["one", "one", "two"]
+	unique := arrays.uniq(values)
+	assert values.len == 3
+	assert unique == ["one", "two"]
+	left := [1, 3]
+	right := [2, 4]
+	merged := arrays.merge(left, right)
+	assert left.len == 2
+	assert right.len == 2
+	assert merged == [1, 2, 3, 4]
+	flattened := arrays.flatten([[1], [2]])
+	assert flattened == [1, 2]
+}
+'
+		'array_search':        '
+import arrays
+
+fn main() {
+	needle := "two".to_owned()
+	haystack := ["one", "two", "three"]
+	found := arrays.binary_search(haystack, needle) or { -1 }
+	assert needle.len == 3
+	assert haystack.len == 3
+	assert found == 1
+}
+'
+		'string_helpers':      '
+import strings
+
+fn main() {
+	text := "ab".to_owned()
+	repeated := strings.repeat_string(text, 3)
+	assert text.len == 2
+	assert repeated == "ababab"
+	separator := "b".to_owned()
+	left, right, found := strings.cut("ab", separator)
+	assert separator.len == 1
+	assert left == "a"
+	assert right == ""
+	assert found
+	indented := strings.indent(text, "> ", false)
+	assert text.len == 2
+	assert indented == "> ab"
+	distance := strings.levenshtein_distance(text, "abc")
+	assert text.len == 2
+	assert distance == 1
+}
+'
+	}
+	for name, code in cases {
+		result := run_ownership_check(ownership_compiler, 'stdlib_read_only_borrow_${name}', code)
+		assert result.exit_code == 0, '${name}: ${result.output}'
+	}
+}
