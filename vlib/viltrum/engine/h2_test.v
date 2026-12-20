@@ -949,7 +949,7 @@ fn test_frames_after_our_reset_are_ignored() {
 	process_pending(mut w, mut c)
 	batch.read(mut w, mut c)
 	assert goaway_code(batch.frames) == -1 && !c.close_after
-	r2 := cl.responses(batch.frames)
+	r2 := cl.responses(batch.frames, skip_headers: true)
 	assert r2[3].body_text() == '3' && 1 !in r2
 }
 
@@ -1154,7 +1154,7 @@ fn test_malformed_requests_reset_the_stream() {
 	id += 2
 	cl.feed_get(mut w, mut c, id, '/baseline2?a=2&b=2')
 	batch.read(mut w, mut c)
-	assert cl.responses(batch.frames)[id].body_text() == '4'
+	assert cl.responses(batch.frames, skip_headers: true)[id].body_text() == '4'
 }
 
 fn test_stream_limit() {
@@ -1256,7 +1256,7 @@ fn test_large_header_list_answers_431() {
 	// the refused one added
 	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
 	batch.read(mut w, mut c)
-	assert cl.responses(batch.frames)[3].body_text() == '2'
+	assert cl.responses(batch.frames, skip_headers: true)[3].body_text() == '2'
 }
 
 // fire answers every deferred response on c, as the event loop does once each is due,
@@ -1287,7 +1287,7 @@ fn test_deferred_and_404() {
 	process_pending(mut w, mut c)
 	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
-	r := cl.responses(batch.frames)
+	r := cl.responses(batch.frames, skip_headers: true)
 	assert 1 !in r && 5 !in r && r[3].status == '404' && r[7].body_text() == '3'
 	assert c.h2.waiting == 2 && c.h2.open == 2 && c.h2_waits() && !c.reading
 	assert w.timers.a.len == 2 && w.timers.a[0].due >= t0 + 10 * u64(time.millisecond)
@@ -1315,7 +1315,7 @@ fn test_deferred_follows_window() {
 	fire(mut w, mut c)
 	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
-	r := cl.responses(batch.frames)
+	r := cl.responses(batch.frames, skip_headers: true)
 	assert r[1].status == '200' && r[1].body_text() == 'lat' && !r[1].ended
 	feed_window_update(mut w, mut c, 1, 10)
 	batch.read(mut w, mut c)
@@ -1372,7 +1372,7 @@ fn test_reset_streams_keep_counting_until_due() {
 	assert c.h2.orphans == 0
 	cl.feed_get(mut w, mut c, 601, '/baseline2?a=1&b=2')
 	batch.read(mut w, mut c)
-	r := cl.responses(batch.frames)
+	r := cl.responses(batch.frames, skip_headers: true)
 	assert r[601].body_text() == '3'
 }
 
@@ -1617,13 +1617,13 @@ fn test_h2_streams_share_the_connection() {
 	cl.append_get(mut c.rbuf, 5, '/baseline2?a=1&b=2')
 	cl.append_get(mut c.rbuf, 7, '/sse?n=2')
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(flow(mut w, mut c)))
+	r := cl.responses(parse(flow(mut w, mut c)), skip_headers: true)
 	assert r[5].body_text() == '3' && r[5].ended
 	assert !r[1].ended && !r[3].ended && !r[7].ended && r[3].body.len == 0
 	assert c.h2.streaming == 3 && c.h2.open == 3
 	// a request after them is not held up either
 	cl.feed_get(mut w, mut c, 9, '/baseline2?a=2&b=2')
-	assert cl.responses(parse(flow(mut w, mut c)))[9].body_text() == '4'
+	assert cl.responses(parse(flow(mut w, mut c)), skip_headers: true)[9].body_text() == '4'
 	r2 := cl.responses(parse(ticks(mut w, mut c)))
 	assert r2[1].ended && r2[1].body_text() == 'event: tick\ndata: x\n\n'
 	assert r2[7].ended && r2[7].body_text() == 'event: tick\ndata: x\n\n'.repeat(2)
@@ -1643,7 +1643,7 @@ fn test_h2_generated_stream_follows_the_window() {
 	mut cl := Client{}
 	closed := h2_counts.closed
 	cl.feed_get(mut w, mut c, 1, '/gen')
-	r := cl.responses(parse(flow(mut w, mut c)))
+	r := cl.responses(parse(flow(mut w, mut c)), skip_headers: true)
 	// a piece, then two bytes of the next; the next waits for the rest to go
 	assert r[1].status == '200' && r[1].body_text() == 'chunkch' && !r[1].ended
 	assert c.h2.held == 3 && c.h2.sending == 1 && !c.h2_waits()
@@ -1736,7 +1736,7 @@ fn test_h2_send_and_publish_reach_streams() {
 		w.deliver(p, mut conns, mut touched)
 	}
 	assert touched.len == 1 && c.touched
-	r := cl.responses(parse(flow(mut w, mut c)))
+	r := cl.responses(parse(flow(mut w, mut c)), skip_headers: true)
 	assert r[1].body_text() == 'oneevent: e\ndata: three\n\n'
 	assert r[3].body_text() == 'twoevent: e\ndata: three\n\n'
 	assert 5 !in r && !r[1].ended && !r[3].ended
