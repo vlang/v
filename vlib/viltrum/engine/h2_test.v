@@ -569,24 +569,24 @@ fn test_body_across_frames_and_trailers() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	body := patterned_body(40000, 1)
-	mut b := []u8{cap: body.len}
-	cl.append_echo(mut b, 1, '40000')
-	append_frame(mut b, http2.frame_data, 0, 1, body[..15000])
-	append_frame(mut b, http2.frame_data, http2.flag_padded, 1, [u8(3), 0, 0, 0]) // all padding
-	feed(mut w, mut c, b)
+	c.rbuf.ensure_cap(body.len)
+	cl.append_echo(mut c.rbuf, 1, '40000')
+	append_frame(mut c.rbuf, http2.frame_data, 0, 1, body[..15000])
+	append_frame(mut c.rbuf, http2.frame_data, http2.flag_padded, 1, [u8(3), 0, 0, 0]) // all padding
+	process_pending(mut w, mut c)
 	assert c.reading
-	mut padded := []u8{cap: 1 + 15000 + 4}
-	padded << 4
-	padded << body[15000..30000]
-	padded << [u8(0), 0, 0, 0]
-	b.clear()
-	append_frame(mut b, http2.frame_data, http2.flag_padded, 1, padded)
-	append_frame(mut b, http2.frame_data, 0, 1, body[30000..])
+	// The padded DATA payload includes the pad length byte and four trailing zeros.
+	middle := body[15000..30000]
+	http2.write_frame_header(mut c.rbuf, 1 + middle.len + 4, http2.frame_data, http2.flag_padded, 1)
+	c.rbuf << 4
+	c.rbuf << middle
+	http2.put_u32(mut c.rbuf, 0)
+	append_frame(mut c.rbuf, http2.frame_data, 0, 1, body[30000..])
 	// trailers end it
-	append_frame(mut b, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
+	append_frame(mut c.rbuf, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
 		'x-trailer: t',
 	]))
-	feed(mut w, mut c, b)
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '200' && r[1].body == body
 	assert !c.reading
@@ -650,27 +650,26 @@ fn test_parallel_uploads_finish() {
 	c.h2_ok = true
 	mut sent := [10]int{}
 	n := sent.len
-	mut b := client_preface(request_headers_capacity(n))
+	c.rbuf << preface_bytes
 	// the echoes come back whole: our windows for them are wide open
-	append_settings(mut b, [[u32(http2.settings_initial_window_size), u32(http2.max_window)]])
-	append_window_update(mut b, 0, u32(http2.max_window - http2.default_window))
-	feed(mut w, mut c, b)
+	append_settings(mut c.rbuf, [[u32(http2.settings_initial_window_size), u32(http2.max_window)]])
+	append_window_update(mut c.rbuf, 0, u32(http2.max_window - http2.default_window))
+	process_pending(mut w, mut c)
 	mut u := Uploader{}
 	u.apply(parse(take(mut w, mut c)))
 	size := 900000
 	body := patterned_body(size, 31)
-	b.clear()
 	length := size.str()
 	for k in 0 .. n {
 		id := u32(2 * k + 1)
-		u.cl.append_echo(mut b, id, length)
+		u.cl.append_echo(mut c.rbuf, id, length)
 		u.win[id] = u.init_win
 		u.resp[id] = Response{ body: []u8{cap: size} }
 	}
-	feed(mut w, mut c, b)
-	mut round := []u8{cap: n * (http2.frame_header_len + http2.default_frame_size)}
+	process_pending(mut w, mut c)
+	c.rbuf.ensure_cap(n * (http2.frame_header_len + http2.default_frame_size))
 	for _ in 0 .. 10000 {
-		round.clear()
+		start := c.rbuf.len
 		for k in 0 .. n {
 			id := u32(2 * k + 1)
 			mut amount := i64(size - sent[k])
@@ -684,7 +683,7 @@ fn test_parallel_uploads_finish() {
 				continue
 			}
 			end := sent[k] + int(amount) == size
-			append_frame(mut round, http2.frame_data, if end {
+			append_frame(mut c.rbuf, http2.frame_data, if end {
 				http2.flag_end_stream
 			} else {
 				u8(0)
@@ -693,11 +692,12 @@ fn test_parallel_uploads_finish() {
 			u.win[id] = stream_win - amount
 			u.conn_win -= amount
 		}
-		if round.len > 0 {
-			feed(mut w, mut c, round)
+		sent_data := c.rbuf.len > start
+		if sent_data {
+			process_pending(mut w, mut c)
 		}
 		grew := u.apply(parse(take(mut w, mut c)))
-		if round.len == 0 && !grew {
+		if !sent_data && !grew {
 			break // nothing can move
 		}
 	}
@@ -1731,11 +1731,10 @@ fn test_bodies_at_once_are_bounded() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	fit := int(c.h2.budget / c.h2.stream_win) // 16 at the defaults
-	mut b := []u8{cap: request_headers_capacity(fit + 1)}
 	for i in 0 .. fit + 1 {
-		cl.append_echo(mut b, u32(2 * i + 1), '')
+		cl.append_echo(mut c.rbuf, u32(2 * i + 1), '')
 	}
-	feed(mut w, mut c, b)
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r.len == 1 && r[u32(2 * fit + 1)].reset == http2.err_refused_stream
 	assert c.h2.bodies == fit && c.h2.open == fit
@@ -1744,9 +1743,8 @@ fn test_bodies_at_once_are_bounded() {
 	assert cl.responses(parse(take(mut w, mut c)))[u32(2 * fit + 3)].status == '200'
 	feed_reset(mut w, mut c, 1)
 	assert c.h2.bodies == fit - 1
-	b.clear()
-	cl.append_echo(mut b, u32(2 * fit + 5), '')
-	feed(mut w, mut c, b)
+	cl.append_echo(mut c.rbuf, u32(2 * fit + 5), '')
+	process_pending(mut w, mut c)
 	assert take(mut w, mut c).len == 0 && c.h2.bodies == fit
 }
 
@@ -1759,14 +1757,13 @@ fn test_small_bodies_at_once_are_served() {
 	mut cl := Client{}
 	n := 100
 	payload := literal_bytes('ninebytes')
-	mut b := []u8{cap: request_headers_capacity(n) + n * (http2.frame_header_len + payload.len)}
 	for i in 0 .. n {
-		cl.append_echo(mut b, u32(2 * i + 1), '9')
+		cl.append_echo(mut c.rbuf, u32(2 * i + 1), '9')
 	}
 	for i in 0 .. n {
-		append_frame(mut b, http2.frame_data, http2.flag_end_stream, u32(2 * i + 1), payload)
+		append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, u32(2 * i + 1), payload)
 	}
-	feed(mut w, mut c, b)
+	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r.len == n
 	for _, x in r {
@@ -1774,10 +1771,9 @@ fn test_small_bodies_at_once_are_served() {
 	}
 	assert c.h2.bodies == 0 && c.h2.reserved == 0 && c.h2.open == 0
 	// more than it said: reset at the frame that goes past, not at the end
-	b.clear()
-	cl.append_echo(mut b, u32(2 * n + 1), '4')
-	append_frame(mut b, http2.frame_data, 0, u32(2 * n + 1), literal_bytes('abcde'))
-	feed(mut w, mut c, b)
+	cl.append_echo(mut c.rbuf, u32(2 * n + 1), '4')
+	append_frame(mut c.rbuf, http2.frame_data, 0, u32(2 * n + 1), literal_bytes('abcde'))
+	process_pending(mut w, mut c)
 	assert cl.responses(parse(take(mut w, mut c)))[u32(2 * n + 1)].reset == http2.err_protocol
 	assert c.h2.bodies == 0 && c.h2.reserved == 0
 }
