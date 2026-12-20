@@ -303,6 +303,14 @@ const wasi = {
 			}
 			return 0;
 		},
+		// Serves a fixed clock, so the guest's time values are exactly the ones
+		// the test expects. Clock 0 is realtime, clock 1 monotonic.
+		clock_time_get(clockId, precision, timePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			dv.setBigUint64(timePtr, clockId === 0 ? 1700000000123456789n : 42n, true);
+			return 0;
+		},
 		// Serves a fixed environment, so the guest reads exactly these entries.
 		environ_sizes_get(countPtr, sizePtr) {
 			memory = instance.exports.memory;
@@ -576,6 +584,17 @@ fn test_tour_os_environ_reads_through_wasi_environ_get() {
 	assert out.split_into_lines() == ['env FOO=bar', 'env NOPE=[]', 'env count=2'], out
 }
 
+// time reads the WASI clock through clock_time_get. The host serves fixed
+// nanosecond values, so each derived unit is asserted exactly.
+fn test_tour_time_reads_through_wasi_clock_time_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('clockget', module, 'clockget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['clock unix=1700000000', 'clock ticks=1700000000123',
+		'clock mono=42'], out
+}
+
 fn test_tour_fixed_float_is_refused_not_misanswered() {
 	source := 'fn main() {\n\tf := 1.5\n\tprintln("\${f:.2f}")\n}\n'
 	tour_compile('fixed_float', source) or {
@@ -589,6 +608,7 @@ fn test_tour_fixed_float_is_refused_not_misanswered() {
 const tour_values_program = '
 import crypto.rand
 import os
+import time
 
 struct ParameterPoint {
 	x int
@@ -698,6 +718,13 @@ fn envget() {
 	println("env NOPE=[\${missing}]")
 	envs := os.environ()
 	println("env count=\${envs.len}")
+}
+
+@[export: "clockget"]
+fn clockget() {
+	println("clock unix=\${time.unix_now()}")
+	println("clock ticks=\${time.ticks()}")
+	println("clock mono=\${time.sys_mono_now()}")
 }
 
 fn main() {}

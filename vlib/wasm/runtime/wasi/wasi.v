@@ -3,6 +3,7 @@ module wasi
 
 import crypto.rand
 import os
+import time
 import wasm.runtime
 
 // Exit is returned by proc_exit without terminating the embedding application.
@@ -94,6 +95,28 @@ fn random_get(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
 	return [runtime.Value.i32(0)]
 }
 
+fn clock_time_get(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
+	clock_id := u32(args[0].bits)
+	result := u32(args[2].bits)
+	mut ns := u64(0)
+	match clock_id {
+		0 {
+			// Realtime: nanoseconds since the UNIX epoch.
+			ns = u64(time.now().unix_nano())
+		}
+		1 {
+			// Monotonic: nanoseconds since an arbitrary start, for elapsed time.
+			ns = time.sys_mono_now()
+		}
+		else {
+			return [runtime.Value.i32(58)] // ENOTSUP
+		}
+	}
+	vm.write_memory(result, [u8(ns), u8(ns >> 8), u8(ns >> 16), u8(ns >> 24), u8(ns >> 32),
+		u8(ns >> 40), u8(ns >> 48), u8(ns >> 56)])!
+	return [runtime.Value.i32(0)]
+}
+
 fn environ_sizes_get(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
 	envs := os.environ()
 	mut size := u64(0)
@@ -144,6 +167,7 @@ pub fn imports(args []string) []runtime.HostFunction {
 		host('fd_read', [.i32, .i32, .i32, .i32], [.i32], fd_read),
 		host('proc_exit', [.i32], [], proc_exit),
 		host('random_get', [.i32, .i32], [.i32], random_get),
+		host('clock_time_get', [.i32, .i64, .i32], [.i32], clock_time_get),
 		host('environ_sizes_get', [.i32, .i32], [.i32], environ_sizes_get),
 		host('environ_get', [.i32, .i32], [.i32], environ_get),
 		host('args_sizes_get', [.i32, .i32], [.i32], fn [guest_args] (mut vm runtime.Instance, values []runtime.Value) ![]runtime.Value {
