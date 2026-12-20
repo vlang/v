@@ -106,12 +106,20 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 		value
 	}
 	high := g.stable_range_bound(high_id, body, state) or {
-		// V reads a variable or field bound again on every iteration and
-		// evaluates a call once; only call-free bounds are re-read here.
-		if g.contains_call(high_id) {
-			return g.failure(node, 'symbolic range bounds require immutable int locals or immutable array lengths')
+		// V's transformer reads an identifier, a field chain such as `a.len`,
+		// or a cast or index of those again before every iteration; it stores
+		// any other bound, such as `n - 1` or a call, in a temporary first.
+		high_node := g.a.node(high_id)
+		if high_node.kind == .prefix && high_node.op == .mul {
+			return g.failure(node, 'a dereferenced range bound is unsupported')
 		}
-		g.dynamic_iterations(node, key, body, low, high_id, mut state)!
+		if g.is_reread_bound(high_id) {
+			g.dynamic_iterations(node, key, body, low, high_id, mut state)!
+			return
+		}
+		value := g.expression(high_id, mut state)!
+		if value.typ != .integer { return g.failure(node, 'range bounds must be ints') }
+		g.symbolic_iterations(node, key, '', Value{}, body, low, value, mut state)!
 		return
 	}
 	// V re-reads an `a.len` bound on every iteration, so a call in the body
@@ -377,5 +385,20 @@ fn (mut g Generator) dynamic_iterations(node &flat.Node, key string, body []flat
 	state.path = g.path_and(state.path, finished)
 	for exited in breaks {
 		g.join_range_exit(node, exited, mut state)!
+	}
+}
+
+// is_reread_bound reports whether V reads a range bound again before every
+// iteration: an identifier, a field chain, or a cast or index of those.
+fn (g &Generator) is_reread_bound(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	return match node.kind {
+		.ident, .int_literal { node.children_count == 0 }
+		.selector, .cast_expr { node.children_count == 1 && g.is_reread_bound(g.a.child(node, 0)) }
+		.index {
+			node.children_count == 2 && node.value == '' && g.a.children_of(node).all(g.is_reread_bound(it))
+		}
+		else { false }
 	}
 }

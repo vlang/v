@@ -365,3 +365,39 @@ fn test_range_bounds_that_change_are_read_on_every_iteration() ! {
 		assert check(goal, config)!.status == .proved
 	}
 }
+
+fn test_range_bounds_that_v_stores_are_evaluated_once() ! {
+	// V stores a bound such as `n - 1` or `a.len - 1` in a temporary before
+	// the loop, so changes in the body do not change the iteration count.
+	program := generate('stored_range.v', 'fn f() {
+	mut n := 3
+	mut count := 0
+	for _ in 0 .. n - 1 {
+		n = 10
+		count++
+	}
+	assert count == 2
+}
+fn g() {
+	mut a := [1, 2, 3]
+	mut count := 0
+	for _ in 0 .. a.len - 1 {
+		if a.len < 6 {
+			a << 0
+		}
+		count++
+	}
+	assert count == 2
+}
+', 64)!
+	assert program.functions == 2
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	config := SolverConfig{
+		kind:       .z3
+		executable: solver
+		timeout_ms: 5000
+	}
+	for goal in program.obligations.filter(it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status == .proved, goal.description
+	}
+}
