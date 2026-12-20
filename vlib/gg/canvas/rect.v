@@ -196,5 +196,8 @@ fn is_finite_f32(a f32) bool {
 
 fn C.floorf(x f32) f32
 fn C.roundf(x f32) f32
+
+@[noalloc; nosuspend]
 fn C.sqrtf(x f32) f32
+
 fn C.nextafterf(x f32, y f32) f32

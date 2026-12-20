@@ -6,7 +6,7 @@ import v.token
 
 fn (mut p Parser) is_fn_contract_keyword() bool {
 	// These contextual words can also qualify a return type, such as ensures.Time.
-	return p.tok == .name && p.lit in ['requires', 'ensures'] && p.peek() != .dot
+	return p.tok == .name && p.lit in ['requires', 'ensures', 'decreases', 'modifies'] && p.peek() != .dot
 }
 
 fn fn_contract_scalar_type(name string) bool {
@@ -108,9 +108,11 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId, named
 	mut look := scanner.new_scanner(p.prefs, .normal)
 	look.init(file, source)
 	mut names := {
-		'result':   true
-		'requires': true
-		'ensures':  true
+		'result':    true
+		'requires':  true
+		'ensures':   true
+		'decreases': true
+		'modifies':  true
 	}
 	for id in param_ids {
 		names[p.a.nodes[int(id)].value] = true
@@ -140,8 +142,8 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId, named
 		}
 		after_dot = tok == .dot
 		if tok == .name {
-			if look.lit !in names {
-				if fn_contract_scalar_type(look.lit) || look.lit in p.spec_predicates {
+			if look.lit !in names && !p.global_names[look.lit] {
+				if look.lit == 'old' || fn_contract_scalar_type(look.lit) || look.lit in p.spec_predicates {
 					expect_cast_paren = true
 				} else {
 					p.record_diagnostic('unsupported name `${look.lit}` in function contract; only parameters and return bindings are available', start + look.pos)
@@ -196,6 +198,9 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, named_returns []fl
 		mut start := p.tok_pos
 		if p.is_fn_contract_keyword() {
 			mode = p.lit
+			if mode == 'modifies' && seen_ensures {
+				p.record_diagnostic('modifies must precede ensures', start)
+			}
 			if mode == 'requires' && seen_ensures {
 				p.record_diagnostic('`requires` clauses must precede `ensures` clauses', start)
 			}
@@ -218,12 +223,46 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, named_returns []fl
 			continue
 		}
 		original := p.expr(.lowest)
-		expanded := p.expand_spec_predicates(original, contract_binding_types(p.a, param_ids, if mode == 'ensures' {
+		operand := if mode == 'ensures' && !result.any(p.a.node(it).value == 'modifies') {
+			p.entry_value_expr(original, names)
+		} else {
+			original
+		}
+		expanded := p.expand_spec_predicates(operand, contract_binding_types(p.a, param_ids, if mode == 'ensures' {
 			ret_type
 		} else {
 			'void'
 		}))
-		p.validate_fn_contract_expr(expanded, names, return_names, mode == 'ensures', ret_type)
+		if mode == 'modifies' {
+			frame_root := p.frame_path(p.a.node(expanded)).all_before('.')
+			if frame_root != '' && p.global_names[frame_root] { names[frame_root] = true }
+		}
+		if mode == 'ensures' && result.any(p.a.node(it).value == 'modifies') {
+			mut scratch := []flat.NodeId{}
+			checked := p.frame_snapshot(expanded, mut scratch, true)
+			p.validate_fn_contract_expr(checked, names, return_names, true, ret_type)
+		} else {
+			p.validate_fn_contract_expr(expanded, names, return_names, mode == 'ensures', ret_type)
+		}
+		if mode == 'decreases' {
+			measure := p.a.node(expanded)
+			if measure.kind != .ident || !param_ids.any(p.a.node(it).value == measure.value && p.a.node(it).typ_text() in [
+				'int',
+				'i8',
+				'i16',
+				'i32',
+				'i64',
+				'u8',
+				'u16',
+				'u32',
+				'u64',
+				'isize',
+				'usize',
+			]) || result.any(p.a.node(it).value == 'decreases') {
+				p.record_diagnostic('decreases requires one integer parameter', start)
+			}
+		}
+
 		expr := if p.prefs.is_fmt && !p.prefs.preserve_fn_contracts { original } else { expanded }
 		result << p.add_node(flat.Node{
 			kind:           .fn_contract
@@ -365,6 +404,7 @@ fn (mut p Parser) lower_fn_contracts(contracts []flat.NodeId, named_returns []fl
 	mut postconditions := []flat.NodeId{}
 	for id in contracts {
 		clause := p.a.nodes[int(id)]
+		if clause.value in ['decreases', 'modifies'] { continue }
 		expr := p.lower_fn_contract_expr(p.a.child(&clause, 0), return_slots)
 		message := p.add_node(flat.Node{
 			kind:  .string_literal

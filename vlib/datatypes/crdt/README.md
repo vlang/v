@@ -372,3 +372,29 @@ println(m1.values('doc')) // ['from_a', 'from_b']
 m1.remove('doc')
 println(m1.contains('doc')) // false
 ```
+
+#### DeltaORMap[K, V] (Delta-state Observed-Removed Map)
+A delta-state ORMap: the full state is an `ORMap[K, V]` and `set`,
+`set_with_tag`, and `remove` also record changes in a pending ORMap delta.
+`take_delta()` returns an independent delta of added tags and removal markers
+and resets the pending buffer. `merge_delta(delta)` applies a delta and buffers
+it for forwarding, while full `merge(other)` combines states and forwards remote
+state. `values`, `contains`, `len`, `is_empty`, and `keys` inspect the full
+state; `==` compares full states and ignores local pending buffers.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_delta_or_map[string, string]()
+mut b := crdt.new_delta_or_map[string, string]()
+
+a.set('doc', 'from_a')
+delta := a.take_delta()
+b.merge_delta(&delta)
+println(b.values('doc')) // ['from_a']
+
+b.remove('doc')
+removal := b.take_delta()
+a.merge_delta(&removal)
+println(a.contains('doc')) // false
+```

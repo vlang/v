@@ -1501,3 +1501,269 @@ fn test_comparators_and_unmodeled_strings_keep_their_effects() ! {
 		assert !results.all(it == .proved), label
 	}
 }
+
+const round17_source = '__global g_count int
+fn sum3(a []int) int {
+	if a.len != 3 {
+		return 0
+	}
+	mut s := 0
+	for i := 0; i < a.len; i++ {
+		if a[i] < 0 || a[i] > 100 {
+			continue
+		}
+		s += a[i]
+	}
+	assert s <= 300
+	return s
+}
+fn skip_one() {
+	mut n := 0
+	for i := 0; i < 3; i++ {
+		if i == 1 {
+			continue
+		}
+		n++
+	}
+	assert n == 2
+}
+fn first_zero(a []int) int {
+	if a.len > 4 {
+		return -1
+	}
+	mut i := 0
+	for {
+		if i >= a.len {
+			break
+		}
+		if a[i] == 0 {
+			return i
+		}
+		i++
+	}
+	return -1
+}
+fn global_twice() {
+	a := g_count
+	assert a == g_count
+}
+fn escapes() {
+	s := "a\\nb\\x41"
+	assert s.len == 4
+	assert s[1] == 10
+	assert s[3] == 65
+}
+'
+
+fn test_c_style_loops_globals_and_escaped_literals() ! {
+	program := generate_partial('round17.v', round17_source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'sum3', config)! == [Status.proved]
+	assert statuses(program, 'skip_one', config)! == [Status.proved]
+	// Two reads of a global can differ.
+	assert statuses(program, 'global_twice', config)! == [Status.disproved]
+	assert statuses(program, 'escapes', config)!.all(it == .proved)
+}
+
+fn test_reads_of_unmodeled_globals_are_never_shared() ! {
+	// Another thread can change a global between two reads.
+	program := generate_partial('globals.v', 'struct Point {
+	x int
+}
+__global g_arr []int
+__global g_pt Point
+fn check_len() {
+	assert g_arr.len == g_arr.len
+}
+fn check_field() {
+	a := g_pt.x
+	b := g_pt.x
+	assert a == b
+}
+', 64)!
+	config := opaque_reads_config() or { return }
+	for name in ['check_len', 'check_field'] {
+		if program.skipped.any(it.function_name == name) { continue }
+		assert !statuses(program, name, config)!.all(it == .proved), name
+	}
+}
+
+const round18_source = 'struct Node {
+mut:
+	v    int
+	next &Node = unsafe { nil }
+}
+struct Cell {
+mut:
+	x int
+}
+struct Holder {
+mut:
+	cell &Cell = unsafe { nil }
+}
+fn days() int {
+	names := ["Mon", "Tue", "Wed"]
+	assert names.len == 3
+	return names.len
+}
+fn copy_text(s string) string {
+	t := s.clone()
+	assert t.len == s.len
+	return t
+}
+fn alloc() &Node {
+	return &Node{
+		v: 3
+	}
+}
+fn is_eof(ch int) bool {
+	return ch == C.EOF
+}
+fn through_alias(h Holder) {
+	mut c := Cell{}
+	keep(voidptr(&c))
+	c.x = 1
+	mut p := h.cell
+	p.x = 2
+	assert c.x == 1
+}
+fn keep(p voidptr) {
+	for {}
+}
+'
+
+fn test_string_arrays_heap_literals_c_constants_and_unmodeled_writes() ! {
+	program := generate_partial('round18.c.v', round18_source, 64)!
+	for skipped in program.skipped {
+		assert skipped.function_name == 'keep', skipped.str()
+	}
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'days', config)! == [Status.proved]
+	assert statuses(program, 'copy_text', config)! == [Status.proved]
+	// `h.cell` can point to `c`, which escaped through `keep`.
+	assert statuses(program, 'through_alias', config)! == [Status.disproved]
+}
+
+// Programs from a soundness audit of writes into unmodeled memory. Each
+// `check` has an assertion that fails at run time.
+const unmodeled_write_cases = {
+	'string parameter written through a kept pointer': 'struct Holder {
+mut:
+	buf &u8 = unsafe { nil }
+}
+fn check(s string, mut h Holder) {
+	if s.len == 0 {
+		return
+	}
+	x := s[0]
+	unsafe {
+		h.buf[0] = 122
+	}
+	assert s[0] == x
+}
+'
+	'copy of an escaped string':                       'struct Holder {
+mut:
+	text string
+	buf  &u8 = unsafe { nil }
+}
+fn check(mut h Holder, s string) {
+	if s.len == 0 {
+		return
+	}
+	h.text = s
+	t := s
+	x := t[0]
+	h.buf = h.text.str
+	unsafe {
+		h.buf[0] = 122
+	}
+	assert t[0] == x
+}
+'
+	'map in an array literal':                         'struct Holder {
+mut:
+	ms []map[string]int
+}
+fn poke(mut h Holder) {
+	if h.ms.len == 0 {
+		return
+	}
+	h.ms[0]["a"] = 9
+}
+fn check(mut h Holder) {
+	mut m := {
+		"a": 1
+	}
+	h.ms = [m]
+	poke(mut h)
+	assert m["a"] == 1
+}
+'
+	'C constant wider than the other side':            'fn check(x i32) {
+	if x != 2147483647 {
+		return
+	}
+	assert !(x < C.BIGV)
+}
+'
+}
+
+fn test_writes_into_unmodeled_memory_and_c_constants_stay_sound() ! {
+	config := opaque_reads_config() or { return }
+	for label, source in unmodeled_write_cases {
+		program := generate_partial('unmodeled_writes.c.v', source, 64)!
+		if program.skipped.any(it.function_name == 'check') { continue }
+		results := statuses(program, 'check', config)!
+		assert results.len > 0, label
+		assert !results.all(it == .proved), label
+	}
+}
+
+fn test_element_writes_to_unmodeled_arrays_are_bounds_checked() ! {
+	program := generate_partial('unmodeled_bounds.v', 'struct Holder {
+mut:
+	items []int
+}
+fn put(mut h Holder, i int) {
+	h.items[i] = 1
+}
+', 64)!
+	assert program.obligations.any(it.function_name == 'put' && it.description.contains('in bounds'))
+}
+
+fn test_enum_fields_and_chains_of_unmodeled_values() ! {
+	program := generate_partial('enum_fields.v', 'enum Kind {
+	mouse_down
+	mouse_up
+}
+struct Event[T] {
+	typ  Kind
+	data T
+}
+struct State {
+	inner Event[int]
+}
+fn is_down(e Event[int]) bool {
+	return e.typ == .mouse_down
+}
+fn kind_code(e Event[int]) int {
+	mut x := 0
+	match e.typ {
+		.mouse_down { x = 1 }
+		.mouse_up { x = 2 }
+	}
+	assert x != 0
+	return x
+}
+fn chain(s &State) bool {
+	inner := s.inner
+	return inner.typ == .mouse_up
+}
+', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	config := opaque_reads_config() or { return }
+	// An enum value read from memory can be outside its members.
+	assert statuses(program, 'kind_code', config)! == [Status.disproved]
+}

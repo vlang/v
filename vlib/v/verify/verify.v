@@ -102,6 +102,9 @@ struct Value {
 	enum_name string
 	// An opaque value keeps its declared type, which resolves its methods.
 	type_name string
+	// An opaque value declared as a pointer, such as `&u8` or `voidptr`. Its
+	// comparisons and arithmetic run no code.
+	pointer bool
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted     bool
 	element_type Scalar
@@ -163,6 +166,14 @@ mut:
 	// not model can only change between epochs. Snapshots of unmodeled arrays
 	// are shared by all reads in one epoch.
 	memory_epoch int
+	// Set while translating an abstract call into `builtin`, which is trusted
+	// not to write string bytes.
+	unseen_builtin bool
+	// Type parameters of the generic function being checked, which never
+	// name a type.
+	current_generics []string
+	// Bare names of functions called without explicit type arguments.
+	inferred_calls map[string]bool
 	// Counts the writes and calls translated so far.
 	memory_writes  int
 	snapshots      map[string]Value
@@ -177,43 +188,48 @@ mut:
 	signatures       map[string]Signature
 	abstract_targets map[string]bool
 	// Method calls whose receiver type is known only during translation.
-	abstract_methods     map[int]string
-	in_induction         bool
-	uses_floats          bool
-	uses_reals           bool
-	generic_types        map[string][]Scalar
-	interfaces           map[string]map[string]Scalar
-	in_value_branch      bool
-	uses_arrays          bool
-	constants            map[string]flat.NodeId
-	constant_scopes      map[string]map[string]flat.NodeId
-	constant_values      map[string]Value
-	constant_stack       []string
-	function_name        string
-	return_mode          string
-	return_type          Scalar
-	return_element       Scalar
-	return_fixed         int = -1
-	return_bindings      []ReturnBinding
-	return_record        string
-	inline_exit          InlineExit
-	inline_steps_left    int
-	inputs               []Input
-	definitions          []string
-	next_symbol          int
-	obligations          []Obligation
-	functions            map[string]Function
-	order                []string
-	dependencies         []string
-	ensures              []flat.NodeId
-	entry_bindings       map[string]Binding
-	in_contract          bool
-	assume_safety        bool
-	range_steps_left     int
-	deferred             []DeferredBlock
-	in_defer             bool
-	validating_defer     bool
-	validation_constants []DeferredConstant
+	abstract_methods map[int]string
+	in_induction     bool
+	uses_floats      bool
+	uses_reals       bool
+	generic_types    map[string][]Scalar
+	interfaces       map[string]map[string]Scalar
+	in_value_branch  bool
+	uses_arrays      bool
+	constants        map[string]flat.NodeId
+	constant_scopes  map[string]map[string]flat.NodeId
+	// `__global` declarations by module and name.
+	global_decls      map[string]map[string]flat.NodeId
+	constant_values   map[string]Value
+	constant_stack    []string
+	function_name     string
+	return_mode       string
+	return_type       Scalar
+	return_element    Scalar
+	return_fixed      int = -1
+	return_bindings   []ReturnBinding
+	return_record     string
+	inline_exit       InlineExit
+	inline_steps_left int
+	inputs            []Input
+	definitions       []string
+	next_symbol       int
+	obligations       []Obligation
+	functions         map[string]Function
+	order             []string
+	dependencies      []string
+	ensures           []flat.NodeId
+	entry_bindings    map[string]Binding
+	in_contract       bool
+	assume_safety     bool
+	range_steps_left  int
+	// Set for the next abstract call when its receiver, evaluated by the
+	// caller, can carry a pointer.
+	receiver_carries_pointers bool
+	deferred                  []DeferredBlock
+	in_defer                  bool
+	validating_defer          bool
+	validation_constants      []DeferredConstant
 }
 
 // generate translates contracts, assertions and safety checks into SMT-LIB queries.
@@ -380,6 +396,9 @@ fn (g &Generator) node_source(node &flat.Node) (string, string) {
 }
 
 fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
+	if g.current_generics.len > 0 && type_names(name).any(it in g.current_generics) {
+		return g.failure(node, 'type parameters are not modeled')
+	}
 	return match name {
 		'bool' { Scalar.boolean }
 		'f32' { Scalar.float32 }
@@ -603,6 +622,14 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	lhs := g.a.child_node(node, 0)
 	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
+		if g.writes_unmodeled_memory(g.a.child(node, 0), state) {
+			// `p.x += 1` would also need the arithmetic checks of the update.
+			if node.op != .assign {
+				return g.failure(node, 'compound assignments into unmodeled memory are unsupported')
+			}
+			g.unmodeled_write(node, mut state)!
+			return
+		}
 		g.assign_field(node, lhs, mut state)!
 		return
 	}
