@@ -570,10 +570,8 @@ fn (t &Transformer) comptime_typeof_unaliased_type(raw_id u32) u32 {
 	return types.unalias_type(parsed).source_type_id()
 }
 
-// expand_comptime_for unrolls the supported compile-time reflection loops into concrete
-// statements.
 // mark_comptime_for_iterations marks each block of an unrolled `$for`. The checker
-// does not check the body of a `$for`, so cgen must not use the drops that the
+// records no drops for the body of a `$for`, so cgen must not use the drops that the
 // checker recorded for the statements after it.
 fn (mut t Transformer) mark_comptime_for_iterations(stmts []NodeId) []NodeId {
 	for sid in stmts {
@@ -584,6 +582,8 @@ fn (mut t Transformer) mark_comptime_for_iterations(stmts []NodeId) []NodeId {
 	return stmts
 }
 
+// expand_comptime_for unrolls the supported compile-time reflection loops into concrete
+// statements.
 fn (mut t Transformer) expand_comptime_for(id NodeId, node Node) []NodeId {
 	if node.children_count == 0 {
 		return []NodeId{}

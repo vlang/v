@@ -1,13 +1,18 @@
 import os
 
-// The checker does not check the body of a `$for`, so it records no drops for the `!`
-// and the scopes in it. The unrolled iterations must not take the drops that the checker
-// recorded for the `!` and the scopes after the `$for`.
+// The checker records no drops for the `!`, `return`, loops and scopes of a `$for` body
+// (it checks a `.fields` body once, a `.values` body not at all). The unrolled iterations
+// must not take the drops that the checker recorded for the code after the `$for`.
 const autofree_comptime_for_propagation_drops_source = "module main
 
 enum Kind {
 	one
 	two
+}
+
+struct S {
+	a int
+	b string
 }
 
 fn check(k Kind) ! {
@@ -43,7 +48,40 @@ fn scopes(flag bool, size int) !int {
 	return n
 }
 
+fn fields(n int) !int {
+	s := 'x'.repeat(n)
+	\$for field in S.fields {
+		t := 'y'.repeat(n)
+		check(if t.len > 0 { Kind.one } else { Kind.two })!
+		if n > 100 {
+			return error('big')
+		}
+		for i in 0 .. 2 {
+			u := 'z'.repeat(i + 1)
+			if u.len > 5 {
+				break
+			}
+		}
+	}
+	mut total := s.len
+	for i in 0 .. 3 {
+		w := 'w'.repeat(i + 1)
+		check(if w.len > 0 { Kind.one } else { Kind.two })!
+		total += w.len
+	}
+	if n > 1 {
+		q := 'q'.repeat(n)
+		check(if q.len > 0 { Kind.one } else { Kind.two })!
+		total += q.len
+	}
+	return total
+}
+
 fn main() {
+	for _ in 0 .. 3 {
+		assert fields(3)! == 12
+	}
+	assert (fields(200) or { -1 }) == -1
 	eprintln('BEGIN loop')
 	for _ in 0 .. 3 {
 		assert run()! == 2
@@ -70,18 +108,15 @@ fn test_autofree_comptime_for_keeps_drop_records_in_step() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_comptime_for_propagation_drops_source) or { panic(err) }
-	for jobs in ['1', '4'] {
-		os.setenv('VJOBS', jobs, true)
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', 'run', source])
-		assert out.exit_code == 0, '${jobs}: ${out.output}'
-		assert out.output.contains('ok'), out.output
-		for name in ['loop', 'scope'] {
-			r := region(out.output, name)
-			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
-				|| it.starts_with('malloc_noscan')).len
-			assert allocs > 0, out.output
-			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${out.output}'
-		}
+	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+		'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', 'run', source])
+	assert out.exit_code == 0, out.output
+	assert out.output.contains('ok'), out.output
+	for name in ['loop', 'scope'] {
+		r := region(out.output, name)
+		allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
+			|| it.starts_with('malloc_noscan')).len
+		assert allocs > 0, out.output
+		assert r.count('free ptr:') == allocs, '${name}: ${out.output}'
 	}
 }

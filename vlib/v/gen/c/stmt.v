@@ -1033,9 +1033,10 @@ fn (mut g FlatGen) set_ownership_record_indexes(indexes OwnershipRecordIndexes) 
 }
 
 // begin_comptime_for_iteration starts an iteration of an unrolled `$for`. The checker
-// does not check the body of a `$for` (only the unrolled statements are concrete),
-// so it records no drops for the `!`, `return`, loops and scopes of the body. The
-// iteration uses no records, and the code after it continues at the same record.
+// records no drops for the `!`, `return`, loops and scopes of a `$for` body (it checks
+// the body at most once, but cgen emits it once per member; see
+// TypeChecker.comptime_for_body_depth). The iteration uses no records, and the code
+// after it continues at the same record.
 // It returns the record indexes to restore, or none for another block.
 fn (mut g FlatGen) begin_comptime_for_iteration(value string) ?OwnershipRecordIndexes {
 	if value != comptime_for_iteration_block_value {
