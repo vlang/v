@@ -61,6 +61,11 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 				enum_name: field.enum_name
 			}
 		}
+		if field.typ == .text {
+			return OpaqueField{
+				typ: .text
+			}
+		}
 		if field.typ == .opaque && field.type_text != '' {
 			return OpaqueField{
 				typ:       .opaque
@@ -105,7 +110,7 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 			}
 		}
 		typ := g.scalar(field, text) or { return opaque }
-		if typ.is_integer() || typ == .boolean || typ.is_float() {
+		if typ.is_integer() || typ == .boolean || typ.is_float() || typ == .text {
 			return OpaqueField{
 				typ: typ
 			}
@@ -163,6 +168,10 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 	}
 	field := g.opaque_field(owner, node.value) or {
 		return g.failure(node, 'field `${node.value}` of an unmodeled value has a type outside the verification model')
+	}
+	if field.typ == .text {
+		// A string field, as `attr.name`, is a string of unknown bytes.
+		return g.fresh_text(g.source_text(node))
 	}
 	if field.typ == .opaque {
 		// A field of another unmodeled type, such as `state.tx`, is itself an

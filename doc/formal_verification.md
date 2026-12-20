@@ -611,7 +611,10 @@ Methods of opaque
 values and struct fields, such as `b.timer.stop()` or
 `m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh field values. So are
 methods of interface values and of enums. `has` and `all` of a `@[flag]` enum are exact, and
-an element of `[]string` is a string of unknown bytes.
+an element of `[]string`, such as a part of `s.split(',')`, and a string field of an opaque
+struct value, as in `attr.name`, are strings of unknown bytes. Methods of an array declared
+with an alias, such as `b.write_u8(x)` on a `strings.Builder`, are the alias's methods, and
+`a.str()` of an array of builtin scalars is a string of unknown bytes that runs no V code.
 
 A value can also become opaque: a cast to a pointer or another unmodeled type, such as
 `voidptr(&x)`, an initializer of an opaque field and `items << value` on an opaque array.

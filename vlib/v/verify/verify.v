@@ -106,6 +106,9 @@ struct Value {
 	// An opaque value declared as a pointer, such as `&u8` or `voidptr`. Its
 	// comparisons and arithmetic run no code.
 	pointer bool
+	// The alias an array was declared with, such as `strings.Builder`, whose
+	// methods take the place of the builtin array methods.
+	alias_name string
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted     bool
 	element_type Scalar

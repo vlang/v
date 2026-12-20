@@ -682,6 +682,29 @@ fn (mut g Generator) builtin_abstract_value(node &flat.Node, name string, typ st
 	}
 }
 
+// alias_method finds `method` on an alias or on an alias it names, as `A.sort`
+// for a value of `type B = A`. V resolves methods along the chain.
+fn (g &Generator) alias_method(alias string, method string) string {
+	mut key := alias
+	for _ in 0 .. 8 {
+		if '${key}.${method}' in g.signatures { return '${key}.${method}' }
+		node := g.alias_nodes[key] or { return '' }
+		next := g.alias_key(g.a.node(node), g.aliases[key])
+		if next == '' { return '' }
+		key = next
+	}
+	return ''
+}
+
+// builtin_elements reports whether an array type such as `[]int` or `[4]u8`
+// has elements of a builtin scalar type, which has no user `str` method.
+fn builtin_elements(type_name string) bool {
+	text := container_text(type_name)
+	if !text.starts_with('[') { return false }
+	element := text.all_after(']')
+	return element in builtin_type_names && element != 'string'
+}
+
 const builtin_type_names = ['bool', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64',
 	'uint', 'usize', 'isize', 'f32', 'f64', 'rune', 'string', 'byte']
 
@@ -716,8 +739,14 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 		if !element.is_integer() && element != .boolean && !element.is_float() {
 			element = .opaque
 		}
-		return g.loop_sequence(label, Value{ typ: .array, element_type: element, fixed_length: -1 },
-			true, mut state)
+		// The declared type gives unmodeled elements, such as the strings of
+		// `s.split(',')`, their type.
+		return g.loop_sequence(label, Value{
+			typ:          .array
+			element_type: element
+			fixed_length: -1
+			type_name:    g.type_name_in(g.signatures[name].module_name, typ)
+		}, true, mut state)
 	}
 	if typ.starts_with('[') || typ.starts_with('map[') || typ.starts_with('?') {
 		return Value{ typ: .opaque }
@@ -752,6 +781,10 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 	if receiver.typ == .opaque && receiver.type_name.trim_left('&').contains('[')
 		&& '${receiver.type_name.trim_left('&').all_before('[')}.${method}' in g.signatures {
 		return '${receiver.type_name.trim_left('&').all_before('[')}.${method}'
+	}
+	if receiver.alias_name != '' {
+		target := g.alias_method(receiver.alias_name, method)
+		if target != '' { return target }
 	}
 	if receiver.typ != .opaque && receiver.type_name != ''
 		&& '${receiver.type_name}.${method}' in g.signatures {
@@ -822,8 +855,14 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		}, .boolean)
 	}
 	target := g.abstract_method_target(value, method)
-	if value.typ == .array && method in ['sort', 'sort_with_compare', 'reverse_in_place', 'sorted',
-		'sorted_with_compare', 'reverse'] {
+	if method == 'str' && node.children_count == 1 && value.typ == .array
+		&& value.alias_name == '' && builtin_elements(value.type_name) {
+		// The generated `str` of an array of builtin scalars runs no V code.
+		return g.fresh_text(g.source_text(node))
+	}
+	if value.typ == .array && (value.alias_name == '' || g.alias_method(value.alias_name, method) == '')
+		&& method in ['sort', 'sort_with_compare', 'reverse_in_place', 'sorted', 'sorted_with_compare',
+			'reverse'] {
 		return g.array_order_method(node, receiver, value, method, mut state)
 	}
 	if target == '' || !g.can_abstract(target) {

@@ -77,7 +77,9 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 		if value.typ in [.channel, .worker, .reference, .dictionary] {
 			return g.failure(child, 'interpolating maps, handles or references is unsupported')
 		}
-		if value.typ in [.record, .opaque] || (value.typ == .array && value.element_type == .opaque) {
+		// An array alias can define `str`, which can write the array's memory.
+		if value.typ in [.record, .opaque] || (value.typ == .array && value.element_type == .opaque)
+			|| (value.alias_name != '' && g.alias_method(value.alias_name, 'str') != '') {
 			runs_code = true
 			if g.carries_pointers(value) { receives_opaque = true }
 		}
