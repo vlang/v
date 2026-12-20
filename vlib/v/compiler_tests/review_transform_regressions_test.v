@@ -4473,7 +4473,7 @@ fn main() {
 	println(int_str(total))
 }
 '
-			cleanup_target: '__arr_val_'
+			cleanup_target: '__Av_'
 		},
 		LocalCallbackFixture{
 			name:           'local_bulk_callback_array_append_hot_loop'

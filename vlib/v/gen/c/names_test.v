@@ -1985,3 +1985,10 @@ fn test_sum_type_index_preserves_import_context_and_builtin_variants() {
 		assert g.sum_type_index(sum_id, flat.source_type_int) == 1
 	}
 }
+
+fn test_scalar_array_push_macro_name_is_reserved() {
+	mut g := FlatGen{}
+	assert c_name('_v_ap') == '__internal_symbol_macro__v_ap'
+	assert g.cname('_v_ap') == c_name('_v_ap')
+	assert g.cname('C._v_ap') == '_v_ap'
+}
