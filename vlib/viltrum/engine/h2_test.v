@@ -1436,24 +1436,26 @@ fn test_h2_deferred_allocates_nothing() {
 // random frames and mutated good ones never upset the worker, and what it writes is
 // always whole frames
 fn test_h2_fuzz() {
-	mut seeds := [][]u8{cap: 10}
+	mut data := []u8{cap: 256}
 	mut cl := Client{}
-	seeds << cl.get(1, '/baseline2?a=1&b=1')
-	seeds << frame(http2.frame_headers, http2.flag_end_headers, 3, cl.block([
-		':method: POST',
-		':scheme: http',
-		':path: /echo',
-		':authority: x',
-		'content-length: 3',
-	]))
-	seeds << frame(http2.frame_data, http2.flag_end_stream, 3, literal_bytes('abc'))
-	seeds << window_update(0, 1000)
-	seeds << frame(http2.frame_ping, 0, 0, []u8{len: 8})
-	seeds << settings([[u32(http2.settings_initial_window_size), 10]])
-	seeds << frame(http2.frame_rst_stream, 0, 1, []u8{len: 4})
-	seeds << cl.get(5, '/sse')
-	seeds << cl.get(7, '/gen')
-	seeds << cl.get(9, '/sub')
+	cl.append_get(mut data, 1, '/baseline2?a=1&b=1')
+	cl.append_echo(mut data, 3, '3')
+	append_frame(mut data, http2.frame_data, http2.flag_end_stream, 3, literal_bytes('abc'))
+	append_window_update(mut data, 0, 1000)
+	append_frame(mut data, http2.frame_ping, 0, 0, []u8{len: 8})
+	append_settings(mut data, [[u32(http2.settings_initial_window_size), 10]])
+	append_frame(mut data, http2.frame_rst_stream, 0, 1, []u8{len: 4})
+	cl.append_get(mut data, 5, '/sse')
+	cl.append_get(mut data, 7, '/gen')
+	cl.append_get(mut data, 9, '/sub')
+	// Slice the complete frames only after the buffer has finished growing.
+	mut seeds := [][]u8{cap: 10}
+	for pos := 0; pos < data.len; {
+		header := http2.read_frame_header(data[pos..pos + http2.frame_header_len].data)
+		end := pos + http2.frame_header_len + header.length
+		seeds << data[pos..end]
+		pos = end
+	}
 	n := os.getenv('VILTRUM_FUZZ_ITERS').int()
 	iters := if n > 0 { n / 10 } else { 3000 }
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
