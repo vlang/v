@@ -4,11 +4,32 @@ import rand
 import os
 import encoding.hex
 
-fn qfields(src []u8) ([]string, int) {
+struct ExpectedField {
+	name  string
+	value string
+}
+
+fn fields_match(out []u8, fs Fields, expected ...ExpectedField) bool {
+	if fs.n != expected.len {
+		eprintln('expected ${expected.len} fields, got ${fs.n}')
+		return false
+	}
+	for i, want in expected {
+		name, value := field_parts(out, fs.f[i])
+		if name != want.name || value != want.value {
+			eprintln('field ${i}: expected ${want}, got ${name}: ${value}')
+			return false
+		}
+	}
+	return true
+}
+
+fn check_qpack_fields(src []u8, expected ...ExpectedField) {
 	mut out := []u8{}
 	mut fs := Fields{}
 	r := qpack_decode(src, mut out, mut fs, 1 << 20)
-	return list(out, fs), r
+	assert r == qpack_ok
+	assert fields_match(out, fs, ...expected)
 }
 
 const qpack_rfc9204_b1 = [u8(0x00), 0x00, 0x51, 0x0b, 0x2f, 0x69, 0x6e, 0x64, 0x65, 0x78, 0x2e,
@@ -16,9 +37,7 @@ const qpack_rfc9204_b1 = [u8(0x00), 0x00, 0x51, 0x0b, 0x2f, 0x69, 0x6e, 0x64, 0x
 
 fn test_qpack_rfc9204_b1() {
 	// RFC 9204 B.1: a literal with a static name reference
-	got, r := qfields(qpack_rfc9204_b1)
-	assert r == qpack_ok
-	assert got == [':path: /index.html']
+	check_qpack_fields(qpack_rfc9204_b1, ExpectedField{':path', '/index.html'})
 }
 
 fn test_qpack_roundtrip() {
@@ -30,10 +49,12 @@ fn test_qpack_roundtrip() {
 	qpack_field(mut b, 'content-length', '42')
 	qpack_field(mut b, 'X-Custom', 'v')
 	assert b[2] == 0xc0 | 25 // :status 200 is static entry 25
-	got, r := qfields(b)
-	assert r == qpack_ok
-	assert got == [':status: 200', ':status: 418', 'content-type: text/plain;charset=utf-8',
-		'content-length: 42', 'x-custom: v']
+	check_qpack_fields(b,
+		ExpectedField{':status', '200'},
+		ExpectedField{':status', '418'},
+		ExpectedField{'content-type', 'text/plain;charset=utf-8'},
+		ExpectedField{'content-length', '42'},
+		ExpectedField{'x-custom', 'v'})
 }
 
 const qpack_huffman_and_static = [u8(0x00), 0x00, 0xd1, 0xd7, 0xc1, 0x50, 0x8c, 0xf1, 0xe3, 0xc2,
@@ -41,9 +62,11 @@ const qpack_huffman_and_static = [u8(0x00), 0x00, 0xd1, 0xd7, 0xc1, 0x50, 0x8c, 
 
 fn test_qpack_huffman_and_static() {
 	// :method GET, :scheme https, :path / , then www.example.com Huffman coded as :authority
-	got, r := qfields(qpack_huffman_and_static)
-	assert r == qpack_ok
-	assert got == [':method: GET', ':scheme: https', ':path: /', ':authority: www.example.com']
+	check_qpack_fields(qpack_huffman_and_static,
+		ExpectedField{':method', 'GET'},
+		ExpectedField{':scheme', 'https'},
+		ExpectedField{':path', '/'},
+		ExpectedField{':authority', 'www.example.com'})
 }
 
 const rejected_qpack_blocks = [
@@ -281,7 +304,10 @@ fn test_encoder_lowercases_names() {
 	mut dec := []u8{cap: 64}
 	mut fs := Fields{}
 	assert d.decode(out, mut dec, mut fs, 1 << 20) == hpack_ok
-	assert list(dec, fs) == ['content-type: text/plain', 'x-custom: v', 'content-type: text/plain']
+	assert fields_match(dec, fs,
+		ExpectedField{'content-type', 'text/plain'},
+		ExpectedField{'x-custom', 'v'},
+		ExpectedField{'content-type', 'text/plain'})
 	assert out.last() == 0x80 | u8(static_len + 2)
 }
 
@@ -333,7 +359,7 @@ fn test_decode_errors() {
 	d.reset()
 	out.clear()
 	assert d.decode([u8(0x20), 0x3f, 0xe1, 0x1f, 0x82], mut out, mut fs, 1 << 20) == hpack_ok
-	assert d.t.max == default_table_size && list(out, fs) == [':method: GET']
+	assert d.t.max == default_table_size && fields_match(out, fs, ExpectedField{':method', 'GET'})
 }
 
 // A list over the limit is refused, but what it added to the table is kept, so the
@@ -349,7 +375,7 @@ fn test_too_large_keeps_the_table() {
 	mut out := []u8{}
 	mut fs := Fields{}
 	assert d.decode(b1, mut out, mut fs, 250) == hpack_too_large
-	assert list(out, fs) == [':method: GET']
+	assert fields_match(out, fs, ExpectedField{':method', 'GET'})
 	assert d.t.size == e.t.size && d.t.count == 2
 	mut b2 := []u8{cap: 2}
 	e.field(mut b2, 'big', big, .incremental)
@@ -357,7 +383,7 @@ fn test_too_large_keeps_the_table() {
 	assert b2 == [u8(0x80 | (static_len + 2)), u8(0x80 | (static_len + 1))]
 	out.clear()
 	assert d.decode(b2, mut out, mut fs, 1 << 20) == hpack_ok
-	assert list(out, fs) == ['big: ${big}', 'after: kept']
+	assert fields_match(out, fs, ExpectedField{'big', big}, ExpectedField{'after', 'kept'})
 	// more fields than a block reports is the same refusal
 	mut b3 := []u8{cap: max_block_fields + 1}
 	for _ in 0 .. max_block_fields + 1 {
@@ -407,7 +433,7 @@ fn test_encoder_size_updates() {
 	assert out[..4] == [u8(0x20), 0x3f, 0xe1, 0x1f]
 	dec.clear()
 	assert d.decode(out, mut dec, mut fs, 1 << 20) == hpack_ok
-	assert list(dec, fs) == ['a: b'] && d.t.size == e.t.size && d.t.count == 1
+	assert fields_match(dec, fs, ExpectedField{'a', 'b'}) && d.t.size == e.t.size && d.t.count == 1
 	// nothing owed now
 	out.clear()
 	e.begin(mut out)
@@ -448,7 +474,7 @@ fn test_encoder_replays_unchanged_blocks() {
 		}
 		dec.clear()
 		assert d.decode(out, mut dec, mut fs, 1 << 20) == hpack_ok
-		assert list(dec, fs) == ['content-type: text/plain', 'date: Mon']
+		assert fields_match(dec, fs, ExpectedField{'content-type', 'text/plain'}, ExpectedField{'date', 'Mon'})
 	}
 	assert indexed == out
 	// another text is encoded, not replayed
@@ -460,7 +486,7 @@ fn test_encoder_replays_unchanged_blocks() {
 	assert !enc_block(mut e, head_text, head, mut out)
 	dec.clear()
 	assert d.decode(out, mut dec, mut fs, 1 << 20) == hpack_ok
-	assert list(dec, fs) == ['content-type: text/plain', 'date: Mon']
+	assert fields_match(dec, fs, ExpectedField{'content-type', 'text/plain'}, ExpectedField{'date', 'Mon'})
 	assert enc_block(mut e, head_text, head, mut out)
 	// a size update owed: begin writes it, so no replay, and the update reaches the decoder
 	e.set_limit(1024)
@@ -489,11 +515,6 @@ fn test_decoder_generation() {
 	g1 := d.generation()
 	d.reset()
 	assert d.generation() != g1
-}
-
-struct ExpectedField {
-	name  string
-	value string
 }
 
 // random lists through an Encoder and back, the two tables in step after each block
