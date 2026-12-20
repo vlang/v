@@ -41,7 +41,7 @@ fn test_response_bytestr_2() {
 	lines := resp.bytestr().split_into_lines()
 	assert lines[0] == 'HTTP/1.1 302 Found'
 	// header order is not guaranteed
-	check_headers(['Location: /', 'Content-Length: 3'], lines[1..3])!
+	check_headers(['Location: /', 'Content-Length: 3']!, lines[1..3])!
 	assert lines[3] == ''
 	assert lines[4] == 'Foo'
 }
@@ -49,7 +49,7 @@ fn test_response_bytestr_2() {
 // check_headers is a helper function for asserting all expected headers
 // are found because rendered header order is not guaranteed. The check
 // is O(n^2) which is fine for small lists.
-fn check_headers(expected []string, found []string) ! {
+fn check_headers(expected [2]string, found []string) ! {
 	assert expected.len == found.len
 	for header in expected {
 		if !found.contains(header) {
@@ -138,7 +138,7 @@ fn test_parse_response_with_cookies() {
 	assert x.header.get(.content_length)? == '3'
 	assert x.body == 'Foo'
 	response_cookie_base64 := x.cookies()
-	assert response_cookie_base64[0].str().split(';')[0] == 'enctoken=${cookie_base64}'
+	assert response_cookie_base64[0].str().all_before(';') == 'enctoken=${cookie_base64}'
 }
 
 fn test_parse_response_cookie_expires() {
@@ -211,18 +211,14 @@ const response_json_bytes = compression_input(response_json_body)
 
 fn test_parse_response_with_gzip_content_encoding() {
 	compressed_body := gzip.compress(response_json_bytes)!
-	content :=
-		'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${compressed_body.len}\r\n\r\n' +
-			compressed_body.bytestr()
+	content := 'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${compressed_body.len}\r\n\r\n${compressed_body.bytestr()}'
 	resp := parse_response(content)!
 	assert resp.body == response_json_body
 }
 
 fn test_parse_response_with_deflate_content_encoding() {
 	compressed_body := zlib.compress(response_json_bytes)!
-	content :=
-		'HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: ${compressed_body.len}\r\n\r\n' +
-			compressed_body.bytestr()
+	content := 'HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: ${compressed_body.len}\r\n\r\n${compressed_body.bytestr()}'
 	resp := parse_response(content)!
 	assert resp.body == response_json_body
 }
@@ -233,25 +229,21 @@ fn test_parse_response_with_brotli_content_encoding() {
 		return
 	}
 	compressed_body := brotli.compress(response_json_bytes, mode: .text)!
-	content :=
-		'HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: ${compressed_body.len}\r\n\r\n' +
-			compressed_body.bytestr()
+	content := 'HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: ${compressed_body.len}\r\n\r\n${compressed_body.bytestr()}'
 	resp := parse_response(content)!
 	assert resp.body == response_json_body
 }
 
 fn test_parse_response_with_chunked_and_gzip_content_encoding() {
 	compressed_body := gzip.compress(response_json_bytes)!
-	chunked_body := '${compressed_body.len:x}\r\n' + compressed_body.bytestr() + '\r\n0\r\n\r\n'
-	content := 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n\r\n' +
-		chunked_body
+	content := 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n\r\n${compressed_body.len:x}\r\n${compressed_body.bytestr()}\r\n0\r\n\r\n'
 	resp := parse_response(content)!
 	assert resp.body == response_json_body
 }
 
 fn test_response_decompression_limit_and_preview() {
 	body := 'x'.repeat(128)
-	compressed := gzip.compress(compression_input(body))!
+	mut compressed := gzip.compress(compression_input(body))!
 	wire := 'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n${compressed.bytestr()}'
 
 	parse_response_with_options(wire, max_total_decompressed_bytes: 127) or {
@@ -290,9 +282,8 @@ fn test_response_decompression_limit_and_preview() {
 	// A preview aborts once its requested prefix is available. It does not read
 	// the gzip trailer, so a checksum error after the preview is returned as that
 	// decoded prefix rather than triggering the malformed-body raw fallback.
-	mut corrupt := compressed.clone()
-	corrupt[corrupt.len - 1] ^= 1
-	corrupt_wire := 'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n${corrupt.bytestr()}'
+	compressed[compressed.len - 1] ^= 1
+	corrupt_wire := 'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n${compressed.bytestr()}'
 	corrupt_preview := parse_response_with_options(corrupt_wire,
 		max_total_decompressed_bytes: 256
 		stop_copying_limit:           32
@@ -429,7 +420,7 @@ fn test_response_decompression_layer_limit() {
 
 fn test_response_default_decompression_limit_boundary() {
 	assert default_max_total_decompressed_bytes == 16 * 1024 * 1024
-	boundary := 'a'.repeat(int(default_max_total_decompressed_bytes))
+	boundary := u8(`a`).repeat(int(default_max_total_decompressed_bytes))
 	// The fixtures expand to 16 MiB of 'a' and the same body plus one byte.
 	compressed := $embed_file('testdata/response_decompression_limit.gz').to_string()
 	wire := 'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n${compressed}'
@@ -489,17 +480,11 @@ fn test_proxy_response_parsing_preserves_encoded_representations() {
 		}
 		encoded := compressed.bytestr()
 		for chunked in [false, true] {
-			framing := if chunked {
-				'Transfer-Encoding: chunked'
+			wire := if chunked {
+				'HTTP/1.1 200 OK\r\nContent-Encoding: ${encoding}\r\nTransfer-Encoding: chunked\r\n\r\n${compressed.len:x}\r\n${encoded}\r\n0\r\n\r\n'
 			} else {
-				'Content-Length: ${compressed.len}'
+				'HTTP/1.1 200 OK\r\nContent-Encoding: ${encoding}\r\nContent-Length: ${compressed.len}\r\n\r\n${encoded}'
 			}
-			body := if chunked {
-				'${compressed.len:x}\r\n${encoded}\r\n0\r\n\r\n'
-			} else {
-				encoded
-			}
-			wire := 'HTTP/1.1 200 OK\r\nContent-Encoding: ${encoding}\r\n${framing}\r\n\r\n${body}'
 			assert parse_response(wire)!.body == 'encoded upstream body'
 			assert parse_received_response(wire, ReceivedResponseInfo{ raw_body: true })!.body == encoded
 			assert vschannel_parse_response(wire, 0, raw_body: true)!.body == encoded

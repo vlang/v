@@ -153,23 +153,13 @@ fn main() {
 		os.rm(bin_path) or {}
 	}
 
-	assert_legacy_host_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_host')
 	assert_legacy_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_windows_tcc',
 		'-os windows -cc tcc')
 	assert_legacy_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_darwin',
 		'-os macos -cc clang')
 
 	if legacy_host_gg_headers_available {
-		compile_cmd := '${os.quoted_path(@VEXE)} ${legacy_child_host_v_flags()} -path "${vlib_dir}|@vlib|@vmodules" -o ${os.quoted_path(bin_path)} ${os.quoted_path(source_path)}'
-		compile_result := os.exec([@VEXE,
-			...(os.split_args(legacy_child_host_v_flags()) or { panic(err) }), '-path',
-			'${vlib_dir}' + '|@vlib|@vmodules', '-o', bin_path, source_path])
-		assert compile_result.exit_code == 0, 'legacy callbacks smoke compile failed
-command: ${compile_cmd}
-exit_code: ${compile_result.exit_code}
-output:
-${compile_result.output}'
-
+		compile_legacy_host_and_check_markers(vlib_dir, source_path, bin_path, []string{})
 		run_result := os.exec([bin_path])
 		assert run_result.exit_code == 0, 'legacy callbacks smoke run failed
 command: ${bin_path}
@@ -237,23 +227,16 @@ fn main() {
 		os.rm(bin_path) or {}
 	}
 
-	assert_legacy_host_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_host')
 	assert_source_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_windows_tcc',
 		'-os windows -cc tcc')
 	assert_source_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_darwin',
 		'-os macos -cc clang')
 
 	if legacy_host_gg_headers_available {
-		cmd := '${os.quoted_path(@VEXE)} ${legacy_child_host_v_flags()} -subsystem console -path "${vlib_dir}|@vlib|@vmodules" -o ${os.quoted_path(bin_path)} ${os.quoted_path(source_path)}'
-		result := os.exec([@VEXE, ...(os.split_args(legacy_child_host_v_flags()) or { panic(err) }),
-			'-subsystem', 'console', '-path', '${vlib_dir}' + '|@vlib|@vmodules', '-o', bin_path,
-			source_path])
-		assert result.exit_code == 0, 'disabled gg multiwindow API smoke failed
-command: ${cmd}
-exit_code: ${result.exit_code}
-output:
-${result.output}'
-
+		compile_legacy_host_and_check_markers(vlib_dir, source_path, bin_path, [
+			'-subsystem',
+			'console',
+		])
 		run_result := os.exec([bin_path])
 		assert run_result.exit_code == 0, 'disabled gg multiwindow API smoke failed at runtime
 command: ${bin_path}
@@ -307,9 +290,36 @@ exit_code: ${result.exit_code}
 output:
 ${result.output}'
 
-	generated := legacy_generated_code_without_path_metadata(os.read_file(c_path) or { panic(err) })
+	assert_legacy_c_has_no_multiwindow_markers(c_path, label)
+}
+
+fn compile_legacy_host_and_check_markers(vlib_dir string, source_path string, bin_path string, extra_flags []string) {
+	host_flags := os.split_args(legacy_child_host_v_flags()) or { panic(err) }
+	args := [@VEXE, ...host_flags, ...extra_flags, '-keepc', '-path', '${vlib_dir}|@vlib|@vmodules',
+		'-o', bin_path, source_path]
+	result := os.exec(args)
+	// Each binary name includes the PID and timestamp. A compiler retry can leave multiple files.
+	tmp := os.vtmp_dir()
+	prefix := os.file_name(bin_path) + '.'
+	kept := (os.ls(tmp) or { panic(err) }).filter(it.starts_with(prefix) && it.ends_with('.tmp.c'))
+	defer {
+		for name in kept {
+			os.rm(os.join_path(tmp, name)) or {}
+		}
+	}
+	assert result.exit_code == 0, 'legacy gg host compile failed: ${args}
+${result.output}'
+	assert kept.len > 0, 'no retained C for ${bin_path} in ${tmp}'
+	for name in kept {
+		assert_legacy_c_has_no_multiwindow_markers(os.join_path(tmp, name), name)
+	}
+}
+
+fn assert_legacy_c_has_no_multiwindow_markers(c_path string, label string) {
+	// Removing line directives and masking paths cannot introduce a forbidden marker.
+	generated := os.read_file(c_path) or { panic(err) }
 	for forbidden in legacy_multiwindow_forbidden_markers() {
-		assert !generated.contains(forbidden), '${label} legacy gg import leaked `${forbidden}` into generated C'
+		assert !generated.contains(forbidden) || !legacy_generated_code_without_path_metadata(generated).contains(forbidden), '${label} legacy gg import leaked `${forbidden}` into generated C'
 	}
 }
 

@@ -101,5 +101,5 @@ fn call_local_container_values() {
 	assert !generated.contains('Registry__named'), generated
 	assert generated.contains('array_get(r.fns,'), generated
 	// array_push needs the address of the stored pointer so it can copy the pointer bytes.
-	assert generated.contains('array_push(&fns, &__arr_val_'), generated
+	assert generated.contains('array_push(&fns, &__Av_'), generated
 }

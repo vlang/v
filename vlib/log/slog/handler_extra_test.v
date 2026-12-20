@@ -26,21 +26,19 @@ fn test_sampled_handler_every_third() {
 	for i in 0 .. 9 {
 		l.info('tick')
 	}
-	lines := cap.buf.bytestr().trim_space().split('\n')
-	assert lines.len == 3
+	assert cap.buf.bytestr().trim_space().count('\n') + 1 == 3
 }
 
 fn test_async_handler_flushes_on_close() {
 	mut cap := &ExtraCapture{}
 	inner := new_text_handler(io.Writer(cap), HandlerOptions{ color: false })
-	async_h := new_async_handler(inner, 64)
+	async_h := new_async_handler(inner, 50)
 	l := new_logger(async_h)
 	for i in 0 .. 50 {
 		l.info('async', iattr('i', i))
 	}
 	async_h.close()
-	lines := cap.buf.bytestr().trim_space().split('\n')
-	assert lines.len == 50
+	assert cap.buf.bytestr().trim_space().count('\n') + 1 == 50
 	// close is idempotent
 	async_h.close()
 }
@@ -52,9 +50,9 @@ fn test_async_handler_close_is_quick() {
 	for i in 0 .. 20 {
 		l.info('x')
 	}
-	start := time.now()
+	watch := time.new_stopwatch()
 	async_h.close()
-	assert time.since(start) < 2 * time.second
+	assert watch.elapsed() < 2 * time.second
 	assert cap.buf.len == 0
 }
 
@@ -92,8 +90,8 @@ fn (h &CtxCapture) with_group(_ string) Handler {
 fn (h &CtxCapture) set_level(_ Level) {}
 
 fn test_async_handler_preserves_context() {
-	mut cap := &CtxCapture{}
-	async_h := new_async_handler(cap, 16)
+	mut cap := &CtxCapture{ seen: []string{cap: 2} }
+	async_h := new_async_handler(cap, 2)
 	l := new_logger(async_h)
 	ctx := context.with_value(context.background(), 'trace', 'abc')
 	l.info_context(ctx, 'with ctx')
@@ -105,7 +103,7 @@ fn test_async_handler_preserves_context() {
 fn test_async_handler_derived_shares_worker() {
 	mut cap := &ExtraCapture{}
 	inner := new_text_handler(io.Writer(cap), HandlerOptions{ color: false })
-	async_h := new_async_handler(inner, 64)
+	async_h := new_async_handler(inner, 3)
 	l := new_logger(async_h)
 	rl := l.with(iattr('req', 1))
 	gl := l.with_group('g')
@@ -116,7 +114,7 @@ fn test_async_handler_derived_shares_worker() {
 	// too: they share one worker and queue.
 	async_h.close()
 	out := cap.buf.bytestr().trim_space()
-	assert out.split('\n').len == 3
+	assert out.count('\n') + 1 == 3
 	assert out.contains('derived')
 	assert out.contains('req')
 	assert out.contains('grouped')
@@ -128,24 +126,36 @@ fn test_async_handler_derived_shares_worker() {
 	assert cap.buf.bytestr().trim_space() == out
 }
 
+struct AdmittedCapture {
+	ready chan bool
+mut:
+	buf []u8
+}
+
+fn (mut c AdmittedCapture) write(data []u8) !int {
+	c.ready <- true
+	c.buf << data
+	return data.len
+}
+
 fn test_async_handler_close_waits_for_admitted() {
-	mut cap := &ExtraCapture{}
+	mut cap := &AdmittedCapture{ ready: chan bool{cap: 1} }
 	inner := new_text_handler(io.Writer(cap), HandlerOptions{ color: false })
 	async_h := new_async_handler(inner, 0)
-	// A producer admitted before close must not be stranded: with a rendezvous
-	// queue the send only completes once the worker receives it, and close
-	// must wait for that send instead of stopping the worker first.
-	ready := chan bool{cap: 1}
-	spawn fn (h &AsyncHandler, ready chan bool) {
-		ready <- true
-		h.handle(context.background(), Record{
-			level: .info
-			msg:   'admitted'
-		}) or {}
-	}(async_h, ready)
-	_ := <-ready
-	time.sleep(100 * time.millisecond)
+	producer := spawn async_h.handle(context.background(), Record{
+		level: .info
+		msg:   'admitted'
+	})
+	// The worker entering write proves it received the unbuffered send.
+	select {
+		_ := <-cap.ready {
+		}
+		2 * time.second {
+			panic('worker did not receive the admitted record')
+		}
+	}
 	async_h.close()
+	producer.wait()!
 	assert cap.buf.bytestr().contains('admitted')
 }
 
@@ -183,6 +193,7 @@ fn (h &ReentrantInner) set_level(_ Level) {}
 fn test_sampled_handler_reentrant_inner_handle() {
 	mut inner := &ReentrantInner{
 		outer: new_discard_handler()
+		seen:  []string{cap: 2}
 	}
 	sampled := new_sampled_handler(inner, 1)
 	inner.outer = sampled

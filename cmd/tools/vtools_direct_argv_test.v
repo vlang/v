@@ -46,8 +46,10 @@ fn test_tools_keep_their_first_argument_on_a_direct_run() {
 	$if linux {
 		tools['gret'] = 'vgret.v'
 	}
+	// These fixtures only parse arguments. Use the same unoptimized build for both calls.
 	for name, source in tools {
-		launched := cmdexec.run_in_merged_with_env(vexe, [name, '--version'], cwd, {
+		launcher_args := ['-no-prod-options', name]
+		launched := cmdexec.run_in_merged_with_env(vexe, [...launcher_args, '--version'], cwd, {
 			'VTOOLS_CACHE_VERBOSE': '1'
 		})
 		assert launched.exit_code == 0, '${name}: ${launched.output}'
@@ -65,7 +67,7 @@ fn test_tools_keep_their_first_argument_on_a_direct_run() {
 		assert launched.output.trim_space().ends_with(res.output.trim_space()), '${name}: ${launched.output}'
 		$if linux {
 			if name == 'gret' {
-				for missing in [os.exec([binary]), cmdexec.run_in_merged_with_env(vexe, [name], cwd, {
+				for missing in [os.exec([binary]), cmdexec.run_in_merged_with_env(vexe, launcher_args, cwd, {
 					'VTOOLS_CACHE_VERBOSE': ''
 				})] {
 					assert missing.exit_code == 1, missing.output

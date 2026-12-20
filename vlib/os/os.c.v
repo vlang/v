@@ -50,7 +50,7 @@ $if !gcboehm ?&& !vgc ?&& !prealloc {
 	}
 }
 
-fn C.readdir(voidptr) &C.dirent
+fn C.readdir(&C.DIR) &C.dirent
 
 fn C.readlink(pathname &char, buf &char, bufsiz uint) i32
 

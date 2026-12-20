@@ -5,7 +5,7 @@ struct UnionDefaultTarget {
 }
 
 union UnionWithDefaults {
-	first  &int = unsafe { nil }
+	first  &int                = unsafe { nil }
 	second &UnionDefaultTarget = unsafe { nil }
 	number u32
 }

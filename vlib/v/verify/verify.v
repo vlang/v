@@ -106,6 +106,15 @@ struct Value {
 	// An opaque value declared as a pointer, such as `&u8` or `voidptr`. Its
 	// comparisons and arithmetic run no code.
 	pointer bool
+	// The declared type of a function-typed parameter, as `fn (int) bool`,
+	// through which calls are abstract calls.
+	fn_type string
+	// The builtin scalar type a `&T` pointer points to, such as `u8` for
+	// `s.str`; empty for other pointers.
+	pointee string
+	// The alias an array was declared with, such as `strings.Builder`, whose
+	// methods take the place of the builtin array methods.
+	alias_name string
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted     bool
 	element_type Scalar
@@ -227,10 +236,17 @@ mut:
 	// Set for the next abstract call when its receiver, evaluated by the
 	// caller, can carry a pointer.
 	receiver_carries_pointers bool
-	deferred                  []DeferredBlock
-	in_defer                  bool
-	validating_defer          bool
-	validation_constants      []DeferredConstant
+	// Set while an abstract call is destructured, as `a, b := f()`; the call
+	// leaves one fresh value per result in `abstract_outputs`.
+	abstract_outputs_wanted bool
+	// Locals checked with `x is T` in the current function, which V can
+	// smart-cast to a variant with methods of its own.
+	smart_cast_roots     map[string]bool
+	abstract_outputs     []Value
+	deferred             []DeferredBlock
+	in_defer             bool
+	validating_defer     bool
+	validation_constants []DeferredConstant
 }
 
 // generate translates contracts, assertions and safety checks into SMT-LIB queries.
@@ -882,6 +898,11 @@ fn (mut g Generator) destructure_named_call(node &flat.Node, count int, mut stat
 		if lhs.value == '_' { continue }
 		if lhs.value in state.bindings {
 			return g.failure(lhs, 'variable `${lhs.value}` is already declared')
+		}
+		// A dynamic array result can share its buffer with another result or
+		// a constant, like any call result that becomes mutable.
+		if (node.is_mut || lhs.is_mut) && value.typ == .array && value.fixed_length < 0 {
+			return g.failure(lhs, 'mutable array aliases are unsupported, use .clone()')
 		}
 		state.bindings[lhs.value] = Binding{
 			value:  value

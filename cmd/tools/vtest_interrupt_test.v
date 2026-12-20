@@ -5,6 +5,8 @@ import time
 // under a limit is in a process group of its own, which the runner's signal does not reach
 // (the limit itself is in vtest_timeout_test.v).
 const vexe = @VEXE
+// A cold vtest build counts against the wait for the child PID.
+const runner_args = ['-no-prod-options', '-silent', 'test']
 const interrupt_root = os.join_path(os.vtmp_dir(), 'vtest_interrupt_${os.getpid()}')
 
 fn testsuite_end() {
@@ -29,7 +31,7 @@ fn interrupt_process_group(pid int) os.Result {
 }
 
 fn run_v_test(args []string, env map[string]string) (os.Result, time.Duration) {
-	mut cmd_args := [vexe, '-silent', 'test']
+	mut cmd_args := [vexe, ...runner_args]
 	cmd_args << args
 	os.setenv('VCOLORS', 'never', true)
 	os.setenv('VJOBS', '1', true)
@@ -90,7 +92,7 @@ fn test_interrupting_the_runner_ends_the_tests_it_started() {
 	os.unsetenv('VTEST_TIMEOUT')
 	os.unsetenv('VTEST_RETRY_TIMEOUT')
 	mut runner := os.new_process(vexe)
-	runner.set_args(['-silent', 'test', file])
+	runner.set_args([...runner_args, file])
 	runner.use_pgroup = true
 	runner.set_redirect_stdio()
 	runner.run()
@@ -257,7 +259,7 @@ fn test_interrupting_the_runner_while_it_starts_a_test_ends_that_test_too() {
 	os.setenv('VTEST_SPAWN_HOLD_READY', os.join_path(dir, 'child.pid'), true)
 	os.setenv('LD_PRELOAD', shim, true)
 	mut runner := os.new_process(vexe)
-	runner.set_args(['-silent', 'test', file])
+	runner.set_args([...runner_args, file])
 	runner.use_pgroup = true
 	runner.set_redirect_stdio()
 	runner.run()

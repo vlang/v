@@ -36,6 +36,8 @@ pub:
 	project_root string
 	// read_only keeps every tool that writes a file unregistered.
 	read_only bool
+	// compact exposes only type checking and standard library documentation.
+	compact bool
 	// v_modified reports whether `v.mod` was found.
 	v_modified bool
 	// v_mod_file is the `v.mod` this project was read from.

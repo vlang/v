@@ -13,8 +13,8 @@ mut:
  cap int
 }
 fn (mut b Box) advance() modifies b.len ensures b.len >= old(b.len) { if b.len < 10 { b.len++ } }
-fn main(){ mut b := Box{} b.advance() assert b.len == 1 }
 '
+	frame_check := 'mut b := Box{} b.advance() assert b.len == 1'
 	contract := 'fn countdown(k int, n int) int
  decreases n
  requires n >= 0
@@ -23,21 +23,25 @@ fn main(){ mut b := Box{} b.advance() assert b.len == 1 }
  if n == 0 {return k}
  return countdown(k,n-1)
 }
-fn main() {assert countdown(3,4) == 3}
 '
-	for example in [frame, contract] {
-		os.write_file(src, example)!
-		ok := os.exec([@VEXE, 'run', src])
-		assert ok.exit_code == 0, ok.output
-	}
-	os.write_file(src, frame.replace('b.len++', 'b.cap++'))!
+	contract_check := 'assert countdown(3,4) == 3'
+	os.write_file(src, '${frame}${contract}fn main() {
+${frame_check}
+${contract_check}
+}
+')!
+	ok := os.exec([@VEXE, 'run', src])
+	assert ok.exit_code == 0, ok.output
+
+	frame_program := '${frame}fn main() { ${frame_check} }\n'
+	os.write_file(src, frame_program.replace('b.len++', 'b.cap++'))!
 	bad := os.exec([@VEXE, '-check', src])
 	assert bad.exit_code != 0 && bad.output.contains('outside modifies clause'), bad.output
 	solver := os.find_abs_path_of_executable('z3') or { return }
-	os.write_file(src, frame.replace('assert b.len == 1', ''))!
+	os.write_file(src, frame_program.replace('assert b.len == 1', ''))!
 	snapshot := os.exec([@VEXE, 'verify', '--solver', solver, src])
 	assert snapshot.exit_code == 0 && snapshot.output.contains('old(b.len)'), snapshot.output
-	os.write_file(src, contract)!
+	os.write_file(src, '${contract}fn main() { ${contract_check} }\n')!
 	result := os.exec([@VEXE, 'verify', '--solver', solver, src])
 	assert result.exit_code == 0 && result.output.contains('recursive call decreases `n`'), result.output
 }

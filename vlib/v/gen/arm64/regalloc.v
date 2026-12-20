@@ -1700,13 +1700,15 @@ fn instruction_writes_rd(word u32) bool {
 		0x11, 0x51 {
 			true
 		}
+		// MVN Wd, Wm (ORN Wd, WZR, Wm).
+		0x2a { word & 0xffe0ffe0 == 0x2a2003e0 }
 		// MOVZ and MOVN define all bits. MOVK (0xf2) needs its original destination.
 		0x92, 0xb2, 0xd2 { true }
 		// CLZ Wd/Wn or Xd/Xn and FMOV Wd, Sn finish scalar bit counts.
 		0x5a, 0xda { word & 0x7ffffc00 == 0x5ac01000 }
 		0x1e { word & 0xfffffc00 == 0x1e260000 }
-		// LDR Xt, literal
-		0x58 { true }
+		// LDR Wt, LDR Xt and LDRSW Xt literals
+		0x18, 0x58, 0x98 { true }
 		// LDAR writes its low five-bit destination.
 		0x08, 0x48, 0x88, 0xc8 { word & 0x3ffffc00 == 0x08dffc00 }
 		// ldr x, w, h, b (unsigned offset)
