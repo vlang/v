@@ -16539,7 +16539,9 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 						// clone-or-reject decision was recorded above; never also
 						// move the source into the callee.
 					} else if recv_name.len > 0 {
-						tc.ownership_reject_global_move(recv_name, id, call_name, true)
+						if !tc.ownership_sum_loan_moves_with_value(recv_name, recv_type, id) {
+							tc.ownership_reject_global_move(recv_name, id, call_name, true)
+						}
 						if recv_name in st.owned_vars {
 							descendants := tc.ownership_owned_descendant_names(recv_name)
 							if tc.ownership_move_var_result(recv_name, call_name, id, true, call_name, true) {
