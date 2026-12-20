@@ -110,8 +110,14 @@ fn test_v_tool_lists_runnable_import_names_without_manifests() {
 	assert 'bare' in names, listed.output
 	assert 'gtool' in names, listed.output
 	assert 'different_manifest_name' !in names, listed.output
-	for name in ['bare', 'gtool'] {
-		res := os.exec([...tool_cmd, '${name}'])
+	// Wait for both independent modules before the next test replaces the fixture.
+	modules := ['bare', 'gtool']
+	mut workers := []thread os.Result{}
+	for name in modules {
+		workers << spawn os.exec([...tool_cmd, name])
+	}
+	for i, res in workers.wait() {
+		name := modules[i]
 		assert res.exit_code == 0, res.output
 		assert res.output.contains('${name} ran'), res.output
 	}
