@@ -11396,8 +11396,10 @@ fn (tc &TypeChecker) ownership_name_is_mut_guard_view_binding(name string) bool 
 			if guard.kind != .decl_assign || guard.children_count < 2 {
 				continue
 			}
+			// A local inherits the guard's loan when it copies a smartcast of the binding
+			// (see ownership_inherit_smartcast_view), so it views the same storage.
 			lhs := tc.a.child_node(guard, 0)
-			if lhs.kind == .ident && lhs.is_mut && lhs.value == name {
+			if lhs.kind == .ident && lhs.is_mut {
 				return true
 			}
 		}
@@ -13113,6 +13115,10 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		rhs_name)
 	{
 		tc.ownership_mark_owned(lhs_name, tc.resolve_type(rhs_id), assign_id)
+		return
+	}
+	// A local set from a smartcast of a view binding shares the container's box too.
+	if !lhs_name.contains_any('.[') && tc.ownership_inherit_smartcast_view(lhs_name, rhs_id) {
 		return
 	}
 	// A by-value copy of a `for mut` binding is cloned below, so it shares no loan.
@@ -20493,6 +20499,18 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 		}
 		return .reject_copy
 	}
+	if view_type := tc.ownership_smartcast_view_copy_type(clean_id) {
+		// A local copied from a smartcast view (`w := v` inside `if v is T`) keeps
+		// pointing into the shared box even when its own type is a pointer.
+		if bad_type := tc.ownership_default_clone_missing_method(view_type) {
+			tc.record_error(.assignment_mismatch, 'cannot copy borrowed `${view_type.name()}` value: `${bad_type}` requires ownership destruction but has no compatible `clone()` method; implement `IClone` or use a pointer', pos)
+			st.borrowed_projection_actions[int(id)] = .reject_copy
+			if clean_id != id {
+				st.borrowed_projection_actions[int(clean_id)] = .reject_copy
+			}
+			return .reject_copy
+		}
+	}
 	is_string_view := tc.ownership_expr_is_string_view(id)
 	if !retained && !is_string_view && !tc.ownership_expr_borrows_storage(id) {
 		return .not_borrowed
@@ -20529,6 +20547,91 @@ fn (tc &TypeChecker) ownership_smartcast_view_missing_clone(id flat.NodeId) ?str
 	return tc.ownership_default_clone_missing_method(declared)
 }
 
+// ownership_inherit_smartcast_view makes `lhs_name` a view of the same container slot
+// when `rhs_id` is an uncloneable smartcast of a loop view or `mut` guard view binding,
+// directly (`w := v`) or re-boxed (`w := Value(v)`). The local keeps sharing the box the
+// container drops, so it inherits the binding's loans and any copy of it is rejected.
+fn (mut tc TypeChecker) ownership_inherit_smartcast_view(lhs_name string, rhs_id flat.NodeId) bool {
+	mut source_id := tc.ownership_unwrap_expr(rhs_id)
+	if cast_source := tc.ownership_interface_cast_source(source_id) {
+		source_id = tc.ownership_unwrap_expr(cast_source)
+	}
+	if tc.ownership_smartcast_view_missing_clone(source_id) == none {
+		return false
+	}
+	view := tc.a.node(source_id).value
+	if view == lhs_name {
+		return false
+	}
+	mut st := tc.ownership_state()
+	mut inherited := map[string][]BorrowInfo{}
+	for var_name, borrows in st.borrowed_vars {
+		for borrow in borrows {
+			if borrow.borrower == view {
+				inherited[var_name] << BorrowInfo{
+					borrower: lhs_name
+					pos:      borrow.pos
+					is_mut:   borrow.is_mut
+				}
+			}
+		}
+	}
+	if inherited.len == 0 {
+		return false
+	}
+	st.owned_vars.delete(lhs_name)
+	st.owned_var_types.delete(lhs_name)
+	for var_name, borrows in inherited {
+		mut updated := st.borrowed_vars[var_name] or { []BorrowInfo{} }.clone()
+		updated << borrows
+		st.borrowed_vars[var_name] = updated
+	}
+	return true
+}
+
+// ownership_smartcast_view_copy_type returns the declared type of the view binding that
+// the local `id` copied a smartcast of. Such a local carries the binding's loan, recorded
+// at the binding's own declaration (see ownership_inherit_smartcast_view).
+fn (tc &TypeChecker) ownership_smartcast_view_copy_type(id flat.NodeId) ?Type {
+	if !tc.valid_node_id(id) || tc.a.node(id).kind != .ident || tc.ownership == unsafe { nil } {
+		return none
+	}
+	name := tc.a.node(id).value
+	for _, borrows in tc.ownership.borrowed_vars {
+		for borrow in borrows {
+			if borrow.borrower != name || !tc.valid_node_id(borrow.pos) {
+				continue
+			}
+			mut binding_id := borrow.pos
+			mut declared_id := borrow.pos
+			if borrow.is_mut {
+				// The guard binding itself resolves to its smartcast type, so the
+				// declared type comes from the guarded option.
+				guard := tc.a.node(borrow.pos)
+				if guard.kind != .decl_assign || guard.children_count < 2 {
+					continue
+				}
+				binding_id = tc.a.child(guard, 0)
+				declared_id = tc.a.child(guard, 1)
+			} else if tc.a.node(tc.direct_parent_id(borrow.pos)).kind != .for_in_stmt {
+				continue
+			}
+			binding := tc.a.node(binding_id)
+			if binding.kind == .ident && binding.value != name {
+				return unwrap_option_or_result(tc.resolve_type(declared_id))
+			}
+		}
+	}
+	return none
+}
+
+// ownership_smartcast_view_copy_missing_clone reports whether `id` is a local copied from
+// a smartcast view whose declared type cannot be cloned.
+fn (tc &TypeChecker) ownership_smartcast_view_copy_missing_clone(id flat.NodeId) bool {
+	view_type := tc.ownership_smartcast_view_copy_type(id) or { return false }
+	return tc.ownership_default_clone_missing_method(view_type) != none
+}
+
 // ownership_expr_is_shared_view_binding reports whether `id` names a loop view or
 // `mut` guard view binding whose value (or smartcast of it) needs destruction.
 fn (tc &TypeChecker) ownership_expr_is_shared_view_binding(id flat.NodeId) bool {
@@ -20543,6 +20646,7 @@ fn (tc &TypeChecker) ownership_expr_is_shared_view_binding(id flat.NodeId) bool 
 	}
 	return tc.ownership_type_requires_destruction(tc.ownership_projection_value_type(clean_id))
 		|| tc.ownership_smartcast_view_missing_clone(clean_id) != none
+		|| tc.ownership_smartcast_view_copy_missing_clone(clean_id)
 }
 
 // ownership_interface_cast_source returns the concrete operand of a value cast to an

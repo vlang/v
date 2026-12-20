@@ -4812,7 +4812,7 @@ fn (r &Res) name() string {
 }
 '
 	cases := {
-		'interface_loop_view_push':            r'
+		'interface_loop_view_push':                    r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -4822,7 +4822,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_loop_view_copy_push':       r'
+		'interface_loop_view_copy_push':               r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -4833,7 +4833,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_map_loop_view_push':        r'
+		'interface_map_loop_view_push':                r'
 fn main() {
 	values := {
 		"k": Value(Res{s: "a".repeat(3)})
@@ -4845,7 +4845,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_loop_view_smartcast_push':  r'
+		'interface_loop_view_smartcast_push':          r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -4857,7 +4857,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_loop_view_smartcast_rebox': r'
+		'interface_loop_view_smartcast_rebox':         r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -4869,12 +4869,56 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_loop_view_map_set':         r'
+		'interface_loop_view_map_set':                 r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut m := map[string]Value{}
 	for v in values {
 		m["k"] = v
+	}
+	println(m.len)
+}
+'
+		'interface_loop_view_smartcast_local_rebox':   r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut keep := []Value{}
+	for v in values {
+		if v is Res {
+			w := Value(v)
+			keep << w
+		}
+	}
+	println(keep.len)
+}
+'
+		'interface_loop_view_smartcast_local_copy':    r'
+fn run() []Value {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut keep := []Value{}
+	for v in values {
+		if v is Res {
+			w := v
+			keep << w
+		}
+	}
+	return keep
+}
+
+fn main() {
+	k := run()
+	println(k[0].name())
+}
+'
+		'interface_loop_view_smartcast_local_map_set': r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut m := map[string]Value{}
+	for v in values {
+		if v is Res {
+			w := v
+			m["k"] = w
+		}
 	}
 	println(m.len)
 }
@@ -4901,6 +4945,47 @@ fn main() {
 	run := os.exec([os.join_path(ownership_work_dir, 'interface_loop_view_readonly', 'out')])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '3', run.output
+	// Returning a local copied from a smartcast view escapes the container's storage.
+	returned := run_ownership_check(v_bin, 'interface_loop_view_smartcast_local_return',
+		prelude + r'
+fn run() ?Value {
+	values := [Value(Res{s: "a".repeat(3)})]
+	for v in values {
+		if v is Res {
+			w := Value(v)
+			return w
+		}
+	}
+	return none
+}
+
+fn main() {
+	k := run() or { return }
+	println(k.name())
+}
+')
+	assert returned.exit_code != 0, returned.output
+	assert returned.output.contains('values'), returned.output
+	// A local copied from a smartcast view stays a view: reading it is still fine.
+	readonly_local := prelude + r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	for v in values {
+		if v is Res {
+			w := Value(v)
+			println(w.name())
+		}
+	}
+}
+'
+	ok_local := run_ownership_check(v_bin, 'interface_loop_view_smartcast_local_readonly',
+		readonly_local)
+	assert ok_local.exit_code == 0, ok_local.output
+	run_local := os.exec([
+		os.join_path(ownership_work_dir, 'interface_loop_view_smartcast_local_readonly', 'out'),
+	])
+	assert run_local.exit_code == 0, run_local.output
+	assert run_local.output.trim_space() == 'aaa', run_local.output
 }
 
 fn test_mut_guard_through_pointer_cannot_move_out() {
@@ -4938,7 +5023,7 @@ fn take(v Value) int {
 }
 '
 	cases := {
-		'mut_guard_ptr_push':   r'
+		'mut_guard_ptr_push':                  r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
 	if mut v := b.v {
@@ -4953,7 +5038,7 @@ fn main() {
 	println(k.len)
 }
 '
-		'mut_guard_ptr_copy':   r'
+		'mut_guard_ptr_copy':                  r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
 	if mut v := b.v {
@@ -4968,7 +5053,41 @@ fn main() {
 	println(run(&bx).len)
 }
 '
-		'mut_guard_ptr_return': r'
+		'mut_guard_ptr_smartcast_local_copy':  r'
+fn run(b &Box) []Value {
+	mut keep := []Value{}
+	if mut v := b.v {
+		if mut v is Res {
+			w := v
+			keep << w
+		}
+	}
+	return keep
+}
+
+fn main() {
+	bx := Box{v: Value(Res{s: "a".repeat(3)})}
+	println(run(&bx).len)
+}
+'
+		'mut_guard_ptr_smartcast_local_rebox': r'
+fn run(b &Box) []Value {
+	mut keep := []Value{}
+	if mut v := b.v {
+		if mut v is Res {
+			w := Value(v)
+			keep << w
+		}
+	}
+	return keep
+}
+
+fn main() {
+	bx := Box{v: Value(Res{s: "a".repeat(3)})}
+	println(run(&bx).len)
+}
+'
+		'mut_guard_ptr_return':                r'
 fn run(b &Box) ?Value {
 	if mut v := b.v {
 		return v
@@ -4982,7 +5101,7 @@ fn main() {
 	println(k.name())
 }
 '
-		'mut_guard_ptr_pass':   r'
+		'mut_guard_ptr_pass':                  r'
 fn run(b &Box) int {
 	if mut v := b.v {
 		return take(v)
