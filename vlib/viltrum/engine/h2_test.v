@@ -167,6 +167,9 @@ fn h2_now(mut c http1.Ctx) {
 const big_body = []u8{len: 100000, init: u8(index * 7)}
 const h2_file_path = os.join_path(os.temp_dir(), 'viltrum_h2_file_test.bin')
 
+// Workers share the read-only routes and keep their own match state.
+const shared_h2_router = h2_router()
+
 fn h2_router() &router.Router {
 	mut r := &router.Router{}
 	r.add(.get, '/baseline2', [http1.Handler(h2_sum)]) or { panic(err) }
@@ -1276,7 +1279,7 @@ fn fire(mut w Worker, mut c Conn) int {
 // A deferred response waits on its own stream only: the streams after it are answered
 // at once, and it follows when its timer is due, deferred again or not.
 fn test_deferred_and_404() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/defer')
@@ -1304,7 +1307,7 @@ fn test_deferred_and_404() {
 // The window a waiting stream gets meanwhile, from WINDOW_UPDATE and from a change of
 // SETTINGS_INITIAL_WINDOW_SIZE, is the window its response goes out on.
 fn test_deferred_follows_window() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 0]])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/defer')
@@ -1586,7 +1589,7 @@ fn feed_reset(mut w Worker, mut c Conn, stream u32) {
 // An SSE stream over HTTP/2: the head without END_STREAM, each event as its own DATA
 // as on_open and the timers write it, END_STREAM once it ends, and on_close.
 fn test_h2_sse_stream() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	closed := h2_counts.closed
@@ -1609,7 +1612,7 @@ fn test_h2_sse_stream() {
 // Many streams on one connection, each on its own HTTP/2 stream, and requests beside
 // them answered at once.
 fn test_h2_streams_share_the_connection() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	cl.append_get(mut c.rbuf, 1, '/sse?n=1')
@@ -1638,7 +1641,7 @@ fn test_h2_streams_share_the_connection() {
 // A body generated as the client takes it: on_drain runs when the stream has nothing
 // left to send, so it follows the stream's window.
 fn test_h2_generated_stream_follows_the_window() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 7]])
 	mut cl := Client{}
 	closed := h2_counts.closed
@@ -1665,7 +1668,7 @@ fn test_h2_generated_stream_follows_the_window() {
 // A stream that writes and ends in on_open: its body and END_STREAM go at once. A HEAD
 // request gets the head alone, with END_STREAM.
 fn test_h2_stream_ended_at_once_and_head() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	closed := h2_counts.closed
@@ -1683,7 +1686,7 @@ fn test_h2_stream_ended_at_once_and_head() {
 // A RST_STREAM from the client ends the stream as a closed connection does: on_close
 // runs, it leaves its topics, and its timers find nothing.
 fn test_h2_stream_reset_by_the_client() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	closed := h2_counts.closed
@@ -1704,7 +1707,7 @@ fn test_h2_stream_reset_by_the_client() {
 // Bytes sent to one stream and published to a topic reach the HTTP/2 streams they are
 // for; a publish skips only the stream it came from, not the others on its connection.
 fn test_h2_send_and_publish_reach_streams() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	c.fd = 3
 	mut cl := Client{}
@@ -1745,7 +1748,7 @@ fn test_h2_send_and_publish_reach_streams() {
 // A stream whose client lets four times max_pending pile up behind its window is
 // reset (CANCEL); the other streams on the connection, and in the topic, go on.
 fn test_h2_slow_stream_is_reset() {
-	mut w := new_worker(h2_router(), Options{
+	mut w := new_worker(shared_h2_router, Options{
 		send_date:   false
 		max_pending: 1000
 	}, 0)
@@ -1777,7 +1780,7 @@ fn test_h2_slow_stream_is_reset() {
 
 // A quiet SSE stream gets a comment once its handler's heartbeat passes.
 fn test_h2_heartbeat() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/sub')
