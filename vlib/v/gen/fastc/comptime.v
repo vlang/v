@@ -1917,8 +1917,10 @@ struct FastcEmbeddedPayloadResult {
 
 fn fastc_collect_source_embedded_payloads(sources []FastcSourceFile, prefs &pref.Preferences) FastcEmbeddedPayloadResult {
 	mut payloads := map[string]string{}
+	cache := fastc_open_build_cache(prefs) or { unsafe { nil } }
 	for source in sources {
-		fastc_collect_embedded_payloads(source.source, source.path, prefs, mut payloads) or {
+		fastc_collect_embedded_payloads_cached(cache, source.source, source.path, prefs, mut
+			payloads) or {
 			return FastcEmbeddedPayloadResult{ error_message: err.msg() }
 		}
 	}
@@ -1926,6 +1928,12 @@ fn fastc_collect_source_embedded_payloads(sources []FastcSourceFile, prefs &pref
 }
 
 fn fastc_collect_embedded_payloads(source string, path string, prefs &pref.Preferences, mut payloads map[string]string) ! {
+	fastc_collect_embedded_payloads_cached(unsafe { nil }, source, path, prefs, mut payloads)!
+}
+
+// fastc_collect_embedded_payloads_cached takes the C text of an embedded file from
+// `cache` while the file keeps its size and time.
+fn fastc_collect_embedded_payloads_cached(cache &FastcFileCache, source string, path string, prefs &pref.Preferences, mut payloads map[string]string) ! {
 	if !source.contains('$embed_file') {
 		return
 	}
@@ -1938,7 +1946,8 @@ fn fastc_collect_embedded_payloads(source string, path string, prefs &pref.Prefe
 			next := look.scan()
 			if next == .key_if {
 				if selected := fastc_scan_selected_comptime_branch(mut look, next, path, prefs) {
-					fastc_collect_embedded_payloads(selected.source, path, prefs, mut payloads)!
+					fastc_collect_embedded_payloads_cached(cache, selected.source, path, prefs, mut
+						payloads)!
 					scan = look
 					tok = selected.tok
 					continue
@@ -1955,8 +1964,7 @@ fn fastc_collect_embedded_payloads(source string, path string, prefs &pref.Prefe
 				}
 				name := fastc_embed_symbol(resolved)
 				if name !in payloads {
-					content := os.read_file(resolved) or { return error('fastc cannot read embedded file `${resolved}`') }
-					payloads[name] = fastc_embed_c_string_value(content, 'const u8 ${name}[] = ', ';\n')
+					payloads[name] = fastc_embedded_payload(cache, resolved, name)!
 				}
 				scan = look
 			}

@@ -63,6 +63,87 @@ fn test_ssl_cert_file_is_authoritative() {
 	assert probe_system_ca_store().path == empty
 }
 
+fn test_probe_ca_directories_combines_certificate_files() {
+	dir := os.join_path(os.vtmp_dir(), 'trust_store_dir_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	first := '-----BEGIN CERTIFICATE-----\nFIRST\n-----END CERTIFICATE-----\n'
+	second := '-----BEGIN CERTIFICATE-----\nSECOND\n-----END CERTIFICATE-----\n'
+	os.write_file(os.join_path(dir, 'b.pem'), second)!
+	os.write_file(os.join_path(dir, 'a.pem'), first)!
+	os.write_file(os.join_path(dir, 'notes.txt'), 'not a certificate')!
+	probe := probe_ca_directories(dir)
+	assert probe.state == .available
+	assert probe.path == dir
+	// Stable name order, and non-certificate files are ignored.
+	first_at := probe.pem.index(first) or { -1 }
+	second_at := probe.pem.index(second) or { -1 }
+	assert first_at >= 0
+	assert second_at > first_at
+	assert !probe.pem.contains('not a certificate')
+}
+
+fn test_probe_ca_directories_distinguishes_empty_and_unreadable() {
+	dir := os.join_path(os.vtmp_dir(), 'trust_store_dir_empty_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	assert probe_ca_directories(dir).state == .empty
+	assert probe_ca_directories(os.join_path(dir, 'missing')).state == .unreadable
+	regular_file := os.join_path(dir, 'file.txt')
+	os.write_file(regular_file, 'x')!
+	assert probe_ca_directories(regular_file).state == .unreadable
+}
+
+fn test_ssl_cert_dir_is_used_when_file_is_unset() {
+	dir := os.join_path(os.vtmp_dir(), 'trust_store_dir_env_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(dir, 'ca.pem'), '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n')!
+	old_file := os.getenv('SSL_CERT_FILE')
+	old_dir := os.getenv('SSL_CERT_DIR')
+	os.setenv('SSL_CERT_FILE', '', true)
+	os.setenv('SSL_CERT_DIR', dir, true)
+	defer {
+		os.setenv('SSL_CERT_FILE', old_file, true)
+		os.setenv('SSL_CERT_DIR', old_dir, true)
+	}
+	probe := probe_system_ca_store()
+	assert probe.state == .available
+	assert probe.path == dir
+}
+
+fn test_ssl_cert_file_wins_over_dir() {
+	dir := os.join_path(os.vtmp_dir(), 'trust_store_precedence_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	file := os.join_path(dir, 'ca.pem')
+	os.write_file(file, '-----BEGIN CERTIFICATE-----\nFILE\n-----END CERTIFICATE-----\n')!
+	cert_dir := os.join_path(dir, 'certs')
+	os.mkdir_all(cert_dir)!
+	os.write_file(os.join_path(cert_dir, 'ca.pem'), '-----BEGIN CERTIFICATE-----\nDIR\n-----END CERTIFICATE-----\n')!
+	old_file := os.getenv('SSL_CERT_FILE')
+	old_dir := os.getenv('SSL_CERT_DIR')
+	os.setenv('SSL_CERT_FILE', file, true)
+	os.setenv('SSL_CERT_DIR', cert_dir, true)
+	defer {
+		os.setenv('SSL_CERT_FILE', old_file, true)
+		os.setenv('SSL_CERT_DIR', old_dir, true)
+	}
+	probe := probe_system_ca_store()
+	assert probe.state == .available
+	assert probe.path == file
+	assert probe.pem.contains('FILE')
+	assert !probe.pem.contains('DIR')
+}
+
 fn test_missing_ssl_cert_file_override_never_uses_fallback() {
 	old := os.getenv('SSL_CERT_FILE')
 	old_fallback := fallback_ca_bundle()
@@ -112,6 +193,19 @@ fn test_resolve_ca_store_prefers_the_os_store() {
 	}, 'fallback-pem')!
 	assert store.source == .system
 	assert store.pem == 'system-pem'
+}
+
+fn test_ca_trust_store_description_names_the_source() {
+	system := resolve_ca_store(CaStoreProbe{
+		state: .available
+		path:  '/etc/ssl/certs/ca-certificates.crt'
+		pem:   'pem'
+	}, '')!
+	assert system.description().contains('/etc/ssl/certs/ca-certificates.crt')
+	fallback := resolve_ca_store(CaStoreProbe{
+		state: .absent
+	}, 'pem')!
+	assert fallback.description().contains('net.mbedtls.fallback')
 }
 
 fn test_resolve_ca_store_uses_fallback_only_when_os_store_is_absent() {

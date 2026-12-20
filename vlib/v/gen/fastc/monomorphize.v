@@ -359,6 +359,7 @@ fn (mut g Parser) queue_mono_method(receiver_type u32, method string, concrete u
 	if key !in g.mono_functions {
 		source_key := '${flat.source_type_name(receiver_type)}.${method}'
 		source := g.generic_method_sources[source_key] or { FastcGenericMethodSource{} }
+		g.used_generic_sources << source_key
 		base_key := '${flat.source_type_name(g.semantic_type_key(receiver_type))}.${method}'
 		base := g.functions[base_key] or { FastcFunctionSignature{} }
 		parameter_types := g.mono_parameter_types(source, concrete, base)
@@ -448,6 +449,7 @@ fn (mut g Parser) queue_explicit_mono_method(tokens []FastcExpressionToken) ?str
 		return none
 	}
 	source := g.generic_method_sources['${receiver_base}.${method}'] or { return none }
+	g.used_generic_sources << '${receiver_base}.${method}'
 	// One argument per type parameter (`read_bits[BigEndian, u16](...)`), joined with `,`.
 	mut arguments := []string{}
 	mut next := look.scan()
@@ -489,6 +491,7 @@ fn (mut g Parser) queue_implicit_mono_method(tokens []FastcExpressionToken) ?str
 		return none
 	}
 	source := g.generic_method_sources[source_key] or { return none }
+	g.used_generic_sources << source_key
 	base_key := '${flat.source_type_name(g.semantic_type_key(receiver_base_id))}.${method}'
 	base := g.functions[base_key] or { return none }
 	parameter_index := source.type_param_parameter_index
@@ -517,6 +520,7 @@ fn (mut g Parser) queue_explicit_mono_function(tokens []FastcExpressionToken) ?s
 	}
 	function_key := g.function_key_for_call(tokens, tokens.len - 1)
 	source := g.generic_method_sources[function_key] or { return none }
+	g.used_generic_sources << function_key
 	if source.receiver_type != 0 {
 		return none
 	}
@@ -552,6 +556,7 @@ fn (mut g Parser) queue_implicit_mono_function(tokens []FastcExpressionToken) ?s
 	}
 	function_key := g.function_key_for_call(tokens, tokens.len - 1)
 	source := g.generic_method_sources[function_key] or { return none }
+	g.used_generic_sources << function_key
 	if source.receiver_type != 0 || source.type_param_parameter_index < 0 {
 		return none
 	}
@@ -579,6 +584,7 @@ fn (mut g Parser) queue_implicit_mono_function(tokens []FastcExpressionToken) ?s
 
 fn (mut g Parser) queue_mono_function(function_key string, concrete u32) ?string {
 	source := g.generic_method_sources[function_key] or { return none }
+	g.used_generic_sources << function_key
 	mono := fastc_monomorphized_name(source.name, flat.source_type_name(concrete))
 	mono_key := fastc_function_key(source.module_name, mono)
 	if mono_key !in g.mono_functions {
