@@ -243,7 +243,10 @@ fn check_encode(mut e Encoder, prefix string, idx Index) {
 		e.begin(mut out)
 		for f in v.fields {
 			k := f.index(': ') or { panic(f) }
-			e.field(mut out, f[..k], f[k + 2..], idx)
+			// The separator bounds both views. The encoder copies any fields it keeps.
+			name := f.substr_unsafe(0, k)
+			value := f.substr_unsafe(k + 2, f.len)
+			e.field(mut out, name, value, idx)
 		}
 		assert out.hex() == v.hex, v.id
 		assert e.t.size == v.size, v.id
