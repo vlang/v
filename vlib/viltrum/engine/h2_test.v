@@ -331,6 +331,11 @@ fn feed_headers(mut w Worker, mut c Conn, stream u32, block []u8) {
 	process_pending(mut w, mut c)
 }
 
+fn feed_window_update(mut w Worker, mut c Conn, stream u32, increment u32) {
+	append_window_update(mut c.rbuf, stream, increment)
+	process_pending(mut w, mut c)
+}
+
 fn process_pending(mut w Worker, mut c Conn) {
 	for {
 		before := c.rbuf.len
@@ -819,7 +824,7 @@ fn test_one_read_is_answered_a_batch_at_a_time() {
 	}, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	feed(mut w, mut c, window_update(0, 0x7fff0000))
+	feed_window_update(mut w, mut c, 0, 0x7fff0000)
 	take(mut w, mut c)
 	for i in 0 .. 8 {
 		cl.append_get(mut c.rbuf, u32(2 * i + 1), '/big')
@@ -891,10 +896,10 @@ fn test_flow_control_holds_and_releases() {
 	cl.collect_responses(parse(take(mut w, mut c)), mut r)
 	assert r[1].status == '200' && r[1].body.len == 1000 && !r[1].ended
 	// the stream window opens; the connection window (65535) then holds it
-	feed(mut w, mut c, window_update(1, 200000))
+	feed_window_update(mut w, mut c, 1, 200000)
 	cl.collect_responses(parse(take(mut w, mut c)), mut r)
 	assert r[1].body.len == http2.default_window
-	feed(mut w, mut c, window_update(0, 200000))
+	feed_window_update(mut w, mut c, 0, 200000)
 	cl.collect_responses(parse(take(mut w, mut c)), mut r)
 	assert r[1].ended && r[1].body == big_body
 	assert c.h2.open == 0 && c.h2.sending == 0
@@ -956,10 +961,10 @@ fn test_trailers_follow_the_body() {
 	r[3] = Response{ body: []u8{cap: big_body.len} }
 	cl.collect_responses(parse(take(mut w, mut c)), mut r)
 	assert r[3].body.len == 1000 && !r[3].ended && 'grpc-status' !in r[3].headers
-	feed(mut w, mut c, window_update(3, 200000))
+	feed_window_update(mut w, mut c, 3, 200000)
 	cl.collect_responses(parse(take(mut w, mut c)), mut r)
 	assert !r[3].ended && 'grpc-status' !in r[3].headers // the connection window holds it
-	feed(mut w, mut c, window_update(0, 200000))
+	feed_window_update(mut w, mut c, 0, 200000)
 	fs = parse(take(mut w, mut c))
 	cl.collect_responses(fs, mut r)
 	assert r[3].body == big_body && r[3].ended && r[3].headers['grpc-status'] == '0'
@@ -968,7 +973,7 @@ fn test_trailers_follow_the_body() {
 	// the next response on the stream's slot carries none
 	cl.feed_get(mut w, mut c, 5, '/big')
 	mut all := take(mut w, mut c)
-	feed(mut w, mut c, window_update(5, 200000))
+	feed_window_update(mut w, mut c, 5, 200000)
 	take_into(mut w, mut c, mut all)
 	fs = parse(all)
 	assert cl.responses(fs)[5].ended
@@ -1206,14 +1211,13 @@ fn test_deferred_follows_window() {
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/defer')
 	take(mut w, mut c)
-	mut b := settings([[u32(http2.settings_initial_window_size), 1]])
-	append_window_update(mut b, 1, 2)
-	feed(mut w, mut c, b)
+	append_settings(mut c.rbuf, [[u32(http2.settings_initial_window_size), 1]])
+	feed_window_update(mut w, mut c, 1, 2)
 	take(mut w, mut c)
 	fire(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '200' && r[1].body_text() == 'lat' && !r[1].ended
-	feed(mut w, mut c, window_update(1, 10))
+	feed_window_update(mut w, mut c, 1, 10)
 	fs := parse(take(mut w, mut c))
 	assert fs.len == 1 && fs[0].payload_text() == 'e' && fs[0].flags == http2.flag_end_stream
 	assert c.h2.open == 0
@@ -1303,7 +1307,7 @@ fn test_h2_allocates_nothing() {
 		mut w := new_worker(h2_router(), Options{}, 0)
 		mut c := open(mut w, [])
 		mut cl := Client{}
-		feed(mut w, mut c, window_update(0, 0x7fff0000))
+		feed_window_update(mut w, mut c, 0, 0x7fff0000)
 		take(mut w, mut c)
 		warm := requests(mut cl, path, 1, 200, big)
 		reqs := requests(mut cl, path, 401, 5000, big)
@@ -1517,7 +1521,7 @@ fn test_h2_generated_stream_follows_the_window() {
 	assert r[1].status == '200' && r[1].body_text() == 'chunkch' && !r[1].ended
 	assert c.h2.held == 3 && c.h2.sending == 1 && !c.h2_waits()
 	assert flow(mut w, mut c).len == 0
-	feed(mut w, mut c, window_update(1, 100))
+	feed_window_update(mut w, mut c, 1, 100)
 	fs := parse(flow(mut w, mut c))
 	expected := 'chunk'.repeat(5)
 	mut body := []u8{cap: expected.len}
