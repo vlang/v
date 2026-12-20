@@ -404,11 +404,10 @@ fn test_mux_flow_control_blocks_and_resumes() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		// Drain DATA until the client exhausts the 65535-byte windows.
 		for {
 			peer.mu.lock()
@@ -490,11 +489,10 @@ fn test_mux_rst_wakes_blocked_body_sender() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		// Let the client send until both windows are exhausted; it then blocks
 		// in send_body_on_stream waiting for a WINDOW_UPDATE that never comes.
 		for {
@@ -549,11 +547,10 @@ fn test_mux_early_final_response_with_body_wakes_blocked_upload() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		// Let the client exhaust both send windows; it then blocks in
 		// send_body_on_stream waiting for a WINDOW_UPDATE that never comes.
 		for {
@@ -628,11 +625,10 @@ fn test_mux_response_missing_status_resets_stream() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		// A response header block with no :status pseudo-header (malformed); the
 		// stream is left open so the client cannot fall back to "stream closed".
 		block := peer.encoder.encode([H2HeaderField{'content-type', 'text/plain'}])
@@ -685,11 +681,10 @@ fn test_mux_response_malformed_status_resets_stream() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		id := ids[0]
 		// A :status that int() would parse leniently to 200, but is malformed.
 		block := peer.encoder.encode([H2HeaderField{':status', '200 OK'},
 			H2HeaderField{'content-type', 'text/plain'}])
@@ -742,12 +737,12 @@ fn test_mux_refused_stream_reset_is_retryable() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		peer.write_frame(H2RstStreamFrame{
-			stream_id:  ids[0]
+			stream_id:  id
 			error_code: u32(H2ErrorCode.refused_stream)
 		}) or {
 			peer.fail('rst: ${err.msg()}')
@@ -782,18 +777,18 @@ fn test_mux_padded_data_credits_full_flow_control() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
-		peer.respond_headers(ids[0], false) or {
+		peer.respond_headers(id, false) or {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
 		mut payload := [u8(pad.len)]
 		payload << data
 		payload << pad
-		raw := h2_frame_bytes(h2_frame_data, h2_flag_padded | h2_flag_end_stream, ids[0], payload)
+		raw := h2_frame_bytes(h2_frame_data, h2_flag_padded | h2_flag_end_stream, id, payload)
 		peer.end.write(raw) or {
 			peer.fail('data: ${err.msg()}')
 			return
@@ -839,13 +834,13 @@ fn test_mux_push_promise_fails_connection() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		block := peer.encoder.encode([H2HeaderField{':status', '200'}])
 		peer.write_frame(H2PushPromiseFrame{
-			stream_id:          ids[0]
+			stream_id:          id
 			promised_stream_id: 2
 			fragment:           block
 			end_headers:        true
@@ -853,7 +848,7 @@ fn test_mux_push_promise_fails_connection() {
 			peer.fail('push: ${err.msg()}')
 			return
 		}
-		peer.respond_headers(ids[0], true) or {}
+		peer.respond_headers(id, true) or {}
 	}(mut peer)
 	worker.wait()
 	peer_thread.wait()
@@ -881,7 +876,7 @@ fn test_mux_invalid_enable_push_fails_connection() {
 		}
 		// Only after the request: a client that reads these SETTINGS before it has
 		// written its HEADERS fails the connection and never sends them.
-		ids := peer.wait_for_headers(1) or {
+		id := peer.wait_for_first_stream() or {
 			peer.fail('headers: ${err.msg()}')
 			return
 		}
@@ -896,7 +891,7 @@ fn test_mux_invalid_enable_push_fails_connection() {
 			peer.fail('settings: ${err.msg()}')
 			return
 		}
-		peer.respond_headers(ids[0], true) or {}
+		peer.respond_headers(id, true) or {}
 	}(mut peer)
 	worker.wait()
 	peer_thread.wait()
@@ -2420,10 +2415,11 @@ fn test_mux_watchdog_timeout_sends_rst_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
+	// HEADERS are queued before the watchdog starts. The peer never responds.
 	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority:    't'
 		path:         '/never-responds'
-		read_timeout: 100 * time.millisecond
+		read_timeout: 10 * time.millisecond
 	}, mut out)
 	rst_seen := chan bool{cap: 1}
 	peer_thread := spawn fn [rst_seen] (mut peer MuxTestPeer) {
