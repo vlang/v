@@ -42,12 +42,16 @@ pub:
 }
 
 pub interface Backend {
+	api_version() int
 	name() string
 	supports(target pref.Target) bool
 	generate(ctx &Context) !Artifact
 }
 ```
 
+- `api_version` is the version of this contract the backend was written for.
+  The driver refuses a backend whose version differs from the compiler's,
+  naming both.
 - `name` is the value `-b` uses to select the backend.
 - `supports` decides whether the backend can generate code for the resolved
   target. The driver refuses a target the backend does not support.
@@ -66,8 +70,10 @@ The `Context` fields are read-only:
 
 ## Writing a backend
 
-The source directory holds an ordinary V module named `backend` with a
-`pub fn new_backend() v.backend.Backend` factory:
+The source directory holds a V module named `backend` with a
+`pub fn new_backend() v.backend.Backend` factory. The launcher's generated
+alias makes `import backend` resolve to it wherever the sources live, so the
+directory itself does not have to be named `backend`:
 
 ```v ignore
 module backend
@@ -79,6 +85,10 @@ pub struct MyBackend {}
 
 pub fn new_backend() vbackend.Backend {
 	return MyBackend{}
+}
+
+pub fn (b MyBackend) api_version() int {
+	return vbackend.api_version
 }
 
 pub fn (b MyBackend) name() string {
@@ -116,27 +126,29 @@ the launcher (`cmd/v`):
    contents),
 2. writes a generated registry below the temporary directory, never into the
    source tree:
-   - `<build>//backend/alias.v` makes `import backend` resolve to `<dir>`,
+   - `<build>/backend/alias.v` makes `import backend` resolve to `<dir>`,
      wherever the sources live,
    - `<build>/inprocess_backend_registry/registry.v` imports the module and
-     exposes `new_backend()`, with the source hash as `source_id`,
+     exposes `registered_backends()` (a list selected by name), with the
+     source hash as `source_id`,
 3. builds, or reuses, a cached compiler with `-d inprocess_backend` and a
    module search path containing the generated registry,
 4. runs that compiler with the original arguments.
 
 Inside that compiler, `vlib/v/driver/inprocess_backend.v` imports the registry
-under `$if inprocess_backend ?` and the driver runs the backend after
-resolving the target and preferences.
+under `$if inprocess_backend ?`, selects the backend whose name matches `-b`,
+and runs it after resolving the target and preferences.
 
 ## Cache key
 
 The on-demand compiler is stored in the existing tool cache. Its key covers
 the V executable, the `cmd/v` sources and the build arguments, which include
-the generated registry path. The registry records the backend's content hash,
-and the cache manifest records the complete source closure of the build: every
-backend file, the generated registry, and the directories holding them, each
-with its stamp. Editing, adding or removing a backend source file therefore
-invalidates the cached compiler; a stale compiler is never reused.
+the generated registry path and the backend's content hash. The registry also
+records that hash as `source_id`, and the cache manifest records the complete
+source closure of the build: every backend file, the generated registry, and
+the directories holding them, each with its stamp. Editing, adding or removing
+a backend source file therefore invalidates the cached compiler; a stale
+compiler is never reused.
 
 ## Security
 
@@ -150,10 +162,10 @@ invalidates the cached compiler; a stale compiler is never reused.
 
 ## Versioning
 
-The interface carries `v.backend.api_version`. A backend written for a
-different version is expected to be rejected by a future compatibility check;
-today an incompatible change is a compile error in the backend source. The
-contract is experimental: it can change until it is documented as stable.
+The interface carries `v.backend.api_version`. Every backend declares the
+version it implements through `api_version()`, and the driver refuses one that
+differs from the compiler's, naming both versions. The contract is experimental:
+it can change until it is documented as stable.
 
 ## Limits
 
@@ -165,7 +177,9 @@ This first implementation is deliberately small:
   path, and `object`/`assembly`/`c_source` are either installed (when `-o`
   names the matching raw extension, e.g. `.o` or `.c`) or handed to the
   selected C compiler. The generated artifact must be self-contained; V's own
-  runtime libraries and C flags are not applied to it.
+  runtime libraries and C flags are not applied to it. The C toolchain step
+  supports gcc, clang and tcc; MSVC is refused because its command line
+  differs.
 - There is no sandboxing beyond the explicit flag: the backend is compiler
   code.
 - A compiler built for one backend directory cannot switch to another at

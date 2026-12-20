@@ -19,6 +19,11 @@ pub fn new_backend() vbackend.Backend {
 	return DemoBackend{}
 }
 
+// api_version reports the backend contract this example implements.
+pub fn (b DemoBackend) api_version() int {
+	return vbackend.api_version
+}
+
 // name is the value `-b` uses to select this backend.
 pub fn (b DemoBackend) name() string {
 	return 'demo'

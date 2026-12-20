@@ -16,9 +16,10 @@ $if inprocess_backend ? {
 // `-backend-source` never replaces them.
 const builtin_backend_names = ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'eval']
 
-// run_inprocess_backend runs the backend registered by `-backend-source`.
-// It returns after the requested artifact has been produced.
-fn run_inprocess_backend(prefs &pref.Preferences, output_file string, input_file string, backend_explicit bool) {
+// run_inprocess_backend runs the backend registered by `-backend-source`. It
+// returns the path of the executable it produced, or '' when the request asked
+// for a raw artifact (`.c`, `.o`, `.s`) that cannot be run.
+fn run_inprocess_backend(prefs &pref.Preferences, output_file string, input_file string, backend_explicit bool) string {
 	name := prefs.backend
 	if name in builtin_backend_names {
 		eprintln('`-backend-source` registers an in-process backend; select it with `-b <name>`, not the builtin backend `${name}`')
@@ -34,7 +35,8 @@ fn run_inprocess_backend(prefs &pref.Preferences, output_file string, input_file
 	}
 	output_path := inprocess_backend_output_path(prefs, output_file, input_file)
 	$if inprocess_backend ? {
-		run_registered_backend(inprocess_backend_registry.new_backend(), prefs, output_path)
+		return run_registered_backend(inprocess_backend_registry.registered_backends(), prefs,
+			output_path)
 	} $else {
 		eprintln('this compiler was not built with `-backend-source` support')
 		eprintln('Run it through the `v` launcher, which builds a compiler for the requested backend.')
@@ -42,15 +44,29 @@ fn run_inprocess_backend(prefs &pref.Preferences, output_file string, input_file
 	}
 }
 
-// run_registered_backend checks the registered backend against the request and
-// installs what it generates.
-fn run_registered_backend(registered backend.Backend, prefs &pref.Preferences, output_path string) {
-	name := registered.name()
-	if name != prefs.backend {
-		eprintln('the backend registered by `-backend-source` is named `${name}`, not `${prefs.backend}`')
+// run_registered_backend selects the requested backend from the registered
+// list, checks it against the request, and installs what it generates.
+fn run_registered_backend(registered []backend.Backend, prefs &pref.Preferences, output_path string) string {
+	mut selected := -1
+	for i, candidate in registered {
+		if candidate.name() == prefs.backend {
+			selected = i
+			break
+		}
+	}
+	if selected < 0 {
+		available := registered.map(it.name())
+		eprintln('no in-process backend named `${prefs.backend}` is registered; available: ${available.join(', ')}')
 		exit(1)
 	}
-	if !registered.supports(prefs.target) {
+	registered_backend := registered[selected]
+	name := registered_backend.name()
+	declared_version := registered_backend.api_version()
+	if declared_version != backend.api_version {
+		eprintln('backend `${name}` implements API version ${declared_version}, but this compiler provides v.backend API version ${backend.api_version}')
+		exit(1)
+	}
+	if !registered_backend.supports(prefs.target) {
 		eprintln('backend `${name}` does not support target `${prefs.target.os}/${prefs.target.arch}`')
 		exit(1)
 	}
@@ -64,14 +80,14 @@ fn run_registered_backend(registered backend.Backend, prefs &pref.Preferences, o
 		prefs:       unsafe { prefs }
 		output_path: output_path
 	}
-	artifact := registered.generate(&ctx) or {
+	artifact := registered_backend.generate(&ctx) or {
 		eprintln('backend `${name}` failed: ${err.msg()}')
 		exit(1)
 	}
 	if prefs.verbose {
 		eprintln('> backend artifact: ${artifact.kind} `${artifact.path}`')
 	}
-	handle_backend_artifact(prefs, artifact, output_path)
+	return handle_backend_artifact(prefs, artifact, output_path)
 }
 
 // inprocess_backend_output_path resolves where the final artifact goes: the
@@ -87,8 +103,9 @@ fn inprocess_backend_output_path(prefs &pref.Preferences, output_file string, in
 	return os.join_path(os.getwd(), '${base}${suffix}')
 }
 
-// handle_backend_artifact installs or links the artifact a backend produced.
-fn handle_backend_artifact(prefs &pref.Preferences, artifact backend.Artifact, output_path string) {
+// handle_backend_artifact installs or links the artifact a backend produced. It
+// returns the path of a produced executable, or '' for a raw artifact.
+fn handle_backend_artifact(prefs &pref.Preferences, artifact backend.Artifact, output_path string) string {
 	if !os.exists(artifact.path) {
 		eprintln('backend `${prefs.backend}` returned `${artifact.path}`, which does not exist')
 		exit(1)
@@ -96,28 +113,32 @@ fn handle_backend_artifact(prefs &pref.Preferences, artifact backend.Artifact, o
 	match artifact.kind {
 		.executable {
 			install_backend_artifact(artifact.path, output_path)
-			return
+			return output_path
 		}
 		.object {
 			if is_backend_object_output(output_path) {
 				install_backend_artifact(artifact.path, output_path)
-				return
+				return ''
 			}
 		}
 		.assembly {
 			if output_path.ends_with('.s') || output_path.ends_with('.S') {
 				install_backend_artifact(artifact.path, output_path)
-				return
+				return ''
 			}
 		}
 		.c_source {
 			if output_path.ends_with('.c') {
 				install_backend_artifact(artifact.path, output_path)
-				return
+				return ''
 			}
 		}
 	}
 	run_backend_c_toolchain(prefs, artifact, output_path)
+	if artifact.kind == .c_source && is_backend_object_output(output_path) {
+		return ''
+	}
+	return output_path
 }
 
 // is_backend_object_output reports whether the user asked for a raw object.
@@ -129,6 +150,10 @@ fn is_backend_object_output(path string) bool {
 // compiler. The in-process backend owns code generation; the driver only asks
 // the C toolchain for the final file.
 fn run_backend_c_toolchain(prefs &pref.Preferences, artifact backend.Artifact, output_path string) {
+	if prefs.ccompiler == 'msvc' {
+		eprintln('the in-process backend driver does not support the MSVC C compiler; use gcc, clang, or tcc')
+		exit(1)
+	}
 	compiler := backend_c_compiler(prefs.ccompiler)
 	mut tool_args := []string{}
 	if artifact.kind == .c_source && is_backend_object_output(output_path) {
@@ -151,12 +176,12 @@ fn run_backend_c_toolchain(prefs &pref.Preferences, artifact backend.Artifact, o
 	}
 }
 
-// backend_c_compiler maps V's C compiler names to the command to run.
+// backend_c_compiler maps V's C compiler names to the command to run. MSVC is
+// refused by run_backend_c_toolchain: its command line differs from these.
 fn backend_c_compiler(ccompiler string) string {
 	return match ccompiler {
 		'', 'cc' { 'cc' }
 		'tinyc' { 'tcc' }
-		'msvc' { 'cl' }
 		else { ccompiler }
 	}
 }
