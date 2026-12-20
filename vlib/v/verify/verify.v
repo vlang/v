@@ -163,6 +163,9 @@ mut:
 	// not model can only change between epochs. Snapshots of unmodeled arrays
 	// are shared by all reads in one epoch.
 	memory_epoch int
+	// Set while translating an abstract call into `builtin`, which is trusted
+	// not to write string bytes.
+	unseen_builtin bool
 	// Counts the writes and calls translated so far.
 	memory_writes  int
 	snapshots      map[string]Value
@@ -605,6 +608,14 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	lhs := g.a.child_node(node, 0)
 	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
+		if g.writes_unmodeled_memory(g.a.child(node, 0), state) {
+			// `p.x += 1` would also need the arithmetic checks of the update.
+			if node.op != .assign {
+				return g.failure(node, 'compound assignments into unmodeled memory are unsupported')
+			}
+			g.unmodeled_write(node, mut state)!
+			return
+		}
 		g.assign_field(node, lhs, mut state)!
 		return
 	}

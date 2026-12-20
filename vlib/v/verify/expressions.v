@@ -56,6 +56,18 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if name, target := g.reinterpretation(node, state) {
 				return g.bit_cast(node, name, target, mut state)
 			}
+			if node.op == .amp && child.kind == .struct_init {
+				// `&Foo{...}` is a new object on the heap, not modeled.
+				literal := g.expression(g.a.child(node, 0), mut state)!
+				return Value{
+					typ:       .opaque
+					type_name: if literal.typ == .record {
+						literal.record_name
+					} else {
+						literal.type_name
+					}
+				}
+			}
 			value := g.expression(g.a.child(node, 0), mut state)!
 			if node.op == .mul && value.typ == .reference {
 				return g.dereference(node, value, state)
@@ -124,6 +136,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return g.failure(node, 'unsupported binary expression')
 			}
 			if result := g.opaque_nil_comparison(node, state) { return result }
+			if result := g.c_global_comparison(node, mut state) { return result }
 			if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
 				left_node := g.a.child_node(node, 0)
 				right_node := g.a.child_node(node, 1)

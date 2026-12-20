@@ -80,10 +80,11 @@ fn make(n int) Item { return Item{ count: n } }
 fn name(item Item) bool { return item.name.len > 0 }
 fn named() Item { return Item{ name: ['x'] } }
 ", 64)!
-	assert program.functions == 3, program.skipped.str()
-	// Reads of `len` are fresh values; the field's elements stay unmodeled.
+	assert program.functions == 4, program.skipped.str()
+	// Reads of `len` are fresh values; the field's elements stay unmodeled,
+	// and a literal `['x']` stored in it is checked and forgotten.
 	assert skip_reason(program, 'name') == ''
-	assert skip_reason(program, 'named').contains('scalar elements')
+	assert skip_reason(program, 'named') == ''
 }
 
 fn test_mut_parameters_are_mutable_locals_of_the_callee() ! {

@@ -662,8 +662,9 @@ reach, whatever V's mutability says: V lets a callee store an immutable array in
 field and write through it, and any callee can hand a pointer to C code.
 
 - A local array argument shares its buffer: its elements get fresh values, its length stays.
-  So does a string argument, whose bytes unseen code can write through `unsafe` or C; calls
-  into `builtin` are trusted not to write strings.
+  So does a string argument, whose bytes unseen code can write through `unsafe` or C, and,
+  since a pointer kept from `s.str` reaches any string, every string local. Methods of
+  `builtin`, such as `s.contains(t)`, are trusted not to write strings.
 - An address argument such as `&x`, `&s.field` or `&s.items[i]` is checked like a read, and
   the local behind it gets a fresh value; `&a` of a whole array also refreshes its length.
 - The target of a reference argument gets a fresh value, and so does every other reference
@@ -693,6 +694,13 @@ and the callee's view of each target is written back; when it returns an array, 
 an opaque value it is not expanded and the targets get fresh values. Passing one local by
 reference twice is skipped.
 
+An array literal of strings or other opaque values has a known length; its elements are
+checked and forgotten, and string elements read back as fresh strings. `&Foo{...}` is an opaque
+value of type `Foo`. A write to a field or element of an opaque value, such as `p.next = q`,
+checks the value and runs like an abstract call, since that memory can alias any exposed
+local; an element write is checked against the array's length, and a compound assignment
+such as `p.x += 1` is skipped. A comparison with a C constant such as `ch == C.EOF` is unknown,
+since C compares in the constant's own type.
 A read of a `__global` with a declared type is a fresh value each time, since any thread or
 call can change it. A C global or macro such as `C.stdout` is an opaque value, and a cast
 such as `int(C.EOF)` is

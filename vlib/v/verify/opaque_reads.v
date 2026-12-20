@@ -247,6 +247,12 @@ fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 		// Local maps and handles cannot be refreshed after unseen writes.
 		return g.failure(node, 'a map or handle cannot become an unmodeled value')
 	}
+	g.escape_value(value, state)
+}
+
+// escape_value marks the locals that an evaluated value can point to as
+// escaped, once the value is stored in unmodeled memory.
+fn (mut g Generator) escape_value(value Value, state State) {
 	if value.typ == .reference {
 		g.escaped[value.target] = true
 	}
@@ -257,6 +263,32 @@ fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 				g.escaped[name] = true
 			}
 		}
+	}
+}
+
+// unmodeled_array_literal translates an array literal of strings, structs or
+// other values the proof does not model: the length is known, the elements
+// are checked and forgotten, and `[]string` elements read as fresh strings.
+fn (mut g Generator) unmodeled_array_literal(node &flat.Node, fixed bool, mut state State) !Value {
+	children := g.a.children_of(node)
+	first := g.a.node(children[0])
+	return g.unmodeled_array_literal_from(node, fixed, children, first.kind == .string_literal, mut
+		state)
+}
+
+fn (mut g Generator) unmodeled_array_literal_from(node &flat.Node, fixed bool, rest []flat.NodeId, strings bool, mut state State) !Value {
+	for child in rest {
+		g.forget_value(child, mut state)!
+	}
+	count := g.a.children_of(node).len
+	g.uses_arrays = true
+	return Value{
+		typ:          .array
+		element_type: .opaque
+		term:         g.fresh_array(.opaque)
+		length:       '(_ bv${count} ${g.word_bits})'
+		fixed_length: if fixed { count } else { -1 }
+		type_name:    if strings { '[]string' } else { '' }
 	}
 }
 
@@ -687,8 +719,13 @@ fn (g &Generator) is_plain_default(id flat.NodeId) bool {
 		.string_literal {
 			true
 		}
-		.prefix, .paren, .selector {
+		.prefix, .paren, .selector, .expr_stmt {
 			g.a.children_of(node).all(g.is_plain_default(it))
+		}
+		.block {
+			// `unsafe { nil }`
+			node.value == 'unsafe' && node.children_count == 1
+				&& g.is_plain_default(g.a.child(node, 0))
 		}
 		else {
 			false
@@ -737,4 +774,41 @@ fn (g &Generator) global_kind(node &flat.Node, name string) string {
 	if text == '' { return '' }
 	if text == 'string' || text in snapshot_element_names { return 'modeled' }
 	return 'opaque'
+}
+
+// writes_unmodeled_memory reports whether `lhs`, a field selection, writes a
+// field that the proof does not model: a field of an unmodeled value, or an
+// unmodeled field of a modeled struct.
+fn (g &Generator) writes_unmodeled_memory(lhs flat.NodeId, state State) bool {
+	if _ := g.opaque_operand(lhs, state) { return true }
+	node := g.a.node(lhs)
+	if node.kind != .selector || node.children_count != 1 { return false }
+	if _ := g.opaque_operand(g.a.child(node, 0), state) { return true }
+	return false
+}
+
+// unmodeled_write translates a write into memory the proof does not model,
+// such as `p.next = q` for an unmodeled `p`. The value is checked and
+// forgotten. The memory can alias anything exposed to unseen code, so the
+// write acts like an unseen call.
+fn (mut g Generator) unmodeled_write(node &flat.Node, mut state State) ! {
+	g.check_local_effect(node)!
+	g.forget_value(g.a.child(node, 1), mut state)!
+	g.unseen_effect(node, true, mut state)!
+}
+
+// c_global_comparison translates `x == C.EOF` and similar comparisons of a
+// scalar with a C constant or global, whose value is unknown.
+fn (mut g Generator) c_global_comparison(node &flat.Node, mut state State) ?Value {
+	if node.op !in [.eq, .ne, .lt, .le, .gt, .ge] || node.children_count != 2 { return none }
+	left := g.a.child(node, 0)
+	right := g.a.child(node, 1)
+	left_c := g.is_c_global(left, state)
+	right_c := g.is_c_global(right, state)
+	if left_c == right_c { return none }
+	other := g.expression(if left_c { right } else { left }, mut state) or { return none }
+	if !other.typ.is_integer() && other.typ != .boolean && !other.typ.is_float() { return none }
+	// C compares in the constant's own type, which can be wider, unsigned or
+	// floating point, so the result is unknown.
+	return g.fresh_scalar(g.source_text(node), .boolean)
 }

@@ -227,11 +227,28 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 	if node.children_count == 0 {
 		return g.failure(node, 'empty inferred array literals require a supported element type')
 	}
+	children := g.a.children_of(node)
+	if _ := g.opaque_operand(children[0], state) {
+		return g.unmodeled_array_literal(node, fixed, mut state)
+	}
 	mut values := []Value{}
 	mut has_value_branch := false
-	for child in g.a.children_of(node) {
+	for index, child in children {
 		if g.contains_value_branch(child) { has_value_branch = true }
-		values << g.expression(child, mut state)!
+		if index == 0 && g.a.node(child).kind == .string_literal {
+			return g.unmodeled_array_literal(node, fixed, mut state)
+		}
+		value := g.expression(child, mut state)!
+		if value.typ in [.dictionary, .channel, .worker] {
+			return g.failure(node, 'a map or handle cannot become an unmodeled value')
+		}
+		if index == 0 && !value.typ.is_integer() && value.typ != .boolean {
+			// The first element was evaluated; the others are forgotten too.
+			g.escape_value(value, state)
+			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
+				state)
+		}
+		values << value
 	}
 	if has_value_branch && values.any(it.promoted) {
 		return g.failure(node, 'promoted narrow array elements beside value branches require explicit typed variables')
