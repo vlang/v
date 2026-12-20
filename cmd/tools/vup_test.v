@@ -502,39 +502,38 @@ fn test_vup_reports_real_cache_filesystem_failures() ! {
 		return
 	}
 	wipe_tool := vup_test_tool('vwipe-cache')!
-	options := ['-prod', '-skip_current']
+	mut paths := []string{}
 	defer {
-		for option in options {
-			path := os.join_path(vup_test_tools_dir, 'failure_${option}')
+		for path in paths {
 			os.chmod(os.join_path(path, 'cache', 'locked'), 0o700) or {}
 			os.rmdir_all(path) or {}
 		}
 	}
-	// Exercise both the compiler's built-in command and the standalone tool.
-	for cleanup in [vexe, wipe_tool] {
-		for operation in ['remove', 'create'] {
-			if operation == 'remove' && os.getuid() == 0 { continue }
-			// Each update mode needs its own checkout, log and cache directories.
-			mut cases := []VupCacheFailureCase{}
-			for option in options {
-				path := os.join_path(vup_test_tools_dir, 'failure_${option}')
+	for operation in ['remove', 'create'] {
+		if operation == 'remove' && os.getuid() == 0 { continue }
+		// Run both wipe implementations and update modes in independent checkouts.
+		mut cases := []VupCacheFailureCase{}
+		for i, cleanup in [vexe, wipe_tool] {
+			for option in ['-prod', '-skip_current'] {
+				path := os.join_path(vup_test_tools_dir, 'failure_${operation}_${i}_${option}')
+				paths << path
 				cases << vup_cache_failure_case(path, cleanup, operation, option)!
 			}
-			mut workers := []thread os.Result{}
-			for c in cases {
-				workers << spawn os.exec(c.command)
-			}
-			for i, result in workers.wait() {
-				cache := cases[i].cache
-				assert result.exit_code != 0, result.output
-				assert result.output.contains('could not ${operation} V cache folder ${cache}:'), result.output
-				assert result.output.contains('v up: wiping caches failed'), result.output
-				assert !result.output.contains('V cache folder ${cache} was wiped.'), result.output
-				if operation == 'remove' {
-					locked := os.join_path(cache, 'locked')
-					os.chmod(locked, 0o700)!
-					assert os.read_file(os.join_path(locked, 'object.o'))! == 'cached object'
-				}
+		}
+		mut workers := []thread os.Result{}
+		for c in cases {
+			workers << spawn os.exec(c.command)
+		}
+		for i, result in workers.wait() {
+			cache := cases[i].cache
+			assert result.exit_code != 0, result.output
+			assert result.output.contains('could not ${operation} V cache folder ${cache}:'), result.output
+			assert result.output.contains('v up: wiping caches failed'), result.output
+			assert !result.output.contains('V cache folder ${cache} was wiped.'), result.output
+			if operation == 'remove' {
+				locked := os.join_path(cache, 'locked')
+				os.chmod(locked, 0o700)!
+				assert os.read_file(os.join_path(locked, 'object.o'))! == 'cached object'
 			}
 		}
 	}
