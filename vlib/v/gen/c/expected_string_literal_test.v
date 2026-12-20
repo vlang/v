@@ -47,7 +47,7 @@ fn test_expected_string_literal_matches_conversion_fallback_and_restores_context
 			actual := types.Type(types.string_)
 			result := expected_string_output(mut g, id, actual, actual, has_known)
 			fallback := expected_string_output(mut g, id, expected_string_alias(), actual, has_known)
-			assert result == '_str_0'
+			assert result == '_s0'
 			assert result == fallback
 			assert g.known_expr_type_id == -1
 			assert g.expected_expr_type == old_expected
@@ -77,7 +77,7 @@ fn test_expected_string_interpolation_and_lowered_join_keep_child_context() {
 			g.tmp_count = 0
 			fallback := expected_string_output(mut g, id, expected_string_alias(), types.Type(types.string_), has_known)
 			assert result == fallback
-			assert result.contains('_str_0') && result.contains('_str_1')
+			assert result.contains('_s0') && result.contains('_s1')
 			assert !result.contains('"hello"')
 			assert g.known_expr_type_id == -1
 			assert g.expected_expr_type == old_expected
@@ -94,7 +94,7 @@ fn test_expected_string_conflicting_known_pointer_keeps_conversion() {
 	g.tc = &tc
 	known := types.Type(types.Pointer{ base_type: types.Type(types.int_) })
 	result := expected_string_output(mut g, id, types.Type(types.string_), known, true)
-	assert result == 'ptr_str(_str_0)'
+	assert result == 'ptr_str(_s0)'
 	assert g.known_expr_type_id == -1
 }
 

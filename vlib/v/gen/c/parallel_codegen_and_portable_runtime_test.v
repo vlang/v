@@ -1204,7 +1204,7 @@ fn check_codegen_with_empty_pool(source string, serial CgenModeOutput) {
 	assert default_mode.code.contains('source_label = (string){(u8*)"constant literal", 16, 1};')
 	field_literal_id := default_mode.literals.index('field default literal')
 	assert field_literal_id >= 0
-	assert default_mode.code.contains('.label = _str_${field_literal_id}')
+	assert default_mode.code.contains('.label = _s${field_literal_id}')
 	assert default_mode.literals.contains('field default literal')
 	assert default_mode.literals.contains('body literal 129')
 	assert default_mode.code.contains(' fixed_row(')
@@ -1217,7 +1217,7 @@ fn check_codegen_with_empty_pool(source string, serial CgenModeOutput) {
 		body := default_mode.code.all_after_last(header).all_before('\n}')
 		literal_id := default_mode.literals.index('body literal ${i}')
 		assert literal_id >= 0
-		assert body.contains('return _str_${literal_id};'), body
+		assert body.contains('return _s${literal_id};'), body
 	}
 }
 
