@@ -26,10 +26,8 @@ const header_terminator = '\r\n\r\n'.bytes()
 const pool_client_preface = h2_client_preface.bytes()
 const drop_request_prefix = 'GET /drop HTTP/1.1\r\n'.bytes()
 
-const h2t_cert_path = @VEXEROOT +
-	'/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/server.crt'
-const h2t_key_path = @VEXEROOT +
-	'/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/server.key'
+const h2t_cert = $embed_file('../websocket/tests/autobahn/fuzzing_server_wss/config/server.crt').to_string()
+const h2t_key = $embed_file('../websocket/tests/autobahn/fuzzing_server_wss/config/server.key').to_string()
 
 const h2t_body = 'h2 pool hello'
 const h2t_body_bytes = h2t_body.bytes()
@@ -62,9 +60,8 @@ struct H2PoolSrv {
 mut:
 	mu      &sync.Mutex = sync.new_mutex()
 	accepts int
-	// conns_done counts serve threads that have exited — the observable proof
-	// that a client-side teardown actually closed the socket.
-	conns_done int
+	// Only the idle flush test waits for server-side teardown.
+	conn_done ?chan bool
 	// goaway_after_first: send GOAWAY(last_stream_id = first stream) on each
 	// connection right before responding to its first request, so the pooled
 	// client connection is retired while otherwise fully healthy.
@@ -90,20 +87,6 @@ fn (mut s H2PoolSrv) accept_count() int {
 		s.mu.unlock()
 	}
 	return s.accepts
-}
-
-fn (mut s H2PoolSrv) bump_done() {
-	s.mu.lock()
-	s.conns_done++
-	s.mu.unlock()
-}
-
-fn (mut s H2PoolSrv) done_count() int {
-	s.mu.lock()
-	defer {
-		s.mu.unlock()
-	}
-	return s.conns_done
 }
 
 // H2PoolSrvConn buffers reads from one server-side connection so h2 frames can
@@ -154,7 +137,9 @@ fn h2_pool_srv_write(mut conn mbedtls.SSLConn, data []u8) ! {
 fn h2_pool_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 	defer {
 		conn.shutdown() or {}
-		s.bump_done()
+		if done := s.conn_done {
+			done <- true
+		}
 	}
 	// Bound every read so a wedged connection fails the test's assertions
 	// instead of hanging the test binary.
@@ -243,18 +228,24 @@ fn h2_pool_srv_loop(mut s H2PoolSrv, mut listener mbedtls.SSLListener) {
 	}
 }
 
+fn h2t_listener(alpn []string) !(int, &mbedtls.SSLListener) {
+	mut probe := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := probe.addr()!.port()!
+	probe.close()!
+	listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
+		cert:                   h2t_cert
+		cert_key:               h2t_key
+		in_memory_verification: true
+		validate:               false
+		alpn_protocols:         alpn
+	}, family: .ip)!
+	return port, listener
+}
+
 // start_h2_pool_srv starts a loopback TLS listener that only offers `h2` via
 // ALPN and drives the scripted h2 server on each accepted connection.
 fn start_h2_pool_srv(mut s H2PoolSrv) !(int, &mbedtls.SSLListener, thread) {
-	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
-	port := port_listener.addr()!.port()!
-	port_listener.close() or {}
-	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-		cert:           h2t_cert_path
-		cert_key:       h2t_key_path
-		validate:       false
-		alpn_protocols: ['h2']
-	})!
+	port, mut listener := h2t_listener(['h2'])!
 	th := spawn h2_pool_srv_loop(mut s, mut listener)
 	return port, listener, th
 }
@@ -347,14 +338,7 @@ fn h2t_h1only_srv_loop(mut s H2PoolSrv, mut listener mbedtls.SSLListener) {
 // (unlike start_h2_pool_srv's `h2`-only listener), so a client's ALPN probe
 // dial always resolves to plain http/1.1.
 fn start_h2t_h1only_srv(mut s H2PoolSrv) !(int, &mbedtls.SSLListener, thread) {
-	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
-	port := port_listener.addr()!.port()!
-	port_listener.close() or {}
-	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-		cert:     h2t_cert_path
-		cert_key: h2t_key_path
-		validate: false
-	})!
+	port, mut listener := h2t_listener([]string{})!
 	th := spawn h2t_h1only_srv_loop(mut s, mut listener)
 	return port, listener, th
 }
@@ -469,23 +453,7 @@ fn vpah_serve_one(mut conn mbedtls.SSLConn) {
 }
 
 fn test_h2_pool_alpn_fallback_completes_request() {
-	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0') or {
-		assert false, 'port: ${err}'
-		return
-	}
-	port := port_listener.addr() or {
-		assert false, 'addr: ${err}'
-		return
-	}.port() or {
-		assert false, 'addr.port: ${err}'
-		return
-	}
-	port_listener.close() or {}
-	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-		cert:     h2t_cert_path
-		cert_key: h2t_key_path
-		validate: false
-	}) or {
+	port, mut listener := h2t_listener([]string{}) or {
 		assert false, 'listener: ${err}'
 		return
 	}
@@ -531,7 +499,9 @@ fn test_h2_pool_respects_request_read_timeout() {
 	defer {
 		stop_h2_pool_srv(mut listener, th)
 	}
-	read_timeout := 100 * time.millisecond
+	// The response watchdog starts after the request is sent. The peer
+	// stays silent for the full three-second assertion window.
+	read_timeout := 10 * time.millisecond
 	sw := time.new_stopwatch()
 	resp := fetch(
 		url:          'https://127.0.0.1:${port}/slow'
@@ -1227,7 +1197,8 @@ fn test_h2_pool_close_idle_release_is_idempotent() ! {
 // down — proven by the server-side serve thread exiting, not merely by the
 // call returning — and leave the pool usable for subsequent requests.
 fn test_h2_pool_close_idle_flushes() {
-	mut srv := &H2PoolSrv{}
+	done := chan bool{cap: 2}
+	mut srv := &H2PoolSrv{ conn_done: done }
 	port, mut listener, th := start_h2_pool_srv(mut srv) or {
 		assert false, 'server: ${err}'
 		return
@@ -1242,12 +1213,12 @@ fn test_h2_pool_close_idle_flushes() {
 	// The flush closes the client-side transport, which must unblock the
 	// server's read and let its serve thread exit.
 	mut flushed := false
-	for _ in 0 .. 200 {
-		if srv.done_count() == 1 {
+	select {
+		_ := <-done {
 			flushed = true
-			break
 		}
-		time.sleep(10 * time.millisecond)
+		2 * time.second {
+		}
 	}
 	assert flushed, 'server serve thread did not exit after close_idle_connections()'
 	// The pool must remain functional afterwards: a fresh dial, not an error.
@@ -1354,14 +1325,7 @@ fn test_h2_pooled_transport_stores_conn_by_pointer() {
 }
 
 fn test_h2_pooled_transport_idle_reader_allows_write_and_close() ! {
-	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
-	port := port_listener.addr()!.port()!
-	port_listener.close()!
-	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-		cert:     h2t_cert_path
-		cert_key: h2t_key_path
-		validate: false
-	})!
+	port, mut listener := h2t_listener([]string{})!
 	defer {
 		listener.shutdown() or {}
 	}
@@ -1435,23 +1399,7 @@ fn test_h2_pooled_transport_idle_reader_allows_write_and_close() ! {
 // forever past the harness timeout — is the property under test.
 fn test_h2_pooled_transport_concurrent_read_write_close() {
 	for round in 0 .. 3 {
-		mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0') or {
-			assert false, 'port: ${err}'
-			return
-		}
-		port := port_listener.addr() or {
-			assert false, 'addr: ${err}'
-			return
-		}.port() or {
-			assert false, 'port: ${err}'
-			return
-		}
-		port_listener.close() or {}
-		mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-			cert:     h2t_cert_path
-			cert_key: h2t_key_path
-			validate: false
-		}) or {
+		port, mut listener := h2t_listener([]string{}) or {
 			assert false, 'listener: ${err}'
 			return
 		}
@@ -1492,23 +1440,7 @@ fn test_h2_pooled_transport_concurrent_read_write_close() {
 // short h2_pooled_io_timeout needed by the background reader. Shrink the send
 // buffer so backpressure occurs promptly while the peer stays connected.
 fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
-	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0') or {
-		assert false, 'port: ${err}'
-		return
-	}
-	port := port_listener.addr() or {
-		assert false, 'addr: ${err}'
-		return
-	}.port() or {
-		assert false, 'addr.port: ${err}'
-		return
-	}
-	port_listener.close() or {}
-	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-		cert:     h2t_cert_path
-		cert_key: h2t_key_path
-		validate: false
-	}) or {
+	port, mut listener := h2t_listener([]string{}) or {
 		assert false, 'listener: ${err}'
 		return
 	}
