@@ -5,7 +5,7 @@ fn test_named_arguments_enum_indices_and_ranges() ! {
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'main.v')
-	command := [@VEXE, '-d', 'experimental_associations', '-d', 'experimental_ranges', 'run', src]
+	command := [@VEXE, 'run', src]
 	associations := 'enum Color { red green blue }
 fn move(x int, y int) int { return 10*x+y }
 fn main() {

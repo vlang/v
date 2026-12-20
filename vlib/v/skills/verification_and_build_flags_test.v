@@ -61,13 +61,12 @@ fn test_verification_skill_rejected_method_contract() {
 	assert checked.output.contains('function contracts are unsupported on methods'), checked.output
 }
 
-fn test_verification_skill_experimental_ranges() ! {
+fn test_verification_skill_module_ranges() ! {
 	root := os.join_path(os.vtmp_dir(), 'skill_ranges_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'ranges.v')
 	source := 'module sample
-type Percent = int in 0..100
 fn bounded(p Percent) { assert p >= 0 && p <= 100 }
 fn narrow(n int) Percent
 	requires n >= 0 && n <= 100
@@ -75,10 +74,11 @@ fn narrow(n int) Percent
 	return Percent(n)
 }'
 	os.write_file(src, source)!
-	checked := os.exec([@VEXE, '-d', 'experimental_ranges', '-shared', '-check', src])
+	os.write_file(os.join_path(root, 'types.v'), 'module sample\ntype Percent = int in 0..100\n')!
+	checked := os.exec([@VEXE, '-shared', '-check', root])
 	assert checked.exit_code == 0, checked.output
 	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
-	command := [@VEXE, 'verify', '--experimental-ranges', '--solver', solver, src]
+	command := [@VEXE, 'verify', '--solver', solver, root]
 	proof := os.exec(command)
 	assert proof.exit_code == 0, proof.output
 	assert proof.output.contains('proved assertion'), proof.output

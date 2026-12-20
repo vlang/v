@@ -38,9 +38,15 @@ fn (mut p Parser) check_write_frame(contracts []flat.NodeId, params []flat.NodeI
 		clause := p.a.node(id)
 		if clause.value != 'modifies' { continue }
 		path := p.frame_path(p.a.child_node(clause, 0))
-		if path == '' || (!p.global_names[path.all_before('.')] && !params.any(p.a.node(it).is_mut && p.a.node(it).value == path.all_before('.'))) {
+		root := path.all_before('.')
+		if path == '' || params.any(!p.a.node(it).is_mut && p.a.node(it).value == root) {
 			p.record_diagnostic('modifies requires a global, mutable parameter or field', clause.pos.offset)
 			return
+		}
+		if !params.any(p.a.node(it).value == root) {
+			// Resolve global frame targets after collecting the module's declarations.
+			p.module_features |= frame_feature
+			p.a.set_node_is_mut(id, true)
 		}
 		allowed << path
 	}

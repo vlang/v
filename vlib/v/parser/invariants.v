@@ -3,29 +3,32 @@ module parser
 import v.flat
 import strconv
 
-fn (mut p Parser) lower_invariants(mut ids []flat.NodeId) {
-	mut invariants := map[string]flat.NodeId{}
+fn (mut p Parser) add_invariant_helpers(mut ids []flat.NodeId) {
 	mut helpers := []flat.NodeId{}
 	for id in ids {
 		decl := p.a.node(id)
 		if decl.kind != .struct_decl || decl.children_count == 0 { continue }
 		clause := p.a.child_node(decl, decl.children_count - 1)
 		if clause.kind != .fn_contract { continue }
-		p.a.nodes[id].children_count--
 		condition := p.a.child(clause, 0)
-		invariants[decl.value] = condition
 		typ := flat.source_type_id(decl.value)
 		param := p.add_node(flat.Node{ kind: .param, value: 'instance', typ: typ, pos: decl.pos })
 		check := p.invariant_check(condition, 'instance')
 		instance := p.add_node(flat.Node{ kind: .ident, value: 'instance', pos: decl.pos })
 		ret := p.add_node(flat.Node{ kind: .return_stmt, children_start: p.add_child(instance), children_count: 1, pos: decl.pos })
-		helpers << p.add_node(flat.Node{ kind: .fn_decl, value: 'v_invariant_' + decl.value.bytes().hex(), typ: typ, children_start: p.add_children([
-			param,
-			check,
-			ret,
-		]), children_count: 3, pos: decl.pos })
+		helpers << p.add_node(flat.Node{
+			kind:           .fn_decl
+			value:          'v_invariant_' + decl.value.bytes().hex()
+			typ:            typ
+			children_start: p.add_children([
+				param,
+				check,
+				ret,
+			])
+			children_count: 3
+			pos:            decl.pos
+		})
 	}
-	for id in ids { p.check_constructors(id, invariants) }
 	ids << helpers
 }
 
@@ -59,7 +62,7 @@ fn (mut p Parser) check_constructors(id flat.NodeId, invariants map[string]flat.
 	for i in 0 .. n.children_count { p.check_constructors(p.a.child(n, i), invariants) }
 	if n.kind == .struct_init && n.value_text() in invariants {
 		if p.literal_invariant_fails(n, p.a.node(invariants[n.value_text()])) {
-			p.record_diagnostic('literal violates invariant of `${n.value_text()}`', n.pos.offset)
+			p.module_error('literal violates invariant of `${n.value_text()}`', n.pos)
 		}
 		value := p.add_node(n)
 		callee := p.add_node(flat.Node{ kind: .ident, value: 'v_invariant_' + n.value_text().bytes().hex(), pos: n.pos })

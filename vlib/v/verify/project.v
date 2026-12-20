@@ -132,6 +132,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		imports[input.file] = input.imports
 		dependency_files[input.file] = input.is_dependency
 	}
+	p.lower_modules(0)
 	check_parse_diagnostics(p)!
 	mut a := p.a
 	mut functions := []flat.NodeId{}

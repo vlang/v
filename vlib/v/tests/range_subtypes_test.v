@@ -1,6 +1,6 @@
 import os
 
-fn test_experimental_range_subtypes() ! {
+fn test_range_subtypes() ! {
 	dir := os.join_path(os.vtmp_dir(), 'range_subtypes_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
@@ -14,9 +14,7 @@ fn main() {
  assert Percent.min == 0
 }'
 	os.write_file(path, source)!
-	disabled := os.exec([@VEXE, '-check', path])
-	assert disabled.exit_code != 0 && disabled.output.contains('require -d experimental_ranges'), disabled.output
-	command := [@VEXE, '-d', 'experimental_ranges', 'run', path]
+	command := [@VEXE, 'run', path]
 	good := os.exec(command)
 	assert good.exit_code == 0, good.output
 	for bad in [source.replace('identity(0)', 'identity(-1)'),
@@ -38,7 +36,7 @@ fn test_range_function_contexts() ! {
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	path := os.join_path(dir, 'functions.v')
-	command := [@VEXE, '-d', 'experimental_ranges', 'run', path]
+	command := [@VEXE, 'run', path]
 	source := 'type Percent = int in 0..100
 struct Sample {}
 fn take(p Percent) int { return int(p) }

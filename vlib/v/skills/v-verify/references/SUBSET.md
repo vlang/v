@@ -7,12 +7,11 @@ The verifier is experimental and partial by design. It lists unsupported
 functions with a source location and a reason, keeps checking the supported
 ones, and never turns a skipped function into a proof.
 
-## Experimental integer range subtypes
+## Integer range subtypes
 
-Keep the declaration and every use in a single file. Compile with
-`v -d experimental_ranges file.v` and run `v verify --experimental-ranges file.v`.
-Limit range proofs to private `int` aliases and direct scalar uses. Avoid cross-file
-uses, indirect calls, aggregate storage and writes through references.
+Use `v verify .` to check a module including declarations in sibling files.
+Limit range proofs to private `int` aliases and direct scalar uses. Avoid
+indirect calls, aggregate storage and writes through references.
 
 For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
 on a `Percent` parameter at function entry. It checks that arguments and conversions
@@ -249,8 +248,8 @@ Bronze requires public coverage. Gold requires postconditions on public function
 values and Platinum also requires them on private functions returning values. For example,
 a function returning its integer parameter can specify `ensures result == n`.
 
-## Experimental struct predicates
+## Struct predicates
 
-For a single-file scalar struct with `} invariant lo <= hi`, the verifier assumes the
+For a scalar struct with `} invariant lo <= hi`, the verifier assumes the
 ordering on record parameters and checks it when constructing a record. Check coverage
 and look for a counterexample when the field values come from unrestricted inputs.

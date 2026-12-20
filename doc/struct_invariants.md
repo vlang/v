@@ -1,4 +1,4 @@
-# Experimental struct invariants
+# Struct invariants
 
 Write a Boolean field predicate immediately after a struct declaration.
 
@@ -23,7 +23,8 @@ A direct comparison of explicit decimal integer literals can fail at compile tim
 For dynamic values, the compiler checks the predicate on explicit construction and on
 return from a mutable receiver method. A failed check panics.
 
-Keep all uses in one file. Direct field writes outside methods, implicit zero values,
-pointer aliases and uses in other files can bypass checks. Limit predicates to plain
+Constructors and methods can be in other files of the same module.
+Direct field writes outside methods, implicit zero values,
+pointer aliases and uses in other modules can bypass checks. Limit predicates to plain
 scalar fields and builtin operators. The verifier assumes the predicate on record
 parameters and generates obligations for modeled literals and direct calls.

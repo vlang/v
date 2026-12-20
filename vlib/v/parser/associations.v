@@ -9,24 +9,28 @@ mut:
 }
 
 // Resolve associations after the last declaration, including forward references.
-fn (mut p Parser) lower_associations(ids []flat.NodeId) {
+fn (mut p Parser) lower_associations(ids []flat.NodeId, files []int) {
 	mut scope := AssociationScope{}
 	for id in ids {
-		n := p.a.node(id)
+		n := *p.a.node(id)
 		if n.kind == .fn_decl && !n.value.contains('.') && !n.is_static_type_method() {
 			scope.functions[n.value] = n
 		}
 		if n.kind == .enum_decl { scope.enums[n.value] = n }
 	}
-	for id in ids {
-		mut arrays := map[string]string{}
-		p.associate_expr(id, scope, mut arrays)
+	for raw in files {
+		file := p.a.nodes[raw]
+		if file.flags & association_feature == 0 { continue }
+		for i in 0 .. file.children_count {
+			mut arrays := map[string]string{}
+			p.associate_expr(p.a.child(file, i), scope, mut arrays)
+		}
 	}
 }
 
 fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut arrays map[string]string) string {
 	if int(id) < 0 { return '' }
-	n := p.a.node(id)
+	n := *p.a.node(id)
 	if n.kind == .ident { return arrays[n.value] }
 	if n.kind == .param && n.typ_text() in scope.enums {
 		arrays[n.value] = n.typ_text()
@@ -40,7 +44,7 @@ fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut ar
 		if decl := scope.enums[name] {
 			for field in p.a.children_of(decl) {
 				if p.a.node(field).kind != .enum_field || p.a.node(field).children_count != 0 || decl.typ_text() == 'flag' {
-					p.record_diagnostic('enum array indices require a dense enum with implicit values', n.pos.offset)
+					p.module_error('enum array indices require a dense enum with implicit values', n.pos)
 					return ''
 				}
 			}
@@ -72,7 +76,7 @@ fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut ar
 		if idx.kind == .selector && idx.children_count == 1 && p.a.child_node(idx, 0).value == index_enum {
 			member = idx.value
 		} else if idx.kind != .enum_val {
-			p.record_diagnostic('expected a member of `${index_enum}`', idx.pos.offset)
+			p.module_error('expected a member of `${index_enum}`', idx.pos)
 			return ''
 		}
 		decl := scope.enums[index_enum]
@@ -82,7 +86,7 @@ fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut ar
 				return ''
 			}
 		}
-		p.record_diagnostic('unknown member `${member}` of `${index_enum}`', idx.pos.offset)
+		p.module_error('unknown member `${member}` of `${index_enum}`', idx.pos)
 	}
 	if n.kind == .call && n.children_count > 1 && p.a.child_node(n, 1).kind == .field_init {
 		callee := p.a.child_node(n, 0)
@@ -107,14 +111,14 @@ fn (mut p Parser) associate_args(call flat.Node, decl flat.Node) {
 		arg := p.a.child_node(call, i)
 		index := params.index(arg.value)
 		if arg.kind != .field_init || arg.children_count != 1 || index < 0 || values[index] != flat.empty_node {
-			p.record_diagnostic('unknown or repeated named argument `${arg.value}`', arg.pos.offset)
+			p.module_error('unknown or repeated named argument `${arg.value}`', arg.pos)
 			return
 		}
 		values[index] = p.a.child(arg, 0)
 	}
 	for i, value in values {
 		if value == flat.empty_node {
-			p.record_diagnostic('missing named argument `${params[i]}`', call.pos.offset)
+			p.module_error('missing named argument `${params[i]}`', call.pos)
 			return
 		}
 	}

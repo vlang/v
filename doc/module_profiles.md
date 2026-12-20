@@ -1,4 +1,4 @@
-# Experimental module policies
+# Module policies
 
 Put `@[verify: 'silver']` immediately before the module declaration. Run `v verify`
 on the module directory in CI. A skipped function in a selected silver module makes
@@ -8,12 +8,12 @@ still fails verification. Ordinary compilation does not run an SMT solver.
 Use `@[profile: 'ravenscar']` before the module declaration to restrict worker boundaries.
 Pass scalar copies, channels or explicitly shared arguments to direct worker functions.
 The checker rejects mutable globals and ordinary mutable array arguments to workers.
-This experimental subset does not analyze foreign code, transitive pointer sharing through
+This profile does not analyze foreign code, transitive pointer sharing through
 channels or the behavior of imported modules. It cannot certify race freedom.
 
 ## Verification levels
 
-These are experimental V coverage policies. The solver checks every generated obligation
+The solver checks every generated obligation
 at every level. Without `--allow-skips`, any skipped function still fails verification.
 With that option, the level sets a minimum for each selected module with skipped functions.
 

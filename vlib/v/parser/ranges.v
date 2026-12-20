@@ -52,7 +52,7 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 				bounds := file.bounds[base.value]
 				high := bounds.all_after('..').int()
 				if high == max_int || n.op == .amp || int(p.a.child(n, 1)) >= 0 {
-					p.record_diagnostic('range iteration requires one immutable variable and an upper bound below max_int', site.pos.offset)
+					p.module_error('range iteration requires one immutable variable and an upper bound below max_int', site.pos)
 					return ''
 				}
 				first := p.range_number(site, bounds.all_before('..'))
@@ -107,13 +107,13 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 	}
 	if n.kind == .assign && n.children_count == 2 && types[0] in file.bounds {
 		if n.op !in [.assign, .none] {
-			p.record_diagnostic_span('use a simple assignment for a range subtype', n.pos.offset, n.pos.end)
+			p.module_error('use a simple assignment for a range subtype', n.pos)
 		} else {
 			p.checked_operand(n, 1, types[0], file.bounds[types[0]], true)
 		}
 	}
 	if n.kind == .postfix && types.len > 0 && types[0] in file.bounds {
-		p.record_diagnostic_span('use a simple assignment for a range subtype', n.pos.offset, n.pos.end)
+		p.module_error('use a simple assignment for a range subtype', n.pos)
 	}
 	if n.kind == .return_stmt && n.children_count == 1 && result in file.bounds {
 		p.checked_operand(n, 0, result, file.bounds[result], true)
@@ -155,7 +155,7 @@ fn (mut p Parser) checked_operand(parent flat.Node, index int, name string, boun
 		if n.kind == .int_literal && n.value.bytes().all(it.is_digit()) {
 			number := strconv.parse_int(n.value, 10, 32) or { i64(2147483648) }
 			if number < low.int() || number > high.int() {
-				p.record_diagnostic_span('value ${n.value} outside ${name} range ${bounds}', n.pos.offset, n.pos.end)
+				p.module_error('value ${n.value} outside ${name} range ${bounds}', n.pos)
 			}
 		} else {
 			helper := p.add_node(flat.Node{ kind: .ident, value: 'v_checked_range', pos: n.pos })
@@ -209,6 +209,6 @@ fn (mut p Parser) check_range_patterns(n flat.Node, bounds string) {
 		if span.high >= next { next = span.high + 1 }
 	}
 	if next <= bounds.all_after('..').i64() {
-		p.record_diagnostic_span('range match does not cover ${next}; add a pattern or an else branch', n.pos.offset, n.pos.offset + 5)
+		p.module_error('range match does not cover ${next}; add a pattern or an else branch', n.pos)
 	}
 }
