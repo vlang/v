@@ -1093,22 +1093,25 @@ fn process_input(mut w Worker, mut c Conn) {
 	}
 }
 
-fn upgraded(path string) (&Worker, &Conn) {
+const ws_upgrade = upgrade_req('/ws', '')
+const small_upgrade = upgrade_req('/small', '')
+
+fn upgraded(request string) (&Worker, &Conn) {
 	mut w := new_ws_worker(Options{ send_date: false })
 	mut c := new_conn()
 	c.fd = 3
-	feed(mut w, mut c, upgrade_req(path, '').bytes())
+	feed_request(mut w, mut c, request)
 	return w, c
 }
 
-fn fresh(path string) (&Worker, &Conn) {
-	w, mut c := upgraded(path)
+fn fresh(request string) (&Worker, &Conn) {
+	w, mut c := upgraded(request)
 	c.wbuf.clear()
 	return w, c
 }
 
 fn test_handshake() {
-	_, c := upgraded('/ws')
+	_, c := upgraded(ws_upgrade)
 	head := response_view(c)
 	assert head.starts_with('HTTP/1.1 101 Switching Protocols\r\n')
 	assert head.contains('Upgrade: websocket\r\n') && head.contains('Connection: Upgrade\r\n')
@@ -1118,7 +1121,7 @@ fn test_handshake() {
 }
 
 fn test_echo_text_binary_and_burst() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh(ws_upgrade)
 	bin := []u8{len: 256, init: u8(index * 7)}
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'hello')
 	append_cframe(mut c.rbuf, http1.ws_binary, true, bin)
@@ -1139,7 +1142,7 @@ fn test_echo_text_binary_and_burst() {
 fn test_frames_behind_the_upgrade_in_one_read() {
 	mut w := new_ws_worker(Options{ send_date: false })
 	mut c := new_conn()
-	http1.append_str(mut c.rbuf, upgrade_req('/ws', ''))
+	http1.append_str(mut c.rbuf, ws_upgrade)
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'early')
 	process_input(mut w, mut c)
 	f := sframes(after_head(c.wbuf))
@@ -1147,7 +1150,7 @@ fn test_frames_behind_the_upgrade_in_one_read() {
 }
 
 fn test_frames_split_across_reads() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh(ws_upgrade)
 	msg := 'x'.repeat(300) // 16-bit length
 	b := ctext(msg)
 	for i in 0 .. b.len {
@@ -1161,7 +1164,7 @@ fn test_frames_split_across_reads() {
 }
 
 fn test_large_message_uses_64_bit_length() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh(ws_upgrade)
 	bin := []u8{len: 70000, init: u8(index)}
 	feed_frame(mut w, mut c, http1.ws_binary, true, bin)
 	f := sframes(c.wbuf)
@@ -1170,7 +1173,7 @@ fn test_large_message_uses_64_bit_length() {
 }
 
 fn test_fragments_with_ping_between() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh(ws_upgrade)
 	append_cframe(mut c.rbuf, http1.ws_text, false, 'frag')
 	append_cframe(mut c.rbuf, 0, false, 'men')
 	append_cframe(mut c.rbuf, http1.ws_ping, true, 'p!')
@@ -1187,7 +1190,7 @@ fn test_fragments_with_ping_between() {
 // together; a message that would pass it closes with 1013, and what a connection held
 // is given back when it completes its message or goes away.
 fn test_fragments_share_a_budget() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh(ws_upgrade)
 	feed_frame(mut w, mut c, http1.ws_text, false, 'abc')
 	assert w.ws_held == 3
 	feed_frame(mut w, mut c, 0, true, 'de')
@@ -1205,13 +1208,13 @@ fn test_fragments_share_a_budget() {
 }
 
 fn test_pong_is_absorbed() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh(ws_upgrade)
 	feed_frame(mut w, mut c, http1.ws_pong, true, []u8{})
 	assert c.wbuf.len == 0 && !c.close_after
 }
 
 fn test_client_close_is_answered() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh(ws_upgrade)
 	mut b := cclose(1000)
 	append_cframe(mut b, http1.ws_text, true, 'after close')
 	feed(mut w, mut c, b)
@@ -1219,14 +1222,14 @@ fn test_client_close_is_answered() {
 	assert f.len == 1 && f[0].op == http1.ws_close && f[0].data == [u8(0x03), 0xe8]
 	assert c.close_after && c.ws_code == 1000 && c.rbuf.len == 0
 	// a Close without a code is answered without one
-	mut w2, mut c2 := fresh('/ws')
+	mut w2, mut c2 := fresh(ws_upgrade)
 	feed_frame(mut w2, mut c2, http1.ws_close, true, []u8{})
 	f2 := sframes(c2.wbuf)
 	assert f2.len == 1 && f2[0].data.len == 0 && c2.ws_code == 1005
 }
 
 fn fails_with(b []u8, code int) {
-	mut w, mut c := fresh('/small')
+	mut w, mut c := fresh(small_upgrade)
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
 	assert f.len == 1 && f[0].op == http1.ws_close, b.hex()
@@ -1260,7 +1263,7 @@ fn test_protocol_errors_close_the_connection() {
 	append_cframe(mut grown, 0, true, []u8{len: 41})
 	fails_with(grown, 1009)
 	// the size check comes from the header alone, before the payload arrives
-	mut w, mut c := fresh('/small')
+	mut w, mut c := fresh(small_upgrade)
 	mut header := []u8{cap: 14}
 	append_client_header(mut header, http1.ws_binary, true, 1 << 20)
 	feed(mut w, mut c, header)
@@ -1268,7 +1271,7 @@ fn test_protocol_errors_close_the_connection() {
 }
 
 fn test_server_close_waits_for_the_client() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh(ws_upgrade)
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'bye')
 	append_cframe(mut c.rbuf, http1.ws_text, true, 'ignored')
 	process_input(mut w, mut c)
@@ -1314,15 +1317,16 @@ fn test_open_close_params_and_subprotocol() {
 }
 
 fn test_bad_upgrades_are_refused() {
+	old_version := ws_upgrade.replace('Version: 13', 'Version: 8')
 	mut w := new_ws_worker(Options{ send_date: false })
 	mut c := new_conn()
 	cases := {
 		'GET /ws HTTP/1.1\r\nHost: x\r\n\r\n':                                                                                                                       '426'
-		upgrade_req('/ws', '').replace('Version: 13', 'Version: 8'):                                                                                                 '426'
-		upgrade_req('/ws', '').replace(ws_test_key, 'short'):                                                                                                        '400'
-		upgrade_req('/ws', '').replace('keep-alive, Upgrade', 'keep-alive'):                                                                                         '400'
+		old_version:                                                                                                                                                 '426'
+		ws_upgrade.replace(ws_test_key, 'short'):                                                                                                                    '400'
+		ws_upgrade.replace('keep-alive, Upgrade', 'keep-alive'):                                                                                                     '400'
 		upgrade_req('/ws', 'Content-Length: 2\r\n') + 'ab':                                                                                                          '400'
-		upgrade_req('/ws', '').replace('HTTP/1.1', 'HTTP/1.0'):                                                                                                      '400'
+		ws_upgrade.replace('HTTP/1.1', 'HTTP/1.0'):                                                                                                                  '400'
 		'GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade, close\r\nSec-WebSocket-Key: ${ws_test_key}\r\nSec-WebSocket-Version: 13\r\n\r\n': '400'
 	}
 	for raw, code in cases {
@@ -1340,7 +1344,7 @@ fn test_bad_upgrades_are_refused() {
 		c.wbuf.len = 0
 	}
 	c.reset(3)
-	feed_request(mut w, mut c, upgrade_req('/ws', '').replace('Version: 13', 'Version: 8'))
+	feed_request(mut w, mut c, old_version)
 	assert response_view(c).contains('Sec-WebSocket-Version: 13\r\n')
 }
 
@@ -1350,7 +1354,7 @@ fn test_backpressure_pauses_reading_frames() {
 		max_pending: 100
 	})
 	mut c := new_conn()
-	feed_request(mut w, mut c, upgrade_req('/ws', ''))
+	feed_request(mut w, mut c, ws_upgrade)
 	unsafe {
 		c.wbuf.len = 0
 	}
@@ -1371,7 +1375,7 @@ fn test_backpressure_pauses_reading_frames() {
 }
 
 fn test_echo_allocates_nothing() {
-	mut w, mut c := fresh('/ws')
+	mut w, mut c := fresh(ws_upgrade)
 	mut b := []u8{cap: 3 * 14 + 11 + 300 + 1}
 	append_cframe(mut b, http1.ws_text, true, 'hello there')
 	append_cframe(mut b, http1.ws_binary, true, []u8{len: 300})
