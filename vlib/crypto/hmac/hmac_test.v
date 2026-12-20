@@ -514,3 +514,90 @@ fn test_new_hmac_sum_into_a_longer_buffer() {
 	assert out[..sha512.size384] == new(key, msg, sha512.sum384, sha512.block_size)
 	assert out[sha512.size384..] == [u8(0xaa), 0xaa, 0xaa]
 }
+
+// simple_hmac is HMAC written from its definition in RFC 2104.
+fn simple_hmac(key []u8, message []u8, hash_func fn ([]u8) []u8, blocksize int) []u8 {
+	mut pad := []u8{len: blocksize}
+	copy(mut pad, if key.len > blocksize { hash_func(key.clone()).clone() } else { key.clone() })
+	mut inner := []u8{}
+	mut outer := []u8{}
+	for b in pad {
+		inner << b ^ 0x36
+		outer << b ^ 0x5c
+	}
+	inner << message
+	outer << hash_func(inner).clone()
+	return hash_func(outer).clone()
+}
+
+// A hash function can return a part of its input. `new` must not wipe the caller's key, or its own
+// result, through it.
+fn test_new_with_a_hash_that_returns_a_part_of_its_input() {
+	// unsafe: views on purpose, so that the result shares memory with the input.
+	parts := {
+		'all':    fn (b []u8) []u8 {
+			return unsafe { b[..] }
+		}
+		'front':  fn (b []u8) []u8 {
+			return unsafe { b[..b.len - 1] }
+		}
+		'middle': fn (b []u8) []u8 {
+			return unsafe { b[1..b.len - 1] }
+		}
+		'tail':   fn (b []u8) []u8 {
+			return unsafe { b[1..] }
+		}
+	}
+	for name, part in parts {
+		for n in [4, 8, 20] {
+			key := []u8{len: n, init: u8(index + 1)}
+			message := [u8(0xaa), 0xbb]
+			mac := new(key, message, part, 8)
+			assert mac == simple_hmac(key, message, part, 8), '${name}, ${n} byte key'
+			assert key == []u8{len: n, init: u8(index + 1)}, '${name}, ${n} byte key'
+			assert message == [u8(0xaa), 0xbb]
+		}
+	}
+}
+
+// A hash function can keep the array that it returns, and return it again.
+fn test_new_does_not_change_the_array_that_the_hash_returns() {
+	kept := []u8{len: 20, init: u8(index + 1)}
+	cached := fn [kept] (b []u8) []u8 {
+		// unsafe: the same memory each time, on purpose.
+		return unsafe { kept[..] }
+	}
+	for n in [4, 100] {
+		key := []u8{len: n, init: u8(index)}
+		for _ in 0 .. 2 {
+			assert new(key, [u8(1)], cached, 64) == []u8{len: 20, init: u8(index + 1)}
+			assert kept == []u8{len: 20, init: u8(index + 1)}
+		}
+	}
+}
+
+// The hash function keeps views of the memory that it gets, so that each byte of the padded keys can
+// be read after `new` wiped them.
+fn test_new_wipes_every_byte_of_the_padded_keys() {
+	for n in [4, 64, 100] {
+		mut views := &[][]u8{}
+		keep := fn [mut views] (b []u8) []u8 {
+			// unsafe: a view, on purpose.
+			views << unsafe { b[..] }
+			return []u8{len: 32, init: 0xaa}
+		}
+		new([]u8{len: n, init: 0xff}, [u8(0xbb)], keep, 64)
+		padded := if n > 64 { views[1..] } else { views[0..] }
+		assert padded.len == 2
+		assert padded[0] == []u8{len: 65, init: if index < 64 { u8(0) } else { u8(0xbb) }}
+		assert padded[1] == []u8{len: 96, init: if index < 64 { u8(0) } else { u8(0xaa) }}
+	}
+}
+
+fn test_free_accepts_an_hmac_that_was_not_set_up() {
+	mut m := Hmac[&sha256.Digest]{}
+	unsafe {
+		m.free()
+		m.free()
+	}
+}

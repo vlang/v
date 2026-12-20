@@ -8,28 +8,43 @@ import crypto.sha512
 import crypto.subtle
 
 // new returns a HMAC byte array, depending on the hash algorithm used.
+// It wipes the copies of the key that it makes. `key` is not changed. It cannot wipe what
+// `hash_func` leaves in memory: the hash of a `key` that is longer than `blocksize`, and the copies
+// of the padded key that some hash functions make. `new_hmac` has neither limit.
+// `hash_func` gets memory that is wiped before `new` returns, so it must copy what it keeps.
 pub fn new(key []u8, data []u8, hash_func fn ([]u8) []u8, blocksize int) []u8 {
-	mut inner := []u8{len: blocksize, init: 0x36}
-	mut outer := []u8{len: blocksize, init: 0x5C}
-
-	mut b_key := []u8{}
+	// The key, padded with zeros to the block size (RFC 2104).
+	mut pad := []u8{len: blocksize}
+	defer {
+		subtle.secure_zero(mut pad)
+	}
 	if key.len <= blocksize {
-		b_key =
-			key.clone() // TODO: remove .clone() once https://github.com/vlang/v/issues/6604 gets fixed
+		copy(mut pad, key)
 	} else {
-		b_key = hash_func(key)
+		// The array that `hash_func` returns is not wiped. It can belong to somebody else: a part of
+		// `key`, or a result that `hash_func` keeps and returns again.
+		copy(mut pad, hash_func(key))
 	}
-	if b_key.len > blocksize {
-		b_key = b_key[..blocksize].clone()
-	}
-	for i, b in b_key {
-		inner[i] = b ^ 0x36
-		outer[i] = b ^ 0x5c
+	// The whole capacity is reserved first, because an array that grows leaves its old memory,
+	// with the key in it, behind.
+	mut inner := []u8{len: blocksize, cap: blocksize + data.len, init: pad[index] ^ 0x36}
+	defer {
+		subtle.secure_zero(mut inner[..blocksize])
 	}
 	inner << data
-	inner_hash := hash_func(inner)
+	// unsafe: a view, so that `inner` can still be wiped when `-ownership` is used.
+	inner_hash := hash_func(unsafe { inner[..] })
+	mut outer := []u8{len: blocksize, cap: blocksize + inner_hash.len, init: pad[index] ^ 0x5c}
+	defer {
+		subtle.secure_zero(mut outer[..blocksize])
+	}
 	outer << inner_hash
-	digest := hash_func(outer)
+	// unsafe: views, for the same reason.
+	digest := hash_func(unsafe { outer[..] })
+	if subtle.any_overlap(digest, unsafe { outer[..] }) {
+		// `hash_func` returned a part of its input, where the padded key is wiped below.
+		return digest.clone()
+	}
 	return digest
 }
 
@@ -46,7 +61,8 @@ pub fn equal(mac1 []u8, mac2 []u8) bool {
 // `D` is the digest type of a `crypto.sha1`, `crypto.sha256` or `crypto.sha512`
 // digest, for example `&sha256.Digest`. Use `hmac.new` for other hash functions.
 //
-// The keyed states are equivalent to the key, so treat an `Hmac` as a secret.
+// The keyed states are equivalent to the key, so treat an `Hmac` as a secret, and call `free` to
+// wipe it when you are done with the key.
 //
 // Example:
 // ```v
@@ -72,7 +88,7 @@ mut:
 
 // new_hmac returns an `Hmac` for `key`, using the digests returned by `h`, for
 // example `sha256.new`, `sha256.new224`, `sha512.new384` or `sha1.new`. It is
-// ready for `write`.
+// ready for `write`. `h` has to return a new digest on each call.
 @[direct_array_access]
 pub fn new_hmac[D](h fn () D, key []u8) &Hmac[D] {
 	$if D !is &sha1.Digest && D !is &sha256.Digest && D !is &sha512.Digest {
@@ -87,9 +103,15 @@ pub fn new_hmac[D](h fn () D, key []u8) &Hmac[D] {
 	// than the block size are hashed first.
 	block_size := m.work.block_size()
 	mut pad := []u8{len: block_size}
+	defer {
+		subtle.secure_zero(mut pad)
+	}
 	if key.len > block_size {
-		m.work.write(key) or { panic(err) }
-		m.work.checksum_into(mut pad)
+		// A separate digest, because its state is a secret that `free` can wipe.
+		mut key_digest := h()
+		key_digest.write(key) or { panic(err) }
+		key_digest.checksum_into(mut pad)
+		unsafe { key_digest.free() }
 	} else {
 		copy(mut pad, key)
 	}
@@ -101,11 +123,25 @@ pub fn new_hmac[D](h fn () D, key []u8) &Hmac[D] {
 		pad[i] ^= 0x36 ^ 0x5c
 	}
 	m.outer.write(pad) or { panic(err) }
-	for i in 0 .. block_size {
-		pad[i] = 0
-	}
 	m.work.copy_from(m.inner)
 	return m
+}
+
+// free wipes the keyed states, which are equivalent to the key, then releases the resources taken
+// by the `Hmac`. Dont use it after calling free. With a garbage collector, free is not called for
+// you, so call it when you are done with the key. It does nothing for an `Hmac` that was not made by
+// `new_hmac`.
+@[unsafe]
+pub fn (mut m Hmac[D]) free() {
+	// `new_hmac` sets all three digests.
+	if isnil(m.inner) {
+		return
+	}
+	unsafe {
+		m.inner.free()
+		m.outer.free()
+		m.work.free()
+	}
 }
 
 // reset discards the message written so far, for example after an error, and

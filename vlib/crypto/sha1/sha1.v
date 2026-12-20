@@ -8,6 +8,8 @@
 // Last commit: https://github.com/golang/go/commit/3ce865d7a0b88714cc433454ae2370a105210c01
 module sha1
 
+import crypto.subtle
+
 // The size of a SHA-1 checksum in bytes.
 pub const size = 20
 // The blocksize of SHA-1 in bytes.
@@ -29,9 +31,13 @@ mut:
 	len u64
 }
 
-// free the resources taken by the Digest `d`
+// free wipes the state of the Digest `d`, then releases the resources taken by it.
+// The state can hold a secret that was written to `d`. Dont use `d` after calling free.
 @[unsafe]
 pub fn (mut d Digest) free() {
+	subtle.secure_zero(mut d.x)
+	// unsafe: `d.h` owns `d.h.len` words.
+	unsafe { subtle.secure_zero_memory(d.h.data, d.h.len * int(sizeof(u32))) }
 	$if prealloc {
 		return
 	}

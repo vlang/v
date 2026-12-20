@@ -8,6 +8,7 @@
 module sha512
 
 import crypto
+import crypto.subtle
 
 // size is the size, in bytes, of a SHA-512 checksum.
 pub const size = 64
@@ -65,9 +66,13 @@ mut:
 	function crypto.Hash
 }
 
-// free the resources taken by the Digest `d`
+// free wipes the state of the Digest `d`, then releases the resources taken by it.
+// The state can hold a secret that was written to `d`. Dont use `d` after calling free.
 @[unsafe]
 pub fn (mut d Digest) free() {
+	subtle.secure_zero(mut d.x)
+	// unsafe: `d.h` owns `d.h.len` words.
+	unsafe { subtle.secure_zero_memory(d.h.data, d.h.len * int(sizeof(u64))) }
 	$if prealloc {
 		return
 	}

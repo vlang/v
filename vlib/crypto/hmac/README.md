@@ -14,6 +14,18 @@ Two APIs are available:
   `write`, `sum_into` and `reset` methods do not allocate.
 - `hmac.equal(mac1, mac2)` compares two MACs in constant time.
 
+Both APIs wipe their temporary copies of the key. An `Hmac` keeps states that are equivalent to
+the key: call its `free` method to wipe them when you are done. Your own key array is never
+changed, so wipe it yourself with `crypto.subtle.secure_zero`.
+
+What the hash functions leave in memory is not wiped:
+
+- Values that they keep on the stack.
+- With `hmac.new`, the hash of a key that is longer than `blocksize`, and the copies of the padded
+  key that some hash functions make. `crypto.ripemd160` and `crypto.blake3` make them, and so do the
+  SHA functions when `blocksize` is not their own block size. `hmac.new_hmac` has neither limit.
+- In programs built with `-autofree` or `-ownership`, copies of the padded key, with both APIs.
+
 ```v
 import crypto.hmac
 import crypto.sha256
@@ -29,5 +41,7 @@ fn main() {
 	h.sum_into(mut out)
 
 	assert hmac.equal(out, mac)
+	// wipe the keyed states
+	unsafe { h.free() }
 }
 ```
