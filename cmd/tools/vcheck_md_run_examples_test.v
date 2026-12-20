@@ -82,10 +82,10 @@ fn test_an_example_that_panics_before_its_assert_is_an_error() {
 fn test_an_example_that_never_ends_is_stopped_and_reported() {
 	endless := '```v\nimport time\n\ndelay := 50 * time.millisecond\nassert delay > 0\nfor {\n\ttime.sleep(delay)\n}\n```\n'
 	res := check('endless', endless, [], {
-		'VCHECK_MD_RUN_TIMEOUT_MS': '1500'
+		'VCHECK_MD_RUN_TIMEOUT_MS': '250'
 	})
 	assert res.exit_code != 0, res.output
-	assert res.output.contains('did not finish within 1500 ms'), res.output
+	assert res.output.contains('did not finish within 250 ms'), res.output
 	assert res.output.contains('endless.md:1:1:'), res.output
 }
 
@@ -101,9 +101,8 @@ fn test_a_timeout_that_is_not_a_positive_number_is_refused() {
 }
 
 fn test_an_example_runs_with_an_empty_stdin() {
-	// An example that reads a line gets the end of the input at once, instead of waiting.
-	res := check('stdin', "```v\nimport os\n\nline := os.get_raw_line()\nassert line == ''\n```\n",
-		[], {})
+	// Read one byte to check for immediate EOF without importing os in the example.
+	res := check('stdin', '```v\nassert C.getchar() < 0\n```\n', [], {})
 	assert res.exit_code == 0, res.output
 }
 
