@@ -1189,8 +1189,8 @@ fn test_binds() {
 	assert c.nq == 0 && c.qparams.len == 0 && !c.querying
 }
 
-fn rows_of(reply string) (Queried, string) {
-	mut r := replied_from(reply.bytes())
+fn rows_of(reply_literal string) (Queried, string) {
+	mut r := replied_from(literal_bytes(reply_literal))
 	mut out := []string{}
 	for r.next() {
 		mut row := []string{}
@@ -1253,7 +1253,7 @@ fn test_replies_as_rows() {
 	r8, s8 := rows_of('-WRONGTYPE wrong kind of value\r\n')
 	assert r8.err == .query && r8.message == 'WRONGTYPE wrong kind of value' && s8 == ''
 	// columns read as numbers too
-	mut r := replied_from('*1\r\n*2\r\n:7\r\n$4\r\n2.50\r\n'.bytes())
+	mut r := replied_from(literal_bytes('*1\r\n*2\r\n:7\r\n$4\r\n2.50\r\n'))
 	assert r.next()
 	assert r.col_int(0) == 7 && r.col_f64(1) == 2.5
 	assert !r.next()
@@ -1265,7 +1265,7 @@ struct KV {
 }
 
 fn test_reply_decode() {
-	mut r := replied_from('*2\r\n*2\r\n$1\r\na\r\n:1\r\n*2\r\n$1\r\nb\r\n$2\r\n22\r\n'.bytes())
+	mut r := replied_from(literal_bytes('*2\r\n*2\r\n$1\r\na\r\n:1\r\n*2\r\n$1\r\nb\r\n$2\r\n22\r\n'))
 	mut got := []KV{}
 	for r.next() {
 		mut kv := KV{}
