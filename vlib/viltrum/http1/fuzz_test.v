@@ -12,8 +12,9 @@ const pieces = ['\r\n', '\r', '\n', ':', ': ', ' ', '\t', 'a', 'X', 'c', 'T', 'e
 	'content-length:', 'Transfer-Encoding', 'transfer-encoding: chunked', 'Expect',
 	'expect:100-continue', 'chunked', '5', '\r\n\r\n', 'Host: x', '\x00', '\x7f', '\xff']
 
-fn noise_head(r int) []u8 {
-	mut b := 'GET / HTTP/1.1\r\n'.bytes()
+fn noise_head(mut b []u8, r int) {
+	b.clear()
+	append_str(mut b, 'GET / HTTP/1.1\r\n')
 	n := rand.intn(24) or { 0 }
 	for _ in 0 .. n {
 		if rand.intn(8) or { 0 } == 0 {
@@ -25,7 +26,6 @@ fn noise_head(r int) []u8 {
 	if r % 2 == 0 {
 		append_str(mut b, '\r\n\r\n')
 	}
-	return b
 }
 
 fn ref_find_head_end(buf []u8, from int) int {
@@ -56,10 +56,10 @@ fn test_tchar_table() {
 }
 
 fn test_head_end_and_framing_fields_match_the_plain_scans() {
-	iters := 100_000
-	for r in 0 .. iters {
-		b := noise_head(r)
-		for from in [0, 1, 3, b.len / 2, b.len - 3, b.len] {
+	mut b := []u8{}
+	for r in 0 .. 100_000 {
+		noise_head(mut b, r)
+		for from in [0, 1, 3, b.len / 2, b.len - 3, b.len]! {
 			if from < 0 || from > b.len {
 				continue
 			}
@@ -182,8 +182,8 @@ fn ref_parse_request_line(buf []u8, limit int, mut h Head) !int {
 		start: 0
 		len:   sp1
 	}
-	h.method = method_of(buf[..sp1].bytestr())
-	ver := buf[sp2 + 1..le].bytestr()
+	h.method = method_of(str_view(buf, 0, sp1))
+	ver := str_view(buf, sp2 + 1, le - sp2 - 1)
 	if ver == 'HTTP/1.1' {
 		h.minor = 1
 	} else if ver == 'HTTP/1.0' {
@@ -215,7 +215,7 @@ fn ref_parse_request_line(buf []u8, limit int, mut h Head) !int {
 	}
 	mut ps := ts
 	if buf[ts] != `/` {
-		t := buf[ts..sp2].bytestr().to_lower()
+		t := str_view(buf, ts, sp2 - ts).to_lower()
 		skip := if t.starts_with('http://') {
 			7
 		} else if t.starts_with('https://') {
@@ -271,11 +271,16 @@ fn status_of(err IError) int {
 }
 
 fn test_request_line_and_line_end_match_the_byte_scans() {
+	mut b := []u8{}
 	for r in 0 .. 200_000 {
-		mut b := []u8{}
+		b.clear()
 		// a usual line most of the time, then noise; lengths cross the 8-byte steps
 		if r % 3 == 0 {
-			append_str(mut b, 'GET /p${r % 97}?a=${r} HTTP/1.1')
+			append_str(mut b, 'GET /p')
+			append_int(mut b, r % 97)
+			append_str(mut b, '?a=')
+			append_int(mut b, r)
+			append_str(mut b, ' HTTP/1.1')
 		}
 		n := rand.intn(12) or { 0 }
 		for _ in 0 .. n {
@@ -305,13 +310,18 @@ fn test_request_line_and_line_end_match_the_byte_scans() {
 }
 
 fn test_valid_value_matches_the_byte_scan() {
-	special := [u8(`\r`), `\n`, 0, 0x7f, 0xff, `\t`]
+	special := [u8(`\r`), `\n`, 0, 0x7f, 0xff, `\t`]!
+	mut b := []u8{cap: 40}
 	for r in 0 .. 100_000 {
-		mut b := []u8{len: rand.intn(40) or { 0 }, init: u8(32 + rand.intn(95) or { 0 })}
+		b.clear()
+		n := rand.intn(40) or { 0 }
+		for _ in 0 .. n {
+			b << u8(32 + rand.intn(95) or { 0 })
+		}
 		if b.len > 0 && r % 2 == 0 {
 			b[rand.intn(b.len) or { 0 }] = special[r % special.len]
 		}
-		s := b.bytestr()
+		s := str_view(b, 0, b.len)
 		ref := !b.any(it == `\r` || it == `\n` || it == 0)
 		assert valid_value(s) == ref, '${b}'
 	}
