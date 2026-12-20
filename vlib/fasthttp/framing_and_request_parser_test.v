@@ -321,7 +321,7 @@ fn test_decode_http_request_no_body() {
 	buffer := frame_fixture_bytes('GET /index.html HTTP/1.1\r\nUser-Agent: V\r\n\r\n')
 	req := decode_http_request(buffer) or { panic(err) }
 
-	assert req.header_fields.to_string(req.buffer) == 'User-Agent: V'
+	assert_request_field(req, req.header_fields, 'User-Agent: V')
 	assert req.body.len == 0
 }
 
@@ -329,8 +329,8 @@ fn test_decode_http_request_uses_framer_offsets_for_bare_lf_headers() {
 	buffer := frame_fixture_bytes('POST /mixed HTTP/1.1\r\nHost: example.com\nContent-Length: 4\n\ntest')
 	req := decode_http_request(buffer) or { panic(err) }
 
-	assert req.header_fields.to_string(req.buffer) == 'Host: example.com\nContent-Length: 4'
-	assert req.body.to_string(req.buffer) == 'test'
+	assert_request_field(req, req.header_fields, 'Host: example.com\nContent-Length: 4')
+	assert_request_field(req, req.body, 'test')
 }
 
 fn test_decode_http_request_malformed_no_double_crlf() {
@@ -523,8 +523,8 @@ fn test_parse_http1_request_line_edge_forms() ! {
 	}
 	next_pos := parse_http1_request_line(mut path_only)!
 	assert next_pos == path_only.buffer.len
-	assert path_only.method.to_string(path_only.buffer) == 'GET'
-	assert path_only.path.to_string(path_only.buffer) == '/only/path'
+	assert_request_field(path_only, path_only.method, 'GET')
+	assert_request_field(path_only, path_only.path, '/only/path')
 	assert path_only.version.len == 0
 
 	// Bare LF line ending is accepted without a preceding CR.
@@ -532,8 +532,8 @@ fn test_parse_http1_request_line_edge_forms() ! {
 		buffer: frame_fixture_bytes('GET /lf HTTP/1.1\n')
 	}
 	assert parse_http1_request_line(mut lf_only)! == lf_only.buffer.len
-	assert lf_only.path.to_string(lf_only.buffer) == '/lf'
-	assert lf_only.version.to_string(lf_only.buffer) == 'HTTP/1.1'
+	assert_request_field(lf_only, lf_only.path, '/lf')
+	assert_request_field(lf_only, lf_only.version, 'HTTP/1.1')
 }
 
 fn test_chunked_hex_digit_value_uppercase_and_invalid() {
@@ -652,9 +652,9 @@ fn test_decode_http_request_malformed_framing_and_headerless() ! {
 	// A request line with no header block is still decodable for callers that
 	// only need method/path/version.
 	headerless := decode_http_request(frame_fixture_bytes('GET / HTTP/1.1\r\n'))!
-	assert headerless.method.to_string(headerless.buffer) == 'GET'
-	assert headerless.path.to_string(headerless.buffer) == '/'
-	assert headerless.version.to_string(headerless.buffer) == 'HTTP/1.1'
+	assert_request_field(headerless, headerless.method, 'GET')
+	assert_request_field(headerless, headerless.path, '/')
+	assert_request_field(headerless, headerless.version, 'HTTP/1.1')
 	assert headerless.header_fields.len == 0
 	assert headerless.body.len == 0
 }
