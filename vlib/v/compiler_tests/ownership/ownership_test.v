@@ -4769,6 +4769,234 @@ fn main() {
 	}
 }
 
+fn test_ownership_accepts_params_struct_aggregate_fields() {
+	check_ownership_module_acceptances('params_struct_aggregate_acceptances', [
+		OwnershipModuleCase{'owning_struct_field', '
+struct Group {
+	values []string
+}
+
+@[params]
+struct Config {
+	group Group
+}
+
+fn consume(config Config) string {
+	return config.group.values[0]
+}
+
+fn main() {
+	group := Group{
+		values: ["one"]
+	}
+	println(consume(group: group))
+}
+'},
+		OwnershipModuleCase{'nested_array_field', '
+@[params]
+struct Config {
+	values [][]string
+}
+
+fn consume(config Config) int {
+	return config.values.len
+}
+
+fn main() {
+	values := [["one"]]
+	println(consume(values: values))
+}
+'},
+		OwnershipModuleCase{'owning_map_field', '
+@[params]
+struct Config {
+	values map[string][]string
+}
+
+fn consume(config Config) int {
+	return config.values.len
+}
+
+fn main() {
+	values := map[string][]string{}
+	println(consume(values: values))
+}
+'},
+	])
+}
+
+fn test_ownership_params_struct_owning_field_move_rejections() {
+	check_ownership_module_rejections('params_owning_field_move_rejections', [
+		OwnershipModuleRejection{'owning_struct_field_reuse', '
+struct Group {
+	values []string
+}
+
+@[params]
+struct Config {
+	group Group
+}
+
+fn consume(config Config) {
+	_ = config
+}
+
+fn main() {
+	group := Group{
+		values: ["one"]
+	}
+	consume(group: group)
+	println(group.values)
+}
+', 'println(group.values)', 'use of moved value: `group`'},
+	])
+}
+
+fn test_ownership_accepts_distinct_const_map_keys() {
+	check_ownership_module_acceptances('distinct_const_map_keys', [
+		OwnershipModuleCase{'distinct_keys', '
+const first_key = "a"
+const second_key = "b"
+
+fn main() {
+	mut values := map[string]string{}
+	values["a"] = "b"
+	values["b"] = "c"
+	first := values[first_key] or { "" }
+	second := values[second_key] or { "" }
+	println(first + second)
+}
+'},
+	])
+}
+
+fn test_ownership_const_map_key_reuse_rejections() {
+	check_ownership_module_rejections('const_map_key_reuse_rejections', [
+		OwnershipModuleRejection{'same_const_key_twice', '
+const first_key = "a"
+
+fn main() {
+	mut values := map[string]string{}
+	values["a"] = "b"
+	first := values[first_key] or { "" }
+	second := values[first_key] or { "" }
+	println(first + second)
+}
+', 'second := values[first_key] or { "" }', 'use of moved value: `values[a]`'},
+		OwnershipModuleRejection{'local_shadowing_builtin_const_map_key', '
+fn main() {
+	mut arr := map[int]string{}
+	arr[5] = "x".repeat(2)
+	max_u8 := 5
+	a := arr[max_u8] or { "" }
+	b := arr[5] or { "" }
+	println(a)
+	println(b)
+}
+', 'b := arr[5] or { "" }', 'use of moved value: `arr[*]`'},
+		OwnershipModuleRejection{'local_shadowing_builtin_const_array_index', '
+fn main() {
+	mut arr := []string{len: 6, init: "x".repeat(2)}
+	max_u8 := 5
+	a := arr[max_u8]
+	b := arr[5]
+	println(a)
+	println(b)
+}
+', 'b := arr[5]', 'use of moved value: `arr[*]`'},
+		OwnershipModuleRejection{'const_keys_with_different_spellings', '
+const ka = 1
+const kb = 0x1
+
+fn main() {
+	mut arr := map[int]string{}
+	arr[1] = "x".repeat(2)
+	a := arr[ka] or { "" }
+	b := arr[kb] or { "" }
+	println(a)
+	println(b)
+}
+', 'b := arr[kb] or { "" }', 'use of moved value: `arr[1]`'},
+		OwnershipModuleRejection{'const_key_and_hex_literal_key', '
+const ka = 1
+
+fn main() {
+	mut arr := map[int]string{}
+	arr[1] = "x".repeat(2)
+	a := arr[ka] or { "" }
+	b := arr[0x1] or { "" }
+	println(a)
+	println(b)
+}
+', 'b := arr[0x1] or { "" }', 'use of moved value: `arr[1]`'},
+		OwnershipModuleRejection{'literal_keys_with_different_spellings', '
+fn main() {
+	mut arr := map[int]string{}
+	arr[1] = "x".repeat(2)
+	a := arr[1] or { "" }
+	b := arr[0b0_1] or { "" }
+	println(a)
+	println(b)
+}
+', 'b := arr[0b0_1] or { "" }', 'use of moved value: `arr[1]`'},
+		OwnershipModuleRejection{'char_and_int_literal_keys', '
+fn main() {
+	mut arr := map[rune]string{}
+	arr[97] = "x".repeat(2)
+	a := arr[`a`] or { "" }
+	b := arr[97] or { "" }
+	println(a)
+	println(b)
+}
+', 'b := arr[97] or { "" }', 'use of moved value: `arr[97]`'},
+	])
+}
+
+fn test_ownership_map_literal_key_stays_usable() {
+	v_bin := ownership_compiler
+	name := 'map_literal_key_reuse'
+	code := '
+fn main() {
+	key := "a".to_owned()
+	values := {
+		key: "one"
+	}
+	println(key)
+	println(values)
+}
+'
+	result := run_ownership_check_with_flags(v_bin, name, code, ['-gc', 'none', '-ownership'])
+	assert result.exit_code == 0, result.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == "a\n{'a': 'one'}", run.output
+}
+
+fn test_ownership_json2_any_clone() {
+	check_ownership_module_acceptances('json2_any_clone_acceptance', [
+		OwnershipModuleCase{'clone_is_independent', '
+import json2
+
+fn take(v json2.Any) int {
+	return v.as_map().len
+}
+
+fn main() {
+	value := json2.Any(map[string]json2.Any{
+		"name": json2.Any("demo")
+		"tags": json2.Any(["a", "b"])
+	})
+	duplicate := value.clone()
+	println(take(value))
+	m := duplicate.as_map()
+	println(m.len)
+	println((m["tags"] or { json2.null }).as_array().len)
+}
+'},
+	])
+}
+
 fn test_interface_borrowed_reads_do_not_require_clone() {
 	v_bin := ownership_compiler
 	cases := {
