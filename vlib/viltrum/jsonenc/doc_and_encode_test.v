@@ -193,6 +193,12 @@ const doc_seeds = [
 const doc_tokens = ['[', ']', '{', '}', ',', ':', '"', '\\', '\\u', 'd83d', '-', '.', 'e', '0',
 	'1e999', 'true', 'null', ' ', '\x00', '\xff']
 
+// Use the same bounded generator as rand.intn for the small mutation ranges.
+@[inline]
+fn doc_draw(bound int) int {
+	return int(rand.u32n(u32(bound)) or { panic(err) })
+}
+
 // Mutated documents: the parser must neither crash nor take what it cannot write back;
 // what it takes is written as JSON it takes again and writes the same.
 fn test_doc_fuzz() {
@@ -200,28 +206,28 @@ fn test_doc_fuzz() {
 	rand.seed([u32(0x5eed), 0x7])
 	mut d := jsondoc.Doc{}
 	mut d2 := jsondoc.Doc{}
-	mut out := []u8{}
-	mut again := []u8{}
-	seeds := doc_seeds.map(it.bytes())
-	tokens := doc_tokens.map(it.bytes())
+	mut out := []u8{cap: 128}
+	mut again := []u8{cap: 128}
+	seeds := doc_seeds.map(json_input(it))
+	tokens := doc_tokens.map(json_input(it))
 	mut b := []u8{}
 	for _ in 0 .. iters {
 		b.clear()
-		b << seeds[rand.intn(seeds.len) or { 0 }]
-		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
-			pos := rand.intn(b.len + 1) or { 0 }
-			match rand.intn(3) {
+		b << seeds[doc_draw(seeds.len)]
+		for _ in 0 .. 1 + doc_draw(4) {
+			pos := doc_draw(b.len + 1)
+			match doc_draw(3) {
 				0 {
-					token := tokens[rand.intn(tokens.len) or { 0 }]
+					token := tokens[doc_draw(tokens.len)]
 					b.insert(pos, token)
 				}
 				1 {
 					if pos < b.len { b.delete(pos) }
 				}
 				else {
-					if pos < b.len { b[pos] = u8(rand.intn(256) or { 0 }) }
+					if pos < b.len { b[pos] = u8(doc_draw(256)) }
 				}
-			} or { 0 }
+			}
 		}
 		root := d.parse(b) or { continue }
 		out.clear()
