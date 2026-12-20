@@ -91,3 +91,36 @@ fn test_pseudo_variable_text_and_modeled_aliases_are_not_trusted() ! {
 ', 64)!
 	assert aliased.skipped.any(it.function_name == 'check' && it.reason.contains('can alias'))
 }
+
+fn test_blocked_imported_constants_do_not_read_local_globals() ! {
+	config := pseudo_config() or { return }
+	program := generate_sources([
+		SourceFile{
+			file:          'm/m.v'
+			module_name:   'm'
+			is_dependency: true
+			source:        'module m
+@[deprecated]
+pub const k = 1000
+'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'm': 'm'
+			}
+			source:      '@[has_globals]
+module main
+import m
+__global k u8
+fn check() {
+	assert m.k <= 255
+}
+'
+		},
+	], 64)!
+	for status in pseudo_statuses(program, 'check', config)! {
+		assert status != .proved
+	}
+}

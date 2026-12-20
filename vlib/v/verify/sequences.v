@@ -360,6 +360,12 @@ fn (mut g Generator) imported_constant(node &flat.Node, state State) ?Value {
 	if module_name !in g.module_constants || node.value !in g.module_constants[module_name] {
 		return none
 	}
+	// A blocked name, such as a global or a constant with attributes, has no
+	// initializer to read; the fallbacks of `constant_in` would read the
+	// importing module's declarations. Deferred validation replays lookups in
+	// the current file's scope only.
+	id := g.module_constants[module_name][node.value]
+	if int(id) < 0 || int(id) >= g.a.nodes.len || g.validating_defer { return none }
 	return g.constant_in(node, node.value, g.module_constants[module_name]) or { return none }
 }
 
