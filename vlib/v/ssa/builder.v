@@ -18658,7 +18658,7 @@ fn (mut b Builder) build_join_path_call(node flat.Node) ValueID {
 	if !found_fn {
 		panic('ssa: unknown function `join_path_single`')
 	}
-	fn_ref := b.m.add_value(.func_ref, b.void_type, 'join_path_single', fn_idx)
+	fn_ref := b.m.add_value(.func_ref, b.void_type, b.m.funcs[fn_idx].name, fn_idx)
 	for i in 2 .. node.children_count {
 		arg := b.build_expr(b.a.child(&node, i))
 		mut args := []ValueID{}
