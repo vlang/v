@@ -46,7 +46,7 @@ pub fn fd_write(fd int, s string) {
 				continue
 			}
 			if we != 0 || written == 0 {
-				$if !i386 && !windows && !openbsd {
+				$if !windows && !openbsd {
 					if we != 0 { bf_set_last_errno(we) }
 				}
 				return
@@ -124,7 +124,7 @@ pub fn fd_read(fd int, maxbytes int) (string, int) {
 			}
 			if re != 0 || nr < 0 {
 				free(buf)
-				$if !i386 && !windows && !openbsd {
+				$if !windows && !openbsd {
 					bf_set_last_errno(re)
 				}
 				return '', -1

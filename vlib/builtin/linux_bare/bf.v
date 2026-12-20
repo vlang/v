@@ -58,6 +58,7 @@ $if freestanding || syscalls {
 		const bf_nr_clock_gettime32 = u64(265)
 		const bf_nr_write = u64(4)
 		const bf_nr_close = u64(6)
+		const bf_nr_lseek = u64(19) // 32-bit offset; bf_lseek uses _llseek for 64-bit
 		const bf_nr_llseek = u64(140)
 		const bf_nr_openat = u64(295)
 		const bf_nr_getdents64 = u64(220)

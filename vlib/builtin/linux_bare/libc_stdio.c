@@ -134,10 +134,12 @@ off64_t ftello64(FILE *file) V_STDIO_RETURN(off64_t, v_stdio_tell((uintptr_t)fil
 #include <string.h>
 _Static_assert(sizeof(wchar_t) == sizeof(uint32_t), "native wide character ABI");
 _Static_assert(sizeof(mbstate_t) == 8, "native conversion-state storage");
-struct v_stdio_position { int64_t offset; unsigned char state[8]; };
+/* fpos_t pairs the native off_t with mbstate_t: 32-bit off_t on i386, 64-bit
+ * elsewhere. `long` follows the target so the opaque storage matches exactly. */
+struct v_stdio_position { long offset; unsigned char state[8]; };
 _Static_assert(sizeof(fpos_t) >= sizeof(struct v_stdio_position), "native opaque position storage");
 void v_stdio_position_set(uintptr_t output, int64_t offset, uintptr_t state) {
-    struct v_stdio_position position = {offset, {0}};
+    struct v_stdio_position position = {(long)offset, {0}};
     memcpy(position.state, (void *)state, sizeof position.state);
     memset((void *)output, 0, sizeof(fpos_t));
     memcpy((void *)output, &position, sizeof position);
@@ -146,7 +148,7 @@ int64_t v_stdio_position_get(uintptr_t input, uintptr_t state) {
     struct v_stdio_position position;
     memcpy(&position, (void *)input, sizeof position);
     memcpy((void *)state, position.state, sizeof position.state);
-    return position.offset;
+    return (int64_t)position.offset;
 }
 extern int32_t v_stdio_getpos(uintptr_t, uintptr_t);
 extern int32_t v_stdio_setpos(uintptr_t, uintptr_t);

@@ -3,15 +3,44 @@
 // pieces the C ABI still calls: the shared errno cell, strerror and the
 // 32-bit timespec conversion for clock_gettime/nanosleep.
 #include <errno.h>
+#include <stdint.h>
+#include <sys/types.h>
 #include <time.h>
+#include <unistd.h>
 
-// The runtime and the C ABI share one errno cell in a standalone build. The V
-// runtime declares it thread-local once freestanding threads are enabled, so
-// the C reference must be thread-local too.
-extern __thread int bf_last_errno_cell;
+// The C ABI uses the native errno cell, as on the other freestanding targets;
+// bf_* wrappers keep their own normalized cell. The V runtime declares it
+// thread-local once freestanding threads are enabled, so the C reference must
+// be thread-local too.
+extern __thread int bf_native_errno_cell;
 
 int *__errno_location(void) {
-    return &bf_last_errno_cell;
+    return &bf_native_errno_cell;
+}
+
+// The i386 runtime has no signal-driven cancellation: the shield is a no-op and
+// a caller-requested cancel type is accepted but never acted on.
+uint32_t v_cancel_shield_enter(void) {
+    return 0;
+}
+
+void v_cancel_shield_leave(uint32_t state) {
+    (void)state;
+}
+
+int pthread_setcanceltype(int type, int *oldtype) {
+    (void)type;
+    if (oldtype != 0) {
+        *oldtype = 0; /* PTHREAD_CANCEL_DEFERRED */
+    }
+    return 0;
+}
+
+// Thread identity for stdio's recursive stream locks: the TLS self pointer.
+uintptr_t v_pthread_tls_identity(void) {
+    uintptr_t self;
+    __asm__ volatile("movl %%gs:0, %0" : "=r"(self));
+    return self;
 }
 
 char *strerror(int code) {
