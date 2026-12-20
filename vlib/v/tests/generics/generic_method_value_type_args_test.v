@@ -84,7 +84,7 @@ fn test_a_method_value_of_a_generic_struct_takes_the_type_of_its_receiver() {
 }
 
 fn test_a_generic_method_value_binds_a_pointer_receiver() {
-	h := &Host{offset: 3}
+	h := &Host{ offset: 3 }
 	tagged := h.tagged[int]
 	assert tagged(5) == '3:5'
 }
