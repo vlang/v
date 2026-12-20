@@ -312,6 +312,11 @@ fn test_valid_value_matches_the_byte_scan() {
 	}
 }
 
+// The parser reads these literals and insert copies the tokens into its own buffer.
+fn fixture_bytes(s string) []u8 {
+	return unsafe { s.str.vbytes(s.len) }
+}
+
 fn frame_and_parse(b []u8) !Head {
 	mut f := Frame{}
 	n := frame(b, mut f, Limits{})!
@@ -365,15 +370,16 @@ fn test_rejects_ambiguous_framing() {
 		'GET / HTTP/1.1 \r\nHost: x\r\n\r\n',
 		'G(T / HTTP/1.1\r\nHost: x\r\n\r\n',
 		'GET foo HTTP/1.1\r\nHost: x\r\n\r\n',
-	]
+	]!
 	for raw in bad {
-		if _ := frame_and_parse(raw.bytes()) {
+		buf := fixture_bytes(raw)
+		if _ := frame_and_parse(buf) {
 			assert false, 'accepted: ${raw.replace('\r', '\\r').replace('\n', '\\n')}'
 		}
 		// and the HTTP/1.1 fast path, which has no frame() in front of its parse
 		mut f := Frame{}
 		mut h := Head{}
-		if n := frame_fast(raw.bytes(), mut f, mut h, Limits{}) {
+		if n := frame_fast(buf, mut f, mut h, Limits{}) {
 			assert n < 0, 'fast path accepted: ${raw.replace('\r', '\\r').replace('\n', '\\n')}'
 		}
 	}
@@ -387,9 +393,9 @@ fn test_accepts_well_formed_edges() {
 		"GET / HTTP/1.1\r\nHost: x\r\nX-Ok!#$%&'*+-.^_`|~: v\r\n\r\n",
 		'GET / HTTP/1.1\r\nHost: x\r\nX-Utf8: caf\xc3\xa9\r\n\r\n',
 		'GET / HTTP/1.1\r\nHost: x\r\nX-Empty:\r\n\r\n',
-	]
+	]!
 	for raw in ok {
-		frame_and_parse(raw.bytes()) or { assert false, '${raw}: ${err.msg()}' }
+		frame_and_parse(fixture_bytes(raw)) or { assert false, '${raw}: ${err.msg()}' }
 	}
 }
 
@@ -486,6 +492,9 @@ fn test_fuzz_reply() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int() / 4
 	rand.seed([u32(0x5eed), 0x4])
 	mut b := []u8{}
+	// Chunked decoding edits each input in place. Keep the two copies independent.
+	mut whole := []u8{}
+	mut prefix := []u8{}
 	for _ in 0 .. iters {
 		mutate_seed(mut b, reply_seeds)
 		eof := rand.intn(2) or { 0 } == 1
@@ -509,10 +518,12 @@ fn test_fuzz_reply() {
 		assert m == n, b.bytestr()
 		assert g.status == f.status && g.interim == f.interim
 		if !f.interim {
-			mut c1 := b.clone()
-			mut c2 := b[..n].clone()
-			b1 := reply_body(c1, &f, n)
-			b2 := reply_body(c2, &g, n)
+			whole.clear()
+			whole << b
+			prefix.clear()
+			prefix << b[..n]
+			b1 := reply_body(whole, &f, n)
+			b2 := reply_body(prefix, &g, n)
 			assert b1 == b2
 			assert b1.len <= n - f.head_end
 		}
@@ -544,7 +555,7 @@ fn mutate(mut out []u8) {
 		2 {
 			// a local, not inline: V 0.5.2 emits the argument twice for insert_many (data
 			// and len), so an inline rand call took data from one token and len from another
-			tok := fuzz_tokens[rand.intn(fuzz_tokens.len) or { 0 }].bytes()
+			tok := fixture_bytes(fuzz_tokens[rand.intn(fuzz_tokens.len) or { 0 }])
 			out.insert(pos, tok)
 		}
 		3 {
@@ -588,7 +599,7 @@ fn test_fuzz_query_decode() {
 		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
 			pos := if q.len == 0 { 0 } else { rand.intn(q.len + 1) or { 0 } }
 			if rand.intn(3) or { 0 } == 0 {
-				tok := query_tokens[rand.intn(query_tokens.len) or { 0 }].bytes()
+				tok := fixture_bytes(query_tokens[rand.intn(query_tokens.len) or { 0 }])
 				q.insert(pos, tok)
 			} else {
 				mutate(mut q)
@@ -636,7 +647,7 @@ fn test_fuzz_query_round_trip() {
 			assert false, q.bytestr()
 			return
 		}
-		assert got.bytes() == raw, q.bytestr()
+		assert got == str_view(raw, 0, raw.len), q.bytestr()
 		assert c.query_param('x')? == '1'
 	}
 }
