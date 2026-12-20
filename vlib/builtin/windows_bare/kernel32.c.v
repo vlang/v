@@ -36,6 +36,12 @@ const v_bare_invalid_handle_value = voidptr(-1)
 // Memory.
 fn C.VirtualFree(addr voidptr, size uint, free_type u32) int
 
+// Clocks.
+fn C.GetSystemTime(system_time &VWinSystemTime)
+fn C.SystemTimeToFileTime(system_time &VWinSystemTime, file_time &VWinFileTime) int
+fn C.QueryPerformanceCounter(count &u64) C.BOOL
+fn C.QueryPerformanceFrequency(frequency &u64) C.BOOL
+
 // Command line and environment.
 fn C.GetCommandLineW() &u16
 fn C.GetEnvironmentVariableW(name &u16, buffer &u16, size u32) u32
@@ -61,6 +67,7 @@ fn C.DeleteFileW(path &u16) bool
 fn C.RemoveDirectoryW(path &u16) bool
 fn C.MoveFileExW(existing &u16, new_name &u16, flags u32) int
 fn C.FindNextFileW(find voidptr, data voidptr) int
+fn C.CreatePipe(read_pipe &voidptr, write_pipe &voidptr, attributes voidptr, size u32) int
 fn C.GetFileInformationByHandle(handle voidptr, information voidptr) i32
 fn C.DeviceIoControl(handle voidptr, code u32, in_buffer voidptr, in_size u32, out_buffer voidptr, out_size u32, returned &u32, overlapped voidptr) int
 fn C.SetFileAttributesW(file_name &u16, attributes u32) int

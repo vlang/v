@@ -146,6 +146,22 @@ $if freestanding && windows {
 		return int(written), 0
 	}
 
+	// bf_pipe creates an anonymous pipe. Win32 handles are pointer sized, so
+	// they are returned through V int slots instead of the i32 slots of the
+	// POSIX bf surface. CreatePipe handles are not inheritable.
+	pub fn bf_pipe(fds &int) int {
+		mut read_handle := voidptr(0)
+		mut write_handle := voidptr(0)
+		if C.CreatePipe(&read_handle, &write_handle, unsafe { nil }, 0) == 0 {
+			return bf_win_error()
+		}
+		unsafe {
+			fds[0] = int(read_handle)
+			fds[1] = int(write_handle)
+		}
+		return 0
+	}
+
 	pub fn bf_close(fd int) int {
 		if fd <= 2 {
 			return 0
@@ -378,16 +394,55 @@ $if freestanding && windows {
 		return 0
 	}
 
+	// bf_realtime_now reads the UTC wall clock: GetSystemTime fills a UTC
+	// SYSTEMTIME, and SystemTimeToFileTime turns it into 100ns ticks since 1601.
+	pub fn bf_realtime_now() (i64, i64, int) {
+		mut st := VWinSystemTime{}
+		C.GetSystemTime(&st)
+		mut ft := VWinFileTime{}
+		if C.SystemTimeToFileTime(&st, &ft) == 0 {
+			return 0, 0, bf_win_error()
+		}
+		ticks := (i64(ft.high) << 32) | i64(ft.low)
+		return ticks / 10_000_000 - v_bare_windows_to_unix_epoch, (ticks % 10_000_000) * 100, 0
+	}
+
+	// bf_monotonic_now returns nanoseconds from the performance counter, whose
+	// frequency is fixed for the process lifetime; the origin is unspecified.
+	pub fn bf_monotonic_now() (u64, int) {
+		mut counter := u64(0)
+		mut frequency := u64(0)
+		if C.QueryPerformanceCounter(&counter) == 0 {
+			return 0, bf_win_error()
+		}
+		if C.QueryPerformanceFrequency(&frequency) == 0 || frequency == 0 {
+			return 0, bf_win_error()
+		}
+		// Split before scaling so a long uptime cannot overflow the product.
+		return (counter / frequency) * 1_000_000_000 +
+			(counter % frequency) * 1_000_000_000 / frequency, 0
+	}
+
+	// bf_sleep_ns sleeps for a nonnegative relative duration, rounding up to
+	// the millisecond resolution of Sleep.
+	pub fn bf_sleep_ns(duration i64) int {
+		if duration < 0 {
+			return 22 // EINVAL
+		}
+		if duration == 0 {
+			return 0
+		}
+		ms := (duration + 999_999) / 1_000_000
+		C.Sleep(u32(if ms > 0xffffffff { 0xffffffff } else { ms }))
+		return 0
+	}
+
 	pub fn bf_getpid() int {
 		return int(C.GetCurrentProcessId())
 	}
 
 	pub fn bf_gettid() u64 {
 		return u64(C.GetCurrentThreadId())
-	}
-
-	pub fn bf_getppid() int {
-		return 0
 	}
 
 	// CreateProcessW cannot provide these POSIX calls: fork duplicates the
@@ -425,6 +480,24 @@ $if freestanding && windows {
 		number_of_links    u32
 		file_index_high    u32
 		file_index_low     u32
+	}
+
+	// VWinSystemTime matches SYSTEMTIME (UTC in GetSystemTime), and
+	// VWinFileTime matches FILETIME's two 32-bit halves.
+	struct VWinSystemTime {
+		year         u16
+		month        u16
+		day_of_week  u16
+		day          u16
+		hour         u16
+		minute       u16
+		second       u16
+		milliseconds u16
+	}
+
+	struct VWinFileTime {
+		low  u32
+		high u32
 	}
 
 	const v_bare_file_attribute_directory = u32(0x10)

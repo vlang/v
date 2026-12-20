@@ -62,6 +62,7 @@ fn test_windows_freestanding_os_ls_and_readlink_runs() {
 	assert linked, 'could not create a symlink or a junction in ${work}'
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "import os
+import time
 
 fn main() {
 	dir := os.args[1]
@@ -91,6 +92,17 @@ fn main() {
 	if os.args.len > 2 {
 		println(os.readlink(os.args[2])!)
 	}
+	renamed := os.join_path(dir, 'renamed')
+	os.mkdir(os.join_path(dir, 'to_rename'))!
+	os.rename(os.join_path(dir, 'to_rename'), renamed)!
+	println('renamed: \${os.is_dir(renamed)}')
+	println('pid: \${os.getpid() > 0}')
+	println('ppid: \${os.getppid() >= 0}')
+	println('size: \${os.file_size(os.join_path(dir, 'alpha.txt'))}')
+	println('unix: \${time.unix_now() > 1}')
+	println('ticks: \${time.ticks() > 0}')
+	os.rmdir(renamed)!
+	println('removed: \${!os.exists(renamed)}')
 }
 ")!
 	executable := os.join_path(root, 'main.exe')
@@ -108,4 +120,11 @@ fn main() {
 	assert lines[4] == 'true', run.output
 	assert lines[5] == 'false', run.output
 	assert lines[6] == expected, run.output
+	assert lines[7] == 'renamed: true', run.output
+	assert lines[8] == 'pid: true', run.output
+	assert lines[9] == 'ppid: true', run.output
+	assert lines[10] == 'size: 5', run.output
+	assert lines[11] == 'unix: true', run.output
+	assert lines[12] == 'ticks: true', run.output
+	assert lines[13] == 'removed: true', run.output
 }

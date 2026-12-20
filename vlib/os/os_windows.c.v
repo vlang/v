@@ -1292,6 +1292,13 @@ pub fn mkdir(path string, params MkdirParams) ! {
 	if path == '.' {
 		return
 	}
+	$if freestanding {
+		e := bf_mkdir(path, u64(params.mode))
+		if e != 0 {
+			return error_with_code('mkdir failed for "${path}": ${posix_get_error_msg(e)}', e)
+		}
+		return
+	}
 	// real_path drops a device prefix, and the rest can name another directory. `/` is replaced as
 	// in exists and is_dir, so that they find the directory that is made here.
 	apath := if has_device_prefix(path) { path.replace('/', '\\') } else { real_path(path) }
@@ -1861,7 +1868,11 @@ pub fn ensure_folder_is_writable(folder string) ! {
 
 @[inline]
 pub fn getpid() int {
-	return C._getpid()
+	$if freestanding {
+		return bf_getpid()
+	} $else {
+		return C._getpid()
+	}
 }
 
 @[inline]
