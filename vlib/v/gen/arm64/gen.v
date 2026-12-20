@@ -3205,17 +3205,22 @@ fn (mut g Gen) compare_short_strings(val_id int) {
 	mut done := [4]int{}
 	done[0] = g.text_words.len
 	g.emit32(0)
-	for i, width in [8, 4, 2] {
-		// SUBS checks the width and leaves the tail offset in x5.
-		g.emit32(asm_subs_imm(Reg(5), Reg(2), u32(width)))
+	// SUBS handles the inclusive 8..16 range and computes its tail offset.
+	// Below 8, test length bits and defer the offset until the prefix matches.
+	g.emit32(asm_subs_imm(Reg(5), Reg(2), 8))
+	for i, bit in [3, 2, 1] {
+		width := 1 << bit
 		smaller := g.text_words.len
 		g.emit32(0)
 		g.emit_integer_load(3, 0, width, 0, false)
 		g.emit_integer_load(4, 1, width, 0, false)
 		g.emit32(asm_cmp_reg(Reg(3), Reg(4)))
 		// Skip both tail loads and the comparison on a prefix mismatch.
-		g.emit32(asm_b_cond(cond_ne, 4))
-		g.redirect_eq_shortcut(val_id, g.text_words.len - 1, false)
+		mismatch := g.text_words.len
+		g.emit32(0)
+		if width < 8 {
+			g.emit32(asm_sub_imm(Reg(5), Reg(2), u32(width)))
+		}
 		// LDR X/W/H with an unscaled byte index in x5.
 		load := match width {
 			8 { u32(0xf8656800) }
@@ -3225,9 +3230,16 @@ fn (mut g Gen) compare_short_strings(val_id int) {
 		g.emit32(load | 3) // [x0, x5]
 		g.emit32(load | (1 << 5) | 4) // [x1, x5]
 		g.emit32(asm_cmp_reg(Reg(3), Reg(4)))
+		g.text_words[mismatch] = asm_b_cond(cond_ne, i32(g.text_words.len - mismatch))
+		g.redirect_eq_shortcut(val_id, mismatch, false)
 		done[i + 1] = g.text_words.len
 		g.emit32(0)
-		g.text_words[smaller] = asm_b_cond(cond_lo, i32(g.text_words.len - smaller))
+		skip := i32(g.text_words.len - smaller)
+		g.text_words[smaller] = if width == 8 {
+			asm_b_cond(cond_lo, skip)
+		} else {
+			asm_test_bit(Reg(2), u32(bit), false, skip)
+		}
 	}
 	g.emit32(asm_ldr_b(Reg(3), Reg(0)))
 	g.emit32(asm_ldr_b(Reg(4), Reg(1)))
