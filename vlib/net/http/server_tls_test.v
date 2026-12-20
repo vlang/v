@@ -115,6 +115,32 @@ fn close_and_wake_tls_server(mut srv http.Server) {
 	wake.close() or {}
 }
 
+fn start_tls_test_server(mut server http.Server) !thread {
+	ready := chan bool{}
+	cancel := chan bool{cap: 1}
+	server.on_running = fn [ready, cancel] (mut srv http.Server) {
+		select {
+			ready <- true {
+			}
+			_ := <-cancel {
+				srv.stop()
+			}
+		}
+	}
+	t := spawn server.listen_and_serve()
+	select {
+		_ := <-ready {
+		}
+		time.second {
+			// A late startup must stop from on_running before we join the thread.
+			cancel <- true
+			t.wait()
+			return error('TLS test server did not start')
+		}
+	}
+	return t
+}
+
 fn test_server_tls_round_trip() {
 	$if use_openssl ? {
 		// TLS termination for net.http.Server is not yet supported on the
@@ -139,10 +165,7 @@ fn test_server_tls_round_trip() {
 		handler:                EchoHandler{}
 		show_startup_message:   false
 	}
-	t := spawn srv.listen_and_serve()
-	srv.wait_till_running() or {
-		srv.close()
-		t.wait()
+	t := start_tls_test_server(mut srv) or {
 		assert false, 'server failed to start: ${err}'
 		return
 	}
@@ -274,10 +297,7 @@ fn test_server_tls_rejects_oversized_and_malformed_http1_framing() {
 		handler:                     EchoHandler{}
 		show_startup_message:        false
 	}
-	t := spawn srv.listen_and_serve()
-	srv.wait_till_running() or {
-		srv.close()
-		t.wait()
+	t := start_tls_test_server(mut srv) or {
 		assert false, 'server failed to start: ${err}'
 		return
 	}
@@ -334,10 +354,7 @@ fn test_default_fetch_rejects_the_untrusted_server_certificate() {
 		handler:                EchoHandler{}
 		show_startup_message:   false
 	}
-	t := spawn srv.listen_and_serve()
-	srv.wait_till_running() or {
-		srv.close()
-		t.wait()
+	t := start_tls_test_server(mut srv) or {
 		assert false, 'server failed to start: ${err}'
 		return
 	}
@@ -452,10 +469,7 @@ fn test_server_tls_close_waits_for_active_request() {
 		}
 		show_startup_message:   false
 	}
-	t := spawn srv.listen_and_serve()
-	srv.wait_till_running() or {
-		srv.close()
-		t.wait()
+	t := start_tls_test_server(mut srv) or {
 		assert false, 'server failed to start: ${err}'
 		return
 	}
@@ -629,10 +643,7 @@ fn test_server_tls_close_interrupts_idle_keep_alive() {
 		handler:                EchoHandler{}
 		show_startup_message:   false
 	}
-	t := spawn srv.listen_and_serve()
-	srv.wait_till_running() or {
-		srv.close()
-		t.wait()
+	t := start_tls_test_server(mut srv) or {
 		assert false, 'server failed to start: ${err}'
 		return
 	}
@@ -710,10 +721,7 @@ fn test_server_tls_close_interrupts_idle_h2() {
 		handler:                EchoHandler{}
 		show_startup_message:   false
 	}
-	t := spawn srv.listen_and_serve()
-	srv.wait_till_running() or {
-		srv.close()
-		t.wait()
+	t := start_tls_test_server(mut srv) or {
 		assert false, 'server failed to start: ${err}'
 		return
 	}
@@ -797,10 +805,7 @@ fn test_server_tls_close_interrupts_incomplete_h2_request() {
 		handler:                EchoHandler{}
 		show_startup_message:   false
 	}
-	t := spawn srv.listen_and_serve()
-	srv.wait_till_running() or {
-		srv.close()
-		t.wait()
+	t := start_tls_test_server(mut srv) or {
 		assert false, 'server failed to start: ${err}'
 		return
 	}
@@ -888,10 +893,7 @@ fn test_server_tls_parallel_handshakes() {
 		handler:                EchoHandler{}
 		show_startup_message:   false
 	}
-	t := spawn srv.listen_and_serve()
-	srv.wait_till_running() or {
-		srv.close()
-		t.wait()
+	t := start_tls_test_server(mut srv) or {
 		assert false, 'server failed to start: ${err}'
 		return
 	}
@@ -1001,10 +1003,7 @@ fn test_server_tls_h2_negotiation() {
 		handler:                EchoHandler{}
 		show_startup_message:   false
 	}
-	t := spawn srv.listen_and_serve()
-	srv.wait_till_running() or {
-		srv.close()
-		t.wait()
+	t := start_tls_test_server(mut srv) or {
 		assert false, 'server failed to start: ${err}'
 		return
 	}
@@ -1072,10 +1071,7 @@ fn test_server_tls_sets_remote_addr() {
 		handler:                TlsRemoteAddrHandler{}
 		show_startup_message:   false
 	}
-	t := spawn srv.listen_and_serve()
-	srv.wait_till_running() or {
-		srv.close()
-		t.wait()
+	t := start_tls_test_server(mut srv) or {
 		assert false, 'server failed to start: ${err}'
 		return
 	}
