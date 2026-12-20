@@ -1715,7 +1715,7 @@ fn (mut t Transformer) make_map_lookup_value(map_expr NodeId, base_type_id u32, 
 // update the stored entry.
 fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_name string, value_type_id u32, insert_missing bool, fallback_index int, mut prelude []NodeId) NodeId {
 	if is_map_type(t.clean_map_type(value_type_id)) {
-		ptr_name := t.new_temp('map_value_ptr')
+		ptr_name := t.new_temp('Mw')
 		prelude << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr, base_type_id, key_name), flat.source_type_voidptr)
 		pointer_type := pointer_to(t.normalize_type_alias(value_type_id))
 		found := t.make_prefix(.mul, t.cast_to(pointer_type, t.make_ident(ptr_name)))
@@ -1735,7 +1735,7 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 		prelude << t.make_decl_assign_typed(result_name, value, value_type_id)
 		return t.make_ident(result_name)
 	}
-	zero_name := t.new_temp('map_zero')
+	zero_name := t.new_temp('Mz')
 	zero_value := t.zero_value_for_type(value_type_id)
 	// Interface zero values do not allocate, and a pointer cast to an interface
 	// would be lowered as boxing, so they keep the `map__get` fallback below.
@@ -1747,7 +1747,7 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 		zero_decl := t.make_stack_value_decl_assign_typed(zero_name, zero_value, value_type_id)
 		t.a.nodes[zero_decl].value = zeroed_stack_value_decl_marker
 		prelude << zero_decl
-		ptr_name := t.new_temp('map_value_ptr')
+		ptr_name := t.new_temp('Mw')
 		prelude << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr,
 			base_type_id, key_name), flat.source_type_voidptr)
 		missing := t.make_infix(.eq, t.make_ident(ptr_name), t.a.add(.nil_literal))
@@ -1884,7 +1884,7 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 	cleanup_key, existing_key_name := t.prepare_owned_map_set_key_cleanup(key_is_owned, info.key_type, map_expr, info.base_type, key_name, mut stmts)
 	slot_name := t.new_temp('map_slot')
 	stmts << t.make_decl_assign_typed(slot_name, t.make_map_get_check_expr(map_expr, info.base_type, key_name), flat.source_type_voidptr)
-	zero_name := t.new_temp('map_zero')
+	zero_name := t.new_temp('Mz')
 	get_and_set := t.make_call_typed('map__get_and_set', [
 		t.runtime_addr(map_expr, info.base_type),
 		t.make_prefix(.amp, t.make_ident(key_name)),
@@ -1919,7 +1919,7 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 		cleanup_reinsert_key, reinsert_key_existed_name = t.prepare_owned_map_set_key_cleanup(true,
 			info.key_type, map_expr, info.base_type, reinsert_key_name, mut missing_stmts)
 	}
-	new_zero_name := t.new_temp('map_zero')
+	new_zero_name := t.new_temp('Mz')
 	reinsert := t.make_call_typed('map__get_and_set', [
 		t.runtime_addr(map_expr, info.base_type),
 		t.make_prefix(.amp, t.make_ident(reinsert_key_name)),
@@ -2987,7 +2987,7 @@ fn (mut t Transformer) insert_map_selector_ancestor(ancestor MapSelectorAncestor
 		cleanup_insert_key, insert_key_existed_name = t.prepare_owned_map_set_key_cleanup(true,
 			info.key_type, map_expr, info.base_type, insert_key_name, mut insert_stmts)
 	}
-	zero_name := t.new_temp('map_zero')
+	zero_name := t.new_temp('Mz')
 	insert_stmts << t.make_decl_assign_typed(zero_name, t.zero_value_for_type(info.value_type),
 		info.value_type)
 	get_and_set := t.make_call_typed('map__get_and_set', [
@@ -3491,7 +3491,7 @@ fn (mut t Transformer) lower_map_init_to_runtime(id NodeId, node Node) NodeId {
 		start_i = 2
 		has_spread = true
 	}
-	tmp_name := t.new_temp('map_lit')
+	tmp_name := t.new_temp('Ml')
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, init_call, map_type)
 	key_storage_type := t.map_key_storage_type(key_type_source_id_10)
 

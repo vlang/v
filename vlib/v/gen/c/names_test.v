@@ -330,10 +330,10 @@ fn test_c_name_generated_string_symbol_collision() {
 }
 
 fn test_numbered_string_literals_in_constant_expressions() {
-	assert contains_numbered_string_literal('(_s0)')
-	assert contains_numbered_string_literal('f(x, _s123)')
-	assert !contains_numbered_string_literal('some_struct{.a_s1 = _s2x}')
-	assert !contains_numbered_string_literal('_s')
+	assert contains_numbered_storage_symbol('(_s0)')
+	assert contains_numbered_storage_symbol('f(x, _s123)')
+	assert !contains_numbered_storage_symbol('some_struct{.a_s1 = _s2x}')
+	assert !contains_numbered_storage_symbol('_s')
 }
 
 fn test_direct_call_uses_custom_enum_method_symbol() {
@@ -2000,4 +2000,19 @@ fn test_scalar_array_push_macro_name_is_reserved() {
 	assert c_name('_v_ap') == '__internal_symbol_macro__v_ap'
 	assert g.cname('_v_ap') == c_name('_v_ap')
 	assert g.cname('C._v_ap') == '_v_ap'
+}
+
+fn test_map_temporaries_preserve_storage_and_pointer_arguments() {
+	g := FlatGen.new()
+	assert !g.const_expr_needs_runtime_storage('pkg__Mz_1 + __Ml_2x + __Mw_')
+	for name in ['__Mz_1', '__Ml_2', '__Mw_3'] {
+		assert g.const_expr_needs_runtime_storage('(${name})')
+		node := flat.Node{
+			kind:  .ident
+			value: name
+		}
+		assert generated_storage_pointer_arg_name(name) == (name == '__Mz_1')
+		assert call_arg_is_generated_storage_pointer_arg(2, node) == (name == '__Mz_1')
+		assert !call_arg_is_generated_storage_pointer_arg(1, node)
+	}
 }

@@ -16994,13 +16994,13 @@ fn call_arg_is_generated_storage_pointer_arg(arg_idx int, node flat.Node) bool {
 		return true
 	}
 	return arg_idx == 2
-		&& (node.value.starts_with('__map_val_') || node.value.starts_with('__map_zero_'))
+		&& (node.value.starts_with('__map_val_') || node.value.starts_with('__Mz_'))
 }
 
 fn generated_storage_pointer_arg_name(name string) bool {
 	return name.starts_with('__Av_') || name.starts_with('__vararg_')
 		|| name.starts_with('__map_val_')
-		|| name.starts_with('__map_zero_')
+		|| name.starts_with('__Mz_')
 }
 
 fn (mut g FlatGen) gen_generated_storage_pointer_arg(arg_idx int, arg_id flat.NodeId, arg_node flat.Node) bool {

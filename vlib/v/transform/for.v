@@ -1513,7 +1513,7 @@ fn (mut t Transformer) fixed_array_map_index_for_in_container(container_id NodeI
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	t.drain_pending(mut prefix)
 	prefix << t.make_decl_assign_typed(key_name, key_expr, info.key_storage_type)
-	zero_name := t.new_temp('map_zero')
+	zero_name := t.new_temp('Mz')
 	prefix << t.make_decl_assign_typed(zero_name, t.zero_value_for_type(info.value_type),
 		info.value_type)
 	return t.make_map_get_expr(map_expr, info.base_type, key_name, zero_name, info.value_type)

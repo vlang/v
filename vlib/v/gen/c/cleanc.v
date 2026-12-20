@@ -29496,14 +29496,22 @@ fn (mut g FlatGen) name_collides_with_struct_field(name string) bool {
 	return name in g.field_name_set
 }
 
-// A plain _s substring also matches ordinary function and field names.
-fn contains_numbered_string_literal(expr string) bool {
+// Match complete _sN literal and map temporary names, not parts of user symbols.
+fn contains_numbered_storage_symbol(expr string) bool {
 	for i := 0; i + 2 < expr.len; i++ {
-		if expr[i] != `_` || expr[i + 1] != `s` || !expr[i + 2].is_digit()
-			|| (i > 0 && c_identifier_continue(expr[i - 1])) {
+		if expr[i] != `_` || (i > 0 && c_identifier_continue(expr[i - 1])) {
 			continue
 		}
-		mut end := i + 3
+		mut end := i + 2
+		if expr[i + 1] == `_` && i + 5 < expr.len && expr[i + 2] == `M`
+			&& expr[i + 3] in [`z`, `l`, `w`] && expr[i + 4] == `_` {
+			end = i + 5
+		} else if expr[i + 1] != `s` {
+			continue
+		}
+		if !expr[end].is_digit() {
+			continue
+		}
 		for end < expr.len && expr[end].is_digit() {
 			end++
 		}
@@ -29517,7 +29525,7 @@ fn contains_numbered_string_literal(expr string) bool {
 fn (g &FlatGen) const_expr_needs_runtime_storage(expr string) bool {
 	return expr.contains('array_new(') || expr.contains('new_map(') || expr.contains('({')
 		|| expr.contains('[]){') || expr.contains('sync__new_channel_st(')
-		|| expr.contains('__map_') || contains_numbered_string_literal(expr)
+		|| expr.contains('__map_') || contains_numbered_storage_symbol(expr)
 }
 
 fn (mut g FlatGen) queue_map_literal_sets(target string, val_id flat.NodeId, map_type types.Map) {
