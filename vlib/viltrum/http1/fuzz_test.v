@@ -75,29 +75,32 @@ fn test_head_end_and_framing_fields_match_the_plain_scans() {
 	}
 }
 
-// without_date blanks the 29-byte value of a Date header.
-fn without_date(out []u8) string {
-	s := out.bytestr()
-	i := s.index('\r\nDate: ') or { return s }
+// mask_date blanks the 29-byte Date value before the output buffer is reused.
+fn mask_date(mut out []u8) {
+	i := str_view(out, 0, out.len).index('\r\nDate: ') or { return }
 	start := i + 8
-	if start + 29 > s.len {
-		return s
+	if start + 29 > out.len {
+		return
 	}
-	return s[..start] + '#'.repeat(29) + s[start + 29..]
+	for j in start .. start + 29 {
+		out[j] = `#`
+	}
 }
 
 fn test_fast_writer_matches_the_slow_one() {
-	statuses := [99, 100, 101, 200, 204, 301, 304, 404, 426, 500, 599, 999, 1000]
-	types := ['', 'text/plain', 'bad\r\ntype']
+	statuses := [99, 100, 101, 200, 204, 301, 304, 404, 426, 500, 599, 999, 1000]!
+	types := ['', 'text/plain', 'bad\r\ntype']!
 	mut fast := Ctx.new()
 	mut slow := Ctx.new()
 	fast.out = []u8{cap: 4096}
 	slow.out = []u8{cap: 4096}
-	writers := [&fast, &slow]
+	writers := [&fast, &slow]!
 	bodies := []string{len: 300, init: 'b'.repeat(index)}
-	header_names := ['X-K0', 'X-K1', 'X-K2']
+	header_names := ['X-K0', 'X-K1', 'X-K2']!
 	for r in 0 .. 20_000 {
 		status := statuses[r % statuses.len]
+		extra_count := r % 4
+		extra_value := if extra_count > 0 { 'v${r}' } else { '' }
 		for x in writers {
 			mut c := unsafe { x }
 			c.out.clear()
@@ -107,8 +110,8 @@ fn test_fast_writer_matches_the_slow_one() {
 			c.head.minor = if r % 11 == 0 { 0 } else { 1 }
 			c.head.method = if r % 13 == 0 { Method.head } else { Method.get }
 			c.nextra = 0
-			for k in 0 .. r % 4 {
-				c.extra[k] = HeaderPair{header_names[k], 'v${r}'}
+			for k in 0 .. extra_count {
+				c.extra[k] = HeaderPair{header_names[k], extra_value}
 				c.nextra++
 			}
 		}
@@ -122,7 +125,9 @@ fn test_fast_writer_matches_the_slow_one() {
 		}
 		slow.write_response_slow(status, ct, ce, body.str, body.len)
 		// each Ctx has its own Date cache, and the second may tick between the writes
-		assert without_date(fast.out) == without_date(slow.out), 'status ${status} round ${r}'
+		mask_date(mut fast.out)
+		mask_date(mut slow.out)
+		assert fast.out == slow.out, 'status ${status} round ${r}'
 	}
 	// no room: the fast writer declines and leaves out alone
 	fast.out = []u8{cap: 10}
