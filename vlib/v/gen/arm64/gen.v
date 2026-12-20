@@ -3509,7 +3509,7 @@ fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fil
 // It returns the branches that must skip the call.
 fn (mut g Gen) emit_small_copy_prefix() []int {
 	mut done := []int{cap: 6}
-	// Copies up to 16 bytes can skip the libc cutoff check. Keep x2
+	// Copies below 16 bytes can skip the libc cutoff check. Keep x2
 	// unchanged for larger copies and use x5 for the tail offset.
 	g.emit32(asm_subs_imm(Reg(5), Reg(2), 16))
 	small := g.text_words.len
@@ -3523,11 +3523,14 @@ fn (mut g Gen) emit_small_copy_prefix() []int {
 	g.emit32(0x3ca06800 | (5 << 16) | 17) // str q17, [x0, x5]
 	done << g.text_words.len
 	g.emit32(0)
-	g.text_words[small] = asm_b_cond(cond_ls, i32(g.text_words.len - small))
-	for width in [8, 4, 2] {
-		g.emit32(asm_subs_imm(Reg(5), Reg(2), u32(width)))
+	g.text_words[small] = asm_b_cond(cond_lo, i32(g.text_words.len - small))
+	// Below 16, the highest set bit selects the copy width. Only
+	// compute the tail offset once we know which width to use.
+	for bit in [3, 2, 1] {
+		width := 1 << bit
 		smaller := g.text_words.len
 		g.emit32(0)
+		g.emit32(asm_sub_imm(Reg(5), Reg(2), u32(width)))
 		load, store := match width {
 			8 { u32(0xf8606800), u32(0xf8206800) }
 			4 { u32(0xb8606800), u32(0xb8206800) }
@@ -3539,7 +3542,7 @@ fn (mut g Gen) emit_small_copy_prefix() []int {
 		g.emit32(store | (5 << 16) | 4) // [x0, x5]
 		done << g.text_words.len
 		g.emit32(0)
-		g.text_words[smaller] = asm_b_cond(cond_lo, i32(g.text_words.len - smaller))
+		g.text_words[smaller] = asm_test_bit(Reg(2), u32(bit), false, i32(g.text_words.len - smaller))
 	}
 	empty := g.text_words.len
 	g.emit32(0)
