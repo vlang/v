@@ -555,6 +555,12 @@ fn test_round_trip_fuzz() {
 	}
 }
 
+// Use the same bounded generator as rand.intn for the small mutation ranges.
+@[inline]
+fn mutation_draw(bound int) int {
+	return int(rand.u32n(u32(bound)) or { panic(err) })
+}
+
 // mutated blocks, raw and Huffman-coded, never upset the decoder
 fn test_mutation_fuzz() {
 	mut seeds := [][]u8{cap: 17} // 16 Appendix C blocks and one literal
@@ -568,32 +574,34 @@ fn test_mutation_fuzz() {
 	lit << 0x80 | 3
 	lit << huffman('xyz'.bytes())
 	seeds << lit
-	mut b := []u8{}
-	mut out := []u8{}
+	mut b := []u8{cap: 128}
+	mut out := []u8{cap: 256}
 	mut fs := Fields{}
 	mut d := new_decoder(default_table_size)
 	for it in 0 .. fuzz_iters(20000) {
 		b.clear()
 		b << seeds[it % seeds.len]
-		for _ in 0 .. 1 + rand.intn(4) or { 0 } {
-			match rand.intn(3) {
+		for _ in 0 .. 1 + mutation_draw(4) {
+			match mutation_draw(3) {
 				0 {
 					if b.len > 0 {
-						b[rand.intn(b.len) or { 0 }] = u8(rand.intn(256) or { 0 })
+						pos := mutation_draw(b.len)
+						b[pos] = u8(mutation_draw(256))
 					}
 				}
 				1 {
 					if b.len > 0 {
-						b.trim(rand.intn(b.len) or { 0 })
+						b.trim(mutation_draw(b.len))
 					}
 				}
 				else {
-					b.insert(rand.intn(b.len + 1) or { 0 }, u8(rand.intn(256) or { 0 }))
+					pos := mutation_draw(b.len + 1)
+					b.insert(pos, u8(mutation_draw(256)))
 				}
-			} or { 0 }
+			}
 		}
 		// Start each block with an empty table and the same cap as new_decoder.
-		size := 256 + rand.intn(default_table_size) or { 0 }
+		size := 256 + mutation_draw(default_table_size)
 		d.limit = if size < default_table_size { size } else { default_table_size }
 		d.reset()
 		out.clear()
