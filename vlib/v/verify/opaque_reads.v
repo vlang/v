@@ -190,7 +190,14 @@ fn (mut g Generator) opaque_nil_comparison(node &flat.Node, state State) ?Value 
 	} else {
 		return none
 	}
-	g.opaque_operand(operand, state) or { return none }
+	// A reference can be nil too; the proof assumes its target exists only
+	// where it is dereferenced.
+	operand_node := g.a.node(operand)
+	is_reference := operand_node.kind == .ident && operand_node.children_count == 0
+		&& (state.bindings[operand_node.value] or { Binding{} }).value.typ == .reference
+	if !is_reference {
+		g.opaque_operand(operand, state) or { return none }
+	}
 	return g.fresh_scalar(g.source_text(node), .boolean)
 }
 

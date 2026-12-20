@@ -137,12 +137,31 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			return
 		}
 	}
+	// An array literal or a call result is evaluated once. A literal is a new
+	// array; a call result can share a buffer, so the body must not write.
+	if owner.kind == .array_literal || (owner.kind == .call && !body.any(g.may_write(it))) {
+		array := g.expression(owner_id, mut state)!
+		if array.typ !in [.array, .text] {
+			return g.failure(owner, 'array iteration requires an array')
+		}
+		writes := g.memory_writes
+		g.iterate_array(node, key, value_id, array, body, mut state)!
+		if owner.kind == .call && g.memory_writes != writes {
+			return g.failure(node, 'the body of a loop over a call result can write memory')
+		}
+		return
+	}
 	binding := state.bindings[owner.value] or {
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
 	// A string iterates over its bytes.
-	if owner.kind != .ident || owner.children_count != 0 || binding.is_mut
-		|| binding.value.typ !in [.array, .text] {
+	// V reads a mutable array again on every iteration, which the current
+	// binding models; its length must not change in the body.
+	if owner.kind != .ident || owner.children_count != 0
+		|| (binding.is_mut && binding.value.typ != .array) || binding.value.typ !in [
+		.array,
+		.text,
+	] {
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
 	array := binding.value

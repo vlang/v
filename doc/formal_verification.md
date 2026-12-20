@@ -591,7 +591,8 @@ value.
 
 A `!` or `?` function without a payload, or with an opaque or string payload, is checked like
 a scalar one: `return` or reaching the end succeeds, and `return none` or returning a call
-of a function that returns `IError`, such as `error('${x} failed')`, fails. A returned string
+of a function that returns `IError`, such as `error('${x} failed')`, fails. `return f(x)` of
+another `?` or `!` call forwards its success or failure. A returned string
 is checked and then opaque to callers. Calls are
 expanded as before. Handlers of such calls can be statement blocks, and
 `f()!` and `f() or { ... }` can be statements. A propagated call fails the current function
@@ -606,7 +607,9 @@ a struct with a field or nested struct of the other's type, a reference to a sca
 array or field, or arrays of the same element type. Parameters whose types rule out sharing
 are checked. Functions with `mut` parameters cannot have contracts. A range loop over `.len`
 of an array is skipped when its body can change that array's length, and a loop over an
-array's elements reads them again on every iteration.
+array's elements reads them again on every iteration, also for a mutable array that the body
+writes or reassigns, as V does. `for x in [a, b]` loops over the literal, and `for x in f()`
+over a call result when the body writes nothing. `r == nil` for a reference is unknown.
 
 Functions can return strings and scalar arrays, including fixed arrays of the declared length.
 Calls to them are never expanded: the caller receives a fresh sequence of the declared type,
@@ -643,7 +646,10 @@ field and write through it, and any callee can hand a pointer to C code.
 A local escapes when a call receives its address or buffer, or when a cast or an opaque
 field takes it, and so does `s` after `s.str` or `a` after `a.data`. Code that is not seen can
 keep the pointer, so every escaped local gets a fresh value after every later abstract call,
-even one without arguments; a string keeps its length. A checked function that can write
+even one without arguments; a string keeps its length. A caller can have handed out such a
+pointer too, so array parameters, `mut` parameters, interface values and reference targets
+also get fresh values after every abstract call, keeping array lengths. A checked function
+that can write
 memory it shares with its caller, by passing it to such a call, has the same effects on its
 caller's arguments. One that lets an argument escape, or calls code that is not seen, makes
 the caller's arguments escape or refreshes the caller's escaped locals.

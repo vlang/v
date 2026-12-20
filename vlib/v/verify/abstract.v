@@ -769,6 +769,28 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 		}
 	}
 	if changed.len > 0 || receives_opaque { g.current_writes_shared = true }
+	// A caller can have handed out a pointer into memory that a parameter
+	// shares with it before this function ran, so unseen code can write
+	// parameter arrays, `mut` parameters, interfaces and reference targets
+	// even without receiving them.
+	for binding_name, binding in state.bindings {
+		exposed := if binding.value.typ == .reference {
+			binding.value.target
+		} else if binding_name in g.entry_bindings && (binding.value.typ == .array
+			|| binding.is_mut || binding.value.interface_name != ''
+			|| binding.value.record_name in g.interfaces) {
+			binding_name
+		} else {
+			''
+		}
+		if exposed == '' || exposed !in state.bindings || exposed in changed { continue }
+		g.check_local_effect(node)!
+		changed << exposed
+		target := state.bindings[exposed].value
+		if target.typ in [.array, .text] && target.fixed_length < 0 {
+			keep[exposed] = !g.escaped_header(exposed)
+		}
+	}
 	mut done := map[string]bool{}
 	for variable in changed {
 		if done[variable] { continue }
