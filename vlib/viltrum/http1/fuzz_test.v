@@ -14,14 +14,21 @@ const pieces = ['\r\n', '\r', '\n', ':', ': ', ' ', '\t', 'a', 'X', 'c', 'T', 'e
 
 const request_line_prefix = 'GET / HTTP/1.1\r\n'
 
+// The scan fixtures use small positive bounds. Draw directly from the same
+// generator as rand.intn without forwarding a second result on every byte.
+@[inline]
+fn scan_draw(bound int) int {
+	return int(rand.u32n(u32(bound)) or { panic(err) })
+}
+
 fn noise_head(mut b []u8, r int) {
 	b.trim(request_line_prefix.len)
-	n := rand.intn(24) or { 0 }
+	n := scan_draw(24)
 	for _ in 0 .. n {
-		if rand.intn(8) or { 0 } == 0 {
-			b << u8(rand.intn(256) or { 0 })
+		if scan_draw(8) == 0 {
+			b << u8(scan_draw(256))
 		} else {
-			append_str(mut b, pieces[rand.intn(pieces.len) or { 0 }])
+			append_str(mut b, pieces[scan_draw(pieces.len)])
 		}
 	}
 	if r % 2 == 0 {
@@ -302,12 +309,12 @@ fn test_request_line_and_line_end_match_the_byte_scans() {
 			append_int(mut b, r)
 			append_str(mut b, ' HTTP/1.1')
 		}
-		n := rand.intn(12) or { 0 }
+		n := scan_draw(12)
 		for _ in 0 .. n {
-			if rand.intn(10) or { 0 } == 0 {
-				b << u8(rand.intn(256) or { 0 })
+			if scan_draw(10) == 0 {
+				b << u8(scan_draw(256))
 			} else {
-				append_str(mut b, line_pieces[rand.intn(line_pieces.len) or { 0 }])
+				append_str(mut b, line_pieces[scan_draw(line_pieces.len)])
 			}
 		}
 		if r % 2 == 0 {
@@ -332,9 +339,9 @@ fn test_valid_value_matches_the_byte_scan() {
 	mut b := []u8{cap: 40}
 	for r in 0 .. 100_000 {
 		b.clear()
-		n := rand.intn(40) or { 0 }
+		n := scan_draw(40)
 		for _ in 0 .. n {
-			b << u8(32 + rand.intn(95) or { 0 })
+			b << u8(32 + scan_draw(95))
 		}
 		if b.len > 0 && r % 2 == 0 {
 			b[rand.intn(b.len) or { 0 }] = special[r % special.len]
