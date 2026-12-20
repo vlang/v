@@ -112,7 +112,11 @@ fn rebundle(fake_vroot string, name string) ! {
 // It returns the checkout, the home directory, the built tool, and a PATH
 // holding only the stand-ins.
 fn vup_report_fixture() !(string, string, string, string) {
-	mut root := os.join_path(os.vtmp_dir(), 'vup_report_${os.getpid()}')
+	return vup_report_fixture_at(os.join_path(os.vtmp_dir(), 'vup_report_${os.getpid()}'))
+}
+
+fn vup_report_fixture_at(path string) !(string, string, string, string) {
+	mut root := path
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	// Match the checkout's physical path when macOS exposes /tmp through /private/tmp.
@@ -394,48 +398,73 @@ fn test_vup_wipes_default_cache_from_relative_vmodules() ! {
 	}
 }
 
+struct VupCacheFailureCase {
+	command []string
+	cache   string
+}
+
+fn vup_cache_failure_case(path string, cleanup string, operation string, option string) !VupCacheFailureCase {
+	root, home, tool, bin_dir := vup_report_fixture_at(path)!
+	locked := os.join_path(root, 'cache', 'locked')
+	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
+		'if [ "\$1" = "wipe-cache" ]; then exec ' + os.quoted_path(cleanup) + ' wipe-cache; fi\n' +
+		'echo "V 0.5.2 abcdef0"\nexit 0\n')!
+	cache := if operation == 'remove' {
+		os.mkdir_all(locked)!
+		os.write_file(os.join_path(locked, 'object.o'), 'cached object')!
+		os.chmod(locked, 0o500)!
+		os.dir(locked)
+	} else {
+		blocker := os.join_path(root, 'not_a_directory')
+		os.write_file(blocker, 'a file cannot contain a cache directory')!
+		os.join_path(blocker, 'cache')
+	}
+	command := ['env', 'PATH=${bin_dir}', 'HOME=${home}',
+		'XDG_CACHE_HOME=' + os.join_path(home, '.cache'), 'VEXE=' + os.join_path(root, 'v'),
+		'VCACHE=${cache}', 'VTMP=' + os.join_path(root, 'tmp'),
+		'V3CACHE=' + os.join_path(root, 'v3cache'), 'VTOOLS_CACHE_DIR=' + os.join_path(root, 'tools'),
+		tool, option]
+	return VupCacheFailureCase{command, cache}
+}
+
 fn test_vup_reports_real_cache_filesystem_failures() ! {
 	$if windows {
 		return
 	}
-	root, home, tool, bin_dir := vup_report_fixture()!
-	locked := os.join_path(root, 'cache', 'locked')
-	defer {
-		os.chmod(locked, 0o700) or {}
-		os.rmdir_all(root) or {}
-	}
 	wipe_tool := vup_test_tool('vwipe-cache')!
+	options := ['-prod', '-skip_current']
+	defer {
+		for option in options {
+			path := os.join_path(vup_test_tools_dir, 'failure_${option}')
+			os.chmod(os.join_path(path, 'cache', 'locked'), 0o700) or {}
+			os.rmdir_all(path) or {}
+		}
+	}
 	// Exercise both the compiler's built-in command and the standalone tool.
 	for cleanup in [vexe, wipe_tool] {
-		write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
-			'if [ "\$1" = "wipe-cache" ]; then exec ' + os.quoted_path(cleanup) + ' wipe-cache; fi\n' +
-			'echo "V 0.5.2 abcdef0"\nexit 0\n')!
 		for operation in ['remove', 'create'] {
 			if operation == 'remove' && os.getuid() == 0 { continue }
-			cache := if operation == 'remove' {
-				os.mkdir_all(locked)!
-				os.write_file(os.join_path(locked, 'object.o'), 'cached object')!
-				os.chmod(locked, 0o500)!
-				os.dir(locked)
-			} else {
-				blocker := os.join_path(root, 'not_a_directory')
-				os.write_file(blocker, 'a file cannot contain a cache directory')!
-				os.join_path(blocker, 'cache')
+			// Each update mode needs its own checkout, log and cache directories.
+			mut cases := []VupCacheFailureCase{}
+			for option in options {
+				path := os.join_path(vup_test_tools_dir, 'failure_${option}')
+				cases << vup_cache_failure_case(path, cleanup, operation, option)!
 			}
-			for options in [['-prod'], ['-skip_current']] {
-				result := os.exec(['env', 'PATH=${bin_dir}', 'HOME=${home}',
-					'XDG_CACHE_HOME=' + os.join_path(home, '.cache'),
-					'VEXE=' + os.join_path(root, 'v'), 'VCACHE=${cache}',
-					'VTMP=' + os.join_path(root, 'tmp'), 'V3CACHE=' + os.join_path(root, 'v3cache'),
-					'VTOOLS_CACHE_DIR=' + os.join_path(root, 'tools'), tool, ...options])
+			mut workers := []thread os.Result{}
+			for c in cases {
+				workers << spawn os.exec(c.command)
+			}
+			for i, result in workers.wait() {
+				cache := cases[i].cache
 				assert result.exit_code != 0, result.output
 				assert result.output.contains('could not ${operation} V cache folder ${cache}:'), result.output
 				assert result.output.contains('v up: wiping caches failed'), result.output
 				assert !result.output.contains('V cache folder ${cache} was wiped.'), result.output
-			}
-			if operation == 'remove' {
-				assert os.read_file(os.join_path(locked, 'object.o'))! == 'cached object'
-				os.chmod(locked, 0o700)!
+				if operation == 'remove' {
+					locked := os.join_path(cache, 'locked')
+					os.chmod(locked, 0o700)!
+					assert os.read_file(os.join_path(locked, 'object.o'))! == 'cached object'
+				}
 			}
 		}
 	}
