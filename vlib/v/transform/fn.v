@@ -18056,6 +18056,12 @@ fn (t &Transformer) get_call_return_type(id NodeId, node Node) u32 {
 			&& t.is_flag_enum_type(t.node_or_lvalue_type(t.first_child(fn_node))) {
 			return flat.source_type_bool
 		}
+		// `Enum.zero()` returns the enum itself; without this the interpolation
+		// of an imported enum's zero() lost its type and printed a plain int.
+		if is_selector(fn_node) && fn_node.value == 'zero' && fn_node.children_count > 0 {
+			base_type := t.node_or_lvalue_type(t.first_child(fn_node))
+			if t.is_flag_enum_type(base_type) { return base_type }
+		}
 		if fn_node.kind == .ident {
 			local_type := t.var_type(fn_node.value)
 

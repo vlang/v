@@ -15,6 +15,16 @@ fn test_flag_enum_zero_through_module_prefix() {
 	assert perms.Perm.parse('none').str() == 'Perm{}'
 }
 
+// https://github.com/vlang/v/issues/35174
+// The interpolation of an imported flag enum's zero() must keep the enum type
+// instead of printing a plain int.
+fn test_flag_enum_zero_interpolation_through_module_prefix() {
+	assert '${perms.Perm.zero()}' == 'Perm{}'
+	stored := '${perms.Perm.zero()}'
+	assert stored == 'Perm{}'
+	assert ['${perms.Perm.zero()}'] == ['Perm{}']
+}
+
 fn test_flag_enum_zero_with_local_same_named_enum() {
 	assert perms.Perm.zero().str() == 'Perm{}'
 	assert (perms.Perm.zero() | perms.Perm.read).str() == 'Perm{.read}'
