@@ -137,7 +137,7 @@ fn test_get_u32_reads_big_endian_patterns() {
 struct RfcVector {
 	id     string
 	hex    string
-	fields []string
+	fields []ExpectedField
 	size   int
 }
 
@@ -154,16 +154,6 @@ fn field_parts(out []u8, f HField) (string, string) {
 	name := field_text(out[f.name_off..f.name_off + f.name_len])
 	value := field_text(out[f.value_off..f.value_off + f.value_len])
 	return name, value
-}
-
-// list renders a decoded block as 'name: value' strings.
-fn list(out []u8, fs Fields) []string {
-	mut r := []string{cap: fs.n}
-	for k in 0 .. fs.n {
-		name, value := field_parts(out, fs.f[k])
-		r << '${name}: ${value}'
-	}
-	return r
 }
 
 // huffman is the Huffman coding of s, for building test blocks.
@@ -239,7 +229,7 @@ fn check_decode(mut d Decoder, prefix string) {
 		}
 		out.clear()
 		assert d.decode(hex.decode(v.hex) or { panic(err) }, mut out, mut fs, 1 << 20) == hpack_ok, v.id
-		assert list(out, fs) == v.fields, v.id
+		assert fields_match(out, fs, ...v.fields), v.id
 		assert d.t.size == v.size, v.id
 	}
 }
@@ -267,11 +257,7 @@ fn check_encode(mut e Encoder, prefix string, idx Index) {
 		out.clear()
 		e.begin(mut out)
 		for f in v.fields {
-			k := f.index(': ') or { panic(f) }
-			// The separator bounds both views. The encoder copies any fields it keeps.
-			name := f.substr_unsafe(0, k)
-			value := f.substr_unsafe(k + 2, f.len)
-			e.field(mut out, name, value, idx)
+			e.field(mut out, f.name, f.value, idx)
 		}
 		assert out.hex() == v.hex, v.id
 		assert e.t.size == v.size, v.id
@@ -602,115 +588,150 @@ fn test_mutation_fuzz() {
 	}
 }
 
+// The plain and Huffman-coded examples share the same decoded fields.
+const rfc_request_1 = [
+	ExpectedField{':method', 'GET'},
+	ExpectedField{':scheme', 'http'},
+	ExpectedField{':path', '/'},
+	ExpectedField{':authority', 'www.example.com'},
+]
+
+const rfc_request_2 = [
+	ExpectedField{':method', 'GET'},
+	ExpectedField{':scheme', 'http'},
+	ExpectedField{':path', '/'},
+	ExpectedField{':authority', 'www.example.com'},
+	ExpectedField{'cache-control', 'no-cache'},
+]
+
+const rfc_request_3 = [
+	ExpectedField{':method', 'GET'},
+	ExpectedField{':scheme', 'https'},
+	ExpectedField{':path', '/index.html'},
+	ExpectedField{':authority', 'www.example.com'},
+	ExpectedField{'custom-key', 'custom-value'},
+]
+
+const rfc_response_1 = [
+	ExpectedField{':status', '302'},
+	ExpectedField{'cache-control', 'private'},
+	ExpectedField{'date', 'Mon, 21 Oct 2013 20:13:21 GMT'},
+	ExpectedField{'location', 'https://www.example.com'},
+]
+
+const rfc_response_2 = [
+	ExpectedField{':status', '307'},
+	ExpectedField{'cache-control', 'private'},
+	ExpectedField{'date', 'Mon, 21 Oct 2013 20:13:21 GMT'},
+	ExpectedField{'location', 'https://www.example.com'},
+]
+
+const rfc_response_3 = [
+	ExpectedField{':status', '200'},
+	ExpectedField{'cache-control', 'private'},
+	ExpectedField{'date', 'Mon, 21 Oct 2013 20:13:22 GMT'},
+	ExpectedField{'location', 'https://www.example.com'},
+	ExpectedField{'content-encoding', 'gzip'},
+	ExpectedField{'set-cookie', 'foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1'},
+]
+
 // RFC 7541 Appendix C, copied from the RFC: each block, the list it decodes to, and
 // the dynamic table size after it (0 where it is empty).
 const rfc_vectors = [
 	RfcVector{
 		id:     'C.2.1'
 		hex:    '400a637573746f6d2d6b65790d637573746f6d2d686561646572'
-		fields: ['custom-key: custom-header']
+		fields: [ExpectedField{'custom-key', 'custom-header'}]
 		size:   55
 	},
 	RfcVector{
 		id:     'C.2.2'
 		hex:    '040c2f73616d706c652f70617468'
-		fields: [':path: /sample/path']
+		fields: [ExpectedField{':path', '/sample/path'}]
 		size:   0
 	},
 	RfcVector{
 		id:     'C.2.3'
 		hex:    '100870617373776f726406736563726574'
-		fields: ['password: secret']
+		fields: [ExpectedField{'password', 'secret'}]
 		size:   0
 	},
 	RfcVector{
 		id:     'C.2.4'
 		hex:    '82'
-		fields: [':method: GET']
+		fields: [ExpectedField{':method', 'GET'}]
 		size:   0
 	},
 	RfcVector{
 		id:     'C.3.1'
 		hex:    '828684410f7777772e6578616d706c652e636f6d'
-		fields: [':method: GET', ':scheme: http', ':path: /', ':authority: www.example.com']
+		fields: rfc_request_1
 		size:   57
 	},
 	RfcVector{
 		id:     'C.3.2'
 		hex:    '828684be58086e6f2d6361636865'
-		fields: [':method: GET', ':scheme: http', ':path: /', ':authority: www.example.com',
-			'cache-control: no-cache']
+		fields: rfc_request_2
 		size:   110
 	},
 	RfcVector{
 		id:     'C.3.3'
 		hex:    '828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565'
-		fields: [':method: GET', ':scheme: https', ':path: /index.html', ':authority: www.example.com',
-			'custom-key: custom-value']
+		fields: rfc_request_3
 		size:   164
 	},
 	RfcVector{
 		id:     'C.4.1'
 		hex:    '828684418cf1e3c2e5f23a6ba0ab90f4ff'
-		fields: [':method: GET', ':scheme: http', ':path: /', ':authority: www.example.com']
+		fields: rfc_request_1
 		size:   57
 	},
 	RfcVector{
 		id:     'C.4.2'
 		hex:    '828684be5886a8eb10649cbf'
-		fields: [':method: GET', ':scheme: http', ':path: /', ':authority: www.example.com',
-			'cache-control: no-cache']
+		fields: rfc_request_2
 		size:   110
 	},
 	RfcVector{
 		id:     'C.4.3'
 		hex:    '828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf'
-		fields: [':method: GET', ':scheme: https', ':path: /index.html', ':authority: www.example.com',
-			'custom-key: custom-value']
+		fields: rfc_request_3
 		size:   164
 	},
 	RfcVector{
 		id:     'C.5.1'
 		hex:    '4803333032580770726976617465611d4d6f6e2c203231204f637420323031332032303a31333a323120474d546e1768747470733a2f2f7777772e6578616d706c652e636f6d'
-		fields: [':status: 302', 'cache-control: private', 'date: Mon, 21 Oct 2013 20:13:21 GMT',
-			'location: https://www.example.com']
+		fields: rfc_response_1
 		size:   222
 	},
 	RfcVector{
 		id:     'C.5.2'
 		hex:    '4803333037c1c0bf'
-		fields: [':status: 307', 'cache-control: private', 'date: Mon, 21 Oct 2013 20:13:21 GMT',
-			'location: https://www.example.com']
+		fields: rfc_response_2
 		size:   222
 	},
 	RfcVector{
 		id:     'C.5.3'
 		hex:    '88c1611d4d6f6e2c203231204f637420323031332032303a31333a323220474d54c05a04677a69707738666f6f3d4153444a4b48514b425a584f5157454f50495541585157454f49553b206d61782d6167653d333630303b2076657273696f6e3d31'
-		fields: [':status: 200', 'cache-control: private', 'date: Mon, 21 Oct 2013 20:13:22 GMT',
-			'location: https://www.example.com', 'content-encoding: gzip',
-			'set-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1']
+		fields: rfc_response_3
 		size:   215
 	},
 	RfcVector{
 		id:     'C.6.1'
 		hex:    '488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3'
-		fields: [':status: 302', 'cache-control: private', 'date: Mon, 21 Oct 2013 20:13:21 GMT',
-			'location: https://www.example.com']
+		fields: rfc_response_1
 		size:   222
 	},
 	RfcVector{
 		id:     'C.6.2'
 		hex:    '4883640effc1c0bf'
-		fields: [':status: 307', 'cache-control: private', 'date: Mon, 21 Oct 2013 20:13:21 GMT',
-			'location: https://www.example.com']
+		fields: rfc_response_2
 		size:   222
 	},
 	RfcVector{
 		id:     'C.6.3'
 		hex:    '88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007'
-		fields: [':status: 200', 'cache-control: private', 'date: Mon, 21 Oct 2013 20:13:22 GMT',
-			'location: https://www.example.com', 'content-encoding: gzip',
-			'set-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1']
+		fields: rfc_response_3
 		size:   215
 	},
 ]
