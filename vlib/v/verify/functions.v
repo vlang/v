@@ -135,6 +135,7 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 					return g.failure(child, 'unsupported function contract')
 				}
 				match child.value {
+					'modifies', 'decreases' {}
 					'requires' { requires << child_id }
 					'ensures' { ensures << child_id }
 					else { return g.failure(child, 'unknown function contract `${child.value}`') }

@@ -185,3 +185,12 @@ fn main() {}
 The same rule covers generics, unnamed multiple returns and pointer parameters. Move the
 contract to a free function with value parameters if a proof matters more than
 the receiver.
+
+## Explicit measures and write restrictions
+
+Use `decreases n` to select the integer parameter for a recursive proof.
+In an `ensures` clause, `old(x)` can refer to an immutable input.
+For a simple mutable method, `modifies self.len` allows a direct write to
+`self.len` and rejects a direct write to another field such as `self.cap`.
+A void method can follow the frame with `ensures self.len >= old(self.len)` to check
+the final scalar field against its entry value.
