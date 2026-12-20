@@ -239,8 +239,20 @@ fn (g &Generator) check_array_result_sharing(node &flat.Node, argument_ids []fla
 // fresh values, but direct writes to a mutable escaped local would not, so
 // such locals rule the call out.
 fn (mut g Generator) share_result(node &flat.Node, result Value, state State) ! {
+	// Elements of an unmodeled type, as in `[]string`, read as fresh values,
+	// and the length is a copy, so sharing their buffer changes no proof.
+	if result.typ == .array && result.element_type == .opaque {
+		if result.term != '' { g.escaped_terms[result.term] = true }
+		return
+	}
+	// A `mut` parameter names the caller's memory, which the callee can reach.
+	mut parameters := map[string]bool{}
+	for parameter in g.functions[g.function_name].parameters {
+		if parameter.is_mut { parameters[parameter.name] = true }
+	}
 	for name, binding in state.bindings {
-		if g.escaped[name] && binding.is_mut && binding.value.typ in [.array, .record] {
+		if (g.escaped[name] || parameters[name]) && binding.is_mut
+			&& binding.value.typ in [.array, .record] {
 			return g.failure(node, 'an array or string result can share storage with the mutable escaped `${name}`')
 		}
 	}
@@ -395,7 +407,8 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	if wanted && results.len < 2 {
 		return g.failure(node, 'call to `${name}` does not return several results')
 	}
-	shared_result := results.any(it.starts_with('[]') || it == 'string')
+	// `?[]int` and `!string` payloads share storage like plain results.
+	shared_result := results.any(it.trim_left('?!').starts_with('[]') || it.trim_left('?!') == 'string')
 	if shared_result {
 		g.check_array_result_sharing(node, matched.map(it.id), state)!
 	}
@@ -414,6 +427,8 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	g.receiver_carries_pointers = false
 	mut writes_references := false
 	mut changed_fields := []ChangedField{}
+	// Locals that later unseen calls can write, once this call has run.
+	mut escape_after := []string{}
 	// Explicit type arguments, as in `max[int](x, 1000)`, decide `T`.
 	explicit := node.kind == .call && node.children_count > 0
 		&& g.a.child_node(node, 0).kind == .index
@@ -499,6 +514,9 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					}
 					g.check_local_effect(node)!
 					changed << argument.value
+					// The callee can keep a pointer into a `mut` argument, such as
+					// `&b[0]`, and a later unseen call can write through it.
+					escape_after << argument.value
 					if g.carries_pointers(binding.value) { receives_opaque = true }
 					continue
 				}
@@ -542,6 +560,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 				return g.failure(argument, 'a mut argument of an abstract call must be a local variable')
 			}
 			g.check_local_effect(node)!
+			escape_after << root
 			changed_fields << ChangedField{
 				root:   root
 				key:    key
@@ -624,6 +643,9 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	g.unseen_builtin = saved_builtin
 	for field in changed_fields {
 		g.havoc_field(field, mut state)
+	}
+	for local in escape_after {
+		g.escaped[local] = true
 	}
 	return result
 }

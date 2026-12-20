@@ -106,6 +106,9 @@ struct Value {
 	// An opaque value declared as a pointer, such as `&u8` or `voidptr`. Its
 	// comparisons and arithmetic run no code.
 	pointer bool
+	// The declared type of a function-typed parameter, as `fn (int) bool`,
+	// through which calls are abstract calls.
+	fn_type string
 	// The builtin scalar type a `&T` pointer points to, such as `u8` for
 	// `s.str`; empty for other pointers.
 	pointee string
