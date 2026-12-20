@@ -6979,11 +6979,12 @@ fn (mut g FlatGen) result_error_from_expr_string(id flat.NodeId) ?string {
 		return err
 	}
 	expr_type := g.usable_expr_type(id)
-	mut expr_value_type := expr_type
-	if expr_type is types.OptionType {
-		expr_value_type = expr_type.base_type
+	expr_value_type := if expr_type is types.OptionType {
+		expr_type.base_type
 	} else if expr_type is types.ResultType {
-		expr_value_type = expr_type.base_type
+		expr_type.base_type
+	} else {
+		expr_type
 	}
 	if g.is_ierror_type_name(expr_value_type.source_type_id()) {
 		return g.expr_to_string_with_expected_type(id, g.tc.parse_type(flat.source_type_id('IError'))).trim_space()
