@@ -41,7 +41,11 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		right.fixed_length
 	}
 	if count < 0 || count > max_text_parts {
-		return g.failure(node, 'string comparison needs one known length of at most 256 bytes')
+		// Without a known length the bytes are not compared: equal strings
+		// have equal lengths, and otherwise the result is unknown.
+		bytes := g.fresh_scalar(g.source_text(node), .boolean)
+		equal := '(and (= ${left.length} ${right.length}) ${bytes.term})'
+		return g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
 	}
 	mut equal := '(= ${left.length} ${right.length})'
 	for i in 0 .. count {
