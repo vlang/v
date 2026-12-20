@@ -201,15 +201,12 @@ fn test_brotli_and_web_imports_retain_the_module_cache() ! {
 	root := os.join_path(os.vtmp_dir(), 'brotli_web_cache_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	// Start with a cold Brotli build. The web programs can then reuse its dependencies
-	// while each still has to cache its own imported module.
 	cache := os.join_path(root, 'cache')
 	environment := {
 		'VFLAGS':         ''
 		'V3CACHE':        cache
 		'V3_CACHE_TRACE': '1'
 	}
-	check_brotli_unpoison_helper_cache(root, compiler, environment)!
 	for module_name, type_name in {
 		'net.http':      'http.Request'
 		'net.websocket': 'websocket.Client'
@@ -219,7 +216,24 @@ fn test_brotli_and_web_imports_retain_the_module_cache() ! {
 		source := os.join_path(root, '${name}.v')
 		program := os.join_path(root, name)
 		module_object_prefix := type_name.all_before('.') + '_'
-		os.write_file(source, 'import ${module_name}\nfn main() { println(sizeof(${type_name}) > 0) }\n')!
+		// net.http already depends on Brotli. Link the unpoison helper in both builds
+		// and exercise it when the optional runtime libraries are installed.
+		program_source := if module_name == 'net.http' {
+			'import ${module_name}
+import compress.brotli
+
+fn main() {
+	if brotli.is_available() {
+		encoded := brotli.compress([]u8{}, brotli.CompressParams{})!
+		assert brotli.decompress(encoded, brotli.DecompressParams{})!.len == 0
+	}
+	println(sizeof(${type_name}) > 0)
+}
+'
+		} else {
+			'import ${module_name}\nfn main() { println(sizeof(${type_name}) > 0) }\n'
+		}
+		os.write_file(source, program_source)!
 		mut cached_objects := []string{}
 		for build in 0 .. 2 {
 			result := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-o', program, source], @VEXEROOT, environment)
@@ -228,6 +242,9 @@ fn test_brotli_and_web_imports_retain_the_module_cache() ! {
 			objects := module_cache_test_objects(cache)
 			if build == 0 {
 				assert objects.any(os.file_name(it).starts_with(module_object_prefix)), '${module_name}: no object for the imported module was cached: ${result.output}'
+				if module_name == 'net.http' {
+					assert objects.any(os.file_name(it).starts_with('brotli_')), 'Brotli module was not cached: ${result.output}'
+				}
 				cached_objects = objects.clone()
 			} else {
 				assert objects == cached_objects, '${module_name}: cached module objects changed: ${result.output}'
@@ -235,31 +252,6 @@ fn test_brotli_and_web_imports_retain_the_module_cache() ! {
 			run := cmdexec.run(program, [])
 			assert run.exit_code == 0, run.output
 			assert run.output == 'true\n', run.output
-		}
-	}
-}
-
-fn check_brotli_unpoison_helper_cache(root string, compiler string, environment map[string]string) ! {
-	source := os.join_path(root, 'main.v')
-	program := os.join_path(root, 'main')
-	cache := environment['V3CACHE']
-	program_source := 'import compress.brotli\n' +
-		'fn main() {\n' +
-		'\tencoded := brotli.compress([]u8{}, brotli.CompressParams{}) or { panic(err) }\n' +
-		'\t_ := brotli.decompress(encoded, brotli.DecompressParams{}) or { panic(err) }\n' +
-		'}\n'
-	os.write_file(source, program_source)!
-	mut cached_objects := []string{}
-	for build in 0 .. 2 {
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-o', program, source], @VEXEROOT, environment)
-		assert result.exit_code == 0, result.output
-		assert !result.output.contains('module cache fallback'), result.output
-		objects := module_cache_test_objects(cache)
-		assert objects.len > 0, '${build}: no module objects were cached: ${result.output}'
-		if build == 0 {
-			cached_objects = objects.clone()
-		} else {
-			assert objects == cached_objects, 'cached module objects changed: ${result.output}'
 		}
 	}
 }
