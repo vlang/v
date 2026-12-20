@@ -850,13 +850,15 @@ fn test_held_output_is_bounded() {
 	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 	}, 0)
-	mut c := open(mut w, closed_stream_window)
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, closed_stream_window)
 	mut cl := Client{}
 	for i in 0 .. 4 {
 		cl.append_repeated_get(mut c.rbuf, i, '/big')
 	}
 	process_pending(mut w, mut c)
-	r := cl.response_summaries(parse(take(mut w, mut c)))
+	batch.read(mut w, mut c)
+	r := cl.response_summaries(batch.frames)
 	// h2_max_held: the first body waits on the closed window, the rest are refused
 	assert r[1].status == '200'
 	for id in [u32(3), 5, 7]! {
@@ -932,7 +934,8 @@ fn test_one_read_is_answered_a_batch_at_a_time() {
 	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 	}, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	feed_window_update(mut w, mut c, 0, 0x7fff0000)
 	take(mut w, mut c)
@@ -942,13 +945,16 @@ fn test_one_read_is_answered_a_batch_at_a_time() {
 	w.process(mut c)
 	assert c.rbuf.len > 0, 'the rest of the read waits'
 	assert c.wbuf.cap <= shrink_wbuf_above
-	mut out := []u8{}
+	batch.data.clear()
+	// Reserve the eight bodies plus one frame of room for headers.
+	batch.data.ensure_cap(8 * big_body.len + http2.default_frame_size)
 	for c.rbuf.len > 0 {
-		take_into(mut w, mut c, mut out)
+		take_into(mut w, mut c, mut batch.data)
 		w.process(mut c)
 	}
-	take_into(mut w, mut c, mut out)
-	r := cl.response_summaries(parse(out))
+	take_into(mut w, mut c, mut batch.data)
+	batch.parse_frames()
+	r := cl.response_summaries(batch.frames)
 	for i in 0 .. 8 {
 		assert r[u32(2 * i + 1)].status == '200'
 	}
@@ -997,12 +1003,12 @@ fn test_unsendable_status() {
 
 fn test_flow_control_holds_and_releases() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, small_stream_window)
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, small_stream_window)
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/big')
 	mut r := map[u32]Response{}
 	r[1] = Response{ body: []u8{cap: big_body.len} }
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	cl.collect_responses(batch.frames, mut r)
 	assert r[1].status == '200' && r[1].body.len == 1000 && !r[1].ended
@@ -1061,19 +1067,19 @@ fn test_grpc_call() {
 // control held the body back.
 fn test_trailers_follow_the_body() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, small_stream_window)
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, small_stream_window)
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/tr')
-	mut fs := parse(take(mut w, mut c))
-	assert fs.map(it.typ) == [http2.frame_headers, http2.frame_data, http2.frame_headers]
-	assert fs.map(it.flags & http2.flag_end_stream) == [u8(0), 0, http2.flag_end_stream]
-	mut r := cl.responses(fs)
+	batch.read(mut w, mut c)
+	assert batch.frames.map(it.typ) == [http2.frame_headers, http2.frame_data, http2.frame_headers]
+	assert batch.frames.map(it.flags & http2.flag_end_stream) == [u8(0), 0, http2.flag_end_stream]
+	mut r := cl.responses(batch.frames)
 	assert r[1].body_text() == 'body' && r[1].ended
 	assert r[1].headers['grpc-status'] == '0' && r[1].headers['grpc-message'] == 'ok'
 	// held back: the trailers wait for the last DATA
 	cl.feed_get(mut w, mut c, 3, '/bigtr')
 	r[3] = Response{ body: []u8{cap: big_body.len} }
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	cl.collect_responses(batch.frames, mut r)
 	assert r[3].body.len == 1000 && !r[3].ended && 'grpc-status' !in r[3].headers
@@ -1089,12 +1095,13 @@ fn test_trailers_follow_the_body() {
 	assert c.h2.open == 0 && c.h2.sending == 0
 	// the next response on the stream's slot carries none
 	cl.feed_get(mut w, mut c, 5, '/big')
-	mut all := take(mut w, mut c)
+	batch.data.clear()
+	take_into(mut w, mut c, mut batch.data)
 	feed_window_update(mut w, mut c, 5, 200000)
-	take_into(mut w, mut c, mut all)
-	fs = parse(all)
-	assert cl.response_summaries(fs)[5].ended
-	assert fs.filter(it.stream == 5 && it.typ == http2.frame_headers).len == 1
+	take_into(mut w, mut c, mut batch.data)
+	batch.parse_frames()
+	assert cl.response_summaries(batch.frames)[5].ended
+	assert batch.frames.filter(it.stream == 5 && it.typ == http2.frame_headers).len == 1
 }
 
 fn test_file_answer_streams() {
@@ -1104,14 +1111,14 @@ fn test_file_answer_streams() {
 		os.rm(h2_file_path) or {}
 	}
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	append_window_update(mut c.rbuf, 0, 1 << 20)
 	cl.append_get(mut c.rbuf, 1, '/file')
 	process_pending(mut w, mut c)
 	mut r := map[u32]Response{}
 	r[1] = Response{ body: []u8{cap: data.len} }
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	cl.collect_responses(batch.frames, mut r)
 	assert r[1].headers['content-length'] == '150000' && !r[1].ended
@@ -1193,14 +1200,16 @@ fn test_stream_limit() {
 			max_body_bytes: (h2_max_streams + 1) * 65535 // room for every body at once
 		}
 	}, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	for i in 0 .. h2_max_streams + 1 {
 		// bodies that never come keep the streams open
 		cl.append_repeated_echo(mut c.rbuf, i, '')
 	}
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
 	assert r.len == 1 && r[u32(2 * h2_max_streams + 1)].reset == http2.err_refused_stream
 	assert c.h2.open == h2_max_streams
 	// a reset frees one
@@ -1374,7 +1383,8 @@ fn test_deferred_stream_reset() {
 // timer (or fetch) it started is still out, and counts until it is due.
 fn test_reset_streams_keep_counting_until_due() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{ frames: []Frame{cap: 150 - h2_max_streams} }
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	// 150 cancels and refusals in all: under h2_cancels, so the connection stays
 	for k in 0 .. 150 {
@@ -1387,7 +1397,6 @@ fn test_reset_streams_keep_counting_until_due() {
 	assert c.h2.orphans == h2_max_streams
 	assert w.timers.a.len == h2_max_streams
 	// the streams past the limit were refused
-	mut batch := FrameBatch{ frames: []Frame{cap: 150 - h2_max_streams} }
 	batch.read(mut w, mut c)
 	mut refused := 0
 	for f in batch.frames {
@@ -1802,7 +1811,8 @@ fn test_h2_slow_stream_is_reset() {
 		send_date:   false
 		max_pending: 1000
 	}, 0)
-	mut c := open(mut w, closed_stream_window)
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, closed_stream_window)
 	mut cl := Client{}
 	closed := h2_counts.closed
 	cl.append_get(mut c.rbuf, 1, '/sub')
@@ -1815,13 +1825,14 @@ fn test_h2_slow_stream_is_reset() {
 	mut conns := [c]
 	big := []u8{len: 1500}
 	mut touched := []&Conn{}
-	mut out := []u8{}
+	batch.data.clear()
 	for _ in 0 .. 3 {
 		w.deliver(http1.stream_post('news', http1.StreamId{}, http1.StreamId{}, big.data, big.len), mut
 			conns, mut touched)
-		flow_into(mut w, mut c, mut out)
+		flow_into(mut w, mut c, mut batch.data)
 	}
-	r := cl.responses(parse(out))
+	batch.parse_frames()
+	r := cl.responses(batch.frames)
 	assert r[3].reset == http2.err_cancel && r[3].body.len == 0
 	assert r[1].body.len == 4500 && r[5].body.len == 4500 && r[1].reset == 0xffffffff
 	assert c.h2.streaming == 2 && h2_counts.closed == closed + 1 && !c.close_after
@@ -1898,14 +1909,14 @@ fn test_h2_stream_allocates_nothing() {
 // cannot park 128 bodies of 64 KiB on one connection.
 fn test_bodies_at_once_are_bounded() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	fit := int(c.h2.budget / c.h2.stream_win) // 16 at the defaults
 	for i in 0 .. fit + 1 {
 		cl.append_repeated_echo(mut c.rbuf, i, '')
 	}
 	process_pending(mut w, mut c)
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	r := cl.responses(batch.frames)
 	assert r.len == 1 && r[u32(2 * fit + 1)].reset == http2.err_refused_stream
@@ -1926,7 +1937,8 @@ fn test_bodies_at_once_are_bounded() {
 // every one is served. DATA past the content-length resets the stream when it comes.
 fn test_small_bodies_at_once_are_served() {
 	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
-	mut c := open(mut w, [])
+	mut batch := FrameBatch{}
+	mut c := batch.open(mut w, [])
 	mut cl := Client{}
 	n := 100
 	payload := literal_bytes('ninebytes')
@@ -1937,7 +1949,6 @@ fn test_small_bodies_at_once_are_served() {
 		append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, u32(2 * i + 1), payload)
 	}
 	process_pending(mut w, mut c)
-	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
 	r := cl.responses(batch.frames, skip_headers: true)
 	assert r.len == n
