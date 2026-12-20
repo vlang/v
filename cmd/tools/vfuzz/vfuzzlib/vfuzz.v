@@ -426,6 +426,10 @@ fn cmd_run(args []string) int {
 	}
 	os.mkdir_all(out) or { return fail('cannot create `${out}`: ${err.msg()}') }
 	harness_exe := build_harness(harness, os.join_path(out, 'build'), vflags, san) or {
+		if san {
+			eprintln('vfuzz: --san needs a C toolchain with the address sanitizer runtime.')
+			eprintln('  on Windows, run vfuzz inside WSL, where gcc ships the ASan runtime')
+		}
 		return fail(err.msg())
 	}
 	if engine == .radamsa {
@@ -486,15 +490,31 @@ pub fn replay_corpus(harness string, corpus string, timeout_s int, vflags string
 }
 
 fn cmd_cover(args []string) int {
-	parsed := parse_args(args, ['timeout', 'vflags'], []) or { return fail(err.msg()) }
+	parsed := parse_args(args, ['timeout', 'vflags'], ['coverage']) or { return fail(err.msg()) }
 	if parsed.positionals.len < 2 {
-		return fail('usage: vfuzz cover <harness.v> <corpus-dir>')
+		return fail('usage: vfuzz cover <harness.v> <corpus-dir> [--coverage]')
 	}
 	harness := parsed.positionals[0]
 	corpus := parsed.positionals[1]
 	timeout_s := int_option(parsed, 'timeout', 10) or { return fail(err.msg()) }
 	vflags := parsed.values['vflags'] or { '' }
-	counts := replay_corpus(harness, corpus, timeout_s, vflags) or { return fail(err.msg()) }
+	with_coverage := parsed.flags['coverage']
+	if !os.is_dir(corpus) {
+		return fail('corpus folder not found: `${corpus}`')
+	}
+	cover_dir := os.join_path(default_out(harness), 'coverage')
+	mut exe := ''
+	if with_coverage {
+		exe = build_coverage_harness(harness, os.join_path(default_out(harness), 'build'), vflags,
+			cover_dir) or {
+			return fail(err.msg())
+		}
+	} else {
+		exe = build_harness(harness, os.join_path(default_out(harness), 'build'), vflags, false) or {
+			return fail(err.msg())
+		}
+	}
+	counts := replay_corpus_with_exe(exe, corpus, timeout_s) or { return fail(err.msg()) }
 	println('vfuzz cover: replayed ${counts.total} inputs from `${corpus}`')
 	println('  clean exits: ${counts.clean}')
 	println('  crashes:     ${counts.crashes}')
@@ -502,10 +522,71 @@ fn cmd_cover(args []string) int {
 	for input in counts.crash_inputs {
 		println('  crash: ${input}')
 	}
+	if with_coverage {
+		println('')
+		return report_coverage(cover_dir)
+	}
 	println('')
-	println('Note: these are replay counts only, not line coverage. cmd/tools/vcover')
-	println('reads coverage data from a `-coverage <dir>` build, which vfuzz does not')
-	println('create on its own; for line coverage, build the harness with')
-	println('`v -coverage <dir> ${harness}`, replay the corpus, then run `v cover <dir>`.')
+	println('Note: these are replay counts only, not line coverage. Pass --coverage to')
+	println('build the harness with `-coverage` and print the `v cover` report.')
 	return 0
+}
+
+// build_coverage_harness builds the harness with `-coverage`, so that running it
+// records which lines the corpus reaches.
+fn build_coverage_harness(harness string, build_dir string, vflags string, cover_dir string) !string {
+	os.mkdir_all(build_dir)!
+	os.mkdir_all(cover_dir)!
+	mut exe_name := 'coverage_harness'
+	$if windows {
+		exe_name += '.exe'
+	}
+	output_exe := os.join_path(build_dir, exe_name)
+	mut args := harness_build_args(v_executable(), harness, output_exe, vflags, false)!
+	args.insert(1, '-coverage')
+	args.insert(2, cover_dir)
+	res := os.exec(args)
+	if res.exit_code != 0 {
+		return error('cannot build `${harness}` with -coverage:\n${res.output}')
+	}
+	return output_exe
+}
+
+// report_coverage runs the vcover tool on the data the coverage build wrote.
+fn report_coverage(cover_dir string) int {
+	res := os.exec([v_executable(), 'cover', cover_dir])
+	if res.output != '' {
+		print(res.output)
+		if !res.output.ends_with('\n') {
+			println('')
+		}
+	}
+	return res.exit_code
+}
+
+// replay_corpus_with_exe runs every corpus input through an already built harness.
+fn replay_corpus_with_exe(exe string, corpus string, timeout_s int) !ReplayCounts {
+	files := corpus_files(corpus)!
+	mut clean := 0
+	mut crashes := 0
+	mut timeouts := 0
+	mut crash_inputs := []string{}
+	for file in files {
+		res := run_with_timeout([exe, file], timeout_s)
+		if res.timed_out {
+			timeouts++
+		} else if res.code != 0 {
+			crashes++
+			crash_inputs << file
+		} else {
+			clean++
+		}
+	}
+	return ReplayCounts{
+		total:        files.len
+		clean:        clean
+		crashes:      crashes
+		timeouts:     timeouts
+		crash_inputs: crash_inputs
+	}
 }
