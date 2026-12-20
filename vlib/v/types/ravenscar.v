@@ -7,11 +7,15 @@ fn (mut tc TypeChecker) check_isolated_spawn(id flat.NodeId, node flat.Node) {
 	if node.children_count != 1 { return }
 	call_id := tc.a.child(node, 0)
 	call := tc.a.node(call_id)
-	if call.kind != .call || call.children_count == 0 || tc.a.child_node(call, 0).kind != .ident {
+	if call.kind != .call || call.children_count == 0 || tc.a.child_node(call, 0).kind != .ident
+		|| tc.name_has_local_binding(tc.a.child_node(call, 0).value) {
 		tc.record_error_at(.call_arg_mismatch, 'ravenscar requires a direct worker function', id, node.pos)
 		return
 	}
-	info := tc.resolve_call_info(call_id, *call) or { return }
+	info := tc.resolve_call_info(call_id, *call) or {
+		tc.record_error_at(.call_arg_mismatch, 'ravenscar requires a resolved worker function', id, node.pos)
+		return
+	}
 	for i in 1 .. call.children_count {
 		arg := tc.call_arg_value(tc.a.child(call, i))
 		typ := unalias_type(tc.resolve_type(arg))

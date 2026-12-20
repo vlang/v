@@ -143,7 +143,8 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut constants := map[string]map[string]flat.NodeId{}
 	mut skipped := []SkippedFunction{}
 	mut attributes := map[int][]string{}
-	mut silver := map[string]bool{}
+	mut levels := map[string]string{}
+	mut covered := map[string]bool{}
 	mut unsupported_files := map[string]string{}
 	mut unsupported_modules := map[string]string{}
 	// Declarations inside a top-level `$if` are verified whichever branch the
@@ -187,8 +188,15 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		for child in a.children_of(file_node) {
 			node := a.node(child)
-			if node.kind == .module_decl && attributes[int(child)].any(attribute_name(it) == 'verify') {
-				silver[module_name] = true
+			if node.kind == .module_decl {
+				for attr in attributes[int(child)] {
+					if attribute_name(attr) != 'verify' { continue }
+					level := attr.all_after(':').trim_space().trim("'").trim('"')
+					if module_name in levels && levels[module_name] != level {
+						return error('conflicting verification levels for module `${module_name}`')
+					}
+					levels[module_name] = level
+				}
 			}
 			if node.kind == .module_decl
 				&& attributes[int(child)].any(!is_neutral_module_attribute(it)) {
@@ -285,6 +293,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		name := member_names[int(id)] or { qualified_function(module_name, original.value) }
 		a.nodes[int(id)].value = name
 		function_modules[name] = module_name
+		if original.op == .arrow { public_functions[name] = true }
 		if module_name in unsupported_modules {
 			failures[name] = unsupported_modules[module_name]
 			continue
@@ -335,6 +344,12 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		function := g.collect_function(id) or {
 			failures[name] = err.msg()
+			continue
+		}
+		level := levels[module_name]
+		if (level == 'platinum' || (level == 'gold' && public_functions[name]))
+			&& original.typ_text() !in ['', 'void'] && function.ensures.len == 0 {
+			failures[name] = '${level} verification requires a postcondition on this function'
 			continue
 		}
 		g.functions[name] = Function{ ...function, file: file }
@@ -393,7 +408,10 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			continue
 		}
 		checked++
-		if !dependency_files[function.file] { selected_checked++ }
+		if !dependency_files[function.file] {
+			selected_checked++
+			covered[function_modules[name]] = true
+		}
 	}
 	for id in functions {
 		node := a.node(id)
@@ -405,7 +423,17 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		line, column := source_position(source_texts[file], node.pos.offset)
 		skipped << SkippedFunction{node.value, file, line, column, failures[node.value]}
 	}
-	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: skipped.any(silver[modules[it.file]]) }
+	mut required := false
+	for omission in skipped {
+		module_name := modules[omission.file]
+		level := levels[module_name] or { continue }
+		if !covered[module_name] || level in ['silver', 'gold', 'platinum']
+			|| (level == 'bronze' && public_functions[omission.function_name]) {
+			required = true
+			break
+		}
+	}
+	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: required }
 }
 
 // is_source_override_group mirrors the compiler's acceptance of one declaration
