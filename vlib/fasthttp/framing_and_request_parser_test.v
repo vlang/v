@@ -1,5 +1,7 @@
 module fasthttp
 
+import strings
+
 fn frame_fixture_bytes(request string) []u8 {
 	// Borrow the string only for read-only checks while the source is in scope.
 	return unsafe { request.str.vbytes(request.len) }
@@ -33,9 +35,8 @@ fn test_frame_get_no_headers() {
 
 fn test_frame_post_with_content_length() {
 	body := 'name=fasthttp&x=1'
-	req :=
-		'POST /submit HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.len}\r\n\r\n${body}'.bytes()
-	assert_frames_at(req, req.len)
+	raw := 'POST /submit HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.len}\r\n\r\n${body}'
+	assert_frames_at(frame_fixture_bytes(raw), raw.len)
 }
 
 fn test_frame_body_larger_than_declared_still_frames_at_declared_end() {
@@ -73,9 +74,8 @@ fn test_frame_pipelined_three_gets() {
 
 fn test_frame_chunked_body() {
 	// "Wikipedia" in chunks, terminated by a zero chunk.
-	req :=
-		'POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n'.bytes()
-	assert_frames_at(req, req.len)
+	raw := 'POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n'
+	assert_frames_at(frame_fixture_bytes(raw), raw.len)
 }
 
 fn test_frame_incomplete_returns_neg1() {
@@ -228,9 +228,8 @@ fn test_frame_head_limit_covers_request_line_and_final_blank_line() {
 
 fn test_frame_chunked_with_trailers() {
 	// A trailing header line after the terminating zero chunk must still frame.
-	req :=
-		'POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n0\r\nX-Trailer: v\r\n\r\n'.bytes()
-	assert_frames_at(req, req.len)
+	raw := 'POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n0\r\nX-Trailer: v\r\n\r\n'
+	assert_frames_at(frame_fixture_bytes(raw), raw.len)
 }
 
 fn test_frame_bare_lf_content_length() {
@@ -302,7 +301,7 @@ fn test_decode_http_request_invalid_request() {
 fn test_decode_http_request_with_headers_and_body() {
 	raw := 'POST /submit HTTP/1.1\r\n' + 'Host: localhost\r\n' + 'Content-Type: application/json\r\n' + 'Content-Length: 18\r\n' + '\r\n' + '{"status": "ok"}'
 
-	buffer := raw.bytes()
+	buffer := frame_fixture_bytes(raw)
 	req := decode_http_request(buffer) or { panic(err) }
 
 	assert_request_field(req, req.method, 'POST')
@@ -563,7 +562,7 @@ fn test_frame_chunked_extensions_and_malformed_lines() {
 		// Trailer errors: bare LF, invalid header syntax.
 		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n0\r\nX: y\n\r\n',
 		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n0\r\nBad Trailer: v\r\n\r\n',
-	]
+	]!
 	for req in invalid {
 		assert frame_request_length_lim_idx(frame_fixture_bytes(req), 0, 0) == frame_err_malformed, req
 	}
@@ -574,20 +573,22 @@ fn test_frame_chunked_header_and_body_limits() {
 	head_len := frame_head_len(frame_fixture_bytes(head))
 	assert head_len > 0
 
+	size_padding := strings.repeat(`x`, head_len)
 	// A chunk size line longer than max_header hits the 431 sentinel.
-	long_size := head + '4;' + 'x'.repeat(head_len) + '\r\nWiki\r\n0\r\n\r\n'
+	long_size := head + '4;' + size_padding + '\r\nWiki\r\n0\r\n\r\n'
 	assert frame_request_length_lim_idx(frame_fixture_bytes(long_size), head_len, 0) == frame_err_header
 
 	// A truncated chunk size line at the header cap hits 431, not -1.
-	truncated := head + 'x'.repeat(head_len)
+	truncated := head + size_padding
 	assert frame_request_length_lim_idx(frame_fixture_bytes(truncated), head_len, 0) == frame_err_header
 
+	trailer_padding := strings.repeat(`y`, head_len)
 	// A trailer line over max_header hits 431 as well.
-	long_trailer := head + '0\r\nX: ' + 'y'.repeat(head_len) + '\r\n\r\n'
+	long_trailer := head + '0\r\nX: ' + trailer_padding + '\r\n\r\n'
 	assert frame_request_length_lim_idx(frame_fixture_bytes(long_trailer), head_len, 0) == frame_err_header
 
 	// An incomplete trailer line at the header cap also hits 431.
-	truncated_trailer := head + '0\r\n' + 'y'.repeat(head_len)
+	truncated_trailer := head + '0\r\n' + trailer_padding
 	assert frame_request_length_lim_idx(frame_fixture_bytes(truncated_trailer), head_len, 0) == frame_err_header
 
 	// Chunk body over max_body reports 413 through the Result wrapper.
@@ -612,7 +613,7 @@ fn test_request_head_validation_edge_cases() {
 		'GET / HTTP/1.1\r\nTransfer-Encoding: gzip ;\r\n\r\n0\r\n\r\n',
 		'GET / HTTP/1.1\r\nTransfer-Encoding: gzip ; foo\x01bar, chunked\r\n\r\n0\r\n\r\n',
 		'GET / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked, gzip\r\n\r\n0\r\n\r\n',
-	]
+	]!
 	for req in malformed {
 		assert frame_request_length_lim_idx(frame_fixture_bytes(req), 0, 0) == frame_err_malformed, req
 	}
