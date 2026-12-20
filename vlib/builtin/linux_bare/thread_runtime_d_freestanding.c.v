@@ -28,7 +28,7 @@ $if !native && (amd64 || arm64 || i386) {
 		mut context := unsafe { &BareThreadContext(argument) }
 		context.result = context.start(context.arg)
 		$if i386 {
-			$if !v_bare_no_startup ? {
+			$if !v_bare_no_startup && !v_bare_libc ? {
 				C.v_i386_thread_cleanup()
 			}
 		} $else $if !v_bare_no_startup && !i386 ? {
