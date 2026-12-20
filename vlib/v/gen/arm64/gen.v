@@ -3436,7 +3436,7 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 	return true
 }
 
-// gen_small_memory_call lowers fixed-size memcpy and zero fills without
+// gen_small_memory_call lowers fixed-size copies and zero fills without
 // setting up a libc call. Access exactly the requested bytes and preserve
 // the destination pointer for callers that use the return value.
 fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fill bool) bool {
@@ -3445,7 +3445,7 @@ fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fil
 	}
 	count := g.m.values[instr.operands[3]]
 	if count.kind != .constant || g.m.type_store.types[count.typ].kind != .int_t
-		|| count.name !in ['1', '2', '4', '8', '16', '32'] {
+		|| count.name !in ['1', '2', '4', '8', '16', '24', '32', '48', '64'] {
 		return false
 	}
 	if g.m.type_store.types[g.m.values[instr.operands[1]].typ].kind != .ptr_t
@@ -3465,11 +3465,15 @@ fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fil
 	if zero_fill {
 		if size <= 8 {
 			g.emit_integer_store(int(xzr), dst, size, 0)
+		} else if size == 64 {
+			g.emit32(0x4f00e410) // movi v16.16b, #0
+			g.emit32(asm_stp_q_offset(16, 16, Reg(dst), 0))
+			g.emit32(asm_stp_q_offset(16, 16, Reg(dst), 2))
 		} else {
-			g.emit32(asm_stp_offset(xzr, xzr, Reg(dst), 0))
-			if size == 32 {
-				g.emit32(asm_stp_offset(xzr, xzr, Reg(dst), 2))
+			for i in 0 .. size / 16 {
+				g.emit32(asm_stp_offset(xzr, xzr, Reg(dst), i32(i * 2)))
 			}
+			if size == 24 { g.emit32(asm_str_imm(xzr, Reg(dst), 2)) }
 		}
 	} else {
 		src := g.load_val(instr.operands[2], 1)
@@ -3479,9 +3483,13 @@ fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fil
 		} else if size == 16 {
 			g.emit32(asm_ldr_q_imm(16, Reg(src), 0))
 			g.emit32(asm_str_q_imm(16, Reg(dst), 0))
-		} else {
+		} else if size == 32 {
 			g.emit32(asm_ldp_q_offset(16, 17, Reg(src), 0))
 			g.emit32(asm_stp_q_offset(16, 17, Reg(dst), 0))
+		} else {
+			// LD1 reads all 24, 48 or 64 bytes before ST1, even for overlapping moves.
+			g.emit32(asm_vector_group(Reg(src), size, true))
+			g.emit32(asm_vector_group(Reg(dst), size, false))
 		}
 	}
 	if instr.typ != 0 && g.m.type_store.types[instr.typ].kind == .ptr_t {
@@ -3500,10 +3508,10 @@ fn (mut g Gen) emit_small_copy_prefix() []int {
 	g.emit32(asm_cmp_imm(Reg(2), 32))
 	to_call := g.text_words.len
 	g.emit32(0)
-	g.emit32(asm_cmp_imm(Reg(2), 16))
+	// SUBS checks each width and computes the tail offset without changing x2.
+	g.emit32(asm_subs_imm(Reg(5), Reg(2), 16))
 	small := g.text_words.len
 	g.emit32(0)
-	g.emit32(asm_sub_imm(Reg(5), Reg(2), 16))
 	g.emit32(asm_ldr_q_imm(16, Reg(1), 0))
 	g.emit32(0x3ce06800 | (5 << 16) | (1 << 5) | 17) // ldr q17, [x1, x5]
 	g.emit32(asm_str_q_imm(16, Reg(0), 0))
@@ -3512,7 +3520,7 @@ fn (mut g Gen) emit_small_copy_prefix() []int {
 	g.emit32(0)
 	g.text_words[small] = asm_b_cond(cond_ls, i32(g.text_words.len - small))
 	for width in [8, 4, 2] {
-		g.emit32(asm_cmp_imm(Reg(2), u32(width)))
+		g.emit32(asm_subs_imm(Reg(5), Reg(2), u32(width)))
 		smaller := g.text_words.len
 		g.emit32(0)
 		load, store := match width {
@@ -3521,7 +3529,6 @@ fn (mut g Gen) emit_small_copy_prefix() []int {
 			else { u32(0x78606800), u32(0x78206800) }
 		}
 		g.emit_integer_load(3, 1, width, 0, false)
-		g.emit32(asm_sub_imm(Reg(5), Reg(2), u32(width)))
 		g.emit32(load | (5 << 16) | (1 << 5) | 4) // [x1, x5]
 		g.emit_integer_store(3, 0, width, 0)
 		g.emit32(store | (5 << 16) | 4) // [x0, x5]
@@ -3637,7 +3644,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 			is_c_extern = false
 		}
 	}
-	if is_c_extern && fn_name in ['memcpy', 'memset']
+	if is_c_extern && fn_name in ['memcpy', 'memmove', 'memset']
 		&& g.gen_small_memory_call(val_id, instr, fn_name == 'memset') {
 		return
 	}
