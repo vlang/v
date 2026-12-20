@@ -609,6 +609,23 @@ fn test_mtime_flow_reruns_when_tool_key_changes() {
 
 const path_builder_name = $if windows { 'builder.exe' } $else { 'builder' }
 
+// Use a copy of this suite as the first builder, then compile its replacement
+// at the same path. Both builders use the default executable identity.
+fn testsuite_begin() {
+	if os.file_name(os.executable()) == path_builder_name && os.args[1..] == ['build'] {
+		mut ctx := Context{}
+		ctx.add_flow(
+			id:    'build'
+			gives: ['out']
+			flow:  fn (_ Flow) ! {
+				os.write_file('out', 'A')!
+			}
+		)
+		ctx.flow()
+		exit(0)
+	}
+}
+
 fn path_builder_source(value string) string {
 	return "module main
 
@@ -641,11 +658,10 @@ fn test_tool_found_through_path_is_recompiled() {
 	// tree under test. Search this tree's vlib/x first, so the build program
 	// links the same imp module as the test itself.
 	module_path := os.join_path(@VEXEROOT, 'vlib', 'x') + '|@vlib|@vmodules'
-	first := 'A'.repeat(1)
-	second := 'B'.repeat(200)
-	os.write_file(src, path_builder_source(first))!
-	mut res := os.exec([@VEXE, '-path', module_path, '-o', exe, src])
-	assert res.exit_code == 0, res.output
+	os.cp(os.executable(), exe)!
+	$if !windows {
+		os.chmod(exe, 0o755)!
+	}
 	os.chdir(os.join_path(root, 'proj'))!
 	old_path := os.getenv('PATH')
 	os.setenv('PATH', os.join_path(root, 'bin') + os.path_delimiter + old_path, true)
@@ -658,9 +674,11 @@ fn test_tool_found_through_path_is_recompiled() {
 		return result.output.trim_space()
 	}
 	assert run() == '>> build'
-	assert contents('out') == first
+	assert contents('out') == 'A'
+	assert run() == '>> build (skip)'
+	second := 'B'.repeat(200)
 	os.write_file(src, path_builder_source(second))!
-	res = os.exec([@VEXE, '-path', module_path, '-o', exe, src])
+	res := os.exec([@VEXE, '-path', module_path, '-o', exe, src])
 	assert res.exit_code == 0, res.output
 	assert run() == '>> build'
 	assert contents('out') == second
