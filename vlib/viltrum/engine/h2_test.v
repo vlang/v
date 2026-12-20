@@ -519,7 +519,7 @@ fn goaway_code(fs []Frame) i64 {
 }
 
 fn test_prior_knowledge_request() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/baseline2?a=13&b=42')
@@ -537,7 +537,7 @@ const repeated_get_fields = [':method: GET', ':scheme: http', ':path: /baseline2
 	':authority: x']
 
 fn test_repeated_blocks_follow_the_table() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	first := cl.block(repeated_get_fields) // adds :path and :authority to both tables
@@ -566,7 +566,7 @@ fn test_repeated_blocks_follow_the_table() {
 // The remembered head is parsed once and kept on its connection: another connection's
 // request in between leaves the worker's Ctx with that request's head, not this one's.
 fn test_remembered_head_outlives_other_requests() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut a := open(mut w, [])
 	mut b := open(mut w, [])
 	mut ca := Client{}
@@ -585,7 +585,7 @@ fn test_remembered_head_outlives_other_requests() {
 }
 
 fn test_http1_on_an_h2_listener() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := new_conn()
 	c.h2_ok = true
 	feed(mut w, mut c, literal_bytes('GET /baseline2?a=1&b=2 HTTP/1.1\r\nHost: x\r\n\r\n'))
@@ -604,7 +604,7 @@ fn test_http1_on_an_h2_listener() {
 }
 
 fn test_many_streams_in_one_read() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	for i in 0 .. 100 {
@@ -627,7 +627,7 @@ fn patterned_body(size int, step int) []u8 {
 }
 
 fn test_body_across_frames_and_trailers() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	body := patterned_body(40000, 1)
@@ -655,7 +655,7 @@ fn test_body_across_frames_and_trailers() {
 }
 
 fn test_content_length_must_match() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	cl.append_echo(mut c.rbuf, 1, '5')
@@ -778,7 +778,7 @@ fn test_parallel_uploads_finish() {
 
 // A body past the limit is answered 413 and its stream reset; others go on.
 fn test_body_past_the_limit() {
-	mut w := new_worker(h2_router(), Options{
+	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 		limits:    http1.Limits{
 			max_body_bytes: 1000
@@ -802,7 +802,7 @@ fn test_body_past_the_limit() {
 // Window the client gives a stream while its body is still coming is the response's
 // to use.
 fn test_window_given_during_the_body_reaches_the_response() {
-	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut w := new_worker(shared_h2_router, Options{ send_date: false }, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
 	mut cl := Client{}
 	body := patterned_body(40000, 1)
@@ -820,7 +820,7 @@ fn test_window_given_during_the_body_reaches_the_response() {
 // What waits on the client's windows is bounded like HTTP/1.1 output: past
 // max_pending, new streams are refused (and the client may retry them).
 fn test_held_output_is_bounded() {
-	mut w := new_worker(h2_router(), Options{
+	mut w := new_worker(shared_h2_router, Options{
 		send_date: false
 	}, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 0]])
