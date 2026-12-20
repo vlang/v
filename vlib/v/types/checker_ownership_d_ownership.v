@@ -1574,6 +1574,14 @@ fn (mut tc TypeChecker) ownership_file_keeps_value_semantics(file string) bool {
 	if tc.autofree_mode || file == '' || tc.compiler_vroot == '' {
 		return false
 	}
+	// Tool helper builds (`v test` builds vtest, a failed C compilation builds
+	// the bug-report sender) are compiler infrastructure, not the program being
+	// compiled. Like vlib modules, their sources keep V's value semantics so a
+	// target's ownership mode cannot break the tools that launch the target.
+	tools_dir := tc.compiler_vroot.replace('\\', '/').trim_right('/') + '/cmd/tools'
+	if tc.a.real_source_path(file).replace('\\', '/').starts_with(tools_dir + '/') {
+		return true
+	}
 	// A value-semantics module may be imported from a project directory or a -path root,
 	// which make its files diagnostic files as well.
 	if tc.ownership_file_in_value_semantics_module(file) {
@@ -8147,7 +8155,12 @@ fn (mut tc TypeChecker) ownership_prescan_assign_literal_to_name(lhs_name string
 		for i := 0; i < node.children_count; i += 2 {
 			key_id := tc.a.child(&node, i)
 			key_target := ownership_map_key_storage_name(lhs_name)
-			tc.ownership_prescan_mark_storage_from_expr(key_target, key_id, mut owned_locals, mut local_types)
+			// Map storage clones its keys, so a named key stays owned by its source.
+			if tc.ownership_expr_ident_name(key_id).len > 0 {
+				_ = tc.ownership_prescan_expr_for_owned_calls(key_id, mut owned_locals, mut local_types)
+			} else {
+				tc.ownership_prescan_mark_storage_from_expr(key_target, key_id, mut owned_locals, mut local_types)
+			}
 			if i + 1 >= node.children_count {
 				break
 			}
@@ -13710,10 +13723,18 @@ fn (mut tc TypeChecker) ownership_mark_map_literal_entries_with_mode(lhs_name st
 	}
 	for i := start_i; i < node.children_count; i += 2 {
 		key_id := tc.a.child(&node, i)
-		key_entry := ownership_map_key_storage_name(lhs_name)
 		key_type := tc.resolve_type(key_id)
-		if tc.ownership_mark_storage_from_expr_with_mode(key_entry, key_id, key_type, pos, clear_unowned) {
-			marked = true
+		// Map storage clones every key (map.set calls clone_fn), so a key read
+		// from existing storage stays owned by its source expression, exactly as
+		// `values[key] = value` leaves `key` usable. Only a fresh temporary is
+		// handed to the map's key storage for cleanup.
+		if tc.ownership_expr_ident_name(key_id).len > 0 {
+			tc.ownership_check_expr(key_id)
+		} else {
+			key_entry := ownership_map_key_storage_name(lhs_name)
+			if tc.ownership_mark_storage_from_expr_with_mode(key_entry, key_id, key_type, pos, clear_unowned) {
+				marked = true
+			}
 		}
 		key_part := tc.ownership_index_key_part(key_id)
 		if key_part.len == 0 || i + 1 >= node.children_count {
@@ -15198,10 +15219,25 @@ fn (mut tc TypeChecker) ownership_after_collapsed_field_arg(node flat.Node, info
 			return
 		}
 	}
-	tc.ownership_mark_fn_param_descendant_from_expr(info.name, param_idx, suffix, arg_id, pos)
+	moved_base := tc.ownership_mark_fn_param_descendant_from_expr(info.name, param_idx, suffix, arg_id, pos)
 	arg_name := tc.ownership_expr_ident_name(arg_id)
 	if arg_name.len > 0 {
-		tc.ownership_transfer_owned_descendants_to_param_with_suffix(arg_name, info.name, param_idx, suffix, pos)
+		if moved_base {
+			// The collapsed field moved the whole base value into the parameter.
+			// Its owning descendants are part of that same value, so reattribute
+			// them instead of moving them a second time (which would overlap the
+			// move already recorded for the base).
+			for source_name in tc.ownership_owned_descendant_names(arg_name) {
+				source_suffix := source_name[arg_name.len..]
+				tc.ownership_add_fn_param_descendant(info.name, param_idx, suffix + source_suffix, tc.ownership_type_name_for_var(source_name))
+				mut st := tc.ownership_state()
+				st.owned_vars.delete(source_name)
+				st.owned_var_types.delete(source_name)
+				st.moved_vars.delete(source_name)
+			}
+		} else {
+			tc.ownership_transfer_owned_descendants_to_param_with_suffix(arg_name, info.name, param_idx, suffix, pos)
+		}
 	}
 }
 
@@ -19018,7 +19054,11 @@ fn (tc &TypeChecker) ownership_call_has_receiver(node flat.Node, fn_node flat.No
 }
 
 fn (tc &TypeChecker) ownership_index_key_part(id flat.NodeId) string {
-	if !tc.valid_node_id(id) {
+	return tc.ownership_index_key_part_depth(id, 0)
+}
+
+fn (tc &TypeChecker) ownership_index_key_part_depth(id flat.NodeId, depth int) string {
+	if depth > 16 || !tc.valid_node_id(id) {
 		return ''
 	}
 	node := tc.a.nodes[int(id)]
@@ -19029,11 +19069,23 @@ fn (tc &TypeChecker) ownership_index_key_part(id flat.NodeId) string {
 			}
 		}
 		.ident {
+			// A compile-time constant has one value, so two distinct constant keys
+			// must not collapse to the same wildcard element.
+			if key := tc.const_key_for_name(node.value) {
+				if expr_id := tc.const_exprs[key] {
+					if expr_id != id {
+						part := tc.ownership_index_key_part_depth(expr_id, depth + 1)
+						if part.len > 0 && part != '*' {
+							return part
+						}
+					}
+				}
+			}
 			return '*'
 		}
 		.paren, .expr_stmt, .cast_expr {
 			if node.children_count > 0 {
-				return tc.ownership_index_key_part(tc.a.child(&node, 0))
+				return tc.ownership_index_key_part_depth(tc.a.child(&node, 0), depth + 1)
 			}
 		}
 		else {}
