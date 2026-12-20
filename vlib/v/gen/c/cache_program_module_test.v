@@ -482,8 +482,8 @@ struct multi_return_u64_bool { u64 arg0; bool arg1; };')
 		}
 		output := g.gen_with_used_options(a, used_fns, &tc, true)
 		for tuple, wrapper in {
-			'multi_return_i64_string': '__v_option'
-			'multi_return_u64_bool':   '__v_result'
+			'multi_return_i64_string': '__Vo'
+			'multi_return_u64_bool':   '__Vr'
 		} {
 			forward := 'typedef struct ${tuple} ${tuple};'
 			definition := 'struct ${tuple} {'
@@ -542,7 +542,7 @@ fn test_final_cached_signatures_declare_tuple_payloads_before_wrappers() {
 		child_position := output.index('struct dep__Child {') or { -1 }
 		box_position := output.index('struct dep__Box {') or { -1 }
 		tuple_position := output.index('struct multi_return_dep__Box_string {') or { -1 }
-		wrapper := if is_result { '__v_result' } else { '__v_option' }
+		wrapper := if is_result { '__Vr' } else { '__Vo' }
 		wrapper_position := output.index('typedef struct ${wrapper}_multi_return_dep__Box_string') or {
 			-1
 		}
