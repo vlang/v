@@ -564,10 +564,11 @@ fn test_a() {
 }
 ')!
 	// VTEST_TIMEOUT takes precedence over VTEST_RUN_TIMEOUT, and CI jobs export it,
-	// so set both.
+	// so set both. The timer starts after the batch has compiled.
+	timeout := '4'
 	environment := {
-		'VTEST_TIMEOUT':     '8'
-		'VTEST_RUN_TIMEOUT': '8'
+		'VTEST_TIMEOUT':     timeout
+		'VTEST_RUN_TIMEOUT': timeout
 		'VTEST_STUCK_ONCE':  os.join_path(root, 'marker')
 		'VTEST_NO_BATCH':    '0'
 		'VTEST_BATCH_SIZE':  '16'
@@ -586,13 +587,13 @@ fn test_a() {
 			}
 		}
 	}
-	result := os.exec([vexe, 'test', root])
+	result := os.exec([vtest_fixture_executable(), 'test', root])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('2 passed, 2 total'), result.output
 	lines := result.output.split_into_lines()
 	named := lines.filter(it.contains('the batch of 2 test files failed'))
 	assert named.len == 1, result.output
 	assert named[0].contains('a_test.v') && named[0].contains('b_test.v'), result.output
-	assert result.output.contains('did not finish within 8'), result.output
+	assert result.output.contains('did not finish within ${timeout} seconds'), result.output
 	assert result.output.contains('waiting for something'), result.output
 }
