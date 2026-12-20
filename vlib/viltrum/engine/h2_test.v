@@ -255,15 +255,27 @@ fn append_window_update(mut out []u8, stream u32, n u32) {
 	http2.put_u32(mut out, n)
 }
 
-// block encodes fields given as 'name: value' strings.
-fn (mut cl Client) block(fields []string) []u8 {
-	mut out := []u8{}
-	cl.enc.begin(mut out)
+// encode_block encodes fields given as 'name: value' strings.
+fn encode_block(mut enc http2.Encoder, mut out []u8, fields []string) {
+	enc.begin(mut out)
 	for f in fields {
 		k := f.index(': ') or { panic(f) }
-		cl.enc.field(mut out, f[..k], f[k + 2..], .incremental)
+		// The encoder consumes both views before returning.
+		enc.field(mut out, f.substr_unsafe(0, k), f.substr_unsafe(k + 2, f.len), .incremental)
 	}
+}
+
+// block returns a separate buffer for tests that retain or modify it.
+fn (mut cl Client) block(fields []string) []u8 {
+	mut out := []u8{}
+	encode_block(mut cl.enc, mut out, fields)
 	return out
+}
+
+fn (mut cl Client) append_headers(mut out []u8, stream u32, fields []string) {
+	cl.header_block.clear()
+	encode_block(mut cl.enc, mut cl.header_block, fields)
+	append_frame(mut out, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, stream, cl.header_block)
 }
 
 fn (mut cl Client) get(stream u32, path string) []u8 {
@@ -648,9 +660,7 @@ fn test_body_across_frames_and_trailers() {
 	http2.put_u32(mut c.rbuf, 0)
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, body[30000..])
 	// trailers end it
-	append_frame(mut c.rbuf, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
-		'x-trailer: t',
-	]))
+	cl.append_headers(mut c.rbuf, 1, ['x-trailer: t'])
 	process_pending(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)), skip_headers: true)
 	assert r[1].status == '200' && r[1].body == body
@@ -948,9 +958,7 @@ fn test_frames_after_our_reset_are_ignored() {
 	r := cl.response_summaries(batch.frames)
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, []u8{len: 50})
-	append_frame(mut c.rbuf, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
-		'x-trailer: t',
-	]))
+	cl.append_headers(mut c.rbuf, 1, ['x-trailer: t'])
 	cl.append_get(mut c.rbuf, 3, '/baseline2?a=1&b=2')
 	process_pending(mut w, mut c)
 	batch.read(mut w, mut c)
@@ -1144,7 +1152,8 @@ fn test_malformed_requests_reset_the_stream() {
 	mut id := u32(1)
 	mut batch := FrameBatch{}
 	for name, fields in cases {
-		feed_headers(mut w, mut c, id, cl.block(fields))
+		cl.append_headers(mut c.rbuf, id, fields)
+		process_pending(mut w, mut c)
 		batch.read(mut w, mut c)
 		r := cl.responses(batch.frames)
 		assert r[id].reset == http2.err_protocol, name
