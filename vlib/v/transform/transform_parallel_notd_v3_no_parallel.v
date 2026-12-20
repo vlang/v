@@ -577,12 +577,12 @@ fn shared_chunk_thread(arg voidptr) voidptr {
 
 // SharedChunkArgs is the payload handed to each shared-base worker thread.
 struct SharedChunkArgs {
-	items_ptr voidptr // &[]FnWorkItem
+	items_ptr voidptr = unsafe { nil } // &[]FnWorkItem
 	is_master bool
 	// batches overrides shared_helper_batch_count when positive.
 	batches int
 mut:
-	worker voidptr // &Transformer
+	worker voidptr = unsafe { nil } // &Transformer
 	// merged says that the caller merged this helper while the pool was running.
 	merged bool
 	// lowered is how many of the items were lowered; the rest had no room in the
@@ -782,7 +782,7 @@ fn (mut t Transformer) merge_and_pull_shared_pieces(mut pieces []SharedChunkArgs
 fn (mut t Transformer) fork_shared_pieces(mut pieces []SharedChunkArgs, a &SharedPullArgs) voidptr {
 	scope := transform_worker_scope_begin(t.scope_parallel_workers)
 	for idx in 1 .. pieces.len {
-		view := shared_region_view(t.a, a.node_starts[idx], a.node_starts[idx + 1], a.child_starts[idx],
+		view := shared_region_view(mut t.a, a.node_starts[idx], a.node_starts[idx + 1], a.child_starts[idx],
 			a.child_starts[idx + 1])
 		wtc := t.tc.fork_for_parallel_transform(view)
 		mut ww := t.fork_worker_accumulator(view, wtc)
@@ -1582,7 +1582,7 @@ pub fn scan_scoped_text_flags_parallel_multi(a &flat.FlatAst, scopes []voidptr, 
 }
 
 struct MonomorphChunkArgs {
-	worker        voidptr // &Transformer
+	worker        voidptr              = unsafe { nil } // &Transformer
 	claims        &MonomorphClaimState = unsafe { nil }
 	is_master     bool
 	worker_idx    int
@@ -1599,7 +1599,7 @@ mut:
 	scan_nodes    []int
 	struct_specs  map[u32]u32
 	sum_specs     map[u32]GenericSpecContext
-	scope         voidptr
+	scope         voidptr = unsafe { nil }
 }
 
 struct MonomorphScanArgs {
@@ -1738,14 +1738,14 @@ fn monomorph_chunk_thread(arg voidptr) voidptr {
 }
 
 struct InterfaceBoxScanArgs {
-	source voidptr // &Transformer
+	source voidptr = unsafe { nil } // &Transformer
 	start  int
 	end    int
 	file   string
 	module string
 mut:
-	worker voidptr // &Transformer
-	scope  voidptr
+	worker voidptr = unsafe { nil } // &Transformer
+	scope  voidptr = unsafe { nil }
 }
 
 fn interface_box_scan_thread(arg voidptr) voidptr {
@@ -1944,7 +1944,7 @@ fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGener
 		sum_decls:     sum_decls
 	}
 	for ci in 1 .. n_jobs {
-		mut view := shared_region_view(t.a, node_starts[ci], node_starts[ci + 1], child_starts[ci], child_starts[ci + 1])
+		mut view := shared_region_view(mut t.a, node_starts[ci], node_starts[ci + 1], child_starts[ci], child_starts[ci + 1])
 		view.specialized_fn_nodes = map[int]bool{}
 		view.specialized_fn_modules = map[int]string{}
 		view.specialized_fn_files = map[int]string{}
@@ -2255,7 +2255,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		scope := t.begin_mono_batch_scratch()
 		// The batch runs on this thread while this transformer is idle. Most
 		// batches never look up a parent, so the base index is built on demand.
-		mut wast := shared_region_view_lazy_parents(t.a, base_nodes, t.a.nodes.cap, base_children,
+		mut wast := shared_region_view_lazy_parents(mut t.a, base_nodes, t.a.nodes.cap, base_children,
 			t.a.children.cap)
 		wast.specialized_fn_nodes = map[int]bool{}
 		mut wtc := t.tc.fork_for_parallel_transform(wast)
@@ -3597,23 +3597,17 @@ fn shared_region_test_percent() int {
 // appends land in the region, so the new node ids are already master-global.
 // .nogrow turns a region overflow into a loud panic instead of a realloc that
 // would free the master's live block.
-fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
+fn shared_region_view(mut a flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
 	mut view := shared_region_view_without_parents(a, nstart, nend, cstart, cend)
-	unsafe {
-		mut master := a
-		master.fork_parents_to(mut view, nstart)
-	}
+	a.fork_parents_to(mut view, nstart)
 	return view
 }
 
 // shared_region_view_lazy_parents is shared_region_view for a view that is used on
 // this thread while `a` is idle, so it can take the parent snapshot when it needs it.
-fn shared_region_view_lazy_parents(a &flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
+fn shared_region_view_lazy_parents(mut a flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
 	mut view := shared_region_view_without_parents(a, nstart, nend, cstart, cend)
-	unsafe {
-		mut master := a
-		master.fork_parents_lazily_to(mut view, nstart)
-	}
+	a.fork_parents_lazily_to(mut view, nstart)
 	return view
 }
 
@@ -3743,7 +3737,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	// per job.
 	pull_pieces := t.building_v && t.scope_parallel_workers && job_chunks.len > 1
 		&& os.getenv('V3_NO_TRANSFORM_PIECES') == ''
-	mut chunks := if pull_pieces {
+	chunks := if pull_pieces {
 		split_chunks_into_pieces(job_chunks, n_jobs)
 	} else {
 		job_chunks
@@ -3806,7 +3800,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 			}
 			continue
 		}
-		view := shared_region_view(t.a, node_starts[ci + 1], node_starts[ci + 2], child_starts[ci + 1], child_starts[ci + 2])
+		view := shared_region_view(mut t.a, node_starts[ci + 1], node_starts[ci + 2], child_starts[ci + 1], child_starts[ci + 2])
 		view_ms := f64(sfsw.elapsed().microseconds()) / 1000.0
 		wtc := t.tc.fork_for_parallel_transform(view)
 		tc_ms := f64(sfsw.elapsed().microseconds()) / 1000.0
@@ -4026,7 +4020,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		// entries from the master and earlier workers end before that fresh range,
 		// so clearing every new id would only hash absent keys. Only the functions
 		// the helper lowered are merged; the rest were handed back above.
-		lowered_items := chunks[ci + 1][..args[ci + 1].lowered]
+		lowered_items := chunks[ci + 1][..args[ci + 1].lowered].clone()
 		t.merge_worker(ww, lowered_items, node_starts[ci + 1], child_starts[ci + 1], false)
 		merged_node_end := if compactions.len > 0 {
 			compactions[ci - merged_count].node_dst + compactions[ci - merged_count].node_len
@@ -4299,6 +4293,7 @@ fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCand
 	if scan_closures {
 		sw := time.new_stopwatch()
 		t.exclusive_closure_return_fns = map[string]bool{}
+		t.owned_capture_closure_return_fns = map[string]bool{}
 		t.collect_exclusive_closure_return_fns()
 		t.prepare_times.closure_scans = f64(sw.elapsed().microseconds()) / 1000.0
 	} else {
@@ -4325,12 +4320,12 @@ fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCand
 
 // LateScanChunkArgs is the payload handed to each late-name-scan worker.
 struct LateScanChunkArgs {
-	worker          voidptr // &Transformer
-	cands_ptr       voidptr // &[]LateFnCandidate
+	worker          voidptr          = unsafe { nil } // &Transformer
+	cands_ptr       voidptr          = unsafe { nil } // &[]LateFnCandidate
 	used            &map[string]bool = unsafe { nil }
 	candidate_names &map[string]bool = unsafe { nil }
 	gate            &LateScanGate    = unsafe { nil }
-	results_ptr     voidptr // &[][]string
+	results_ptr     voidptr          = unsafe { nil } // &[][]string
 	index           int
 	start           int
 	end             int

@@ -71,7 +71,9 @@ unknown directives block the module.
 
 Calls to skipped functions, `fn C.name` prototypes and builtin methods are abstract calls when
 the callee has one unambiguous signature: arguments are checked, the result is a fresh value
-of the declared type, and `mut` arguments and receivers get fresh values. `SourceFile` inputs
+of the declared type, and `mut` arguments and receivers get fresh values. Named `@[params]`
+fields, omitted trailing arguments, variadic tails and explicit non-scalar generic calls such as
+`decode[Config](s)` are matched to the declared signature. `SourceFile` inputs
 with `signatures_only: true`, such as the builtin module, only supply these signatures.
 
 `prepare_c_translation(file, source)` models one unsigned bitwise function. Type-check

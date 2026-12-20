@@ -2269,6 +2269,23 @@ fn (mut t Transformer) make_clear_map_ptr_value(ptr_name string, value_type_id u
 }
 
 // lower_map_or_body_to_stmts converts lower map or body to stmts data for transform.
+// unsafe_block_value returns the expression of an `unsafe` block that has only one
+// expression, such as `unsafe { nil }`.
+fn (mut t Transformer) unsafe_block_value(node Node) ?NodeId {
+	if node.kind != .block || node.value != 'unsafe' || node.children_count != 1 {
+		return none
+	}
+	stmt := t.child_value(node, 0)
+	if stmt.kind != .expr_stmt || stmt.children_count == 0 {
+		return none
+	}
+	value_id := t.first_child(stmt)
+	if t.node_type(value_id) == flat.source_type_void {
+		return none
+	}
+	return value_id
+}
+
 fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name string, target_type_id u32, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
@@ -2312,9 +2329,23 @@ fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name st
 			}
 			continue
 		}
+		// The value of `unsafe { nil }` is its expression. A statement block for it
+		// would not assign the target, and it would take the drops of a source scope.
+		if is_last && target_name != '' {
+			if value_id := t.unsafe_block_value(child) {
+				value := t.transform_expr(value_id)
+				t.drain_pending(mut result)
+				result << t.make_named_assign(target_name, value)
+				continue
+			}
+		}
 		if is_last && child.kind == .expr_stmt && child.children_count > 0 {
-			inner_id := t.first_child(child)
-			inner := t.node_value(inner_id)
+			mut inner_id := t.first_child(child)
+			mut inner := t.node_value(inner_id)
+			if unsafe_value_id := t.unsafe_block_value(inner) {
+				inner_id = unsafe_value_id
+				inner = t.node_value(inner_id)
+			}
 			if inner.kind == .none_expr && t.map_value_type_is_optional(target_type_id) {
 				result << t.make_assign(t.make_ident(target_name), t.make_optional_none(target_type_id))
 				continue
@@ -2512,25 +2543,6 @@ fn (t &Transformer) string_interp_lowers_to_borrowed_string(node flat.Node) bool
 	}
 	return part.kind in [.ident, .selector, .index, .prefix, .paren]
 		&& t.normalize_type_alias(t.node_type(t.a.child(&node, 0))) == flat.source_type_string
-}
-
-// Map literals consume named string storage, even though an identifier does not create a
-// fresh value. map__set clones string keys, so the consumed input still needs destruction.
-fn (t &Transformer) map_literal_key_expr_creates_owned_value(id NodeId, key_type_name_id u32) bool {
-	if t.map_key_expr_creates_owned_value(id, key_type_name_id) { return true }
-	if isnil(t.tc) || t.trimmed_alias_type(key_type_name_id) != flat.source_type_string {
-		return false
-	}
-	mut expr_id := id
-	for expr_id >= 0 {
-		expr := t.node_value(expr_id)
-		if expr.kind in [.paren, .expr_stmt, .cast_expr] && expr.children_count > 0 {
-			expr_id = t.first_child(expr)
-			continue
-		}
-		return expr.kind in [.ident, .selector, .index]
-	}
-	return false
 }
 
 // clone_map_assignment_rhs_if_needed makes a borrowed or map-derived replacement independent
@@ -3491,7 +3503,13 @@ fn (mut t Transformer) lower_map_init_to_runtime(id NodeId, node Node) NodeId {
 		key_name := t.new_temp('map_key')
 		value_name := t.new_temp('map_val')
 		mut key_expr := t.transform_map_entry_expr_for_type(key_id, key_type_source_id_10)
+		raw_key_expr := key_expr
 		key_expr = t.clone_borrowed_projection(key_id, key_expr, key_type_source_id_10)
+		// map__set clones its key, so only a fresh value or a clone made just above
+		// is owned by the key temporary and needs destruction. A named key stays
+		// owned by its source expression, as in `values[key] = value`.
+		key_expr_is_owned := key_expr != raw_key_expr
+			|| t.map_key_expr_creates_owned_value(key_id, key_type_source_id_10)
 		t.pending_stmts << t.make_decl_assign_typed(key_name, key_expr, key_storage_type)
 		value_id := t.child(node, i + 1)
 		mut value := t.transform_map_entry_expr_for_type(value_id, value_type)
@@ -3501,8 +3519,7 @@ fn (mut t Transformer) lower_map_init_to_runtime(id NodeId, node Node) NodeId {
 		mut existing_key_name := ''
 		if needs_entry_cleanup {
 			mut drop_stmts := []NodeId{}
-			key_is_owned := t.map_literal_key_expr_creates_owned_value(key_id, key_type_source_id_10)
-			cleanup_key, existing_key_name = t.prepare_owned_map_set_key_cleanup(key_is_owned, key_type_source_id_10, t.make_ident(tmp_name), map_type, key_name, mut drop_stmts)
+			cleanup_key, existing_key_name = t.prepare_owned_map_set_key_cleanup(key_expr_is_owned, key_type_source_id_10, t.make_ident(tmp_name), map_type, key_name, mut drop_stmts)
 			t.append_map_value_drop_before_set(t.make_ident(tmp_name), map_type, key_name, value_type, mut drop_stmts)
 			t.pending_stmts << drop_stmts
 		}

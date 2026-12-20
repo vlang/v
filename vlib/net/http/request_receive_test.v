@@ -803,8 +803,10 @@ fn test_cookie_jar_canonical_domain_replacement_and_deletion() {
 	assert j.cookies('https://sub.example.com/').len == 0
 }
 
+const quoted_cookie_values = [' a', 'a ', ' ', ',', 'a,b', ' a, b ']!
+
 fn test_cookie_jar_quoted_values_survive_a_header_round_trip() {
-	for value in [' a', 'a ', ' ', ',', 'a,b', ' a, b '] {
+	for value in quoted_cookie_values {
 		mut j := new_cookie_jar()
 		j.set_cookies('https://example.com/', cookie_jar_response_cookies([
 			'sid="${value}"; Path=/; Secure; HttpOnly',
@@ -820,8 +822,10 @@ fn test_cookie_jar_quoted_values_survive_a_header_round_trip() {
 	}
 }
 
+const invalid_cookie_names = ['', 'bad name', 'a;b', 'a=b', 'x\r\nInjected:1']!
+
 fn test_cookie_jar_header_omits_unsafe_names() {
-	for name in ['', 'bad name', 'a;b', 'a=b', 'x\r\nInjected:1'] {
+	for name in invalid_cookie_names {
 		mut j := new_cookie_jar()
 		j.set_cookies('https://example.com/', [
 			Cookie{ name: 'safe', value: 'ok' },
@@ -882,8 +886,10 @@ fn test_cookie_jar_default_path_preserves_encoded_slashes() {
 	assert root.cookies_header('https://example.com/elsewhere') == 'sid=value'
 }
 
+const default_cookie_path_attributes = ['', '; Path=', '; Path=relative']!
+
 fn test_cookie_jar_missing_empty_and_relative_paths_use_the_default() {
-	for path_attribute in ['', '; Path=', '; Path=relative'] {
+	for path_attribute in default_cookie_path_attributes {
 		mut j := new_cookie_jar()
 		j.set_cookies('https://example.com/app/login', cookie_jar_response_cookies([
 			'sid=value${path_attribute}',
@@ -895,8 +901,10 @@ fn test_cookie_jar_missing_empty_and_relative_paths_use_the_default() {
 	}
 }
 
+const malformed_cookie_domains = ['.', '..', '..example.com', 'example.com.']!
+
 fn test_cookie_jar_malformed_domains_cannot_insert_replace_or_delete() {
-	for domain in ['.', '..', '..example.com', 'example.com.'] {
+	for domain in malformed_cookie_domains {
 		origin := if domain in ['.', '..'] {
 			'https://evil.example./'
 		} else {
@@ -967,14 +975,19 @@ fn test_cookie_jar_ipv6_zone_identifiers_remain_case_sensitive() {
 	assert j.cookies('http://[fe80::1%25eth0]/').len == 0
 }
 
+const trailing_dot_targets = ['https://example.com/', 'https://EXAMPLE.COM./',
+	'http://example.com.:8080/']!
+
+const trailing_dot_origins = ['https://EXAMPLE.COM./', 'https://example.com/']!
+
 fn test_cookie_jar_normalizes_one_trailing_hostname_dot() {
-	for origin in ['https://EXAMPLE.COM./', 'https://example.com/'] {
+	for origin in trailing_dot_origins {
 		mut j := new_cookie_jar()
 		j.set_cookies(origin, cookie_jar_response_cookies([
 			'host=only; Path=/',
 			'domain=shared; Domain=example.com; Path=/',
 		]))
-		for target in ['https://example.com/', 'https://EXAMPLE.COM./', 'http://example.com.:8080/'] {
+		for target in trailing_dot_targets {
 			assert j.cookies_header(target) == 'host=only; domain=shared', '${origin} -> ${target}'
 		}
 		assert j.cookies_header('https://sub.example.com./') == 'domain=shared'
@@ -1492,16 +1505,20 @@ fn test_strip_prefix_treats_leading_double_slash_as_request_path() {
 	assert slash.handle(Request{ url: '//foo' }).body == '/foo'
 }
 
+const strip_prefix_empty_paths = ['/api', '/api?', '/api?x=1']!
+
 fn test_strip_prefix_normalizes_empty_path() {
 	mut h := strip_prefix('/api', DummyHandler{})
-	for url in ['/api', '/api?', '/api?x=1'] {
+	for url in strip_prefix_empty_paths {
 		assert h.handle(Request{ url: url }).body == '/' + url['/api'.len..]
 	}
 }
 
+const strip_prefix_encoded_urls = ['/other?next=/api', '/%61pi/foo', '/api%2Ffoo', '/api/%zz']!
+
 fn test_strip_prefix_does_not_match_query_or_escaped_prefix() {
 	mut h := strip_prefix('/api', DummyHandler{})
-	for url in ['/other?next=/api', '/%61pi/foo', '/api%2Ffoo', '/api/%zz'] {
+	for url in strip_prefix_encoded_urls {
 		if url == '/api%2Ffoo' {
 			// The prefix itself is literal; an escaped slash in the suffix is retained.
 			assert h.handle(Request{ url: url }).body == '%2Ffoo'
@@ -1513,9 +1530,11 @@ fn test_strip_prefix_does_not_match_query_or_escaped_prefix() {
 	assert query_prefix.handle(Request{ url: '/api?x=1' }).status_code == 404
 }
 
+const empty_prefix_urls = ['', '/?x=1', '/%zz', 'https://example.com/']!
+
 fn test_strip_prefix_empty_prefix_preserves_request() {
 	mut h := strip_prefix('', DummyHandler{})
-	for url in ['', '/?x=1', '/%zz', 'https://example.com/'] {
+	for url in empty_prefix_urls {
 		assert h.handle(Request{ url: url }).body == url
 	}
 }
@@ -1901,13 +1920,15 @@ const test_content_encodings = ['gzip', 'deflate', 'br']!
 const test_chunked_modes = [true, false]!
 const test_full_decode_limits = [i64(65536), -1, 0]!
 
+const test_compressed_bodies = ['hello', 'hello'.repeat(200)]!
+
 fn test_receive_all_data_copy_limit_preserves_content_encoding() ! {
 	for encoding in test_content_encodings {
 		if encoding == 'br' && !brotli.is_available() {
 			eprintln('skipping Brotli receive test; libbrotli is not available')
 			continue
 		}
-		for body in ['hello', 'hello'.repeat(200)] {
+		for body in test_compressed_bodies {
 			input := receive_test_bytes(body)
 			compressed := match encoding {
 				'gzip' { gzip.compress(input)! }

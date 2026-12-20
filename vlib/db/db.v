@@ -57,6 +57,7 @@ pub fn (mut database DB) exec_ctx(mut ctx context.Context, query string) ![]Driv
 }
 
 // exec_one returns one row and returns the acquired connection to the pool.
+// When the query succeeds but returns no rows, it returns `ErrNoRows`.
 pub fn (mut database DB) exec_one(query string) !DriverRow {
 	mut c := database.acquire()!
 	defer { c.close() or {} }

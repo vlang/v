@@ -18,6 +18,7 @@ const ownership_propagation_sync_expr_value = '__v_ownership_propagation_sync'
 const propagation_return_value = '__v_propagation_return'
 const pending_loop_label_marker = '__v_pending_loop_label:'
 const skip_scope_drops_block_value = '__v_skip_scope_drops'
+const comptime_for_iteration_block_value = '__v_comptime_for_iteration'
 const prefix_scope_drops_block_value = '__v_prefix_scope_drops'
 // An `or` body annotated by the transformer with the scope-drop slots the checker
 // recorded for it, and an empty block that only consumes that many slots.
@@ -669,7 +670,11 @@ fn (mut g FlatGen) take_loop_control_ownership_drops() []types.OwnershipDropEntr
 		return []types.OwnershipDropEntry{}
 	}
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.cur_fn_source_file, g.ownership_loop_control_index)
+	entries := if g.comptime_for_iteration_depth > 0 {
+		[]types.OwnershipDropEntry{}
+	} else {
+		g.tc.ownership_drop_entries_at_loop_control(fn_name, g.cur_fn_source_file, g.ownership_loop_control_index)
+	}
 	g.ownership_loop_control_index++
 	return entries
 }
@@ -957,7 +962,11 @@ fn (mut g FlatGen) take_return_ownership_drops_for_node(id flat.NodeId) []types.
 
 fn (mut g FlatGen) take_return_ownership_drops() []types.OwnershipDropEntry {
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_return(fn_name, g.cur_fn_source_file, g.ownership_return_index)
+	entries := if g.comptime_for_iteration_depth > 0 {
+		[]types.OwnershipDropEntry{}
+	} else {
+		g.tc.ownership_drop_entries_at_return(fn_name, g.cur_fn_source_file, g.ownership_return_index)
+	}
 	g.ownership_return_index++
 	return entries
 }
@@ -996,6 +1005,54 @@ fn (mut g FlatGen) take_transformed_return_ownership_drops(source_id flat.NodeId
 	return g.take_return_node_ownership_drops(source_id)
 }
 
+// OwnershipRecordIndexes are the indexes of the next ownership records of a function.
+struct OwnershipRecordIndexes {
+	ret          int
+	propagation  int
+	loop_control int
+	iteration    int
+	scope        int
+}
+
+fn (g &FlatGen) ownership_record_indexes() OwnershipRecordIndexes {
+	return OwnershipRecordIndexes{
+		ret:          g.ownership_return_index
+		propagation:  g.ownership_propagation_index
+		loop_control: g.ownership_loop_control_index
+		iteration:    g.ownership_loop_iteration_index
+		scope:        g.ownership_scope_index
+	}
+}
+
+fn (mut g FlatGen) set_ownership_record_indexes(indexes OwnershipRecordIndexes) {
+	g.ownership_return_index = indexes.ret
+	g.ownership_propagation_index = indexes.propagation
+	g.ownership_loop_control_index = indexes.loop_control
+	g.ownership_loop_iteration_index = indexes.iteration
+	g.ownership_scope_index = indexes.scope
+}
+
+// begin_comptime_for_iteration starts an iteration of an unrolled `$for`. The checker
+// records no drops for the `!`, `return`, loops and scopes of a `$for` body (it checks
+// the body at most once, but cgen emits it once per member; see
+// TypeChecker.comptime_for_body_depth). The iteration uses no records, and the code
+// after it continues at the same record.
+// It returns the record indexes to restore, or none for another block.
+fn (mut g FlatGen) begin_comptime_for_iteration(value string) ?OwnershipRecordIndexes {
+	if value != comptime_for_iteration_block_value {
+		return none
+	}
+	g.comptime_for_iteration_depth++
+	return g.ownership_record_indexes()
+}
+
+fn (mut g FlatGen) end_comptime_for_iteration(start ?OwnershipRecordIndexes) {
+	if indexes := start {
+		g.comptime_for_iteration_depth--
+		g.set_ownership_record_indexes(indexes)
+	}
+}
+
 fn (mut g FlatGen) gen_propagation_return_cleanup() {
 	entries := g.take_propagation_ownership_drops()
 	old_drops := g.cur_return_drops.clone()
@@ -1006,7 +1063,11 @@ fn (mut g FlatGen) gen_propagation_return_cleanup() {
 
 fn (mut g FlatGen) take_propagation_ownership_drops() []types.OwnershipDropEntry {
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_propagation(fn_name, g.cur_fn_source_file, g.ownership_propagation_index)
+	entries := if g.comptime_for_iteration_depth > 0 {
+		[]types.OwnershipDropEntry{}
+	} else {
+		g.tc.ownership_drop_entries_at_propagation(fn_name, g.cur_fn_source_file, g.ownership_propagation_index)
+	}
 	g.ownership_propagation_index++
 	return entries
 }
@@ -1111,7 +1172,11 @@ fn (mut g FlatGen) take_scope_ownership_drops() []types.OwnershipDropEntry {
 		return []types.OwnershipDropEntry{}
 	}
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_scope_exit(fn_name, g.cur_fn_source_file, g.ownership_scope_index)
+	entries := if g.comptime_for_iteration_depth > 0 {
+		[]types.OwnershipDropEntry{}
+	} else {
+		g.tc.ownership_drop_entries_at_scope_exit(fn_name, g.cur_fn_source_file, g.ownership_scope_index)
+	}
 	g.ownership_scope_index++
 	return entries
 }
@@ -1121,7 +1186,11 @@ fn (mut g FlatGen) gen_loop_iteration_ownership_drops() {
 		return
 	}
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_loop_iteration(fn_name, g.cur_fn_source_file, g.ownership_loop_iteration_index)
+	entries := if g.comptime_for_iteration_depth > 0 {
+		[]types.OwnershipDropEntry{}
+	} else {
+		g.tc.ownership_drop_entries_at_loop_iteration(fn_name, g.cur_fn_source_file, g.ownership_loop_iteration_index)
+	}
 	g.ownership_loop_iteration_index++
 	g.gen_ownership_drops(entries)
 }
@@ -3791,6 +3860,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				g.take_scope_ownership_drop_count(node.value[consume_scope_drops_block_prefix.len..].int())
 				return
 			}
+			iteration_start := g.begin_comptime_for_iteration(node.value)
 			g.writeln('{')
 			g.push_scope()
 			is_unsafe := node.value == 'unsafe'
@@ -3813,6 +3883,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			g.indent--
 			g.pop_scope()
 			g.writeln('}')
+			g.end_comptime_for_iteration(iteration_start)
 		}
 		.if_expr {
 			g.gen_if(node)
@@ -6908,11 +6979,12 @@ fn (mut g FlatGen) result_error_from_expr_string(id flat.NodeId) ?string {
 		return err
 	}
 	expr_type := g.usable_expr_type(id)
-	mut expr_value_type := expr_type
-	if expr_type is types.OptionType {
-		expr_value_type = expr_type.base_type
+	expr_value_type := if expr_type is types.OptionType {
+		expr_type.base_type
 	} else if expr_type is types.ResultType {
-		expr_value_type = expr_type.base_type
+		expr_type.base_type
+	} else {
+		expr_type
 	}
 	if g.is_ierror_type_name(expr_value_type.source_type_id()) {
 		return g.expr_to_string_with_expected_type(id, g.tc.parse_type(flat.source_type_id('IError'))).trim_space()

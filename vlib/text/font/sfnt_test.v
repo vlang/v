@@ -118,11 +118,9 @@ fn test_parse_sfnt_at_rejects_out_of_range_base() {
 fn test_parse_sfnt_reads_first_ttc_member() {
 	ttf := sfnt_test_load('RobotoMono-Regular.ttf')
 	plain := parse_sfnt(ttf)!
-	mut ttc := []u8{}
-	ttc << 'ttcf'.bytes()
-	ttc << [u8(0), 1, 0, 0] // version 1.0
-	ttc << [u8(0), 0, 0, 1] // one font
-	ttc << [u8(0), 0, 0, 16] // offset of the first font: right after the header
+	mut ttc := []u8{cap: 16 + ttf.len}
+	ttc << 'ttcf\x00\x01\x00\x00'.bytes() // version 1.0
+	ttc << '\x00\x00\x00\x01\x00\x00\x00\x10'.bytes() // one font at offset 16
 	ttc << ttf
 	// Table offsets in a collection are absolute to the file, so the embedded
 	// font's directory entries move by the header size.
@@ -141,8 +139,7 @@ fn test_parse_sfnt_reads_first_ttc_member() {
 	assert sfnt.tables.len == plain.tables.len
 	assert sfnt.table_data(tag_cmap) == plain.table_data(tag_cmap)
 	// A collection header with nowhere to point is refused, not read at 0.
-	truncated := ttc[..14].clone()
-	if _ := parse_sfnt(truncated) {
+	if _ := parse_sfnt(ttc[..14]) {
 		assert false, 'a truncated ttc header must not parse'
 	} else {
 		assert err.msg().contains('truncated ttc header')
@@ -150,15 +147,12 @@ fn test_parse_sfnt_reads_first_ttc_member() {
 }
 
 fn test_parse_sfnt_reads_otto_cff_font() {
-	mut otto := []u8{}
-	otto << 'OTTO'.bytes()
-	otto << [u8(0), 1] // one table
-	otto << [u8(0), 0, 0, 0, 0, 0] // search fields, not read back
-	otto << 'CFF '.bytes()
-	otto << [u8(0), 0, 0, 0] // checksum
-	otto << [u8(0), 0, 0, 28] // offset: right after the directory
-	otto << [u8(0), 0, 0, 4] // length
-	otto << [u8(1), 2, 3, 4]
+	mut otto := []u8{cap: 32}
+	// One table with zeroed search fields.
+	otto << 'OTTO\x00\x01\x00\x00\x00\x00\x00\x00'.bytes()
+	otto << 'CFF \x00\x00\x00\x00'.bytes() // zero checksum
+	otto << '\x00\x00\x00\x1c\x00\x00\x00\x04'.bytes() // offset 28, length 4
+	otto << '\x01\x02\x03\x04'.bytes()
 	sfnt := parse_sfnt(otto)!
 	assert sfnt.is_cff()
 	assert sfnt.has(tag_cff)

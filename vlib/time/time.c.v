@@ -167,11 +167,11 @@ fn convert_ctime(t C.tm, nanosecond int) Time {
 // On Windows, calendar conversion does not depend on the date range of `gmtime`.
 pub fn (t Time) strftime(fmt string) string {
 	mut strftime_fmt := fmt
-	mut strftime_unix := t.unix
+	mut strftime_unix := t.unix()
 	if loc := t.location() {
-		zone := loc.zone_at(t.unix) or { Zone{} }
+		zone := loc.zone_at(t.unix()) or { Zone{} }
 		strftime_fmt = strftime_location_format(fmt, zone.name, strftime_zone_offset(zone.offset),
-			t.unix.str())
+			t.unix().str())
 		strftime_unix = t.local_unix()
 	}
 	mut tm := C.tm{}

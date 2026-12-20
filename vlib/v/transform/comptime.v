@@ -570,6 +570,18 @@ fn (t &Transformer) comptime_typeof_unaliased_type(raw_id u32) u32 {
 	return types.unalias_type(parsed).source_type_id()
 }
 
+// mark_comptime_for_iterations marks each block of an unrolled `$for`. The checker
+// records no drops for the body of a `$for`, so cgen must not use the drops that the
+// checker recorded for the statements after it.
+fn (mut t Transformer) mark_comptime_for_iterations(stmts []NodeId) []NodeId {
+	for sid in stmts {
+		if sid >= 0 && t.a.nodes[sid].kind == .block && t.a.nodes[sid].value == '' {
+			t.a.nodes[sid].value = comptime_for_iteration_block_value
+		}
+	}
+	return stmts
+}
+
 // expand_comptime_for unrolls the supported compile-time reflection loops into concrete
 // statements.
 fn (mut t Transformer) expand_comptime_for(id NodeId, node Node) []NodeId {
@@ -1825,7 +1837,7 @@ fn (t &Transformer) attribute_schema_has_method(attr AttributeMeta, method strin
 		'${schema.module}.${schema.name}'
 	}
 	type_id := flat.source_type_id(type_name)
-	if typ := t.tc.method_value_type(type_id, method) {
+	if _ := t.tc.method_value_type(type_id, method) {
 		return true
 	}
 	return false
@@ -4400,14 +4412,16 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 	child_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		mut child_smartcasts := smartcast_names
-		if i == 1 && branch_smartcasts.len > 0 {
-			child_smartcasts = smartcast_names.clone()
+		child_smartcasts := if i == 1 && branch_smartcasts.len > 0 {
+			mut expanded_names := smartcast_names.clone()
 			for name in branch_smartcasts {
-				if name !in child_smartcasts {
-					child_smartcasts << name
+				if name !in expanded_names {
+					expanded_names << name
 				}
 			}
+			expanded_names
+		} else {
+			smartcast_names
 		}
 		if child := t.clone_variant_subst_with_smartcast(t.child(node, i), var_name, item, child_smartcasts, t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids.clone()), child_vars) {
 			children << child

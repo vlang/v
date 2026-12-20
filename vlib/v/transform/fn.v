@@ -518,17 +518,17 @@ fn (t &Transformer) resolve_receiver_method_for_type_uncached(receiver_type_id u
 		// `main.Context.not_found`.
 		if !clean_shape.has(.dotted) && t.cur_module.len > 0
 			&& t.cur_module !in ['main', 'builtin'] {
-			qualified_type := '${t.cur_module}.${clean_type}'
+			module_type := '${t.cur_module}.${clean_type}'
 			qualified_type_known := if isnil(t.tc) {
 				true
-			} else if qualified_id := flat.source_type_existing_id(qualified_type) {
+			} else if qualified_id := flat.source_type_existing_id(module_type) {
 				qualified_id in t.tc.structs || qualified_id in t.tc.interface_names
 					|| t.tc.type_aliases.contains(qualified_id)
 			} else {
 				false
 			}
 			if qualified_type_known {
-				qualified_method := '${qualified_type}.${method}'
+				qualified_method := '${module_type}.${method}'
 				if t.is_known_fn_name(qualified_method) { return qualified_method }
 			}
 		}
@@ -11817,7 +11817,8 @@ fn (mut t Transformer) lower_owned_array_accessor_call(base_id NodeId, base_type
 		t.annotate(array_value, clean_base_type)
 	}
 	empty := t.make_infix(.eq, t.make_selector(array_value, 'len', flat.source_type_int), t.make_int_literal(0))
-	t.pending_stmts << t.make_if(empty, t.make_block([
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(empty, t.make_block_skip_scope_drops([
 		t.make_panic_stmt('array.${method}: array is empty'),
 	]), t.make_empty())
 	index := if method == 'first' {
@@ -17614,12 +17615,15 @@ fn (mut t Transformer) add_spread_length_guard(base NodeId, needed int) {
 		t.make_string_literal(' elements but ${needed} ${needed_word} needed'),
 	], flat.source_type_string)
 	singular := t.make_infix(.eq, t.make_selector(base, 'len', flat.source_type_int), t.make_int_literal(1))
-	report := t.make_if(singular, t.make_block([
+	// The checker did not see these `if`s, so they must not take the drops of a source scope.
+	report := t.make_if_with_skip_ownership_drops(singular, t.make_block_skip_scope_drops([
 		t.make_expr_stmt(t.make_call('panic', [singular_message])),
-	]), t.make_block([
+	]), t.make_block_skip_scope_drops([
 		t.make_expr_stmt(t.make_call('panic', [plural_message])),
 	]))
-	t.pending_stmts << t.make_if(too_short, t.make_block([report]), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(too_short, t.make_block_skip_scope_drops([
+		report,
+	]), t.make_empty())
 }
 
 fn (mut t Transformer) make_spread_index_for_expected_param(base NodeId, offset int, typ_id u32) NodeId {
@@ -18370,7 +18374,7 @@ fn (t &Transformer) resolved_call_declared_return_slot(name string, node Node) i
 		cache.ret_states = [1024]i8{}
 		cache.ret_generation++
 	}
-	return ((resolved_name_cache_slot(name, 1023) + form * 341) & 1023) | (form << 16)
+	return ((resolved_name_cache_slot(name, 1023) + form * 341) & 1023) | int(u32(form) << 16)
 }
 
 // resolved_call_checked_return_type is the return type the checker recorded for

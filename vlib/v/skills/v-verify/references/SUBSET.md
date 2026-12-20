@@ -7,6 +7,18 @@ The verifier is experimental and partial by design. It lists unsupported
 functions with a source location and a reason, keeps checking the supported
 ones, and never turns a skipped function into a proof.
 
+## Experimental integer range subtypes
+
+Keep the declaration and every use in a single file. Compile with
+`v -d experimental_ranges file.v` and run `v verify --experimental-ranges file.v`.
+Limit range proofs to private `int` aliases and direct scalar uses. Avoid cross-file
+uses, indirect calls, aggregate storage and writes through references.
+
+For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
+on a `Percent` parameter at function entry. It checks that arguments and conversions
+such as `Percent(n)` satisfy those bounds. For an unrestricted `int` input, guard
+the conversion or add `requires n >= 0 && n <= 100` to the converting function.
+
 ## Examples of supported features
 
 | Area | Supported |
@@ -155,6 +167,31 @@ fn has_prefix(s string, limit int) bool {
 }
 ```
 
+Named `@[params]` fields, omitted trailing arguments, variadic tails and
+explicit generic calls with a non-scalar type argument are matched to the
+declared signature, so the call to `strconv.atof64` below, which omits its
+options struct, is abstract too.
+
+```v
+import strconv
+
+fn positive(s string) bool {
+	x := strconv.atof64(s) or { return false }
+	return x > 0
+}
+```
+
+A generic result `T` takes the type of the first non-literal scalar argument
+declared as `T`, so `math.abs(x)` below is an `f64` of unknown value.
+
+```v
+import math
+
+fn small(x f64) bool {
+	return math.abs(x) < 1.0
+}
+```
+
 ## Skipped, with reasons
 
 Check the diagnostics for each function and its callers. See the
@@ -201,3 +238,19 @@ selected solver. The command trusts the solver's result; it does not
 independently check a proof certificate.
 
 Check the number of obligations and skipped functions before reporting coverage.
+
+## Required module coverage
+
+With `@[verify: 'silver']` before the module declaration, a skipped function still gives
+exit 3 under `v verify --allow-skips`. Run verification on the whole module for CI.
+
+Under `--allow-skips`, Stone permits skipping a public function with a checked peer.
+Bronze requires public coverage. Gold requires postconditions on public functions returning
+values and Platinum also requires them on private functions returning values. For example,
+a function returning its integer parameter can specify `ensures result == n`.
+
+## Experimental struct predicates
+
+For a single-file scalar struct with `} invariant lo <= hi`, the verifier assumes the
+ordering on record parameters and checks it when constructing a record. Check coverage
+and look for a counterexample when the field values come from unrestricted inputs.

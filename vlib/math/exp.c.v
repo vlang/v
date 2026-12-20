@@ -1,9 +1,12 @@
 module math
 
+@[noalloc; nosuspend]
 fn C.exp(x f64) f64
 
+@[noalloc; nosuspend]
 fn C.exp2(x f64) f64
 
+@[noalloc; nosuspend]
 fn C.ldexp(x f64, exp i32) f64
 
 // exp returns e**x, the base-e exponential of x.

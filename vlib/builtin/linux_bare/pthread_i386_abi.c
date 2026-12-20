@@ -182,6 +182,24 @@ int clock_gettime(clockid_t clock, struct timespec *tp) {
     return v_i386_syscall_result(result);
 }
 
+// The id accessors are libc ABI symbols that os.getuid() and friends call.
+// The 32-bit variants return the full id on every i386 kernel.
+uid_t getuid(void) {
+    return (uid_t)v_i386_syscall4(199, 0, 0, 0, 0);
+}
+
+gid_t getgid(void) {
+    return (gid_t)v_i386_syscall4(200, 0, 0, 0, 0);
+}
+
+uid_t geteuid(void) {
+    return (uid_t)v_i386_syscall4(201, 0, 0, 0, 0);
+}
+
+gid_t getegid(void) {
+    return (gid_t)v_i386_syscall4(202, 0, 0, 0, 0);
+}
+
 int nanosleep(const struct timespec *request, struct timespec *remaining) {
     struct v_i386_kernel_timespec req64 = {0, 0};
     struct v_i386_kernel_timespec rem64 = {0, 0};

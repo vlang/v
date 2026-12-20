@@ -226,6 +226,7 @@ class ProcExit extends Error {
 	}
 }
 let memory = null;
+let stdinOffset = 0;
 function u32at(addr) {
 	return new DataView(memory.buffer).getUint32(addr, true);
 }
@@ -242,6 +243,24 @@ const wasi = {
 				total += len;
 			}
 			dv.setUint32(nwritten, total, true);
+			return 0;
+		},
+		fd_read(fd, iovs, iovsLen, nread) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const input = Buffer.from(process.argv[4] ?? '');
+			let total = 0;
+			for (let i = 0; i < iovsLen; i++) {
+				const ptr = dv.getUint32(iovs + i * 8, true);
+				const len = dv.getUint32(iovs + i * 8 + 4, true);
+				const n = Math.min(len, input.length - stdinOffset);
+				if (n <= 0) { break; }
+				new Uint8Array(memory.buffer, ptr, n).set(input.subarray(stdinOffset, stdinOffset + n));
+				stdinOffset += n;
+				total += n;
+				if (n < len) { break; }
+			}
+			dv.setUint32(nread, total, true);
 			return 0;
 		},
 		// Fills the guest buffer with a fixed sequence, so the test asserts the
@@ -376,6 +395,12 @@ fn tour_compile_cached(tag string, source string) ![]u8 {
 }
 
 fn tour_run(tag string, module []u8, entry string) (string, int) {
+	return tour_run_with_args(tag, module, entry, [])
+}
+
+// tour_run_with_args appends extra arguments to the node host invocation; the
+// stdin reader takes its input text from the fourth argument.
+fn tour_run_with_args(tag string, module []u8, entry string, extra []string) (string, int) {
 	node := tour_node_bin() or { return '', -1 }
 	dir := os.join_path(tour_workspace(), tag, 'node')
 	os.mkdir_all(dir) or { panic(err) }
@@ -383,7 +408,9 @@ fn tour_run(tag string, module []u8, entry string) (string, int) {
 	os.write_file_array(wasm, module) or { panic(err) }
 	host := os.join_path(dir, 'host.mjs')
 	os.write_file(host, tour_host_mjs) or { panic(err) }
-	res := os.exec([node, host, wasm, entry])
+	mut command := [node, host, wasm, entry]
+	command << extra
+	res := os.exec(command)
 	return res.output, res.exit_code
 }
 
@@ -674,4 +701,32 @@ fn test_shared_array_text_requires_runtime_formatting() {
 		}
 		assert false, 'shared array text unexpectedly compiled; check that runtime formatting supports [9, 2]'
 	}
+}
+
+// os reads stdin through the WASI fd_read import. The host serves a fixed
+// input, and each reader must consume exactly its own part of it: the line
+// reader stops after the first newline, and the raw reader takes the rest.
+fn test_tour_os_stdin_reads_through_fd_read() {
+	source := '
+import os
+
+fn main() {
+	line := os.get_raw_line()
+	println("line=[" + line.trim_right("\\n") + "]")
+	rest := os.get_raw_stdin()
+	println("rest=[" + rest.bytestr().trim_right("\\n") + "]")
+}
+'
+	module := tour_compile('stdin', source) or {
+		assert false, 'the wasm build refused os stdin: ${err.msg()}'
+		return
+	}
+	_ := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run_with_args('stdin', module, '_start', ['hello\nworld\n'])
+	assert code == 0, out
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	assert guest == ['line=[hello]', 'rest=[world]'], out
 }

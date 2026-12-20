@@ -3207,8 +3207,7 @@ fn (b &Builder) skip_source_fn_in_module(name string, module_name string) bool {
 			|| name == 'Builder.push_many'
 	}
 	if module_name == 'os' {
-		return name in ['is_dir', 'is_link', 'ls', 'normalize_path_in_builder', 'check_fwrite',
-			'check_fread', 'join_path_single']
+		return name in ['is_dir', 'is_link', 'ls', 'check_fwrite', 'check_fread']
 	}
 	if module_name == 'strconv' {
 		return name in ['f32_to_str_l', 'f32_to_str_l_with_dot', 'f64_to_str_l', 'f64_to_str_l_with_dot']
@@ -5245,6 +5244,13 @@ fn (mut b Builder) generate_builder_free_body(func_id int) {
 
 // register_path_runtime_stubs updates register path runtime stubs state for ssa.
 fn (mut b Builder) register_path_runtime_stubs() {
+	// When the `os` source is compiled, its own functions trim, join and normalize
+	// paths; the stubs below only join with a separator, so let calls use the source.
+	if b.source_fn_names['os.join_path_single'] {
+		b.fn_ids['join_path_single'] = b.fn_ids['os.join_path_single']
+		b.fn_types['join_path_single'] = b.fn_types['os.join_path_single']
+		return
+	}
 	ptr_builder := b.m.type_store.get_ptr(b.array_type)
 	mut p1 := []TypeID{}
 	p1 << ptr_builder
@@ -18652,7 +18658,7 @@ fn (mut b Builder) build_join_path_call(node flat.Node) ValueID {
 	if !found_fn {
 		panic('ssa: unknown function `join_path_single`')
 	}
-	fn_ref := b.m.add_value(.func_ref, b.void_type, 'join_path_single', fn_idx)
+	fn_ref := b.m.add_value(.func_ref, b.void_type, b.m.funcs[fn_idx].name, fn_idx)
 	for i in 2 .. node.children_count {
 		arg := b.build_expr(b.a.child(&node, i))
 		mut args := []ValueID{}

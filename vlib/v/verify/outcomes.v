@@ -35,6 +35,19 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		g.check_return(node, g.absent(g.return_type), state)!
 		return
 	}
+	if g.call_is_fallible(expr) {
+		// `return f(x)` forwards the callee's success or failure.
+		outcome := g.outcome(id, mut state)!
+		payload := if g.return_type in [.void, .opaque] {
+			Value{
+				typ: g.return_type
+			}
+		} else {
+			g.convert_value(node, Value{ ...outcome, present: '' }, g.return_type, '')!
+		}
+		g.check_return(node, Value{ ...payload, present: outcome.present }, state)!
+		return
+	}
 	value := if g.return_type == .opaque {
 		g.forwarded_opaque(id, state) or { g.expression(id, mut state)! }
 	} else {
@@ -42,6 +55,22 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 	}
 	payload := g.convert_value(node, value, g.return_type, '')!
 	g.check_return(node, Value{ ...payload, present: 'true' }, state)!
+}
+
+// call_is_fallible reports whether `node` calls a `?` or `!` function.
+fn (g &Generator) call_is_fallible(node &flat.Node) bool {
+	if node.kind != .call || node.children_count < 1 { return false }
+	callee_id := g.a.child(node, 0)
+	callee := g.a.node(callee_id)
+	target := g.method_targets[int(callee_id)] or {
+		if callee.kind != .ident || callee.children_count != 0 { return false }
+		callee.value
+	}
+	if function := g.functions[target] {
+		return function.return_mode != ''
+	}
+	signature := g.signatures[target] or { return false }
+	return signature.result.starts_with('?') || signature.result.starts_with('!')
 }
 
 // Only the immediate handler can see the presence flag. Ordinary expressions

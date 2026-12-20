@@ -188,7 +188,7 @@ pub fn resolve_addrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	}
 }
 
-// resolve_addrs converts the given `addr` and `typ` to a list of addresses
+// resolve_addrs_fuzzy converts the given `addr` and `typ` to a list of addresses
 pub fn resolve_addrs_fuzzy(addr string, typ SocketType) ![]Addr {
 	if addr.len == 0 {
 		return error('none')

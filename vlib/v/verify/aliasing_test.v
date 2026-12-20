@@ -7,7 +7,7 @@ import os
 // assertions: it may skip the function or report that the goal can fail.
 
 const aliasing_cases = {
-	'immutable array stored in a mut field': 'struct H {
+	'immutable array stored in a mut field':  'struct H {
 mut:
 	items []int
 }
@@ -22,7 +22,7 @@ fn t() {
 	assert a[0] == 1
 }
 '
-	'immutable map stored in a mut field':   'struct H {
+	'immutable map stored in a mut field':    'struct H {
 mut:
 	m map[int]int
 }
@@ -38,7 +38,7 @@ fn t() {
 	assert m[1] == 1
 }
 '
-	'mut array behind an opaque pointer':    'fn C.vaudit_zero(p voidptr, n int)
+	'mut array behind an opaque pointer':     'fn C.vaudit_zero(p voidptr, n int)
 fn t(mut a []int, p voidptr) {
 	if a.len < 1 { return }
 	a[0] = 5
@@ -46,14 +46,14 @@ fn t(mut a []int, p voidptr) {
 	assert a[0] == 5
 }
 '
-	'two references to one local':           'fn C.vaudit_zero(p voidptr, n int)
+	'two references to one local':            'fn C.vaudit_zero(p voidptr, n int)
 fn t(a &int, b &int) {
 	y := *b
 	C.vaudit_zero(a, 8)
 	assert *b == y
 }
 '
-	'one local passed by reference twice':   'fn C.vaudit_zero(p voidptr, n int)
+	'one local passed by reference twice':    'fn C.vaudit_zero(p voidptr, n int)
 fn g(a &int, b &int) { C.vaudit_zero(a, 8) }
 fn t() {
 	mut x := 7
@@ -61,7 +61,7 @@ fn t() {
 	assert x == 7
 }
 '
-	'array result with a reference':         'fn C.vaudit_zero(p voidptr, n int)
+	'array result with a reference':          'fn C.vaudit_zero(p voidptr, n int)
 fn h(a &int) []int {
 	C.vaudit_zero(a, 8)
 	return []int{}
@@ -72,7 +72,7 @@ fn t() {
 	assert x == 7
 }
 '
-	'checked callee hands an array to C':    'fn C.zap_arr(a []int)
+	'checked callee hands an array to C':     'fn C.zap_arr(a []int)
 fn poke(a []int) int {
 	C.zap_arr(a)
 	return 0
@@ -83,7 +83,7 @@ fn t() {
 	assert b[0] == 1
 }
 '
-	'arrays that share a buffer':            'fn C.zap_arr(a []int)
+	'arrays that share a buffer':             'fn C.zap_arr(a []int)
 fn t() {
 	b := [1, 2]
 	c := b
@@ -91,7 +91,7 @@ fn t() {
 	assert b[0] == 1
 }
 '
-	'pointer kept by an earlier call':       'struct Holder {
+	'pointer kept by an earlier call':        'struct Holder {
 mut:
 	p &int = unsafe { nil }
 	n int
@@ -107,7 +107,7 @@ fn t() {
 	assert x == 1
 }
 '
-	'clone method of an array alias':        'type Ids = []int
+	'clone method of an array alias':         'type Ids = []int
 fn (i Ids) clone() Ids { return Ids([99]) }
 fn t(a Ids) {
 	if a.len == 1 && a[0] == 1 {
@@ -116,14 +116,14 @@ fn t(a Ids) {
 	}
 }
 '
-	'address of a whole array':              'fn C.vaudit_zero(p voidptr, n int)
+	'address of a whole array':               'fn C.vaudit_zero(p voidptr, n int)
 fn t() {
 	mut a := [1, 2, 3]
 	C.vaudit_zero(&a, 32)
 	assert a.len == 3
 }
 '
-	'slice of an array passed to C':         'fn C.zap_arr(a []int)
+	'slice of an array passed to C':          'fn C.zap_arr(a []int)
 fn t(a []int) {
 	if a.len < 3 { return }
 	old := a[1]
@@ -131,7 +131,7 @@ fn t(a []int) {
 	assert a[1] == old
 }
 '
-	'slice of an array kept in a local':     'fn C.zap_arr(a []int)
+	'slice of an array kept in a local':      'fn C.zap_arr(a []int)
 fn t(a []int) {
 	if a.len < 3 { return }
 	old := a[1]
@@ -140,7 +140,7 @@ fn t(a []int) {
 	assert a[1] == old
 }
 '
-	'reference into a fixed array field':    'struct S {
+	'reference into a fixed array field':     'struct S {
 mut:
 	arr [4]int
 }
@@ -150,7 +150,7 @@ fn t(mut s S, p &int) {
 	assert *p == old
 }
 '
-	'interface beside a mut struct':         'interface Getter {
+	'interface beside a mut struct':          'interface Getter {
 	x int
 }
 struct S {
@@ -164,7 +164,7 @@ fn t(mut s S, g Getter) {
 	assert g.x == old
 }
 '
-	'str method run by an interpolation':    'fn C.keep(p voidptr)
+	'str method run by an interpolation':     'fn C.keep(p voidptr)
 fn C.poke()
 struct B {
 	n int
@@ -181,7 +181,29 @@ fn t(b B) {
 	assert x == 0
 }
 '
-	'range bound of an array that shrinks':  'fn C.vaudit_shrink(p voidptr)
+	'parameter buffer kept by the caller':    'fn C.poke()
+fn t(mut a []i64) {
+	if a.len != 3 || a[1] != 2 {
+		return
+	}
+	C.poke()
+	assert a[1] == 2
+}
+'
+	'immutable parameter kept by the caller': 'fn C.poke()
+fn t(a []i64) {
+	if a.len != 3 || a[1] != 2 {
+		return
+	}
+	mut n := i64(0)
+	for x in a {
+		n += x
+		C.poke()
+	}
+	assert n == 6
+}
+'
+	'range bound of an array that shrinks':   'fn C.vaudit_shrink(p voidptr)
 fn t(mut a []int) {
 	if a.len > 10 { return }
 	n0 := a.len

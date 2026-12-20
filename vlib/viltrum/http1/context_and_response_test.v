@@ -3,6 +3,11 @@ module http1
 import time
 import crypto.sha1 as vsha1
 
+// Only borrow static literals for read-only inputs. Decoding a chunked body needs writable storage.
+fn literal_bytes(s string) []u8 {
+	return unsafe { s.str.vbytes(s.len) }
+}
+
 // output_view borrows the buffer for immediate assertions before the next write.
 fn output_view(buf []u8) string {
 	return str_view(buf, 0, buf.len)
@@ -22,13 +27,15 @@ fn test_status_line_and_headers() {
 	assert !body_allowed(204) && !body_allowed(304) && !body_allowed(100) && body_allowed(200)
 }
 
-fn test_date_matches_time_formatting() {
+fn test_date_matches_time_formatting() ! {
+	mut want := [time.http_date_len]u8{}
 	mut d := DateCache{}
 	mut ts := i64(0)
 	for ts < 4102444800 {
 		d.format(ts)
-		want := time.unix(ts).custom_format('ddd, DD MMM YYYY HH:mm:ss') + ' GMT'
-		assert output_view(d.text[..]) == want, ts.str()
+		// The fixed buffer holds exactly one HTTP date and is reused each iteration.
+		unsafe { time.unix(ts).write_http_header(&want[0], want.len)! }
+		assert d.text == want, ts.str()
 		ts += 839_999
 	}
 }
@@ -60,18 +67,24 @@ fn test_date_format_allocates_nothing() {
 	assert allocated_bytes() - before == 0
 }
 
+struct ImfCase {
+	secs i64
+	want string
+}
+
+const test_imf_cases = [
+	ImfCase{0, 'Thu, 01 Jan 1970 00:00:00 GMT'},
+	ImfCase{951782400, 'Tue, 29 Feb 2000 00:00:00 GMT'},
+	ImfCase{2147483648, 'Tue, 19 Jan 2038 03:14:08 GMT'},
+	ImfCase{253402300799, 'Fri, 31 Dec 9999 23:59:59 GMT'},
+]!
+
 fn test_format_imf_known_epochs() {
-	cases := {
-		i64(0):       'Thu, 01 Jan 1970 00:00:00 GMT'
-		951782400:    'Tue, 29 Feb 2000 00:00:00 GMT'
-		2147483648:   'Tue, 19 Jan 2038 03:14:08 GMT'
-		253402300799: 'Fri, 31 Dec 9999 23:59:59 GMT'
-	}
 	mut buf := [29]u8{}
-	for secs, want in cases {
-		format_imf(secs, &buf[0])
+	for c in test_imf_cases {
+		format_imf(c.secs, &buf[0])
 		got := unsafe { tos(&buf[0], 29) }
-		assert got == want, got
+		assert got == c.want, got
 	}
 }
 
@@ -112,17 +125,18 @@ fn reply_of(buf []u8, head bool, eof bool) !(int, ReplyFrame) {
 
 fn test_reply_with_length() {
 	s := 'HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhello'
-	buf := s.bytes()
+	buf := literal_bytes(s)
 	n, f := reply_of(buf, false, false)!
 	assert n == s.len
 	assert f.status == 200
 	assert f.keep
 	assert output_view(reply_body(buf, &f, n)) == 'hello'
-	assert reply_header(view(buf, 0, f.head_end), 'content-type')? == 'text/plain'
-	assert reply_header(view(buf, 0, f.head_end), 'CONTENT-LENGTH')? == '5'
-	assert reply_header(view(buf, 0, f.head_end), 'x-none') == none
+	head := view(buf, 0, f.head_end)
+	assert reply_header(head, 'content-type')? == 'text/plain'
+	assert reply_header(head, 'CONTENT-LENGTH')? == '5'
+	assert reply_header(head, 'x-none') == none
 	// a byte short is not whole yet; the same bytes after the upstream closed are cut short
-	short := buf[..buf.len - 1]
+	short := view(buf, 0, buf.len - 1)
 	m, _ := reply_of(short, false, false)!
 	assert m == -1
 	reply_of(short, false, true) or {
@@ -138,7 +152,7 @@ fn test_reply_chunked_byte_by_byte() {
 	mut f := ReplyFrame{}
 	mut n := -1
 	for i in 1 .. all.len + 1 {
-		n = frame_reply(all[..i], mut f, false, false, 1024)!
+		n = frame_reply(view(all, 0, i), mut f, false, false, 1024)!
 		if i < all.len {
 			assert n == -1, '${i}'
 		}
@@ -149,7 +163,7 @@ fn test_reply_chunked_byte_by_byte() {
 
 fn test_reply_until_close() {
 	s := 'HTTP/1.1 200 OK\r\n\r\nall of it'
-	buf := s.bytes()
+	buf := literal_bytes(s)
 	n, f := reply_of(buf, false, false)!
 	assert n == -1
 	assert f.until_close && !f.keep
@@ -162,26 +176,23 @@ const test_bodyless_replies = ['HTTP/1.1 204 No Content\r\n\r\n',
 	'HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n']!
 
 fn test_reply_without_body() {
-	mut buf := []u8{cap: 64}
 	for s in test_bodyless_replies {
-		set_reply(mut buf, s)
-		n, f := reply_of(buf, false, false)!
+		n, f := reply_of(literal_bytes(s), false, false)!
 		assert n == s.len
 		assert f.keep
 	}
 	s := 'HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n'
-	set_reply(mut buf, s)
-	n, _ := reply_of(buf, true, false)!
+	n, _ := reply_of(literal_bytes(s), true, false)!
 	assert n == s.len
 }
 
 fn test_reply_interim_head() {
 	s := 'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'
-	buf := s.bytes()
+	buf := literal_bytes(s)
 	n, f := reply_of(buf, false, false)!
 	assert f.interim
 	assert n == 'HTTP/1.1 100 Continue\r\n\r\n'.len
-	final_reply := buf[n..]
+	final_reply := view(buf, n, buf.len - n)
 	m, g := reply_of(final_reply, false, false)!
 	assert g.status == 200
 	assert output_view(reply_body(final_reply, &g, m)) == 'ok'
@@ -192,50 +203,53 @@ struct KeepAliveCase {
 	keep  bool
 }
 
+const test_keep_alive_cases = [
+	KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', false},
+	KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: x, Close\r\nContent-Length: 0\r\n\r\n', false},
+	KeepAliveCase{'HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n', false},
+	KeepAliveCase{'HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n', true},
+	KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n', true},
+]!
+
 fn test_reply_keep_alive_rules() {
-	cases := [
-		KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', false},
-		KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: x, Close\r\nContent-Length: 0\r\n\r\n', false},
-		KeepAliveCase{'HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n', false},
-		KeepAliveCase{'HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n', true},
-		KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n', true},
-	]!
-	mut buf := []u8{cap: 64}
-	for c in cases {
-		set_reply(mut buf, c.reply)
-		_, f := reply_of(buf, false, false)!
+	for c in test_keep_alive_cases {
+		_, f := reply_of(literal_bytes(c.reply), false, false)!
 		assert f.keep == c.keep, c.reply
 	}
 }
 
+struct RefusedReplyCase {
+	reply string
+	code  int
+}
+
+const test_refused_replies = [
+	RefusedReplyCase{'HTTP/2 200 OK\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 2x0 OK\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200OK\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 101 Switching\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n', 502},
+	// a bare LF or CR, or a NUL, in the head: a handler could copy it into its response
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Type: a\nSet-Cookie: x\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Type: a\rb\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nX: a\x00b\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Length: 2000000\r\n\r\n', 413},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n', 413},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n', 502},
+	RefusedReplyCase{'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200000\r\nxxxxxxxx', 413},
+]!
+
 fn test_reply_refused() {
-	cases := {
-		'HTTP/2 200 OK\r\n\r\n':                                                                        502
-		'HTTP/1.1 2x0 OK\r\n\r\n':                                                                      502
-		'HTTP/1.1 200OK\r\n\r\n':                                                                       502
-		'HTTP/1.1 101 Switching\r\n\r\n':                                                               502
-		'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n':                   502
-		'HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n':                                           502
-		'HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n':                                                502
-		// a bare LF or CR, or a NUL, in the head: a handler could copy it into its response
-		'HTTP/1.1 200 OK\r\nContent-Type: a\nSet-Cookie: x\r\n\r\n':                                    502
-		'HTTP/1.1 200 OK\r\nContent-Type: a\rb\r\n\r\n':                                                502
-		'HTTP/1.1 200 OK\r\nX: a\x00b\r\n\r\n':                                                         502
-		'HTTP/1.1 200 OK\r\nContent-Length: 2000000\r\n\r\n':                                           413
-		'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab':                          502
-		'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n': 502
-		'HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n':                                           413
-		'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n':                                  502
-		'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200000\r\n${'x'.repeat(8)}':              413
-	}
-	mut buf := []u8{cap: 96}
-	for s, code in cases {
-		set_reply(mut buf, s)
-		reply_of(buf, false, false) or {
-			assert err.code() == code, s
+	for c in test_refused_replies {
+		reply_of(literal_bytes(c.reply), false, false) or {
+			assert err.code() == c.code, c.reply
 			continue
 		}
-		assert false, s
+		assert false, c.reply
 	}
 }
 
@@ -247,7 +261,7 @@ fn test_write_fetch() {
 	mut c := Ctx.new()
 	c.begin(view(c.buf, 0, 0))
 	c.fetch(Upstream{ id: 0 }, .post, '/users?x=1', unsafe { nil }, 7)
-	c.fetch_body('{"a":1}'.bytes())
+	c.fetch_body(literal_bytes('{"a":1}'))
 	c.fetch_header('Content-Type', 'application/json')
 	c.fetch_header('Bad', 'a\r\nInjected: 1') // dropped
 	// the engine frames the request: these names are not the handler's to set
@@ -338,7 +352,7 @@ fn test_stream_writes_raw() {
 	mut s := raw_stream()
 	s.write_string('ab')
 	s.write([]u8{})
-	s.write('cd'.bytes())
+	s.write(literal_bytes('cd'))
 	s.event('e', 'x')
 	s.comment('')
 	s.retry(3000)
@@ -374,9 +388,10 @@ fn test_timers_and_topics_wait_for_the_engine() {
 	mut s := raw_stream()
 	s.after(10, fn (mut s Stream, arg u64) {}, 3)
 	s.subscribe('news')
-	s.publish('news', 'x'.bytes())
+	payload := literal_bytes('x')
+	s.publish('news', payload)
 	s.publish_event('news', 'e', 'y')
-	s.publish('', 'x'.bytes()) // no topic: nothing
+	s.publish('', payload) // no topic: nothing
 	assert s.timers.len == 1 && s.timers[0].ms == 10 && s.timers[0].arg == 3
 	assert s.subs.len == 1 && s.subs[0].on
 	assert s.posts.len == 2 && s.posts[0].op == stream_data
@@ -675,6 +690,8 @@ fn test_content_range_of_a_huge_file() {
 	assert c.crange.len >= 24 + 6 + 20 + 1 + 20 + 1 + 20
 }
 
+const plain_get_request = 'GET /p HTTP/1.1\r\nHost: h\r\n\r\n'
+
 fn get_with(headers string) !Ctx {
 	return test_ctx('GET /p HTTP/1.1\r\nHost: h\r\n${headers}\r\n')!
 }
@@ -686,28 +703,28 @@ fn test_method_names() {
 	c := test_ctx('PROPFIND /p HTTP/1.1\r\nHost: h\r\n\r\n')!
 	assert c.method() == .other
 	assert c.method_name() == 'PROPFIND'
-	assert get_with('')!.method_name() == 'GET'
+	assert test_ctx(plain_get_request)!.method_name() == 'GET'
 }
 
 fn test_body_text_is_a_view() {
 	c := test_ctx('POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 13\r\n\r\n{"name":"Ad"}')!
 	assert c.body_text() == '{"name":"Ad"}'
 	assert c.body_text().str == unsafe { &u8(c.body_bytes.data) }
-	assert get_with('')!.body_text() == ''
+	assert test_ctx(plain_get_request)!.body_text() == ''
 }
 
 fn test_html() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
 	c.html(200, '<p>hi</p>')
 	assert output_view(c.out) == 'HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 9\r\n\r\n<p>hi</p>'
 }
 
 fn test_redirect() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
 	c.redirect(303, '/items?flash=saved')
 	assert output_view(c.out) == 'HTTP/1.1 303 See Other\r\nContent-Length: 0\r\nLocation: /items?flash=saved\r\n\r\n'
 	// a Location that would split the response is dropped, the redirect still answers
-	mut bad := get_with('')!
+	mut bad := test_ctx(plain_get_request)!
 	bad.redirect(302, '/x\r\nSet-Cookie: a=b')
 	out := output_view(bad.out)
 	assert !out.contains('Set-Cookie') && out.starts_with('HTTP/1.1 302 ')
@@ -727,20 +744,20 @@ fn test_cookie_reads_every_cookie_header() {
 			assert false, '${miss} -> ${v}'
 		}
 	}
-	if _ := get_with('')!.cookie('a') {
+	if _ := test_ctx(plain_get_request)!.cookie('a') {
 		assert false
 	}
 }
 
 fn test_set_cookie_defaults_are_the_safe_ones() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
 	c.set_cookie(name: 'session', value: 'vt_1')
 	c.no_content(204)
 	assert output_view(c.out).contains('\r\nSet-Cookie: session=vt_1; Path=/; HttpOnly; SameSite=Lax\r\n')
 }
 
 fn test_set_cookie_attributes() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
 	c.set_cookie(
 		name:      'pref'
 		value:     'a-b'
@@ -764,7 +781,7 @@ fn test_set_cookie_attributes() {
 }
 
 fn test_invalid_cookies_are_dropped() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
 	c.set_cookie(name: 'a b', value: '1')
 	c.set_cookie(name: 'a', value: 'x;y')
 	c.set_cookie(name: 'a', value: 'x y')
@@ -778,10 +795,10 @@ fn test_invalid_cookies_are_dropped() {
 }
 
 fn test_header_buffer_is_reused_across_requests() {
-	mut c := get_with('')!
+	mut c := test_ctx(plain_get_request)!
+	buf := literal_bytes(plain_get_request)
 	for i in 0 .. 3 {
-		buf := 'GET /p HTTP/1.1\r\nHost: h\r\n\r\n'.bytes()
-		c.begin(view(buf, 0, buf.len))
+		c.begin(buf)
 		unsafe {
 			c.out.len = 0
 		}
@@ -927,29 +944,36 @@ fn test_render_does_not_allocate() {
 	assert out.len > 200 * 40
 }
 
-fn fill_noise(mut out []u8, n int, seed u32) {
-	out.clear()
+fn fill_noise(mut out []u8, seed u32) {
 	mut x := seed
-	for _ in 0 .. n {
+	for mut byte in out {
 		x = x * 1664525 + 1013904223
-		out << u8(x >> 16)
+		byte = u8(x >> 16)
 	}
 }
 
 fn test_sha1_matches_the_standard_library() {
-	mut src := []u8{cap: 120}
-	for n in 0 .. 120 {
-		fill_noise(mut src, n, u32(n + 1))
+	storage := []u8{len: 120}
+	mut reference := vsha1.new()
+	mut expected := []u8{len: vsha1.size}
+	for n in 0 .. storage.len {
+		mut src := view(storage, 0, n)
+		fill_noise(mut src, u32(n + 1))
 		mut d := [20]u8{}
 		sha1(src.data, n, mut d)
-		assert d[..] == vsha1.sum(src), 'length ${n}'
+		reference.reset()
+		reference.write(src) or { panic(err) }
+		reference.checksum_into(mut expected)
+		assert d[..] == expected, 'length ${n}'
 	}
 }
 
 fn test_ws_accept_rfc_example() {
 	mut out := [28]u8{}
 	ws_accept('dGhlIHNhbXBsZSBub25jZQ==', mut out)
-	assert output_view(out[..]) == 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='
+	// Borrow the fixed output only for this comparison.
+	got := unsafe { tos(&out[0], out.len) }
+	assert got == 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='
 }
 
 fn test_ws_key_shape() {
@@ -959,25 +983,29 @@ fn test_ws_key_shape() {
 	assert !valid_ws_key('dGhlIHNhbXBsZSBub25jZ!==')
 }
 
-// encode_scalar writes the reference UTF-8 bytes, including surrogate test cases.
-fn encode_scalar(mut b []u8, r u32) {
-	b.clear()
+// encode_scalar writes the reference UTF-8 bytes, including surrogate test cases,
+// and returns the number of bytes written.
+fn encode_scalar(mut b [4]u8, r u32) int {
 	if r < 0x80 {
-		b << u8(r)
-		return
+		b[0] = u8(r)
+		return 1
 	}
 	if r < 0x800 {
-		b << u8(0xc0 | r >> 6)
-	} else {
-		if r < 0x10000 {
-			b << u8(0xe0 | r >> 12)
-		} else {
-			b << u8(0xf0 | r >> 18)
-			b << u8(0x80 | (r >> 12) & 0x3f)
-		}
-		b << u8(0x80 | (r >> 6) & 0x3f)
+		b[0] = u8(0xc0 | r >> 6)
+		b[1] = u8(0x80 | r & 0x3f)
+		return 2
 	}
-	b << u8(0x80 | r & 0x3f)
+	if r < 0x10000 {
+		b[0] = u8(0xe0 | r >> 12)
+		b[1] = u8(0x80 | (r >> 6) & 0x3f)
+		b[2] = u8(0x80 | r & 0x3f)
+		return 3
+	}
+	b[0] = u8(0xf0 | r >> 18)
+	b[1] = u8(0x80 | (r >> 12) & 0x3f)
+	b[2] = u8(0x80 | (r >> 6) & 0x3f)
+	b[3] = u8(0x80 | r & 0x3f)
+	return 4
 }
 
 fn utf8_ok(b []u8) bool {
@@ -985,17 +1013,18 @@ fn utf8_ok(b []u8) bool {
 }
 
 fn test_valid_utf8_every_scalar_value() {
-	mut b := []u8{cap: 4}
+	mut b := [4]u8{}
 	mut s := []u8{cap: 26}
+	append_str(mut s, 'abcdefghij')
+	prefix_len := s.len
 	for r := u32(0); r <= 0x10ffff; r++ {
-		encode_scalar(mut b, r)
+		n := encode_scalar(mut b, r)
 		surrogate := r >= 0xd800 && r <= 0xdfff
-		assert utf8_ok(b) == !surrogate, 'U+${r:04X}'
+		assert valid_utf8(&b[0], n) == !surrogate, 'U+${r:04X}'
 		// also inside an ASCII run, so the 8-byte path hands over correctly
 		if r % 4099 == 0 {
-			s.clear()
-			append_str(mut s, 'abcdefghij')
-			s << b
+			s.trim(prefix_len)
+			put(mut s, &b[0], n)
 			append_str(mut s, 'klmnopqrstuv')
 			assert utf8_ok(s) == !surrogate
 		}
@@ -1004,52 +1033,58 @@ fn test_valid_utf8_every_scalar_value() {
 
 fn test_valid_utf8_rejects_malformed() {
 	bad := [
-		[u8(0x80)], // lone continuation
-		[u8(0xc0), 0x80], // overlong NUL
-		[u8(0xc1), 0xbf],
-		[u8(0xe0), 0x80, 0x80], // overlong
-		[u8(0xf0), 0x80, 0x80, 0x80],
-		[u8(0xf4), 0x90, 0x80, 0x80], // past U+10FFFF
-		[u8(0xf5), 0x80, 0x80, 0x80],
-		[u8(0xff)],
-		[u8(0xc3)], // truncated
-		[u8(0xe2), 0x82],
-		[u8(0xf0), 0x9f, 0x98],
-		[u8(0xe2), 0x28, 0xa1], // bad continuation
-	]
-	for b in bad {
+		'\x80', // lone continuation
+		'\xc0\x80', // overlong NUL
+		'\xc1\xbf',
+		'\xe0\x80\x80', // overlong
+		'\xf0\x80\x80\x80',
+		'\xf4\x90\x80\x80', // past U+10FFFF
+		'\xf5\x80\x80\x80',
+		'\xff',
+		'\xc3', // truncated
+		'\xe2\x82',
+		'\xf0\x9f\x98',
+		'\xe2\x28\xa1', // bad continuation
+	]!
+	for sample in bad {
+		b := literal_bytes(sample)
 		assert !utf8_ok(b), b.hex()
 	}
 	// truncated after an 8-byte ASCII run
-	mut s := '01234567'.bytes()
-	s << [u8(0xce), 0xba, 0xe1, 0xbd, 0xb9, 0xcf]
+	s := literal_bytes('01234567\xce\xba\xe1\xbd\xb9\xcf')
 	assert !utf8_ok(s)
 	assert utf8_ok([]u8{})
-	assert utf8_ok('κόσμε, ascii and 😀'.bytes())
+	assert utf8_ok(literal_bytes('κόσμε, ascii and 😀'))
 }
 
 fn test_unmask_round_trips_every_length() {
-	mask := [u8(0x12), 0x34, 0x56, 0x78]
-	mut src := []u8{cap: 40}
-	mut b := []u8{cap: 40}
-	for n in 0 .. 40 {
-		fill_noise(mut src, n, u32(n + 7))
-		b.clear()
-		b << src
-		ws_unmask(b.data, n, mask.data)
+	mask := [u8(0x12), 0x34, 0x56, 0x78]!
+	original := []u8{len: 40}
+	masked := []u8{len: 40}
+	for n in 0 .. original.len {
+		mut src := view(original, 0, n)
+		mut b := view(masked, 0, n)
+		fill_noise(mut src, u32(n + 7))
+		copy(mut b, src)
+		ws_unmask(b.data, n, &mask[0])
 		for i in 0 .. n {
 			assert b[i] == src[i] ^ mask[i & 3]
 		}
-		ws_unmask(b.data, n, mask.data)
+		ws_unmask(b.data, n, &mask[0])
 		assert b == src
 	}
 }
 
 fn test_frame_header_lengths() {
-	payload := []u8{len: 65536, init: u8(index)}
-	for n in [0, 125, 126, 65535, payload.len] {
-		mut out := []u8{}
-		p := payload[..n]
+	pattern := []u8{len: 256, init: u8(index)}
+	payload := pattern.repeat(256)
+	mut out := []u8{}
+	for n in [0, 125, 126, 65535, payload.len]! {
+		out.clear()
+		if n == 126 {
+			out.ensure_cap(payload.len + 10)
+		}
+		p := view(payload, 0, n)
 		ws_frame(mut out, ws_binary, p.data, n)
 		assert out[0] == 0x82
 		h := if n < 126 {
@@ -1060,49 +1095,51 @@ fn test_frame_header_lengths() {
 			10
 		}
 		assert out.len == h + n, 'length ${n}'
-		assert out[h..] == p
+		assert view(out, h, n) == p
 	}
-	mut out := []u8{}
-	ws_close_frame(mut out, 1000, 'r'.repeat(200))
-	assert out[1] == 125 && out[2] == 0x03 && out[3] == 0xe8
-	out.clear()
-	ws_close_frame(mut out, 0, 'ignored')
-	assert out == [u8(0x88), 0]
+	mut close_out := []u8{}
+	ws_close_frame(mut close_out, 1000, 'r'.repeat(200))
+	assert close_out[1] == 125 && close_out[2] == 0x03 && close_out[3] == 0xe8
+	close_out.clear()
+	ws_close_frame(mut close_out, 0, 'ignored')
+	assert output_view(close_out) == '\x88\x00'
 }
 
-// msg is a backend message: type, length, body.
-fn msg(t u8, body []u8) []u8 {
-	n := body.len + 4
-	mut b := []u8{cap: 1 + n}
-	b << t
+fn append_pg_length(mut b []u8, n int) {
 	b << u8(n >> 24)
 	b << u8(n >> 16)
 	b << u8(n >> 8)
 	b << u8(n)
-	b << body
-	return b
 }
 
-fn cstr(s string) []u8 {
-	mut b := []u8{cap: s.len + 1}
-	append_str(mut b, s)
-	b << 0
-	return b
+// append_pg_message writes a backend message directly into the reply.
+fn append_pg_message(mut b []u8, t u8, body string) {
+	b << t
+	append_pg_length(mut b, 4 + body.len)
+	append_str(mut b, body)
 }
 
-// data_row is a DataRow; none is NULL.
-fn data_row(cols []?string) []u8 {
-	mut b := [u8(cols.len >> 8), u8(cols.len)]
+// append_data_row writes a DataRow directly into the reply. A NULL has length -1.
+fn append_data_row(mut b []u8, cols []?string) {
+	mut n := 4 + 2 + 4 * cols.len
 	for c in cols {
 		if v := c {
-			n := v.len
-			b << [u8(n >> 24), u8(n >> 16), u8(n >> 8), u8(n)]
-			append_str(mut b, v)
-		} else {
-			b << [u8(0xff), 0xff, 0xff, 0xff]
+			n += v.len
 		}
 	}
-	return msg(`D`, b)
+	b.ensure_cap(b.len + 1 + n)
+	b << `D`
+	append_pg_length(mut b, n)
+	b << u8(cols.len >> 8)
+	b << u8(cols.len)
+	for c in cols {
+		if v := c {
+			append_pg_length(mut b, v.len)
+			append_str(mut b, v)
+		} else {
+			append_pg_length(mut b, -1)
+		}
+	}
 }
 
 struct Person {
@@ -1113,11 +1150,15 @@ struct Person {
 	big    i64
 }
 
+const pg_ann_row = [?string('1'), 'ann', '2.5', 't', '9000000000']
+const pg_null_row = [?string('2'), none, '-1', 'f', none]
+
 fn test_rows_and_columns() {
-	mut msgs := msg(`2`, [])
-	msgs << data_row([?string('1'), 'ann', '2.5', 't', '9000000000'])
-	msgs << data_row([?string('2'), none, '-1', 'f', none])
-	msgs << msg(`C`, cstr('SELECT 2'))
+	mut msgs := []u8{cap: 96}
+	append_pg_message(mut msgs, `2`, '')
+	append_data_row(mut msgs, pg_ann_row)
+	append_data_row(mut msgs, pg_null_row)
+	append_pg_message(mut msgs, `C`, 'SELECT 2\0')
 	mut r := queried_from(msgs)
 	assert r.err == .none && r.affected == 2 && r.message == ''
 	assert r.next()
@@ -1137,27 +1178,39 @@ fn test_rows_and_columns() {
 }
 
 fn test_a_refused_query() {
-	body := 'SERROR\x00Mrelation "x" does not exist\x00\x00'.bytes()
-	mut r := queried_from(msg(`E`, body))
+	mut msgs := []u8{cap: 48}
+	append_pg_message(mut msgs, `E`, 'SERROR\x00Mrelation "x" does not exist\x00\x00')
+	mut r := queried_from(msgs)
 	assert r.err == .query && r.message == 'relation "x" does not exist'
 	assert !r.next()
 }
 
 fn test_command_tags() {
-	assert queried_from(msg(`C`, cstr('INSERT 0 7'))).affected == 7
-	assert queried_from(msg(`C`, cstr('UPDATE 12'))).affected == 12
-	assert queried_from(msg(`C`, cstr('CREATE TABLE'))).affected == 0
+	mut msgs := []u8{cap: 20}
+	append_pg_message(mut msgs, `C`, 'INSERT 0 7\0')
+	assert queried_from(msgs).affected == 7
+	msgs.clear()
+	append_pg_message(mut msgs, `C`, 'UPDATE 12\0')
+	assert queried_from(msgs).affected == 12
+	msgs.clear()
+	append_pg_message(mut msgs, `C`, 'CREATE TABLE\0')
+	assert queried_from(msgs).affected == 0
 }
 
+const pg_first_row = [?string('1')]
+const pg_cut_row = [?string('22')]
+
 fn test_truncated_messages_end_the_rows() {
-	mut msgs := data_row([?string('1')])
-	msgs << data_row([?string('22')])
+	mut msgs := []u8{cap: 32}
+	append_data_row(mut msgs, pg_first_row)
+	append_data_row(mut msgs, pg_cut_row)
 	// cut inside the second row
-	mut r := queried_from(msgs[..msgs.len - 1])
+	mut r := queried_from(view(msgs, 0, msgs.len - 1))
 	assert r.next() && r.col_int(0) == 1
 	assert !r.next()
-	// a column length past its message
-	mut bad := msg(`D`, [u8(0), 1, 0, 0, 0, 50, `x`])
+	// One column claims 50 bytes (0x32), but only x follows.
+	mut bad := []u8{cap: 12}
+	append_pg_message(mut bad, `D`, '\x00\x01\x00\x00\x00\x32x')
 	mut r2 := queried_from(bad)
 	assert r2.next() && r2.cols() == 0
 }
@@ -1183,27 +1236,33 @@ fn test_binds() {
 	assert c.nq == 0 && c.qparams.len == 0 && !c.querying
 }
 
-fn rows_of(reply string) (Queried, string) {
-	mut r := replied_from(reply.bytes())
-	mut out := []string{}
+fn rows_of(mut out []u8, reply_literal string) Queried {
+	mut r := replied_from(literal_bytes(reply_literal))
+	out.clear()
+	mut first := true
 	for r.next() {
-		mut row := []string{}
-		for i in 0 .. r.cols() {
-			row << if r.is_null(i) { '~' } else { r.col_text(i) }
+		if !first {
+			out << `|`
 		}
-		out << row.join(',')
+		first = false
+		for i in 0 .. r.cols() {
+			if i > 0 {
+				out << `,`
+			}
+			append_str(mut out, if r.is_null(i) { '~' } else { r.col_text(i) })
+		}
 	}
-	return r, out.join('|')
+	return r
 }
 
 const test_malformed_resp_frames = ['?x\r\n', '+a\rb\r\n', '$x\r\n', '$3\r\nabcde', '*z\r\n']!
 
+const test_whole_resp_frames = ['+OK\r\n', '-ERR no\r\n', ':42\r\n', '$3\r\nabc\r\n', '$0\r\n\r\n',
+	'$-1\r\n', '*-1\r\n', '*0\r\n', '*2\r\n$1\r\na\r\n:7\r\n', '*2\r\n*1\r\n+x\r\n$-1\r\n']!
+
 fn test_resp_end() {
-	whole := ['+OK\r\n', '-ERR no\r\n', ':42\r\n', '$3\r\nabc\r\n', '$0\r\n\r\n', '$-1\r\n', '*-1\r\n',
-		'*0\r\n', '*2\r\n$1\r\na\r\n:7\r\n', '*2\r\n*1\r\n+x\r\n$-1\r\n']
-	mut b := []u8{cap: 52}
-	for s in whole {
-		set_reply(mut b, s)
+	for s in test_whole_resp_frames {
+		b := literal_bytes(s)
 		assert resp_end(b, 0) == b.len, s
 		// every prefix is not whole yet
 		for n in 0 .. b.len {
@@ -1211,15 +1270,15 @@ fn test_resp_end() {
 		}
 	}
 	// two replies back to back: the first ends where the second starts
-	set_reply(mut b, '+OK\r\n:1\r\n')
-	assert resp_end(b, 0) == 5
-	assert resp_end(b, 5) == b.len
+	pair := literal_bytes('+OK\r\n:1\r\n')
+	assert resp_end(pair, 0) == 5
+	assert resp_end(pair, 5) == pair.len
 	// not RESP
 	for s in test_malformed_resp_frames {
-		set_reply(mut b, s)
+		b := literal_bytes(s)
 		assert resp_end(b, 0) == -2, s
 	}
-	b.clear()
+	mut b := []u8{cap: 52}
 	for _ in 0 .. 12 {
 		append_str(mut b, '*1\r\n')
 	}
@@ -1228,26 +1287,27 @@ fn test_resp_end() {
 }
 
 fn test_replies_as_rows() {
-	r1, s1 := rows_of('+OK\r\n')
-	assert r1.err == .none && s1 == 'OK'
-	r2, s2 := rows_of(':42\r\n')
-	assert r2.affected == 42 && s2 == '42'
-	_, s3 := rows_of('$5\r\nhe\r\no\r\n')
-	assert s3 == 'he\r\no'
-	_, s4 := rows_of('$-1\r\n')
-	assert s4 == ''
-	_, s5 := rows_of('*-1\r\n')
-	assert s5 == ''
+	mut out := []u8{cap: 16}
+	r1 := rows_of(mut out, '+OK\r\n')
+	assert r1.err == .none && output_view(out) == 'OK'
+	r2 := rows_of(mut out, ':42\r\n')
+	assert r2.affected == 42 && output_view(out) == '42'
+	rows_of(mut out, '$5\r\nhe\r\no\r\n')
+	assert output_view(out) == 'he\r\no'
+	rows_of(mut out, '$-1\r\n')
+	assert output_view(out) == ''
+	rows_of(mut out, '*-1\r\n')
+	assert output_view(out) == ''
 	// MGET with a missing key: a NULL column
-	_, s6 := rows_of('*3\r\n$1\r\na\r\n$-1\r\n:5\r\n')
-	assert s6 == 'a|~|5'
+	rows_of(mut out, '*3\r\n$1\r\na\r\n$-1\r\n:5\r\n')
+	assert output_view(out) == 'a|~|5'
 	// arrays inside the array are rows with a column each
-	_, s7 := rows_of('*2\r\n*2\r\n$2\r\nk1\r\n$2\r\nv1\r\n*3\r\n+k2\r\n*1\r\n:0\r\n$-1\r\n')
-	assert s7 == 'k1,v1|k2,~,~'
-	r8, s8 := rows_of('-WRONGTYPE wrong kind of value\r\n')
-	assert r8.err == .query && r8.message == 'WRONGTYPE wrong kind of value' && s8 == ''
+	rows_of(mut out, '*2\r\n*2\r\n$2\r\nk1\r\n$2\r\nv1\r\n*3\r\n+k2\r\n*1\r\n:0\r\n$-1\r\n')
+	assert output_view(out) == 'k1,v1|k2,~,~'
+	r8 := rows_of(mut out, '-WRONGTYPE wrong kind of value\r\n')
+	assert r8.err == .query && r8.message == 'WRONGTYPE wrong kind of value' && output_view(out) == ''
 	// columns read as numbers too
-	mut r := replied_from('*1\r\n*2\r\n:7\r\n$4\r\n2.50\r\n'.bytes())
+	mut r := replied_from(literal_bytes('*1\r\n*2\r\n:7\r\n$4\r\n2.50\r\n'))
 	assert r.next()
 	assert r.col_int(0) == 7 && r.col_f64(1) == 2.5
 	assert !r.next()
@@ -1259,12 +1319,13 @@ struct KV {
 }
 
 fn test_reply_decode() {
-	mut r := replied_from('*2\r\n*2\r\n$1\r\na\r\n:1\r\n*2\r\n$1\r\nb\r\n$2\r\n22\r\n'.bytes())
-	mut got := []KV{}
+	mut r := replied_from(literal_bytes('*2\r\n*2\r\n$1\r\na\r\n:1\r\n*2\r\n$1\r\nb\r\n$2\r\n22\r\n'))
+	mut got := []KV{cap: 2}
 	for r.next() {
 		mut kv := KV{}
 		r.decode(mut kv)
-		got << KV{kv.key.clone(), kv.value}
+		// The decoded keys borrow the static reply literal.
+		got << kv
 	}
 	assert got == [KV{'a', 1}, KV{'b', 22}]
 }
@@ -1273,10 +1334,8 @@ const test_truncated_resp_replies = ['*3\r\n$1\r\na\r\n', '*1\r\n*2\r\n$10\r\nab
 
 // A reply cut short is read as far as it goes, never past its end.
 fn test_reply_truncated() {
-	mut buf := []u8{}
 	for s in test_truncated_resp_replies {
-		set_reply(mut buf, s)
-		mut r := replied_from(buf)
+		mut r := replied_from(literal_bytes(s))
 		mut n := 0
 		for r.next() && n < 10 {
 			for i in 0 .. r.cols() {
@@ -1297,5 +1356,5 @@ fn test_redis_binds_a_command() {
 	c.redis(Redis{ id: 3 }, fn (mut c Context, arg u64) {}, 9)
 	assert c.querying && c.deferred
 	assert c.query_stmt.db == 3 && c.query_stmt.idx == -1
-	assert c.nq == 3 && c.qparams.bytestr() == 'SETk5'
+	assert c.nq == 3 && output_view(c.qparams) == 'SETk5'
 }

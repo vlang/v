@@ -1113,7 +1113,6 @@ fn fastc_add_cache_entries(chunk FastcReferencePartial, mut entries map[string]s
 		entries[name] = payload
 	}
 	return chunk.cache_changed
-
 }
 
 struct FastcIndexedDeclarationPartial {
