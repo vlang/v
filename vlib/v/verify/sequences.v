@@ -264,9 +264,8 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 	if source.len == 0 || (source[0] != u8(39) && source[0] != u8(34)) {
 		return g.failure(node, 'prefixed string literals are unsupported')
 	}
-	if source.contains('\\') {
-		return g.failure(node, 'escaped string literals are unsupported; use a string parameter')
-	}
+	// The parser decodes escapes such as `\n`, `\x41` and `\u00e9` into the
+	// bytes that the program sees at run time.
 	g.uses_arrays = true
 	symbol := 'a${g.next_symbol}'
 	g.next_symbol++
@@ -290,6 +289,7 @@ fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
 	scope := if file in g.constant_scopes { g.constant_scopes[file] } else { g.constants }
 	id := scope[name] or { return g.builtin_bound(node, name) }
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		if value := g.global_read(node, name) { return value }
 		return g.failure(node, 'constant/global declaration requires unsupported resolution')
 	}
 	key := int(id).str()

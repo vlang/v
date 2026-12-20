@@ -141,6 +141,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut declaration_groups := map[string][]flat.NodeId{}
 	mut public_functions := map[string]bool{}
 	mut constants := map[string]map[string]flat.NodeId{}
+	mut globals := map[string]map[string]flat.NodeId{}
 	mut skipped := []SkippedFunction{}
 	mut attributes := map[int][]string{}
 	mut unsupported_files := map[string]string{}
@@ -224,6 +225,19 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 				mut module_constants := constants[module_name]
 				block_unresolved_values(a, child, mut module_constants)
 				constants[module_name] = module_constants
+				mut module_globals := globals[module_name]
+				for field_id in a.children_of(node) {
+					if int(field_id) < 0 { continue }
+					field := a.node(field_id)
+					if field.kind != .field_decl { continue }
+					// A global declared twice, as in `$if` branches, stays unknown.
+					module_globals[field.value] = if field.value in module_globals {
+						flat.empty_node
+					} else {
+						field_id
+					}
+				}
+				globals[module_name] = module_globals
 			} else if node.kind == .comptime_if {
 				mut module_constants := constants[module_name]
 				block_unresolved_values(a, child, mut module_constants)
@@ -232,11 +246,12 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 	}
 	mut g := Generator{
-		a:          a
-		word_bits:  word_bits
-		node_files: node_files
-		sources:    source_texts
-		modules:    modules
+		global_decls: globals
+		a:            a
+		word_bits:    word_bits
+		node_files:   node_files
+		sources:      source_texts
+		modules:      modules
 	}
 	g.file_imports = imports.clone()
 	// Signatures let a call to a skipped or unavailable function be abstracted.
