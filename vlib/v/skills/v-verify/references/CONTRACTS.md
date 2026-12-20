@@ -163,7 +163,7 @@ fn main() {
 
 ## Rejected forms
 
-Direct contract clauses on a mutable method are rejected.
+A mutable method returning a value cannot declare a direct postcondition.
 
 ```v ignore
 struct Counter {
@@ -188,9 +188,15 @@ the receiver.
 
 ## Explicit measures and write restrictions
 
+A void method can combine `requires c.value < 10`, `modifies c.value` and
+`ensures c.value == old(c.value) + 1`. The runtime checks the precondition before
+the method body. The verifier assumes it at entry and checks it at direct calls.
+
 Use `decreases n` to select the integer parameter for a recursive proof.
 In an `ensures` clause, `old(x)` can refer to an immutable input.
 For a simple mutable method, `modifies self.len` allows a direct write to
 `self.len` and rejects a direct write to another field such as `self.cap`.
+Local reassignments need no frame entry. Indexed writes and appends to other mutable
+parameters are rejected.
 A void method can follow the frame with `ensures self.len >= old(self.len)` to check
 the final scalar field against its entry value.

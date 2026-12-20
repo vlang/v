@@ -477,11 +477,17 @@ mut:
 	borrow_iface_header_mode      bool
 	call_provenance_borrow_params map[int][]bool
 	preserve_call_provenance      bool
-	frame_address_uses            FrameAddressUses
-	borrow_param_mentions         &BorrowParamMentions = unsafe { nil }
-	used_fns                      map[string]bool
-	used_fns_parent               &map[string]bool = unsafe { nil }
-	used_fns_root                 &map[string]bool = unsafe { nil }
+	// narrow_scalar_result_in_frame keeps the frame-wide scan for a zero-argument
+	// narrow Result only when a call in the frame provably retains a pointer.
+	narrow_scalar_result_in_frame bool
+	// definite_retain_cache memoizes call_definitely_retains_param by
+	// (declaration, parameter).
+	definite_retain_cache map[u64]bool
+	frame_address_uses    FrameAddressUses
+	borrow_param_mentions &BorrowParamMentions = unsafe { nil }
+	used_fns              map[string]bool
+	used_fns_parent       &map[string]bool = unsafe { nil }
+	used_fns_root         &map[string]bool = unsafe { nil }
 	// used_names indexes used_fns for the scans over all of it (see
 	// UsedNameIndex); nil until one asks.
 	used_names &UsedNameIndex = unsafe { nil }
@@ -2288,6 +2294,7 @@ fn (mut t Transformer) release_finished_scratch() {
 			t.fixed_array_borrow_params.free()
 			t.iface_header_borrow_params.free()
 			t.call_provenance_borrow_params.free()
+			t.definite_retain_cache.free()
 		}
 	}
 }
@@ -9469,11 +9476,18 @@ fn (mut t Transformer) scan_escaping_amp_ptrs(body_ids []NodeId) bool {
 		}
 	}
 	previous_call_provenance := t.preserve_call_provenance
+	previous_narrow_result := t.narrow_scalar_result_in_frame
 	t.preserve_call_provenance = false
+	t.narrow_scalar_result_in_frame = false
 	for id in body_ids {
-		if t.has_consumable_scalar_result(id) {
+		reach := t.scalar_result_reach(id)
+		if reach == .provenance {
 			t.preserve_call_provenance = true
+			t.narrow_scalar_result_in_frame = true
 			break
+		}
+		if reach == .narrow {
+			t.narrow_scalar_result_in_frame = true
 		}
 	}
 	previous_address_uses := t.frame_address_uses
@@ -9482,6 +9496,7 @@ fn (mut t Transformer) scan_escaping_amp_ptrs(body_ids []NodeId) bool {
 	}
 	defer {
 		t.preserve_call_provenance = previous_call_provenance
+		t.narrow_scalar_result_in_frame = previous_narrow_result
 		t.frame_address_uses = previous_address_uses
 	}
 	mut amp_ptrs := map[string]bool{}
@@ -15320,7 +15335,7 @@ pub fn (mut t Transformer) transform_lvalue(id NodeId) NodeId {
 					// The slot lookup runs when the write is evaluated. Evaluate `k2`
 					// first, since it can grow or delete from the outer map.
 					t.stable_transformed_expr_for_reuse(child, t.node_type(t.child(node, i)),
-						'map_key')
+						map_key_temp_prefix)
 				} else {
 					child
 				}
@@ -26862,7 +26877,7 @@ fn (mut t Transformer) transform_map_index_address_or_expr(node Node, expr_id No
 		return none
 	}
 	map_expr := t.stable_expr_for_reuse(info.base_id)
-	key_name := t.new_temp('map_key')
+	key_name := t.new_temp(map_key_temp_prefix)
 	outer_pending := t.take_pending()
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut prelude := []NodeId{}
@@ -26881,7 +26896,7 @@ fn (mut t Transformer) transform_map_index_address_or_expr(node Node, expr_id No
 	}
 	// Keep the map slot's address: lowering the index as a value first would
 	// return a pointer to a copy, and transforming it twice loses its temporaries.
-	ptr_name := t.new_temp('map_ptr')
+	ptr_name := t.new_temp(map_ptr_temp_prefix)
 	value_name := t.new_temp('map_addr')
 	prelude << t.make_decl_assign_typed(ptr_name, ptr, flat.source_type_voidptr)
 	if !isnil(t.tc) && t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
@@ -27262,7 +27277,7 @@ fn (mut t Transformer) transform_prefix_expr(id NodeId, node Node) NodeId {
 			&& t.or_body_is_nil(t.child(child, 1)) {
 			if info := t.map_index_info(t.first_child(child)) {
 				map_expr := t.stable_expr_for_reuse(info.base_id)
-				key_name := t.new_temp('map_key')
+				key_name := t.new_temp(map_key_temp_prefix)
 				t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(info.key_id, info.key_type), info.key_storage_type)
 				ptr := t.make_map_get_check_expr(map_expr, info.base_type, key_name)
 				return t.make_cast(pointer_to(info.value_type), ptr, pointer_to(info.value_type))

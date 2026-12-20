@@ -20,9 +20,19 @@ fn (mut tc TypeChecker) check_isolated_spawn(id flat.NodeId, node flat.Node) {
 		arg := tc.call_arg_value(tc.a.child(call, i))
 		typ := unalias_type(tc.resolve_type(arg))
 		if call_param_is_shared(info, i - 1) && tc.expr_is_shared_arg(arg) { continue }
-		if !tc.call_param_is_mut(info, i - 1) && (typ is Channel || typ is Enum || typ.is_integer() || typ.is_float() || typ.source_type_id() == flat.source_type_bool) {
+		if typ is Channel {
+			if !ravenscar_scalar(unalias_type(*typ.elem_type)) {
+				tc.record_argument_error(.call_arg_mismatch, 'ravenscar channel payloads must be scalar values', arg)
+			}
+			continue
+		}
+		if !tc.call_param_is_mut(info, i - 1) && ravenscar_scalar(typ) {
 			continue
 		}
 		tc.record_argument_error(.call_arg_mismatch, 'ravenscar workers require scalar copies, channels or shared arguments', arg)
 	}
+}
+
+fn ravenscar_scalar(typ Type) bool {
+	return typ is Enum || typ.is_integer() || typ.is_float() || typ.source_type_id() == flat.source_type_bool
 }

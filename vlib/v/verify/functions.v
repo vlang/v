@@ -212,8 +212,8 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 				}
 			}
 		}
-		if requires.len + ensures.len + return_bindings.len != 0 {
-			return g.failure(node, 'mut parameters do not support contracts or named returns')
+		if ensures.len + return_bindings.len != 0 {
+			return g.failure(node, 'mut parameters do not support postconditions or named returns')
 		}
 	}
 	if parameters.any(it.typ == .reference) && requires.len + ensures.len + return_bindings.len != 0 {
