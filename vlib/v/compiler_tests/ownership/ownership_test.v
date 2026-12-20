@@ -2388,6 +2388,33 @@ fn test_ownership_array_pop_call_arguments_update_storage() {
 	check_ownership_array_pop_rejections(v_bin)
 }
 
+fn test_ownership_slice_of_temporary_clones_before_drop() {
+	v_bin := ownership_compiler
+	name := 'slice_of_temporary_clone_order'
+	compiled := run_ownership_check(v_bin, name, '
+fn source() []int {
+	return [0, 1, 2, 3]
+}
+
+fn main() {
+	values := source()[1..3]
+	assert values == [1, 2]
+}
+')
+	assert compiled.exit_code == 0, compiled.output
+	binary := os.join_path(ownership_work_dir, name, 'out')
+	generated := os.read_file(binary + '.c') or { panic(err) }
+	source_at := generated.index('__owned_slice_source') or { -1 }
+	assert source_at >= 0, generated
+	clone_at := generated.index_after('array__clone(', source_at) or { -1 }
+	free_at := generated.index_after('array__free(', source_at) or { -1 }
+	assert clone_at >= 0, 'missing slice clone in:\n${generated}'
+	assert free_at >= 0, 'missing base drop in:\n${generated}'
+	assert clone_at < free_at, 'the slice must be cloned before its temporary base is freed'
+	run := os.exec([binary + $if windows { '.exe' } $else { '' }])
+	assert run.exit_code == 0, run.output
+}
+
 fn test_ownership_array_map_fn_value_runtime() {
 	v_bin := ownership_compiler
 	name := 'array_map_fn_value'
