@@ -169,3 +169,17 @@ fn test_verify_finished_rejects_stale_transcript_hash() {
 	stale_transcript_hash := hex.decode(rfc8448_transcript_hash_ch_sh_local)!
 	assert verify_finished(server_finished_secret, stale_transcript_hash, server_verify_data)! == false
 }
+
+// build_finished (Phase 13a, server-role construction) -- tested against
+// the SAME real RFC 8448 §3 vector the functions above already use, not
+// just round-tripped against this module's own code, since this function
+// is a thin wrapper around already-vector-verified
+// compute_finished_verify_data.
+fn test_build_finished_matches_rfc8448_vector() {
+	msg := build_finished(server_finished_secret, cert_verify_hash)!
+
+	parsed_msg, consumed := parse_handshake_message(msg)!
+	assert consumed == msg.len
+	assert parsed_msg.typ == .finished
+	assert parsed_msg.body == server_verify_data
+}

@@ -5,8 +5,11 @@ module internal
 
 // A portable `-os cross` compiler snapshot is generated on Linux, so it bakes
 // in this file even when its C source is later compiled on an Apple host.
-$if macos || ios || openbsd {
+// OpenBSD has no <sys/random.h>; it declares getentropy in <unistd.h>.
+$if macos || ios {
 	#include <sys/random.h>
+} $else $if openbsd {
+	#include <unistd.h>
 } $else $if linux && amd64 && native ? {
 	#flag @DIR/getrandom_native_linux.c
 } $else {

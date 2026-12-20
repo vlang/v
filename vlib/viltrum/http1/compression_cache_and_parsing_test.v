@@ -991,44 +991,43 @@ fn test_chunk_errors_carry_status() {
 		'5;a="x\r\nhello\r\n0\r\n\r\n', '5;a;\r\nhello\r\n0\r\n\r\n'] {
 		assert status_of(head + body) == 400, body
 	}
-	assert status_of(head + 'ffffff\r\n') == 413
-	assert status_of(head + '0\r\nX: ' + 'a'.repeat(9000) + '\r\n\r\n') == 431
-	assert status_of(head + '5;' + 'e'.repeat(5000)) == 400
-	assert status_of(head + '5;' + 'e'.repeat(5000) + '\r\nhello\r\n0\r\n\r\n') == 400
+	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffff\r\n') == 413
+	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: ' + 'a'.repeat(9000) + '\r\n\r\n') == 431
+	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5;' + 'e'.repeat(5000)) == 400
+	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5;' + 'e'.repeat(5000) + '\r\nhello\r\n0\r\n\r\n') == 400
 }
 
 // The body and trailer caps add up over chunks and trailer lines that are each under
 // them, also when the message arrives one byte at a time.
 fn test_chunk_caps_add_up_across_reads() {
-	head := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
+	check_chunk_cap('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n12345678\r\n8\r\n12345678\r\n0\r\n\r\n', 413)
+	check_chunk_cap('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n' + 'X-T: aaaaaaaaaa\r\n'.repeat(600) + '\r\n', 431)
+}
+
+fn check_chunk_cap(msg string, want int) {
 	small := Limits{
 		max_body_bytes: 10
 	}
-	for msg, want in {
-		head + '8\r\n12345678\r\n8\r\n12345678\r\n0\r\n\r\n':        413
-		head + '0\r\n' + 'X-T: aaaaaaaaaa\r\n'.repeat(600) + '\r\n': 431
-	} {
-		raw := request_bytes(msg)
-		mut whole := Frame{}
-		assert frame(raw, mut whole, small) or { err.code() } == want
-		mut f := Frame{}
-		mut got := 0
-		for n in 1 .. raw.len + 1 {
-			frame(view(raw, 0, n), mut f, small) or {
-				got = err.code()
-				break
-			}
+	raw := request_bytes(msg)
+	mut whole := Frame{}
+	assert frame(raw, mut whole, small) or { err.code() } == want
+	mut f := Frame{}
+	mut got := 0
+	for n in 1 .. raw.len + 1 {
+		frame(view(raw, 0, n), mut f, small) or {
+			got = err.code()
+			break
 		}
-		assert got == want
 	}
+	assert got == want
 }
 
 // A body of 1-byte chunks is too large once its framing passes 16 KiB and outweighs its
 // data; small chunks with real data in them are not.
 fn test_tiny_chunks_are_refused() {
 	head := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
-	assert status_of(head + '1\r\na\r\n'.repeat(4000)) == 413
-	assert frame_all(head + '1\r\na\r\n'.repeat(2000) + '0\r\n\r\n')! > 0
+	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + '1\r\na\r\n'.repeat(4000)) == 413
+	assert frame_all('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n' + '1\r\na\r\n'.repeat(2000) + '0\r\n\r\n')! > 0
 	// 16-byte chunks: 6 bytes of framing each, under the data
 	body := '10\r\n' + 'x'.repeat(16) + '\r\n'
 	msg := head + body.repeat(30000) + '0\r\n\r\n'
@@ -1069,7 +1068,7 @@ fn test_decode_chunked() {
 	mut f := Frame{}
 	assert frame(raw, mut f, Limits{})! == raw.len
 	assert f.chunked
-	mut out := []u8{}
+	mut out := []u8{cap: raw.len - f.head_end}
 	decode_chunked(raw, f.head_end, mut out)
 	assert out.bytestr() == 'Wikipedia in\r\n\r\nchunks.'
 }

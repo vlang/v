@@ -299,6 +299,34 @@ b.merge(&a)
 println(b.lookup('doc')) // false
 ```
 
+#### DeltaORSet[T] (Delta-state Observed-Remove Set)
+A delta-state ORSWOT: the full state is an `ORSWOT[T]` and operations also
+accumulate a compact pending delta. `add(elem)` and `add_with_dot(elem, dot)`
+update the state and pending additions; `remove(elem)` records observed active
+dots as removals in the delta context. `take_delta()` returns an independent
+`ORSWOT[T]` delta and resets the pending buffer; `merge_delta(delta)` applies a
+delta and buffers it for forwarding, while full `merge(other)` combines states
+and forwards remote state. `lookup`/`contains`, `elements`, `len`, `is_empty`,
+and `dots` inspect the full state; `==` compares full states and ignores local
+pending buffers.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_delta_or_set_with_id[string]('node_a')
+mut b := crdt.new_delta_or_set_with_id[string]('node_b')
+
+a.add('doc')
+delta := a.take_delta()
+b.merge_delta(&delta)
+println(b.lookup('doc')) // true
+
+b.remove('doc')
+removal := b.take_delta()
+a.merge_delta(&removal)
+println(a.lookup('doc')) // false
+```
+
 ### Maps
 
 #### LWWMap[K, V] (Last-Write-Wins Map)
@@ -343,4 +371,30 @@ m1.merge(&m2)
 println(m1.values('doc')) // ['from_a', 'from_b']
 m1.remove('doc')
 println(m1.contains('doc')) // false
+```
+
+#### DeltaORMap[K, V] (Delta-state Observed-Removed Map)
+A delta-state ORMap: the full state is an `ORMap[K, V]` and `set`,
+`set_with_tag`, and `remove` also record changes in a pending ORMap delta.
+`take_delta()` returns an independent delta of added tags and removal markers
+and resets the pending buffer. `merge_delta(delta)` applies a delta and buffers
+it for forwarding, while full `merge(other)` combines states and forwards remote
+state. `values`, `contains`, `len`, `is_empty`, and `keys` inspect the full
+state; `==` compares full states and ignores local pending buffers.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_delta_or_map[string, string]()
+mut b := crdt.new_delta_or_map[string, string]()
+
+a.set('doc', 'from_a')
+delta := a.take_delta()
+b.merge_delta(&delta)
+println(b.values('doc')) // ['from_a']
+
+b.remove('doc')
+removal := b.take_delta()
+a.merge_delta(&removal)
+println(a.contains('doc')) // false
 ```

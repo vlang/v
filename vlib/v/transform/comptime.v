@@ -570,6 +570,18 @@ fn (t &Transformer) comptime_typeof_unaliased_type(raw_id u32) u32 {
 	return types.unalias_type(parsed).source_type_id()
 }
 
+// mark_comptime_for_iterations marks each block of an unrolled `$for`. The checker
+// records no drops for the body of a `$for`, so cgen must not use the drops that the
+// checker recorded for the statements after it.
+fn (mut t Transformer) mark_comptime_for_iterations(stmts []NodeId) []NodeId {
+	for sid in stmts {
+		if sid >= 0 && t.a.nodes[sid].kind == .block && t.a.nodes[sid].value == '' {
+			t.a.nodes[sid].value = comptime_for_iteration_block_value
+		}
+	}
+	return stmts
+}
+
 // expand_comptime_for unrolls the supported compile-time reflection loops into concrete
 // statements.
 fn (mut t Transformer) expand_comptime_for(id NodeId, node Node) []NodeId {
@@ -2820,7 +2832,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 					t.make_attribute_array_literal(method.attributes)
 				}
 				else {
-					t.clone_method_subst_children(node, var_name, method, inner_vars)
+					t.clone_method_subst_children(node, var_name, method, inner_vars) or { return none }
 				}
 			}
 		}
@@ -2849,7 +2861,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 			return t.clone_method_subst_scoped(t.child(node, branch_idx), var_name, method, inner_vars)
 		}
 	}
-	clone := t.clone_method_subst_children(node, var_name, method, inner_vars)
+	clone := t.clone_method_subst_children(node, var_name, method, inner_vars) or { return none }
 	if node.kind == .ident {
 		semantic_type := t.node_type(id)
 
@@ -3063,7 +3075,7 @@ fn (t &Transformer) comptime_method_name_expr_matches(id NodeId, var_name string
 	return false
 }
 
-fn (mut t Transformer) clone_method_subst_children(node Node, var_name string, method MethodMeta, inner_vars []string) NodeId {
+fn (mut t Transformer) clone_method_subst_children(node Node, var_name string, method MethodMeta, inner_vars []string) ?NodeId {
 	return t.clone_method_subst_children_with_value(node, var_name, method, inner_vars, node.value)
 }
 
@@ -3107,9 +3119,28 @@ fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id NodeId, par
 	return t.make_address(embedded, param_type_id)
 }
 
-fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) NodeId {
+// comptime_method_subst_child_is_optional reports whether child `i` of `node` may be
+// dropped when its method specialization yields nothing. Every statement slot is
+// optional: block children (which also hold `unsafe`/`defer`/`or`/`lock` bodies) and
+// the statements held directly by `for`, `for in`, `match` branches and closures. The
+// else branch of an `if`/`$if` (for example an elided `else if method.name == 'x' {}`)
+// is optional too. A missing expression operand makes the parent yield nothing.
+fn (t &Transformer) comptime_method_subst_child_is_optional(node Node, i int) bool {
+	return match node.kind {
+		.block, .fn_literal { true }
+		.if_expr { i >= 2 && i == int(node.children_count) - 1 }
+		.comptime_if { i >= 1 && i == int(node.children_count) - 1 }
+		.for_stmt { i >= 3 }
+		.for_in_stmt { i >= node.value.int() }
+		.match_branch { i >= if node.value_text() == 'else' { 0 } else { t.count_conds(node) } }
+		else { false }
+	}
+}
+
+fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) ?NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
+	mut skipped := false
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		child_node := t.a.node(child_id)
@@ -3119,7 +3150,15 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_nam
 		}
 		if child := t.clone_method_subst_scoped(child_id, var_name, method, child_inner_vars) {
 			children << child
+		} else if !t.comptime_method_subst_child_is_optional(node, i) {
+			skipped = true
 		}
+	}
+	if skipped {
+		// Rebuilding a parent without one of its required children (for example an
+		// infix operator with only its left operand) leaves a malformed AST that
+		// later stages cannot lower. Drop the whole expression instead.
+		return none
 	}
 	start := t.a.children.len
 	t.a.children << children

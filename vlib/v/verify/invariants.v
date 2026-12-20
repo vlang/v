@@ -7,6 +7,15 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 	g.in_induction = true
 	defer { g.in_induction = saved }
 	parts := g.a.children_of(node)
+	if parts.len >= 3 && node.value in ['', 'c_style'] && (node.value == 'c_style'
+		|| g.a.node(parts[0]).kind != .empty
+		|| g.a.node(parts[1]).kind == .empty || g.a.node(parts[2]).kind != .empty) {
+		// `for {}` and `for init; condition; post {}` without invariants are
+		// expanded like a conditional loop.
+		g.in_induction = saved
+		g.c_style_loop(node, parts, mut state)!
+		return
+	}
 	if parts.len < 4 || node.value != '' || g.a.node(parts[0]).kind != .empty
 		|| g.a.node(parts[1]).kind == .empty || g.a.node(parts[2]).kind != .empty
 		|| g.contains_value_branch(parts[1]) {
@@ -64,6 +73,8 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 			state.bindings[name] = Binding{ is_mut: true, value: g.fresh_scalar('loop ${name}', value.typ) }
 		}
 	}
+	// The head stands for any iteration, after any writes of the body.
+	g.memory_epoch++
 	g.loop_conditions(invariants, 'assume', mut state)!
 	guard := g.expression(parts[1], mut state)!
 	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }

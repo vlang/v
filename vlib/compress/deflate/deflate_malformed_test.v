@@ -129,6 +129,12 @@ fn decode_problem(raw []u8, plain []u8) string {
 	return ''
 }
 
+fn decode_text_problem(raw []u8, plain string) string {
+	// decode_problem only reads the expected bytes during this call.
+	expected := unsafe { plain.str.vbytes(plain.len) }
+	return decode_problem(raw, expected)
+}
+
 // Bits writes a DEFLATE bit stream: fields with their lowest bit first, Huffman
 // codes with their highest bit first (RFC 1951 §3.1.1).
 struct Bits {
@@ -301,7 +307,7 @@ fn test_incomplete_code_length_code() {
 		1:  2
 		18: 1
 	})
-	assert decode_problem(block_with_repeats(complete, 1).buf, 'aa'.bytes()) == ''
+	assert decode_text_problem(block_with_repeats(complete, 1).buf, 'aa') == ''
 	incomplete := code_lengths(19, {
 		0:  2
 		1:  2
@@ -462,7 +468,7 @@ fn test_literals_only_block_without_distance_code() {
 		b.code(litlen, c)
 	}
 	b.code(litlen, end_of_block)
-	assert decode_problem(b.buf, 'abcabca'.bytes()) == ''
+	assert decode_text_problem(b.buf, 'abcabca') == ''
 }
 
 // Without a distance code, a length symbol has no distance to go with it. The decoder
@@ -492,7 +498,7 @@ fn test_single_distance_code() {
 	b.code(litlen, 257) // a match of length 3
 	b.put(0, 1) // at distance 1
 	b.code(litlen, end_of_block)
-	assert decode_problem(b.buf, 'aaaa'.bytes()) == ''
+	assert decode_text_problem(b.buf, 'aaaa') == ''
 	// the other value of that bit is not a code
 	b = dynamic_block(litlen, [1])
 	b.code(litlen, lit_a)
@@ -515,5 +521,5 @@ fn test_complete_code_with_the_longest_codes() {
 		b.code(litlen, c)
 	}
 	b.code(litlen, end_of_block)
-	assert decode_problem(b.buf, 'aonb'.bytes()) == ''
+	assert decode_text_problem(b.buf, 'aonb') == ''
 }

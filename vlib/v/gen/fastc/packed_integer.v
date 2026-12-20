@@ -410,7 +410,7 @@ fn (mut g Parser) packed_atom() !FastcExpressionToken {
 		code = fastc_packed_word(value, flat.PackedArray{ elem: flat.source_type_id(name), bits: bits })
 		typ = flat.source_type_id(name)
 	}
-	return FastcExpressionToken{ tok: .name, lit: code, source: fastc_token_source(code), typ: typ }
+	return FastcExpressionToken{ tok: .name, lit: code, source: unsafe { fastc_token_source(code) }, typ: typ }
 }
 
 // Keep the element type on an indexed read until arithmetic has been lowered.
@@ -420,7 +420,9 @@ fn (g &Parser) lower_packed_scalars(mut tokens []FastcExpressionToken) bool {
 	// Scalar locals use ordinary C carriers. Restore their declared precision
 	// while processing operations on values copied out of a packed array.
 	for i, item in tokens {
-		if item.tok != .name || item.has_source() || (i > 0 && tokens[i - 1].tok == .dot) { continue }
+		if item.tok != .name || item.has_source() || (i > 0 && tokens[i - 1].tok == .dot) {
+			continue
+		}
 		local := g.locals[item.lit] or { continue }
 		if local.packed_elem == 0 { continue }
 		code := fastc_c_value_identifier(item.lit)
@@ -457,7 +459,9 @@ fn (g &Parser) lower_packed_scalars(mut tokens []FastcExpressionToken) bool {
 				break
 			}
 			if i == 0 || i + 1 >= tokens.len || !item.tok.is_infix()
-				|| fastc_token_is_prefix_operator(tokens, i) { continue }
+				|| fastc_token_is_prefix_operator(tokens, i) {
+				continue
+			}
 			op := fastc_packed_opcode(item.tok) or { continue }
 			start := fastc_power_left_operand_start(tokens, i)
 			end := fastc_power_right_operand_end(tokens, i)
@@ -483,8 +487,10 @@ fn (g &Parser) lower_packed_scalars(mut tokens []FastcExpressionToken) bool {
 			if !shift {
 				if lt == 0 && fastc_integer_literal_operand(left) == none { continue }
 				if rt == 0 && fastc_integer_literal_operand(right) == none { continue }
-				if lt == 0 || (rt != 0 && flat.integer_width(flat.source_type_name(rt))
-					> flat.integer_width(flat.source_type_name(lt))) { typ = rt }
+				if lt == 0 || (rt != 0 && flat.integer_width(flat.source_type_name(rt)) >
+					flat.integer_width(flat.source_type_name(lt))) {
+					typ = rt
+				}
 			}
 			name := flat.source_type_name(typ)
 			bits := int(flat.integer_width(name))

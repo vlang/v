@@ -138,27 +138,60 @@ mut:
 	enums           map[string]EnumInfo
 	// Type aliases by qualified name, to the target type as written.
 	aliases map[string]string
+	// The declaration of each alias; its target is resolved in that module.
+	alias_nodes map[string]flat.NodeId
+	// Every struct declaration that is not declared twice, by qualified name.
+	struct_nodes map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
 	// Locals whose memory an abstract call received, by address or buffer.
 	escaped         map[string]bool
 	escaped_headers map[string]bool
+	// Whether the function being checked can write memory shared with its
+	// caller, and that summary for every checked function.
+	current_writes_shared bool
+	writes_shared         map[string]bool
+	// Whether the function being checked calls code whose body is not seen,
+	// which can write through pointers kept by earlier calls, and whether a
+	// local of it escapes; both summaries for every checked function.
+	current_calls_unseen bool
+	calls_unseen         map[string]bool
+	escapes              map[string]bool
+	// Terms of call results that can share memory with escaped locals.
+	escaped_terms map[string]bool
+	// Every statement and call starts a new epoch: memory that the proof does
+	// not model can only change between epochs. Snapshots of unmodeled arrays
+	// are shared by all reads in one epoch.
+	memory_epoch int
+	// Set while translating an abstract call into `builtin`, which is trusted
+	// not to write string bytes.
+	unseen_builtin bool
+	// Counts the writes and calls translated so far.
+	memory_writes  int
+	snapshots      map[string]Value
+	snapshot_roots map[string]bool
+	// The array that the innermost `for x in array` loop iterates.
+	loop_array_owner string
+	// The array whose `.len` bounds the innermost range loop being expanded.
+	loop_bound_owner string
 	// The enum that a `.member` expression resolves against, if any.
 	expected_enum    string
 	return_enum      string
 	signatures       map[string]Signature
 	abstract_targets map[string]bool
 	// Method calls whose receiver type is known only during translation.
-	abstract_methods     map[int]string
-	in_induction         bool
-	uses_floats          bool
-	uses_reals           bool
-	generic_types        map[string][]Scalar
-	interfaces           map[string]map[string]Scalar
-	in_value_branch      bool
-	uses_arrays          bool
-	constants            map[string]flat.NodeId
-	constant_scopes      map[string]map[string]flat.NodeId
+	abstract_methods map[int]string
+	in_induction     bool
+	uses_floats      bool
+	uses_reals       bool
+	generic_types    map[string][]Scalar
+	interfaces       map[string]map[string]Scalar
+	in_value_branch  bool
+	uses_arrays      bool
+	constants        map[string]flat.NodeId
+	constant_scopes  map[string]map[string]flat.NodeId
+	// `__global` declarations by module and name.
+	global_decls         map[string]map[string]flat.NodeId
 	constant_values      map[string]Value
 	constant_stack       []string
 	function_name        string
@@ -372,9 +405,9 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 		'void' { Scalar.void }
 		else {
 			if info := g.enum_info(node, name) { return info.base }
-			if target := g.alias_target(node, name) {
-				if target !in ['string'] && !target.starts_with('[') {
-					return g.scalar(node, target)
+			if target, context := g.alias_resolution(node, name) {
+				if target != 'string' && !target.starts_with('[') {
+					return g.scalar(g.a.node(context), target)
 				}
 			}
 			return g.failure(node, 'unsupported verification type `${name}`')
@@ -421,6 +454,11 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		return error('${g.file}: missing or invalid verification statement')
 	}
 	node := g.a.node(id)
+	// Only writes and calls change memory, so a guard such as
+	// `if b.buf.len < 1 { return }` and the next statement share an epoch.
+	defer {
+		if g.may_write(id) { g.memory_write() }
+	}
 	match node.kind {
 		.index_assign {
 			if g.assigns_map_element(node, state) {
@@ -570,7 +608,24 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	lhs := g.a.child_node(node, 0)
 	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
+		if g.writes_unmodeled_memory(g.a.child(node, 0), state) {
+			// `p.x += 1` would also need the arithmetic checks of the update.
+			if node.op != .assign {
+				return g.failure(node, 'compound assignments into unmodeled memory are unsupported')
+			}
+			g.unmodeled_write(node, mut state)!
+			return
+		}
 		g.assign_field(node, lhs, mut state)!
+		return
+	}
+	if lhs.kind == .ident && lhs.value == '_' && lhs.children_count == 0 && node.op == .assign {
+		// `_ = x` or `_ := f()` evaluates the value and drops it.
+		rhs := g.a.child(node, 1)
+		if _ := g.opaque_operand(rhs, state) {
+		} else {
+			g.expression(rhs, mut state)!
+		}
 		return
 	}
 	if lhs.kind != .ident || lhs.value == '_' {

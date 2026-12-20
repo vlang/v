@@ -201,7 +201,7 @@ fn (mut b Builder) custom_integer_format(name string, node flat.Node) ?ValueID {
 		b.cur_block = invalid
 		message := b.m.add_value(.string_literal, b.str_type, 'invalid integer base', 0)
 		b.emit_runtime_call('panic', b.void_type, [message])
-		b.emit0(.unreachable, b.void_type)
+		b.end_internal_panic(b.cur_block)
 		b.cur_block = ready
 	}
 	mask := b.m.get_or_add_const(b.i64_type, ((u64(1) << width) - 1).str())
