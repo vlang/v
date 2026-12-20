@@ -1,7 +1,9 @@
 module http1
 
+import math.bits
 import os
 import rand
+import rand.wyrand
 
 // The hot path trades bounds checks and passes for speed (direct_array_access,
 // memchr, a table, one writer). These tests hold each fast version to the plain one
@@ -704,35 +706,54 @@ fn test_fuzz_query_decode() {
 	}
 }
 
+// Match rand.u32n's rejection order for the small query bounds so the
+// local generator produces the same seeded bytes and hex casing.
+@[inline]
+fn query_draw(mut rng wyrand.WyRandRNG, bound int) int {
+	mask := (u32(1) << (bits.len_32(u32(bound)) + 1)) - 1
+	for {
+		value := int(rng.u32() & mask)
+		if value < bound {
+			return value
+		}
+	}
+}
+
 // Any bytes, each sent as %XX with mixed-case hex (a space sometimes as '+'), come
 // back exactly.
 fn test_fuzz_query_round_trip() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
-	rand.seed([u32(0x5eed), 0x3])
+	mut rng := wyrand.WyRandRNG{}
+	rng.seed([u32(0x5eed), 0x3])
 	mut c := Ctx.new()
 	hex := '0123456789abcdef0123456789ABCDEF'
 	mut raw := []u8{len: 24}
-	mut q := []u8{cap: 96}
-	append_str(mut q, 'x=1&k=')
-	prefix_len := q.len
+	prefix := fixture_bytes('x=1&k=')
+	suffix := fixture_bytes('&k=second')
+	// Each input byte produces at most one three-byte percent escape.
+	mut buf := []u8{len: prefix.len + 3 * raw.len + suffix.len}
+	copy(mut buf, prefix)
 	for _ in 0 .. iters {
-		n := scan_draw(raw.len)
+		n := query_draw(mut rng, raw.len)
 		for i in 0 .. n {
-			raw[i] = u8(scan_draw(256))
+			raw[i] = u8(query_draw(mut rng, 256))
 		}
-		q.trim(prefix_len)
+		mut pos := prefix.len
 		want := str_view(raw, 0, n)
 		for b in want {
-			if b == ` ` && scan_draw(2) == 0 {
-				q << `+`
+			if b == ` ` && query_draw(mut rng, 2) == 0 {
+				buf[pos] = `+`
+				pos++
 				continue
 			}
-			up := if scan_draw(2) == 0 { 0 } else { 16 }
-			q << `%`
-			q << hex[up + (b >> 4)]
-			q << hex[up + (b & 0xf)]
+			up := if query_draw(mut rng, 2) == 0 { 0 } else { 16 }
+			buf[pos] = `%`
+			buf[pos + 1] = hex[up + (b >> 4)]
+			buf[pos + 2] = hex[up + (b & 0xf)]
+			pos += 3
 		}
-		append_str(mut q, '&k=second')
+		copy(mut buf[pos..], suffix)
+		q := view(buf, 0, pos + suffix.len)
 		set_query(mut c, q)
 		got := c.query_param('k') or {
 			assert false, q.bytestr()
