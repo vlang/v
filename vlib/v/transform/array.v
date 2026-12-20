@@ -1932,9 +1932,17 @@ fn (mut t Transformer) array_storage_source_is_mut_param(source_id NodeId) bool 
 			id = t.unwrap_parens(t.first_child(node))
 			continue
 		}
-		if node.kind == .prefix && node.op in [.amp, .mul] && node.children_count == 1 {
-			id = t.unwrap_parens(t.first_child(node))
-			continue
+		if node.kind == .prefix && node.children_count == 1 {
+			if node.op == .amp {
+				id = t.unwrap_parens(t.first_child(node))
+				continue
+			}
+			if node.op == .mul {
+				// An explicit dereference of a `mut` parameter is a view of the caller's
+				// storage: the checker records a clone when the value must be retained,
+				// so the fallback must not acquire it again.
+				return false
+			}
 		}
 		if node.kind != .ident || !t.mut_param_values[node.value]
 			|| t.pointer_value_rvalues[node.value] {

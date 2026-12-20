@@ -2396,6 +2396,35 @@ fn main() {
 	assert !ok.output.contains('unsafe'), ok.output
 }
 
+fn test_ownership_mut_param_deref_aliases_caller_storage() {
+	v_bin := ownership_compiler
+	code := '
+fn fill(mut dst []u8) {
+	unsafe {
+		mut local := *dst
+		local[0] = 42
+	}
+}
+
+fn main() {
+	mut a := []u8{len: 1}
+	fill(mut a)
+	println(a)
+}
+'
+	for name, result in {
+		'mut_param_deref_aliases_ownership': run_ownership_check(v_bin, 'mut_param_deref_aliases_ownership',
+			code)
+		'mut_param_deref_aliases_autofree':  run_autofree_check(v_bin, 'mut_param_deref_aliases_autofree',
+			code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '[42]', run.output
+	}
+}
+
 fn test_ownership_callee_params_are_order_independent() {
 	check_ownership_module_move_rejections('callee_argument_move_rejections', [
 		OwnershipModuleMoveRejection{'callee_before_owned_call', "
