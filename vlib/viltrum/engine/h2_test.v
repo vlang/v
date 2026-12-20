@@ -411,6 +411,15 @@ fn take_into(mut w Worker, mut c Conn, mut out []u8) {
 	}
 }
 
+// On the final read, keep the first output buffer for the frame payloads.
+// The connection gets an empty buffer for any remaining frames.
+fn take_frames(mut w Worker, mut c Conn) []Frame {
+	mut out := []u8{}
+	out, c.wbuf = c.wbuf, out
+	take_into(mut w, mut c, mut out)
+	return parse(out)
+}
+
 struct FrameBatch {
 mut:
 	data   []u8
@@ -538,7 +547,7 @@ fn test_prior_knowledge_request() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/baseline2?a=13&b=42')
-	r := cl.responses(parse(take(mut w, mut c)))
+	r := cl.responses(take_frames(mut w, mut c))
 	assert r[1].status == '200' && r[1].body_text() == '55' && r[1].ended
 	assert r[1].headers['content-type'] == 'text/plain; charset=utf-8'
 	assert r[1].headers['content-length'] == '2'
@@ -592,11 +601,11 @@ fn test_remembered_head_outlives_other_requests() {
 	assert a.h2.memo_parsed
 	cb.feed_get(mut w, mut b, 1, '/baseline2?a=20&b=22')
 	feed_headers(mut w, mut a, 5, again)
-	ra := ca.responses(parse(take(mut w, mut a)), skip_headers: true)
+	ra := ca.responses(take_frames(mut w, mut a), skip_headers: true)
 	for id in [u32(1), 3, 5]! {
 		assert ra[id].status == '200' && ra[id].body_text() == '2', 'stream ${id}'
 	}
-	assert cb.responses(parse(take(mut w, mut b)), skip_headers: true)[1].body_text() == '42'
+	assert cb.responses(take_frames(mut w, mut b), skip_headers: true)[1].body_text() == '42'
 }
 
 fn test_http1_on_an_h2_listener() {
@@ -609,13 +618,13 @@ fn test_http1_on_an_h2_listener() {
 	mut c2 := new_conn()
 	c2.h2_ok = true
 	feed(mut w, mut c2, literal_bytes('PRI * HTTP/2.0\r\n\r\nXX\r\n\r\n'))
-	assert goaway_code(parse(take(mut w, mut c2))) == http2.err_protocol && c2.close_after
+	assert goaway_code(take_frames(mut w, mut c2)) == http2.err_protocol && c2.close_after
 	// on an HTTP/2-only listener anything but the preface is refused the same way
 	mut c3 := new_conn()
 	c3.h2_ok = true
 	c3.h2_only = true
 	feed(mut w, mut c3, literal_bytes('INVALID CONNECTION PREFACE\r\n\r\n'))
-	assert goaway_code(parse(take(mut w, mut c3))) == http2.err_protocol && c3.close_after
+	assert goaway_code(take_frames(mut w, mut c3)) == http2.err_protocol && c3.close_after
 }
 
 fn test_many_streams_in_one_read() {
@@ -626,7 +635,7 @@ fn test_many_streams_in_one_read() {
 		cl.append_get(mut c.rbuf, u32(2 * i + 1), '/baseline2?a=${i}&b=1')
 	}
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)), skip_headers: true)
+	r := cl.responses(take_frames(mut w, mut c), skip_headers: true)
 	assert r.len == 100
 	for i in 0 .. 100 {
 		assert r[u32(2 * i + 1)].body_text() == '${i + 1}'
@@ -662,7 +671,7 @@ fn test_body_across_frames_and_trailers() {
 	// trailers end it
 	cl.append_headers(mut c.rbuf, 1, ['x-trailer: t'])
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)), skip_headers: true)
+	r := cl.responses(take_frames(mut w, mut c), skip_headers: true)
 	assert r[1].status == '200' && r[1].body == body
 	assert !c.reading
 }
@@ -826,7 +835,7 @@ fn test_window_given_during_the_body_reaches_the_response() {
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, body[16000..32000])
 	append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, 1, body[32000..])
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)), skip_headers: true)
+	r := cl.responses(take_frames(mut w, mut c), skip_headers: true)
 	assert r[1].ended && r[1].body == body
 }
 
@@ -976,7 +985,7 @@ fn test_unsendable_status() {
 	cl.append_get(mut c.rbuf, 3, '/status/1000')
 	cl.append_get(mut c.rbuf, 5, '/status/204')
 	process_pending(mut w, mut c)
-	r := cl.response_summaries(parse(take(mut w, mut c)))
+	r := cl.response_summaries(take_frames(mut w, mut c))
 	assert r[1].reset == http2.err_internal && r[3].reset == http2.err_internal
 	assert r[5].status == '204' && r[5].ended
 }
@@ -1032,7 +1041,7 @@ fn test_grpc_call() {
 	cl.feed_grpc(mut w, mut c, 5, grpc_bad_length)
 	cl.feed_grpc(mut w, mut c, 7, grpc_missing_value)
 	cl.feed_grpc(mut w, mut c, 9, grpc_empty)
-	r := cl.responses(parse(take(mut w, mut c)))
+	r := cl.responses(take_frames(mut w, mut c))
 	assert r[1].status == '200' && r[1].headers['content-type'] == 'application/grpc'
 	// SumReply{result: -3}: ten-byte varint
 	assert r[1].body == [u8(0), 0, 0, 0, 11, 0x08, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
