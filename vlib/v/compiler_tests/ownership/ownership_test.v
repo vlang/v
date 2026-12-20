@@ -4786,6 +4786,89 @@ fn main() {
 	}
 }
 
+fn test_interface_loop_view_binding_cannot_move_out() {
+	v_bin := ownership_compiler
+	// An interface loop binding is a shallow view of its container slot: moving it
+	// into another owner would let both owners drop the same heap box.
+	prelude := r'
+interface Drop {
+mut:
+	drop()
+}
+
+interface Value {
+	name() string
+}
+
+struct Res implements Drop {
+mut:
+	s string
+}
+
+fn (mut r Res) drop() {}
+
+fn (r &Res) name() string {
+	return r.s
+}
+'
+	cases := {
+		'interface_loop_view_push':      r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut keep := []Value{}
+	for v in values {
+		keep << v
+	}
+	println(keep.len)
+}
+'
+		'interface_loop_view_copy_push': r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut keep := []Value{}
+	for v in values {
+		w := v
+		keep << w
+	}
+	println(keep.len)
+}
+'
+		'interface_map_loop_view_push':  r'
+fn main() {
+	values := {
+		"k": Value(Res{s: "a".repeat(3)})
+	}
+	mut keep := []Value{}
+	for _, v in values {
+		keep << v
+	}
+	println(keep.len)
+}
+'
+	}
+	for name, body in cases {
+		result := run_ownership_check(v_bin, name, prelude + body)
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		assert result.output.contains('cannot copy borrowed'), '${name}: ${result.output}'
+	}
+	readonly := prelude + r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut total := 0
+	for v in values {
+		_ = v
+		total += v.name().len
+	}
+	println(total)
+}
+'
+	ok := run_ownership_check(v_bin, 'interface_loop_view_readonly', readonly)
+	assert ok.exit_code == 0, ok.output
+	run := os.exec([os.join_path(ownership_work_dir, 'interface_loop_view_readonly', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '3', run.output
+}
+
 fn test_ownership_sum_pointer_payload_moves_with_wrapper() {
 	v_bin := ownership_compiler
 	// A sum with a pointer variant carries its loan: a by-value method call on

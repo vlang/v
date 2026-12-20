@@ -11260,7 +11260,9 @@ fn (mut tc TypeChecker) ownership_bind_for_in_vars(key_id flat.NodeId, val_id fl
 	}
 	target_id := if has_val { val_id } else { key_id }
 	target_name := tc.ownership_lhs_name(target_id)
-	source_name := if clean !is Map && container_name.len > 0 {
+	// Map bindings always clone (or stay views), so the map source only names the
+	// container a non-clonable value binding borrows from.
+	source_name := if container_name.len > 0 {
 		'${container_name}[*]'
 	} else {
 		''
@@ -11378,6 +11380,23 @@ fn (tc &TypeChecker) ownership_name_is_mut_loop_binding(name string) bool {
 	return false
 }
 
+// ownership_name_is_loop_view_binding reports whether `name` is a `for` value binding
+// that views its container slot without a clone, recorded as an immutable borrow.
+fn (tc &TypeChecker) ownership_name_is_loop_view_binding(name string) bool {
+	if name == '' || tc.ownership == unsafe { nil } || tc.ownership.borrowed_vars.len == 0 {
+		return false
+	}
+	for _, borrows in tc.ownership.borrowed_vars {
+		for borrow in borrows {
+			if !borrow.is_mut && borrow.borrower == name && tc.valid_node_id(borrow.pos)
+				&& tc.a.node(tc.direct_parent_id(borrow.pos)).kind == .for_in_stmt {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) ownership_bind_array_dsl_element(node flat.Node, target_name string, elem_type Type) {
 	if tc.ownership_effects_disabled() || target_name == ''
 		|| !tc.ownership_type_requires_destruction(elem_type) || node.children_count == 0 {
@@ -11427,12 +11446,16 @@ fn (mut tc TypeChecker) ownership_bind_for_in_var_from_storage(target_name strin
 	tc.ownership_note_decl(target_name)
 	tc.ownership_release_borrower(target_name)
 	mut moved_types := []u32{}
+	mut view_source := ''
 	if clones_storage_binding {
 		target_type := tc.resolve_type(target_id)
 		if tc.ownership_type_requires_destruction(target_type) {
 			if _ := tc.ownership_default_clone_missing_method(target_type) {
 				// No clone is emitted for this binding, so it stays a non-owning
 				// view: dropping the shallow copy would destroy container storage.
+				// Record it as a borrow of the container, so moving the binding into
+				// another owner is rejected instead of dropping the same box twice.
+				view_source = source_name
 			} else {
 				moved_types << target_type.source_type_id()
 			}
@@ -11447,6 +11470,9 @@ fn (mut tc TypeChecker) ownership_bind_for_in_var_from_storage(target_name strin
 		st.owned_var_types.delete(target_name)
 		st.moved_vars.delete(target_name)
 		st.ownership_fn_value_vars.delete(target_name)
+	}
+	if view_source != '' {
+		tc.ownership_add_borrow(view_source, target_name, target_id, false)
 	}
 	if moved_types.len == 0 {
 		return false
@@ -17579,6 +17605,10 @@ fn (mut tc TypeChecker) ownership_consume_expr(expr_id flat.NodeId, target strin
 		|| returned_value_is_scalar_copy(typ) {
 		return
 	}
+	// Discarding a loop view binding neither copies nor drops the container slot.
+	if target == 'blank identifier' && tc.ownership_name_is_loop_view_binding(tc.ownership_expr_ident_name(expr_id)) {
+		return
+	}
 	// A consumer of retained storage receives an independent clone. If cloning is not
 	// available, report the error while still keeping the source owned.
 	if tc.ownership_borrowed_projection_action(expr_id, at) != .not_borrowed {
@@ -21095,7 +21125,9 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		}
 	}
 	// A `for mut` binding reads its container slot through a pointer, like `*ptr`.
-	is_loop_binding := node.kind == .ident && tc.ownership_name_is_mut_loop_binding(node.value)
+	// A non-clonable `for` value binding is a shallow view of its container slot.
+	is_loop_binding := node.kind == .ident && (tc.ownership_name_is_mut_loop_binding(node.value)
+		|| tc.ownership_name_is_loop_view_binding(node.value))
 	if !is_field && !is_slice && !is_index && !is_deref && !is_variant_cast && !is_smartcast_variant
 		&& !is_const_read && !is_loop_binding {
 		return false
