@@ -2738,7 +2738,7 @@ pub fn (mut g FlatGen) set_program_uses_recover(uses_recover bool) {
 // set_cache_stable_symbols turns on the content-addressed renaming of generated
 // string-literal symbols. Only the module cache needs it, so that separately
 // compiled generations agree on a symbol's name. A split C build shares one
-// generated prefix with its own units, so it keeps the plain `_str_N` numbering
+// generated prefix with its own units, so it keeps the plain `_sN` numbering
 // and skips a rewrite pass over the whole translation unit.
 pub fn (mut g FlatGen) set_cache_stable_symbols(enabled bool) {
 	g.cache_stable_symbols = enabled
@@ -4989,7 +4989,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			}
 			return result
 		}
-		// A split C build keeps the plain `_str_N` numbering, so nothing rewrites
+		// A split C build keeps the plain `_sN` numbering, so nothing rewrites
 		// the finished unit and it never needs a second copy of it.
 		if g.output_path.len > 0 {
 			mut output := unsafe { g.sb.reuse_as_plain_u8_array() }
@@ -5940,7 +5940,7 @@ fn (mut g FlatGen) rewrite_cache_string_symbols(source string) string {
 	// the literals: name a literal when the batch mentions it, not all of them
 	// for every batch. The result is always a new string, which callers own (they
 	// free `source`); it is copied in runs between the renamed symbols, or whole.
-	if !source.contains('_str_') {
+	if !source.contains('_s') {
 		return source.clone()
 	}
 	mut symbols := []string{len: g.str_lits.len}
@@ -5999,11 +5999,11 @@ fn (mut g FlatGen) rewrite_cache_string_symbols(source string) string {
 					break
 				}
 			}
-			if i - start <= 5 || c != `_` || source[start + 1] != `s` {
+			if i - start <= 2 || c != `_` || source[start + 1] != `s` {
 				continue
 			}
 			identifier := unsafe { tos(source.str + start, i - start) }
-			if !cache_numbered_string_symbol(identifier) {
+			if !c_name_is_string_literal_symbol(identifier) {
 				continue
 			}
 			if !user_c_symbols_ready {
@@ -6014,7 +6014,7 @@ fn (mut g FlatGen) rewrite_cache_string_symbols(source string) string {
 				continue
 			}
 			mut id := 0
-			for digit in identifier[5..].bytes() {
+			for digit in identifier[2..].bytes() {
 				id = id * 10 + int(digit - `0`)
 			}
 			if id >= 0 && id < symbols.len {
@@ -6107,14 +6107,10 @@ fn collect_cache_numbered_string_symbols(source string, mut symbols map[string]b
 			i++
 		}
 		identifier := source[start..i]
-		if cache_numbered_string_symbol(identifier) {
+		if c_name_is_string_literal_symbol(identifier) {
 			symbols[identifier] = true
 		}
 	}
-}
-
-fn cache_numbered_string_symbol(identifier string) bool {
-	return identifier.len > 5 && identifier.starts_with('_str_') && identifier[5..].bytes().all(it >= `0` && it <= `9`)
 }
 
 fn c_identifier_start(c u8) bool {
@@ -14805,7 +14801,7 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 	alias_name := map_str_alias_name(typ)
 	if alias_name.len > 0 {
 		prefix_sid := g.intern_string('${alias_name}(')
-		g.write('string__plus(string__plus(_str_${prefix_sid}, ')
+		g.write('string__plus(string__plus(_s${prefix_sid}, ')
 	}
 	node := g.a.nodes[int(id)]
 	if node.kind == .map_init && typ !is types.Pointer {
@@ -14820,7 +14816,7 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 		g.write(' v_map_str(${tmp}, ${key_kind}, ${val_kind}, ${fixed_len}); })')
 		if alias_name.len > 0 {
 			suffix_sid := g.intern_string(')')
-			g.write('), _str_${suffix_sid})')
+			g.write('), _s${suffix_sid})')
 		}
 		return true
 	}
@@ -14844,7 +14840,7 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 	g.write(', ${key_kind}, ${val_kind}, ${fixed_len})')
 	if alias_name.len > 0 {
 		suffix_sid := g.intern_string(')')
-		g.write('), _str_${suffix_sid})')
+		g.write('), _s${suffix_sid})')
 	}
 	return true
 }
@@ -21000,14 +20996,14 @@ fn (mut g FlatGen) gen_typeof_name(node flat.Node) {
 			if variants.len > 0 {
 				unknown_name := 'unknown ' + typeof_display_type_name(flat.source_type_name(sum_name_id))
 				unknown_sid := g.intern_string(unknown_name)
-				g.write('((string[]){_str_${unknown_sid}')
+				g.write('((string[]){_s${unknown_sid}')
 				for variant in variants {
 					mut display_name := typeof_display_type_name(flat.source_type_name(variant))
 					if display_name.starts_with('main.') {
 						display_name = display_name[5..]
 					}
 					sid := g.intern_string(display_name)
-					g.write(', _str_${sid}')
+					g.write(', _s${sid}')
 				}
 				g.write('})[')
 				if is_pointer {
@@ -29504,10 +29500,28 @@ fn (mut g FlatGen) name_collides_with_struct_field(name string) bool {
 	return name in g.field_name_set
 }
 
+// A plain _s substring also matches ordinary function and field names.
+fn contains_numbered_string_literal(expr string) bool {
+	for i := 0; i + 2 < expr.len; i++ {
+		if expr[i] != `_` || expr[i + 1] != `s` || !expr[i + 2].is_digit()
+			|| (i > 0 && c_identifier_continue(expr[i - 1])) {
+			continue
+		}
+		mut end := i + 3
+		for end < expr.len && expr[end].is_digit() {
+			end++
+		}
+		if end == expr.len || !c_identifier_continue(expr[end]) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (g &FlatGen) const_expr_needs_runtime_storage(expr string) bool {
 	return expr.contains('array_new(') || expr.contains('new_map(') || expr.contains('({')
 		|| expr.contains('[]){') || expr.contains('sync__new_channel_st(')
-		|| expr.contains('__map_') || expr.contains('_str_')
+		|| expr.contains('__map_') || contains_numbered_string_literal(expr)
 }
 
 fn (mut g FlatGen) queue_map_literal_sets(target string, val_id flat.NodeId, map_type types.Map) {

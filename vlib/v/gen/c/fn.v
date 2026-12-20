@@ -8324,16 +8324,16 @@ fn (mut g FlatGen) gen_traced_call(id flat.NodeId, trace_name string) bool {
 	trace_global := g.cname('${hook_module}.g_trace')
 	before_hook := g.cname('${hook_module}.before_call_hook')
 	after_hook := g.cname('${hook_module}.after_call_hook')
-	g.write('({ if (!${trace_global}.in_hook) { ${before_hook}(_str_${trace_sid}); } ')
+	g.write('({ if (!${trace_global}.in_hook) { ${before_hook}(_s${trace_sid}); } ')
 	if ret_type is types.Void {
 		g.write('${call_expr}; ')
-		g.write('if (!${trace_global}.in_hook) { ${after_hook}(_str_${trace_sid}); } })')
+		g.write('if (!${trace_global}.in_hook) { ${after_hook}(_s${trace_sid}); } })')
 		return true
 	}
 	tmp := g.tmp_count
 	g.tmp_count++
 	g.write('${g.value_c_type(ret_type)} _trace_ret_${tmp} = ${call_expr}; ')
-	g.write('if (!${trace_global}.in_hook) { ${after_hook}(_str_${trace_sid}); } ')
+	g.write('if (!${trace_global}.in_hook) { ${after_hook}(_s${trace_sid}); } ')
 	g.write('_trace_ret_${tmp}; })')
 	return true
 }

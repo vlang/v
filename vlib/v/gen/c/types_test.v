@@ -393,7 +393,7 @@ fn test_specialized_generic_struct_default_value_preserves_field_defaults() {
 	assert string_default_value_text.contains('.ch = sync__new_channel_st((u32)(1), (u32)(sizeof(string)))'), string_default_value_text
 	assert string_default_value_text.contains('.size = sizeof(string)'), string_default_value_text
 	string_sid := g.intern_string('string')
-	assert string_default_value_text.contains('.name = _str_${string_sid}'), string_default_value_text
+	assert string_default_value_text.contains('.name = _s${string_sid}'), string_default_value_text
 	// The specialization context is restored after the defaults were emitted.
 	assert g.struct_default_generic_params.len == 0
 	assert g.struct_default_generic_args_text().len == 0

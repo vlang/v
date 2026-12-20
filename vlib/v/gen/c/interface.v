@@ -1910,7 +1910,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 			g.writeln('\tif (i->_typ == ${id}) return ${g.interface_method_call_cname(call.method_name)}(${recv});')
 		}
 		if panic_on_default {
-			g.writeln('\tv_panic(_str_${sid});')
+			g.writeln('\tv_panic(_s${sid});')
 		}
 		g.writeln('\treturn (${ret_ct}){0};')
 		g.writeln('}')
@@ -2103,7 +2103,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 		}
 		g.gen_interface_dispatch_export_lookup(cn, method, ret_ct, storage_cn, sig_params,
 			arg_names)
-		g.writeln('\tv_panic(_str_${sid});')
+		g.writeln('\tv_panic(_s${sid});')
 	} else if ret_ct == 'void' {
 		g.writeln('\treturn;')
 	}

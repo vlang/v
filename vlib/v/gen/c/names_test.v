@@ -200,12 +200,12 @@ fn test_c_name_pre_sanitized_classifier() {
 	assert !c_name_is_pre_sanitized('send')
 	assert !c_name_is_pre_sanitized('C.printf')
 	assert !c_name_is_pre_sanitized('foo__bar-baz')
-	assert !c_name_is_pre_sanitized('_str_1')
+	assert !c_name_is_pre_sanitized('_s1')
 }
 
 fn test_cached_cname_fast_paths_match_canonical_naming() {
 	mut g := FlatGen.new()
-	for name in ['run', 'int', 'bool', 'C.bool', 'send', 'malloc', 'int_str', 'exit', '_str_42',
+	for name in ['run', 'int', 'bool', 'C.bool', 'send', 'malloc', 'int_str', 'exit', '_s42',
 		'_str_value', 'main.run', 'foo.Bar.method', 'C.printf', 'C.SSL_CTX.str', 'Point.<=',
 		'pkg.Box[int].value', 'int@static@tag', '__internal_symbol_source'] {
 		assert g.cname(name) == c_name(name)
@@ -215,9 +215,9 @@ fn test_cached_cname_fast_paths_match_canonical_naming() {
 fn test_cached_cname_classifier_preserves_special_names_and_bytes() {
 	mut g := FlatGen.new()
 	for name in ['', '.', '9name', 'a..b', 'a__b.c', '__internal_symbol_x', '__internal_symbol_x.y',
-		'x@static@y', 'x.[]=', 'x.+', '_str_123', 'C.name', 'C.SSL_CTX.str', 'complex', 'near',
-		'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr', 'alloca',
-		'v_alloca', '__internal_symbol_libc_alloca', 'C.alloca', 'int_str', 'malloc'] {
+		'x@static@y', 'x.[]=', 'x.+', '_s123', 'C.name', 'C.SSL_CTX.str', 'complex', 'near', 'far',
+		'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr', 'alloca', 'v_alloca',
+		'__internal_symbol_libc_alloca', 'C.alloca', 'int_str', 'malloc'] {
 		for _ in 0 .. 2 {
 			assert g.cname(name) == c_name(name), name
 		}
@@ -321,10 +321,19 @@ fn test_struct_init_main_alias_target_keeps_declaration_scope() {
 }
 
 fn test_c_name_generated_string_symbol_collision() {
-	assert c_name('_str_1') == 'v__str_1'
-	assert c_name('_str_002') == 'v__str_002'
+	assert c_name('_s1') == 'v__s1'
+	assert c_name('_s002') == 'v__s002'
+	assert c_name('_s') == '_s'
+	assert c_name('_s1x') == '_s1x'
 	assert c_name('_str_value') == '_str_value'
-	assert c_name('C._str_3') == '_str_3'
+	assert c_name('C._s3') == '_s3'
+}
+
+fn test_numbered_string_literals_in_constant_expressions() {
+	assert contains_numbered_string_literal('(_s0)')
+	assert contains_numbered_string_literal('f(x, _s123)')
+	assert !contains_numbered_string_literal('some_struct{.a_s1 = _s2x}')
+	assert !contains_numbered_string_literal('_s')
 }
 
 fn test_direct_call_uses_custom_enum_method_symbol() {
