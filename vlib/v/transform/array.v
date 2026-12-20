@@ -4,6 +4,10 @@ import v.flat { NodeId, Node, NodeKind, source_type_id, source_type_name, source
 import v.gen.c.naming { sum_field_name }
 import v.types { unalias_type }
 
+const arr_val_temp_prefix = 'Av'
+const arr_lit_temp_prefix = 'Al'
+const in_lhs_temp_prefix = 'Il'
+
 struct ArrayMapLoopPointerExit {
 	origins     map[string]bool
 	label       string
@@ -812,7 +816,7 @@ fn (mut t Transformer) lower_array_literal_to_runtime(id NodeId, node Node) Node
 	if !is_array_type(array_type) { return id }
 	elem_type := raw_base(array_type)
 	if t.array_literal_can_emit_direct(node) { return id }
-	tmp_name := t.new_temp('arr_lit')
+	tmp_name := t.new_temp(arr_lit_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, t.make_array_new_call(elem_type, t.make_int_literal(0), t.make_int_literal(node.children_count)), array_type)
 	for i in 0 .. node.children_count {
 		elem_id := t.child(node, i)
@@ -821,7 +825,7 @@ fn (mut t Transformer) lower_array_literal_to_runtime(id NodeId, node Node) Node
 			t.append_array_literal_spread(tmp_name, t.first_child(elem), array_type, elem_type)
 			continue
 		}
-		value_name := t.new_temp('arr_val')
+		value_name := t.new_temp(arr_val_temp_prefix)
 		value := t.transform_array_literal_element_isolated(elem_id, elem_type)
 		t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type)
 		call := t.make_call_typed('array_push', [
@@ -1106,7 +1110,7 @@ fn (mut t Transformer) transform_array_literal_for_type(id NodeId, node Node, ta
 		}
 		return t.make_array_literal_typed(values, array_type)
 	}
-	tmp_name := t.new_temp('arr_lit')
+	tmp_name := t.new_temp(arr_lit_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, t.make_array_new_call(elem_type, t.make_int_literal(0), t.make_int_literal(node.children_count)), array_type)
 	for i in 0 .. node.children_count {
 		elem_id := t.child(node, i)
@@ -1115,7 +1119,7 @@ fn (mut t Transformer) transform_array_literal_for_type(id NodeId, node Node, ta
 			t.append_array_literal_spread(tmp_name, t.first_child(elem), array_type, elem_type)
 			continue
 		}
-		value_name := t.new_temp('arr_val')
+		value_name := t.new_temp(arr_val_temp_prefix)
 		value := t.transform_array_literal_element_isolated(elem_id, elem_type)
 		t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type)
 		call := t.make_call_typed('array_push', [
@@ -1563,7 +1567,7 @@ fn (mut t Transformer) try_lower_array_append_stmt(id NodeId) ?[]NodeId {
 		t.finish_bulk_append(operand, rhs, rhs_type, owned_temp_name, mut result)
 		return result
 	}
-	value_name := t.new_temp('arr_val')
+	value_name := t.new_temp(arr_val_temp_prefix)
 	value_type := t.shared_array_lhs_inner_type(lhs_id) or { elem_type }
 
 	result << t.make_decl_assign_typed(value_name, rhs, value_type)
@@ -1771,7 +1775,7 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node Node, lhs_id N
 		t.finish_bulk_append(operand, rhs, rhs_type, owned_temp_name, mut result)
 		return result
 	}
-	value_name := t.new_temp('arr_val')
+	value_name := t.new_temp(arr_val_temp_prefix)
 	result << t.make_decl_assign_typed(value_name, rhs, elem_type)
 	result << t.make_call_stmt('array_push', [lhs_addr, t.make_prefix(.amp, t.make_ident(value_name))])
 	return result
@@ -2599,7 +2603,7 @@ fn (mut t Transformer) lower_array_insert_call(node Node, fn_node Node, base_typ
 	}
 	value = t.prepare_insert_element(value_id, value, elem_type_id)
 	t.inplace_rewrite_holds--
-	value_name := t.new_temp('arr_val')
+	value_name := t.new_temp(arr_val_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
 	if prepend {
 		array_value = t.array_lvalue_value(base, base_type_id)
@@ -2631,7 +2635,7 @@ fn (mut t Transformer) lower_array_try_push_call(node Node, fn_node Node, base_t
 		args << t.transform_expr_for_type(t.child(node, 1), flat.source_type_int)
 	}
 	value := t.transform_expr_for_type(t.child(node, value_slot), elem_type_id)
-	value_name := t.new_temp('arr_val')
+	value_name := t.new_temp(arr_val_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
 	args << t.make_prefix(.amp, t.make_ident(value_name))
 	target := if insert { 'array__try_insert' } else { 'array__try_push' }
@@ -2657,7 +2661,7 @@ fn (mut t Transformer) lower_array_push_many_call(node Node, fn_node Node, base_
 		} else {
 			t.transform_expr_for_type(value_id, elem_type_id)
 		}
-		value_name := t.new_temp('arr_val')
+		value_name := t.new_temp(arr_val_temp_prefix)
 		t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
 		t.detach_owned_array_slice_for_mutation(t.array_lvalue_value(base, base_type_id),
 			t.trim_all_pointer_type(base_type_id), t.make_bool_literal(true))

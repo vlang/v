@@ -6798,7 +6798,7 @@ fn (mut t Transformer) retype_generic_call_literal_arg(arg_id NodeId, param_type
 		}
 		return t.make_array_literal_typed(values, param_type_id)
 	}
-	if node.kind == .ident && node.value_text().contains('arr_lit') && is_array_type(node.typ)
+	if node.kind == .ident && node.value_text().contains('__Al_') && is_array_type(node.typ)
 		&& is_array_type(param_type_id) && node.typ != param_type_id {
 		if t.retype_lowered_array_literal_temp(arg_id, node.value_text(), param_type_id) {
 			t.annotate(arg_id, param_type_id)

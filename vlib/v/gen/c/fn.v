@@ -16977,7 +16977,7 @@ fn call_arg_is_generated_storage_pointer_arg(arg_idx int, node flat.Node) bool {
 	if node.kind != .ident {
 		return false
 	}
-	if arg_idx == 1 && node.value.starts_with('__arr_val_') {
+	if arg_idx == 1 && node.value.starts_with('__Av_') {
 		return true
 	}
 	return arg_idx == 2
@@ -16985,7 +16985,7 @@ fn call_arg_is_generated_storage_pointer_arg(arg_idx int, node flat.Node) bool {
 }
 
 fn generated_storage_pointer_arg_name(name string) bool {
-	return name.starts_with('__arr_val_') || name.starts_with('__vararg_')
+	return name.starts_with('__Av_') || name.starts_with('__vararg_')
 		|| name.starts_with('__map_val_')
 		|| name.starts_with('__map_zero_')
 }

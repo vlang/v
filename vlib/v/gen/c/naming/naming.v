@@ -82,6 +82,8 @@ const cpp_reserved_words = {
 // hash lookup. c_name() runs on every emitted identifier, so a linear scan here
 // is costly.
 const reserved_words = {
+	// Scalar array push macro.
+	'_v_ap':    true
 	'auto':     true
 	'break':    true
 	'bool':     true
@@ -427,7 +429,7 @@ pub fn c_name(name string) string {
 	if (n.len <= max_c_collision_name_len && (n in reserved_words || n in libc_collisions))
 		|| is_string_literal_symbol(n) {
 		if n in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr',
-			's_addr', 's_host', 's_net', 's_imp', 's_impno', 's_lh'] {
+			's_addr', 's_host', 's_net', 's_imp', 's_impno', 's_lh', '_v_ap'] {
 			return '${internal_symbol_c_prefix}macro_${n}'
 		}
 		if name.contains('@') {
