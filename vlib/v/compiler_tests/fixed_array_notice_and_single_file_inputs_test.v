@@ -135,7 +135,8 @@ fn assert_inline_interrupt_cleanup(eval_args []string, ready_message string, sig
 	os.signal_opt(.quit, previous_quit_handler) or { panic(err) }
 	mut output := ''
 	mut started := false
-	for _ in 0 .. 1800 {
+	startup_wait := time.new_stopwatch()
+	for startup_wait.elapsed() < 180 * time.second {
 		output += process.stdout_read() + process.stderr_read()
 		if output.contains(ready_message) {
 			started = true
@@ -144,7 +145,7 @@ fn assert_inline_interrupt_cleanup(eval_args []string, ready_message string, sig
 		if !process.is_alive() {
 			break
 		}
-		time.sleep(100 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	if !started {
 		if process.is_alive() {
@@ -158,12 +159,13 @@ fn assert_inline_interrupt_cleanup(eval_args []string, ready_message string, sig
 	prefix := '.v3_inline_${process.pid}_'
 	before := os.ls(root) or { panic(err) }
 	interrupt := os.exec(['/bin/kill', '-${signal}', '--', '-${process.pid}'])
-	for _ in 0 .. 100 {
+	exit_wait := time.new_stopwatch()
+	for exit_wait.elapsed() < 10 * time.second {
 		output += process.stdout_read() + process.stderr_read()
 		if !process.is_alive() {
 			break
 		}
-		time.sleep(100 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	timed_out := process.is_alive()
 	if timed_out {
@@ -203,7 +205,7 @@ fn test_inline_code_interrupts_remove_temporary_source_and_program() {
 // without a module declaration is in `main` too. This used to exclude the module-less sibling;
 // 946a1aad85 includes it, as V1 did (a module test compiles every .v file of its directory).
 fn test_explicit_main_test_includes_moduleless_sibling() {
-	root := os.join_path(os.vtmp_dir(), 'v3_single_file_test_input_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_single_file_test_input_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}

@@ -1,6 +1,8 @@
 #ifndef AUTOFREE_MAP_INTERPOLATION_HEAP_H
 #define AUTOFREE_MAP_INTERPOLATION_HEAP_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "Interpolation allocation tests require -d track_heap"
 #endif
@@ -11,7 +13,7 @@ static void *interpolation_heap_live[INTERPOLATION_HEAP_SLOTS];
 static int interpolation_heap_tracking;
 static int interpolation_heap_overflow;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, uint64_t size) {
     (void)size;
     if (!interpolation_heap_tracking || !pointer) return;
     for (int i = 0; i < INTERPOLATION_HEAP_SLOTS; i++) {

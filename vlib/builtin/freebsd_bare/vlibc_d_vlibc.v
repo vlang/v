@@ -43,6 +43,10 @@ $if !i386 {
 		ino     u64
 		nlink   u32
 		blksize u32
+		dev     u64
+		rdev    u64
+		atime   i64
+		ctime   i64
 	}
 
 	// vlibc_sys_openat opens a path relative to a directory descriptor with native flags and mode.
@@ -183,6 +187,18 @@ $if !i386 {
 	// vlibc_sys_geteuid returns the effective user ID.
 	pub fn vlibc_sys_geteuid() i64 {
 		rc, _ := sys_call0(fb_nr_geteuid)
+		return i64(rc)
+	}
+
+	// vlibc_sys_getgid returns the real group ID.
+	pub fn vlibc_sys_getgid() i64 {
+		rc, _ := sys_call0(fb_nr_getgid)
+		return i64(rc)
+	}
+
+	// vlibc_sys_getegid returns the effective group ID.
+	pub fn vlibc_sys_getegid() i64 {
+		rc, _ := sys_call0(fb_nr_getegid)
 		return i64(rc)
 	}
 
@@ -449,10 +465,22 @@ $if !i386 {
 	}
 
 	// ---- file ----
+	// vlibc_at_symlink_nofollow makes stat act on a symlink itself, like lstat.
+	const vlibc_at_symlink_nofollow = u64(0x200)
+
 	// vlibc_stat returns file metadata, following symbolic links.
 	pub fn vlibc_stat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, 0)
+	}
+
+	// vlibc_lstat returns file metadata for the path itself, not a symlink target.
+	pub fn vlibc_lstat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, vlibc_at_symlink_nofollow)
+	}
+
+	fn vlibc_stat_at(path string, flags u64) (VlibcStat, VlibcErrno) {
 		mut raw := FbStatRaw{}
-		e := vlibc_sys_fstatat(-100, path.str, &raw, 0)
+		e := vlibc_sys_fstatat(-100, path.str, &raw, flags)
 		if e != .enoerror {
 			return VlibcStat{}, e
 		}
@@ -465,6 +493,10 @@ $if !i386 {
 		s.ino = raw.ino
 		s.nlink = u32(raw.nlink)
 		s.blksize = u32(raw.blksize)
+		s.dev = raw.dev
+		s.rdev = raw.rdev
+		s.atime = raw.atim.sec
+		s.ctime = raw.ctim.sec
 		return s, VlibcErrno.enoerror
 	}
 
@@ -476,6 +508,32 @@ $if !i386 {
 	// vlibc_close closes a file descriptor.
 	pub fn vlibc_close(fd i64) VlibcErrno {
 		return vlibc_sys_close(fd)
+	}
+
+	const vlibc_nr_fchmodat = u64(490)
+
+	// vlibc_chmod changes permission bits, following symbolic links.
+	pub fn vlibc_chmod(path string, mode u64) VlibcErrno {
+		// AT_FDCWD (-100) in the low 32 bits, as the kernel reads it.
+		rc, er := sys_call4(vlibc_nr_fchmodat, u64(0xffffff9c), u64(path.str), mode, 0)
+		_, e := bsd_split(rc, er)
+		return e
+	}
+
+	// vlibc_readlink copies a symlink target into buf and returns its length.
+	pub fn vlibc_readlink(path string, buf &u8, size int) (int, VlibcErrno) {
+		// AT_FDCWD (-100) in the low 32 bits, as the kernel reads it.
+		rc, er := sys_call4(fb_nr_readlinkat, u64(0xffffff9c), u64(path.str), u64(buf),
+			u64(size))
+		n, e := bsd_split(rc, er)
+		return int(n), e
+	}
+
+	// vlibc_symlink creates a symbolic link at link_name pointing to target.
+	pub fn vlibc_symlink(target string, link_name string) VlibcErrno {
+		rc, er := sys_call2(fb_nr_symlink, u64(target.str), u64(link_name.str))
+		_, e := bsd_split(rc, er)
+		return e
 	}
 
 	// vlibc_read_all reads until EOF, preserving partial bytes when a read fails.
@@ -605,15 +663,12 @@ $if !i386 {
 			mut off := u64(0)
 			for off < u64(n) {
 				// FreeBSD dirent: reclen u16@16, namlen u16@20, padding u16@22, name@24.
-				reclen := *(&u16(&u8(buf.data) + off + 16))
+				reclen := unsafe { *(&u16(&u8(buf.data) + off + 16)) }
 				if reclen == 0 {
 					break
 				}
-				nameptr := &u8(&u8(buf.data) + off + 24)
-				mut name := ''
-				unsafe {
-					name = tos_clone(nameptr)
-				}
+				// The kernel supplies a NUL-terminated name within each record.
+				name := unsafe { tos_clone(&u8(buf.data) + off + 24) }
 				if name != '.' && name != '..' && name != '' {
 					names << name
 				}

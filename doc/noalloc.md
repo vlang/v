@@ -5,6 +5,10 @@ The compiler reports allocation sites with the root function, call chain, and so
 Checks run during ordinary compilation and `-check`, including instantiated generic functions.
 Allocations in startup code or unrelated functions do not violate the contract.
 
+For functions that need to allocate, [mandatory allocator contexts](allocator-contexts.md)
+declare the required allocator with `@[allocator]`. Build with `-explicit-alloc` to apply
+strict allocation checks to application functions without such a context.
+
 ```v
 @[noalloc]
 fn factorial(n int) int {
@@ -59,7 +63,9 @@ Use `@[noalloc: strict]` to forbid buffer growth as well. Other attribute argume
 
 C declarations are assumed to allocate unless explicitly annotated with `@[noalloc]`. The
 annotation is a trusted foreign contract, so the declaration's author must verify it. Standard
-memory copying, comparison, searching, freeing, and string-length primitives have these contracts.
+memory copying, comparison, searching, freeing, and string-length primitives have these contracts,
+and so do the C math functions that `math` calls, such as `math.sqrt`, `math.sin`, `math.exp`,
+`math.log` and `math.pow`.
 
 Calls to the known `panic`, `exit`, `C.exit`, and `C.abort` functions are exempt, including their
 arguments, because they terminate execution. Statements before a terminating call remain checked;

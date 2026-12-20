@@ -12,7 +12,7 @@ fn fixed_array_force_arr_lit_owners(generated string) []string {
 		if at_top && line.ends_with('{') {
 			owner = line
 		}
-		if line.contains('__arr_lit_') {
+		if line.contains('__Al_') {
 			owners << if at_top { 'file scope: ${line}' } else { owner }
 		}
 	}
@@ -94,7 +94,7 @@ fn main() {
 }
 
 fn test_fixed_array_force_array_literal_const_field_does_not_leak_array_temp() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_force_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_force_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	fixed_array_force_write_project(root)
@@ -111,7 +111,7 @@ fn test_fixed_array_force_array_literal_const_field_does_not_leak_array_temp() {
 		assert !owner.starts_with('file scope:') && !owner.contains('fixture')
 			&& !owner.contains('main') && !owner.contains('_vinit'), owner
 	}
-	assert !generated.contains('Array fixture____arr_lit'), generated
+	assert !generated.contains('Array fixture____Al'), generated
 	assert generated.contains('fixture__imported_pass'), generated
 	assert generated.contains('next_function_marker'), generated
 }

@@ -141,12 +141,15 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	mut src := unsafe { msg }
 	mut mac := []u8{} // used in decryption
 	if mode == .decrypt {
-		src = unsafe { msg[0..msg.len - c.overhead()] }
-		mac = unsafe { msg[msg.len - c.overhead()..] }
+		src = msg[0..msg.len - c.overhead()]
+		mac = msg[msg.len - c.overhead()..]
 	}
 
 	// generates 32-bytes of one-time key for later poly1305 operation
 	mut otkey := []u8{len: key_size}
+	defer {
+		subtle.secure_zero(mut otkey)
+	}
 	mut s := chacha20.new_cipher(c.key, nonce, c.opt)!
 	s.encrypt(mut otkey, otkey)!
 
@@ -174,6 +177,7 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	}
 	mut tag := []u8{len: tag_size}
 	mut po := poly1305.new(otkey)!
+	subtle.secure_zero(mut otkey)
 	po.update(constructed_msg)
 	po.finish(mut tag)
 
@@ -181,6 +185,7 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	// with the supplied mac, otherwise return error on fails and free allocated resources.
 	if mode == .decrypt {
 		if subtle.constant_time_compare(mac, tag) != 1 {
+			subtle.secure_zero(mut dst)
 			// free allocated resource
 			unsafe {
 				s.free()

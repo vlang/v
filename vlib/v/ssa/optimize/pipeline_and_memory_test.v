@@ -281,7 +281,7 @@ fn test_optimize_runs_dead_code_elimination_pass() {
 	assert ret_id in m.blocks[entry].instrs
 }
 
-fn test_public_optimize_uses_v3_verify_pipeline_checkpoints() {
+fn test_public_optimize_uses_v_verify_pipeline_checkpoints() {
 	with_env('V3_VERIFY', '1', fn () {
 		mut m := ssa.Module.new()
 		i64_t := m.type_store.get_int(64)
@@ -301,7 +301,7 @@ fn test_public_optimize_uses_v3_verify_pipeline_checkpoints() {
 	})
 }
 
-fn test_public_optimize_uses_v3_verify_strict_pipeline_checkpoints() {
+fn test_public_optimize_uses_v_verify_strict_pipeline_checkpoints() {
 	with_env('V3_VERIFY', none, fn () {
 		with_env('V3_VERIFY_STRICT', '1', fn () {
 			mut m, entry, ret_id := new_main_returning_zero()
@@ -556,7 +556,7 @@ fn test_dce_preserves_cmpxchg_side_effect() {
 	assert m.blocks[entry].instrs == [cmpxchg_id, ret_id]
 }
 
-fn test_arm64_promotes_only_unaliased_pointer_slots_initialized_once() {
+fn test_arm64_promotes_only_unaliased_pointer_slots() {
 	for mode in ['direct', 'escape', 'overwrite', 'other_backend'] {
 		mut m := ssa.Module.new()
 		m.target = ssa.TargetData{ arch: if mode == 'other_backend' { 'amd64' } else { 'arm64' } }
@@ -578,10 +578,13 @@ fn test_arm64_promotes_only_unaliased_pointer_slots_initialized_once() {
 		v := m.add_instr(.load, done, ptr, [slot])
 		ret := m.add_instr(.ret, done, 0, [v])
 		rebuild_use_lists(mut m)
-		assert is_promotable(m, slot, true, 0) == (mode == 'direct')
-		if mode == 'direct' {
+		// A reassigned pointer is promoted like a scalar and gets a phi when needed.
+		promotable, _ := is_promotable(m, slot, true, 0)
+		assert promotable == (mode in ['direct', 'overwrite'])
+		if mode in ['direct', 'overwrite'] {
 			optimize_strict(mut m)
-			assert m.instrs[m.values[ret].index].operands[0] == p
+			want := if mode == 'direct' { p } else { m.get_or_add_const(ptr, '0') }
+			assert m.instrs[m.values[ret].index].operands[0] == want
 			assert slot !in m.blocks[entry].instrs
 		}
 	}

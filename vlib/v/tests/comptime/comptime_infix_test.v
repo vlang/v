@@ -17,8 +17,7 @@ fn test_generic_element_equality() {
 	assert get_first([1.2, 2.0]) == 1.2
 }
 
-@[comptime]
-fn doubled(value int) int {
+comptime fn doubled(value int) int {
 	return value * 2
 }
 

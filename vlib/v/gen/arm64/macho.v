@@ -207,7 +207,7 @@ fn encode_macos_version(version string) u32 {
 //
 // Like Go's machosymtab1 (cmd/link/internal/ld/macho.go), which marks a symbol
 // N_EXT only when it is exported, V's own definitions stay local to the object:
-// `fn print` or a runtime helper with the name of a C function (`v3_pthread_create`
+// `fn print` or a runtime helper with the name of a C function (`v_pthread_create_with_stack`
 // and pthread_helper.o) must not clash with C code linked next to it. Only
 // `opts.exported` names and the program's own libc-named definitions stay external.
 pub fn (mut m MachOObject) write_object(path string, opts MachOObjectOptions) ! {

@@ -3,7 +3,7 @@ fn test_nested_map_of_fn_call() {
 	a['a']['a'] = fn () int {
 		return 0
 	}
-	b := a['a']['a']()
+	b := unsafe { a['a']['a']() }
 	println(b)
 	assert b == 0
 }

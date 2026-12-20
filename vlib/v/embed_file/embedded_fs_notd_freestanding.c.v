@@ -1,0 +1,272 @@
+module embed_file
+
+import io
+import io.fs
+import os
+import path
+
+// embedded_mode returns the read-only permissions of an embedded entry.
+// Nothing in an EmbeddedFS can be modified, so files are read-only and
+// directories are also executable, as in Go's embed package.
+fn embedded_mode(is_dir bool) os.FileMode {
+	read := os.FilePermission{
+		read: true
+	}
+	if is_dir {
+		exec := os.FilePermission{
+			read:    true
+			execute: true
+		}
+		return os.FileMode{
+			typ:    .directory
+			owner:  exec
+			group:  exec
+			others: exec
+		}
+	}
+	return os.FileMode{
+		typ:    .regular
+		owner:  read
+		group:  read
+		others: read
+	}
+}
+
+// EmbeddedFileInfo describes one entry of an EmbeddedFS.
+// Its modification time is always 0, so builds stay reproducible.
+struct EmbeddedFileInfo {
+	name_   string
+	size_   u64
+	mode_   os.FileMode
+	is_dir_ bool
+}
+
+fn (info EmbeddedFileInfo) name() string {
+	return info.name_
+}
+
+fn (info EmbeddedFileInfo) size() u64 {
+	return info.size_
+}
+
+fn (info EmbeddedFileInfo) mode() os.FileMode {
+	return info.mode_
+}
+
+fn (info EmbeddedFileInfo) mod_time() i64 {
+	return 0
+}
+
+fn (info EmbeddedFileInfo) is_dir() bool {
+	return info.is_dir_
+}
+
+fn embedded_file_info(name string, size int) EmbeddedFileInfo {
+	return EmbeddedFileInfo{
+		name_: path.base(name)
+		size_: u64(size)
+		mode_: embedded_mode(false)
+	}
+}
+
+fn embedded_dir_info(name string) EmbeddedFileInfo {
+	return EmbeddedFileInfo{
+		name_:   path.base(name)
+		mode_:   embedded_mode(true)
+		is_dir_: true
+	}
+}
+
+// EmbeddedFileHandle reads one file or directory of an EmbeddedFS.
+// A handle keeps its own copy of the file descriptor, so a development build
+// that reloads a file from disk owns the reloaded buffer and frees it on close,
+// instead of sharing a lazily filled cache between readers.
+struct EmbeddedFileHandle {
+mut:
+	file       EmbedFileData
+	info       EmbeddedFileInfo
+	entries    []fs.DirEntry
+	offset     int
+	is_dir     bool
+	was_loaded bool
+}
+
+fn (mut handle EmbeddedFileHandle) read(mut buf []u8) !int {
+	if handle.is_dir {
+		return io.Eof{}
+	}
+	payload := handle.file.data()
+	remaining := handle.file.len - handle.offset
+	if remaining <= 0 {
+		return io.Eof{}
+	}
+	n := if buf.len < remaining { buf.len } else { remaining }
+	if n > 0 {
+		unsafe {
+			// The payload lives for the whole program, or for this handle.
+			vmemcpy(buf.data, payload + handle.offset, n)
+		}
+	}
+	handle.offset += n
+	return n
+}
+
+fn (mut handle EmbeddedFileHandle) seek(pos i64, mode os.SeekMode) ! {
+	if handle.is_dir {
+		return error('fs: cannot seek a directory')
+	}
+	base := match mode {
+		.start { i64(0) }
+		.current { i64(handle.offset) }
+		.end { i64(handle.file.len) }
+	}
+	next := base + pos
+	if next < 0 {
+		return error('fs: cannot seek before the start of the file')
+	}
+	handle.offset = int(next)
+}
+
+fn (handle EmbeddedFileHandle) stat() !fs.FileInfo {
+	return fs.FileInfo(EmbeddedFileInfo{
+		name_:   handle.info.name_
+		size_:   if handle.is_dir { u64(0) } else { u64(handle.file.len) }
+		mode_:   handle.info.mode_
+		is_dir_: handle.is_dir
+	})
+}
+
+fn (mut handle EmbeddedFileHandle) read_dir(n int) ![]fs.DirEntry {
+	if !handle.is_dir {
+		return error('fs: not a directory')
+	}
+	start := handle.offset
+	end := if n <= 0 || start + n >= handle.entries.len { handle.entries.len } else { start + n }
+	handle.offset = end
+	return handle.entries[start..end].clone()
+}
+
+fn (mut handle EmbeddedFileHandle) close() {
+	// Only a buffer that this handle loaded is owned by it: if the descriptor
+	// already carried data, it shares the compiled-in bytes or another owner's
+	// buffer. Anything loaded through this handle since open is its own,
+	// including a decompressed payload, which does not set the ownership flag.
+	if !handle.was_loaded && handle.file.uncompressed != unsafe { nil } {
+		unsafe {
+			free(handle.file.uncompressed)
+		}
+		handle.file.uncompressed = unsafe { &u8(nil) }
+		handle.file.free_uncompressed = false
+	}
+}
+
+// open_file returns a handle for the embedded file `name`.
+fn (ef EmbeddedFS) open_file(name string) !EmbeddedFileHandle {
+	index := ef.file_index(name)
+	if index < 0 {
+		return error('fs: `${name}` is not an embedded file')
+	}
+	file := ef.files[index].file
+	return EmbeddedFileHandle{
+		file:       file
+		info:       embedded_file_info(name, file.len)
+		was_loaded: file.uncompressed != unsafe { nil }
+	}
+}
+
+// dir_entries builds the immediate entries of the embedded directory `name`.
+fn (ef EmbeddedFS) dir_entries(name string) []fs.DirEntry {
+	mut entries := []fs.DirEntry{}
+	for child in ef.child_names(name) {
+		if child.is_dir {
+			entries << fs.file_info_to_dir_entry(embedded_dir_info(child.name))
+			continue
+		}
+		child_path := if name == '.' { child.name } else { name + '/' + child.name }
+		entries << fs.file_info_to_dir_entry(embedded_file_info(child.name, ef.file_size(child_path)))
+	}
+	return entries
+}
+
+fn (ef EmbeddedFS) open_dir(name string) EmbeddedFileHandle {
+	return EmbeddedFileHandle{
+		info:    embedded_dir_info(name)
+		entries: ef.dir_entries(name)
+		is_dir:  true
+	}
+}
+
+// open opens `name`, which must be a valid slash-separated path.
+pub fn (ef EmbeddedFS) open(name string) !fs.File {
+	if !fs.valid_path(name) {
+		return error('fs: invalid path `${name}`')
+	}
+	if ef.file_index(name) >= 0 {
+		return fs.File(ef.open_file(name)!)
+	}
+	if ef.dir_exists(name) {
+		return fs.File(ef.open_dir(name))
+	}
+	return error('fs: file does not exist: `${name}`')
+}
+
+pub fn (ef EmbeddedFS) read_file(name string) ![]u8 {
+	mut handle := ef.open_file(name)!
+	payload := handle.file.data()
+	defer {
+		handle.close()
+	}
+	unsafe {
+		return memdup(payload, handle.file.len).vbytes(handle.file.len)
+	}
+}
+
+pub fn (ef EmbeddedFS) read_dir(name string) ![]fs.DirEntry {
+	if !fs.valid_path(name) {
+		return error('fs: invalid path `${name}`')
+	}
+	if !ef.dir_exists(name) {
+		return error('fs: not a directory: `${name}`')
+	}
+	return ef.dir_entries(name)
+}
+
+pub fn (ef EmbeddedFS) stat(name string) !fs.FileInfo {
+	if !fs.valid_path(name) {
+		return error('fs: invalid path `${name}`')
+	}
+	index := ef.file_index(name)
+	if index >= 0 {
+		return fs.FileInfo(embedded_file_info(name, ef.files[index].file.len))
+	}
+	if ef.dir_exists(name) {
+		return fs.FileInfo(embedded_dir_info(name))
+	}
+	return error('fs: file does not exist: `${name}`')
+}
+
+pub fn (ef EmbeddedFS) sub(dir string) !fs.FS {
+	if !fs.valid_path(dir) {
+		return error('fs: invalid sub path `${dir}`')
+	}
+	if !ef.dir_exists(dir) {
+		return error('fs: not a directory: `${dir}`')
+	}
+	if dir == '.' {
+		return fs.FS(ef)
+	}
+	mut files := []EmbeddedFile{cap: ef.files.len}
+	for file in ef.files {
+		if file.name.starts_with(dir + '/') {
+			files << EmbeddedFile{
+				name: file.name[dir.len + 1..]
+				file: file.file
+			}
+		}
+	}
+	return fs.FS(EmbeddedFS{
+		root:  path.join(ef.root, dir)
+		aroot: if ef.aroot == '' { '' } else { os.join_path_single(ef.aroot, dir) }
+		files: files
+	})
+}

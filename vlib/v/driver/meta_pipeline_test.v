@@ -52,7 +52,7 @@ const callback = fn (value int) int { return increment(value) }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	errors := prepare_meta_expressions(mut a, prefs)
 	assert errors.len == 0, errors.str()
-	assert a.nodes.filter(it.value == '__v3_comptime_value').len == 0
+	assert a.nodes.filter(it.value == '__v_comptime_value').len == 0
 }
 
 fn test_meta_ignores_requests_detached_from_the_file_tree() {
@@ -88,7 +88,7 @@ fn test_meta_nested_markers_leave_only_the_materialized_value_attached() {
 		}
 	}
 	assert found
-	assert a.nodes.filter(it.value == '__v3_comptime').len == 0
+	assert a.nodes.filter(it.value == '__v_comptime').len == 0
 }
 
 fn test_meta_finish_erases_only_diagnostic_source_calls() {
@@ -125,7 +125,7 @@ fn main() { assert \$comptime(double(21)) == 42 }
 	assert deferred.len == 0, deferred.str()
 	mut source := flat.empty_node
 	for node in a.nodes {
-		if node.value == '__v3_comptime_value' {
+		if node.value == '__v_comptime_value' {
 			source = a.child(&node, 1)
 		}
 	}
@@ -192,7 +192,7 @@ fn method_names() {
 	mut tags := map[int]int{}
 	mut names := map[int]string{}
 	for i, node in a.nodes {
-		if node.kind == .paren && node.value == '__v3_comptime' {
+		if node.kind == .paren && node.value == '__v_comptime' {
 			expression := a.child(&node, 0)
 			requests << MetaRequest{ id: flat.NodeId(i), expression: expression }
 			tags[i] = a.child_node(a.node(expression), 1).value.int()
@@ -225,7 +225,7 @@ fn selected[T]() int {
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	errors := prepare_meta_expressions(mut a, prefs)
 	assert errors.len == 0, errors.str()
-	assert a.nodes.filter(it.value == '__v3_comptime_value').len == 0
+	assert a.nodes.filter(it.value == '__v_comptime_value').len == 0
 }
 
 fn test_meta_deferred_pass_selects_only_the_concrete_type_branch() {
@@ -247,7 +247,7 @@ fn selected() int {
 	assert tc.errors.len == 0, tc.errors.str()
 	errors := prepare_deferred_meta_expressions(mut a, prefs, &tc)
 	assert errors.len == 0, errors.str()
-	assert a.nodes.filter(it.value == '__v3_comptime_value').len == 1
+	assert a.nodes.filter(it.value == '__v_comptime_value').len == 1
 	finish_meta_expressions(mut a)
 	assert a.nodes.filter(it.kind == .int_literal && it.value == '42').len >= 1
 }
@@ -291,7 +291,7 @@ fn receive_binding(ch chan string) {
 	assert tc.errors.len == 0, tc.errors.str()
 	mut requests := []MetaRequest{}
 	for i, node in a.nodes {
-		if node.kind == .paren && node.value == '__v3_comptime' {
+		if node.kind == .paren && node.value == '__v_comptime' {
 			requests << MetaRequest{ id: flat.NodeId(i), expression: a.child(&node, 0) }
 		}
 	}
@@ -360,7 +360,7 @@ fn smartcast_type(value MetaValue) int {
 	assert errors.len == 0, errors.str()
 	mut values := []string{}
 	for node in a.nodes {
-		if node.kind == .paren && node.value == '__v3_comptime_value' {
+		if node.kind == .paren && node.value == '__v_comptime_value' {
 			values << a.child_node(&node, 0).value
 		}
 	}
@@ -384,7 +384,7 @@ fn unchecked(value int) int {
 	errors := prepare_deferred_meta_expressions(mut a, prefs, &tc)
 	assert errors.len == 1, errors.str()
 	assert errors[0].msg.contains('unresolved compile-time condition')
-	assert a.nodes.filter(it.value == '__v3_comptime_value').len == 0
+	assert a.nodes.filter(it.value == '__v_comptime_value').len == 0
 }
 
 fn test_meta_evaluates_markers_in_functions_with_one_letter_concrete_types() {
@@ -398,11 +398,11 @@ fn read_a(value A) int { return value.value + \$comptime(2 + 3) }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	before := prepare_meta_expressions(mut a, prefs)
 	assert before.len == 0, before.str()
-	assert a.nodes.filter(it.value == '__v3_comptime_value').len == 0
+	assert a.nodes.filter(it.value == '__v_comptime_value').len == 0
 	mut tc := types.TypeChecker.new(a)
 	tc.meta_enabled = true
 	tc.collect(a)
 	errors := prepare_deferred_meta_expressions(mut a, prefs, &tc)
 	assert errors.len == 0, errors.str()
-	assert a.nodes.filter(it.value == '__v3_comptime_value').len == 2
+	assert a.nodes.filter(it.value == '__v_comptime_value').len == 2
 }

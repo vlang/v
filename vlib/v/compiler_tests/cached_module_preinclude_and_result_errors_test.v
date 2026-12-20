@@ -6,7 +6,7 @@ fn test_result_error_propagation_compiles_with_cold_and_warm_builtin_cache() {
 		eprintln('skipping module cache test: cc is unavailable')
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_result_error_cache_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_result_error_cache_${os.getpid()}')
 	os.mkdir_all(root)!
 	saved := os.environ()
 	env_names := ['V3CACHE', 'V3_CACHE_TRACE', 'V3_CACHE_FORCE_SOURCE', 'VFLAGS', 'CFLAGS', 'LDFLAGS']

@@ -8,7 +8,7 @@ import v.modulecache
 // still validates by the dependency contents, and is written back with the
 // current metadata, so that the next build skips reading the dependencies.
 fn test_valid_c_link_plan_refreshes_stale_dependency_metadata() {
-	root := os.join_path(os.vtmp_dir(), 'v3_link_plan_refresh_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_link_plan_refresh_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -52,7 +52,7 @@ fn test_link_plan_carries_header_lookup_paths_into_the_receipt() {
 	$if windows {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_link_symlink_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_link_symlink_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	object := os.join_path(root, 'value.o')

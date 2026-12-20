@@ -4,7 +4,7 @@ import v.parser
 import v.pref
 
 fn parse_sql_query_data_alias_source(name string, source string) &flat.FlatAst {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)

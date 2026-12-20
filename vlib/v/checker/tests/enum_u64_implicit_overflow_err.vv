@@ -1,0 +1,9 @@
+enum WideMarker as u64 {
+	near = ~u64(1)
+	last
+	overflow
+}
+
+fn main() {
+	println(u64(WideMarker.overflow))
+}

@@ -316,10 +316,15 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		// A cold build may lack a native dependency manifest. When the next
 		// link can publish an executable, check reuse on the following build.
 		same_bypassed := native_headers_prevent_reuse(same.output)
+		mut published_path := cold_path
 		if cold_bypassed && !same_bypassed {
 			assert_rebuilt(same.output)
 			assert os.stat(same_path)!.mode & 0o777 == cold_mode, same.output
 			assert run_built(root, 'same') == '42'
+			// Compare against the link that populated the cache. Independent links
+			// can differ, and the restore must recreate the output file.
+			published_path = os.join_path(root, 'published')
+			os.rename(same_path, published_path)!
 			same = os.exec([...with_umask, same_path, main_file])
 			assert same.exit_code == 0, same.output
 		}
@@ -327,7 +332,7 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		assert os.stat(same_path)!.mode & 0o777 == cold_mode, same.output
 		if restored(same.output) {
 			assert os.is_executable(same_path)
-			assert os.read_bytes(same_path)! == os.read_bytes(cold_path)!
+			assert os.read_bytes(same_path)! == os.read_bytes(published_path)!
 			// Linux can keep a recently run executable busy. Overwrite this
 			// copy in place now and run the next restored copy.
 			os.write_file(same_path, 'not an executable')!

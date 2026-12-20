@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_generic_lambda_infers_return_from_contextual_parameter() {
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_lambda_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_lambda_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')

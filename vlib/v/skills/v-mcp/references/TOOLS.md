@@ -187,6 +187,28 @@ needs an explicit `path`.
 
 Run this before `v_test_run` to avoid the full suite after every small change.
 
+### `v_verify`
+
+Prove `requires`/`ensures` contracts, assertions and scalar arithmetic safety
+with an SMT solver. It starts the compiler and the solver, so it is slow, and it
+is read-only: it proves obligations about the project without editing it.
+
+```json
+{"path": "src", "solver_kind": "z3",
+ "resource_limit": 1000000, "timeout_ms": 60000, "allow_skips": false}
+```
+
+Only `path` is required. The response carries `started`, `exit_code`, a `result`
+label (`proved`, `unproved`, `invalid` or `incomplete`), the parsed counts when
+the verifier printed its summary (`proved`, `disproved`, `unknown`,
+`functions_checked`, `skipped`, `cached`) and the verifier's `output`.
+
+A supported function may generate no obligations. Inspect the counts even
+after exit 0. Exit 3 means incomplete coverage. When no functions qualify,
+`functions_checked` is zero and `skipped` reports the size of the skipped
+selection. The solver path is configured on the server. If a required solver
+cannot be started, the verifier exits with code 2.
+
 ### `v_test_run`
 
 Run the tests of a file or directory and report what passed, what failed and what

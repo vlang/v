@@ -151,6 +151,10 @@ fn test_cmd_v_all_backends_keeps_every_backend() {
 }
 
 fn test_macos_tcc_large_cold_cache_respects_no_retry() ! {
+	// The Objective-C input below exercises the macOS TCC native bridge.
+	$if !macos {
+		return
+	}
 	if !os.is_file(os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')) {
 		return
 	}

@@ -19,12 +19,12 @@ fn dump_expr_run(bin string, args []string) (string, string) {
 }
 
 fn test_dump_expr_codegen_and_output() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_dump_expr_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_dump_expr_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_dump_expr_checks')
+	bin := os.join_path(dir, 'v_dump_expr_checks')
 	src := bin + '.v'
 	source := "module main
 
@@ -115,16 +115,16 @@ fn main() {
 	assert returning.contains('return__dump_0;'), returning
 	// The label and value are joined with string__plus or a stack-buffered string_plus_many.
 	assert label.contains('eprintln(string__plus(')
-		|| label.contains('eprintln(({string__v3_internal_symbol_join_'), label
+		|| label.contains('eprintln(({string__internal_symbol_join_'), label
 }
 
 fn test_dump_expr_respects_nop_dump_and_preserves_evaluation() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_dump_expr_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_dump_expr_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_dump_expr_nop_dump')
+	bin := os.join_path(dir, 'v_dump_expr_nop_dump')
 	src := bin + '.v'
 	source := [
 		'module main',
@@ -155,11 +155,11 @@ fn test_dump_expr_respects_nop_dump_and_preserves_evaluation() {
 }
 
 fn test_ierror_str_uses_builtin_formatter() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_str_codegen_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_str_codegen_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 
-	src := os.join_path(root, 'v3_ierror_str_codegen_input.v')
+	src := os.join_path(root, 'v_ierror_str_codegen_input.v')
 	os.write_file(src, "fn fail_code(code int) !int {
 	return error_with_code('hi', code)
 }
@@ -191,7 +191,7 @@ fn main() {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'v3_ierror_str_codegen_input')
+	bin := os.join_path(root, 'v_ierror_str_codegen_input')
 	compile := os.exec([@VEXE, '-nocache', '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
@@ -210,10 +210,10 @@ fn main() {
 }
 
 fn test_local_fixed_array_zero_init_declarations_use_direct_c_arrays() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_local_zero_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_local_zero_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v3_fixed_array_local_zero')
+	bin := os.join_path(root, 'v_fixed_array_local_zero')
 	src := bin + '.v'
 	os.write_file(src, 'module main
 
@@ -273,10 +273,10 @@ fn main() {
 }
 
 fn test_struct_field_rejects_pointer_to_fixed_array_alias() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_struct_field_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_struct_field_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v3_fixed_array_struct_field')
+	bin := os.join_path(root, 'v_fixed_array_struct_field')
 	src := bin + '.v'
 	os.write_file(src, 'module main
 
@@ -304,7 +304,7 @@ fn main() {
 }
 
 fn test_fixed_array_pointer_assignment_targets_element() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_pointer_assignment_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_pointer_assignment_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
@@ -404,7 +404,7 @@ pub fn pointer_score(idx int) int {
 	third := Thing{
 		n: 5
 	}
-	mut ptrs := [3]&Thing{}
+	mut ptrs := unsafe { [3]&Thing{} }
 	ptrs[0] = &first
 	ptrs[1] = &second
 	ptrs[2] = &third
@@ -446,7 +446,7 @@ fn main() {
 }
 
 fn test_imported_type_authority_for_if_expr_and_fixed_array_index() {
-	root := os.join_path(os.vtmp_dir(), 'v3_type_authority_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_type_authority_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -460,12 +460,12 @@ fn test_imported_type_authority_for_if_expr_and_fixed_array_index() {
 	assert run.output.trim_space() == '39'
 
 	generated := os.read_file(bin + '.c') or { panic(err) }
-	assert generated.contains('dep__Color __if_val_'), generated
-	assert !generated.contains('\n\tColor __if_val_'), generated
-	assert !generated.contains('\nColor __if_val_'), generated
-	assert !generated.contains('main__Color __if_val_'), generated
+	assert generated.contains('dep__Color __Iv_'), generated
+	assert !generated.contains('\n\tColor __Iv_'), generated
+	assert !generated.contains('\nColor __Iv_'), generated
+	assert !generated.contains('main__Color __Iv_'), generated
 
-	assert generated.contains('fixture__Thing* ptrs[3];'), generated
+	assert generated.contains('fixture__Thing* ptrs[3] = {0};'), generated
 	assert generated.contains('fixture__Thing* item = ptrs[v_fixed_index(idx, 3)];'), generated
 	assert generated.contains('fixture__Thing item = (*(fixture__Thing*)array_get(fixture__vals, idx));'), generated
 	assert !generated.contains('Array_fixed_fixture__Thingptr_3 item'), generated

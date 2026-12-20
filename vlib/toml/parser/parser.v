@@ -504,7 +504,7 @@ fn (mut p Parser) find_sub_table_view(key DottedKey) !map[string]ast.Value {
 	ky << p.root_map_key
 	ky << key
 	if p.root_map_key.len == 0 {
-		ky = unsafe { key }
+		ky = key
 	}
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 		'locating "${ky}" in map ${ptr_str(p.root_map)}')
@@ -536,8 +536,10 @@ fn (mut p Parser) find_key_table_view(mut table map[string]ast.Value, key Dotted
 // find_in_table_path walks `key` from `table`, allocating missing segments.
 // With `enter_arrays`, a segment naming an array selects its last element.
 fn (mut p Parser) find_in_table_path(mut table map[string]ast.Value, key DottedKey, enter_arrays bool) !map[string]ast.Value {
-	mut current := unsafe { table }
+	mut cursor := &table
 	for part in key {
+		// Each view borrows the table at this depth.
+		mut current := unsafe { *cursor }
 		if part !in current {
 			current[part] = map[string]ast.Value{}
 		}
@@ -554,9 +556,10 @@ fn (mut p Parser) find_in_table_path(mut table map[string]ast.Value, key DottedK
 			return error(@MOD + '.' + @STRUCT + '.find_in_table' +
 				' "${part}" in "${key}" is not a map but `${selected.type_name()}`')
 		}
-		current = unsafe { selected }
+		cursor = &(selected as map[string]ast.Value)
 	}
-	return current
+	// The caller needs a view into the original table.
+	return unsafe { *cursor }
 }
 
 // is_all_tables returns `true` if *all* entries in `dotted_key` (`a.b.c`) are tables (`map[string]ast.Value`), `false` otherwise.
@@ -564,13 +567,14 @@ fn is_all_tables(table map[string]ast.Value, dotted_key DottedKey) bool {
 	if dotted_key.len == 0 {
 		return false
 	}
-	mut current := unsafe { table }
+	// The cursor advances without modifying the input table.
+	mut cursor := unsafe { &table }
 	for key in dotted_key {
-		value := current[key] or { return false }
+		value := unsafe { &(*cursor)[key] or { return false } }
 		if value !is map[string]ast.Value {
 			return false
 		}
-		current = unsafe { value }
+		cursor = &(value as map[string]ast.Value)
 	}
 	return true
 }
@@ -586,14 +590,13 @@ pub fn (mut p Parser) find_array_of_tables() ![]ast.Value {
 		p.last_aot
 	}
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'locating "${key}" in map ${ptr_str(t)}')
-	unsafe {
-		if val := t[key.str()] {
-			util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'found key "${key}" in ${t.keys()}')
-			if val is []ast.Value {
-				return val
-			}
+	if val := t[key.str()] {
+		util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'found key "${key}" in ${t.keys()}')
+		if val is []ast.Value {
+			return val
 		}
 	}
+
 	return error(@MOD + '.' + @STRUCT + '.' + @FN + 'no key `${key}` found in map ${ptr_str(t)}"')
 }
 
@@ -606,7 +609,8 @@ pub fn (mut p Parser) allocate_in_table(mut table map[string]ast.Value, key Dott
 		return
 	}
 	parent_key, _ := p.sub_table_key(key)
-	mut parent := p.find_in_table_view(mut table, parent_key)!
+	// The parent is part of the input table.
+	mut parent := unsafe { p.find_in_table_view(mut table, parent_key)! }
 	last := key.last()
 	if last !in parent {
 		parent[last] = map[string]ast.Value{}
@@ -698,28 +702,26 @@ pub fn (mut p Parser) root_table() ! {
 						p.implicit_declared.add(abs_dotted_key)
 					}
 
-					mut t := p.find_table_view()!
-					t = p.find_key_table_view(mut t, sub_table)!
-					unsafe {
-						util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-							'setting "${key}" = ${val} in table ${ptr_str(t)}')
-						t[key.str()] = val
-					}
+					// Both views borrow storage owned by the parser.
+					mut parent := unsafe { p.find_table_view()! }
+					mut t := unsafe { p.find_key_table_view(mut parent, sub_table)! }
+					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
+						'setting "${key}" = ${val} in table ${ptr_str(t)}')
+					t[key.str()] = val
 				} else {
 					p.ignore_while(space_formatting)!
 					key, val := p.key_value()!
 
-					t := p.find_table_view()!
-					unsafe {
-						util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-							'setting "${key.str()}" = ${val} in table ${ptr_str(t)}')
-						key_str := key.str()
-						if _ := t[key_str] {
-							return error(@MOD + '.' + @STRUCT + '.' + @FN +
-								' key "${key}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-						}
-						t[key_str] = val
+					// The parser owns the table storage.
+					mut t := unsafe { p.find_table_view()! }
+					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
+						'setting "${key.str()}" = ${val} in table ${ptr_str(t)}')
+					key_str := key.str()
+					if _ := t[key_str] {
+						return error(@MOD + '.' + @STRUCT + '.' + @FN +
+							' key "${key}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
 					}
+					t[key_str] = val
 				}
 				p.peek_for_correct_line_ending_or_fail()!
 			}
@@ -744,9 +746,8 @@ pub fn (mut p Parser) root_table() ! {
 
 				if p.tok.kind == .lsbr {
 					// Parse `[[table]]`
-					unsafe {
-						p.array_of_tables(mut &p.root_map)!
-					}
+					p.array_of_tables(mut &p.root_map)!
+
 					p.skip_next = true // skip calling p.next() in coming iteration
 					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 						'leaving double bracket at "${p.tok.kind}" "${p.tok.lit}". NEXT is "${p.peek_tok.kind} "${p.peek_tok.lit}"')
@@ -903,26 +904,22 @@ pub fn (mut p Parser) table_contents(mut tbl map[string]ast.Value) ! {
 
 					sub_table, key := p.sub_table_key(dotted_key)
 
-					t := p.find_key_table_view(mut tbl, sub_table)!
-					unsafe {
-						util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-							'setting "${key}" = ${val} in table ${ptr_str(t)}')
-						t[key.str()] = val
-					}
+					mut t := p.find_key_table_view(mut tbl, sub_table)!
+					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
+						'setting "${key}" = ${val} in table ${ptr_str(t)}')
+					t[key.str()] = val
 				} else {
 					p.ignore_while(space_formatting)!
 					key, val := p.key_value()!
 
-					unsafe {
-						util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-							'setting "${key.str()}" = ${val} in table ${ptr_str(tbl)}')
-						key_str := key.str()
-						if _ := tbl[key_str] {
-							return error(@MOD + '.' + @STRUCT + '.' + @FN +
-								' key "${key}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-						}
-						tbl[key_str] = val
+					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
+						'setting "${key.str()}" = ${val} in table ${ptr_str(tbl)}')
+					key_str := key.str()
+					if _ := tbl[key_str] {
+						return error(@MOD + '.' + @STRUCT + '.' + @FN +
+							' key "${key}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
 					}
+					tbl[key_str] = val
 				}
 				p.peek_for_correct_line_ending_or_fail()!
 			}
@@ -1088,13 +1085,11 @@ fn (mut p Parser) insert_inline_dotted_value(mut tbl map[string]ast.Value, dotte
 	key_str := key.str()
 	util.printdbg(@MOD + '.' + @STRUCT + '.inline_table',
 		'inserting @6 "${key_str}" = ${val} into ${ptr_str(t)}')
-	unsafe {
-		if _ := t[key_str] {
-			return error(@MOD + '.' + @STRUCT + '.inline_table' +
-				' key "${key_str}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-		}
-		t[key_str] = val
+	if _ := t[key_str] {
+		return error(@MOD + '.' + @STRUCT + '.inline_table' +
+			' key "${key_str}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
 	}
+	t[key_str] = val
 }
 
 // inline_table_token_error returns the error for a token that cannot start a key/value pair
@@ -1216,7 +1211,8 @@ pub fn (mut p Parser) double_array_of_tables(mut table map[string]ast.Value) ! {
 	}
 
 	parent_key := DottedKey(unsafe { dotted_key[..dotted_key.len - 1] })
-	mut parent := p.find_in_table_view(mut table, parent_key)!
+	// The parent is part of the input table.
+	mut parent := unsafe { p.find_in_table_view(mut table, parent_key)! }
 	key := dotted_key.last()
 	mut entries := parent[key] or { ast.Value([]ast.Value{}) }
 	if mut entries !is []ast.Value {

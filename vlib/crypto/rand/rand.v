@@ -20,5 +20,9 @@ pub fn bytes(bytes_needed int) ![]u8 {
 // They may block until the kernel's entropy pool is initialized. If the syscall
 // is unavailable or denied, an error is returned; no weaker random source is used.
 pub fn read(mut buffer []u8) ! {
+	// Some OS sources reject an empty request (BCryptGenRandom on Windows).
+	if buffer.len == 0 {
+		return
+	}
 	internal.read(mut buffer)!
 }

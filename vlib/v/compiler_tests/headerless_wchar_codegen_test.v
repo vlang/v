@@ -2,11 +2,11 @@ import os
 import v.tempname
 
 fn test_headerless_wchar_prefers_compiler_type() {
-	root := os.join_path(os.vtmp_dir(), 'v3_headerless_wchar_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_headerless_wchar_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_headerless_wchar.v')
-	c_out := os.join_path(root, 'v3_headerless_wchar.c')
+	src := os.join_path(root, 'v_headerless_wchar.v')
+	c_out := os.join_path(root, 'v_headerless_wchar.c')
 	os.write_file(src, "fn main() {\n\tmessage := 'ok'\n\tprintln(message)\n}\n") or { panic(err) }
 	// Windows normally uses SDK headers. Select a headerless target on every host.
 	gen_c := os.exec([@VEXE, '-os', 'linux', '-b', 'c', '-o', '${c_out}', '${src}'])

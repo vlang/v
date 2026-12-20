@@ -232,9 +232,9 @@ fn test_macos_raw_signal_delivery_returns_through_validated_trampoline() ! {
 
 const inline_asm_vexe = @VEXE
 const inline_asm_tests_dir = os.dir(@FILE)
-const inline_asm_v3_dir = os.dir(inline_asm_tests_dir)
-const inline_asm_vlib_dir = os.dir(inline_asm_v3_dir)
-const inline_asm_v3_source = os.join_path(inline_asm_v3_dir, 'v.v')
+const inline_asm_v_dir = os.dir(inline_asm_tests_dir)
+const inline_asm_vlib_dir = os.dir(inline_asm_v_dir)
+const inline_asm_v_source = os.join_path(inline_asm_v_dir, 'v.v')
 
 fn inline_asm_tmp_path(name string) string {
 	return os.join_path(os.vtmp_dir(), 'v3_inline_asm_${name}_${os.getpid()}')
@@ -244,15 +244,15 @@ fn inline_asm_tmp_path(name string) string {
 fn inline_asm_wasm_checker(workspace string) string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if os.getenv('VFLAGS') == '' && os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(inline_asm_v3_source) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(inline_asm_v_source) {
 		return os.real_path(shared)
 	}
-	v3_bin := os.join_path(workspace, 'compiler') + $if windows { '.exe' } $else { '' }
+	v_bin := os.join_path(workspace, 'compiler') + $if windows { '.exe' } $else { '' }
 	build :=
 		os.exec([inline_asm_vexe, '-gc', 'none', '-path',
-			'${inline_asm_vlib_dir}' + '|@vlib|@vmodules', '-o', v3_bin, inline_asm_v3_source])
+			'${inline_asm_vlib_dir}' + '|@vlib|@vmodules', '-o', v_bin, inline_asm_v_source])
 	assert build.exit_code == 0, build.output
-	return v3_bin
+	return v_bin
 }
 
 fn run_inline_asm_c(args []string) os.Result {
@@ -1390,14 +1390,13 @@ fn test_asm_arch_hints_use_spellings_that_compile() {
 	assert generate.output.contains('`asm x86_64` block in a build for the `arm64` target; guard the block with `\$if amd64 {}` or build with `-arch amd64`'), generate.output
 	assert generate.output.contains('`asm ia-32` block in a build for the `arm64` target; guard the block with `\$if i386 {}` or build with `-arch x86`'), generate.output
 	assert generate.output.contains('`asm rv64` block in a build for the `arm64` target; guard the block with `\$if rv64 {}` or build with `-arch riscv64`'), generate.output
-	// The C backend does not lower these, so `-arch` is not offered.
-	assert generate.output.contains('`asm riscv32` block in a build for the `arm64` target; guard the block with `\$if rv32 {}`\n'), generate.output
-	assert generate.output.contains('`asm arm32` block in a build for the `arm64` target; guard the block with `\$if arm32 {}`\n'), generate.output
-	assert generate.output.contains('`asm ppc64le` block in a build for the `arm64` target; guard the block with `\$if ppc64le {}`\n'), generate.output
-	assert !generate.output.contains('-arch riscv32'), generate.output
+	// The C backend lowers riscv32 since #34703, so `-arch riscv32` is offered too.
+	assert generate.output.contains('`asm riscv32` block in a build for the `arm64` target; guard the block with `\$if rv32 {}` or build with `-arch riscv32`'), generate.output
+	assert generate.output.contains('`asm arm32` block in a build for the `arm64` target; guard the block with `\$if arm32 {}` or build with `-arch arm32`'), generate.output
+	assert generate.output.contains('`asm ppc64le` block in a build for the `arm64` target; guard the block with `\$if ppc64le {}` or build with `-arch ppc64le`'), generate.output
 	// `x32` is not a spelling the header accepts for x86, so `-arch x86` alone would not help.
 	assert generate.output.contains('`asm x32` block in a build for the `arm64` target; guard the block with `\$if i386 {}`, or write `asm x86 { ... }` and build with `-arch x86`'), generate.output
-	for arch in ['amd64', 'x86', 'riscv64'] {
+	for arch in ['amd64', 'x86', 'riscv64', 'riscv32'] {
 		// Every hinted guard compiles, and selects the block only in a build for its own target.
 		guarded, c_source := generate_inline_asm_c_for_arch('arch_alias_guarded_${arch}', 'fn main() {
 	\$if amd64 {
@@ -1412,6 +1411,11 @@ fn test_asm_arch_hints_use_spellings_that_compile() {
 	}
 	\$if rv64 {
 		asm rv64 {
+			nop
+		}
+	}
+	\$if rv32 {
+		asm riscv32 {
 			nop
 		}
 	}
@@ -1445,26 +1449,27 @@ fn test_asm_for_an_unknown_arch_is_not_a_target_mismatch() {
 }
 
 fn test_asm_on_a_c_target_without_lowering_names_the_target() {
-	generate, _ := generate_inline_asm_c_for_arch('riscv32_target_program', 'fn main() {
-	asm riscv32 {
+	// riscv32 got a C lowering in #34703; mips64le still has none.
+	generate, _ := generate_inline_asm_c_for_arch('mips64le_target_program', 'fn main() {
+	asm mips64le {
 		nop
 	}
 	asm amd64 {
 		nop
 	}
 }
-', 'riscv32')
+', 'mips64le')
 	assert generate.exit_code != 0, generate.output
 	// A guard for the build's own architecture would be circular, so none is suggested.
-	assert generate.output.contains('inline assembly is not supported by the C backend for the `riscv32` target\n'), generate.output
-	assert generate.output.contains('inline assembly is not supported by the C backend for the `riscv32` target; guard the block with `\$if amd64 {}`'), generate.output
+	assert generate.output.contains('inline assembly is not supported by the C backend for the `mips64le` target\n'), generate.output
+	assert generate.output.contains('inline assembly is not supported by the C backend for the `mips64le` target; guard the block with `\$if amd64 {}`'), generate.output
 }
 
 fn test_asm_on_a_backend_without_lowering_names_the_backend() {
 	workspace := os.join_path(os.vtmp_dir(), 'v3_inline_asm_wasm_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
-	v3_bin := inline_asm_wasm_checker(workspace)
+	v_bin := inline_asm_wasm_checker(workspace)
 	source_path := os.join_path(workspace, 'wasm_backend_program.v')
 	os.write_file(source_path, 'fn main() {
 	asm arm64 {
@@ -1477,7 +1482,7 @@ fn test_asm_on_a_backend_without_lowering_names_the_backend() {
 ') or {
 		panic(err)
 	}
-	check := os.exec([v3_bin, '-b', 'wasm', '-check', source_path])
+	check := os.exec([v_bin, '-b', 'wasm', '-check', source_path])
 	assert check.exit_code != 0, check.output
 	assert check.output.contains('inline assembly is not supported by the `wasm` backend; guard the block with `\$if arm64 {}`'), check.output
 	assert check.output.contains('inline assembly is not supported by the `wasm` backend\n'), check.output
@@ -1493,4 +1498,47 @@ fn test_asm_without_an_arch_asks_for_one() {
 ', 'amd64')
 	assert generate.exit_code != 0, generate.output
 	assert generate.output.contains('inline assembly must name its architecture, for example `asm amd64 { ... }`'), generate.output
+}
+
+struct MoreArchAsmCase {
+	arch        string
+	instruction string
+	expected    string
+}
+
+fn test_inline_asm_c_lowering_more_arches() {
+	cases := [
+		MoreArchAsmCase{'arm32', 'ldr out, [ptr]', 'ldr %[out], [%[ptr]]'},
+		MoreArchAsmCase{'arm32', 'add out, ptr, 1', 'add %[out], %[ptr], #1'},
+		MoreArchAsmCase{'ppc64', 'ld out, [ptr]', 'ld %[out], 0(%[ptr])'},
+		MoreArchAsmCase{'ppc64le', 'ld out, [ptr + 8]', 'ld %[out], 8(%[ptr])'},
+		MoreArchAsmCase{'s390x', 'lg out, [ptr]', 'lg %[out], 0(%[ptr])'},
+		MoreArchAsmCase{'loongarch64', 'll.w out, [ptr], 0', 'll.w %[out], %[ptr], 0'},
+		MoreArchAsmCase{'loongarch64', 'ld.d out, [ptr + 8]', 'ld.d %[out], %[ptr], 8'},
+		MoreArchAsmCase{'loongarch64', 'ld.d out, [ptr]', 'ld.d %[out], %[ptr], 0'},
+		MoreArchAsmCase{'sparc64', 'ldx [ptr], out', 'ldx [%[ptr]], %[out]'},
+	]
+	for i, case in cases {
+		source := 'struct Words {
+	first u64
+	second u64
+}
+fn main() {
+	n := Words{}
+	mut out := uint(0)
+	ptr := &n
+	asm volatile ${case.arch} {
+		${case.instruction}
+		; =r (out)
+		; r (ptr)
+		; memory
+	}
+	_ = out
+}
+'
+		generate, c_source := generate_inline_asm_c_for_arch('more_arches_${i}', source, case.arch)
+		assert generate.exit_code == 0, '${case.arch}: ${generate.output}'
+		assert c_source.contains(case.expected), '${case.arch}: expected ${case.expected}'
+		assert !c_source.contains(case.expected + ','), '${case.arch}: unexpected extra operand'
+	}
 }

@@ -52,10 +52,10 @@ fn macho_fixture(little bool) []u8 {
 	put_u32(mut data, 0x19, 40, little)
 	put_u32(mut data, 152, 44, little)
 	put_u32(mut data, 1, 104, little)
-	for i, b in '__text'.bytes() {
+	for i, b in '__text' {
 		data[112 + i] = b
 	}
-	for i, b in '__TEXT'.bytes() {
+	for i, b in '__TEXT' {
 		data[128 + i] = b
 	}
 	put_u64(mut data, 0x123456789abcdef0, 144, little)

@@ -6,7 +6,7 @@ import time
 @[heap]
 struct H2State {
 mut:
-	ptr voidptr = unsafe { nil }
+	ptr voidptr = nil
 }
 
 // H2Connection is a JDBC connection to an H2 database driven through the JNI
@@ -46,7 +46,7 @@ pub fn (mut db H2Connection) close() {
 		return
 	}
 	c_close(db.state.ptr)
-	db.state.ptr = unsafe { nil }
+	db.state.ptr = nil
 }
 
 // is_closed reports whether close() has already been called.

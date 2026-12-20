@@ -36,6 +36,7 @@ pub type Value = ArrayValue
 	| TupleValue
 	| TypeValue
 	| VoidValue
+	| WideInteger
 	| bool
 	| f64
 	| i64
@@ -46,6 +47,8 @@ mut:
 	storage         &ArrayStorage = &ArrayStorage{}
 	offset          int
 	is_fixed        bool
+	packed_type     u32
+	packed_data     []u8
 	native_data     ReferenceValue
 	has_native_data bool
 	native_len      int
@@ -131,6 +134,7 @@ pub:
 }
 
 pub struct TypeValue {
+	from_typeof bool
 pub:
 	name u32
 }
@@ -160,6 +164,11 @@ struct GlobalEntry {
 	default_node flat.NodeId
 	module_name  string
 	file_name    string
+}
+
+struct DeferredEnumField {
+	reason string
+	from_c bool
 }
 
 struct EnumInitEntry {
@@ -315,6 +324,7 @@ pub mut:
 	capture_output            bool
 	prefs                     pref.Preferences
 	comptime_result_type      u32
+	comptime_structs          map[u32]map[string]u32
 	comptime_runtime_bindings []string
 	comptime_runtime_types    map[string]u32
 	comptime_reads_c          bool // the last failed request read a C value in its own expression
@@ -330,6 +340,7 @@ mut:
 	runtime_os_next_process   int
 	runtime_os_errno          int
 	runtime_exit_code         int
+	runtime_panic_message     ?string
 	comptime_steps            u64
 	comptime_limit            u64
 	comptime_functions        map[int]bool
@@ -340,7 +351,9 @@ mut:
 	stdout_data               string
 	stderr_data               string
 	vlib_roots                []string
-	deferred_enum_fields      map[string]map[string]string
+	deferred_enum_fields      map[string]map[string]DeferredEnumField
+	pending_enums             map[string]int
+	active_enum_fields        map[flat.NodeId]bool
 	deferred_globals          map[string]string
 	deferred_consts           map[string]string
 	deferred_c_consts         map[string]bool // deferred consts whose value only C can compute
@@ -415,6 +428,9 @@ pub fn (mut e Eval) run_files(a &flat.FlatAst) ![]Value {
 			e.runtime_exit_code = err.status
 			return []Value{}
 		}
+		if err is RuntimePanic {
+			e.runtime_panic_message = err.message
+		}
 		return err
 	}
 }
@@ -426,6 +442,11 @@ fn (mut e Eval) run_program() ![]Value {
 		return e.call_function('main', 'main', []Value{})!.values
 	}
 	return e.run_implicit_main()
+}
+
+// Keep a separate copy of the value for a sum payload or map default.
+fn new_value_reference(value Value) &Value {
+	return &value
 }
 
 fn void_value() Value {
@@ -449,12 +470,15 @@ fn (mut e Eval) reset(a &flat.FlatAst) {
 	e.close_runtime_os_files()
 	e.close_runtime_os_dirs()
 	e.runtime_exit_code = 0
+	e.runtime_panic_message = none
 	e.runtime_os_errno = 0
 	e.a = unsafe { a }
 	e.stdout_data = ''
 	e.stderr_data = ''
 	e.vlib_roots = []string{}
-	e.deferred_enum_fields = map[string]map[string]string{}
+	e.deferred_enum_fields = map[string]map[string]DeferredEnumField{}
+	e.pending_enums = map[string]int{}
+	e.active_enum_fields = map[flat.NodeId]bool{}
 	e.deferred_globals = map[string]string{}
 	e.deferred_consts = map[string]string{}
 	e.deferred_c_consts = map[string]bool{}
@@ -834,64 +858,102 @@ fn (mut e Eval) register_files() ! {
 }
 
 fn (mut e Eval) evaluate_enum_inits() ! {
+	for i, entry in e.enum_inits {
+		e.pending_enums['${entry.module_name}.${e.node(entry.node).value}'] = i
+	}
 	for entry in e.enum_inits {
-		defer_vlib_c := entry.module_name != 'main' && e.is_vlib_c_file(entry.file_name)
-		node := e.node(entry.node)
-		mut next_value := if node.typ_text() == 'flag' { i64(1) } else { i64(0) }
-		mut prev_known := true
-		for field_id in e.children(node) {
-			field := e.node(field_id)
-			if field.kind != .enum_field {
+		e.evaluate_enum_fields(entry, '')!
+		e.pending_enums.delete('${entry.module_name}.${e.node(entry.node).value}')
+	}
+}
+
+// A forward read needs only the requested member and its preceding implicit
+// sequence. Other explicit initializers may refer back to the caller.
+fn (mut e Eval) evaluate_enum_fields(entry EnumInitEntry, requested string) ! {
+	node := e.node(entry.node)
+	enum_key := '${entry.module_name}.${node.value}'
+	children := e.children(node)
+	mut start := 0
+	mut end := children.len
+	if requested != '' {
+		mut found := false
+		for i, id in children {
+			field := e.node(id)
+			if field.kind != .enum_field { continue }
+			if field.children_count > 0 { start = i }
+			if field.value == requested {
+				end = i + 1
+				found = true
+				break
+			}
+		}
+		if !found { return }
+	}
+	defer_vlib_c := entry.module_name != 'main' && e.is_vlib_c_file(entry.file_name)
+	is_flag := node.typ_text() == 'flag'
+	mut next_value := if is_flag { i64(1) } else { i64(0) }
+	mut failure := DeferredEnumField{}
+	for field_id in children[start..end] {
+		field := e.node(field_id)
+		if field.kind != .enum_field { continue }
+		key := '${node.value}.${field.value}'
+		mut value := next_value
+		if cached := e.consts[entry.module_name][key] {
+			value = e.value_as_int(cached.value)!
+			failure = DeferredEnumField{}
+		} else if deferred := e.deferred_enum_fields[enum_key][field.value] {
+			failure = deferred
+			continue
+		} else if field.children_count > 0 {
+			if field_id in e.active_enum_fields {
+				return error('v.eval: cyclic enum initializer `${enum_key}.${field.value}`')
+			}
+			e.active_enum_fields[field_id] = true
+			saved_stack := e.call_stack.len
+			saved_scopes := e.scopes.len
+			evaluated := e.eval_expr_in_module(e.child(field, 0), entry.module_name,
+				entry.file_name, '<enum ${key}>') or {
+				e.active_enum_fields.delete(field_id)
+				if !e.comptime_mode && !(defer_vlib_c && err is CInteropError) { return err }
+				e.call_stack.trim(saved_stack)
+				e.scopes.trim(saved_scopes)
+				mut from_c := false
+				if err is CInteropError {
+					from_c = !e.comptime_mode || err.c_value
+				}
+				failure = DeferredEnumField{
+					reason: err.msg()
+					from_c: from_c
+				}
+				e.deferred_enum_fields[enum_key][field.value] = failure
 				continue
 			}
-			mut value := next_value
-			if field.children_count > 0 {
-				saved_stack := e.call_stack.len
-				saved_scopes := e.scopes.len
-				evaluated := e.eval_expr_in_module(e.child(field, 0), entry.module_name,
-					entry.file_name, '<enum ${node.value}.${field.value}>') or {
-					if e.comptime_mode || (defer_vlib_c && err is CInteropError) {
-						e.call_stack.trim(saved_stack)
-						e.scopes.trim(saved_scopes)
-						prev_known = false
-						enum_key := '${entry.module_name}.${node.value}'
-						if enum_key !in e.deferred_enum_fields {
-							e.deferred_enum_fields[enum_key] = map[string]string{}
-						}
-						e.deferred_enum_fields[enum_key][field.value] = err.msg()
-						continue
-					}
-					return err
-				}
-				value = e.value_as_int(evaluated)!
-				prev_known = true
-			} else if !prev_known {
-				enum_key := '${entry.module_name}.${node.value}'
-				if enum_key !in e.deferred_enum_fields {
-					e.deferred_enum_fields[enum_key] = map[string]string{}
-				}
-				e.deferred_enum_fields[enum_key][field.value] = 'preceding enum member depends on C'
-				continue
-			}
-			e.consts[entry.module_name][field.value] = ConstEntry{
-				node:        field_id
-				module_name: entry.module_name
-				file_name:   entry.file_name
-				cached:      true
-				value:       Value(value)
-			}
-			e.consts[entry.module_name]['${node.value}.${field.value}'] = ConstEntry{
-				node:        field_id
-				module_name: entry.module_name
-				file_name:   entry.file_name
-				cached:      true
-				value:       Value(value)
-			}
-			next_value = if node.typ_text() == 'flag' {
-				if value <= 0 { i64(1) } else { value * 2 }
+			e.active_enum_fields.delete(field_id)
+			value = e.value_as_int(evaluated)!
+			failure = DeferredEnumField{}
+		} else if failure.reason != '' {
+			e.deferred_enum_fields[enum_key][field.value] = if failure.from_c {
+				DeferredEnumField{ reason: 'preceding enum member depends on C', from_c: true }
 			} else {
-				value + 1
+				failure
 			}
+			continue
+		}
+		constant := ConstEntry{
+			node:        field_id
+			module_name: entry.module_name
+			file_name:   entry.file_name
+			cached:      true
+			value:       Value(value)
+		}
+		if requested == '' {
+			e.consts[entry.module_name][field.value] = constant
+		}
+		e.consts[entry.module_name][key] = constant
+		next_value = if is_flag {
+			if value <= 0 { i64(1) } else { value * 2 }
+		} else {
+			value + 1
 		}
 	}
 }
@@ -1810,7 +1872,12 @@ fn (mut e Eval) exec_compound_assignment_pair_flow(op flat.Op, lhs_id flat.NodeI
 	if rhs_signal.kind != .normal {
 		return rhs_signal
 	}
-	rhs := flow_value(rhs_signal)
+	value := flow_value(rhs_signal)
+	rhs := if value is i64 && value < 0 && flat.integer_width(flat.source_type_name(target_type)) > 64 {
+		e.wide_operand(rhs_id, value)
+	} else {
+		value
+	}
 	return e.apply_compound_target_flow(op, lhs_id, rhs, declare, if target_type != 0 {
 		target_type
 	} else {
@@ -1873,6 +1940,17 @@ fn (mut e Eval) assignment_value_flow(op flat.Op, lhs_id flat.NodeId, rhs_id fla
 	}
 	rhs := flow_value(rhs_signal)
 	if op == .assign || op == .none {
+		if rhs is i64 && rhs < 0 && expected_type_id != 0 {
+			target := flat.source_type_name(expected_type_id)
+			if flat.is_custom_integer_name(target) && flat.integer_width(target) > 64 {
+				return value_flow(e.comptime_cast(rhs, expected_type_id, e.infer_expr_type_name(rhs_id))!)
+			}
+		}
+		// A struct copy owns its inline fixed arrays, including packed buffers.
+		// Dynamic fields retain their original backing storage.
+		if rhs is StructValue && e.node(rhs_id).kind != .struct_init {
+			return value_flow(e.copy_inline_value(rhs)!)
+		}
 		return FlowSignal{
 			values: [rhs]
 		}
@@ -1882,13 +1960,14 @@ fn (mut e Eval) assignment_value_flow(op flat.Op, lhs_id flat.NodeId, rhs_id fla
 		return left_signal
 	}
 	left := flow_value(left_signal)
+	operand := if left is WideInteger { e.wide_operand(rhs_id, rhs) } else { rhs }
 	return FlowSignal{
-		values: [e.apply_assignment_op(op, left, rhs, e.assignment_target_type_name(lhs_id, false))!]
+		values: [e.apply_assignment_op(op, left, operand, e.assignment_target_type_name(lhs_id, false))!]
 	}
 }
 
 fn (mut e Eval) apply_assignment_op(op flat.Op, left Value, rhs Value, typ u32) !Value {
-	if e.comptime_mode {
+	if e.comptime_mode || custom_integer_width(typ) > 0 {
 		operator := match op {
 			.plus_assign { flat.Op.plus }
 			.minus_assign { flat.Op.minus }
@@ -2502,9 +2581,13 @@ fn (mut e Eval) set_index_value(container Value, index Value, value Value) !Valu
 	match container {
 		ArrayValue {
 			mut arr := container
-			idx := int(e.value_as_int(index)!)
+			idx := e.checked_index_value(index)!
 			if idx < 0 || idx >= arr.array_len() {
 				return error('v.eval: array index out of bounds')
+			}
+			if arr.packed_type != 0 {
+				e.packed_set(mut arr, idx, value)!
+				return arr
 			}
 			if arr.has_native_data {
 				e.reference_write(e.reference_offset(arr.native_data, idx)!,
@@ -2539,7 +2622,7 @@ fn (mut e Eval) set_selector_value(container Value, field_name string, value Val
 		}
 		SumValue {
 			mut sv := container
-			sv.payload = &Value(e.set_selector_value(sv.payload, field_name, value)!)
+			sv.payload = new_value_reference(e.set_selector_value(sv.payload, field_name, value)!)
 			return sv
 		}
 		else {
@@ -3236,6 +3319,7 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 			}
 		}
 		.cast_expr, .as_expr {
+			if result := e.wide_literal(node) { return result }
 			value := e.eval_expr(e.child(node, 0))!
 			return e.comptime_cast(value, node.source_value_id(), e.infer_expr_type_name(e.child(node, 0)))
 		}
@@ -3295,14 +3379,22 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 		}
 		.typeof_expr {
 			inferred := if node.children_count == 0 {
-				e.comptime_bound_type(node.source_value_id())
+				typ := node.source_value_id()
+				// An anonymous return belongs to its declaration, even when the
+				// caller publishes the result as an alias in another module.
+				if typ in e.a.synthesized_anon_struct_types {
+					e.comptime_bound_type(e.qualify_type_name(e.current_module_name(), typ))
+				} else {
+					e.comptime_bound_type(typ)
+				}
 			} else {
 				e.infer_expr_type_name(e.child(node, 0))
 			}
-			if inferred != 0 { return TypeValue{ name: inferred } }
+			if inferred != 0 { return TypeValue{ name: inferred, from_typeof: true } }
 			value := e.eval_expr(e.child(node, 0))!
 			return TypeValue{
-				name: e.runtime_type_id(value)
+				from_typeof: true
+				name:        e.runtime_type_id(value)
 			}
 		}
 		.defer_result {
@@ -3414,6 +3506,7 @@ fn (mut e Eval) eval_expr_flow(id flat.NodeId) !FlowSignal {
 			})
 		}
 		.cast_expr, .as_expr {
+			if result := e.wide_literal(node) { return value_flow(result) }
 			value_signal := e.eval_expr_flow(e.child(node, 0))!
 			if value_signal.kind != .normal {
 				return value_signal
@@ -3478,7 +3571,7 @@ fn (mut e Eval) eval_expr_flow_expected(id flat.NodeId, expected_type_id u32) !F
 	if int(id) >= 0 {
 		node := e.node(id)
 		if node.kind == .enum_val && expected_type_id != 0 {
-			if err := e.deferred_enum_field_error(expected_type_id, node.value) {
+			if err := e.enum_field_error(expected_type_id, node.value) {
 				return err
 			}
 			if value := e.lookup_enum_value(expected_type_id, node.value) {
@@ -3638,6 +3731,13 @@ fn (mut e Eval) eval_ident(name string) !Value {
 	if found.found {
 		return found.value
 	}
+	if e.comptime_mode && e.current_return_type() == flat.source_type_meta {
+		id := flat.source_type_id(name)
+		bound := e.comptime_bound_type(id)
+		if bound != id || is_builtin_type_name(id) {
+			return TypeValue{ name: bound }
+		}
+	}
 	// Only imports visible in this file take precedence over bare enum members
 	// in the constant table. Unrelated modules must not hide local constants.
 	if imported := e.file_import_alias[e.current_file_name()][name] {
@@ -3654,13 +3754,6 @@ fn (mut e Eval) eval_ident(name string) !Value {
 	if name in e.modules || name in ['os', 'time', 'strings', 'runtime', 'sync'] {
 		return ModuleValue{
 			name: name
-		}
-	}
-	if e.comptime_mode && e.current_return_type() == flat.source_type_meta {
-		id := flat.source_type_id(name)
-		bound := e.comptime_bound_type(id)
-		if bound != id || is_builtin_type_name(id) {
-			return TypeValue{ name: bound }
 		}
 	}
 	if e.has_type_name(e.current_module_name(), flat.source_type_id(name)) {
@@ -3781,6 +3874,21 @@ fn (mut e Eval) eval_call_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 	}
 	mut callee_id := e.child(node, 0)
 	mut callee := e.node(callee_id)
+	if e.comptime_mode && callee.kind == .ident && callee.value == '$struct' {
+		if node.children_count != 1 {
+			return error('vmeta: `$struct()` takes no arguments')
+		}
+		mut index := e.comptime_structs.len
+		for {
+			name := flat.source_type_id('AnonStruct_comptime_${index}')
+			if name !in e.comptime_structs && name !in e.a.synthesized_anon_struct_types
+				&& !e.has_type_name(e.call_stack[0].module_name, name) {
+				e.comptime_structs[name] = map[string]u32{}
+				return value_flow(TypeValue{ name: name })
+			}
+			index++
+		}
+	}
 	if callee.kind == .ident && callee.value_text() == 'array__clone_static_to_depth'
 		&& !callee.pos.is_valid() {
 		return e.eval_lowered_array_clone(node)
@@ -3881,6 +3989,10 @@ fn (mut e Eval) eval_call_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 			}
 		}
 		if left is TypeValue {
+			if e.comptime_mode && callee.value == 'add_field' && left.name in e.comptime_structs {
+				e.add_comptime_field(left.name, node)!
+				return value_flow(void_value())
+			}
 			static_name := flat.encode_static_type_method_name(flat.source_type_name(flat.source_type_syntax(left.name).unqualified()),
 				callee.value_text())
 			static_module := e.type_value_module_name(left)
@@ -4594,16 +4706,20 @@ fn (mut e Eval) eval_selector_value(left Value, field string) !Value {
 			}
 		}
 		TypeValue {
+			// typeof(expr).name always denotes metadata, even for an enum with a name member.
+			if left.from_typeof && field == 'name' {
+				return Value(left.name_text())
+			}
 			mod := e.type_value_module_name(left)
 			qualified_enum := e.qualify_type_name(mod, left.name)
-			if err := e.deferred_enum_field_error(qualified_enum, field) {
+			if err := e.enum_field_error(qualified_enum, field) {
 				return err
-			}
-			if field == 'name' {
-				return Value(left.name_text())
 			}
 			if value := e.lookup_enum_value(qualified_enum, field) {
 				return value
+			}
+			if field == 'name' {
+				return Value(left.name_text())
 			}
 			if value := e.lookup_const(mod, field) {
 				return e.enum_value(left.name, value)
@@ -4753,13 +4869,20 @@ fn (mut e Eval) eval_index_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 	return value_flow(e.index_value(container, flow_value(index_signal))!)
 }
 
+fn (e &Eval) checked_index_value(index Value) !int {
+	if index is WideInteger && index.number.bit_len() >= sizeof(int) * 8 {
+		return error('v.eval: array index out of bounds')
+	}
+	return int(e.value_as_int(index)!)
+}
+
 fn (mut e Eval) index_value(container Value, index Value) !Value {
 	match container {
 		ReferenceValue {
 			return e.reference_read(e.reference_offset(container, e.value_as_int(index)!)!)
 		}
 		ArrayValue {
-			idx := int(e.value_as_int(index)!)
+			idx := e.checked_index_value(index)!
 			if idx < 0 || idx >= container.array_len() {
 				return error('v.eval: array index out of bounds')
 			}
@@ -4774,7 +4897,7 @@ fn (mut e Eval) index_value(container Value, index Value) !Value {
 			return e.clone_storage_value(container.default_value)
 		}
 		string {
-			idx := int(e.value_as_int(index)!)
+			idx := e.checked_index_value(index)!
 			if idx < 0 || idx >= container.len {
 				return error('v.eval: string index out of bounds')
 			}
@@ -4987,6 +5110,9 @@ fn (mut e Eval) eval_array_init(node &flat.Node) !Value {
 
 fn (mut e Eval) eval_array_init_flow(node &flat.Node) !FlowSignal {
 	array_type_name := if node.typ != 0 { node.typ } else { node.source_value_id() }
+	if info := flat.packed_array(array_type_name) {
+		return value_flow(e.new_packed_array(array_type_name, info)!)
+	}
 	is_fixed_array := is_fixed_array_type_name(array_type_name)
 	elem_type_name := if is_fixed_array {
 		fixed_array_elem_type_name(array_type_name)
@@ -5084,6 +5210,7 @@ fn (mut e Eval) eval_array_init_values(len int, cap int, has_init bool, init_id 
 }
 
 fn is_fixed_array_type_name(type_name_id u32) bool {
+	if flat.packed_array(type_name_id) != none { return true }
 	shape := flat.source_type_shape(type_name_id)
 	if !shape.has(.bracketed) || shape.has(.array_type) || shape.has(.map_type) {
 		return false
@@ -5129,10 +5256,12 @@ fn fixed_array_len_literal(text string) ?int {
 }
 
 fn fixed_array_len_text(type_name_id u32) string {
+	if info := flat.packed_array(type_name_id) { return info.len.str() }
 	return flat.source_type_name(flat.source_type_syntax(type_name_id).first_bracket_length())
 }
 
 fn fixed_array_elem_type_name(type_name_id u32) u32 {
+	if info := flat.packed_array(type_name_id) { return info.elem }
 	syntax := flat.source_type_syntax(type_name_id)
 	if flat.source_type_shape(type_name_id).has(.leading_bracket) {
 		return if syntax.first_bracket_closed() {
@@ -5186,7 +5315,7 @@ fn (mut e Eval) eval_map_init_flow(node &flat.Node) !FlowSignal {
 	mut m := MapValue{
 		key_type_name:   key_type
 		value_type_name: value_type
-		default_value:   &Value(e.zero_value_for_type_name(value_type)!)
+		default_value:   new_value_reference(e.zero_value_for_type_name(value_type)!)
 	}
 	for j, key in keys {
 		m = e.map_set_value(m, key, values[j])
@@ -5349,6 +5478,9 @@ fn (mut e Eval) eval_prefix(node &flat.Node) !Value {
 }
 
 fn (e &Eval) apply_prefix(op flat.Op, value Value) !Value {
+	if value is WideInteger && op in [.minus, .bit_not] {
+		return wide_infix(.minus, Value(if op == .minus { i64(0) } else { i64(-1) }), value)
+	}
 	if e.comptime_mode && op in [.amp, .mul] {
 		return error('vmeta: pointer operations are not available at compile time')
 	}
@@ -5418,7 +5550,7 @@ fn (mut e Eval) apply_postfix_target_flow(target_id flat.NodeId, op flat.Op) !Fl
 }
 
 fn (mut e Eval) apply_postfix_op(op flat.Op, old Value, typ u32) !Value {
-	if e.comptime_mode && op in [.inc, .dec] {
+	if (e.comptime_mode || custom_integer_width(typ) > 0) && op in [.inc, .dec] {
 		return e.comptime_typed_infix(if op == .inc { .plus } else { .minus }, old, Value(i64(1)), e.comptime_numeric_type(typ))
 	}
 	if op == .inc {
@@ -5797,8 +5929,8 @@ fn (e &Eval) resolve_enum_type_name(type_name_id u32) u32 {
 	return name
 }
 
-fn (e &Eval) deferred_enum_field_error(enum_type_name_id u32, field string) ?IError {
-	if e.deferred_enum_fields.len == 0 {
+fn (mut e Eval) enum_field_error(enum_type_name_id u32, field string) ?IError {
+	if e.deferred_enum_fields.len == 0 && e.pending_enums.len == 0 {
 		return none
 	}
 	resolved := e.resolve_enum_type_name(enum_type_name_id)
@@ -5811,21 +5943,21 @@ fn (e &Eval) deferred_enum_field_error(enum_type_name_id u32, field string) ?IEr
 	mod := e.resolve_module_name(raw_mod)
 	unqual := flat.source_type_name(syntax.unqualified())
 	enum_key := '${mod}.${unqual}'
-	if enum_key !in e.deferred_enum_fields {
-		return none
-	}
-	if reason := e.deferred_enum_fields[enum_key][field] {
-		return IError(CInteropError{
-			detail:  'v.eval: C-backed enum field `${enum_key}.${field}` is not supported (${reason})'
-			c_value: e.comptime_mode
-		})
-	}
+	mut names := [field]
 	plain := if field.starts_with('@') { field[1..] } else { field }
 	if vtoken.Token.from_string_tinyv(plain).is_keyword() {
-		alt := if field.starts_with('@') { plain } else { '@' + field }
-		if reason := e.deferred_enum_fields[enum_key][alt] {
+		names << if field.starts_with('@') { plain } else { '@' + field }
+	}
+	for name in names {
+		if idx := e.pending_enums[enum_key] {
+			if '${unqual}.${name}' !in e.consts[mod] && name !in e.deferred_enum_fields[enum_key] {
+				e.evaluate_enum_fields(e.enum_inits[idx], name) or { return err }
+			}
+		}
+		if failure := e.deferred_enum_fields[enum_key][name] {
+			if !failure.from_c { return error(failure.reason) }
 			return IError(CInteropError{
-				detail:  'v.eval: C-backed enum field `${enum_key}.${alt}` is not supported (${reason})'
+				detail:  'v.eval: C-backed enum field `${enum_key}.${name}` is not supported (${failure.reason})'
 				c_value: e.comptime_mode
 			})
 		}
@@ -5973,7 +6105,9 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 				}
 			}
 			'panic' {
-				return error(e.display_string(args[0] or { Value('panic') })!)
+				return IError(RuntimePanic{
+					message: e.display_string(args[0] or { Value('panic') })!
+				})
 			}
 			else {}
 		}
@@ -6207,6 +6341,17 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 		return MethodCallResult{ value: result.value, receiver: receiver, mutated_args: result.mutated_args }
 	}
 	static_type_name := e.normalize_type_name(receiver_type_name_id)
+	if receiver is i64 && custom_integer_width(static_type_name) > 0
+		&& ((method_name in ['hex', 'bin'] && args.len == 0) || (method_name == 'str_base' && args.len == 1)) {
+		base := match method_name {
+			'hex' { 16 }
+			'bin' { 2 }
+			else { int(e.value_as_int(args[0])!) }
+		}
+		if base < 2 || base > 36 { return error('v.eval: invalid integer base') }
+		text := format_custom_integer(receiver, custom_integer_width(static_type_name), base)
+		return MethodCallResult{ value: Value(text), receiver: receiver }
+	}
 	if receiver is StructValue
 		&& receiver.type_name in [comptime_builtin_message_error, flat.source_type_id('MessageError'),
 			flat.source_type_id('builtin.MessageError')]
@@ -6299,7 +6444,7 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 				receiver:         SumValue{
 					type_name:    receiver.type_name
 					variant_name: receiver.variant_name
-					payload:      &Value(result.receiver)
+					payload:      new_value_reference(result.receiver)
 				}
 				mutated_args:     result.mutated_args
 			}
@@ -6559,6 +6704,9 @@ fn (mut e Eval) call_string_method(receiver string, method_name string, args []V
 }
 
 fn (mut e Eval) call_array_method(receiver ArrayValue, method_name string, args []Value) !Value {
+	if method_name == 'str' && receiver.packed_type != 0 {
+		return Value(e.display_string(receiver)!)
+	}
 	if method_name == 'clone' { return e.array_clone(receiver) }
 	values := e.array_values(receiver)!
 	match method_name {
@@ -6650,6 +6798,7 @@ fn (mut e Eval) call_map_method(receiver MapValue, method_name string, args []Va
 }
 
 fn (mut e Eval) apply_infix(op flat.Op, left Value, right Value) !Value {
+	if left is WideInteger || right is WideInteger { return wide_infix(op, left, right) }
 	if left is ReferenceValue && right is ReferenceValue {
 		if op == .minus { return Value(e.reference_difference(left, right)!) }
 		if op in [.lt, .le, .gt, .ge] {
@@ -6824,6 +6973,17 @@ fn (e &Eval) value_in(left Value, right Value) bool {
 fn (e &Eval) compare_values(left Value, right Value) int {
 	if left is string && right is string {
 		return left.compare(right)
+	}
+	if (left is i64 || left is EnumValue) && (right is i64 || right is EnumValue) {
+		li := e.value_as_int(left) or { 0 }
+		ri := e.value_as_int(right) or { 0 }
+		if li < ri {
+			return -1
+		}
+		if li > ri {
+			return 1
+		}
+		return 0
 	}
 	lf := e.value_as_f64(left) or { 0.0 }
 	rf := e.value_as_f64(right) or { 0.0 }
@@ -7062,7 +7222,7 @@ fn (mut e Eval) zero_value_like(value Value) !Value {
 			return SumValue{
 				type_name:    value.type_name
 				variant_name: value.variant_name
-				payload:      &Value(e.zero_value_like(value.payload)!)
+				payload:      new_value_reference(e.zero_value_like(value.payload)!)
 			}
 		}
 		else {
@@ -7103,6 +7263,7 @@ fn (mut e Eval) zero_value_for_type_name_in_module(type_name_id u32, module_name
 	if _ := e.generic_struct_info(name, module_name) {
 		return e.zero_struct_value(e.qualify_nested_type_name(module_name, name), []string{})!
 	}
+	if info := flat.packed_array(name) { return e.new_packed_array(name, info)! }
 	if is_fixed_array_type_name(name) {
 		elem_type := e.qualify_nested_type_name(module_name, fixed_array_elem_type_name(name))
 		len := e.fixed_array_len_in_module(name, module_name) or { 0 }
@@ -7122,23 +7283,23 @@ fn (mut e Eval) zero_value_for_type_name_in_module(type_name_id u32, module_name
 		return MapValue{
 			key_type_name:   qualified_key_type
 			value_type_name: qualified_value_type
-			default_value:   &Value(e.zero_value_for_type_name_in_module(qualified_value_type, module_name)!)
+			default_value:   new_value_reference(e.zero_value_for_type_name_in_module(qualified_value_type, module_name)!)
 		}
 	}
 	enum_name := e.resolve_enum_type_name(e.qualify_type_name(module_name, name))
 	if fields := e.enum_fields[enum_name] {
 		if fields.len > 0 {
-			if err := e.deferred_enum_field_error(enum_name, fields[0]) { return err }
+			if err := e.enum_field_error(enum_name, fields[0]) { return err }
 			if value := e.lookup_enum_value(enum_name, fields[0]) { return value }
 		}
 		return EnumValue{ type_name: enum_name }
 	}
 	sum_name := e.qualify_type_name(module_name, name)
 	if e.sum_types.contains(sum_name) {
-		return SumValue{ type_name: sum_name, payload: &Value(void_value()) }
+		return SumValue{ type_name: sum_name, payload: new_value_reference(void_value()) }
 	}
 	if e.sum_types.contains(name) {
-		return SumValue{ type_name: name, payload: &Value(void_value()) }
+		return SumValue{ type_name: name, payload: new_value_reference(void_value()) }
 	}
 	struct_name := e.resolve_struct_type_name_in_module(name, module_name)
 	if struct_name in e.structs { return e.zero_struct_value(struct_name, []string{})! }
@@ -7148,6 +7309,7 @@ fn (mut e Eval) zero_value_for_type_name_in_module(type_name_id u32, module_name
 fn (e &Eval) qualify_nested_type_name(module_name string, type_name_id u32) u32 {
 	name := eval_trimmed_source_type_id(e.comptime_bound_type(type_name_id))
 	if name == 0 { return 0 }
+	if flat.packed_array(name) != none { return name }
 	if e.sizeof_type_bindings.len > 0 && name in e.sizeof_type_bindings {
 		return name
 	}
@@ -7367,6 +7529,9 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 		&& value.type_name in [flat.source_type_id('array'), flat.source_type_id('builtin.array')] {
 		return e.array_from_header(value, type_name_id) or { return value }
 	}
+	if value is ArrayValue && value.packed_type != 0 && type_name_id == value.packed_type {
+		return ArrayValue{ ...value, packed_data: value.packed_data.clone() }
+	}
 	if is_fixed_array_type_name(type_name_id) && value is ArrayValue {
 		return ArrayValue{
 			elem_type_name: value.elem_type_name
@@ -7411,7 +7576,7 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 		mut m := MapValue{
 			key_type_name:   qualified_key_type_name
 			value_type_name: qualified_value_type_name
-			default_value:   &Value(e.adapt_value_to_type_name(value.default_value,
+			default_value:   new_value_reference(e.adapt_value_to_type_name(value.default_value,
 				qualified_value_type_name))
 		}
 		for entry in value.map_entries() {
@@ -7446,7 +7611,7 @@ fn (e &Eval) is_option_like_value(value Value) bool {
 }
 
 fn (e &Eval) wrap_sum_value(type_name_id u32, value Value) Value {
-	return SumValue{ type_name: type_name_id, variant_name: e.runtime_type_id(value), payload: &Value(value) }
+	return SumValue{ type_name: type_name_id, variant_name: e.runtime_type_id(value), payload: new_value_reference(value) }
 }
 
 fn (e &Eval) unwrap_sum_cast_value(value Value, type_name_id u32) Value {
@@ -7478,12 +7643,12 @@ fn (e &Eval) cast_value_in_module(value Value, type_name_id u32, module_name str
 	}
 	target_name := e.qualify_type_name(module_name, name)
 	source := e.unwrap_sum_cast_value(value, target_name)
-	if name in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16, flat.source_type_i32,
-		flat.source_type_i64, flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
-		flat.source_type_u64, flat.source_type_isize, flat.source_type_uint, flat.source_type_rune,
-		flat.source_type_char] {
+	if comptime_is_integer_type(name) {
 		integer := e.value_as_int(source)!
 		return Value(e.comptime_integer_cast(integer, name))
+	}
+	if flat.is_custom_integer_name(flat.source_type_name(name)) {
+		return wide_value(name, wide_number(source)!)
 	}
 	if name in [flat.source_type_f32, flat.source_type_f64] {
 		float_value := e.value_as_f64(source)!
@@ -7819,6 +7984,7 @@ fn (e &Eval) sizeof_type_layout(raw_name_id u32, module_name string, seen []Type
 		}, align)
 		return TypeLayout{ size: sizeof_aligned_size(1, align) + union_size, align: align }
 	}
+	if info := flat.packed_array(name_id) { return TypeLayout{ size: info.bytes, align: 1 } }
 	if is_fixed_array_type_name(name_id) && !e.sizeof_is_generic_aggregate(name_id, module_name) {
 		if len := e.sizeof_fixed_array_len(fixed_array_len_text(name_id), module_name, []) {
 			if len >= 0 {
@@ -7874,6 +8040,18 @@ fn (e &Eval) sizeof_type_layout(raw_name_id u32, module_name string, seen []Type
 	}
 	if shape.has(.array_type) || name_id == eval_type_array {
 		return TypeLayout{ size: 6 * pointer_size, align: pointer_size }
+	}
+	name := flat.source_type_name(name_id)
+	if flat.is_custom_integer_name(name) {
+		size := (i64(flat.integer_width(name)) + 7) / 8
+		align := if size in [i64(1), 2, 4] {
+			size
+		} else if size % 8 == 0 {
+			i64(8)
+		} else {
+			i64(1)
+		}
+		return TypeLayout{ size: size, align: align }
 	}
 	return match name_id {
 		flat.source_type_bool, flat.source_type_i8, flat.source_type_u8, flat.source_type_char {
@@ -8047,6 +8225,7 @@ fn (e &Eval) value_as_bool(value Value) !bool {
 
 fn (e &Eval) value_as_int(value Value) !i64 {
 	match value {
+		WideInteger { return value.low_word() }
 		i64 {
 			return value
 		}
@@ -8090,6 +8269,7 @@ fn (e &Eval) value_as_f64(value Value) !f64 {
 
 fn (e &Eval) value_string(value Value) string {
 	match value {
+		WideInteger { return value.number.str() }
 		ReferenceValue { return if is_nil_reference(value) { 'nil' } else { '<pointer>' } }
 		bool {
 			return value.str()
@@ -8251,6 +8431,7 @@ fn (e &Eval) enum_value_string(value EnumValue) string {
 
 fn (e &Eval) runtime_type_name(value Value) string {
 	match value {
+		WideInteger { return flat.source_type_name(value.typ) }
 		ReferenceValue { return flat.source_type_name(value.type_name) }
 		bool { return 'bool' }
 		i64 { return 'int' }
@@ -8272,6 +8453,7 @@ fn (e &Eval) runtime_type_name(value Value) string {
 
 fn (e &Eval) runtime_type_id(value Value) u32 {
 	return match value {
+		WideInteger { value.typ }
 		ReferenceValue { value.type_name }
 		bool { flat.source_type_bool }
 		i64 { flat.source_type_int }
@@ -8280,7 +8462,9 @@ fn (e &Eval) runtime_type_id(value Value) u32 {
 		string { flat.source_type_string }
 		VoidValue { flat.source_type_void }
 		ArrayValue {
-			if value.is_fixed {
+			if value.packed_type != 0 {
+				value.packed_type
+			} else if value.is_fixed {
 				flat.source_type_fixed_array(value.array_len(), '', value.elem_type_name, false)
 			} else {
 				flat.source_type_composition_one(.array, value.elem_type_name)

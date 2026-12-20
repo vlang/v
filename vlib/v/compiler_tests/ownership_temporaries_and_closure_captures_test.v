@@ -93,9 +93,14 @@ fn borrowed(text string) {
 	view := View{text}
 	eprintln('BEGIN borrowed')
 	a := 'x ${text} y'
-	b := 'x ${identity(text)} y'
-	c := 'x ${view} y'
 	eprintln('END borrowed')
+	// Autofree clones returned by-value parameters and receiver fields.
+	eprintln('BEGIN returned_param')
+	b := 'x ${identity(text)} y'
+	eprintln('END returned_param')
+	eprintln('BEGIN returned_field')
+	c := 'x ${view} y'
+	eprintln('END returned_field')
 	assert a == 'x cc y'
 	assert b == a
 	assert c == a
@@ -177,16 +182,18 @@ fn test_autofree_releases_owned_interpolation_parts_after_joining() {
 			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
-			'direct':        1
-			'two_parts':     1
-			'parenthesized': 1
-			'converted':     1
-			'duration':      1
-			'cloned':        1
-			'borrowed':      0
-			'callback':      0
-			'nonallocating': 0
-			'ordered':       2
+			'direct':         1
+			'two_parts':      1
+			'parenthesized':  1
+			'converted':      1
+			'duration':       1
+			'cloned':         1
+			'borrowed':       0
+			'returned_param': 1
+			'returned_field': 1
+			'callback':       0
+			'nonallocating':  0
+			'ordered':        2
 		} {
 			assert out.output.contains('BEGIN ${region}\n'), out.output
 			assert out.output.contains('END ${region}\n'), out.output
@@ -240,7 +247,7 @@ fn main() {
 		}
 		assert main_lines.len > 0, generated
 		main_body := main_lines.join('\n')
-		assert !main_body.contains('v_free(__v3_internal_symbol_join_'), main_body
+		assert !main_body.contains('v_free(__internal_symbol_join_'), main_body
 	}
 }
 
@@ -283,9 +290,9 @@ fn check_capture_in_mode(name string, code string, serial bool, mode string) os.
 
 fn run_capture(source string, serial bool, mode string, flags ...string) os.Result {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE

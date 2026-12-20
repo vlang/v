@@ -699,6 +699,9 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 		hash = hash_bytes(hash, digest.bytes())
 		hash = hash_bytes(hash, [u8(0xff)])
 		declared_modules << facts.declared_module
+		if facts.uses_spec_contracts {
+			cacheable = false
+		}
 		if facts.uses_build_pseudo {
 			uses_build_pseudo = true
 		}
@@ -760,7 +763,7 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 	mut names := env_names.keys()
 	names.sort()
 	for name in names {
-		value := pref.macos_v3_caller_env_value(name)
+		value := pref.macos_v_caller_env_value(name)
 		validation << 'env=${name}\t${hash_text(value)}'
 		hash = hash_bytes(hash, [u8(0xfe)])
 		hash = hash_bytes(hash, name.bytes())
@@ -815,6 +818,7 @@ struct SourceFileFacts {
 	uses_version_pseudo bool
 	uses_vmod_hash      bool
 	uses_vmod_root      bool
+	uses_spec_contracts bool
 	env_names           []string
 	pkgconfig_names     []string
 }
@@ -831,16 +835,17 @@ fn source_file_facts(path string) ?SourceFileFacts {
 
 // source_file_facts_kind names the facts in the memo of file hashes; it changes
 // with their encoding (encode_source_fact_names).
-const source_file_facts_kind = 'facts3'
+const source_file_facts_kind = 'facts4'
 
 fn source_file_facts_uncached(path string) string {
 	source := os.read_file(path) or { return '' }
-	mut flags := []u8{cap: 4}
+	mut flags := []u8{cap: 5}
 	for used in [
 		source_uses_pseudo(source, ['@BUILD_TIMESTAMP', '@BUILD_DATE', '@BUILD_TIME']),
 		source_uses_pseudo(source, ['@VHASH', '@VCURRENTHASH']),
 		source_uses_pseudo(source, ['@VMODHASH']),
 		source_uses_pseudo(source, ['@VMODROOT', '@VMOD_FILE', '@VROOT']),
+		source_contains_spec_contracts(source),
 	] {
 		flags << if used { u8(`1`) } else { u8(`0`) }
 	}
@@ -880,7 +885,7 @@ fn decode_source_fact_names(encoded string) ?[]string {
 
 fn decode_source_file_facts(encoded string) ?SourceFileFacts {
 	parts := encoded.split('|')
-	if parts.len != 4 || parts[0].len != 5 || parts[0][0] != `f` {
+	if parts.len != 4 || parts[0].len != 6 || parts[0][0] != `f` {
 		return none
 	}
 	flags := parts[0][1..]
@@ -891,6 +896,7 @@ fn decode_source_file_facts(encoded string) ?SourceFileFacts {
 		uses_version_pseudo: flags[1] == `1`
 		uses_vmod_hash:      flags[2] == `1`
 		uses_vmod_root:      flags[3] == `1`
+		uses_spec_contracts: flags[4] == `1`
 		env_names:           decode_source_fact_names(parts[1])?
 		pkgconfig_names:     decode_source_fact_names(parts[2])?
 	}
@@ -934,7 +940,7 @@ fn source_uses_pseudo(source string, names []string) bool {
 		}
 		if source[pos] == `$` {
 			mut matched_path_call := false
-			for fn_name in ['embed_file', 'tmpl', 'res'] {
+			for fn_name in ['embed_file', 'embed_dir', 'embed_files', 'tmpl', 'res'] {
 				name_start := pos + 1
 				name_end := name_start + fn_name.len
 				if name_end > source.len || source[name_start..name_end] != fn_name
@@ -1404,7 +1410,7 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 		if line.starts_with('env=') {
 			parts := line['env='.len..].split('\t')
 			if parts.len != 2 || parts[0].len == 0
-				|| hash_text(pref.macos_v3_caller_env_value(parts[0])) != parts[1] {
+				|| hash_text(pref.macos_v_caller_env_value(parts[0])) != parts[1] {
 				return none
 			}
 			continue
@@ -2798,7 +2804,14 @@ fn write_atomic(path string, content string) ! {
 	// The temporary name must be unique per writer, not just per process: a
 	// persistent worker pool can publish the same cache path from several
 	// threads at once, and `${path}.tmp.${pid}` would collide between them.
-	tmp := '${path}.tmp.${tempname.unique_token()}'
+	mut tmp := '${path}.tmp.${tempname.unique_token()}'
+	$if windows {
+		// Publication is a same-directory rename; the staging name does not
+		// need to repeat the destination's basename.
+		if tmp.len >= 240 {
+			tmp = os.join_path_single(os.dir(path), '.tmp.${tempname.compact_unique_token()}')
+		}
+	}
 	defer {
 		os.rm(tmp) or {}
 	}
@@ -2909,7 +2922,15 @@ fn object_entry_stamp(dir string, salt string, source_hash string, dependency_in
 	mut paths := dependency_inputs.keys()
 	paths.sort()
 	for path in paths {
-		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${file_metadata_signature_from_before_build(path)}')
+		// A directory of an embedded tree records no metadata, so every check lists its
+		// entries again: adding an entry need not change the size of a directory (ext4
+		// allocates them in blocks), and within one timestamp tick its times stay the same.
+		metadata := if os.is_dir(path) {
+			''
+		} else {
+			file_metadata_signature_from_before_build(path)
+		}
+		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${metadata}')
 	}
 	return out.str()
 }
@@ -2968,7 +2989,7 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 		// run even when it appears in many transitive object stamps.
 		signature_key := '\x00${dependency.path}'
 		current_signature := dependency_metadata[signature_key] or {
-			signature := file_signature(dependency.path.clone())
+			signature := dependency_signature(dependency.path.clone())
 			dependency_metadata[signature_key] = signature
 			signature
 		}
@@ -3103,8 +3124,8 @@ fn object_stamp_dependencies_match(dir string, stamp string, expected map[string
 // spliced into the module that first needs it, which differs from program to program, or joins a
 // header when the C of the module is known (closures).
 const implicit_header_imports = ['import sync', 'import v.embed_file',
-	'import builtin.closure as __v3_builtin_closure_runtime', 'import v.debug as __v3_debugger_runtime',
-	'import builtin.overflow as __v3_builtin_overflow_runtime']
+	'import builtin.closure as __v_builtin_closure_runtime', 'import v.debug as __v_debugger_runtime',
+	'import builtin.overflow as __v_builtin_overflow_runtime']
 
 // split_implicit_imports returns `header` without its implicit imports, and these.
 fn split_implicit_imports(header string) (string, []string) {
@@ -3350,7 +3371,7 @@ fn cached_c_string_symbol(value string) string {
 	for c in value.bytes() {
 		hash = (hash ^ u64(c)) * u64(1099511628211)
 	}
-	return '_v3_lit_${value.len}_${hash.hex()}'
+	return '_v_lit_${value.len}_${hash.hex()}'
 }
 
 fn cached_c_escape(value string) string {
@@ -3626,6 +3647,225 @@ pub fn prune_unreferenced_static_string_definitions(prefix string) string {
 	return out.str()
 }
 
+// StaticStringDefinitionSpan is one generated literal definition of an indexed
+// C text.
+struct StaticStringDefinitionSpan {
+	symbol     string
+	first_line int
+	end_line   int // just past the last line of the definition
+	references int // how often the indexed text names the symbol, the definition included
+}
+
+// StaticStringIndex is what prune_unreferenced_static_string_definitions reads
+// of a C text, taken down once. A build compiles each cached module with the
+// declarations of the whole program, so that text is the same for every module
+// while the code that follows it is not.
+pub struct StaticStringIndex {
+	source string
+	// False for a text that the index can not answer for: every query is `none`.
+	usable bool
+	// The offset that each line of `source` starts at, and `source.len` last.
+	line_starts []int
+	// For each line: -1, or the entry of `line_symbols` for the generated literals
+	// that a line outside a definition names.
+	line_symbol_index []int
+	line_symbols      [][]string
+	// For each line: 0 outside a definition, 1 inside one, 2 for the last line of
+	// a definition whose initializer does not end there.
+	line_kinds  []u8
+	definitions []StaticStringDefinitionSpan
+	references  map[string]int
+}
+
+// new_static_string_index indexes the generated literal definitions and
+// references of `source` for StaticStringIndex.prune_unreferenced.
+pub fn new_static_string_index(source string) &StaticStringIndex {
+	// Offsets stand for lines only in a text that writing its lines back, each
+	// with a newline, leaves as it is: one with no `\r`, and (see below) with a
+	// newline after its last line.
+	if source.contains_u8(`\r`) {
+		return &StaticStringIndex{
+			source: source
+		}
+	}
+	units := c_source_units(source)
+	mut line_starts := []int{cap: units.len + 1}
+	mut line_symbol_index := []int{cap: units.len}
+	mut line_symbols := [][]string{}
+	mut line_kinds := []u8{cap: units.len}
+	mut definitions := []StaticStringDefinitionSpan{}
+	mut references := map[string]int{}
+	mut offset := 0
+	for unit in units {
+		symbols := generated_string_symbols(unit.text)
+		for symbol in symbols {
+			references[symbol]++
+		}
+		first_line := line_symbol_index.len
+		line_starts << offset
+		for i in 0 .. unit.text.len {
+			if unit.text[i] == `\n` {
+				line_starts << offset + i + 1
+			}
+		}
+		offset += unit.text.len + 1
+		unit_lines := line_starts.len - first_line
+		if unit.symbol == '' {
+			if symbols.len > 0 {
+				line_symbol_index << line_symbols.len
+				line_symbols << symbols
+			} else {
+				line_symbol_index << -1
+			}
+			line_kinds << 0
+			continue
+		}
+		for _ in 0 .. unit_lines {
+			line_symbol_index << -1
+			line_kinds << 1
+		}
+		if !unit.text.trim_space().ends_with(';') {
+			line_kinds[line_kinds.len - 1] = 2
+		}
+		definitions << StaticStringDefinitionSpan{
+			symbol:     unit.symbol
+			first_line: first_line
+			end_line:   first_line + unit_lines
+		}
+	}
+	line_starts << offset
+	// The lines add up to the text when its last one ends with a newline. A
+	// definition that the text does not end could go on in what follows it.
+	if offset != source.len || (line_kinds.len > 0 && line_kinds[line_kinds.len - 1] == 2) {
+		return &StaticStringIndex{
+			source: source
+		}
+	}
+	for i, definition in definitions {
+		definitions[i] = StaticStringDefinitionSpan{
+			...definition
+			references: references[definition.symbol]
+		}
+	}
+	return &StaticStringIndex{
+		source:            source
+		usable:            true
+		line_starts:       line_starts
+		line_symbol_index: line_symbol_index
+		line_symbols:      line_symbols
+		line_kinds:        line_kinds
+		definitions:       definitions
+		references:        references
+	}
+}
+
+// prune_unreferenced returns what prune_unreferenced_static_string_definitions
+// returns for `prefix`, the indexed text without its lines `dropped_lines`, and
+// `body`, in that order. `dropped_lines` are line numbers of the indexed text,
+// from 0 and ascending. The result is `none` when the index can not tell: the
+// caller then prunes the joined text.
+@[direct_array_access]
+pub fn (x &StaticStringIndex) prune_unreferenced(prefix string, dropped_lines []int, body string) ?string {
+	if !x.usable || (prefix.len > 0 && prefix[prefix.len - 1] != `\n`) {
+		return none
+	}
+	line_count := x.line_kinds.len
+	// Taking a line out must leave every definition with the lines it had: no
+	// line of a definition goes, and no line that separates an unfinished
+	// definition from what could continue it.
+	mut previous := -2
+	for line in dropped_lines {
+		if line <= previous || line < 0 || line >= line_count || x.line_kinds[line] != 0 {
+			return none
+		}
+		if line > 0 && previous != line - 1 && x.line_kinds[line - 1] == 2 {
+			return none
+		}
+		previous = line
+	}
+	prefix_units := c_source_units(prefix)
+	if prefix_units.len > 0 {
+		last := prefix_units[prefix_units.len - 1]
+		if last.symbol != '' && !last.text.trim_space().ends_with(';') {
+			return none
+		}
+	}
+	body_units := c_source_units(body)
+	// How often the text around the indexed one names a literal, less what the
+	// dropped lines name.
+	mut outside := map[string]int{}
+	for unit in prefix_units {
+		for symbol in generated_string_symbols(unit.text) {
+			outside[symbol]++
+		}
+	}
+	for unit in body_units {
+		for symbol in generated_string_symbols(unit.text) {
+			outside[symbol]++
+		}
+	}
+	mut dropped_references := false
+	for line in dropped_lines {
+		index := x.line_symbol_index[line]
+		if index >= 0 {
+			dropped_references = true
+			for symbol in x.line_symbols[index] {
+				outside[symbol]--
+			}
+		}
+	}
+	mut out := strings.new_builder(prefix.len + x.source.len + body.len)
+	for unit in prefix_units {
+		if unit.symbol != '' && x.references[unit.symbol] + outside[unit.symbol] == 1 {
+			continue
+		}
+		out.writeln(unit.text)
+	}
+	// The kept lines of the indexed text are copied in runs. A dropped line is
+	// in no definition, so the two ascending lists merge into one.
+	mut run_start := 0
+	mut next_dropped := 0
+	for definition in x.definitions {
+		// A definition named twice in the indexed text stays unless a dropped
+		// line named it.
+		if definition.references != 1 && !dropped_references {
+			continue
+		}
+		if definition.references + outside[definition.symbol] != 1 {
+			continue
+		}
+		for next_dropped < dropped_lines.len && dropped_lines[next_dropped] < definition.first_line {
+			x.write_lines(mut out, run_start, dropped_lines[next_dropped])
+			run_start = dropped_lines[next_dropped] + 1
+			next_dropped++
+		}
+		x.write_lines(mut out, run_start, definition.first_line)
+		run_start = definition.end_line
+	}
+	for next_dropped < dropped_lines.len {
+		x.write_lines(mut out, run_start, dropped_lines[next_dropped])
+		run_start = dropped_lines[next_dropped] + 1
+		next_dropped++
+	}
+	x.write_lines(mut out, run_start, line_count)
+	for unit in body_units {
+		if unit.symbol != '' && x.references[unit.symbol] + outside[unit.symbol] == 1 {
+			continue
+		}
+		out.writeln(unit.text)
+	}
+	return out.str()
+}
+
+// write_lines appends the lines `first` up to `end` of the indexed text.
+@[direct_array_access]
+fn (x &StaticStringIndex) write_lines(mut out strings.Builder, first int, end int) {
+	if end > first {
+		// The lines are adjacent bytes of `source`: one copy, no string per line.
+		out.write_string(unsafe { x.source.substr_unsafe(x.line_starts[first], x.line_starts[end]) })
+	}
+}
+
 // static_string_definition_texts returns each generated literal definition of
 // source, without its final newline. A definition can span several lines.
 pub fn static_string_definition_texts(source string) []string {
@@ -3651,9 +3891,9 @@ pub fn static_string_definitions(source string) string {
 // without_duplicate_static_string_definitions removes literal storage already
 // supplied by an earlier cached C prefix while retaining new body-only literals.
 pub fn without_duplicate_static_string_definitions(source string, existing_source string) string {
-	if !(source.contains('static string _v3_lit_') || source.contains('static const string _v3_lit_'))
-		|| !(existing_source.contains('static string _v3_lit_')
-			|| existing_source.contains('static const string _v3_lit_')) {
+	if !(source.contains('static string _v_lit_') || source.contains('static const string _v_lit_'))
+		|| !(existing_source.contains('static string _v_lit_')
+			|| existing_source.contains('static const string _v_lit_')) {
 		return source.clone()
 	}
 	mut existing := map[string]bool{}
@@ -3744,7 +3984,7 @@ fn generated_static_string_definition_symbol(line string) ?string {
 	for end < clean.len && c_generated_identifier_byte(clean[end]) {
 		end++
 	}
-	if end == start || !clean[start..end].starts_with('_v3_lit_') {
+	if end == start || !clean[start..end].starts_with('_v_lit_') {
 		return none
 	}
 	tail := clean[end..].trim_space()
@@ -3759,7 +3999,7 @@ fn generated_string_symbols(line string) []string {
 	mut i := 0
 	for i < line.len {
 		// Searching from `i` copies nothing of the line, which can be long.
-		start := line.index_after_('_v3_lit_', i)
+		start := line.index_after_('_v_lit_', i)
 		if start < 0 {
 			break
 		}
@@ -3767,11 +4007,11 @@ fn generated_string_symbols(line string) []string {
 			i = start + 1
 			continue
 		}
-		mut end := start + '_v3_lit_'.len
+		mut end := start + '_v_lit_'.len
 		for end < line.len && c_generated_identifier_byte(line[end]) {
 			end++
 		}
-		if end > start + '_v3_lit_'.len
+		if end > start + '_v_lit_'.len
 			&& (end == line.len || !c_generated_identifier_byte(line[end])) {
 			symbols << line[start..end]
 		}
@@ -6925,6 +7165,16 @@ struct CachedSourcePathEdit {
 	replacement string
 }
 
+// CachedEmbedArgument is the first argument of one `$embed_*` call in a source
+// file, with the offsets of the argument text (inside the quotes) and its end.
+struct CachedEmbedArgument {
+	start int
+	end   int
+	value string
+}
+
+const cached_embed_call_names = ['embed_file', 'embed_dir', 'embed_files']
+
 // node_calls_panic reports whether the declaration `id` calls `panic`. It matches
 // the callee by name, because the bodies of generic functions stay unresolved; a
 // function of that name of the module's own only costs a needless directive.
@@ -7093,12 +7343,21 @@ fn cached_embedded_source_paths(source string, vroot string, source_file string,
 			i++
 			continue
 		}
-		if c == `$` && i + 1 < source.len && source[i + 1..].starts_with('embed_file') {
-			if edit := cached_embed_file_path_edit(source, i, vroot, source_file) {
-				out.write_string(source[last..edit.start])
-				out.write_string(edit.replacement)
-				last = edit.end
-				i = edit.end
+		if c == `$` && i + 1 < source.len {
+			mut edit := ?CachedSourcePathEdit(none)
+			for call_name in cached_embed_call_names {
+				if source[i + 1..].starts_with(call_name) {
+					edit = cached_embed_call_path_edit(source, i, call_name, vroot, source_file)
+					if edit != none {
+						break
+					}
+				}
+			}
+			if found := edit {
+				out.write_string(source[last..found.start])
+				out.write_string(found.replacement)
+				last = found.end
+				i = found.end
 				continue
 			}
 		}
@@ -7169,8 +7428,10 @@ fn cached_source_pseudo_edit(source string, start int, source_file string, line_
 	}
 }
 
-fn cached_embed_file_path_edit(source string, start int, vroot string, source_file string) ?CachedSourcePathEdit {
-	mut pos := start + 1 + 'embed_file'.len
+// cached_embed_argument reads the first argument of `$call_name(...)` at
+// `start`, when it is a string literal or `@FILE`.
+fn cached_embed_argument(source string, start int, call_name string) ?CachedEmbedArgument {
+	mut pos := start + 1 + call_name.len
 	if pos > source.len || (pos < source.len && (source[pos].is_alnum() || source[pos] == `_`)) {
 		return none
 	}
@@ -7190,11 +7451,10 @@ fn cached_embed_file_path_edit(source string, start int, vroot string, source_fi
 		if end < source.len && (source[end].is_alnum() || source[end] == `_`) {
 			return none
 		}
-		path := os.real_path(source_file)
-		return CachedSourcePathEdit{
-			start:       argument_start
-			end:         end
-			replacement: "'${escape_v_string(path)}'"
+		return CachedEmbedArgument{
+			start: argument_start
+			value: '@FILE'
+			end:   end
 		}
 	}
 	mut is_raw := false
@@ -7226,36 +7486,172 @@ fn cached_embed_file_path_edit(source string, start int, vroot string, source_fi
 	}
 	raw_path := source[content_start..content_end]
 	path_value := if is_raw { raw_path } else { cached_unescape_v_string(raw_path) }
-	path := cached_resolve_embedded_source_path(path_value, vroot, source_file) or { return none }
-	return CachedSourcePathEdit{
-		start:       argument_start
-		end:         content_end + 1
-		replacement: "'${escape_v_string(path)}'"
+	return CachedEmbedArgument{
+		start: argument_start
+		value: path_value
+		end:   content_end + 1
 	}
 }
 
-// embedded_source_paths lists the resolved `$embed_file` paths in one source
-// file. Callers use it to keep resources that cached declaration bodies omit in
-// the whole-program cache identity.
+// cached_embed_call_path_edit rewrites the path argument of a cached `$embed_*`
+// call to an absolute one, so that a declaration header re-parsed from the cache
+// directory still names the files of the module it came from.
+fn cached_embed_call_path_edit(source string, start int, call_name string, vroot string, source_file string) ?CachedSourcePathEdit {
+	argument := cached_embed_argument(source, start, call_name) or { return none }
+	if argument.value == '@FILE' {
+		if call_name != 'embed_file' {
+			return none
+		}
+		return CachedSourcePathEdit{
+			start:       argument.start
+			end:         argument.end
+			replacement: "'${escape_v_string(os.real_path(source_file))}'"
+		}
+	}
+	if call_name == 'embed_file' {
+		resolved := cached_resolve_embedded_source_path(argument.value, vroot, source_file) or {
+			return none
+		}
+		return CachedSourcePathEdit{
+			start:       argument.start
+			end:         argument.end
+			replacement: "'${escape_v_string(resolved)}'"
+		}
+	}
+	prefix := util.embed_pattern_prefix(argument.value)
+	mut resolved_prefix := if prefix.len == 0 {
+		os.real_path(os.dir(source_file))
+	} else {
+		cached_embedded_source_abs(prefix, vroot, source_file)
+	}
+	if !os.exists(resolved_prefix) {
+		return none
+	}
+	resolved_prefix = os.real_path(resolved_prefix)
+	rest := if prefix.len == 0 { argument.value } else { argument.value[prefix.len..] }
+	separator := if prefix.len == 0 { '/' } else { '' }
+	new_value := resolved_prefix + separator + rest
+	return CachedSourcePathEdit{
+		start:       argument.start
+		end:         argument.end
+		replacement: "'${escape_v_string(new_value)}'"
+	}
+}
+
+// add_embedded_file adds an existing file, by its real path, once.
+fn add_embedded_file(mut paths []string, mut seen map[string]bool, file string) {
+	if !os.is_file(file) {
+		return
+	}
+	real := os.real_path(file)
+	if real !in seen {
+		seen[real] = true
+		paths << real
+	}
+}
+
+// add_embedded_tree adds every regular file below root, without following links.
+fn add_embedded_tree(mut paths []string, mut seen map[string]bool, root string) {
+	for file in util.embed_walk(root, true).files {
+		add_embedded_file(mut paths, mut seen, file)
+	}
+}
+
+// embedded_source_paths lists the resolved `$embed_file`, `$embed_dir` and
+// `$embed_files` inputs in one source file. Embedded directories are expanded
+// to their current files, so a file added to one changes the set too. Callers
+// use it to keep resources that cached declaration bodies omit in the
+// whole-program cache identity.
 pub fn embedded_source_paths(source_file string, vroot string) []string {
 	source := os.read_file(source_file) or { return [] }
 	mut paths := []string{}
-	mut search_from := 0
-	for {
-		marker := source.index_after('$embed_file', search_from) or { break }
-		search_from = marker + '$embed_file'.len
-		edit := cached_embed_file_path_edit(source, marker, vroot, source_file) or { continue }
-		if edit.replacement.len < 3 {
-			continue
+	mut seen := map[string]bool{}
+	for call_name in cached_embed_call_names {
+		mut search_from := 0
+		for {
+			marker := source.index_after('$' + call_name, search_from) or { break }
+			search_from = marker + 1 + call_name.len
+			argument := cached_embed_argument(source, marker, call_name) or { continue }
+			search_from = argument.end
+			if argument.value == '@FILE' {
+				if call_name == 'embed_file' {
+					add_embedded_file(mut paths, mut seen, os.real_path(source_file))
+				}
+				continue
+			}
+			if call_name == 'embed_file' {
+				if resolved := cached_resolve_embedded_source_path(argument.value, vroot, source_file) {
+					add_embedded_file(mut paths, mut seen, resolved)
+				}
+				continue
+			}
+			prefix := util.embed_pattern_prefix(argument.value)
+			root := if prefix.len == 0 {
+				os.real_path(os.dir(source_file))
+			} else {
+				cached_embedded_source_abs(prefix, vroot, source_file)
+			}
+			add_embedded_tree(mut paths, mut seen, root)
 		}
-		escaped_path := edit.replacement[1..edit.replacement.len - 1]
-		path := cached_unescape_v_string(escaped_path)
-		if os.is_file(path) && path !in paths {
-			paths << path
-		}
-		search_from = edit.end
 	}
 	return paths
+}
+
+// add_embedded_dirs adds root and every directory below it, without following links.
+fn add_embedded_dirs(mut dirs []string, mut seen map[string]bool, root string) {
+	for dir in util.embed_walk(root, true).dirs {
+		real := os.real_path(dir)
+		if real !in seen {
+			seen[real] = true
+			dirs << real
+		}
+	}
+}
+
+// embedded_dir_signature signs the entry names of one directory of an embedded
+// tree. Adding, removing or renaming an entry changes it; the files themselves are
+// signed separately, and so is every directory below it.
+pub fn embedded_dir_signature(dir string) string {
+	mut names := os.ls(dir) or { return '' }
+	names.sort()
+	return hash_text('embedded-dir\n' + names.join('\n'))
+}
+
+// dependency_signature is file_signature for a stamp dependency, which can also be
+// a directory of an embedded tree.
+fn dependency_signature(path string) string {
+	if os.is_dir(path) {
+		return embedded_dir_signature(path)
+	}
+	return file_signature(path)
+}
+
+// embedded_source_dir_paths lists every directory below an `$embed_dir` or
+// `$embed_files` root named in one source file. A directory's metadata changes
+// when an entry is added to it, so a file added anywhere in an embedded tree
+// changes at least one signed input even when a cached AST still has the old
+// file list.
+pub fn embedded_source_dir_paths(source_file string, vroot string) []string {
+	source := os.read_file(source_file) or { return [] }
+	mut dirs := []string{}
+	mut seen := map[string]bool{}
+	for call_name in ['embed_dir', 'embed_files'] {
+		mut search_from := 0
+		for {
+			marker := source.index_after('$' + call_name, search_from) or { break }
+			search_from = marker + 1 + call_name.len
+			argument := cached_embed_argument(source, marker, call_name) or { continue }
+			search_from = argument.end
+			prefix := util.embed_pattern_prefix(argument.value)
+			root := if prefix.len == 0 {
+				os.real_path(os.dir(source_file))
+			} else {
+				cached_embedded_source_abs(prefix, vroot, source_file)
+			}
+			add_embedded_dirs(mut dirs, mut seen, root)
+		}
+	}
+	return dirs
 }
 
 fn cached_unescape_v_string(value string) string {
@@ -7357,10 +7753,9 @@ fn cached_v_string_hex_digit(c u8) ?u32 {
 	return none
 }
 
-fn cached_resolve_embedded_source_path(path string, vroot string, source_file string) ?string {
-	if path.len == 0 || source_file.len == 0 {
-		return none
-	}
+// cached_embedded_source_abs resolves the compile time parts of an embed path
+// against the source file, without requiring it to exist.
+fn cached_embedded_source_abs(path string, vroot string, source_file string) string {
 	mut resolved := path
 	if resolved.starts_with('@VEXEROOT') && vroot.len > 0 {
 		resolved = vroot + resolved['@VEXEROOT'.len..]
@@ -7374,6 +7769,14 @@ fn cached_resolve_embedded_source_path(path string, vroot string, source_file st
 	if !os.is_abs_path(resolved) {
 		resolved = os.join_path_single(os.dir(source_file), resolved)
 	}
+	return resolved
+}
+
+fn cached_resolve_embedded_source_path(path string, vroot string, source_file string) ?string {
+	if path.len == 0 || source_file.len == 0 {
+		return none
+	}
+	resolved := cached_embedded_source_abs(path, vroot, source_file)
 	if !os.exists(resolved) {
 		return none
 	}
@@ -9266,4 +9669,26 @@ fn c_string_expr_text(value string) string {
 	if escaped { out.write_string('\\\\') }
 	out.write_u8(`"`)
 	return out.str()
+}
+
+// Conservative lexical detection: false positives merely disable caching.
+// Declaration-only cache headers cannot yet carry inherited contract metadata.
+fn source_contains_spec_contracts(source string) bool {
+	mut offset := 0
+	for offset < source.len {
+		index := source.index_after('spec', offset) or { return false }
+		offset = index + 4
+		if index > 0 && signature_name_char(source[index - 1]) {
+			continue
+		}
+		if offset >= source.len || signature_name_char(source[offset]) {
+			continue
+		}
+		next := skip_signature_space_and_comments(source, offset)
+		if next < source.len && (source[next..].starts_with('fn')
+			|| source[next..].starts_with('interface')) {
+			return true
+		}
+	}
+	return false
 }

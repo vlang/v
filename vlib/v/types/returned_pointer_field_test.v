@@ -5,7 +5,7 @@ import v.parser
 import v.pref
 
 fn test_returning_field_address_keeps_immutable_alias_checks() {
-	path := os.join_path(os.vtmp_dir(), 'v3_field_address_alias_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_field_address_alias_${os.getpid()}.v')
 	os.write_file(path, 'struct Item { mut: value int }
 struct Holder { item Item }
 fn (h &Holder) address() &Item { return &h.item }

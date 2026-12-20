@@ -151,7 +151,7 @@ fn test_interface_init_typ_id_uses_canonical_source_value() {
 }
 
 fn test_incremental_cgen_collects_interface_type_ids() {
-	source_path := os.join_path(os.temp_dir(), 'v3_incremental_cgen_interface_ids.v')
+	source_path := os.join_path(os.temp_dir(), 'v_incremental_cgen_interface_ids.v')
 	os.write_file(source_path, 'module main
 
 interface Speaker {
@@ -203,7 +203,7 @@ fn main() {
 }
 
 fn test_incremental_cgen_populates_shared_parameter_index() {
-	source_path := os.join_path(os.temp_dir(), 'v3_incremental_cgen_shared_params.v')
+	source_path := os.join_path(os.temp_dir(), 'v_incremental_cgen_shared_params.v')
 	os.write_file(source_path, 'module main
 
 struct State {
@@ -254,7 +254,7 @@ fn main() {
 }
 
 fn test_shared_library_exports_its_interface_dispatchers() {
-	source_path := os.join_path(os.temp_dir(), 'v3_shared_interface_exports.v')
+	source_path := os.join_path(os.temp_dir(), 'v_shared_interface_exports.v')
 	os.write_file(source_path, 'module main
 
 interface Speaker {
@@ -981,7 +981,7 @@ fn test_cached_string_literal_table_preserves_explicit_initializers() {
 	g.cache_stable_symbols = true
 	g.intern_string('literal')
 	g.string_literals()
-	assert g.sb.str() == 'static const string _str_0 = {(u8*)"literal", 7, 1};\n\n'
+	assert g.sb.str() == 'static const string _s0 = {(u8*)"literal", 7, 1};\n\n'
 }
 
 // regular_string_literal_table returns a noncached literal table holding `entries`.
@@ -995,7 +995,7 @@ fn test_string_literal_table_uses_declaration_macros_in_regular_and_split_c_outp
 		g.cache_split = split
 		g.intern_string('literal')
 		g.string_literals()
-		assert g.sb.str() == regular_string_literal_table('_SL(_str_0, "literal", 7);\n')
+		assert g.sb.str() == regular_string_literal_table('_SL(_s0, "literal", 7);\n')
 	}
 }
 
@@ -1006,7 +1006,7 @@ fn test_cross_string_literal_declarations_preserve_byte_lengths() {
 		g.set_output_cross_c(true)
 		g.intern_string('a\x00b')
 		g.string_literals()
-		assert g.sb.str() == regular_string_literal_table('_SL(_str_0, "a\\000b", 3);\n')
+		assert g.sb.str() == regular_string_literal_table('_SL(_s0, "a\\000b", 3);\n')
 	}
 }
 
@@ -1028,9 +1028,9 @@ fn test_long_string_literal_table_entries_split_without_changing_bytes() {
 			}
 			joined := output.replace('"\n"', '')
 			if stable {
-				assert joined == 'static const string _str_0 = {(u8*)"${c_escape(value)}", ${value.len}, 1};\n\n'
+				assert joined == 'static const string _s0 = {(u8*)"${c_escape(value)}", ${value.len}, 1};\n\n'
 			} else {
-				assert joined == regular_string_literal_table('_SL(_str_0, "${c_escape(value)}", ${value.len});\n')
+				assert joined == regular_string_literal_table('_SL(_s0, "${c_escape(value)}", ${value.len});\n')
 			}
 		}
 	}
@@ -1053,13 +1053,13 @@ fn C._SL() int
 @[typedef]
 struct C.LiteralMembers {
 mut:
-	_str_0 int
-	_str_1 int
+	_s0 int
+	_s1 int
 }
 fn main() {
-	mut value := C.LiteralMembers{_str_0: 7, _str_1: 11}
-	value._str_0 += 1
-	println("member \${value._str_0}, \${value._str_1}")
+	mut value := C.LiteralMembers{_s0: 7, _s1: 11}
+	value._s0 += 1
+	println("member \${value._s0}, \${value._s1}")
 	result := C._SL()
 	println("binding: \${result}")
 }
@@ -1102,7 +1102,7 @@ fn main() {
 
 fn test_character_interpolation_uses_rune_text() {
 	assert formatted_u8_interp_c_expr('1c') == 'rune__str((u32)(102))'
-	assert formatted_u8_interp_c_expr('3c') == 'v3_string_pad(rune__str((u32)(102)), 3, 0)'
+	assert formatted_u8_interp_c_expr('3c') == 'v_string_pad(rune__str((u32)(102)), 3, 0)'
 }
 
 fn test_character_interpolation_unwraps_integer_alias() {
@@ -1120,10 +1120,10 @@ fn test_character_interpolation_unwraps_integer_alias() {
 }
 
 fn test_width_only_enum_interpolation_uses_enum_text() {
-	assert formatted_enum_interp_c_expr('8') == 'v3_string_pad(Color__autostr(5), 8, 0)'
-	assert formatted_enum_interp_c_expr('-8') == 'v3_string_pad(Color__autostr(5), 8, 1)'
-	assert formatted_enum_interp_c_expr('08') == 'v3_string_zpad(Color__autostr(5), 8)'
-	assert formatted_enum_interp_c_expr('8d') == 'v3_string_pad(i64__str((i64)(5)), 8, 0)'
+	assert formatted_enum_interp_c_expr('8') == 'v_string_pad(Color__autostr(5), 8, 0)'
+	assert formatted_enum_interp_c_expr('-8') == 'v_string_pad(Color__autostr(5), 8, 1)'
+	assert formatted_enum_interp_c_expr('08') == 'v_string_zpad(Color__autostr(5), 8)'
+	assert formatted_enum_interp_c_expr('8d') == 'v_string_pad(i64__str((i64)(5)), 8, 0)'
 }
 
 fn test_ierror_interpolation_uses_dynamic_message_dispatch() {
@@ -1152,7 +1152,7 @@ fn test_ierror_interpolation_uses_dynamic_message_dispatch() {
 
 fn test_lowered_string_join_keeps_source_identifiers_out_of_its_temporary_namespace() {
 	mut a := flat.FlatAst.new()
-	name := '__v3_internal_symbol_join_0'
+	name := '__internal_symbol_join_0'
 	part := a.add_node(flat.Node{
 		kind:  .ident
 		value: name
@@ -1167,7 +1167,7 @@ fn test_lowered_string_join_keeps_source_identifiers_out_of_its_temporary_namesp
 	g.tc = &tc
 	g.gen_string_interp(flat.Node{
 		kind:           .string_interp
-		value:          '__v3_string_join'
+		value:          '__v_string_join'
 		typ:            flat.source_type_string
 		children_count: 2
 	})

@@ -460,7 +460,7 @@ fn test_headerless_signal_runtime_does_not_require_libc_signal_set_typedef() ! {
 	// Supply the other native declarations, but make sigset_t unavailable as in
 	// the OpenBSD bootstrap. The generated runtime must own its opaque storage.
 	prefix := '#include <errno.h>\n#include <fcntl.h>\n#include <signal.h>\n#include <sys/types.h>\n#include <sys/wait.h>\n#include <unistd.h>\ntypedef int i32;\ntypedef sigset_t native_signal_set;\n#define sigset_t unavailable_signal_set_typedef\n'
-	body := '\n_Static_assert(sizeof(v3_run_signal_set) >= sizeof(native_signal_set), "signal set storage");\n_Static_assert(_Alignof(v3_run_signal_set) >= _Alignof(native_signal_set), "signal set alignment");\nint main(void) { return v3_run_signals_begin() || v3_run_signals_finish(); }\n'
+	body := '\n_Static_assert(sizeof(v_run_signal_set) >= sizeof(native_signal_set), "signal set storage");\n_Static_assert(_Alignof(v_run_signal_set) >= _Alignof(native_signal_set), "signal set alignment");\nint main(void) { return v_run_signals_begin() || v_run_signals_finish(); }\n'
 	os.write_file(source, prefix + g.sb.str() + body)!
 	compiled := cmdexec.run(cc, ['-std=gnu11', '-Werror=implicit-function-declaration', '-o', binary,
 		source])
@@ -585,7 +585,7 @@ fn test_portable_native_helpers_precede_gc_runtime_redirects() {
 	assert code.count('#include <gc.h>') == 1
 	assert code.contains('static int v_runtime_free_memory_darwin(')
 	assert code.contains('V_SYNC_THREAD_SCOPE int v_sync_thread_create_detached_with_stack(')
-	assert g.inlined_c_declared_fns['v3_modulecache_file_metadata']
+	assert g.inlined_c_declared_fns['v_modulecache_file_metadata']
 	assert g.inlined_c_declared_fns['v_os_exec_capture_start']
 }
 
@@ -601,7 +601,7 @@ fn test_portable_peak_rss_helper_returns_the_type_of_its_generated_prototype() !
 	g.portable_native_runtime_helpers()
 	code := g.sb.str()
 	result_type := code.index('#define V_PEAK_RSS_INT i64') or { -1 }
-	definition := code.index('V_PEAK_RSS_SCOPE V_PEAK_RSS_INT v3_bench_peak_rss_kb(void)') or { -1 }
+	definition := code.index('V_PEAK_RSS_SCOPE V_PEAK_RSS_INT v_bench_peak_rss_kb(void)') or { -1 }
 	assert result_type >= 0 && definition > result_type
 	// `i64` is `int64_t` in portable C: `long` on Linux and Android, `long long` on
 	// macOS. A C compiler takes the two for different types whatever their sizes, so
@@ -613,7 +613,7 @@ fn test_portable_peak_rss_helper_returns_the_type_of_its_generated_prototype() !
 	mut sources := []string{cap: 2}
 	for index, spelling in ['long', 'long long'] {
 		source := os.join_path(root, 'peak_rss_${index}.c')
-		os.write_file(source, 'typedef ${spelling} i64;\n#define V_PEAK_RSS_INT i64\n${header}i64 v3_bench_peak_rss_kb(void);\nint main(void) { return v3_bench_peak_rss_kb() < 0; }\n')!
+		os.write_file(source, 'typedef ${spelling} i64;\n#define V_PEAK_RSS_INT i64\n${header}i64 v_bench_peak_rss_kb(void);\nint main(void) { return v_bench_peak_rss_kb() < 0; }\n')!
 		sources << source
 	}
 	checked := cmdexec.run(cc, ['-std=gnu11', '-fsyntax-only', ...sources])
@@ -854,7 +854,7 @@ fn test_project_flag_inventory_excludes_vlib_and_keeps_vlib_entry_files() {
 }
 
 fn generate_import_cache_reuse_source(mut g FlatGen) string {
-	source_path := os.join_path(os.temp_dir(), 'v3_import_cache_reuse_${os.getpid()}.v')
+	source_path := os.join_path(os.temp_dir(), 'v_import_cache_reuse_${os.getpid()}.v')
 	os.write_file(source_path, 'fn main() {
 	println(1)
 }
@@ -1204,7 +1204,7 @@ fn check_codegen_with_empty_pool(source string, serial CgenModeOutput) {
 	assert default_mode.code.contains('source_label = (string){(u8*)"constant literal", 16, 1};')
 	field_literal_id := default_mode.literals.index('field default literal')
 	assert field_literal_id >= 0
-	assert default_mode.code.contains('.label = _str_${field_literal_id}')
+	assert default_mode.code.contains('.label = _s${field_literal_id}')
 	assert default_mode.literals.contains('field default literal')
 	assert default_mode.literals.contains('body literal 129')
 	assert default_mode.code.contains(' fixed_row(')
@@ -1217,7 +1217,7 @@ fn check_codegen_with_empty_pool(source string, serial CgenModeOutput) {
 		body := default_mode.code.all_after_last(header).all_before('\n}')
 		literal_id := default_mode.literals.index('body literal ${i}')
 		assert literal_id >= 0
-		assert body.contains('return _str_${literal_id};'), body
+		assert body.contains('return _s${literal_id};'), body
 	}
 }
 

@@ -21,6 +21,7 @@ fn C.v_test_arm64_helper() int
 
 fn main() {
 	assert int(C.SIGSTOP) == 19
+	assert int(C.BRKINT) == 2
 	assert int(C.WNOHANG) == 1
 	assert voidptr(C.SIG_ERR) == voidptr(-1)
 	assert u64(C.TIOCGWINSZ) == 0x5413
@@ -71,7 +72,7 @@ fn test_arm64_reports_unresolved_c_constants() {
 		os.write_file(source, 'fn unused() { println(int(C.UNUSED_MACRO)) }
 fn C.getpid() int
 fn main() {
-    println([int(C.F_SETFD), int(C.FD_CLOEXEC), int(C.SIGKILL), int(C.SIGTERM)])
+    println([int(C.F_SETFD), int(C.FD_CLOEXEC), int(C.SIGKILL), int(C.SIGTERM), int(C.SIGSTOP), int(C.BRKINT)])
     assert C.getpid() > 0
 }
 ')!
@@ -79,7 +80,7 @@ fn main() {
 		assert compiled.exit_code == 0, compiled.output
 		run := cmdexec.run(output, []string{})
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '[2, 1, 9, 15]', run.output
+		assert run.output.trim_space() == '[2, 1, 9, 15, 17, 2]', run.output
 	}
 }
 
@@ -194,8 +195,8 @@ fn v_sync(settings Settings) int { return settings.value + 3 }
 fn v_syncfs(fd int) int { return fd + 4 }
 fn main__sync(settings Settings) int { return settings.value + 5 }
 fn main__syncfs(fd int) int { return fd + 6 }
-fn __v3_internal_symbol_libc_sync(settings Settings) int { return settings.value + 7 }
-fn __v3_internal_symbol_libc_syncfs(fd int) int { return fd + 8 }
+fn __internal_symbol_libc_sync(settings Settings) int { return settings.value + 7 }
+fn __internal_symbol_libc_syncfs(fd int) int { return fd + 8 }
 
 fn invoke_sync(callback fn (Settings) int, settings Settings) int {
  return callback(settings)
@@ -213,16 +214,16 @@ fn main() {
  assert v_syncfs(40) == 44
  assert main__sync(settings) == 45
  assert main__syncfs(40) == 46
- assert __v3_internal_symbol_libc_sync(settings) == 47
- assert __v3_internal_symbol_libc_syncfs(40) == 48
+ assert __internal_symbol_libc_sync(settings) == 47
+ assert __internal_symbol_libc_syncfs(40) == 48
  assert invoke_sync(sync, settings) == 41
  assert invoke_syncfs(syncfs, 40) == 42
  assert invoke_sync(v_sync, settings) == 43
  assert invoke_syncfs(v_syncfs, 40) == 44
  assert invoke_sync(main__sync, settings) == 45
  assert invoke_syncfs(main__syncfs, 40) == 46
- assert invoke_sync(__v3_internal_symbol_libc_sync, settings) == 47
- assert invoke_syncfs(__v3_internal_symbol_libc_syncfs, 40) == 48
+ assert invoke_sync(__internal_symbol_libc_sync, settings) == 47
+ assert invoke_syncfs(__internal_symbol_libc_syncfs, 40) == 48
  assert probe.invalid_fd_result() == -1
  println("sync symbols OK")
 }
@@ -237,10 +238,10 @@ fn main() {
 	assert feature_macro >= 0 && first_include > feature_macro
 	assert code.contains('main__sync(')
 	assert code.contains('main__syncfs(')
-	assert code.contains(' __v3_internal_symbol_libc_sync(')
-	assert code.contains(' __v3_internal_symbol_libc_syncfs(')
-	assert code.contains(' __v3_internal_symbol_source___v3_internal_symbol_libc_sync(')
-	assert code.contains(' __v3_internal_symbol_source___v3_internal_symbol_libc_syncfs(')
+	assert code.contains(' __internal_symbol_libc_sync(')
+	assert code.contains(' __internal_symbol_libc_syncfs(')
+	assert code.contains(' __internal_symbol_source___internal_symbol_libc_sync(')
+	assert code.contains(' __internal_symbol_source___internal_symbol_libc_syncfs(')
 	assert code.contains('v_sync(')
 	assert code.contains('v_syncfs(')
 	assert code.contains('return syncfs(-1);')
@@ -265,7 +266,7 @@ fn main() {
 	explicit_code := os.read_file(c_source)!
 	assert explicit_code.contains('= sync;')
 	assert explicit_code.contains('main__sync(')
-	assert explicit_code.contains(' __v3_internal_symbol_libc_sync(')
+	assert explicit_code.contains(' __internal_symbol_libc_sync(')
 }
 
 const workers_prototypes_vexe = @VEXE
@@ -285,7 +286,7 @@ fn main() {
 // the program otherwise, and the compiler is such a program. On Linux the file
 // that declares them includes a system header too, for `prctl`.
 fn test_a_program_that_imports_v_workers_declares_the_functions_of_its_thread_helper() {
-	root := os.join_path(os.vtmp_dir(), 'v3_workers_prototypes_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_workers_prototypes_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -299,7 +300,7 @@ fn test_a_program_that_imports_v_workers_declares_the_functions_of_its_thread_he
 	generated := os.exec([workers_prototypes_vexe, '-nocache', '-os', 'linux', '-o', c_file, main_file])
 	assert generated.exit_code == 0, generated.output
 	lines := os.read_lines(c_file)!
-	for name in ['v3_pthread_zero', 'v3_pthread_create', 'v3_pthread_is_current'] {
+	for name in ['v_pthread_zero', 'v_pthread_create_with_stack', 'v_pthread_is_current'] {
 		mentions := lines.filter(it.contains('${name}('))
 		assert mentions.len > 1, name
 		// The first line that names it is its declaration, not a call.

@@ -21,6 +21,18 @@ fn test_generic_method_receiver_index_separates_modules_and_preserves_order() {
 	assert beta.map(it.key) == ['beta.Box.first']
 }
 
+fn test_generic_operator_specializations_keep_only_module_qualified_c_names() {
+	// As a standalone C name, clock would be escaped to v_clock.
+	for mod in ['pkg.boxes', 'clock'] {
+		for op in ['[]', '[]=', '+'] {
+			bare := 'Box[int].${op}'
+			qualified := '${mod}.${bare}'
+			assert !specialization_name_is_bare_module_spelling(mod, c_name(qualified), qualified)
+			assert specialization_name_is_bare_module_spelling(mod, c_name(bare), qualified)
+		}
+	}
+}
+
 fn test_generic_declaration_index_preserves_appended_templates_and_erasure() {
 	path := os.join_path(os.vtmp_dir(), 'generic_decl_index_${os.getpid()}.v')
 	os.write_file(path, 'module source\nstruct Box[T] { value T }\ntype Choice[T] = T | string\n')!
@@ -587,6 +599,28 @@ fn test_lock_colliding_main_generic_type_text_locks_args_behind_qualified_base()
 	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('AliasContext'), 'callee')) == 'main.AliasContext'
 }
 
+fn test_lock_colliding_main_generic_type_text_locks_one_letter_types_only_on_a_declared_param() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.structs[flat.source_type_id('P')] = StructInfo{}
+	t.structs[flat.source_type_id('T')] = StructInfo{}
+	t.structs[flat.source_type_id('K')] = StructInfo{}
+	tc.fn_generic_params['callee.sample'] = types.generic_param_ids(['T'])
+	tc.struct_generic_params[flat.source_type_id('callee.Box')] = types.generic_param_ids(['K'])
+	tc.fn_generic_params['other.pick'] = types.generic_param_ids(['P'])
+
+	// `callee` declares no parameter `P`, so main's `P` keeps its bare spelling.
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('P'), 'callee')) == 'P'
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('callee.Gen[P]'), 'callee')) == 'callee.Gen[P]'
+	// A function or struct parameter of the same name in `callee` locks it.
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('T'), 'callee')) == 'main.T'
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('K'), 'callee')) == 'main.K'
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('callee.Gen[T]'), 'callee')) == 'callee.Gen[main.T]'
+	// Only the specialization's own module counts.
+	assert flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id('P'), 'other')) == 'main.P'
+}
+
 fn test_lock_colliding_main_generic_type_text_locks_program_aliases() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
@@ -924,7 +958,7 @@ fn test_free_generic_map_suffix_preserves_qualified_value_type() {
 // stopped with `unknown type name 'main__Context'` (RuoQi's veb middleware). A
 // spelling that carries its own module, or that is only a builtin, stays valid.
 fn test_contextless_generic_struct_spec_spelling_is_skipped() {
-	ctx_file := os.join_path(os.temp_dir(), 'v3_ctx', 'main.v')
+	ctx_file := os.join_path(os.temp_dir(), 'v_ctx', 'main.v')
 	mut a := flat.FlatAst.new()
 	a.add_node(flat.Node{
 		kind:  .file

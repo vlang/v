@@ -51,7 +51,7 @@ fn test_nofloat_integer_map_formatting_does_not_require_sse() {
 		return
 	}
 	os.find_abs_path_of_executable('gcc') or { return }
-	root := os.join_path(os.temp_dir(), 'v3_nofloat_map_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_nofloat_map_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	input := os.join_path(root, 'main.v')
@@ -66,8 +66,8 @@ fn test_nofloat_integer_map_formatting_does_not_require_sse() {
 	assert run.output.trim_space() == "{'count': 1}", run.output
 }
 
-fn test_v3_preserves_vinix_style_selectors_and_linker_symbol_casts() {
-	root := os.join_path(os.temp_dir(), 'v3_vinix_selectors_${os.getpid()}')
+fn test_v_preserves_vinix_style_selectors_and_linker_symbol_casts() {
+	root := os.join_path(os.temp_dir(), 'v_vinix_selectors_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -89,8 +89,8 @@ fn test_v3_preserves_vinix_style_selectors_and_linker_symbol_casts() {
 	assert !code.contains('device__Device__initialise'), code
 }
 
-fn test_v3_preserves_vinix_kernel_codegen_edges() {
-	root := os.join_path(os.temp_dir(), 'v3_vinix_codegen_edges_${os.getpid()}')
+fn test_v_preserves_vinix_kernel_codegen_edges() {
+	root := os.join_path(os.temp_dir(), 'v_vinix_codegen_edges_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {

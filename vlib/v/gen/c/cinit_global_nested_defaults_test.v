@@ -8,7 +8,7 @@ import v.transform
 import v.types
 
 fn generate_cinit_global_source(name string, source string) string {
-	source_path := os.join_path(os.vtmp_dir(), 'v3_cinit_global_${name}_${os.getpid()}.v')
+	source_path := os.join_path(os.vtmp_dir(), 'v_cinit_global_${name}_${os.getpid()}.v')
 	os.write_file(source_path, source) or { panic(err) }
 	defer {
 		os.rm(source_path) or {}
@@ -62,6 +62,7 @@ fn main() {
 	assert lines.len == 1, code
 	init := lines[0].all_after(' heap = ')
 	assert init.contains('.slots = {{'), init
-	// Only the outermost literal, which C accepts there, keeps its type.
-	assert init.count('){') == 1, init
+	// The direct initializer of the global is a plain brace list too.
+	assert init.starts_with('{.first = '), init
+	assert init.count('){') == 0, init
 }

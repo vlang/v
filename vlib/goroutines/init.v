@@ -57,8 +57,9 @@ fn init() {
 	}
 	m0.curg = main_g
 	main_g.m = m0
-	// The main goroutine blocks on this semaphore instead of switching to m0.g0, so the
-	// main thread never switches contexts (and is not converted to a fiber on Windows).
+	// The main goroutine blocks on this semaphore instead of switching to m0.g0.
+	// (-use-coroutines converts the main thread to a fiber on Windows for its local
+	// scheduler, but main_g still parks on the semaphore rather than on m0.g0.)
 	gsched.main_g = main_g
 	gsched.main_park.init(0)
 
@@ -109,7 +110,7 @@ pub fn shutdown() {
 	// Wake all idle M's so they can exit
 	gsched.mu.acquire()
 	mut mp := gsched.midle
-	for mp != unsafe { nil } {
+	for mp != nil {
 		mp.park.post()
 		mp = mp.sched_link
 	}

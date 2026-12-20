@@ -17,13 +17,15 @@ When compiling packages, V ignores files that end in '_test.v'.
 
 `v` compiles with the current compiler in `vlib/v`.
 
-When the C compiler reports an error and the build fails, V sends the primary
-C diagnostic and compiler and target metadata to https://bugs.vlang.io.
+When the C compiler reports an error and the build fails, V reports the failure
+locally and sends nothing by default. To opt in to sending the primary C
+diagnostic and compiler and target metadata, set V_C_ERROR_BUG_REPORT_URL to a
+report endpoint (for example https://bugs.vlang.io/bug-report).
 Linker reports retain a missing symbol or library diagnostic when available,
 without its source or object paths. An exit-status summary alone is not reported.
-Set V_C_ERROR_BUG_REPORT_DISABLED=1 to disable reporting or set
-V_C_ERROR_BUG_REPORT_URL to use a different receiver. Test compilations and
-GitHub Actions skip reports to the default receiver.
+V_C_ERROR_BUG_REPORT_DISABLED=1 disables sending even when a URL is set.
+Test compilations and GitHub Actions skip reports to
+https://bugs.vlang.io/bug-report even when it is set explicitly.
 Test runs also set V_C_ERROR_BUG_REPORT_DISABLED=1 for their child processes.
 A reporting test can clear this variable and set V_C_ERROR_BUG_REPORT_URL to
 an explicit local receiver to exercise report delivery.
@@ -34,6 +36,9 @@ See `v help vsh` for what script mode changes.
 
 When compiling a single main package, V writes the resulting executable to an output file
 named after the build target. ('v abc.v' and 'v abc/' both write either 'abc' or 'abc.exe')
+When building a directory, V checks whether the default executable path is a directory.
+If so, V adds '.out' before any Windows executable suffix until the path is available.
+For example, if 'abc/abc/' exists, 'v abc/' writes 'abc/abc.out' on Linux.
 The '.exe' suffix is added automatically, when writing a Windows executable.
 By default, the executable is stored in the same directory as the compiled source code.
 
@@ -198,6 +203,13 @@ NB: the build flags are shared with the run command too:
     extensively (like `math.big`), without constantly edititing their source code to remove/add
     the tag. Note: this option overrides -no-bounds-checking .
 
+  -checked-unsafe
+    Keeps runtime bounds checks for array, fixed array and string indexing inside `unsafe`
+    blocks and `@[direct_array_access]` functions, and enables checked manual memory
+    management: with `-gc none`, allocations are tracked, so double frees, invalid frees and
+    use-after-free accesses panic instead of corrupting memory. Intended for tests, fuzzing
+    and hardening builds. Note: this option overrides -no-bounds-checking .
+
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.
     `mut`/`shared`/`atomic` in function and method signatures remain unchanged.
@@ -276,6 +288,12 @@ NB: the build flags are shared with the run command too:
   -no-parallel
     Do not run the compiler in parallel (currently only the cgen stage has parallelization).
 
+  -partial-eval
+    Run the experimental flat-AST partial evaluator before transform lowers structured
+    control flow: constant declarations and parameterless functions returning constants are
+    folded, and `if` branches with a known condition are pruned. Off by default. Use `-v` to
+    see how many branches were pruned.
+
   -profile-no-inline
     Skip [inline] functions when profiling.
 
@@ -346,6 +364,8 @@ NB: the build flags are shared with the run command too:
     It checks every function. A build leaves out the bodies of the standard library functions
     that the program cannot reach, as it does not compile them either; the environment
     variable V_CHECK_LIBRARY_BODIES=all makes a build check them too.
+    An identifier in another module with the same name as a private constant does
+    not count as a use of that constant when checking for unused declarations.
 
   -check-syntax
     Only scan and parse the files, but then stop. Useful for very quick syntax checks.

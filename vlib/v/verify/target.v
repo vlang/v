@@ -15,7 +15,9 @@ fn (mut g Generator) size_or_value(id flat.NodeId, mut state State) !Value {
 	if node.children_count != 0 || name in state.bindings {
 		return g.failure(node, 'sizeof requires a builtin scalar type')
 	}
-	typ := g.scalar(node, name)!
+	// The size of a struct or other type is not modeled, but it fits in the
+	// `u32` that V gives it.
+	typ := g.scalar(node, name) or { return g.fresh_scalar(g.source_text(node), .unsigned) }
 	if typ != .boolean && !typ.is_integer() {
 		return g.failure(node, 'unsupported sizeof operand')
 	}

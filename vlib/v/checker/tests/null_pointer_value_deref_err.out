@@ -1,0 +1,13 @@
+vlib/v/checker/tests/null_pointer_value_deref_err.vv:6:17: error: cannot deference a `nil` pointer
+    4 | 
+    5 | fn main() {
+    6 |     _ := unsafe { *(unsafe { nil }) }
+      |                    ~~~~~~~~~~~~~~~~
+    7 |     _ := unsafe { *&Node(0) }
+    8 | }
+vlib/v/checker/tests/null_pointer_value_deref_err.vv:7:17: error: cannot deference a `nil` pointer
+    5 | fn main() {
+    6 |     _ := unsafe { *(unsafe { nil }) }
+    7 |     _ := unsafe { *&Node(0) }
+      |                    ~~~~~
+    8 | }

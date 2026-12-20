@@ -135,6 +135,21 @@ fn merge_blocks(mut m ssa.Module) {
 					}
 				}
 
+				// Keep the CFG current for later merges in this sweep. A chain
+				// A <- B <- C merges C into B first; merging B into A must then
+				// retarget the phis of C's successors, not of B's old target.
+				succs := m.blocks[target_id].succs.clone()
+				for succ_id in succs {
+					if succ_id < 0 || succ_id >= m.blocks.len {
+						continue
+					}
+					for pi, pred in m.blocks[succ_id].preds {
+						if pred == target_id {
+							m.blocks[succ_id].preds[pi] = blk_id
+						}
+					}
+				}
+				m.blocks[blk_id].succs = succs
 				merged[target_id] = true
 				changed = true
 			}

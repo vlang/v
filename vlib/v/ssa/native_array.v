@@ -24,7 +24,7 @@ fn (mut b Builder) register_native_array_growth() {
 	// Match ArrayDataHeader's 16-byte reservation and the builtin data alignment.
 	allocation_size := b.block_instr2(.add, entry, b.i64_type, size,
 		b.m.get_or_add_const(b.i64_type, '31'))
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.fn_ids['malloc'])
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	raw := b.block_instr2(.call, entry, ptr_i8, malloc_ref, allocation_size)
 	raw_integer := b.block_instr1(.bitcast, entry, b.u64_type, raw)
 	biased := b.block_instr2(.add, entry, b.u64_type, raw_integer,

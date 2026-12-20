@@ -14,11 +14,14 @@ import inside one is safe.
 | --- | --- |
 | `$if` | choose code at compile time |
 | `$for` | unroll a loop at compile time |
+| `$name(args)` | call a V function at compile time |
 | `$comptime(expression)` | execute V code at compile time |
 | `$compile_error` | stop the build with a message |
 | `$compile_warn` | report without stopping |
 | `$embed_file` | inline a file's bytes or text |
+| `$embed_dir`, `$embed_files` | inline a directory or glob as an `EmbeddedFS` |
 | `$tmpl` | render a template |
+| `$html` | render an escaped HTML template |
 | `$env` | read an environment variable |
 | `$d` | read a `-d name=value` define |
 | `$res` | embed an Android resource |
@@ -27,10 +30,11 @@ import inside one is safe.
 
 ## Execute ordinary V functions
 
-Use `$comptime(expression)` when a result must be computed during compilation. The regular compiler
-evaluates it without an additional flag. Runtime locals are not inputs to the evaluator. Put loops
-and mutation inside the evaluated function and pass constants. Compilation fails when evaluation
-fails; there is no runtime fallback.
+Prefix a call with `$` when its result must be computed during compilation: `$sum_to(10)` is the
+same as `$comptime(sum_to(10))`. Use `$comptime(expression)` for any other expression. The regular
+compiler evaluates both without an additional flag. Use `$comptime { ... }` for multiple steps.
+The last expression gives the block its value. Runtime locals are unavailable during evaluation.
+Compilation fails if evaluation fails.
 
 ```v
 fn sum_to(n int) int {
@@ -41,31 +45,70 @@ fn sum_to(n int) int {
 	return total
 }
 
-const total = $comptime(sum_to(10))
+const total = $sum_to(10)
 
 fn main() {
-	assert total == 55
+	text := $comptime {
+		n := total
+		n.str()
+	}
+	assert text == '55'
 }
 ```
 
 `meta_reference_test.v` checks this example using the regular compiler. See
 [`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
 
-To select a type for a declaration, mark the function `@[comptime]` and return `type`.
+To select a type for a declaration, declare the function with `comptime fn` and return `type`.
 
 ```v
-@[comptime]
-fn word(bits int) type {
+comptime fn word(bits int) type {
 	if bits == 32 {
 		return u32
 	}
 	return u64
 }
 
-type Word = $comptime(word(32))
+type Word = $word(32)
 
 fn main() {
 	assert sizeof(Word) == 4
+}
+```
+
+For a fixed layout, return an anonymous struct directly. When exporting a type from a public
+function, place the fields that callers can access under `pub:`. A generic function can use
+its type parameters in the fields. Each call substitutes the supplied types into the layout.
+
+For a computed layout, start with `mut s := $struct()` and call `s.add_field(name, type)`
+in an ordinary `for` loop. Names must be unique V field identifiers. Fields keep their
+insertion order.
+
+```v
+pub comptime fn point_type[T]() type {
+	return struct {
+	pub:
+		x T
+	}
+}
+
+comptime fn columns(n int) type {
+	mut s := $struct()
+	for i in 0 .. n {
+		s.add_field('col_${i}', int)
+	}
+	return s
+}
+
+type Point = $point_type[int]()
+type SmallPoint = $point_type[u16]()
+type Row = $columns(2)
+
+fn main() {
+	assert sizeof(SmallPoint) == 2
+	p := Point{ x: 20 }
+	row := Row{ col_0: p.x, col_1: 22 }
+	assert row.col_0 + row.col_1 == 42
 }
 ```
 
@@ -85,6 +128,24 @@ these option errors.
 
 During compile-time evaluation, converting a type alias that implements `IError` to an interface
 produces a compilation error. `meta_reference_test.v` checks this for an alias of a struct.
+
+Compile-time evaluation can follow an enum initializer to an implicitly numbered member
+of an enum declared later.
+
+```v
+enum Early {
+	value = int(Later.next)
+}
+
+enum Later {
+	first = 40
+	next
+}
+
+fn main() {
+	assert $comptime(int(Early.value)) == 41
+}
+```
 
 ## Built-in `$if` conditions
 
@@ -175,6 +236,49 @@ For reflection over types at runtime there is none — that is what `$for` is fo
 See `v-memory` for the `unsafe` escape hatch when you genuinely need a type
 parameter.
 
+Inside a field loop, use `field.attributes` for typed metadata. The legacy `field.attrs`
+string array is deprecated. Narrow each attribute with `$if attr is Schema` before reading
+schema fields or calling schema methods. Omitted arguments use the schema's defaults.
+In this example, only the field with `@[Enabled]` instantiates `run_item`.
+
+```v
+@[attribute]
+struct Enabled {
+	label string = 'item'
+}
+
+fn (e Enabled) matches(name string) bool {
+	return e.label == name
+}
+
+struct Item {}
+
+fn (i Item) run() int {
+	return 7
+}
+
+struct Config {
+	ignored int
+	item    Item @[Enabled]
+}
+
+fn run_item[T](item T) int {
+	return item.run()
+}
+
+fn main() {
+	config := Config{}
+	$for field in Config.fields {
+		$for attr in field.attributes {
+			$if attr is Enabled {
+				assert attr.matches(field.name)
+				assert run_item(config.$(field.name)) == 7
+			}
+		}
+	}
+}
+```
+
 ## $embed_file
 
 `$embed_file` returns an `EmbedFileData`, not a string: call `.to_string()` or
@@ -190,6 +294,12 @@ fn main() {
 	println(help.to_string())
 }
 ```
+
+`$embed_dir('assets')` and `$embed_files('assets/**/*.png')` return an
+`EmbeddedFS`, a read-only filesystem that implements the `io.fs` interfaces.
+Names starting with `.` or `_` are skipped unless `all` is passed, and `-prod`
+carries the bytes just like `$embed_file`. The file list is fixed at build time;
+in a development build the contents are still read from disk.
 
 ## Verification
 

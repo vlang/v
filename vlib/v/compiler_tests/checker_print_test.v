@@ -6,7 +6,7 @@ import v.types
 
 // check_print_sources validates check print sources state for v3 tests.
 fn check_print_sources(name string, files map[string]string) []types.TypeError {
-	root := os.join_path(os.vtmp_dir(), 'v3_checker_print_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_checker_print_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -101,12 +101,12 @@ pub fn println(s string) {}
 
 // test_eprint_bool_compile_uses_stringification validates this v3 regression case.
 fn test_eprint_bool_compile_uses_stringification() {
-	root := os.join_path(os.vtmp_dir(), 'v3_checker_print_eprint_bool_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_checker_print_eprint_bool_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	src := os.join_path(root, 'v3_checker_print_eprint_bool.v')
+	src := os.join_path(root, 'v_checker_print_eprint_bool.v')
 	bin := os.join_path(root, 'app')
 	os.write_file(src, '
 fn main() {
