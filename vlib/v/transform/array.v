@@ -3748,7 +3748,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 	mut loop_body := []NodeId{}
 	loop_body << elem_decl
 	loop_body << mapped_pending
-	value_name := t.new_temp('map_val')
+	value_name := t.new_temp(map_val_temp_prefix)
 	loop_body << t.make_decl_assign_typed(value_name, mapped_expr, result_elem_type)
 	mut pushed_name := value_name
 	if mapped_result_needs_clone {

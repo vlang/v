@@ -15302,7 +15302,7 @@ pub fn (mut t Transformer) transform_lvalue(id NodeId) NodeId {
 					// The slot lookup runs when the write is evaluated. Evaluate `k2`
 					// first, since it can grow or delete from the outer map.
 					t.stable_transformed_expr_for_reuse(child, t.node_type(t.child(node, i)),
-						'map_key')
+						map_key_temp_prefix)
 				} else {
 					child
 				}
@@ -26806,7 +26806,7 @@ fn (mut t Transformer) transform_map_index_address_or_expr(node Node, expr_id No
 		return none
 	}
 	map_expr := t.stable_expr_for_reuse(info.base_id)
-	key_name := t.new_temp('map_key')
+	key_name := t.new_temp(map_key_temp_prefix)
 	outer_pending := t.take_pending()
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut prelude := []NodeId{}
@@ -26825,7 +26825,7 @@ fn (mut t Transformer) transform_map_index_address_or_expr(node Node, expr_id No
 	}
 	// Keep the map slot's address: lowering the index as a value first would
 	// return a pointer to a copy, and transforming it twice loses its temporaries.
-	ptr_name := t.new_temp('map_ptr')
+	ptr_name := t.new_temp(map_ptr_temp_prefix)
 	value_name := t.new_temp('map_addr')
 	prelude << t.make_decl_assign_typed(ptr_name, ptr, flat.source_type_voidptr)
 	if !isnil(t.tc) && t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
@@ -27206,7 +27206,7 @@ fn (mut t Transformer) transform_prefix_expr(id NodeId, node Node) NodeId {
 			&& t.or_body_is_nil(t.child(child, 1)) {
 			if info := t.map_index_info(t.first_child(child)) {
 				map_expr := t.stable_expr_for_reuse(info.base_id)
-				key_name := t.new_temp('map_key')
+				key_name := t.new_temp(map_key_temp_prefix)
 				t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(info.key_id, info.key_type), info.key_storage_type)
 				ptr := t.make_map_get_check_expr(map_expr, info.base_type, key_name)
 				return t.make_cast(pointer_to(info.value_type), ptr, pointer_to(info.value_type))

@@ -630,8 +630,8 @@ fn (mut t Transformer) transform_else_if_expr(else_id NodeId, else_node Node) No
 fn (mut t Transformer) expand_map_index_if_guard(node Node, lhs_name string, info MapIndexInfo, tail GuardReturnTail) ?[]NodeId {
 	outer_pending := t.take_pending()
 	map_expr := t.stable_expr_for_reuse(info.base_id)
-	key_name := t.new_temp('map_key')
-	ptr_name := t.new_temp('map_ptr')
+	key_name := t.new_temp(map_key_temp_prefix)
+	ptr_name := t.new_temp(map_ptr_temp_prefix)
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
@@ -1933,8 +1933,8 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 fn (mut t Transformer) build_map_index_if_value_guard_chain(if_node Node, lhs_name string, info MapIndexInfo, target_name string, target_type_id u32) []NodeId {
 	outer_pending := t.take_pending()
 	map_expr := t.stable_expr_for_reuse(info.base_id)
-	key_name := t.new_temp('map_key')
-	ptr_name := t.new_temp('map_ptr')
+	key_name := t.new_temp(map_key_temp_prefix)
+	ptr_name := t.new_temp(map_ptr_temp_prefix)
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut result := []NodeId{}
 	t.drain_pending(mut result)

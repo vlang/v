@@ -12328,7 +12328,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 		key_id := t.child(node, 1)
 		cleanup_key := !isnil(t.tc) && t.map_key_expr_creates_owned_value(key_id, key_type_source_id_8)
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(key_type_source_id_8))
-		key_name := t.new_temp('map_key')
+		key_name := t.new_temp(map_key_temp_prefix)
 		key_storage_type := t.map_key_storage_type(key_type_source_id_8)
 
 		t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id, key_type_source_id_8), key_storage_type)
@@ -12361,7 +12361,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 		t.mark_fn_used('map__try_put')
 		key_id := t.child(node, 1)
 		value_id := t.child(node, 2)
-		key_name := t.new_temp('map_key')
+		key_name := t.new_temp(map_key_temp_prefix)
 		value_name := t.new_temp('map_value')
 		t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id,
 			key_type_source_id), t.map_key_storage_type(key_type_source_id))

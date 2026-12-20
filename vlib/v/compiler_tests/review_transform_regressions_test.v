@@ -4616,7 +4616,7 @@ fn main() {
 	println(int_str(total))
 }
 '
-			cleanup_target: '__map_val_'
+			cleanup_target: '__Mv_'
 		},
 		LocalCallbackFixture{
 			name:            'local_computed_key_callback_map_hot_loop'
@@ -4638,7 +4638,7 @@ fn main() {
 	println(int_str(total))
 }
 '
-			cleanup_target:  '__map_val_'
+			cleanup_target:  '__Mv_'
 			checks_receiver: true
 		},
 		LocalCallbackFixture{
@@ -4666,7 +4666,7 @@ fn main() {
 	println(int_str(total))
 }
 '
-			cleanup_target: '__map_val_'
+			cleanup_target: '__Mv_'
 		},
 		LocalCallbackFixture{
 			name:                'overwritten_callback_map_entries_hot_loop'
@@ -4694,7 +4694,7 @@ fn main() {
 	println(int_str(total))
 }
 '
-			cleanup_target:      '__map_val_'
+			cleanup_target:      '__Mv_'
 			exact_cleanup_count: 2
 		},
 		LocalCallbackFixture{
