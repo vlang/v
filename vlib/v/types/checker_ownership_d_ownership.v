@@ -16678,8 +16678,8 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 			continue
 		}
 		if expected !is Void && expected !is Pointer
-			&& !tc.ownership_deref_arg_borrows(arg_id, call_name, target_param_idx,
-				target_suffix, expected)
+			&& !tc.ownership_deref_arg_borrows(info, arg_id, call_name, target_param_idx,
+				type_param_idx, target_suffix, expected)
 			&& tc.ownership_borrowed_projection_action(arg_id, arg_id) != .not_borrowed {
 			continue
 		}
@@ -16887,16 +16887,58 @@ fn (tc &TypeChecker) ownership_expr_is_pointer_deref(id flat.NodeId) bool {
 }
 
 // ownership_deref_arg_borrows reports whether a call argument that dereferences a
-// pointer can stay a borrow: the callee does not own the parameter, and the value has
-// no independent clone to hand it anyway.
-fn (mut tc TypeChecker) ownership_deref_arg_borrows(arg_id flat.NodeId, fn_name string, param_idx int, suffix string, expected Type) bool {
+// pointer can stay a borrow: the callee does not own the parameter, cannot retain it,
+// and the value has no independent clone to hand it anyway.
+fn (mut tc TypeChecker) ownership_deref_arg_borrows(info CallInfo, arg_id flat.NodeId, fn_name string, param_idx int, type_param_idx int, suffix string, expected Type) bool {
 	if !tc.ownership_expr_is_pointer_deref(arg_id) {
 		return false
 	}
 	if tc.ownership_default_clone_missing_method(tc.resolve_type(arg_id)) == none {
 		return false
 	}
+	if !tc.ownership_callee_cannot_retain_arg(info, fn_name, type_param_idx) {
+		return false
+	}
 	return !tc.ownership_call_param_takes_ownership(fn_name, param_idx, suffix, expected)
+}
+
+// ownership_callee_cannot_retain_arg reports whether the signature of a called function
+// leaves it no caller-visible storage to keep a by-value argument in: no `mut` or
+// reference parameter besides the argument itself, a plain-data return value, and no
+// `main` globals. A deref argument that the callee could store (`h.v = v`, `arr << v`)
+// would alias a box that the pointee's owner still drops.
+fn (mut tc TypeChecker) ownership_callee_cannot_retain_arg(info CallInfo, fn_name string, type_param_idx int) bool {
+	if fn_name == '' || !info.params_known || info.is_variadic || info.is_c_variadic
+		|| tc.main_global_names.len > 0 {
+		return false
+	}
+	if type_param_idx < 0 || type_param_idx >= info.params.len {
+		return false
+	}
+	param_mut := tc.ownership_state().fn_param_mut(fn_name) or { return false }
+	for is_mut in param_mut {
+		if is_mut {
+			return false
+		}
+	}
+	for i, param in info.params {
+		if i != type_param_idx && !ownership_type_is_plain_data(param) {
+			return false
+		}
+	}
+	return ownership_type_is_plain_data(info.return_type)
+}
+
+// ownership_type_is_plain_data reports whether a value of `typ` holds no references that
+// could point at, or own, storage outside of it (numbers, bools, strings and enums).
+fn ownership_type_is_plain_data(typ Type) bool {
+	t := *unalias_type(typ)
+	return match t {
+		Void, Primitive, String, Char, Rune, ISize, USize, Enum { true }
+		OptionType { ownership_type_is_plain_data(*t.base_type) }
+		ResultType { ownership_type_is_plain_data(*t.base_type) }
+		else { false }
+	}
 }
 
 // A by-value String parameter can become owning through another call site. Give that

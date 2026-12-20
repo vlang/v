@@ -5059,6 +5059,79 @@ fn main() {
 	assert run_local.output.trim_space() == 'aaa', run_local.output
 }
 
+fn test_interface_deref_argument_cannot_be_retained_by_callee() {
+	v_bin := ownership_compiler
+	// A deref argument `*p` shares the pointee's interface box. A callee that can store
+	// its by-value parameter in caller-visible storage would keep that box after the
+	// pointee's owner dropped it.
+	prelude := r'
+interface Drop {
+mut:
+	drop()
+}
+
+interface Value {
+	name() string
+}
+
+struct Res implements Drop {
+mut:
+	s string
+}
+
+fn (mut r Res) drop() {}
+
+fn (r &Res) name() string {
+	return r.s
+}
+
+struct Holder {
+mut:
+	v Value
+}
+'
+	cases := {
+		'interface_deref_arg_stored_in_mut_param':   r'
+fn store(mut h Holder, v Value) {
+	h.v = v
+}
+
+fn fill(mut h Holder, src &Value) {
+	store(mut h, *src)
+}
+
+fn main() {
+	mut h := Holder{v: Value(Res{s: "z".repeat(2)})}
+	{
+		src := Holder{v: Value(Res{s: "a".repeat(2)})}
+		fill(mut h, &src.v)
+	}
+	println(h.v.name())
+}
+'
+		'interface_deref_arg_appended_to_mut_array': r'
+fn keep(mut arr []Value, v Value) {
+	arr << v
+}
+
+fn main() {
+	mut arr := []Value{}
+	{
+		vals := [Value(Res{s: "a".repeat(2)})]
+		p := &vals[0]
+		keep(mut arr, *p)
+	}
+	println(arr[0].name())
+}
+'
+	}
+	for name, body in cases {
+		result := run_ownership_check(v_bin, name, prelude + body)
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		assert result.output.contains('cannot copy borrowed'), '${name}: ${result.output}'
+	}
+}
+
 fn test_mut_guard_through_pointer_cannot_move_out() {
 	v_bin := ownership_compiler
 	// `if mut v := ptr.field` aliases the pointee's payload: moving the binding into
