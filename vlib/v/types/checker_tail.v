@@ -1868,8 +1868,11 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_name(name string) ?strin
 			}
 		}
 		typ := unalias_type(owner.scope.types[owner.index])
-		if typ is Struct && tc.type_has_declaration_attribute(typ, 'heap') {
+		if typ is Struct && tc.type_has_declaration_attribute(typ, 'heap')
+			&& !tc.ownership_type_requires_destruction(typ) {
 			// An `@[heap]` value lives on the heap, not in the frame's local storage.
+			// A value that owns storage is still dropped when the frame ends, so a
+			// reference to it must not escape.
 			return none
 		}
 		if typ is Struct || typ is Array || typ is ArrayFixed || typ is Map || typ is String {
@@ -1990,8 +1993,10 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 			}
 			if source := local_sources[node.value] {
 				typ := unalias_type(tc.resolve_type(source))
-				if typ is Struct && tc.type_has_declaration_attribute(typ, 'heap') {
-					// An `@[heap]` value lives on the heap, not in the frame's local storage.
+				if typ is Struct && tc.type_has_declaration_attribute(typ, 'heap')
+					&& !tc.ownership_type_requires_destruction(typ) {
+					// An `@[heap]` value lives on the heap, not in the frame's local storage,
+					// unless it owns storage that the frame still drops.
 					return none
 				}
 				if through_call && (typ is Struct || typ is Array || typ is ArrayFixed

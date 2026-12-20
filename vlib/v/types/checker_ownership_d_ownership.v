@@ -20956,11 +20956,20 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, loans []Borro
 // ownership_loan_aggregate_stores_reference reports whether aggregate `typ`
 // stores the loan `borrow` of `owner` as a plain reference at the loan's
 // projected element, so dropping the aggregate frees none of the borrowed
-// storage. Only containers are accepted; a struct path keeps the older,
-// stricter rule in ownership_loan_ends_before.
+// storage. Only containers whose elements need no destruction are accepted; a
+// struct path keeps the older, stricter rule in ownership_loan_ends_before.
 fn (tc &TypeChecker) ownership_loan_aggregate_stores_reference(typ Type, borrow BorrowInfo, owner string) bool {
 	clean := unalias_type(typ)
-	if clean !is Array && clean !is ArrayFixed && clean !is Map {
+	elem := match clean {
+		Array { clean.elem_type }
+		ArrayFixed { clean.elem_type }
+		Map { clean.value_type }
+		else { return false }
+	}
+	// Dropping an element that owns storage or implements Drop may still read the
+	// reference at scope exit. Every struct on the projected path is part of the
+	// element, so checking the element covers the whole path.
+	if tc.ownership_type_requires_destruction(unalias_type(elem)) {
 		return false
 	}
 	if !borrow.borrower.starts_with(owner) {
