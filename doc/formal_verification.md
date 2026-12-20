@@ -693,6 +693,11 @@ and the callee's view of each target is written back; when it returns an array, 
 an opaque value it is not expanded and the targets get fresh values. Passing one local by
 reference twice is skipped.
 
+An array literal of strings or other opaque values has a known length; its elements are
+checked and forgotten, and string elements read back as fresh strings. `&Foo{...}` is an opaque
+value of type `Foo`. A write to a field or element of an opaque value, such as `p.next = q`,
+checks the value and runs like an abstract call, since that memory can alias any exposed
+local. `ch == C.EOF` compares with a fresh value of the other side's type.
 A read of a `__global` with a declared type is a fresh value each time, since any thread or
 call can change it. A C global or macro such as `C.stdout` is an opaque value, and a cast
 such as `int(C.EOF)` is
