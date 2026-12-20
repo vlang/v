@@ -3,10 +3,11 @@ module os
 #include <time.h>
 
 // C.timespec is declared here for the V checker; the C compiler uses <time.h>.
+// time_t and long are pointer-sized: 64-bit on amd64, 32-bit on i386.
 pub struct C.timespec {
 pub mut:
-	tv_sec  i64
-	tv_nsec i64
+	tv_sec  int
+	tv_nsec int
 }
 
 fn C.nanosleep(req &C.timespec, rem &C.timespec) i32
@@ -26,7 +27,7 @@ fn sleep_ms(ms i64) {
 				vlibc_sleep_ns(u64(ms) * 1_000_000)
 			}
 		} $else {
-			mut req := C.timespec{ms / 1000, 1_000_000 * (ms % 1000)}
+			mut req := C.timespec{int(ms / 1000), int(1_000_000 * (ms % 1000))}
 			rem := C.timespec{}
 			for C.nanosleep(&req, &rem) < 0 {
 				if C.errno == C.EINTR {
