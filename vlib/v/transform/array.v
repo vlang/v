@@ -6341,7 +6341,7 @@ fn (mut t Transformer) substitute_ident_expr(id NodeId, name string, replacement
 	}
 	copy_id := t.copy_node_with_children(Node{ ...node, is_mut: false }, new_children)
 	if !isnil(t.tc) {
-		t.tc.note_generated_borrowed_projection_copy(id, copy_id)
+		t.tc.note_generated_ownership_copy(id, copy_id)
 	}
 	return copy_id
 }

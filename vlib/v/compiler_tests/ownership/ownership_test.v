@@ -7609,3 +7609,50 @@ fn main() {
 		assert result.exit_code == 0, '${name}: ${result.output}'
 	}
 }
+// A map index read in a generic function moves the value out of its entry, as
+// the same read in a concrete function does. Lowering a specialization must
+// clear the source slot, or replacing the entry frees storage that the moved
+// value still uses (#35315).
+fn test_ownership_generic_map_index_read_moves_out() {
+	v_bin := ownership_compiler
+	name := 'generic_map_index_move'
+	source := r"
+fn run[T]() {
+	mut m := map[string][]int{}
+	mut a := m['k'] or { []int{} }
+	a << 1
+	m['k'] = a
+	mut b := m['k'] or { []int{} }
+	b << 2
+	m['k'] = b
+	println(m)
+}
+
+fn main() {
+	run[int]()
+}
+"
+	for mode in [['-no-parallel'], []string{}] {
+		dir_name := '${name}_${mode.len}'
+		result := run_ownership_check_with_flags(v_bin, dir_name, source, ['-ownership', ...mode])
+		assert result.exit_code == 0, result.output
+		c_only := run_ownership_check_c_only(v_bin, '${dir_name}_c', source)
+		assert c_only.exit_code == 0, c_only.output
+		generated := os.read_file(os.join_path(ownership_work_dir, '${dir_name}_c', 'out.c')) or {
+			panic(err)
+		}
+		body := generated_fn_body(generated, 'void run_T_v_int(void) {')
+		mut cleared := 0
+		for line in body.split_into_lines() {
+			trimmed := line.trim_space()
+			if trimmed.starts_with('*(Array*)(__map_ptr_') && trimmed.contains('= __new_array_noscan(') {
+				cleared++
+			}
+		}
+		// One clear for each of the two moved-out reads.
+		assert cleared >= 2, body
+		run := os.exec([os.join_path(ownership_work_dir, dir_name, 'out')])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == "{'k': [1, 2]}", run.output
+	}
+}
