@@ -4812,7 +4812,7 @@ fn (r &Res) name() string {
 }
 '
 	cases := {
-		'interface_loop_view_push':      r'
+		'interface_loop_view_push':            r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -4822,7 +4822,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_loop_view_copy_push': r'
+		'interface_loop_view_copy_push':       r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -4833,7 +4833,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_map_loop_view_push':  r'
+		'interface_map_loop_view_push':        r'
 fn main() {
 	values := {
 		"k": Value(Res{s: "a".repeat(3)})
@@ -4843,6 +4843,40 @@ fn main() {
 		keep << v
 	}
 	println(keep.len)
+}
+'
+		'interface_loop_view_smartcast_push':  r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut keep := []Value{}
+	for v in values {
+		if v is Res {
+			keep << v
+		}
+	}
+	println(keep.len)
+}
+'
+		'interface_loop_view_smartcast_rebox': r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut keep := []Value{}
+	for v in values {
+		if v is Res {
+			keep << Value(v)
+		}
+	}
+	println(keep.len)
+}
+'
+		'interface_loop_view_map_set':         r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut m := map[string]Value{}
+	for v in values {
+		m["k"] = v
+	}
+	println(m.len)
 }
 '
 	}
