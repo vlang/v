@@ -27,24 +27,29 @@ fn scan_draw(bound int) int {
 // For bounds up to 256, fewer than one in 256 candidates need a retry.
 struct ScanDraws {
 mut:
+	rng  wyrand.WyRandRNG
 	word u64
 	left int
 }
 
 @[inline]
 fn (mut src ScanDraws) draw(bound int) int {
-	// Only accept complete groups so each remainder is equally likely.
-	limit := 65536 - 65536 % bound
+	size := u32(bound)
 	for {
 		if src.left == 0 {
-			src.word = rand.u64()
+			src.word = src.rng.u64()
 			src.left = 4
 		}
-		value := int(u16(src.word))
+		value := u32(u16(src.word))
 		src.word >>= 16
 		src.left--
-		if value < limit {
-			return value % bound
+		if size & (size - 1) == 0 {
+			return int(value & (size - 1))
+		}
+		// Accept only complete groups of size consecutive candidates.
+		remainder := value % size
+		if value - remainder + size <= 65536 {
+			return int(remainder)
 		}
 	}
 }
@@ -367,16 +372,16 @@ fn test_request_line_and_line_end_match_the_byte_scans() {
 fn test_valid_value_matches_the_byte_scan() {
 	mut src := ScanDraws{}
 	special := [u8(`\r`), `\n`, 0, 0x7f, 0xff, `\t`]!
-	mut b := []u8{cap: 40}
+	mut storage := []u8{len: 40}
 	for r in 0 .. 100_000 {
-		b.clear()
-		n := src.draw(40)
-		for _ in 0 .. n {
-			b << u8(32 + src.draw(95))
+		n := src.draw(storage.len)
+		for i in 0 .. n {
+			storage[i] = u8(32 + src.draw(95))
 		}
-		if b.len > 0 && r % 2 == 0 {
-			b[scan_draw(b.len)] = special[r % special.len]
+		if n > 0 && r % 2 == 0 {
+			storage[scan_draw(n)] = special[r % special.len]
 		}
+		b := view(storage, 0, n)
 		s := str_view(b, 0, b.len)
 		ref := !b.any(it == `\r` || it == `\n` || it == 0)
 		assert valid_value(s) == ref, '${b}'
@@ -486,10 +491,11 @@ const fuzz_tokens = [':', ' ', '\t', '\r', '\n', '\r\n', '\r\n\r\n', '\x00', '\x
 // every span of an accepted head lies inside the buffer.
 fn test_fuzz_parse() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
-	rand.seed([u32(0x5eed), 0x1])
+	mut rng := wyrand.WyRandRNG{}
+	rng.seed([u32(0x5eed), 0x1])
 	mut b := []u8{cap: 192}
 	for _ in 0 .. iters {
-		mutate_seed(mut b, fuzz_seeds)
+		mutate_seed(mut b, mut rng, fuzz_seeds)
 		h := frame_and_parse(b) or { continue }
 		assert h.nfields <= max_fields
 		assert h.path.start + h.path.len <= b.len
@@ -534,10 +540,11 @@ fn same_message(f Frame, h Head, other Frame, rhs Head) bool {
 // allowed difference: frame_fast may refuse a head that frame was still waiting on.
 fn test_fuzz_both_parse_paths_agree() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
-	rand.seed([u32(0x5eed), 0x9])
+	mut rng := wyrand.WyRandRNG{}
+	rng.seed([u32(0x5eed), 0x9])
 	mut b := []u8{cap: 192}
 	for _ in 0 .. iters {
-		mutate_seed(mut b, fuzz_seeds)
+		mutate_seed(mut b, mut rng, fuzz_seeds)
 		mut f1 := Frame{}
 		mut h1 := Head{}
 		mut slow := ParseOutcome.refused
@@ -585,12 +592,13 @@ const reply_seeds = [
 // status and body; the body stays inside what was framed.
 fn test_fuzz_reply() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int() / 4
-	rand.seed([u32(0x5eed), 0x4])
+	mut rng := wyrand.WyRandRNG{}
+	rng.seed([u32(0x5eed), 0x4])
 	mut b := []u8{cap: 192}
 	mut prefix := []u8{cap: 192}
 	for _ in 0 .. iters {
-		mutate_seed(mut b, reply_seeds)
-		eof := scan_draw(2) == 1
+		mutate_seed(mut b, mut rng, reply_seeds)
+		eof := seeded_draw(mut rng, 2) == 1
 		mut f := ReplyFrame{}
 		n := frame_reply(b, mut f, false, eof, 4096) or { continue }
 		if n < 0 {
@@ -622,21 +630,30 @@ fn test_fuzz_reply() {
 	}
 }
 
-fn mutate_seed(mut b []u8, seeds []string) {
+fn begin_mutation(mut b []u8, mut rng wyrand.WyRandRNG, seeds []string) int {
 	b.clear()
-	append_str(mut b, seeds[scan_draw(seeds.len)])
-	for _ in 0 .. 1 + scan_draw(4) {
-		mutate(mut b)
+	append_str(mut b, seeds[seeded_draw(mut rng, seeds.len)])
+	return 1 + seeded_draw(mut rng, 4)
+}
+
+fn mutation_token(mut rng wyrand.WyRandRNG, tokens []string) []u8 {
+	return fixture_bytes(tokens[seeded_draw(mut rng, tokens.len)])
+}
+
+fn mutate_seed(mut b []u8, mut rng wyrand.WyRandRNG, seeds []string) {
+	rounds := begin_mutation(mut b, mut rng, seeds)
+	for _ in 0 .. rounds {
+		mutate(mut b, mut rng)
 	}
 }
 
-fn mutate(mut out []u8) {
-	pos := if out.len == 0 { 0 } else { scan_draw(out.len) }
-	op := scan_draw(5)
+fn mutate(mut out []u8, mut rng wyrand.WyRandRNG) {
+	pos := if out.len == 0 { 0 } else { seeded_draw(mut rng, out.len) }
+	op := seeded_draw(mut rng, 5)
 	match op {
 		0 {
 			if out.len > 0 {
-				out[pos] = u8(scan_draw(256))
+				out[pos] = u8(seeded_draw(mut rng, 256))
 			}
 		}
 		1 {
@@ -647,11 +664,11 @@ fn mutate(mut out []u8) {
 		2 {
 			// a local, not inline: V 0.5.2 emits the argument twice for insert_many (data
 			// and len), so an inline rand call took data from one token and len from another
-			tok := fixture_bytes(fuzz_tokens[scan_draw(fuzz_tokens.len)])
+			tok := mutation_token(mut rng, fuzz_tokens)
 			out.insert(pos, tok)
 		}
 		3 {
-			n := scan_draw(16)
+			n := seeded_draw(mut rng, 16)
 			out.delete_many(pos, if n < out.len - pos { n } else { out.len - pos })
 		}
 		else {
@@ -682,19 +699,19 @@ const query_names = ['a', 'b', 'k', 'q', 'x', 'name', 'key', '', ' ', '%', 'A']
 // never longer than the query it came from.
 fn test_fuzz_query_decode() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
-	rand.seed([u32(0x5eed), 0x2])
+	mut rng := wyrand.WyRandRNG{}
+	rng.seed([u32(0x5eed), 0x2])
 	mut c := Ctx.new()
 	mut q := []u8{cap: 128}
 	for _ in 0 .. iters {
-		q.clear()
-		append_str(mut q, query_seeds[scan_draw(query_seeds.len)])
-		for _ in 0 .. 1 + scan_draw(4) {
-			pos := if q.len == 0 { 0 } else { scan_draw(q.len + 1) }
-			if scan_draw(3) == 0 {
-				tok := fixture_bytes(query_tokens[scan_draw(query_tokens.len)])
+		rounds := begin_mutation(mut q, mut rng, query_seeds)
+		for _ in 0 .. rounds {
+			pos := if q.len == 0 { 0 } else { seeded_draw(mut rng, q.len + 1) }
+			if seeded_draw(mut rng, 3) == 0 {
+				tok := mutation_token(mut rng, query_tokens)
 				q.insert(pos, tok)
 			} else {
-				mutate(mut q)
+				mutate(mut q, mut rng)
 			}
 		}
 		set_query(mut c, q)
@@ -706,10 +723,10 @@ fn test_fuzz_query_decode() {
 	}
 }
 
-// Match rand.u32n's rejection order for the small query bounds so the
-// local generator produces the same seeded bytes and hex casing.
+// Match rand.u32n's rejection order for the small fixture bounds so the
+// local generator produces the same seeded fixtures.
 @[inline]
-fn query_draw(mut rng wyrand.WyRandRNG, bound int) int {
+fn seeded_draw(mut rng wyrand.WyRandRNG, bound int) int {
 	mask := (u32(1) << (bits.len_32(u32(bound)) + 1)) - 1
 	for {
 		value := int(rng.u32() & mask)
@@ -734,19 +751,19 @@ fn test_fuzz_query_round_trip() {
 	mut buf := []u8{len: prefix.len + 3 * raw.len + suffix.len}
 	copy(mut buf, prefix)
 	for _ in 0 .. iters {
-		n := query_draw(mut rng, raw.len)
+		n := seeded_draw(mut rng, raw.len)
 		for i in 0 .. n {
-			raw[i] = u8(query_draw(mut rng, 256))
+			raw[i] = u8(seeded_draw(mut rng, 256))
 		}
 		mut pos := prefix.len
 		want := str_view(raw, 0, n)
 		for b in want {
-			if b == ` ` && query_draw(mut rng, 2) == 0 {
+			if b == ` ` && seeded_draw(mut rng, 2) == 0 {
 				buf[pos] = `+`
 				pos++
 				continue
 			}
-			up := if query_draw(mut rng, 2) == 0 { 0 } else { 16 }
+			up := if seeded_draw(mut rng, 2) == 0 { 0 } else { 16 }
 			buf[pos] = `%`
 			buf[pos + 1] = hex[up + (b >> 4)]
 			buf[pos + 2] = hex[up + (b & 0xf)]
