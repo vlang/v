@@ -638,6 +638,7 @@ fn assignment_op_reads_lhs(op flat.Op) bool {
 }
 
 fn (tc &TypeChecker) assignment_types_compatible(rhs_id flat.NodeId, rhs_type &Type, expected_type &Type, op flat.Op) bool {
+	if tc.distinct_mismatch(rhs_type, expected_type) { return false }
 	if tc.translated_numeric_expr_compatible(rhs_id, rhs_type, expected_type)
 		|| (tc.node_is_in_translated_file(rhs_id) && op in [.plus_assign, .minus_assign]
 			&& unalias_type(expected_type) is Pointer && translated_integer_type(rhs_type)) {
@@ -3710,6 +3711,7 @@ fn (tc &TypeChecker) condition_uses_value_smartcast_pattern(id flat.NodeId, key 
 }
 
 fn (mut tc TypeChecker) return_type_compatible(expr_id flat.NodeId, actual Type, expected Type) bool {
+	if tc.distinct_mismatch(actual, expected) { return false }
 	return_type := unalias_type(expected)
 	expected_value := match return_type {
 		OptionType, ResultType { unalias_type(return_type.base_type) }
@@ -14957,6 +14959,14 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			continue
 		}
 		mut expected := info.params[param_idx]
+		if expected is Alias && tc.distinct_types[expected.name_id] && tc.a.node(arg_id).kind in [
+			.int_literal,
+			.float_literal,
+		] {
+			tc.record_argument_error(.call_arg_mismatch, 'use an explicit conversion to `${expected.name()}`', arg_id)
+			tc.pop_array_dsl_scope(has_dsl_scope)
+			continue
+		}
 		if tc.is_zero_literal(arg_id) && is_fn_pointer_type(expected) {
 			tc.pop_array_dsl_scope(has_dsl_scope)
 			continue
@@ -15299,7 +15309,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			tc.warn_if_integer_literal_outside_known_type_range(arg_id, expected, tc.a.nodes[int(arg_id)].pos)
 		}
 		if !call_param_is_shared(info, param_idx) && !tc.expr_is_explicit_shared_arg(arg_id)
-			&& expected_is_integer && call_arg_integer_type(resolved_arg_type) {
+			&& expected_is_integer && call_arg_integer_type(resolved_arg_type)
+			&& !tc.distinct_mismatch(resolved_arg_type, expected) {
 			if tc.a.node(arg_id).kind == .int_literal
 				|| (constant_integer_value != none && !negative_unsigned_literal)
 				|| tc.ident_is_integer_literal_range_var(arg_id) {
@@ -15499,6 +15510,10 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		}
 		if !info.name.starts_with('C.')
 			&& tc.record_null_constant_reference_error(.call_arg_mismatch, arg_id, expected) {
+			continue
+		}
+		if tc.distinct_mismatch(actual, expected) {
+			tc.record_argument_error(.call_arg_mismatch, 'cannot implicitly convert `${actual.name()}` to `${expected.name()}`', arg_id)
 			continue
 		}
 		// Float arithmetic also fits a nested alias of its base float type,

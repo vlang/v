@@ -14,6 +14,8 @@ struct OpaqueField {
 	typ       Scalar
 	type_name string
 	enum_name string
+	pointer   bool
+	pointee   string
 }
 
 // opaque_operand returns the unmodeled value that `id` names: a local, a
@@ -60,10 +62,17 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 				enum_name: field.enum_name
 			}
 		}
+		if field.typ == .text {
+			return OpaqueField{
+				typ: .text
+			}
+		}
 		if field.typ == .opaque && field.type_text != '' {
 			return OpaqueField{
 				typ:       .opaque
 				type_name: g.type_name_in(field.module_name, field.type_text)
+				pointer:   is_pointer_type(field.type_text)
+				pointee:   scalar_pointee(field.type_text)
 			}
 		}
 		return none
@@ -85,6 +94,8 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 		generic := generics.len > 0 && type_names(text).any(it in generics)
 		opaque := OpaqueField{
 			typ:       .opaque
+			pointer:   is_pointer_type(text)
+			pointee:   scalar_pointee(text)
 			type_name: g.type_name_in(module_name, if generic {
 				replace_type_names(text, generics, unresolved_type)
 			} else {
@@ -102,7 +113,7 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 			}
 		}
 		typ := g.scalar(field, text) or { return opaque }
-		if typ.is_integer() || typ == .boolean || typ.is_float() {
+		if typ.is_integer() || typ == .boolean || typ.is_float() || typ == .text {
 			return OpaqueField{
 				typ: typ
 			}
@@ -161,12 +172,18 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 	field := g.opaque_field(owner, node.value) or {
 		return g.failure(node, 'field `${node.value}` of an unmodeled value has a type outside the verification model')
 	}
+	if field.typ == .text {
+		// A string field, as `attr.name`, is a string of unknown bytes.
+		return g.fresh_text(g.source_text(node))
+	}
 	if field.typ == .opaque {
 		// A field of another unmodeled type, such as `state.tx`, is itself an
 		// unmodeled value.
 		return Value{
 			typ:       .opaque
 			type_name: field.type_name
+			pointer:   field.pointer
+			pointee:   field.pointee
 		}
 	}
 	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
@@ -197,15 +214,59 @@ fn (g &Generator) is_nil(id flat.NodeId) bool {
 	return false
 }
 
+// is_pointer_type reports whether an unmodeled value of this type is a
+// pointer, whose arithmetic and comparisons run no code.
+fn is_pointer_type(type_name string) bool {
+	return type_name.starts_with('&') || type_name in ['voidptr', 'byteptr', 'charptr']
+}
+
+// is_plain_pointer reports whether an unmodeled value is a pointer to a
+// builtin scalar, such as `&u8` or `voidptr`, whose comparison runs no
+// operator overload.
+fn is_plain_pointer(value Value) bool {
+	return value.typ == .opaque && value.pointer && (value.type_name in ['voidptr', 'byteptr',
+		'charptr']
+		|| (value.type_name in builtin_type_names && value.type_name != 'string'))
+}
+
+// type_check translates `x is T` of an unmodeled value as a fresh Boolean.
+// V smart-casts `x` where the check holds, which changes which method a call
+// on it names, so later method calls on that local are rejected.
+fn (mut g Generator) type_check(node &flat.Node, state State) !Value {
+	if node.children_count != 1 { return g.failure(node, 'unsupported type check') }
+	operand := g.a.child(node, 0)
+	g.opaque_operand(operand, state) or {
+		return g.failure(node, 'type checks require an unmodeled local or field')
+	}
+	root := g.address_root(operand) or { return g.failure(node, 'unsupported type check') }
+	g.smart_cast_roots[root] = true
+	return g.fresh_scalar(g.source_text(node), .boolean)
+}
+
+// scalar_pointee returns `T` for a pointer type `&T` to a builtin scalar,
+// whose elements `p[i]` read as values of `T`.
+fn scalar_pointee(type_text string) string {
+	if !type_text.starts_with('&') { return '' }
+	pointee := type_text[1..]
+	return if pointee in builtin_type_names && pointee != 'string' { pointee } else { '' }
+}
+
+fn (g &Generator) is_zero_literal(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	return node.kind == .int_literal && node.value == '0' && node.children_count == 0
+}
+
 // opaque_nil_comparison translates `x == nil` and `x != nil` for an unmodeled
 // `x` as a fresh Boolean.
 fn (mut g Generator) opaque_nil_comparison(node &flat.Node, state State) ?Value {
 	if node.op !in [.eq, .ne] || node.children_count != 2 { return none }
 	left := g.a.child(node, 0)
 	right := g.a.child(node, 1)
-	operand := if g.is_nil(right) {
+	// V also compares pointers with the literal `0`, as in `node == 0`.
+	operand := if g.is_nil(right) || g.is_zero_literal(right) {
 		left
-	} else if g.is_nil(left) {
+	} else if g.is_nil(left) || g.is_zero_literal(left) {
 		right
 	} else {
 		return none
@@ -332,6 +393,8 @@ fn (mut g Generator) unmodeled_cast_value(node &flat.Node, mut state State) !Val
 	return Value{
 		typ:       .opaque
 		type_name: g.type_name_in(g.modules[file], node.value_text())
+		pointer:   is_pointer_type(node.value_text())
+		pointee:   scalar_pointee(node.value_text())
 	}
 }
 
@@ -352,6 +415,8 @@ fn (mut g Generator) raw_pointer(node &flat.Node, value Value, state State) Valu
 	return Value{
 		typ:       .opaque
 		type_name: if value.typ == .text { 'u8' } else { 'voidptr' }
+		pointer:   true
+		pointee:   if value.typ == .text { 'u8' } else { '' }
 	}
 }
 
@@ -888,9 +953,9 @@ fn split_type_arguments(text string) []string {
 	mut depth := 0
 	mut start := 0
 	for i, c in text {
-		if c == `[` {
+		if c in [`[`, `(`] {
 			depth++
-		} else if c == `]` {
+		} else if c in [`]`, `)`] {
 			depth--
 		} else if c == `,` && depth == 0 {
 			parts << text[start..i].trim_space()

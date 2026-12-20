@@ -22,6 +22,9 @@ struct Signature {
 	// Declarations of one C function that disagree on the result type leave
 	// the result opaque.
 	result_unknown bool
+	// A generic result spelled as a bare type parameter `T`, with the index
+	// of the first parameter declared as exactly `T`; V infers `T` from it.
+	result_from int = -1
 }
 
 // merge_signature combines two declarations of one function. Parameter names
@@ -183,9 +186,26 @@ fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
 			is_mut: child.is_mut
 		}
 	}
+	// V infers a type parameter from the first argument whose type mentions
+	// it, also a receiver such as `Box[T]` or an array `[]T`.
+	mut result_from := -1
+	if node.typ_text() in generics {
+		mut index := 0
+		for child_id in a.children_of(node) {
+			child := a.node(child_id)
+			if child.kind != .param { continue }
+			if child.typ_text() == node.typ_text() && !child.is_mut {
+				result_from = index
+				break
+			}
+			if type_names(child.typ_text()).any(it in generics) { break }
+			index++
+		}
+	}
 	return Signature{
-		parameters: parameters
-		result:     if generics.len > 0 {
+		parameters:  parameters
+		result_from: result_from
+		result:      if generics.len > 0 {
 			replace_type_names(node.typ_text(), generics, unresolved_type)
 		} else {
 			node.typ_text()
@@ -362,7 +382,20 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		return g.failure(node, 'call to `${name}` cannot be abstracted')
 	}
 	matched := g.abstract_arguments(node, name, signature, argument_ids)!
-	shared_result := signature.result.starts_with('[]') || signature.result == 'string'
+	// `a, b := f()` of a function with several results. Calls in the
+	// arguments are not destructured.
+	wanted := g.abstract_outputs_wanted
+	g.abstract_outputs_wanted = false
+	results := if wanted && signature.result.starts_with('(')
+		&& signature.result.ends_with(')') {
+		split_type_arguments(signature.result[1..signature.result.len - 1])
+	} else {
+		[signature.result]
+	}
+	if wanted && results.len < 2 {
+		return g.failure(node, 'call to `${name}` does not return several results')
+	}
+	shared_result := results.any(it.starts_with('[]') || it == 'string')
 	if shared_result {
 		g.check_array_result_sharing(node, matched.map(it.id), state)!
 	}
@@ -381,7 +414,14 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	g.receiver_carries_pointers = false
 	mut writes_references := false
 	mut changed_fields := []ChangedField{}
-	for pair in matched {
+	// Explicit type arguments, as in `max[int](x, 1000)`, decide `T`.
+	explicit := node.kind == .call && node.children_count > 0
+		&& g.a.child_node(node, 0).kind == .index
+	// The scalar value of the argument a generic result's type is inferred
+	// from. An untyped literal can take its type from another argument.
+	mut inferred := Value{}
+	mut has_inferred := false
+	for index, pair in matched {
 		parameter := pair.parameter
 		argument_id := pair.id
 		argument := g.a.node(argument_id)
@@ -520,6 +560,12 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		} else {
 			g.expression(argument_id, mut state)!
 		}
+		if index == signature.result_from && index < argument_ids.len && !explicit
+			&& argument_id == argument_ids[index] && !value.is_literal
+			&& (value.typ.is_integer() || value.typ.is_float() || value.typ == .boolean) {
+			inferred = value
+			has_inferred = true
+		}
 		if value.typ in [.channel, .worker] {
 			return g.failure(argument, 'abstract calls cannot receive channel or thread handles')
 		}
@@ -530,13 +576,42 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		// carry a pointer that an earlier call kept.
 		if g.carries_pointers(value) { receives_opaque = true }
 	}
-	result := if signature.result_unknown {
+	if results.len > 1 {
+		mut outputs := []Value{}
+		for typ in results {
+			output := if signature.result_unknown {
+				Value{
+					typ: .opaque
+				}
+			} else {
+				g.abstract_value(node, name, typ, mut state)!
+			}
+			if shared_result && (receives_opaque || writes_references || changed.len > 0
+				|| changed_fields.len > 0) {
+				g.share_result(node, output, state)!
+			}
+			outputs << output
+		}
+		g.abstract_outputs = outputs
+	}
+	result := if results.len > 1 {
+		Value{
+			typ: .void
+		}
+	} else if signature.result_unknown {
 		Value{ typ: .opaque }
+	} else if has_inferred {
+		// `abs(x)` for `fn abs[T](a T) T` returns a fresh value of `x`'s type.
+		Value{
+			...g.fresh_scalar('${name} result', inferred.typ)
+			type_name: inferred.type_name
+			enum_name: inferred.enum_name
+		}
 	} else {
 		g.abstract_value(node, name, signature.result, mut state)!
 	}
-	if shared_result && (receives_opaque || writes_references || changed.len > 0
-		|| changed_fields.len > 0) {
+	if results.len == 1 && shared_result && (receives_opaque || writes_references
+		|| changed.len > 0 || changed_fields.len > 0) {
 		g.share_result(node, result, state)!
 	}
 	// Only the call's own effects trust `builtin`; its arguments were done.
@@ -638,7 +713,32 @@ fn (mut g Generator) builtin_abstract_value(node &flat.Node, name string, typ st
 	return Value{
 		typ:       .opaque
 		type_name: g.type_name_in(g.signatures[name].module_name, typ)
+		pointer:   is_pointer_type(typ)
+		pointee:   scalar_pointee(typ)
 	}
+}
+
+// alias_method finds `method` on an alias or on an alias it names, as `A.sort`
+// for a value of `type B = A`. V resolves methods along the chain.
+fn (g &Generator) alias_method(alias string, method string) string {
+	mut key := alias
+	for _ in 0 .. 8 {
+		if '${key}.${method}' in g.signatures { return '${key}.${method}' }
+		node := g.alias_nodes[key] or { return '' }
+		next := g.alias_key(g.a.node(node), g.aliases[key])
+		if next == '' { return '' }
+		key = next
+	}
+	return ''
+}
+
+// builtin_elements reports whether an array type such as `[]int` or `[4]u8`
+// has elements of a builtin scalar type, which has no user `str` method.
+fn builtin_elements(type_name string) bool {
+	text := container_text(type_name)
+	if !text.starts_with('[') { return false }
+	element := text.all_after(']')
+	return element in builtin_type_names && element != 'string'
 }
 
 const builtin_type_names = ['bool', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64',
@@ -675,8 +775,14 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 		if !element.is_integer() && element != .boolean && !element.is_float() {
 			element = .opaque
 		}
-		return g.loop_sequence(label, Value{ typ: .array, element_type: element, fixed_length: -1 },
-			true, mut state)
+		// The declared type gives unmodeled elements, such as the strings of
+		// `s.split(',')`, their type.
+		return g.loop_sequence(label, Value{
+			typ:          .array
+			element_type: element
+			fixed_length: -1
+			type_name:    g.type_name_in(g.signatures[name].module_name, typ)
+		}, true, mut state)
 	}
 	if typ.starts_with('[') || typ.starts_with('map[') || typ.starts_with('?') {
 		return Value{ typ: .opaque }
@@ -684,6 +790,8 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 	opaque := Value{
 		typ:       .opaque
 		type_name: g.type_name_in(g.signatures[name].module_name, typ)
+		pointer:   is_pointer_type(typ)
+		pointee:   scalar_pointee(typ)
 	}
 	scalar := g.scalar(context, typ) or { return opaque }
 	if scalar.is_integer() || scalar == .boolean || scalar.is_float() {
@@ -710,6 +818,10 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 	if receiver.typ == .opaque && receiver.type_name.trim_left('&').contains('[')
 		&& '${receiver.type_name.trim_left('&').all_before('[')}.${method}' in g.signatures {
 		return '${receiver.type_name.trim_left('&').all_before('[')}.${method}'
+	}
+	if receiver.alias_name != '' {
+		target := g.alias_method(receiver.alias_name, method)
+		if target != '' { return target }
 	}
 	if receiver.typ != .opaque && receiver.type_name != ''
 		&& '${receiver.type_name}.${method}' in g.signatures {
@@ -751,6 +863,11 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	receiver_id := g.a.child(callee, 0)
 	receiver := g.a.node(receiver_id)
+	if root := g.address_root(receiver_id) {
+		if g.smart_cast_roots[root] {
+			return g.failure(node, 'methods of a value checked with `is` are unsupported')
+		}
+	}
 	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
 	mut peeked := true
 	value := if opaque := g.opaque_operand(receiver_id, state) {
@@ -780,8 +897,14 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		}, .boolean)
 	}
 	target := g.abstract_method_target(value, method)
-	if value.typ == .array && method in ['sort', 'sort_with_compare', 'reverse_in_place', 'sorted',
-		'sorted_with_compare', 'reverse'] {
+	if method == 'str' && node.children_count == 1 && value.typ == .array
+		&& value.alias_name == '' && builtin_elements(value.type_name) {
+		// The generated `str` of an array of builtin scalars runs no V code.
+		return g.fresh_text(g.source_text(node))
+	}
+	if value.typ == .array && (value.alias_name == '' || g.alias_method(value.alias_name, method) == '')
+		&& method in ['sort', 'sort_with_compare', 'reverse_in_place', 'sorted', 'sorted_with_compare',
+			'reverse'] {
 		return g.array_order_method(node, receiver, value, method, mut state)
 	}
 	if target == '' || !g.can_abstract(target) {
@@ -807,7 +930,8 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		|| signature.parameters[0].typ.starts_with('&')
 	return g.abstract_call_with(node, target, Signature{
 		...signature
-		parameters: signature.parameters[1..]
+		parameters:  signature.parameters[1..]
+		result_from: signature.result_from - 1
 	}, argument_ids[1..], mut state)
 }
 
@@ -826,6 +950,8 @@ fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 			return Value{
 				typ:       .opaque
 				type_name: field.type_name
+				pointer:   field.pointer
+				pointee:   field.pointee
 			}
 		}
 		layout := if owner.interface_name != '' { owner.interface_name } else { owner.record_name }
@@ -838,6 +964,8 @@ fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 			} else {
 				g.type_name_in(field.module_name, field.type_text)
 			}
+			pointer:   is_pointer_type(field.type_text)
+			pointee:   scalar_pointee(field.type_text)
 		}
 	}
 	if node.kind != .ident || node.children_count != 0 || node.is_mut { return none }
@@ -1096,10 +1224,10 @@ fn (mut g Generator) call_effects(node &flat.Node, argument_ids []flat.NodeId, m
 // that can call code, such as `a.name() < b.name()` or an `<` overload of the
 // elements, runs like an abstract call.
 fn (mut g Generator) array_order_method(node &flat.Node, receiver &flat.Node, value Value, method string, mut state State) !Value {
-	arguments := g.a.children_of(node)[1..]
+	argument_ids := g.a.children_of(node)[1..]
 	// A comparator must be a named function: a closure can capture and write
 	// locals, and a call could build one with effects.
-	for argument in arguments {
+	for argument in argument_ids {
 		if g.contains_closure(argument) || (method.ends_with('with_compare')
 			&& g.a.node(argument).kind != .ident) {
 			return g.failure(node, 'sorting with a closure or computed comparator is unsupported')
@@ -1108,7 +1236,7 @@ fn (mut g Generator) array_order_method(node &flat.Node, receiver &flat.Node, va
 			return g.failure(node, 'sorting with a comparator variable is unsupported')
 		}
 	}
-	if arguments.any(g.contains_call(it)) || value.element_type == .opaque
+	if argument_ids.any(g.contains_call(it)) || value.element_type == .opaque
 		|| method.ends_with('with_compare') {
 		g.unseen_effect(node, value.element_type == .opaque || method.ends_with('with_compare'), mut
 			state)!

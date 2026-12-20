@@ -426,9 +426,10 @@ support element updates and copies of the same shape.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
 length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
-visits the bytes of an immutable string. Equality and inequality require at least one known
-byte length of at most 256. A symbolic byte lookup can expand up to 256 concatenations and
-conditional choices, counting reused parts each time.
+visits the bytes of an immutable string. Equality and inequality are exact when one byte
+length is known and at most 256; otherwise equal strings only have equal lengths, and the
+result is unknown. An `if` expression can choose between strings. A symbolic byte lookup can
+expand up to 256 concatenations and conditional choices, counting reused parts each time.
 A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds are not
 negative, in order and at most the length, and reads the same bytes.
 
@@ -587,27 +588,33 @@ an unsupported struct, is opaque. A function that never reads or writes it is ch
 it can pass an opaque value on to an opaque parameter of a call, copy it to a new local or
 return it. Literals leave opaque fields at their defaults.
 
-A few reads of an opaque value give a fresh value of the declared type: `.len` of an array,
-map or string, a comparison with `nil`, `key in m` for a map or array, and an integer,
-Boolean or float field of its struct type, as in `list.count` for a generic `List[T]`. An
-opaque dynamic array, such as a field `buf []u8`, reads as an array, so `b.buf[i]` is checked
-against `b.buf.len`; elements of other types are opaque and keep their type, as in
-`t.nodes[i].left`. `m[key]` and `m[key] or { ... }` of an opaque map give a fresh value, a
-literal of an opaque struct such as `Box[int]{ v: x }` is opaque unless a default can run
-code, and `for x in s.items` loops over an opaque array while the body writes nothing.
-Reads of one path without an index agree until the next call or write that can change memory,
-such as an element or field assignment, an append or an interpolation of a struct, whose
-`str` method can run any code; each loop iteration starts over. Operator overloads, `in` on
-opaque arrays or maps of struct elements, reads of missing struct values and `str` methods
-run like abstract calls. A literal or `[]T{len: n}` is skipped when a default it creates, also
-inside nested, embedded or generic field types, can run code. Union fields and promoted
-fields of embedded structs stay unread; an enum field is a fresh value of its backing type,
-which can lie outside the members, and an opaque field of an opaque value is opaque.
-Methods of opaque
-values and struct fields, such as `b.timer.stop()` or
+A few reads of an opaque value give a fresh value of the declared type: `.len` of an array, map
+or string, a comparison with `nil` or `0`, an integer cast such as `u64(p)`, a comparison of
+two opaque values, `x is T` (after which methods of `x` are skipped, since V smart-casts it),
+`p[i]` of a pointer to a builtin scalar such as `s.str[i]` or of a `&u8` parameter, `key in m`
+for a map or array, and an integer, Boolean or float field of its struct type, as in
+`list.count` for a generic `List[T]`. An opaque dynamic array, such as a field `buf []u8`,
+reads as an array, so `b.buf[i]` is checked against `b.buf.len`; elements of other types are
+opaque and keep their type, as in `t.nodes[i].left`. `m[key]` and `m[key] or { ... }` of an
+opaque map give a fresh value, a literal of an opaque struct such as `Box[int]{ v: x }` is
+opaque unless a default can run code, and `for x in s.items` loops over an opaque array while
+the body writes nothing. Reads of one path without an index agree until the next call or write
+that can change memory, such as an element or field assignment, an append or an interpolation
+of a struct, whose `str` method can run any code; each loop iteration starts over. Operator
+overloads, `in` on opaque arrays or maps of struct elements, reads of missing struct values and
+`str` methods run like abstract calls, and so does a comparison of opaque values that are not
+both pointers. `p + i` and `p - i` of an opaque pointer are opaque pointers again; a write
+through them reaches only memory that already escaped. A literal or `[]T{len: n}` is skipped
+when a default it creates, also inside nested, embedded or generic field types, can run code.
+Union fields and promoted fields of embedded structs stay unread; an enum field is a fresh
+value of its backing type, which can lie outside the members, and an opaque field of an opaque
+value is opaque. Methods of opaque values and struct fields, such as `b.timer.stop()` or
 `m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh field values. So are
-methods of interface values and of enums. `has` and `all` of a `@[flag]` enum are exact, and
-an element of `[]string` is a string of unknown bytes.
+methods of interface values and of enums. `has` and `all` of a `@[flag]` enum are exact, and an
+element of `[]string`, such as a part of `s.split(',')`, and a string field of an opaque struct
+value, as in `attr.name`, are strings of unknown bytes. Methods of an array declared with an
+alias, such as `b.write_u8(x)` on a `strings.Builder`, are the alias's methods, and `a.str()`
+of an array of builtin scalars is a string of unknown bytes that runs no V code.
 
 A value can also become opaque: a cast to a pointer or another unmodeled type, such as
 `voidptr(&x)`, an initializer of an opaque field and `items << value` on an opaque array.
@@ -659,6 +666,7 @@ their own obligations and receives a fresh value of the declared result type. A 
 passed to a `mut` parameter or receiver, as in `buf.clear()`, gets a fresh value too. The
 caller's proof does not depend on the callee, which is reported as skipped on its own when it
 belongs to the selection. A callee that panics or never returns only removes paths.
+`a, b := f(x)` of a callee with several results gives each binding a fresh value.
 Named arguments such as `f(x, n: 4)` are fields of the trailing `@[params]` struct, an omitted
 trailing argument only runs its defaults, and extra arguments go to a variadic tail; each one
 is handled like a separate argument. A call to a checked function without `requires` clauses
@@ -1059,11 +1067,12 @@ array of opaque elements, which can alias any array or reference parameter. A me
 generic struct, such as `fn (l List[T]) get() T`, is checked this way too. A type parameter
 never names a type, even when a type of the same name exists. Calls to such functions, and
 to generic methods such as `l.push(x)` on a
-`List[int]`, are abstract calls, and so are explicit calls with any other type argument,
-such as `decode[Config](s)`. A scalar template called that way, used as a function value,
-or public in a module verified on its own, whose importers can instantiate any type, is
-checked with its type parameter opaque, like one with inferred calls. Inferred calls of
-scalar templates and generic contracts are unsupported.
+`List[int]`, are abstract calls, and so are inferred calls such as `same(x)`, whose result
+`T` takes the type of the first non-literal scalar argument of type `T`, and explicit calls
+with any other type argument, such as `decode[Config](s)`. A scalar template called that way,
+used as a function value, or public in a module verified on its own, whose importers can
+instantiate any type, is checked with its type parameter opaque, like one with inferred
+calls. Generic contracts are unsupported.
 
 A parameter can use a local interface containing only immutable integer and Boolean fields.
 Its body is checked for arbitrary values of those fields. For an interface with methods,
@@ -1085,7 +1094,9 @@ Both signs of zero compare equal. NaN compares unequal to itself, so `assert x =
 fail for a floating-point parameter. Counterexamples include the input bit pattern.
 Division must exclude both signs of zero. Infinity and NaN are possible results. The
 verifier assumes separate rounded operations and does not model fused operations,
-fast-math optimizations, other rounding modes or explicit integer/float casts.
+fast-math optimizations or other rounding modes. An integer converts to a float with the
+nearest value, as in `f64(n)`. A float to integer cast such as `int(x)` truncates toward zero
+and checks that the result fits the target type, since C leaves other values undefined.
 Symbolic multiplication can exhaust the default solver budget. If a query returns
 `unknown`, retry with a larger budget such as `--resource-limit 20000000`.
 
@@ -1169,7 +1180,19 @@ Unsupported constructs are still checked at registration on an unreachable path.
 and conditional `defer`, `defer(fn)`, deferred result access, and control transfers from deferred
 blocks are not modeled. This does not prove unwinding behavior on panic.
 
-`old(...)` and `decreases` clauses are not yet implemented.
+Use `decreases n` to select an integer parameter for the recursive descent proof.
+Without this clause, the verifier uses the first integer parameter.
+In postconditions, `old(x)` names the entry value of an immutable parameter.
+For a void method, put `modifies self.len` before `ensures self.len >= old(self.len)`
+to capture the scalar field on entry and check it on return. The verifier checks the
+method body but does not propagate this postcondition to callers. Avoid pointer and
+container snapshots, which would retain references to mutable storage.
+
+On a method with a mutable receiver, `modifies self.len` restricts direct writes
+to that field. A frame can also name a mutable parameter or a global declared earlier in the file.
+The initial implementation
+rejects calls and unsafe blocks in the body. The solver does not model globals or
+indirect writes, and a frame alone does not establish a postcondition.
 These checks are not a whole-language guarantee against panics.
 
 ### Integer literal restrictions

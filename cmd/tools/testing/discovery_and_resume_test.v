@@ -412,6 +412,15 @@ fn test_scan_test_build_inputs_finds_only_possible_shared_compiler_users() {
 	assert missing !in reused.sources
 }
 
+fn test_ownership_flags_trigger_the_same_compiler_warmup_as_autofree() {
+	// The json2 document test passes -ownership after its GC flags.
+	for flag in ['-ownership', '--ownership', '-downership', '-autofree'] {
+		assert test_file_starts_autofree_compiler("fn test_doc() { _ = os.exec([@VEXE, '-gc', 'none', '${flag}', 'run', source]) }")
+		assert test_file_starts_autofree_compiler('fn test_doc() { _ = os.exec([@VEXE, "${flag}", "run", source]) }')
+	}
+	assert !test_file_starts_autofree_compiler("fn test_flag() { assert flag == '-ownership' }")
+}
+
 fn test_autofree_warmup_uses_only_selected_runnable_files() {
 	probe := "fn test_probe() { _ = os.exec([@VEXE, '-autofree', 'probe.v']) }"
 	sources := {

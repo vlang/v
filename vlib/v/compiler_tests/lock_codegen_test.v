@@ -600,5 +600,5 @@ fn main() {
 ')
 	assert c_code.contains('array_push(&items, &(__shared__main__Item*[]){'), c_code
 	assert c_code.contains('__dup__shared__main__Item'), c_code
-	assert !c_code.contains('main__Item __arr_val_0 = item;\n\tarray_push(&items, &__arr_val_0);'), c_code
+	assert !c_code.contains('main__Item __Av_0 = item;\n\tarray_push(&items, &__Av_0);'), c_code
 }

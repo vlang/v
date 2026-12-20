@@ -307,4 +307,9 @@ fn test_valid_p256_share_is_accepted() ! {
 	own_pub := own.public_key() or { panic('public key derivation: ${err.msg()}') }
 	expected := peer.derive_shared_secret(own_pub)!
 	assert subtle.constant_time_compare(secret, expected) == 1
+	// The mbedTLS keys own C memory that the GC does not track.
+	own_pub.free()
+	peer_pub.free()
+	peer.free()
+	h.release_ephemeral_keys()
 }

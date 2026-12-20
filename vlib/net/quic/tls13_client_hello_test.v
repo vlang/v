@@ -391,9 +391,13 @@ fn test_build_client_hello_structure() {
 // this module.
 
 fn test_parse_client_hello_round_trips_through_build_client_hello() {
-	_, priv_key := ecdsa.generate_key()!
+	generated_pub_key, priv_key := ecdsa.generate_key()!
 	pub_key := priv_key.public_key()!
 	ecdhe_public_key := pub_key.uncompressed_bytes()!
+	// The mbedTLS-backed keys own C allocations that the GC does not track.
+	generated_pub_key.free()
+	pub_key.free()
+	priv_key.free()
 
 	tp := QuicTransportParameters{
 		initial_source_connection_id: []u8{len: 8, init: 0xcc}

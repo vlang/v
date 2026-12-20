@@ -3247,6 +3247,10 @@ fn (mut tc TypeChecker) check_map_literal_slot_type(value_id flat.NodeId, expect
 }
 
 fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules[tc.cur_module] {
+		tc.check_isolated_spawn(id, node)
+	}
+
 	child_id := tc.first_child_id(node) or { return }
 	child := tc.a.node(child_id)
 	if child.kind == .or_expr && child.children_count >= 2 {
@@ -8879,6 +8883,10 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			&& tc.type_compatible(raw_rhs_type, lhs_type) {
 			rhs_type = raw_rhs_type
 		}
+	}
+	if tc.distinct_mismatch(lhs_type, rhs_type) {
+		tc.record_error_at(.assignment_mismatch, 'cannot mix `${lhs_type.name()}` and `${rhs_type.name()}` without explicit conversion', id, node.pos)
+		return
 	}
 	lhs_clean := unalias_type(lhs_type)
 	rhs_clean := unalias_type(rhs_type)

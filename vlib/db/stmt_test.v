@@ -168,6 +168,9 @@ fn (mut driver FallbackDriver) exec_param_many(_ string, params []string) ![]Dri
 	state.mu.lock()
 	state.calls++
 	state.mu.unlock()
+	if params == ['empty'] {
+		return []DriverRow{}
+	}
 	return [DriverRow{
 		vals:  params
 		names: ['param']
@@ -307,6 +310,19 @@ fn test_stmt_falls_back_without_prepare_support() {
 	statement.close()!
 }
 
+fn test_stmt_fallback_exec_one_returns_err_no_rows() {
+	state := &FallbackState{}
+	mut database := new_db(FallbackFactory{state}, max_open_conns: 1)
+	defer { database.close() or {} }
+	mut statement := database.prepare('select ?')!
+	if _ := statement.exec_one(['empty']) {
+		assert false, 'exec_one must fail when the query returns no rows'
+	} else {
+		assert err is ErrNoRows
+	}
+	statement.close()!
+}
+
 fn test_stmt_prepare_failure_is_not_cached() {
 	mut state := &StmtTestState{ fail_prepare: true }
 	mut database := new_db(StmtTestFactory{state}, max_open_conns: 1)
@@ -360,7 +376,7 @@ fn test_stmt_sqlite_exec_and_exec_one() {
 	if _ := select_stmt.exec_one(['99']) {
 		assert false, 'a missing row must be an error'
 	} else {
-		assert err.msg() == 'db: query returned no rows'
+		assert err is ErrNoRows
 	}
 	insert.close()!
 	select_stmt.close()!

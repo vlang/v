@@ -285,9 +285,10 @@ struct ThreadHandleBorrow {
 	spawn_id flat.NodeId
 }
 
-// ownership_record_thread_handle remembers the locals a spawned thread handle borrowed, so
-// that a scope exit can reject a handle that outlives them.
-fn (mut tc TypeChecker) ownership_record_thread_handle(handle_name string, handle_id flat.NodeId, spawn_expr_id flat.NodeId) {
+// ownership_record_thread_handle remembers a thread handle bound to a local, and the
+// locals a spawned thread handle borrowed, so that a scope exit can reject a handle that
+// is dropped without `.wait()` or that outlives them.
+fn (mut tc TypeChecker) ownership_record_thread_handle(handle_name string, handle_id flat.NodeId, spawn_expr_id flat.NodeId, handle_type Type) {
 	if handle_name.len == 0 || handle_name == '_' || !tc.valid_node_id(handle_id)
 		|| tc.a.node(handle_id).kind != .ident {
 		return
@@ -296,15 +297,25 @@ fn (mut tc TypeChecker) ownership_record_thread_handle(handle_name string, handl
 	if !tc.valid_node_id(spawn_id) {
 		return
 	}
+	// An elided `spawn` starts no thread, so its zero handle has nothing to join.
+	if tc.a.node(spawn_id).kind == .spawn_expr && tc.a.node(spawn_id).children_count == 0 {
+		return
+	}
 	mut st := tc.ownership_state()
 	if st.cur_fn.len == 0 || st.scope_frames.len == 0 {
+		return
+	}
+	key := '${st.cur_fn}\x01${handle_name}'
+	if tc.ownership_type_is_thread_handle(handle_type) {
+		st.thread_handles[key] = handle_id
+	}
+	if !tc.ownership_checks_threads() {
 		return
 	}
 	borrowed := tc.ownership_spawn_borrowed_locals(spawn_id)
 	if borrowed.len == 0 {
 		return
 	}
-	key := '${st.cur_fn}\x01${handle_name}'
 	mut entries := st.thread_borrows[key] or { []ThreadHandleBorrow{} }
 	for local in borrowed {
 		mut known := false
@@ -323,6 +334,18 @@ fn (mut tc TypeChecker) ownership_record_thread_handle(handle_name string, handl
 		}
 	}
 	st.thread_borrows[key] = entries
+}
+
+// ownership_type_is_thread_handle reports whether `typ` is a `thread T` handle, which owns
+// the thread and the heap storage of its result until it is joined.
+fn (tc &TypeChecker) ownership_type_is_thread_handle(typ Type) bool {
+	clean := unalias_type(typ)
+	if clean is Struct {
+		name_id := clean.source_type_id()
+		return name_id == checker_source_thread || flat.source_type_query(name_id).has(.thread_suffix)
+			|| flat.source_type_shape(name_id).has(.thread_type)
+	}
+	return false
 }
 
 // ownership_spawn_borrowed_locals lists the locals whose storage a spawn call borrows through
@@ -406,16 +429,52 @@ fn (mut tc TypeChecker) ownership_clear_waited_thread_handle(node flat.Node) {
 		return
 	}
 	mut st := tc.ownership_state()
-	st.thread_borrows.delete('${st.cur_fn}\x01${receiver_node.value}')
+	key := '${st.cur_fn}\x01${receiver_node.value}'
+	st.thread_borrows.delete(key)
+	st.thread_handles.delete(key)
+}
+
+// ownership_check_unwaited_thread_handles rejects handles that leave scope without being
+// joined or passed on. Nothing else would release the thread's result storage or the owned
+// values stored in it.
+fn (mut tc TypeChecker) ownership_check_unwaited_thread_handles(frame OwnershipScopeFrame, prefix string) {
+	mut leaving := []string{}
+	{
+		st := tc.ownership_state()
+		for key, _ in st.thread_handles {
+			if !key.starts_with(prefix) {
+				continue
+			}
+			handle := key[prefix.len..]
+			if frame.is_fn_scope || handle in frame.names {
+				leaving << key
+			}
+		}
+	}
+	for key in leaving {
+		handle := key[prefix.len..]
+		mut st := tc.ownership_state()
+		handle_id := st.thread_handles[key] or { flat.NodeId(0) }
+		st.thread_handles.delete(key)
+		if !tc.valid_node_id(handle_id) {
+			continue
+		}
+		tc.record_error_at(.thread_safety, 'thread handle `${handle}` is never waited; call `${handle}.wait()` or pass it on', handle_id, tc.a.node(handle_id).pos)
+	}
 }
 
 // ownership_check_thread_scope_exit rejects a spawned thread handle that is still not joined
-// when one of the locals it borrowed leaves scope.
+// when one of the locals it borrowed leaves scope, and a handle that leaves scope without
+// being waited or passed on.
 fn (mut tc TypeChecker) ownership_check_thread_scope_exit(frame OwnershipScopeFrame) {
-	if tc.ownership == unsafe { nil } || tc.autofree_mode {
+	if tc.ownership == unsafe { nil } {
 		return
 	}
 	prefix := '${frame.cur_fn}\x01'
+	tc.ownership_check_unwaited_thread_handles(frame, prefix)
+	if tc.autofree_mode {
+		return
+	}
 	mut reported := []ThreadHandleBorrow{}
 	{
 		st := tc.ownership_state()
@@ -480,11 +539,11 @@ fn (mut tc TypeChecker) ownership_release_passed_thread_handle(id flat.NodeId, n
 		return
 	}
 	mut st := tc.ownership_state()
-	if st.thread_borrows.len == 0 {
+	if st.thread_borrows.len == 0 && st.thread_handles.len == 0 {
 		return
 	}
 	key := '${st.cur_fn}\x01${node.value}'
-	if key !in st.thread_borrows {
+	if key !in st.thread_borrows && key !in st.thread_handles {
 		return
 	}
 	parent_id := tc.direct_parent_id(id)
@@ -509,6 +568,7 @@ fn (mut tc TypeChecker) ownership_release_passed_thread_handle(id flat.NodeId, n
 		}
 	}
 	st.thread_borrows.delete(key)
+	st.thread_handles.delete(key)
 }
 
 // ownership_release_captured_thread_handle stops tracking a spawned thread handle that a
@@ -518,8 +578,10 @@ fn (mut tc TypeChecker) ownership_release_captured_thread_handle(name string) {
 		return
 	}
 	mut st := tc.ownership_state()
-	if st.thread_borrows.len == 0 {
+	if st.thread_borrows.len == 0 && st.thread_handles.len == 0 {
 		return
 	}
-	st.thread_borrows.delete('${st.cur_fn}\x01${name}')
+	key := '${st.cur_fn}\x01${name}'
+	st.thread_borrows.delete(key)
+	st.thread_handles.delete(key)
 }

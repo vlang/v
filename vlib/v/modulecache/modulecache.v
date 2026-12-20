@@ -2922,7 +2922,15 @@ fn object_entry_stamp(dir string, salt string, source_hash string, dependency_in
 	mut paths := dependency_inputs.keys()
 	paths.sort()
 	for path in paths {
-		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${file_metadata_signature_from_before_build(path)}')
+		// A directory of an embedded tree records no metadata, so every check lists its
+		// entries again: adding an entry need not change the size of a directory (ext4
+		// allocates them in blocks), and within one timestamp tick its times stay the same.
+		metadata := if os.is_dir(path) {
+			''
+		} else {
+			file_metadata_signature_from_before_build(path)
+		}
+		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${metadata}')
 	}
 	return out.str()
 }

@@ -57,6 +57,7 @@ pub fn (mut database DB) exec_ctx(mut ctx context.Context, query string) ![]Driv
 }
 
 // exec_one returns one row and returns the acquired connection to the pool.
+// When the query succeeds but returns no rows, it returns `ErrNoRows`.
 pub fn (mut database DB) exec_one(query string) !DriverRow {
 	mut c := database.acquire()!
 	defer { c.close() or {} }
@@ -140,4 +141,10 @@ pub fn (mut database DB) set_max_idle_conns(n int) {
 // set_conn_max_lifetime changes physical connection lifetime; zero disables expiration.
 pub fn (mut database DB) set_conn_max_lifetime(d time.Duration) {
 	database.pool.set_max_lifetime(d)
+}
+
+// set_conn_max_idle_time changes how long a connection may stay idle before it is
+// closed instead of reused; zero disables expiration.
+pub fn (mut database DB) set_conn_max_idle_time(d time.Duration) {
+	database.pool.set_max_idle_time(d)
 }

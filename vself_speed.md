@@ -1065,6 +1065,35 @@ Use the same adjusted tree for both roles and repeat the inventory and paired me
 above. Validate the generated C with Clang. Report a separate baseline and the observed line
 count. The original target and historical scores apply only to the unmodified workload.
 
+### Compatibility run for stricter reference and map checks
+
+Compiler `e552c670596abea6067aa7836997904fed209f6f` rejects null reference returns in
+`vlib/v/flat/flat.v` and unchecked map indexing in `vlib/v/types/checker_comptime.v`
+when compiling the reference fixture. The import shadowing adjustments leave these errors
+in place.
+
+If either compiler reports these errors, use a separate detached checkout of
+`e552c670596abea6067aa7836997904fed209f6f` as a compatibility workload. Keep its sources
+unchanged for both compilers. Repeat the inventory, warmups and alternating pairs from the
+[measurement instructions](#measurement-instructions-for-agents). Report the fixture commit,
+target and observed line count with a separate baseline. The original 90,000 instructions
+per line target applies only to the original workload.
+
+On Linux x86-64 the compiler at that commit parsed 642,037 lines in 742 `.v` files and no
+`.vh` files. The 10,106-file source manifest and the sorted list of parsed relative paths
+use the same encodings as the reference fixture. Their SHA-256 digests are
+
+- Source manifest `4675f34e36632fb0b05c9bb224fcb68abfbcf933417cbbfaf62b285708469379`
+- Parsed paths `8482e3d432e29079c22dc6f490584c26991d897391b295f30d5e1564ac43396b`
+
+Check the generated C from the fixture root before using the counts. On Linux x86-64
+with Clang, run the following after the verbose inventory.
+
+```sh
+clang -w -fsyntax-only -std=gnu11 -D_GNU_SOURCE -I thirdparty/libgc/include \
+  -I thirdparty/stdatomic/nix "$benchmark_out/self.c"
+```
+
 ## Semantic interning cache comparison
 
 The first source optimization on master `9ca360c4ff` adds an atomic cache of immutable canonical

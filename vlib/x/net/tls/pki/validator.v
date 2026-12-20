@@ -402,6 +402,10 @@ fn verify_cert_signature(child Certificate, parent Certificate) ! {
 		}
 		.ecdsa {
 			pubkey := parent.ecdsa_public_key()!
+			// The mbedTLS key owns C memory that the GC does not track.
+			defer {
+				pubkey.free()
+			}
 			opts := match child.signature_algo_oid {
 				// ecdsa-with-SHA256
 				'1.2.840.10045.4.3.2' {

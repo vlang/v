@@ -4,6 +4,9 @@ import v.pref
 import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
+const or_opt_temp_prefix = 'Oo'
+const or_val_temp_prefix = 'Ov'
+
 const propagation_return_value = '__v_propagation_return'
 const comptime_for_iteration_block_value = '__v_comptime_for_iteration'
 
@@ -460,7 +463,7 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 	base_expr0 := t.stable_expr_for_reuse(info.base_id)
 	mut base_expr := base_expr0
 	index_name := t.new_temp('arr_idx')
-	val_name := t.new_temp('arr_val')
+	val_name := t.new_temp(arr_val_temp_prefix)
 	outer_pending := t.take_pending()
 	mut base_opt_name := ''
 	if info.base_optional {
@@ -1587,8 +1590,8 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 		|| value_type in [transform_identity_option_payload, transform_identity_bare_result,
 			transform_identity_bare_option]
 		|| (t.is_optional_type_name(value_type) && t.optional_base_type(value_type) == flat.source_type_void)
-	opt_tmp := t.new_temp('or_opt')
-	val_tmp := t.new_temp('or_val')
+	opt_tmp := t.new_temp(or_opt_temp_prefix)
+	val_tmp := t.new_temp(or_val_temp_prefix)
 
 	outer_pending := t.take_pending()
 	mut new_expr := t.disabled_optional_call_or_none(expr_id, expr_node, expr_type_source_id) or {
@@ -1896,7 +1899,7 @@ fn (mut t Transformer) transform_nested_optional_or_expr(expr_id NodeId, or_node
 	result_type := t.nested_optional_value_type(expr_id, or_node.typ)
 
 	if !is_nonvoid_type(result_type) { return none }
-	result_name := t.new_temp('or_val')
+	result_name := t.new_temp(or_val_temp_prefix)
 	ok_name := t.new_temp('or_ok')
 	outer_pending := t.take_pending()
 	part := t.lower_nested_optional_expr_part(expr_id, or_node, result_name, result_type, ok_name)
@@ -2039,7 +2042,7 @@ fn (mut t Transformer) lower_optional_leaf_with_outer_or(expr_id NodeId, or_node
 
 	if !t.is_optional_type_name(expr_type_source_id_2) { return none }
 	body_id := t.child(or_node, 1)
-	opt_tmp := t.new_temp('or_opt')
+	opt_tmp := t.new_temp(or_opt_temp_prefix)
 	val_tmp := t.new_temp('or_leaf')
 	outer_pending := t.take_pending()
 	expr_node := t.node_value(source_id)
@@ -2196,7 +2199,7 @@ fn (mut t Transformer) lower_or_expr_to_stmt(node Node) {
 		return
 	}
 
-	opt_tmp := t.new_temp('or_opt')
+	opt_tmp := t.new_temp(or_opt_temp_prefix)
 	outer_pending := t.take_pending()
 	mut new_expr := t.transform_expr(expr_id)
 	new_expr = t.optional_source_value_expr(expr_id, new_expr, expr_type_source_id_3)

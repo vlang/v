@@ -652,6 +652,7 @@ fn (mut b Builder) register_types() {
 				field_names:   field_names
 				is_union:      'union' in node.typ_text().split(',')
 				is_packed:     is_packed
+				is_c_struct:   node.value_text().starts_with('C.')
 				alignment:     c_align
 				size:          c_size
 				field_offsets: c_offsets
@@ -14507,25 +14508,37 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 				rhs = b.coerce_comparison_literal(rhs_id, rhs, b.value_type(lhs))
 			}
 			if b.is_int_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs)) {
-				if b.is_unsigned_type(b.value_type(lhs)) != b.is_unsigned_type(b.value_type(rhs)) {
-					if types.is_custom_integer(b.tc.resolve_type(lhs_id))
-						|| types.is_custom_integer(b.tc.resolve_type(rhs_id)) {
-						return b.build_mixed_integer_comparison(node.op, lhs, rhs)
-					}
-					width := int_max(b.scalar_type_width(b.value_type(lhs)), b.scalar_type_width(b.value_type(rhs)))
+				// The C backend compares an integer such as an u40 by value, in a translated file too.
+				custom := types.is_custom_integer(b.tc.resolve_type(lhs_id))
+					|| types.is_custom_integer(b.tc.resolve_type(rhs_id))
+				if !custom && b.m.target.ptr_size == 8
+					&& (b.is_unsigned_64_bit_constant(lhs_id) || b.is_unsigned_64_bit_constant(rhs_id)) {
+					lhs = b.coerce_numeric_value(lhs, b.u64_type)
+					rhs = b.coerce_numeric_value(rhs, b.u64_type)
+				}
+				lhs_unsigned := b.is_unsigned_type(b.value_type(lhs))
+				rhs_unsigned := b.is_unsigned_type(b.value_type(rhs))
+				if !custom && (lhs_unsigned != rhs_unsigned
+					|| (b.m.target.ptr_size == 8 && !lhs_unsigned
+						&& (b.is_unsigned_in_v(lhs_id) || b.is_unsigned_in_v(rhs_id)))) {
 					if b.m.target.ptr_size == 8 {
-						common_unsigned := b.m.type_store.get_uint(width)
-						lhs = b.coerce_numeric_value(lhs, common_unsigned)
-						rhs = b.coerce_numeric_value(rhs, common_unsigned)
-					}
-					lhs_value := b.m.values[lhs]
-					rhs_value := b.m.values[rhs]
-					if lhs_value.kind == .constant && !lhs_value.name.starts_with('-')
-						&& !b.is_unsigned_type(b.value_type(lhs)) {
-						lhs = b.coerce_numeric_value(lhs, b.m.type_store.get_uint(width))
-					} else if rhs_value.kind == .constant && !rhs_value.name.starts_with('-')
-						&& !b.is_unsigned_type(b.value_type(rhs)) {
-						rhs = b.coerce_numeric_value(rhs, b.m.type_store.get_uint(width))
+						if c_lhs, c_rhs := b.convert_as_c(id, lhs_id, lhs, rhs_id, rhs) {
+							lhs = c_lhs
+							rhs = c_rhs
+						} else {
+							lhs, rhs = b.convert_as_checked(lhs_id, lhs, rhs_id, rhs)
+						}
+					} else {
+						width := int_max(b.scalar_type_width(b.value_type(lhs)), b.scalar_type_width(b.value_type(rhs)))
+						lhs_value := b.m.values[lhs]
+						rhs_value := b.m.values[rhs]
+						if lhs_value.kind == .constant && !lhs_value.name.starts_with('-')
+							&& !b.is_unsigned_type(b.value_type(lhs)) {
+							lhs = b.coerce_numeric_value(lhs, b.m.type_store.get_uint(width))
+						} else if rhs_value.kind == .constant && !rhs_value.name.starts_with('-')
+							&& !b.is_unsigned_type(b.value_type(rhs)) {
+							rhs = b.coerce_numeric_value(rhs, b.m.type_store.get_uint(width))
+						}
 					}
 				}
 				if b.is_unsigned_type(b.value_type(lhs)) != b.is_unsigned_type(b.value_type(rhs)) {
@@ -14583,15 +14596,21 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 			// particular, u8 * i64 must promote the byte before multiplication
 			// instead of truncating the signed result back to u8.
 			mut result := b.global_constant_type(id)
-			if b.is_int_type(result) {
+			if rune_operation := b.rune_operation_in_c(id) {
+				result = b.c_integer_type_id(rune_operation)
+				if c_lhs, c_rhs := b.convert_to_common_c_type(lhs_id, lhs, rhs_id, rhs) {
+					lhs = c_lhs
+					rhs = c_rhs
+				}
+			} else if b.is_int_type(result) {
 				lhs_value_type := b.value_type(lhs)
 				rhs_value_type := b.value_type(rhs)
 				if b.is_int_type(lhs_value_type) {
 					// An untyped integer literal beside a 32-bit operand does not widen
 					// + - * / % & | ^ when literal_is_32_bit_in_c lists it: `u32(x) - 1` stays
 					// u32 and wraps at 32 bits. Any other literal still widens it, as before this
-					// rule (`x + 4294967296`, `x + -2147483648`), and so does any literal
-					// beside an 8- or 16-bit operand: `x + 1` with x u8 255 is 256 in a wider slot.
+					// rule (`x + 4294967296`, `x + -2147483648`). Beside an 8- or 16-bit operand see
+					// narrow_operation_type; `/ % & | ^` give a wider result there.
 					// Beside a 64-bit operand the operation is 64 bits either way. In a @[translated]
 					// file the checker types a literal on the left of an i32 as `int`, so `1 - x`
 					// stays 64 bits there, as before. Shifts are left to the rule above, which takes
@@ -14623,7 +14642,9 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 						&& !b.literal_fits_32_bit_operand(rhs_id, b.is_unsigned_type(lhs_value_type)) {
 						result = lhs_value_type
 					}
-					if width > b.scalar_type_width(result) {
+					if narrow := b.narrow_operation_type(id, node.op) {
+						result = narrow
+					} else if width > b.scalar_type_width(result) {
 						unsigned := b.is_unsigned_type(lhs_value_type)
 							&& (node.op in [.left_shift, .right_shift, .right_shift_unsigned]
 								|| b.is_unsigned_type(rhs_value_type))
@@ -14732,6 +14753,255 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 	}
 	result_type := if node.op in [.eq, .ne, .lt, .gt, .le, .ge] { b.i1_type } else { lhs_type }
 	return b.emit2(op, result_type, lhs, rhs)
+}
+
+// CInteger is the type that C gives an integer expression after integer promotion. `untyped` is set
+// when the expression is made of literals and constants declared as such.
+struct CInteger {
+	width    int
+	unsigned bool
+	untyped  bool
+}
+
+// convert_as_c converts both operands of a comparison between a signed and an unsigned integer to
+// the type C compares them in, or returns none where they are compared by value. As in the C backend
+// (gen_mixed_sign_integer_comparison), C converts them in a @[translated] file, and in every file
+// where one of them is a char.
+fn (mut b Builder) convert_as_c(id flat.NodeId, lhs_id flat.NodeId, lhs ValueID, rhs_id flat.NodeId, rhs ValueID) ?(ValueID, ValueID) {
+	if !b.is_char(lhs_id) && !b.is_char(rhs_id) && !types.node_is_in_translated_file(b.a, b.tc, id) {
+		return none
+	}
+	return b.convert_to_common_c_type(lhs_id, lhs, rhs_id, rhs)
+}
+
+// convert_to_common_c_type converts two integers to the type C compares them in, or returns none when one
+// of them is no integer. Each first gets its own C type: the value of `a` - 100 is a rune natively and a
+// negative int in C.
+fn (mut b Builder) convert_to_common_c_type(lhs_id flat.NodeId, lhs ValueID, rhs_id flat.NodeId, rhs ValueID) ?(ValueID, ValueID) {
+	lhs_c := b.c_integer(lhs_id) or { return none }
+	rhs_c := b.c_integer(rhs_id) or { return none }
+	common := b.c_integer_type_id(common_c_integer(lhs_c, rhs_c))
+	own_lhs := b.coerce_numeric_value(lhs, b.c_integer_type_id(lhs_c))
+	own_rhs := b.coerce_numeric_value(rhs, b.c_integer_type_id(rhs_c))
+	return b.coerce_numeric_value(own_lhs, common), b.coerce_numeric_value(own_rhs, common)
+}
+
+// integer_type_in_v returns the type of an integer expression in V, or none where it is not an integer.
+fn (mut b Builder) integer_type_in_v(id flat.NodeId) ?TypeID {
+	typ := types.unalias_type(b.tc.resolve_type(id))
+	if !typ.is_integer() { return none }
+	checked := b.ssa_type_from_checker_type(typ)
+	if !b.is_int_type(checked) { return none }
+	return checked
+}
+
+// is_unsigned_in_v reports whether an integer expression has an unsigned type in V. On a 64-bit target
+// `u - c` with u u32 and a constant c is held as an i64.
+fn (mut b Builder) is_unsigned_in_v(id flat.NodeId) bool {
+	typ := b.integer_type_in_v(id) or { return false }
+	return b.is_unsigned_type(typ)
+}
+
+// convert_as_checked gives the operands of a comparison in a normal file their types in V, which may
+// differ from the types their values are held in. The C backend compares by value only where the types in
+// V differ in sign: `u + n` with u u32 and n int is an u32, though its value is computed as an i64.
+// Where their signs in V agree, C compares the operands in its own types: `u + n` is an i64 there, and
+// `sizeof` is 64 bits wide though it is an u32 in V.
+fn (mut b Builder) convert_as_checked(lhs_id flat.NodeId, lhs ValueID, rhs_id flat.NodeId, rhs ValueID) (ValueID, ValueID) {
+	lhs_checked := b.integer_type_in_v(lhs_id) or { return lhs, rhs }
+	rhs_checked := b.integer_type_in_v(rhs_id) or { return lhs, rhs }
+	if b.is_unsigned_type(lhs_checked) == b.is_unsigned_type(rhs_checked) {
+		if c_lhs, c_rhs := b.convert_to_common_c_type(lhs_id, lhs, rhs_id, rhs) {
+			return c_lhs, c_rhs
+		}
+	}
+	lhs_type := b.rune_type_in_c(lhs_id) or { lhs_checked }
+	rhs_type := b.rune_type_in_c(rhs_id) or { rhs_checked }
+	return b.coerce_numeric_value(lhs, lhs_type), b.coerce_numeric_value(rhs, rhs_type)
+}
+
+// rune_type_in_c returns the type that C gives an expression whose type in V is rune, or none for any other.
+// A rune literal is an int in C, and so is `c - zero` with c u8 and `const zero = `0``: -43 for a c of 5.
+fn (mut b Builder) rune_type_in_c(id flat.NodeId) ?TypeID {
+	if !b.is_rune(id) { return none }
+	typ := b.c_integer(id)?
+	return b.c_integer_type_id(typ)
+}
+
+// has_custom_integer_operand reports whether an operand of the operation is an integer such as an i12. The C
+// backend gives `x - zero` with x i12 the type it has in V, a rune.
+fn (b &Builder) has_custom_integer_operand(node flat.Node) bool {
+	return types.is_custom_integer(b.tc.resolve_type(b.a.child(&node, 0)))
+		|| types.is_custom_integer(b.tc.resolve_type(b.a.child(&node, 1)))
+}
+
+// rune_operation_in_c returns the type C gives an operation with an operand that is a rune in V and an int in C,
+// such as `c - zero`, or none for any other. In a normal file `/` and `%` beside a rune
+// literal stay unsigned, as in the C backend.
+fn (b &Builder) rune_operation_in_c(id flat.NodeId) ?CInteger {
+	node := b.a.nodes[int(id)]
+	if node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor]
+		|| b.has_custom_integer_operand(node) {
+		return none
+	}
+	if !b.is_rune(b.a.child(&node, 0)) && !b.is_rune(b.a.child(&node, 1)) {
+		// c_integer walks the whole operand, which for every `+` of a long sum takes seconds.
+		return none
+	}
+	mut operands := [2]CInteger{}
+	mut found := false
+	for i in 0 .. 2 {
+		operand_id := b.a.child(&node, i)
+		operands[i] = b.c_integer(operand_id)?
+		if b.is_rune(operand_id) && !operands[i].unsigned {
+			if node.op in [.div, .mod] && b.a.nodes[int(operand_id)].kind == .char_literal
+				&& !types.node_is_in_translated_file(b.a, b.tc, id) {
+				return none
+			}
+			found = true
+		}
+	}
+	return if found { common_c_integer(operands[0], operands[1]) } else { none }
+}
+
+fn (mut b Builder) c_integer_type_id(typ CInteger) TypeID {
+	return if typ.unsigned {
+		b.m.type_store.get_uint(typ.width)
+	} else {
+		b.m.type_store.get_int(typ.width)
+	}
+}
+
+// common_c_integer is C's usual arithmetic conversion of two promoted integer types.
+fn common_c_integer(x CInteger, y CInteger) CInteger {
+	width := int_max(x.width, y.width)
+	return CInteger{
+		width:    width
+		unsigned: (x.unsigned && x.width == width) || (y.unsigned && y.width == width)
+		untyped:  x.untyped && y.untyped
+	}
+}
+
+fn (b &Builder) is_rune(id flat.NodeId) bool {
+	return types.unalias_type(b.tc.resolve_type(id)) is types.Rune
+}
+
+fn (b &Builder) is_char(id flat.NodeId) bool {
+	return types.unalias_type(b.tc.resolve_type(id)) is types.Char
+}
+
+// c_integer returns the type that C gives the expression, or none when it is not an integer. An `int` is
+// 32 bits wide in a @[translated] file and 64 in others. Constants, sums, products and bitwise operators
+// follow C's rules; any other expression has its type in V.
+fn (b &Builder) c_integer(id flat.NodeId) ?CInteger {
+	if !b.valid_node_id(id) { return none }
+	node := b.a.nodes[int(id)]
+	match node.kind {
+		.int_literal { return c_integer_literal(node.value_text()) }
+		.char_literal { return CInteger{ width: 32, untyped: true } }
+		.sizeof_expr, .offsetof_expr { return CInteger{ width: 64, unsigned: true } }
+		.paren { return b.c_integer(b.a.child(&node, 0)) }
+		.prefix {
+			if node.op in [.plus, .minus, .bit_not] {
+				return b.c_integer(b.a.child(&node, 0))
+			}
+		}
+		.infix {
+			if node.op in [.plus, .minus, .mul] && b.is_literal_arithmetic(id) {
+				rhs := b.c_integer(b.a.child(&node, 1))?
+				return common_c_integer(CInteger{ width: 64, untyped: true }, rhs)
+			}
+			if node.op in [.plus, .minus, .mul, .amp, .pipe, .xor] && !b.has_custom_integer_operand(node) {
+				lhs := b.c_integer(b.a.child(&node, 0))?
+				rhs := b.c_integer(b.a.child(&node, 1))?
+				return common_c_integer(lhs, rhs)
+			}
+			if node.op in [.div, .mod] {
+				if typ := b.rune_operation_in_c(id) { return typ }
+			}
+		}
+		.ident, .selector {
+			if node.kind != .ident || b.vars.get(node.value_text()) == none {
+				if value := b.global_constant_expr(node) {
+					return b.c_integer(value)
+				}
+			}
+		}
+		else {}
+	}
+	mut typ := *types.unalias_type(b.tc.resolve_type(id))
+	if typ is types.Enum {
+		typ = b.tc.enum_storage_type(typ)
+	}
+	if typ is types.Rune { return CInteger{ width: 32, unsigned: true } }
+	if typ is types.Char { return CInteger{ width: 32 } }
+	if typ is types.ISize { return CInteger{ width: 64 } }
+	if typ is types.USize { return CInteger{ width: 64, unsigned: true } }
+	if typ is types.Primitive && typ.props.has(.integer) {
+		mut width := int(typ.size)
+		if width == 0 {
+			width = if types.node_is_in_translated_file(b.a, b.tc, id) { 32 } else { 64 }
+		}
+		return CInteger{
+			width:    int_max(width, 32)
+			unsigned: width >= 32 && typ.props.has(.unsigned)
+		}
+	}
+	return none
+}
+
+// is_literal_arithmetic reports whether an expression of a normal file is built from integer literals
+// only. The C backend casts the left operand of a sum or product of them to i64, so
+// `0xffff_ffff_ffff_ffff - 1` is -2 there.
+fn (b &Builder) is_literal_arithmetic(id flat.NodeId) bool {
+	if !b.valid_node_id(id) { return false }
+	node := b.a.nodes[int(id)]
+	if node.kind == .int_literal { return !types.node_is_in_translated_file(b.a, b.tc, id) }
+	if node.kind !in [.paren, .prefix, .infix] || node.children_count == 0 { return false }
+	for i in 0 .. node.children_count {
+		if !b.is_literal_arithmetic(b.a.child(&node, i)) { return false }
+	}
+	return true
+}
+
+// c_integer_literal is the type of an integer literal in C: the first of int, unsigned int (not for a
+// decimal literal), long long and unsigned long long that holds it.
+fn c_integer_literal(source string) ?CInteger {
+	text := source.replace('_', '')
+	base := util.v_literal_parse_base(text)
+	value := strconv.parse_uint(text, base, 64) or { return none }
+	if value <= u64(max_i32) { return CInteger{ width: 32, untyped: true } }
+	if base != 10 && value <= u64(max_u32) {
+		return CInteger{ width: 32, unsigned: true, untyped: true }
+	}
+	return CInteger{ width: 64, unsigned: value > u64(max_i64), untyped: true }
+}
+
+// is_unsigned_64_bit_constant reports whether the operand is an untyped integer constant with a
+// literal above the i64 range. In a signed type its value reads as negative; in C it is unsigned.
+// A cast decides the type itself: `i64(0xffff_ffff_ffff_ffff)` is -1.
+fn (b &Builder) is_unsigned_64_bit_constant(id flat.NodeId) bool {
+	typ := b.c_integer(id) or { return false }
+	return typ.untyped && typ.unsigned && typ.width == 64
+}
+
+// narrow_operation_type returns the type of a `+`, `-` or `*` that is an i8, u8, i16 or u16 in V. Its
+// result wraps in that type, as in the C backend (narrow_int_operation_c_type): `x + 1` with x u8 255
+// is 0, also in an i64 slot. In a @[translated] file the checker makes `x + 1` an int.
+fn (mut b Builder) narrow_operation_type(id flat.NodeId, op flat.Op) ?TypeID {
+	if op !in [.plus, .minus, .mul] { return none }
+	node := b.a.nodes[int(id)]
+	lhs := b.tc.resolve_type(b.a.child(&node, 0))
+	rhs := b.tc.resolve_type(b.a.child(&node, 1))
+	if types.infix_integer_promotion_type(lhs, rhs) == none {
+		// No type holds both, as with i8 and u32: the sum stays as wide as its wider operand.
+		return none
+	}
+	typ := b.tc.resolve_type(id)
+	if typ is types.Primitive && typ.props.has(.integer) && typ.size in [u16(8), 16] {
+		return b.ssa_type_from_checker_type(typ)
+	}
+	return none
 }
 
 fn (mut b Builder) build_mixed_integer_comparison(op flat.Op, lhs ValueID, rhs ValueID) ValueID {
@@ -15176,6 +15446,13 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		}
 	}
 	target_type := b.resolve_type(target_name_id)
+	if b.value_type(value) == b.i32_type {
+		source := types.unalias_type(b.tc.resolve_type(child_id))
+		if source is types.Enum && b.tc.enum_storage_type(source) == types.Type(types.u32_) {
+			// Enum values are held as i32. One stored `as u32` is not negative.
+			value = b.coerce_numeric_value(value, b.u32_type)
+		}
+	}
 	// A positive literal can occupy the unsigned half of i64 before a float cast.
 	if b.m.target.ptr_size == 4 && b.is_float_type(target_type) && child.kind == .int_literal {
 		value = b.m.get_or_add_const(b.u64_type, child.value_text())
@@ -15671,7 +15948,7 @@ fn (mut b Builder) build_short_circuit(node flat.Node) ValueID {
 	return b.emit1(.load, b.i1_type, result_alloca)
 }
 
-fn (mut b Builder) build_prefix(node flat.Node, _id flat.NodeId) ValueID {
+fn (mut b Builder) build_prefix(node flat.Node, id flat.NodeId) ValueID {
 	if node.value == 'shared' {
 		return b.build_lvalue_addr(b.a.child(&node, 0))
 	}
@@ -15716,12 +15993,19 @@ fn (mut b Builder) build_prefix(node flat.Node, _id flat.NodeId) ValueID {
 	if node.op == .amp && child.kind == .prefix && child.op == .mul {
 		return b.build_expr(b.a.child(&child, 0))
 	}
-	val := b.build_expr(child_id)
+	mut val := b.build_expr(child_id)
 	if b.is_multi_type(b.value_type(val)) && node.op in [.minus, .plus, .bit_not] {
 		typ := b.value_type(val)
 		if node.op == .plus { return val }
 		if node.op == .bit_not { return b.multi_operation(.xor, val, b.multi_int(-1), typ) }
 		return b.multi_operation(.minus, b.multi_literal('0', typ), val, typ)
+	}
+	if node.op in [.minus, .bit_not] && b.is_int_type(b.value_type(val))
+		&& b.scalar_type_width(b.value_type(val)) in [8, 16]
+		&& !types.is_custom_integer(b.tc.resolve_type(child_id))
+		&& types.node_is_in_translated_file(b.a, b.tc, id) {
+		// C promotes the operand to int: `-x` with x u8 1 is -1.
+		val = b.coerce_numeric_value(val, b.i32_type)
 	}
 	if b.value_type(val) == b.wide_integer_type() && node.op !in [.amp, .mul] {
 		match node.op {
@@ -18658,7 +18942,7 @@ fn (mut b Builder) build_join_path_call(node flat.Node) ValueID {
 	if !found_fn {
 		panic('ssa: unknown function `join_path_single`')
 	}
-	fn_ref := b.m.add_value(.func_ref, b.void_type, 'join_path_single', fn_idx)
+	fn_ref := b.m.add_value(.func_ref, b.void_type, b.m.funcs[fn_idx].name, fn_idx)
 	for i in 2 .. node.children_count {
 		arg := b.build_expr(b.a.child(&node, i))
 		mut args := []ValueID{}
@@ -20987,6 +21271,26 @@ fn (mut b Builder) resolve_c_decl_type(name_id u32) TypeID {
 	}
 	if flat.source_type_query(name_id).has(.c_prefix) {
 		return b.resolve_c_decl_type(flat.source_type_syntax(name_id).first_dot_suffix())
+	}
+	shape_function := shape.has(.function_compact) || shape.has(.function_spaced)
+	if shape_function {
+		// A C function pointer member keeps its signature so ABI checks and
+		// indirect calls can see which arguments and result it passes.
+		syntax := flat.source_type_syntax(name_id)
+		mut params := []TypeID{cap: syntax.function_params().len}
+		for param in syntax.function_params() {
+			params << b.resolve_c_decl_type(param)
+		}
+		ret_type := if syntax.function_has_result() {
+			b.resolve_c_decl_type(syntax.function_result())
+		} else {
+			b.void_type
+		}
+		return b.m.type_store.register(Type{
+			kind:     .func_t
+			params:   params
+			ret_type: ret_type
+		})
 	}
 	if name_id == flat.source_type_int { return b.i32_type }
 	// uint is USize (C size_t), so it keeps normal target-width resolution.

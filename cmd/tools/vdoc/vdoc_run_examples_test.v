@@ -7,7 +7,7 @@ fn testsuite_begin() {
 
 fn run_example_docs(flag string, example string) os.Result {
 	path := os.join_path('cmd', 'tools', 'vdoc', 'testdata', 'run_examples_${example}', 'main.v')
-	return os.exec([@VEXE, 'doc', '-comments', flag, path])
+	return os.exec([@VEXE, '-no-prod-options', 'doc', '-comments', flag, path])
 }
 
 fn test_check_examples_does_not_execute_failing_assertion() {

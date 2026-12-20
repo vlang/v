@@ -1,5 +1,6 @@
 import os
 import time
+import v.cmdexec
 
 const vexe = @VEXE
 const timeout_root = os.join_path(os.vtmp_dir(), 'vtest_timeout_${os.getpid()}')
@@ -135,33 +136,36 @@ fn test_a_stats_retry_is_under_the_limit_too() {
 	$if windows {
 		return
 	}
-	routes := {
-		'flags':       ['-timeout', '10', '-retry-timeouts']
-		'environment': []string{}
-	}
-	for route, flags in routes {
+	// Overlap the timeout waits, keeping the two retry settings local to each child.
+	routes := ['flags', 'environment']
+	mut files := []string{}
+	for route in routes {
 		dir := os.join_path(timeout_root, 'stats_retry_${route}')
 		os.mkdir_all(dir)!
 		file := os.join_path(dir, 'slow_test.v')
 		os.write_file(file, slow_test_source)!
-		os.setenv('VCOLORS', 'never', true)
-		os.setenv('VJOBS', '1', true)
-		// the inner run is its own: not this file's function filter, not an outer limit
-		os.unsetenv('VTEST_ONLY_FN')
-		os.unsetenv('VTEST_TIMEOUT')
-		os.unsetenv('VTEST_RETRY_TIMEOUT')
-		if route == 'environment' {
-			os.setenv('VTEST_TIMEOUT', '10', true)
-			os.setenv('VTEST_RETRY_TIMEOUT', '1', true)
+		files << file
+	}
+	sw := time.new_stopwatch()
+	mut workers := []thread os.Result{}
+	for i, route in routes {
+		mut args := ['-no-prod-options', '-stats', '-silent', 'test']
+		if route == 'flags' {
+			args << ['-timeout', '10', '-retry-timeouts']
 		}
-		sw := time.new_stopwatch()
-		mut cmd_args := [vexe, '-no-prod-options', '-stats', '-silent', 'test']
-		cmd_args << flags
-		cmd_args << file
-		result := os.exec(cmd_args)
+		args << files[i]
+		env := {
+			'VCOLORS':             'never'
+			'VJOBS':               '1'
+			'VTEST_ONLY_FN':       ''
+			'VTEST_TIMEOUT':       if route == 'environment' { '10' } else { '' }
+			'VTEST_RETRY_TIMEOUT': if route == 'environment' { '1' } else { '' }
+		}
+		workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', env)
+	}
+	for i, result in workers.wait() {
+		route := routes[i]
 		seconds := sw.elapsed().seconds()
-		os.unsetenv('VTEST_TIMEOUT')
-		os.unsetenv('VTEST_RETRY_TIMEOUT')
 		assert result.exit_code == 1, '${route}, after ${seconds:.0f} s:\n${result.output}'
 		assert result.output.contains('timed out after 10 s'), '${route}:\n${result.output}'
 	}
@@ -231,27 +235,38 @@ fn test_a_retry_that_times_out_is_not_retried_either() {
 	for mode in ['', '-stats'] {
 		// with `-stats` the limit covers the compilation too
 		limit := if mode == '' { '3' } else { '15' }
-		for opt_in in [false, true] {
+		// Run the two retry policies together, with separate attempt logs.
+		policies := [false, true]
+		mut files := []string{}
+		for opt_in in policies {
 			dir := os.join_path(timeout_root, 'fail_hang_pass${mode}_${opt_in}')
 			os.mkdir_all(dir)!
 			file := os.join_path(dir, 'fail_hang_pass_test.v')
 			os.write_file(file, fail_hang_pass_test_source)!
-			os.setenv('VCOLORS', 'never', true)
-			os.setenv('VJOBS', '1', true)
-			os.unsetenv('VTEST_ONLY_FN')
-			os.unsetenv('VTEST_TIMEOUT')
-			os.unsetenv('VTEST_RETRY_TIMEOUT')
-			mut cmd_args := [vexe, '-no-prod-options']
+			files << file
+		}
+		mut workers := []thread os.Result{}
+		for i, opt_in in policies {
+			mut args := ['-no-prod-options']
 			if mode != '' {
-				cmd_args << mode
+				args << mode
 			}
-			cmd_args << ['-silent', 'test', '-timeout', limit]
+			args << ['-silent', 'test', '-timeout', limit]
 			if opt_in {
-				cmd_args << '-retry-timeouts'
+				args << '-retry-timeouts'
 			}
-			cmd_args << file
-			result := os.exec(cmd_args)
-			runs := os.read_file(os.join_path(dir, 'runs.txt'))!
+			args << files[i]
+			workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', {
+				'VCOLORS':             'never'
+				'VJOBS':               '1'
+				'VTEST_ONLY_FN':       ''
+				'VTEST_TIMEOUT':       ''
+				'VTEST_RETRY_TIMEOUT': ''
+			})
+		}
+		for i, result in workers.wait() {
+			opt_in := policies[i]
+			runs := os.read_file(os.join_path(os.dir(files[i]), 'runs.txt'))!
 			what := 'mode `${mode}`, -retry-timeouts ${opt_in}, runs `${runs}`:\n${result.output}'
 			if opt_in {
 				assert result.exit_code == 0, what

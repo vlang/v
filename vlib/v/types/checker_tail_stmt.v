@@ -10982,7 +10982,16 @@ fn (tc &TypeChecker) type_compatible(actual &Type, expected &Type) bool {
 	return semantic_types_equal(actual, expected) || tc.type_compatible_unequal(actual, expected)
 }
 
+fn (tc &TypeChecker) distinct_mismatch(a &Type, b &Type) bool {
+	if tc.distinct_types.len == 0 || (a !is Alias && b !is Alias) { return false }
+	if !(a is Alias && tc.distinct_types[a.name_id]) && !(b is Alias && tc.distinct_types[b.name_id]) {
+		return false
+	}
+	return a.source_type_id() != b.source_type_id() && call_arg_numeric_type(a) && call_arg_numeric_type(b)
+}
+
 fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool {
+	if tc.distinct_mismatch(actual, expected) { return false }
 	actual_raw := actual
 	expected_raw := expected
 	// One memoized spelling per side: the former per-comparison name() calls
@@ -12047,6 +12056,9 @@ fn (tc &TypeChecker) const_uint_value_in_module(name string, module_name string,
 
 // const_int_value_in_module supports const int value handling for a specific module.
 pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name string, seen []string) ?int {
+	if key := tc.main_const_key(name) {
+		return tc.const_int_value_in_module(key, 'main', seen)
+	}
 	if name in seen {
 		return none
 	}
@@ -20557,13 +20569,32 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			if aggregate_type := tc.sql_aggregate_or_expr_type(*node) {
 				return aggregate_type
 			}
-			if value_type := tc.match_trailing_or_value_type(tc.a.child(node, 0)) {
+			source_id := tc.a.child(node, 0)
+			if value_type := tc.match_trailing_or_value_type(source_id) {
 				return value_type
 			}
-			if payload := tc.or_expr_payload_type(tc.a.child(node, 0)) {
+			// For every source kind without a special case below (a call, a
+			// nested or, a conditional, a plain name), the payload is just the
+			// source's unwrapped type. Resolve it once: the generic path used to
+			// resolve the same subtree in or_expr_payload_type and again in the
+			// fallback, which doubles the work at each level of a chain like
+			// `item.next()!.next()!.next()!`.
+			source := tc.a.node(source_id)
+			if source.kind !in [.prefix, .match_stmt, .index, .selector] {
+				source_type := tc.resolve_type(source_id)
+				clean_source := unalias_type(source_type)
+				match clean_source {
+					OptionType, ResultType {
+						return *clean_source.base_type
+					}
+					else {}
+				}
+				return unwrap_option_or_result(source_type)
+			}
+			if payload := tc.or_expr_payload_type(source_id) {
 				return payload
 			}
-			return unwrap_option_or_result(tc.resolve_type(tc.a.child(node, 0)))
+			return unwrap_option_or_result(tc.resolve_type(source_id))
 		}
 		else {}
 	}
@@ -20712,6 +20743,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if tc.bare_const_key_is_visible(name) {
 					return typ
 				}
+			}
+			if key := tc.main_const_key(name) {
+				return tc.const_types[key] or { builtin_void_type }
 			}
 			// A `.vsh` script uses `os` constants such as `args` unqualified.
 			if key := tc.vsh_os_const_key(name) {
