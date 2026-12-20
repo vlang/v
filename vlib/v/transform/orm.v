@@ -1549,8 +1549,8 @@ fn sql_value_member_chain_parts(token string) ?SqlValueMemberChain {
 	}
 	if member_idx <= 0 { return none }
 	mut member_text := clean[member_idx][1..]
-	mut is_call := member_text.ends_with('()')
-	if is_call {
+	mut method_call := member_text.ends_with('()')
+	if method_call {
 		member_text = member_text[..member_text.len - 2]
 	}
 	members := member_text.split('.')
@@ -1560,14 +1560,14 @@ fn sql_value_member_chain_parts(token string) ?SqlValueMemberChain {
 	mut args := []string{}
 	rest := clean[member_idx + 1..]
 	if rest.len > 0 {
-		if is_call { return none }
+		if method_call { return none }
 		close_idx := sql_matching_pair(rest, 0, '(', ')') or { return none }
 		if close_idx != rest.len - 1 { return none }
 		args = sql_value_call_args(rest[1..close_idx]) or { return none }
-		is_call = true
+		method_call = true
 	}
 	// In `a + f().b` the member binds to `f()`; the caller splits the operator first.
-	mut receiver := clean[..member_idx]
+	mut receiver := clean[..member_idx].clone()
 	if sql_tokens_have_top_level_infix(receiver) { return none }
 	// `(time.now()).format_ss()`: value lowering has no parenthesised-expression case.
 	for {
@@ -1578,7 +1578,7 @@ fn sql_value_member_chain_parts(token string) ?SqlValueMemberChain {
 	return SqlValueMemberChain{
 		receiver: sql_value_token_text(receiver)
 		members:  members
-		is_call:  is_call
+		is_call:  method_call
 		args:     args
 	}
 }

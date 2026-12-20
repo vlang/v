@@ -699,6 +699,11 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		types.String {
 			return true
 		}
+		// Void carries nothing: a `!void` result is the SSA struct `{ok, err}`,
+		// whose payload is absent, so it lowers like any other small struct.
+		types.Void {
+			return true
+		}
 		types.ArrayFixed {
 			return typ.is_packed
 		}
@@ -2474,8 +2479,11 @@ fn (g &Gen) resolve_call_keys(callee &flat.Node, cur_mod string, cur_file string
 	}
 	if callee.kind == .selector && callee.children_count > 0 {
 		base := g.a.child_node(callee, 0)
-		if base.kind == .ident {
-			real := g.resolve_module_alias(cur_file, base.value)
+		// The qualifier can be a whole module path (`crypto.rand.read`), not
+		// just one ident, so rebuild the dotted prefix before resolving it.
+		prefix := g.selector_path(base)
+		if prefix.len > 0 {
+			real := g.resolve_module_alias(cur_file, prefix)
 			return ['${real}.${callee.value}']
 		}
 	}
@@ -2491,6 +2499,24 @@ fn (g &Gen) resolve_module_alias(cur_file string, name string) string {
 		}
 	}
 	return name
+}
+
+// selector_path rebuilds the dotted text of a selector chain rooted at an
+// ident: `crypto.rand` for the base of `crypto.rand.read`. It returns '' when
+// the chain has any other shape, so a call on a non-module expression is left
+// to the existing resolution.
+fn (g &Gen) selector_path(node &flat.Node) string {
+	if node.kind == .ident {
+		return node.value
+	}
+	if node.kind == .selector && node.children_count > 0 {
+		base := g.selector_path(g.a.child_node(node, 0))
+		if base.len == 0 {
+			return ''
+		}
+		return '${base}.${node.value}'
+	}
+	return ''
 }
 
 // ---- print intrinsics ----

@@ -147,9 +147,11 @@ fn (mut handle EmbeddedFileHandle) read_dir(n int) ![]fs.DirEntry {
 }
 
 fn (mut handle EmbeddedFileHandle) close() {
-	// Only a buffer that this handle reloaded is owned by it. A descriptor that
-	// already carried data shares the compiled-in bytes, or another owner's buffer.
-	if !handle.was_loaded && handle.file.free_uncompressed {
+	// Only a buffer that this handle loaded is owned by it: if the descriptor
+	// already carried data, it shares the compiled-in bytes or another owner's
+	// buffer. Anything loaded through this handle since open is its own,
+	// including a decompressed payload, which does not set the ownership flag.
+	if !handle.was_loaded && handle.file.uncompressed != unsafe { nil } {
 		unsafe {
 			free(handle.file.uncompressed)
 		}

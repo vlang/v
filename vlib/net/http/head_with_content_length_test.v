@@ -98,7 +98,7 @@ fn (mut h ShutdownBlockHandler) handle(_ Request) Response {
 	}
 }
 
-fn read_response_headers(mut conn net.TcpConn) !string {
+fn wait_for_response_headers(mut conn net.TcpConn) ! {
 	mut buf := []u8{len: 4096}
 	mut out := []u8{}
 	for {
@@ -111,7 +111,17 @@ fn read_response_headers(mut conn net.TcpConn) !string {
 			break
 		}
 	}
-	return out.bytestr()
+}
+
+// The only worker is busy, so the next accepted connection stays queued.
+fn wait_for_queued_connection(server &Server) ! {
+	watch := time.new_stopwatch()
+	for server.worker_ch.len == 0 {
+		if watch.elapsed() >= time.second {
+			return error('server did not queue the connection')
+		}
+		time.sleep(time.millisecond)
+	}
 }
 
 // test_shutdown_closes_queued_connection_without_serving is a regression test
@@ -120,8 +130,8 @@ fn read_response_headers(mut conn net.TcpConn) !string {
 // abort snapshot and served anyway.
 fn test_shutdown_closes_queued_connection_without_serving() ! {
 	mut handler := ShutdownBlockHandler{
-		started: chan int{cap: 8}
-		release: chan int{cap: 8}
+		started: chan int{cap: 1}
+		release: chan int{cap: 1}
 	}
 	mut server := &Server{
 		addr:                 '127.0.0.1:0'
@@ -133,9 +143,11 @@ fn test_shutdown_closes_queued_connection_without_serving() ! {
 		show_startup_message: false
 	}
 	listen_thread := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	server.wait_till_running(max_retries: 1000, retry_period_ms: 1)!
 	defer {
-		server.shutdown()
+		if server.status() != .closed {
+			server.shutdown()
+		}
 		listen_thread.wait()
 	}
 	addr := server.addr
@@ -154,24 +166,29 @@ fn test_shutdown_closes_queued_connection_without_serving() ! {
 	}
 	queued.set_read_timeout(2 * time.second)
 	queued.write_string('GET /queued HTTP/1.1\r\nHost: ${addr}\r\nConnection: close\r\n\r\n')!
-	// The accept loop is a tight loop, so the second connection is accepted
-	// and queued behind the busy worker long before this. The assertions
-	// below hold even if it is still in the listener backlog, but the delay
-	// makes the queued path the normal one.
-	time.sleep(100 * time.millisecond)
+	wait_for_queued_connection(server)!
+	// Keep the worker busy until shutdown has stopped accepting work.
+	shutdown_thread := spawn server.shutdown()
+	watch := time.new_stopwatch()
+	for server.status() == .running && watch.elapsed() < time.second {
+		time.sleep(time.millisecond)
+	}
+	shutdown_started := server.status() == .closed
 	handler.release <- 1
-	server.shutdown()
+	shutdown_thread.wait()
+	assert shutdown_started, 'shutdown did not begin while the handler was busy'
 	assert server.status() == .closed
 	assert server.active_conns.len == 0
 	mut buf := []u8{len: 4096}
-	mut text := ''
+	mut response := []u8{}
 	for {
 		n := queued.read(mut buf) or { 0 }
 		if n <= 0 {
 			break
 		}
-		text += buf[..n].bytestr()
+		response << buf[..n]
 	}
+	text := response.bytestr()
 	assert !text.contains('200 OK'), 'queued connection was served: ${text}'
 }
 
@@ -181,8 +198,8 @@ fn test_shutdown_closes_queued_connection_without_serving() ! {
 // loop, and must not let a queued connection block it in a read.
 fn test_shutdown_returns_promptly_with_blocked_enqueue() ! {
 	mut handler := ShutdownBlockHandler{
-		started: chan int{cap: 8}
-		release: chan int{cap: 8}
+		started: chan int{cap: 1}
+		release: chan int{cap: 1}
 	}
 	mut server := &Server{
 		addr:                 '127.0.0.1:0'
@@ -195,8 +212,11 @@ fn test_shutdown_returns_promptly_with_blocked_enqueue() ! {
 		show_startup_message: false
 	}
 	listen_thread := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	server.wait_till_running(max_retries: 1000, retry_period_ms: 1)!
 	defer {
+		if server.status() != .closed {
+			server.shutdown()
+		}
 		listen_thread.wait()
 	}
 	addr := server.addr
@@ -209,15 +229,13 @@ fn test_shutdown_returns_promptly_with_blocked_enqueue() ! {
 	first.write_string('GET /first HTTP/1.1\r\nHost: ${addr}\r\nConnection: keep-alive\r\n\r\n')!
 	_ := <-handler.started
 	handler.release <- 1
-	read_response_headers(mut first)!
+	wait_for_response_headers(mut first)!
 	// Fill the one-slot queue; the worker is still parked in the read.
 	mut queued := net.dial_tcp(addr)!
 	defer {
 		queued.close() or {}
 	}
-	// The accept loop is a tight loop: the connection is accepted and fills
-	// the one-slot queue while the worker is parked in the keep-alive read.
-	time.sleep(100 * time.millisecond)
+	wait_for_queued_connection(server)!
 	// A third connection leaves the accept loop waiting for a free slot.
 	mut blocked := net.dial_tcp(addr)!
 	defer {
@@ -283,8 +301,8 @@ fn raw_request(addr string, head string) !string {
 	conn.set_write_timeout(5 * time.second)
 	conn.write_string(head)!
 	mut raw := []u8{}
+	mut tmp := []u8{len: 4096}
 	for {
-		mut tmp := []u8{len: 4096}
 		n := conn.read(mut tmp) or { break }
 		if n <= 0 {
 			break
@@ -315,6 +333,8 @@ fn test_remote_addr_is_the_peer_address() {
 	assert parts[2] == '127.0.0.1'
 }
 
+const remote_addr_spellings = ['Remote-Addr', 'remote-addr', 'REMOTE-ADDR']!
+
 // test_remote_addr_cannot_be_spoofed_by_a_client_header is the security case:
 // header lookups return the first match, so a client that sends its own
 // Remote-Addr must not be able to place it ahead of the server's. Both the
@@ -327,7 +347,7 @@ fn test_remote_addr_cannot_be_spoofed_by_a_client_header() {
 		t.wait()
 	}
 
-	for spelling in ['Remote-Addr', 'remote-addr', 'REMOTE-ADDR'] {
+	for spelling in remote_addr_spellings {
 		body := raw_request(server.addr, 'GET / HTTP/1.1\r\nHost: ${server.addr}\r\n${spelling}: 6.6.6.6\r\nConnection: close\r\n\r\n')!
 		parts := body.split('|')
 		assert parts.len == 3
@@ -794,9 +814,11 @@ fn test_redirect_origin_uses_scheme_host_and_effective_port() ! {
 	assert !same_origin(urllib.parse('http://[fe80::1%25en0]/start')!, urllib.parse('http://[fe80::1%25EN0]/next')!)
 }
 
+const cross_origin_redirect_statuses = [Status.moved_permanently, .found, .see_other,
+	.temporary_redirect, .permanent_redirect]!
+
 fn test_cross_origin_redirect_removes_all_authorization_fields() ! {
-	for status in [Status.moved_permanently, .found, .see_other, .temporary_redirect,
-		.permanent_redirect] {
+	for status in cross_origin_redirect_statuses {
 		check_cross_origin_redirect_removes_authorization(status)!
 	}
 }
@@ -1050,13 +1072,15 @@ fn wait_idle_reaper_stopped(mut transport Transport) {
 	assert false, 'idle reaper did not stop after draining the pool'
 }
 
+const idle_pool_keys = ['first origin', 'second origin']!
+
 fn test_idle_connections_expire_without_another_request() {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	defer { listener.close() or {} }
 	mut transport := new_transport()
 	transport.idle_timeout = 20 * time.millisecond
 	mut servers := []&net.TcpConn{}
-	for key in ['first origin', 'second origin'] {
+	for key in idle_pool_keys {
 		client := net.dial_tcp(listener.addr()!.str())!
 		mut server := listener.accept()!
 		server.set_read_timeout(3 * time.second)
@@ -1202,14 +1226,18 @@ fn (mut c FailingErrorCodeConnection) set_timeouts(read_timeout time.Duration, w
 	_ = write_timeout
 }
 
+const transport_cause_codes = [net.err_timed_out_code, 1234]!
+
+const transport_write_failures = [false, true]!
+
 fn test_non_idempotent_transport_failure_preserves_its_cause_code() {
 	// An arbitrary code proves that the no-retry marker remains independent of
 	// the timeout codes that also suppress retries.
-	for cause_code in [net.err_timed_out_code, 1234] {
-		for write_failure in [false, true] {
+	request := Request{}
+	key := transport_pool_key(&request, 'http', 'localhost', 80)
+	for cause_code in transport_cause_codes {
+		for write_failure in transport_write_failures {
 			mut transport := &Transport{}
-			request := Request{}
-			key := transport_pool_key(&request, 'http', 'localhost', 80)
 			transport.h1_idle[key] = [&H1PooledConn{
 				key:        key
 				vsc:        FailingErrorCodeConnection{
@@ -1229,12 +1257,15 @@ fn test_non_idempotent_transport_failure_preserves_its_cause_code() {
 	}
 }
 
+const connection_error_methods = [Method.get, .post]!
+
 fn test_http_refused_connection_uses_stable_error_code() ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	address := listener.addr()!
 	listener.close()!
-	for method in [Method.get, .post] {
-		fetch(method: method, url: 'http://${address}/', max_retries: 1) or {
+	url := 'http://${address}/'
+	for method in connection_error_methods {
+		fetch(method: method, url: url, max_retries: 1) or {
 			assert err.code() == net.err_connection_refused.code()
 			continue
 		}
@@ -1259,7 +1290,7 @@ fn assert_http_read_timeout_code(method Method) ! {
 	fetch(
 		method:       method
 		url:          'http://${address}/'
-		read_timeout: 100 * time.millisecond
+		read_timeout: 50 * time.millisecond
 		max_retries:  1
 	) or { received_code = err.code() }
 	release <- true
@@ -1268,7 +1299,7 @@ fn assert_http_read_timeout_code(method Method) ! {
 }
 
 fn test_http_read_timeout_uses_same_code_for_get_and_post() ! {
-	for method in [Method.get, .post] {
+	for method in connection_error_methods {
 		assert_http_read_timeout_code(method)!
 	}
 }
@@ -1288,7 +1319,7 @@ fn new_write_timeout_test_listener() !(&mbedtls.SSLListener, int) {
 		cert_key:               write_timeout_test_key
 		in_memory_verification: true
 		write_timeout:          time.second
-	})!
+	}, family: .ip)!
 	return listener, port
 }
 
@@ -1361,11 +1392,14 @@ fn test_h2_pooled_tls_write_uses_its_own_timeout() ! {
 	assert_stalled_tls_write_times_out(true)!
 }
 
+const disable_reuse_cases = [false, true]!
+
 fn test_https_request_write_timeout_with_and_without_reuse() ! {
-	for disable_reuse in [false, true] {
+	payload := u8(`A`).repeat(16 * 1024 * 1024)
+	for disable_reuse in disable_reuse_cases {
 		mut listener, port := new_write_timeout_test_listener()!
 		release := chan bool{}
-		mut req := new_request(.post, 'https://127.0.0.1:${port}/upload', 'A'.repeat(16 * 1024 * 1024))
+		mut req := new_request(.post, 'https://127.0.0.1:${port}/upload', payload)
 		req.validate = false
 		req.max_retries = 1
 		req.read_timeout = tls_write_test_handshake_limit

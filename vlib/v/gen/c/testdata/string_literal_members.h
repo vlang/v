@@ -2,8 +2,8 @@
 #define V_STRING_LITERAL_MEMBERS_H
 
 typedef struct {
-	int _str_0;
-	int _str_1;
+	int _s0;
+	int _s1;
 } LiteralMembers;
 
 #endif

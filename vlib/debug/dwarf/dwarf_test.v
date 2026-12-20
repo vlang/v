@@ -33,41 +33,22 @@ fn abbrev_fixture() []u8 {
 }
 
 fn info_fixture() []u8 {
-	mut b := []u8{}
-	// unit_length = 50
-	b << [u8(50), 0, 0, 0]
-	// version 4
-	b << [u8(4), 0]
-	// abbrev_offset 0
-	b << [u8(0), 0, 0, 0]
-	// addr_size 8
-	b << u8(8)
-	// CU DIE, abbrev code 1
-	b << u8(1)
-	// producer: strp 0
-	b << [u8(0), 0, 0, 0]
-	// comp_dir: "testdir"
-	b << 'testdir'.bytes()
-	b << u8(0)
-	// low_pc: addr 0x4000
-	b << [u8(0x00), 0x40, 0, 0, 0, 0, 0, 0]
-	// high_pc: udata 100
+	mut b := info_prefix(4, 42)
+	// Producer string offset 0 and compilation directory
+	b << '\x00\x00\x00\x00testdir\x00'.bytes()
+	// CU low_pc 0x4000, high_pc 100, stmt_list offset 0
+	b << '\x00\x40\x00\x00\x00\x00\x00\x00'.bytes()
 	b << u8(100)
-	// stmt_list: sec_offset 0
-	b << [u8(0), 0, 0, 0]
-	// subprogram DIE, abbrev code 2
+	b << '\x00\x00\x00\x00'.bytes()
+	// Subprogram DIE, low_pc 0x4010, high_pc 0x20
 	b << u8(2)
-	// name: "main"
-	b << 'main'.bytes()
-	b << u8(0)
-	// low_pc: addr 0x4010
-	b << [u8(0x10), 0x40, 0, 0, 0, 0, 0, 0]
-	// high_pc: udata 0x20
+	b << 'main\x00'.bytes()
+	b << '\x10\x40\x00\x00\x00\x00\x00\x00'.bytes()
 	b << u8(0x20)
-	// end of CU children
+	// End of CU children and top-level DIEs
 	b << u8(0)
-	// end of top-level DIE list
 	b << u8(0)
+	b[0] = u8(b.len - 4)
 	return b
 }
 
@@ -150,11 +131,8 @@ fn test_rejects_truncated_abbrev_leb() {
 	} else {
 		assert err.msg().contains('truncated') || err.msg().contains('LEB128')
 	}
-	mut ov := []u8{}
-	for _ in 0 .. 11 {
-		ov << u8(0x80)
-	}
-	ov << u8(0x01)
+	mut ov := []u8{len: 12, init: u8(0x80)}
+	ov[11] = 0x01
 	if _ := parse_abbrev_table(ov, 0) {
 		assert false, 'expected overflowing LEB error'
 	} else {
@@ -166,31 +144,25 @@ fn abbrev_refaddr_fixture() []u8 {
 	return [u8(1), 0x11, 0x01, 0x03, 0x10, 0x00, 0x00, 0x00]
 }
 
+// Start a DWARF 2 or 4 unit with a zero length and abbreviation offset.
+// The caller appends the remaining bytes and patches the unit length.
+fn info_prefix(version u8, remaining int) []u8 {
+	mut info := []u8{len: 12, cap: 12 + remaining}
+	info[4] = version
+	info[10] = 8 // address size
+	info[11] = 1 // first DIE abbreviation code
+	return info
+}
+
 fn test_ref_addr_v4_is_4_bytes() {
-	mut b := []u8{}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(4), 0]
-	b << [u8(0), 0, 0, 0]
-	b << u8(8)
-	b << u8(1)
-	b << [u8(0x78), 0x56, 0x34, 0x12]
-	b << u8(0)
-	unit_len := b.len - 4
-	b[0] = u8(unit_len)
-	units := parse_info(b, abbrev_refaddr_fixture())!
+	abbr := abbrev_refaddr_fixture()
+	b := info_with_payload(4, '\x78\x56\x34\x12\x00')
+	units := parse_info(b, abbr)!
 	assert units.len == 1
 	assert units[0].dies[0].attrs[0].value == AttrValue(u64(0x12345678))
 	// truncated 3-byte ref_addr must fail
-	mut t := []u8{}
-	t << [u8(0), 0, 0, 0]
-	t << [u8(4), 0]
-	t << [u8(0), 0, 0, 0]
-	t << u8(8)
-	t << u8(1)
-	t << [u8(0x78), 0x56, 0x34]
-	unit_len2 := t.len - 4
-	t[0] = u8(unit_len2)
-	if _ := parse_info(t, abbrev_refaddr_fixture()) {
+	t := info_with_payload(4, '\x78\x56\x34')
+	if _ := parse_info(t, abbr) {
 		assert false, 'expected truncated ref_addr error'
 	} else {
 		assert err.msg().contains('truncated')
@@ -198,28 +170,14 @@ fn test_ref_addr_v4_is_4_bytes() {
 }
 
 fn test_ref_addr_v2_is_addr_sized() {
-	mut b := []u8{}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(2), 0]
-	b << [u8(0), 0, 0, 0]
-	b << u8(8)
-	b << u8(1)
-	b << [u8(0x00), 0x40, 0, 0, 0, 0, 0, 0]
-	b << u8(0)
-	unit_len := b.len - 4
-	b[0] = u8(unit_len)
+	b := info_with_payload(2, '\x00\x40\x00\x00\x00\x00\x00\x00\x00')
 	units := parse_info(b, abbrev_refaddr_fixture())!
 	assert units[0].dies[0].attrs[0].value == AttrValue(u64(0x4000))
 }
 
 fn test_rejects_truncated_udata_attr() {
 	abbr := [u8(1), 0x11, 0x00, 0x03, 0x0f, 0x00, 0x00, 0x00]
-	mut info := []u8{}
-	info << [u8(0), 0, 0, 0]
-	info << [u8(4), 0]
-	info << [u8(0), 0, 0, 0]
-	info << u8(8)
-	info << u8(1)
+	mut info := info_prefix(4, 1)
 	info << u8(0x80)
 	unit_len := info.len - 4
 	info[0] = u8(unit_len)
@@ -234,15 +192,10 @@ fn block_abbr_fixture() []u8 {
 	return [u8(1), 0x11, 0x00, 0x03, 0x09, 0x00, 0x00, 0x00]
 }
 
-fn info_with_block_payload(payload []u8) []u8 {
-	mut info := []u8{}
-	info << [u8(0), 0, 0, 0]
-	info << [u8(4), 0]
-	info << [u8(0), 0, 0, 0]
-	info << u8(8)
-	info << u8(1)
-	info << payload
-	info << u8(0)
+// Include the terminating zero in the payload only for complete units.
+fn info_with_payload(version u8, payload string) []u8 {
+	mut info := info_prefix(version, payload.len)
+	info << payload.bytes()
 	unit_len := info.len - 4
 	info[0] = u8(unit_len)
 	info[1] = u8(unit_len >> 8)
@@ -252,8 +205,7 @@ fn info_with_block_payload(payload []u8) []u8 {
 }
 
 fn test_block_valid_two_bytes() {
-	units := parse_info(info_with_block_payload([u8(2), 0xaa, 0xbb]),
-		block_abbr_fixture())!
+	units := parse_info(info_with_payload(4, '\x02\xaa\xbb\x00'), block_abbr_fixture())!
 	assert units.len == 1
 	val := units[0].dies[0].attrs[0].value
 	if val is []u8 {
@@ -264,17 +216,7 @@ fn test_block_valid_two_bytes() {
 }
 
 fn test_block_truncated_returns_error() {
-	mut info := []u8{}
-	info << [u8(0), 0, 0, 0]
-	info << [u8(4), 0]
-	info << [u8(0), 0, 0, 0]
-	info << u8(8)
-	info << u8(1)
-	info << u8(5)
-	info << u8(0xaa)
-	info << u8(0xbb)
-	unit_len := info.len - 4
-	info[0] = u8(unit_len)
+	info := info_with_payload(4, '\x05\xaa\xbb')
 	if _ := parse_info(info, block_abbr_fixture()) {
 		assert false, 'expected truncated block error'
 	} else {
@@ -284,23 +226,7 @@ fn test_block_truncated_returns_error() {
 
 fn test_block_wrapping_length_returns_error() {
 	// Ten-byte ULEB128 encoding of u64 maximum; u64(nn) + v wraps.
-	mut payload := []u8{}
-	for _ in 0 .. 9 {
-		payload << u8(0xff)
-	}
-	payload << u8(0x01)
-	mut info := []u8{}
-	info << [u8(0), 0, 0, 0]
-	info << [u8(4), 0]
-	info << [u8(0), 0, 0, 0]
-	info << u8(8)
-	info << u8(1)
-	info << payload
-	unit_len := info.len - 4
-	info[0] = u8(unit_len)
-	info[1] = u8(unit_len >> 8)
-	info[2] = u8(unit_len >> 16)
-	info[3] = u8(unit_len >> 24)
+	info := info_with_payload(4, '\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01')
 	if _ := parse_info(info, block_abbr_fixture()) {
 		assert false, 'expected truncated block error'
 	} else {
@@ -313,12 +239,7 @@ fn indirect_high_pc_abbrev() []u8 {
 }
 
 fn indirect_high_pc_info(resolved u8, payload []u8) []u8 {
-	mut info := []u8{}
-	info << [u8(0), 0, 0, 0]
-	info << [u8(4), 0]
-	info << [u8(0), 0, 0, 0]
-	info << u8(8)
-	info << u8(1)
+	mut info := info_prefix(4, payload.len + 2)
 	info << resolved
 	info << payload
 	info << u8(0)
@@ -328,9 +249,10 @@ fn indirect_high_pc_info(resolved u8, payload []u8) []u8 {
 }
 
 fn test_indirect_form_keeps_effective_form() {
+	abbr := indirect_high_pc_abbrev()
+	payload := [u8(0x20), 0x10, 0, 0, 0, 0, 0, 0]
 	for resolved in [u8(form_addr), u8(form_data8)] {
-		payload := [u8(0x20), 0x10, 0, 0, 0, 0, 0, 0]
-		units := parse_info(indirect_high_pc_info(resolved, payload), indirect_high_pc_abbrev())!
+		units := parse_info(indirect_high_pc_info(resolved, payload), abbr)!
 		assert units.len == 1
 		cu := units[0].die_by_tag(tag_compile_unit) or { panic('missing CU') }
 		high := cu.attr(at_high_pc) or { panic('missing high_pc') }
@@ -379,22 +301,17 @@ fn test_abbrev_implicit_const_keeps_following_decls() {
 }
 
 fn test_implicit_const_attr_value() {
-	mut b := []u8{}
-	b << [u8(0), 0, 0, 0]
-	// version 5, unit_type compile, addr_size 8, abbrev_offset 0
-	b << [u8(5), 0, 0x01, 8, 0, 0, 0, 0]
-	// CU DIE: language takes no bytes, name "a.c"
+	mut b := []u8{len: 12, cap: 25}
+	b[4] = 5 // version
+	b[6] = 1 // compile unit
+	b[7] = 8 // address size, followed by abbreviation offset 0
+	// CU DIE: implicit language takes no bytes
 	b << u8(1)
-	b << 'a.c'.bytes()
-	b << u8(0)
-	// subprogram DIE: name "main"
+	b << 'a.c\x00'.bytes()
+	// Subprogram name, then end of CU children and top-level DIEs
 	b << u8(2)
-	b << 'main'.bytes()
-	b << u8(0)
-	// end of CU children, end of top-level DIEs
-	b << [u8(0), 0]
-	unit_len := b.len - 4
-	b[0] = u8(unit_len)
+	b << 'main\x00\x00\x00'.bytes()
+	b[0] = u8(b.len - 4)
 	units := parse_info(b, implicit_const_abbrev())!
 	assert units.len == 1
 	cu := units[0].die_by_tag(tag_compile_unit) or { panic('missing CU') }

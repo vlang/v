@@ -6798,7 +6798,7 @@ fn (mut t Transformer) retype_generic_call_literal_arg(arg_id NodeId, param_type
 		}
 		return t.make_array_literal_typed(values, param_type_id)
 	}
-	if node.kind == .ident && node.value_text().contains('arr_lit') && is_array_type(node.typ)
+	if node.kind == .ident && node.value_text().contains('__Al_') && is_array_type(node.typ)
 		&& is_array_type(param_type_id) && node.typ != param_type_id {
 		if t.retype_lowered_array_literal_temp(arg_id, node.value_text(), param_type_id) {
 			t.annotate(arg_id, param_type_id)
@@ -11232,7 +11232,7 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 			t.seed_cloned_generic_for_in_bindings(node, t.generic_clone_children[scratch_start], t.generic_clone_children[scratch_start + 1], child)
 		}
 	}
-	mut children := t.generic_clone_children[scratch_start..scratch_start + node.children_count]
+	mut children := t.generic_clone_children[scratch_start..scratch_start + node.children_count].clone()
 	if is_comptime_for {
 		t.cloning_comptime_for_vars = t.cloning_comptime_for_vars[..t.cloning_comptime_for_vars.len - 1]
 		t.cloning_comptime_for_depth--
@@ -13145,12 +13145,12 @@ fn (mut t Transformer) type_text_has_generic_placeholder(typ_id u32, module_name
 	}
 	if clean_id == 0 { return false }
 	if clean_id == flat.source_type_generic { return true }
-	clean_query := if clean_id == typ_id { input_query } else { flat.source_type_query(clean_id) }
-	if clean_query.has(.generic_fn_name) && !t.concrete_type_name_known_id(clean_id, module_name) {
-		return true
-	}
 	shape := if clean_id == typ_id { input_shape } else { source_type_shape(clean_id) }
 	syntax := source_type_syntax(clean_id)
+	// A wrapper's genericity comes from the types it wraps: `[]main.T` is concrete
+	// when `main.T` is a declared type, even though the final `T` alone reads as a
+	// placeholder. Checking the wrapper first keeps a concrete single-letter type
+	// from being erased as a generic template.
 	if shape.has(.pointer) || shape.has(.mutable_type) || shape.has(.optional)
 		|| shape.has(.variadic) || shape.has(.array_type) {
 		return t.type_text_has_generic_placeholder(syntax.raw_base(), module_name)
@@ -13161,6 +13161,10 @@ fn (mut t Transformer) type_text_has_generic_placeholder(typ_id u32, module_name
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
 		return t.type_text_has_generic_placeholder(syntax.bracket_suffix(), module_name)
+	}
+	clean_query := if clean_id == typ_id { input_query } else { flat.source_type_query(clean_id) }
+	if clean_query.has(.generic_fn_name) && !t.concrete_type_name_known_id(clean_id, module_name) {
+		return true
 	}
 	if syntax.generic_app_valid() {
 		for arg in syntax.generic_app_args() {
@@ -14170,7 +14174,10 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 	if shape.has(.dotted) { return clean }
 	// Resolve declaration IDs after numeric syntax and recursive type handling finish.
 	main_name := qualified_type(generic_main_module_id, clean)
-	if flat.source_type_query(clean).has(.generic_fn_name) {
+	// A main type spelled like a generic parameter (`T`, `P`) collides only
+	// with a parameter of that name declared in the specialization's module.
+	if flat.source_type_query(clean).has(.generic_fn_name)
+		&& t.module_declares_generic_param(module_name, clean) {
 		if info := t.structs[clean] {
 			if info.module in ['', 'main'] { return main_name }
 		}
@@ -14217,6 +14224,31 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 		return main_name
 	}
 	return clean
+}
+
+// module_declares_generic_param reports whether a generic function, method,
+// struct, sum type, interface or alias of `module_name` declares a type
+// parameter spelled `name_id`. Without a checker it answers true, keeping the lock.
+fn (t &Transformer) module_declares_generic_param(module_name string, name_id u32) bool {
+	if isnil(t.tc) { return true }
+	prefix := module_name + '.'
+	for name, params in t.tc.fn_generic_params {
+		if name_id in params && name.starts_with(prefix) { return true }
+	}
+	module_id := source_type_id(module_name)
+	return type_params_declare_in_module(t.tc.struct_generic_params, module_id, name_id)
+		|| type_params_declare_in_module(t.tc.sum_generic_params, module_id, name_id)
+		|| type_params_declare_in_module(t.tc.interface_generic_params, module_id, name_id)
+		|| type_params_declare_in_module(t.tc.type_alias_generic_params, module_id, name_id)
+}
+
+// type_params_declare_in_module reports whether a declaration of module
+// `module_id` in `table` (declaration -> type parameters) declares `name_id`.
+fn type_params_declare_in_module(table map[u32][]u32, module_id u32, name_id u32) bool {
+	for decl, params in table {
+		if name_id in params && source_type_syntax(decl).qualifier() == module_id { return true }
+	}
+	return false
 }
 
 fn (t &Transformer) lock_colliding_main_generic_type_text_bytes(typ string, module_name string) string {

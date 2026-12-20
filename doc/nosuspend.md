@@ -47,7 +47,8 @@ C declarations are assumed to suspend unless explicitly annotated with
 `@[nosuspend]`. The annotation is a trusted foreign contract, so the
 declaration author must verify it. Standard non-blocking memory copying,
 comparison, searching, freeing, and string-length primitives carry these
-contracts.
+contracts, and so do the C math functions that `math` calls, such as
+`math.sqrt`, `math.sin`, `math.exp`, `math.log` and `math.pow`.
 
 Calls to the known `panic`, `exit`, `C.exit`, and `C.abort` functions are
 exempt, including their arguments handling for termination, because they

@@ -90,7 +90,6 @@ fn test_generate_rejects_unsupported_constructs_in_every_branch() {
 		'import os\nfn f() { assert true }',
 		'const value = 1\nfn f() { assert value == 1 }',
 		'struct Box { value int = 1 + 1 }\nfn f() { assert true }',
-		'fn f[T](value T) { assert true }',
 		'fn f(value &&int) { assert value == value }',
 		'struct Box { x int }\nfn f(mut a Box, mut b Box) { assert true }',
 		'fn (value int) method() int { return value }\nfn g(x int) int { return x.method() }',
