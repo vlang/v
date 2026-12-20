@@ -15828,7 +15828,9 @@ fn (mut tc TypeChecker) ownership_unwrapped_call_returns_uncopied_param(id flat.
 	fn_name := tc.ownership_call_name(call_id)
 	params := tc.ownership_state().ownership_fn_returns_param[fn_name] or { return false }
 	typ := sum_escape_success_type(tc.resolve_type(call_id))
-	if !tc.ownership_type_requires_destruction(typ) {
+	// Pointer sums carry a runtime owner flag, so a borrowed alternative does not
+	// prevent cleanup of a fresh payload on the success path.
+	if !tc.ownership_type_requires_destruction(typ) || tc.sum_escape_has_pointer_variant(typ) {
 		return false
 	}
 	if (tc.ownership_drop_target_for_type_name(typ.source_type_id()) == none
