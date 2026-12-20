@@ -252,6 +252,20 @@ fn test_hash_skip_needs_outputs_and_inputs() {
 	assert !is_unchanged(f, digest, default_cache_dir)
 }
 
+fn test_hash_flow_without_outputs_runs_with_its_hooks_on_both_passes() {
+	sandbox('hash_no_outputs')
+	mut trace, run := trace_flows()
+	mut c := fixture_context()
+	c.add_flow(id: 'prepare', check: .none, flow: run)
+	c.add_flow(id: 'build', check: .hash, pre: [hook('prepare')], post: [hook('audit')], flow: run)
+	c.add_flow(id: 'audit', check: .none, flow: run)
+	for _ in 0 .. 2 {
+		trace.ran.clear()
+		c.execute(['build'])!
+		assert trace.ran == ['prepare', 'build', 'audit']
+	}
+}
+
 // test_custom_cache_dir_keeps_state_out_of_default checks that state is written
 // under Context.cache_dir and that the default directory stays untouched.
 fn test_custom_cache_dir_keeps_state_out_of_default() {
@@ -3275,11 +3289,13 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 					required: r.next(2) == 0
 				}
 			}
+			// Only flows with outputs can skip the second pass and need hash stamps.
+			has_output := i % 3 != 0
 			flows << Flow{
 				id:    'f${i}'
 				takes: takes
-				gives: if i % 3 != 0 { ['f${i}.txt'] } else { []string{} }
-				check: .hash
+				gives: if has_output { ['f${i}.txt'] } else { []string{} }
+				check: if has_output { Check.hash } else { Check.none }
 				pre:   pre
 				post:  post
 				flow:  record_run
@@ -3315,7 +3331,7 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 		// The second pass can only revisit flows from the first. Remove their
 		// outputs and hash stamps directly, keeping the state directories.
 		for f in flows {
-			if f.id in first_run {
+			if f.check == .hash && f.id in first_run {
 				for path in f.gives {
 					os.rm(path)!
 				}
