@@ -2420,14 +2420,23 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		}
 	}
 	if p.tok == .semicolon && (p.peek() == .lcbr || (p.peek() == .name
-		&& p.peek_lit in ['requires', 'ensures'])) {
+		&& p.peek_lit in ['requires', 'ensures', 'decreases', 'modifies'])) {
 		p.next()
 	}
 	mut contract_ids := []flat.NodeId{}
 	if p.is_fn_contract_keyword() {
 		contract_ids = p.parse_fn_contracts(param_ids, named_returns, ret_type, .lcbr)
-		p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
-			is_c_decl, generic_params.len > 0, disable_body, name_pos)
+		if contract_ids.any(p.a.node(it).value == 'modifies') {
+			if ret_type != 'void' || is_c_decl || generic_params.len > 0 || contract_ids.any(p.a.node(it).value !in [
+				'modifies',
+				'ensures',
+			]) {
+				p.record_diagnostic('modifies supports void functions with postconditions', name_pos)
+			}
+		} else {
+			p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
+				is_c_decl, generic_params.len > 0, disable_body, name_pos)
+		}
 	}
 	if named_returns.len > 0 {
 		if !contract_ids.any(p.a.node(it).value == 'ensures') {
@@ -2519,7 +2528,10 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 
 	// body
 	mut body_ids := []flat.NodeId{}
-	if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
+	mut framed := []flat.NodeId{}
+	if contract_ids.any(p.a.node(it).value == 'modifies') && (!p.prefs.is_fmt || p.prefs.preserve_fn_contracts) {
+		framed = p.lower_frame_checks(contract_ids)
+	} else if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
 		body_ids << p.lower_fn_contracts(contract_ids, named_returns)
 	}
 	mut formatter_end := 0
@@ -2603,6 +2615,12 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	p.defer_depth = outer_defer_depth
 	p.defer_result_allowed = outer_defer_result_allowed
 	p.nested_block_depth = outer_nested_block_depth
+
+	if contract_ids.len > 0 { p.check_write_frame(contract_ids, param_ids, body_ids) }
+	if framed.len > 0 {
+		body_ids.insert(0, framed)
+		contract_ids.clear()
+	}
 
 	start := p.add_children(param_ids)
 	if p.prefs.is_fmt || p.prefs.preserve_fn_contracts {

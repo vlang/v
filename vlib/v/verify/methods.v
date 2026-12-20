@@ -29,6 +29,12 @@ fn (mut g Generator) resolve_calls(name string) ! {
 				break
 			}
 		}
+		for id in g.a.children_of(g.a.node(function.node)) {
+			clause := g.a.node(id)
+			if clause.kind == .fn_contract && clause.value == 'decreases' {
+				measure = g.a.child_node(clause, 0).value
+			}
+		}
 		if measure == '' {
 			return g.failure(g.a.node(function.node), 'recursion requires an ordinary function with an integer parameter')
 		}

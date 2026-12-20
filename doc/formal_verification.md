@@ -1174,7 +1174,19 @@ Unsupported constructs are still checked at registration on an unreachable path.
 and conditional `defer`, `defer(fn)`, deferred result access, and control transfers from deferred
 blocks are not modeled. This does not prove unwinding behavior on panic.
 
-`old(...)` and `decreases` clauses are not yet implemented.
+Use `decreases n` to select an integer parameter for the recursive descent proof.
+Without this clause, the verifier uses the first integer parameter.
+In postconditions, `old(x)` names the entry value of an immutable parameter.
+For a void method, put `modifies self.len` before `ensures self.len >= old(self.len)`
+to capture the scalar field on entry and check it on return. The verifier checks the
+method body but does not propagate this postcondition to callers. Avoid pointer and
+container snapshots, which would retain references to mutable storage.
+
+On a method with a mutable receiver, `modifies self.len` restricts direct writes
+to that field. A frame can also name a mutable parameter or a global declared earlier in the file.
+The initial implementation
+rejects calls and unsafe blocks in the body. The solver does not model globals or
+indirect writes, and a frame alone does not establish a postcondition.
 These checks are not a whole-language guarantee against panics.
 
 ### Integer literal restrictions
