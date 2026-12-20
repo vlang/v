@@ -967,25 +967,29 @@ fn test_ws_key_shape() {
 	assert !valid_ws_key('dGhlIHNhbXBsZSBub25jZ!==')
 }
 
-// encode_scalar writes the reference UTF-8 bytes, including surrogate test cases.
-fn encode_scalar(mut b []u8, r u32) {
-	b.clear()
+// encode_scalar writes the reference UTF-8 bytes, including surrogate test cases,
+// and returns the number of bytes written.
+fn encode_scalar(mut b [4]u8, r u32) int {
 	if r < 0x80 {
-		b << u8(r)
-		return
+		b[0] = u8(r)
+		return 1
 	}
 	if r < 0x800 {
-		b << u8(0xc0 | r >> 6)
-	} else {
-		if r < 0x10000 {
-			b << u8(0xe0 | r >> 12)
-		} else {
-			b << u8(0xf0 | r >> 18)
-			b << u8(0x80 | (r >> 12) & 0x3f)
-		}
-		b << u8(0x80 | (r >> 6) & 0x3f)
+		b[0] = u8(0xc0 | r >> 6)
+		b[1] = u8(0x80 | r & 0x3f)
+		return 2
 	}
-	b << u8(0x80 | r & 0x3f)
+	if r < 0x10000 {
+		b[0] = u8(0xe0 | r >> 12)
+		b[1] = u8(0x80 | (r >> 6) & 0x3f)
+		b[2] = u8(0x80 | r & 0x3f)
+		return 3
+	}
+	b[0] = u8(0xf0 | r >> 18)
+	b[1] = u8(0x80 | (r >> 12) & 0x3f)
+	b[2] = u8(0x80 | (r >> 6) & 0x3f)
+	b[3] = u8(0x80 | r & 0x3f)
+	return 4
 }
 
 fn utf8_ok(b []u8) bool {
@@ -993,17 +997,18 @@ fn utf8_ok(b []u8) bool {
 }
 
 fn test_valid_utf8_every_scalar_value() {
-	mut b := []u8{cap: 4}
+	mut b := [4]u8{}
 	mut s := []u8{cap: 26}
+	append_str(mut s, 'abcdefghij')
+	prefix_len := s.len
 	for r := u32(0); r <= 0x10ffff; r++ {
-		encode_scalar(mut b, r)
+		n := encode_scalar(mut b, r)
 		surrogate := r >= 0xd800 && r <= 0xdfff
-		assert utf8_ok(b) == !surrogate, 'U+${r:04X}'
+		assert valid_utf8(&b[0], n) == !surrogate, 'U+${r:04X}'
 		// also inside an ASCII run, so the 8-byte path hands over correctly
 		if r % 4099 == 0 {
-			s.clear()
-			append_str(mut s, 'abcdefghij')
-			s << b
+			s.trim(prefix_len)
+			put(mut s, &b[0], n)
 			append_str(mut s, 'klmnopqrstuv')
 			assert utf8_ok(s) == !surrogate
 		}
