@@ -2909,7 +2909,11 @@ fn (mut t Transformer) stable_array_expr_for_membership(id NodeId, raw_type_id u
 	// arm tail is lowered in a value-less statement context and emits an empty expression.
 	// `transform_value_operand` is a no-op for the common non-branch containers.
 	mut expr := t.transform_value_operand(id)
-	if t.membership_container_is_pointer_array(raw_type_id) {
+	// A `mut` loop value is already dereferenced by `transform_value_operand`, so its
+	// transformed type is the array itself.
+	expr_type := t.node_type(expr)
+	if t.membership_container_is_pointer_array(raw_type_id) && (!decl_type_is_usable(expr_type)
+		|| t.membership_container_is_pointer_array(expr_type)) {
 		expr = t.make_prefix(.mul, expr)
 	}
 	mut storage_type := clean_type_id
