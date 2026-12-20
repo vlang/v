@@ -1,5 +1,6 @@
 module engine
 
+import encoding.binary
 import os
 import rand
 import time
@@ -1324,27 +1325,47 @@ fn test_reset_streams_keep_counting_until_due() {
 
 const h2_warmup_requests = 200
 
-// Each request is a read-only slice of the batch, with its own stream ID.
-fn requests(path string, window bool) [][]u8 {
-	n := h2_warmup_requests + 5000
+const h2_request_count = h2_warmup_requests + 5000
+
+struct RequestBatch {
+	first   []u8
+	indexed []u8
+	stride  int
+}
+
+fn requests(path string, window bool) RequestBatch {
 	mut cl := Client{}
-	mut out := [][]u8{cap: n}
-	update_len := if window { http2.frame_header_len + 4 } else { 0 }
-	mut batch := []u8{cap: request_headers_capacity(n) + n * update_len}
-	for k in 0 .. n {
-		sid := u32(1 + 2 * k)
-		start := batch.len
-		// The first GET indexes the fields. The second and later GETs use the same indices.
-		if k < 2 {
-			cl.begin_request('GET', path)
-		}
-		append_frame(mut batch, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, sid, cl.header_block)
-		if window {
-			append_window_update(mut batch, sid, 0x7fff0000)
-		}
-		out << batch[start..]
+	// The first GET indexes the fields. Later requests differ only in stream IDs.
+	mut first := cl.get(1, path)
+	mut next := cl.get(3, path)
+	update_offset := next.len
+	if window {
+		append_window_update(mut first, 1, 0x7fff0000)
+		append_window_update(mut next, 3, 0x7fff0000)
 	}
-	return out
+	mut indexed := next.repeat(h2_request_count - 1)
+	// The stream ID occupies the last four bytes of each frame header.
+	id_offset := http2.frame_header_len - 4
+	for k in 1 .. h2_request_count {
+		sid := u32(1 + 2 * k)
+		offset := (k - 1) * next.len + id_offset
+		binary.big_endian_put_u32_at(mut indexed, sid, offset)
+		if window {
+			binary.big_endian_put_u32_at(mut indexed, sid, offset + update_offset)
+		}
+	}
+	return RequestBatch{
+		first:   first
+		indexed: indexed
+		stride:  next.len
+	}
+}
+
+fn (b &RequestBatch) request(k int) []u8 {
+	if k == 0 {
+		return b.first
+	}
+	return b.indexed[(k - 1) * b.stride..k * b.stride]
 }
 
 // The zero-allocation gate, for HTTP/2: once buffers and tables are warm, a request
@@ -1359,7 +1380,8 @@ fn test_h2_allocates_nothing() {
 		take(mut w, mut c)
 		reqs := requests(path, big)
 		mut before := u64(0)
-		for k, req in reqs {
+		for k in 0 .. h2_request_count {
+			req := reqs.request(k)
 			if k == h2_warmup_requests {
 				before = http1.allocated_bytes()
 			}
@@ -1394,7 +1416,8 @@ fn test_h2_deferred_allocates_nothing() {
 	mut c := open(mut w, [])
 	reqs := requests('/defer', false)
 	mut before := u64(0)
-	for k, req in reqs {
+	for k in 0 .. h2_request_count {
+		req := reqs.request(k)
 		if k == h2_warmup_requests {
 			before = http1.allocated_bytes()
 		}
