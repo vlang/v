@@ -1860,11 +1860,14 @@ fn test_flood_counts_every_idle_frame() {
 	}
 	// A priority flood can trigger h2_cancels + 1 resets followed by GOAWAY.
 	mut batch := FrameBatch{ frames: []Frame{cap: h2_cancels + 2} }
+	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut cl := Client{}
+	// Each connection starts with the same GET and an empty HPACK table.
+	request := cl.get(1, '/baseline2')
 	for name, f in kinds {
-		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
-		mut c := open(mut w, [])
-		mut cl := Client{}
-		cl.feed_get(mut w, mut c, 1, '/baseline2') // stream 1 is closed from here on
+		mut c := open_into(mut w, [], mut batch.data, mut batch.frames)
+		cl.dec.reset()
+		feed(mut w, mut c, request) // stream 1 is closed from here on
 		batch.read(mut w, mut c)
 		assert cl.responses(batch.frames)[1].status == '200', name
 		b := f.repeat(h2_flood + 1)
