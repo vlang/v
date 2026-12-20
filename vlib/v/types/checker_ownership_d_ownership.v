@@ -13442,6 +13442,21 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		tc.ownership_mark_owned(lhs_name, tc.ownership_type_for_var(rhs_name, lhs_type), assign_id)
 		return
 	}
+	// `mut local := *dst` on a `mut` parameter is a mutable access to the caller's
+	// variable, not a read of retained storage to copy. Inside `unsafe` the
+	// dereference keeps V's shallow array-header semantics, so writes through the
+	// local reach the caller's array, and the local stays a non-owning alias.
+	if tc.unsafe_depth > 0 {
+		if param := tc.ownership_mut_param_deref_source(rhs_id) {
+			if param != lhs_name {
+				st.owned_vars.delete(lhs_name)
+				st.owned_var_types.delete(lhs_name)
+				st.moved_vars.delete(lhs_name)
+				tc.ownership_add_borrow(param, lhs_name, assign_id, true)
+			}
+			return
+		}
+	}
 	// A read from retained storage either becomes an independent clone or is rejected.
 	// Never let an uncloneable borrowed read fall through to move bookkeeping.
 	match tc.ownership_borrowed_projection_action(rhs_id, assign_id) {
@@ -21701,6 +21716,29 @@ fn (tc &TypeChecker) ownership_autofree_temporary_projection_copy(id flat.NodeId
 		return tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) == none
 	}
 	return false
+}
+
+// ownership_mut_param_deref_source returns the `mut` parameter that `id` dereferences
+// directly, as `*dst` does. The dereference is a view of the caller's variable, so a
+// binding of it must not take an owning clone of the parameter's storage.
+fn (tc &TypeChecker) ownership_mut_param_deref_source(id flat.NodeId) ?string {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return none
+	}
+	node := tc.a.nodes[int(clean_id)]
+	if node.kind != .prefix || node.op != .mul || node.children_count == 0 {
+		return none
+	}
+	base_id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
+	if !tc.valid_node_id(base_id) {
+		return none
+	}
+	base := tc.a.nodes[int(base_id)]
+	if base.kind == .ident && tc.visible_mut_param_binding_owns_name(base.value) {
+		return base.value
+	}
+	return none
 }
 
 // ownership_expr_borrows_storage reports whether `id` reads storage another value keeps
