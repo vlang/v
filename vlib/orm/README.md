@@ -34,10 +34,11 @@ rows := sql db {
 }!
 ```
 
-Supported: `IN`/`NOT IN` and `EXISTS` subqueries, scalar subqueries, no-arg functions
-in `ORDER BY` (e.g. `random()`), nested `LIMIT`/`OFFSET`, `GROUP BY`, `HAVING`,
-`UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT`, and derived tables in `JOIN`. Subqueries can
-nest to any depth. Drivers opt in by implementing the optional `orm.PlanConnection`
+Supported: `IN`/`NOT IN` and `EXISTS` subqueries, scalar subqueries, `count` over
+plans with these constructs, no-arg functions in `ORDER BY` (e.g. `random()`),
+nested `LIMIT`/`OFFSET`, `GROUP BY`, `HAVING`, `UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT`,
+and derived tables in `JOIN`. Subqueries can nest to any depth. Drivers opt in by
+implementing the optional `orm.PlanConnection`
 interface; `db.sqlite`, `db.pg` and `db.mysql` do so. For MySQL and MariaDB, `random()`
 is written as `RAND()`, and an `IN`/`NOT IN` subquery with `LIMIT` or `OFFSET` is wrapped
 in a derived table, since they reject `LIMIT` there. The plan types live in

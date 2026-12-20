@@ -126,6 +126,12 @@ pub fn (mut q SqlQuery) distinct_rows() &SqlQuery {
 	return q
 }
 
+// count_only wraps the query in SELECT count(*) when it is rendered.
+pub fn (mut q SqlQuery) count_only() &SqlQuery {
+	q.count_rows = true
+	return q
+}
+
 pub fn (mut q SqlQuery) with_cte(name string, sub &SqlQuery) &SqlQuery {
 	q.ctes << SqlCTE{ name: name, query: sub }
 	return q

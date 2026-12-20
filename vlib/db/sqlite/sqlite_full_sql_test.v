@@ -33,6 +33,50 @@ fn test_in_subquery_with_order_expr_and_limit() {
 	assert rows[0].title in ['alpha', 'beta', 'gamma']
 }
 
+fn test_count_with_subquery() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	setup_full_sql_items(mut db)
+	sql db {
+		create table FullSqlOther
+	}!
+	for name in ['first', 'second'] {
+		row := FullSqlOther{
+			name: name
+		}
+		sql db {
+			insert row into FullSqlOther
+		}!
+	}
+
+	excluded := sql db {
+		select count from FullSqlItem where id !in (select id from FullSqlOther where name == 'second')
+	}!
+	assert excluded == 2, 'expected 2 rows, got ${excluded}'
+	included := sql db {
+		select count from FullSqlItem where id in (select id from FullSqlOther where name == 'second')
+	}!
+	assert included == 1, 'expected 1 row, got ${included}'
+	grouped := sql db {
+		select count from FullSqlItem group by title
+	}!
+	assert grouped == 3, 'expected 3 groups, got ${grouped}'
+	limited := sql db {
+		select count from FullSqlItem where id in (select id from FullSqlOther) order by id limit 1
+	}!
+	assert limited == 1, 'expected 1 limited row, got ${limited}'
+	scalar := sql db {
+		select title from FullSqlItem where id == (select count from FullSqlOther)
+	}!
+	assert scalar.len == 1 && scalar[0].title == 'beta'
+	cte := sql db {
+		with c as (select id from FullSqlItem) select count from c
+	}!
+	assert cte == 3, 'expected 3 rows through CTE, got ${cte}'
+}
+
 fn test_group_by_dsl() {
 	mut db := sqlite.connect(':memory:')!
 	defer {
@@ -278,6 +322,10 @@ fn test_group_by_respects_tenant_filter() {
 		select title from FullSqlTenantRow where id > 0 group by title
 	}!
 	assert grouped.len == 1, 'plan tenant filter should return 1 row, got ${grouped.len}'
+	grouped_count := sql db {
+		select count from FullSqlTenantRow where id > 0 group by title
+	}!
+	assert grouped_count == 1, 'plan tenant filter should count 1 group, got ${grouped_count}'
 }
 
 fn test_plan_through_scoped_wrapper_uses_plan_path() {

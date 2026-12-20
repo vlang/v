@@ -273,7 +273,8 @@ fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, default_fields
 
 	resolved_table := sql_full_resolved_table_name(mut t, table_name, ctes)
 	mut plan := sql_full_static_call(mut t, 'new_sql_query_heap', [t.make_string_literal(resolved_table)])
-	if is_distinct {
+	is_count := fields.len == 1 && fields[0] == 'count'
+	if is_distinct && !is_count {
 		plan = sql_full_method(mut t, plan, 'distinct_rows', [])
 	}
 	for cte in ctes {
@@ -282,9 +283,13 @@ fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, default_fields
 			cte.query,
 		])
 	}
-	for field in fields {
-		resolved := sql_full_resolved_column(mut t, table_name, field, ctes)
-		plan = sql_full_method(mut t, plan, 'item', [t.make_string_literal(resolved)])
+	if is_count {
+		plan = sql_full_method(mut t, plan, 'count_only', [])
+	} else {
+		for field in fields {
+			resolved := sql_full_resolved_column(mut t, table_name, field, ctes)
+			plan = sql_full_method(mut t, plan, 'item', [t.make_string_literal(resolved)])
+		}
 	}
 
 	mut where_tokens := []string{}
@@ -589,7 +594,7 @@ fn sql_full_parse_primary(mut t Transformer, tokens []string, table_raw string, 
 			])
 		}
 	}
-	if op == '=' && tokens.len >= 5 && tokens[2] == '(' && tokens[3] == 'select' {
+	if op in ['=', '=='] && tokens.len >= 5 && tokens[2] == '(' && tokens[3] == 'select' {
 		inner := sql_full_parse_select(mut t, tokens[4..tokens.len - 1], true, depth + 1) or { return none }
 		return sql_full_static_call(mut t, 'sql_eq_query', [
 			t.make_string_literal(resolved_field),
@@ -717,8 +722,13 @@ fn (t &Transformer) sql_full_select_stmt(tokens []string, select_idx int) ?SqlTr
 			fields << tokens[i]
 		}
 	}
+	kind := if fields.len == 1 && fields[0] == 'count' {
+		SqlTransformStmtKind.count
+	} else {
+		SqlTransformStmtKind.select
+	}
 	return SqlTransformStmt{
-		kind:   .select
+		kind:   kind
 		table:  model
 		fields: fields
 	}
@@ -741,11 +751,14 @@ fn (mut t Transformer) try_full_sql_select(tokens []string, stmt SqlTransformStm
 	}
 	plan := sql_full_parse_select_ctes(mut t, tokens[select_idx + 1..], [], ctes, 0) or { return none }
 	mut qb := t.sql_new_query_call(stmt.table.name, db_expr)
-	// Preserve the result type metadata used by map_row.
-	qb = t.sql_query_builder_method_call(qb, 'v_sql_select_fields', [
-		t.sql_string_array(stmt.fields),
-	], flat.source_type_id('QueryBuilder'))
+	if stmt.kind != .count {
+		// Preserve the result type metadata used by map_row.
+		qb = t.sql_query_builder_method_call(qb, 'v_sql_select_fields', [
+			t.sql_string_array(stmt.fields),
+		], flat.source_type_id('QueryBuilder'))
+	}
 	with_plan := sql_full_method(mut t, qb, 'v_sql_plan', [plan])
-	result := sql_full_method(mut t, with_plan, 'query', [])
+	method := if stmt.kind == .count { 'count' } else { 'query' }
+	result := sql_full_method(mut t, with_plan, method, [])
 	return result
 }

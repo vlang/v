@@ -13499,6 +13499,16 @@ fn sql_result_type(tokens []string) u32 {
 	// transform's model resolution: borrow the row type from the first table a
 	// CTE selects from, so `rows.map(it.field)` type-checks on the result.
 	if tokens[0] == 'with' {
+		last_tokens := tokens[sql_last_statement_start(tokens)..]
+		if last_tokens.len > 1 && last_tokens[0] == 'select' {
+			mut select_start := 1
+			if last_tokens.len > select_start && last_tokens[select_start] == 'distinct' {
+				select_start++
+			}
+			if last_tokens.len > select_start && last_tokens[select_start] == 'count' {
+				return flat.source_type_id('!int')
+			}
+		}
 		for i, tok in tokens {
 			if tok == 'from' && i + 1 < tokens.len {
 				table := sql_table_type_name_from(tokens, i + 1)
