@@ -160,6 +160,11 @@ fn test_generalizedtime_rejects_trailing_garbage() {
 	}
 }
 
+fn string_fixture_bytes(text string) []u8 {
+	// These test fixtures only read bytes backed by string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // BITSTRING Test
 //
 struct BSTest {
@@ -171,8 +176,8 @@ struct BSTest {
 
 fn test_new_bitstring() ! {
 	ds := [
-		BSTest{'abc'.bytes(), 8, BitString{}, error('BitString: bad pad bits or zero length')},
-		BSTest{''.bytes(), 2, BitString{}, error('BitString: bad pad bits or zero length')},
+		BSTest{string_fixture_bytes('abc'), 8, BitString{}, error('BitString: bad pad bits or zero length')},
+		BSTest{[]u8{}, 2, BitString{}, error('BitString: bad pad bits or zero length')},
 		BSTest{[u8(0xff)], 1, BitString{}, error('BitString: bad args')},
 		BSTest{[u8(0xff)], 0, BitString{
 			data: [u8(0xff)]
@@ -219,11 +224,11 @@ struct BSParse {
 fn test_serialize_and_decode_bitstring() ! {
 	ds := [
 		// from rust-asn1
-		BSParse{[u8(0x03), 0x01, 0x00], ''.bytes(), 0, none},
+		BSParse{[u8(0x03), 0x01, 0x00], []u8{}, 0, none},
 		BSParse{[u8(0x03), 0x02, 0x07, 0x00], [u8(0)], 7, none},
 		BSParse{[u8(0x03), 0x02, 0x07, 0x80], [u8(0x80)], 7, none},
 		BSParse{[u8(0x03), 0x03, 0x04, 0x81, 0xf0], [u8(0x81), 0xf0], 4, none},
-		BSParse{[u8(0x03), 0x00], ''.bytes(), 0, error('BitString: zero length bit string')},
+		BSParse{[u8(0x03), 0x00], []u8{}, 0, error('BitString: zero length bit string')},
 		// bad length
 		BSParse{[u8(0x03), 0x02, 0x07, 0x01], [u8(0x81)], 0, error('BitString: bad args')},
 		// bad args
@@ -361,9 +366,9 @@ struct IA5StringTest {
 fn test_ia5string_handling() ! {
 	data := [
 		IA5StringTest{'test', [u8(22), 4, 116, 101, 115, 116], none},
-		IA5StringTest{'abc', '\x16\x03abc'.bytes(), none},
+		IA5StringTest{'abc', string_fixture_bytes('\x16\x03abc'), none},
 		IA5StringTest{`🚀`.str(), []u8{}, error('IA5String: contains non-ascii chars')},
-		IA5StringTest{')', '\x16\x01)'.bytes(), none},
+		IA5StringTest{')', string_fixture_bytes('\x16\x01)'), none},
 		IA5StringTest{'\x13\x03ab\x00', []u8{}, error('IA5String: contains non-ascii chars')},
 	]!
 
@@ -440,12 +445,12 @@ struct UTF8StringTest {
 fn test_uf8string_handling() ! {
 	data := [
 		UTF8StringTest{'test', [u8(12), 4, 116, 101, 115, 116], none},
-		UTF8StringTest{'abc', '\x0c\x03abc'.bytes(), none},
+		UTF8StringTest{'abc', string_fixture_bytes('\x0c\x03abc'), none},
 		// rocket := `🚀` was rune, single unicode, rocket.bytes() = [240, 159, 154, 128]
 		UTF8StringTest{`🚀`.str(), [u8(12), 4, 240, 159, 154, 128], none},
-		UTF8StringTest{')', '\x0c\x01)'.bytes(), none},
+		UTF8StringTest{')', string_fixture_bytes('\x0c\x01)'), none},
 		UTF8StringTest{'\x13\x03ab\x00', [u8(12), 5, 19, 3, 97, 98, 0], none},
-		UTF8StringTest{'Test User 1', '\x0c\x0bTest User 1'.bytes(), none},
+		UTF8StringTest{'Test User 1', string_fixture_bytes('\x0c\x0bTest User 1'), none},
 		// invalid utf8 string, emoji with removed first and fifth byte
 		UTF8StringTest{'🐶🐶🐶🚀'.substr(0, 5), []u8{}, error('Utf8String: invalid UTF-8 string')},
 	]!
@@ -1201,7 +1206,7 @@ fn test_generalstring_round_trips_ascii_content() {
 	g := GeneralString.new('Hello')!
 	assert g.tag().tag_number() == int(TagType.generalstring)
 	assert g.tag().tag_class() == .universal
-	assert g.payload()! == 'Hello'.bytes(), 'payload ${g.payload()!.hex()}'
+	assert g.payload()! == string_fixture_bytes('Hello'), 'payload ${g.payload()!.hex()}'
 }
 
 fn test_generalstring_new_rejects_non_ascii_content() {
