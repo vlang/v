@@ -1,3 +1,4 @@
+import arrays
 import os
 import v.skills
 
@@ -827,27 +828,40 @@ fn test_refresh_candidates_holds_back_an_install_with_no_record() ! {
 	assert held_back == ['alpha'], held_back.str()
 }
 
+struct VupWindowsTarget {
+	arch string
+	cc   string
+}
+
 fn test_vup_generates_windows_c_without_handle_type_errors() ! {
 	test_root := os.join_path(os.vtmp_dir(), 'vup_windows_handles_${os.getpid()}')
 	os.mkdir_all(test_root)!
 	defer {
 		os.rmdir_all(test_root) or {}
 	}
-	compiler := vexe
 	source := os.join_path(vroot, 'cmd', 'tools', 'vup.v')
-	for cc in ['msvc', 'gcc', 'tcc'] {
-		c_file := os.join_path(test_root, 'vup_${cc}.c')
-		// Generating C exercises the Windows checker without needing a Windows SDK.
-		result := os.exec([compiler, '-g', '-gc', 'none', '-nocache', '-os', 'windows', '-arch',
-			'amd64', '-cc', cc, '-o', c_file, source])
-		assert result.exit_code == 0, result.output
-		assert os.is_file(c_file)
+	targets := [
+		VupWindowsTarget{'amd64', 'msvc'},
+		VupWindowsTarget{'amd64', 'gcc'},
+		VupWindowsTarget{'amd64', 'tcc'},
+		VupWindowsTarget{'arm64', 'msvc'},
+	]
+	// Generating C exercises the Windows checker without needing a Windows SDK.
+	// Limit concurrent compilers to two and join both before checking their outputs.
+	for batch in arrays.chunk(targets, 2) {
+		mut workers := []thread os.Result{}
+		mut files := []string{}
+		for target in batch {
+			c_file := os.join_path(test_root, 'vup_${target.arch}_${target.cc}.c')
+			files << c_file
+			workers << spawn os.exec([vexe, '-g', '-gc', 'none', '-nocache', '-os', 'windows',
+				'-arch', target.arch, '-cc', target.cc, '-o', c_file, source])
+		}
+		for i, result in workers.wait() {
+			assert result.exit_code == 0, '${files[i]}: ${result.output}'
+			assert os.is_file(files[i])
+		}
 	}
-	arm64 := os.join_path(test_root, 'vup_arm64.c')
-	arm64_result := os.exec([compiler, '-g', '-gc', 'none', '-nocache', '-os', 'windows', '-arch',
-		'arm64', '-cc', 'msvc', '-o', arm64, source])
-	assert arm64_result.exit_code == 0, arm64_result.output
-	assert os.is_file(arm64)
 }
 
 fn write_executable(path string, content string) ! {
