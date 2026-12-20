@@ -1233,11 +1233,11 @@ const transport_write_failures = [false, true]!
 fn test_non_idempotent_transport_failure_preserves_its_cause_code() {
 	// An arbitrary code proves that the no-retry marker remains independent of
 	// the timeout codes that also suppress retries.
+	request := Request{}
+	key := transport_pool_key(&request, 'http', 'localhost', 80)
 	for cause_code in transport_cause_codes {
 		for write_failure in transport_write_failures {
 			mut transport := &Transport{}
-			request := Request{}
-			key := transport_pool_key(&request, 'http', 'localhost', 80)
 			transport.h1_idle[key] = [&H1PooledConn{
 				key:        key
 				vsc:        FailingErrorCodeConnection{
@@ -1263,8 +1263,9 @@ fn test_http_refused_connection_uses_stable_error_code() ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	address := listener.addr()!
 	listener.close()!
+	url := 'http://${address}/'
 	for method in connection_error_methods {
-		fetch(method: method, url: 'http://${address}/', max_retries: 1) or {
+		fetch(method: method, url: url, max_retries: 1) or {
 			assert err.code() == net.err_connection_refused.code()
 			continue
 		}
@@ -1289,7 +1290,7 @@ fn assert_http_read_timeout_code(method Method) ! {
 	fetch(
 		method:       method
 		url:          'http://${address}/'
-		read_timeout: 100 * time.millisecond
+		read_timeout: 50 * time.millisecond
 		max_retries:  1
 	) or { received_code = err.code() }
 	release <- true
@@ -1318,7 +1319,7 @@ fn new_write_timeout_test_listener() !(&mbedtls.SSLListener, int) {
 		cert_key:               write_timeout_test_key
 		in_memory_verification: true
 		write_timeout:          time.second
-	})!
+	}, family: .ip)!
 	return listener, port
 }
 
@@ -1394,7 +1395,7 @@ fn test_h2_pooled_tls_write_uses_its_own_timeout() ! {
 const disable_reuse_cases = [false, true]!
 
 fn test_https_request_write_timeout_with_and_without_reuse() ! {
-	payload := 'A'.repeat(16 * 1024 * 1024)
+	payload := u8(`A`).repeat(16 * 1024 * 1024)
 	for disable_reuse in disable_reuse_cases {
 		mut listener, port := new_write_timeout_test_listener()!
 		release := chan bool{}
