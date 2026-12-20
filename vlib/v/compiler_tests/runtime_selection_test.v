@@ -146,9 +146,10 @@ fn test_syscalls_and_vlibc_runtime_selection_and_c_interoperability() ! {
 	// x -prod product, which ran past the 300 s test limit on CI. `-bare` and `-d vlibc`
 	// select the same defines as `-syscalls` and `-vlibc` (see the test above), and
 	// `-bare -no-system-libc` emits the same C as `-freestanding`. `-prod` changes only the
-	// optimization: -O3 -flto for the libc-hosted runtimes, -O3 for the freestanding C
-	// runtime, and -O3 around the vlibc shim. The shim object is always -O2 and takes about
-	// 20 s to build, so gcc links the dynamic shim and clang the static one.
+	// optimization: -O3 for the libc-hosted runtimes (LTO is an explicit request, not a
+	// default), -O3 for the freestanding C runtime, and -O3 around the vlibc shim. The shim
+	// object is always -O2 and takes about 20 s to build, so gcc links the dynamic shim and
+	// clang the static one.
 	builds := [
 		RuntimeSelectionBuild{ compiler: 'gcc', flags: ['-syscalls'] },
 		RuntimeSelectionBuild{ compiler: 'clang', flags: ['-syscalls'] },

@@ -259,8 +259,9 @@ all tcc failures. `-show-c-output` displays the complete original diagnostics, a
 Native C compilation uses `-fwrapv` on supported targets so signed integer overflow retains V's
 two's-complement semantics. On macOS, `-cg` links executables with exported symbols for symbolic
 backtraces while plain `-g` retains its V-source debug behavior.
-For `-prod`, generated C units of at least 8 MiB use `-O2 -flto`; Clang also uses a bounded inline
-threshold for those units. Smaller production units retain `-O3 -flto`.
+For `-prod`, generated C units of at least 8 MiB use `-O2`; Clang also uses a bounded inline
+threshold for those units. Smaller production units use `-O3`. LTO is not a default: pass
+`-cflags -flto` to request it.
 The driver monitors compiler memory throughout the build. Ordinary builds stop at 10176 MiB;
 compiler-tree and self-host builds stop at 9984 MiB, leaving extra sampling headroom below a
 10 GiB process ceiling.

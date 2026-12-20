@@ -765,18 +765,17 @@ fn test_v_test_sqlite_present_uses_bundled_windows_source() {
 	assert v_test_sqlite_present('windows', root)
 }
 
-fn test_v_prod_c_optimization_flags_skip_lto_for_tcc() {
+fn test_v_prod_c_optimization_flags_do_not_default_to_lto() {
+	// One generated C unit is linked with native objects, so LTO has nothing
+	// to optimize across and the production default keeps the level alone.
 	assert v_prod_c_optimization_flags(true, false, false, false, false, false, false, '') == [
 		'-O3',
-		'-flto',
 	]
 	assert v_prod_c_optimization_flags(true, false, false, false, true, false, false, '') == [
 		'-O2',
-		'-flto',
 	]
 	assert v_prod_c_optimization_flags(true, false, false, false, true, true, false, '') == [
 		'-O2',
-		'-flto',
 		'-mllvm',
 		'-inline-threshold=75',
 	]
@@ -802,19 +801,17 @@ fn test_v_prod_c_optimization_flags_explicit_level() {
 			'-O' + level,
 		]
 	}
-	// With -prod the explicit level replaces the default but keeps -flto.
+	// With -prod the explicit level replaces the default, and LTO stays an
+	// explicit request rather than a default.
 	assert v_prod_c_optimization_flags(true, false, false, false, false, false, false, '1') == [
 		'-O1',
-		'-flto',
 	]
 	// The large-TU carve-out applies only to the -prod default, never to an
 	// explicit level: the user asked for exactly this.
 	assert v_prod_c_optimization_flags(true, false, false, false, true, true, false, '3') == [
 		'-O3',
-		'-flto',
 	]
-	// -no-prod-options drops the automatic flags but keeps the explicit level,
-	// and the -flto exclusions still apply to it.
+	// -no-prod-options drops the automatic flags but keeps the explicit level.
 	assert v_prod_c_optimization_flags(true, true, false, false, false, false, false, 's') == [
 		'-Os',
 	]

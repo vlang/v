@@ -1718,7 +1718,8 @@ fn test_v_freestanding_flag_plan_can_retain_libc_process_abi() {
 		})
 		assert '-ffreestanding' in plan.before_inputs
 		assert '-D_GNU_SOURCE' in plan.before_inputs
-		assert ('-flto' in plan.before_inputs) == production
+		// A single generated C unit has no second input for LTO to optimize across.
+		assert '-flto' !in plan.before_inputs
 		assert '-nostdlib' !in plan.after_inputs && '-static' !in plan.after_inputs
 		assert '-lm' in plan.after_inputs && '-lpthread' in plan.after_inputs
 	}
@@ -2739,7 +2740,8 @@ fn test_v_production_object_flag_plan_retains_machine_code() {
 		}
 	}
 	program := v_c_compiler_flag_plan(V3CCompilerFlagOptions{ is_prod: true })
-	assert '-flto' in program.before_inputs
+	assert '-O3' in program.before_inputs
+	assert '-flto' !in program.before_inputs
 }
 
 // Link time optimization would run after clang's ThreadSanitizer pass, and clang 15 and
@@ -2828,7 +2830,30 @@ fn test_v_explicit_opt_level_overrides_prod_default() {
 	assert '-O1' in plan.before_inputs, plan.before_inputs.str()
 	assert '-O3' !in plan.before_inputs, plan.before_inputs.str()
 	assert '-O2' !in plan.before_inputs, plan.before_inputs.str()
-	assert '-flto' in plan.before_inputs, plan.before_inputs.str()
+	assert '-flto' !in plan.before_inputs, plan.before_inputs.str()
+}
+
+fn test_v_production_plan_does_not_default_to_lto() {
+	// V links one generated C translation unit with native objects that it
+	// compiles without LTO, so the LTO linker has nothing to optimize across.
+	// It would only serialize the unit and rerun its optimizer.
+	plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		is_prod:     true
+		target_os:   'linux'
+		target_arch: 'amd64'
+		c_compiler:  'gcc'
+	})
+	assert '-O3' in plan.before_inputs, plan.before_inputs.str()
+	assert '-flto' !in plan.before_inputs, plan.before_inputs.str()
+	// An explicit LTO request still reaches the C command.
+	explicit := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		is_prod:             true
+		target_os:           'linux'
+		target_arch:         'amd64'
+		c_compiler:          'gcc'
+		environment_c_flags: ['-flto']
+	})
+	assert '-flto' in explicit.before_inputs, explicit.before_inputs.str()
 }
 
 fn test_v_explicit_opt_level_survives_no_prod_options() {

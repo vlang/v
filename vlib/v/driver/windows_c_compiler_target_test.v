@@ -54,9 +54,15 @@ fn test_unavailable_mingw_compiler_keeps_the_requested_architecture() {
 	assert v_windows_c_compiler_target_arch(missing, 'arm64', [], []) == 'arm64'
 }
 
-fn windows_clang_prod_options(lto_link V3LtoLink) V3CCompilerFlagOptions {
+fn windows_clang_prod_options(lto_link V3LtoLink, lto bool) V3CCompilerFlagOptions {
+	// LTO is an explicit request; this test is about how an LTO link chooses
+	// its linker, not about the production default.
+	mut environment := ['--target=x86_64-w64-windows-gnu']
+	if lto {
+		environment << '-flto'
+	}
 	return V3CCompilerFlagOptions{
-		environment_c_flags: ['--target=x86_64-w64-windows-gnu']
+		environment_c_flags: environment
 		target_os:           'windows'
 		target_arch:         'amd64'
 		c_compiler:          'clang'
@@ -66,19 +72,19 @@ fn windows_clang_prod_options(lto_link V3LtoLink) V3CCompilerFlagOptions {
 }
 
 fn test_lto_link_selects_lld_or_drops_lto() {
-	default_plan := v_c_compiler_flag_plan(windows_clang_prod_options(.default_linker))
+	default_plan := v_c_compiler_flag_plan(windows_clang_prod_options(.default_linker, true))
 	assert '-flto' in default_plan.before_inputs
 	assert !default_plan.before_inputs.any(it.starts_with('-fuse-ld='))
-	lld_plan := v_c_compiler_flag_plan(windows_clang_prod_options(.lld))
+	lld_plan := v_c_compiler_flag_plan(windows_clang_prod_options(.lld, true))
 	assert '-flto' in lld_plan.before_inputs
 	assert '-fuse-ld=lld' in lld_plan.before_inputs
-	no_lto_plan := v_c_compiler_flag_plan(windows_clang_prod_options(.without_lto))
+	no_lto_plan := v_c_compiler_flag_plan(windows_clang_prod_options(.without_lto, false))
 	assert '-flto' !in no_lto_plan.before_inputs
 	assert '-O3' in no_lto_plan.before_inputs
 	assert '-fuse-ld=lld' !in no_lto_plan.before_inputs
 	// A build that links no bitcode needs no linker for it.
 	object_plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
-		...windows_clang_prod_options(.lld)
+		...windows_clang_prod_options(.lld, false)
 		is_o: true
 	})
 	assert '-flto' !in object_plan.before_inputs
@@ -111,7 +117,7 @@ fn test_windows_clang_lto_link_probes_the_mingw_toolchain() {
 		os.rmdir_all(dir) or {}
 	}
 	// llvm-mingw and MSYS2 clang64 can already use lld by default.
-	options := windows_clang_prod_options(.default_linker)
+	options := windows_clang_prod_options(.default_linker, true)
 	probe := cmdexec.run_with_timeout(clang, ['--target=x86_64-w64-windows-gnu', '-flto', '-###',
 		'-x', 'c', '-'], 10000)
 	link := v_windows_clang_lto_link(clang, options, dir)

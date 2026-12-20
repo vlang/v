@@ -5777,6 +5777,20 @@ fn v_has_explicit_lto_flag(flags []string) bool {
 	return flags.any(it == '-flto' || it.starts_with('-flto=') || it == '-fno-lto')
 }
 
+// v_lto_flags_request_lto reports whether the last LTO option of `flags` turns
+// LTO on: a later -fno-lto wins over an earlier -flto, as it does for the C compiler.
+fn v_lto_flags_request_lto(flags []string) bool {
+	mut requested := false
+	for flag in flags {
+		if flag == '-fno-lto' {
+			requested = false
+		} else if flag == '-flto' || flag.starts_with('-flto=') {
+			requested = true
+		}
+	}
+	return requested
+}
+
 fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	omit_libc := options.no_system_libc || (options.is_freestanding && !options.freestanding_with_libc)
 	mut before_inputs := options.environment_c_flags.clone()
@@ -5798,7 +5812,14 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	// clang 15 and older instrument struct copies as calls of the C library's `memcpy`,
 	// which link time optimization turns back into plain loads and stores, so the race
 	// detector would miss every race on a string, array or struct value.
-	lto := '-flto' in optimization_flags && !options.is_o && !omit_libc && !options.race
+	// LTO is only ever what the user asks for now (see v_prod_c_optimization_flags),
+	// through -cflags, -ldflags or #flag: the link of that request needs a linker
+	// that reads bitcode just as the automatic one did.
+	lto_requested := '-flto' in optimization_flags
+		|| v_lto_flags_request_lto(options.environment_c_flags)
+		|| v_lto_flags_request_lto(options.dependencies)
+		|| v_lto_flags_request_lto(options.link_ld_flags)
+	lto := lto_requested && !options.is_o && !omit_libc && !options.race
 		&& options.lto_link != .without_lto
 	before_inputs << optimization_flags.filter(it != '-flto' || lto)
 	if lto && options.lto_link == .lld {
@@ -11829,26 +11850,26 @@ fn v_c_flag_opt_level(flag string) string {
 }
 
 fn v_prod_c_optimization_flags(is_prod bool, no_prod_options bool, is_shared bool, parallel_cc bool, large_c_unit bool, limit_inlining bool, is_tcc bool, c_opt_level string) []string {
+	// -flto is never a default. A program is one generated C translation unit
+	// (unless -parallel-cc splits it), and V compiles its native support and
+	// cached module objects without LTO (see v_prod_c_object_optimization_flags).
+	// The LTO linker then has no second input to optimize across: it only
+	// serializes the unit and reruns its optimizer. An explicit -flto in
+	// -cflags or -ldflags is passed through untouched, and the parallel
+	// self-host on Apple Silicon adds -flto=thin where it pays off.
+	// is_shared, parallel_cc and is_tcc stay in the signature: the program and
+	// object flag plans share it.
 	if c_opt_level != '' {
 		// An explicit -O level is honored verbatim: the user asked for it.
 		// The large-TU carve-out below applies only to the -prod default.
-		// -flto still follows the -prod rules, which is also how an explicit
-		// level composes with -prod (the level is replaced, the rest stays).
-		mut explicit := ['-O' + c_opt_level]
-		if is_prod && !no_prod_options && !is_shared && !parallel_cc && !is_tcc {
-			explicit << '-flto'
-		}
-		return explicit
+		return ['-O' + c_opt_level]
 	}
 	if !is_prod || no_prod_options {
 		return []
 	}
 	// Clang's -O3 compile cost grows sharply on very large generated translation
-	// units. -O2 retains whole-program LTO while avoiding those costly passes.
+	// units. -O2 avoids those costly passes.
 	mut flags := [if large_c_unit { '-O2' } else { '-O3' }]
-	if !is_shared && !parallel_cc && !is_tcc {
-		flags << '-flto'
-	}
 	if large_c_unit && limit_inlining {
 		// Large V translation units expose many mechanically generated candidates.
 		// Bound Clang's inliner search without disabling profitable inlining.

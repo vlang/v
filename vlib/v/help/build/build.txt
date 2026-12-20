@@ -169,7 +169,7 @@ NB: the build flags are shared with the run command too:
     Useful in combination with -prod and -cflags, for allowing more complete customisation,
     of what flags will be used for the C compiler, for example:
        `v -prod -no-prod-options -cflags "-Os" program.v`
-    will compile the program, without passing `-O3` and `-flto`, that would otherwise
+    will compile the program, without passing `-O3`, that would otherwise
     have been used, but passing `-Os` instead. Note, since `-prod` is used, the V compiler
     itself will still compile your potential `$if prod {` branches, and it will still do the
     optimisations on the V side, that -prod enables. You can also use it to compile programs
@@ -181,7 +181,7 @@ NB: the build flags are shared with the run command too:
     optimizations (fastest C compile, slowest program), `-O3` enables aggressive
     optimizations, `-Os` optimizes for size, and `-Oz` optimizes for size even more
     aggressively. Unlike -prod, an explicit -O level changes nothing else about the
-    build: no `$if prod {` branches, no -flto unless -prod is also given. With -prod,
+    build: no `$if prod {` branches, and no automatic -O3. With -prod,
     an explicit level replaces the default (-O3, or -O2 for very large generated
     units) while the rest of the production flags still apply. Passing two different
     levels, as in `v -O2 -O3 program.v`, is an error. An -O level smuggled through

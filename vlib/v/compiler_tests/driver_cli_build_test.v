@@ -1405,7 +1405,9 @@ fn main() {
 		feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
 		assert cc_result.output.contains(plain_command) || cc_result.output.contains(feature_command), cc_result.output
 		assert cc_result.output.contains('-O3'), cc_result.output
-		assert cc_result.output.contains('-flto'), cc_result.output
+		// One generated C unit linked with native objects has nothing for LTO
+		// to optimize across, so -prod does not add it.
+		assert !cc_result.output.contains('-flto'), cc_result.output
 		assert !cc_result.output.contains('-O2'), cc_result.output
 		custom_prod_result := cmdexec.run(v_bin, ['-prod', '-no-prod-options', '-showcc', '-cc',
 			false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), false_cc_source])
@@ -1571,9 +1573,10 @@ fn test_driver_cli_opt_level_flags() {
 			'-flto',
 		])
 		// With -prod the explicit level replaces the default but keeps the rest.
-		check_opt_level(v_bin, false_exe, root, source, ['-prod', '-O1'], ['-O1', '-flto'], [
+		check_opt_level(v_bin, false_exe, root, source, ['-prod', '-O1'], ['-O1'], [
 			'-O3',
 			'-O2',
+			'-flto',
 		])
 		// -prod -no-prod-options drops the automatic flags but keeps the explicit level.
 		check_opt_level(v_bin, false_exe, root, source, ['-prod', '-no-prod-options', '-Oz'],

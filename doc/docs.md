@@ -226,10 +226,13 @@ cache so the C optimizer can inline calls across modules, including builtin arra
 This can increase compilation time compared with development builds. Native C support sources
 still use their separate object cache.
 
-`-prod` also links with link-time optimization (`-flto`), except with TinyCC and for shared
-libraries. A `clang` that builds for MinGW on Windows can pass the program to the linker for that
-only through `lld`: when it would link with MinGW's GNU `ld`, V adds `-fuse-ld=lld`, and when
-`clang` finds no `lld`, it links without `-flto`.
+`-prod` compiles with `-O3`, but it does not enable link-time optimization
+(`-flto`) by itself: a program is one generated C translation unit linked with
+native objects, so LTO has nothing to optimize across and only adds its link
+step. Pass `-cflags -flto` (or `-ldflags -flto`) to request LTO explicitly. A
+`clang` that builds for MinGW on Windows can pass an LTO program to the linker
+only through `lld`: when it would link with MinGW's GNU `ld`, V adds
+`-fuse-ld=lld`, and when `clang` finds no `lld`, it links without `-flto`.
 
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;
@@ -7445,9 +7448,10 @@ Race builds:
   collector or an arena allocator hides from it;
 * typically run 2-20x slower and use 5-10x more memory, like in Go (with `-prod`, a function
   that was inlined into its caller is reported as the caller);
-* are not link-time optimized with `-prod` (no `-flto`): link time optimization runs after
-  the ThreadSanitizer instrumentation, and with clang 15 and older it turns copies of strings,
-  arrays and structs back into plain loads and stores, which the race detector does not see;
+* are not given `-flto` by `-prod` (do not pass it yourself either): link time optimization
+  runs after the ThreadSanitizer instrumentation, and with clang 15 and older it turns copies
+  of strings, arrays and structs back into plain loads and stores, which the race detector
+  does not see;
 * define `race`, so code can check for them with `$if race ? {}`, and `_d_race.v` files are
   compiled in them. That define is reserved: `-d race` without `-race` is an error.
 

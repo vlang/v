@@ -904,7 +904,7 @@ fn main() {
 	assert generate.exit_code == 0, generate.output
 	build_command := os.read_file(os.join_path(project_dir, 'build_command.txt'))!
 	project_flags := os.read_lines(project_dump)!
-	for expected in ['-std=gnu11', '-O3', '-flto', '-DV3_REVIEW_DEPENDENCY_FLAG=1'] {
+	for expected in ['-std=gnu11', '-O3', '-DV3_REVIEW_DEPENDENCY_FLAG=1'] {
 		assert build_command.contains(expected), build_command
 		assert expected in project_flags, project_flags.str()
 	}
@@ -946,8 +946,8 @@ fn main() {
 		'-o', bin_output, source])
 	assert compile.exit_code == 0, compile.output
 	bin_flags := os.read_lines(bin_dump)!
-	for expected in ['-std=gnu11', '-O3', '-flto', '-w', '-Wno-int-conversion',
-		'-DV3_REVIEW_DEPENDENCY_FLAG=1', $if windows { '-municode' } $else { '-lm' }] {
+	for expected in ['-std=gnu11', '-O3', '-w', '-Wno-int-conversion', '-DV3_REVIEW_DEPENDENCY_FLAG=1',
+		$if windows { '-municode' } $else { '-lm' }] {
 		assert expected in bin_flags, bin_flags.str()
 		assert compile.output.contains(expected), compile.output
 	}

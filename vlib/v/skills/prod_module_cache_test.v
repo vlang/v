@@ -29,9 +29,11 @@ fn main() {
 		mut environment := os.environ()
 		environment.delete('VFLAGS')
 		environment['V3CACHE'] = cache
-		mut args := ['-showcc', '-prod', '-cc', cc, '-gc', 'none']
+		// LTO is an explicit request here: the module cache and LTO link share a
+		// build, and cached objects must not be internalized away by it.
+		mut args := ['-showcc', '-prod', '-cflags', '-flto', '-cc', cc, '-gc', 'none']
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
-			// Keep the production link and its LTO while reducing C optimizer work.
+			// Keep the LTO link while reducing C optimizer work.
 			args << ['-cflags', '-O0']
 			$if glibc ? {
 				args << ['-d', 'glibc']

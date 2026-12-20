@@ -670,7 +670,7 @@ pub struct TcpSocket {
 }
 
 // This is a workaround for issue https://github.com/vlang/v/issues/20858
-// `noline` ensure that in `-prod` mode(CFLAG = `-O3 -flto`), gcc does not generate wrong instruction sequence
+// `noline` ensure that in `-prod` mode(CFLAG = `-O3`), gcc does not generate wrong instruction sequence
 @[noinline]
 pub fn new_tcp_socket(family AddrFamily) !TcpSocket {
 	handle := socket_error(C.socket(i32(family), i32(SocketType.tcp), 0))!
