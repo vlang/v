@@ -3,6 +3,15 @@ module imp
 import os
 import time
 
+// Each fixture gets fresh state, but the test executable is the same throughout the suite.
+const fixture_tool_key = new().tool_key
+
+fn fixture_context() Context {
+	return Context{
+		tool_key: fixture_tool_key
+	}
+}
+
 // noop is a flow body that does nothing.
 fn noop(_ Flow) ! {}
 
@@ -233,7 +242,7 @@ fn test_hash_skip_needs_outputs_and_inputs() {
 		check: .hash
 		flow:  noop
 	}
-	c := new()
+	c := fixture_context()
 	digest := c.digest(f)
 	os.mkdir_all(os.dir(stamp_path_default(f)))!
 	os.write_file(stamp_path_default(f), digest)!
@@ -252,7 +261,7 @@ fn test_custom_cache_dir_keeps_state_out_of_default() {
 		os.write_file('runs', (os.read_file('runs') or { '' }) + 'x')!
 		record(f)!
 	}
-	mut c := new()
+	mut c := fixture_context()
 	c.cache_dir = 'build-state'
 	c.add_flow(id: 'build', takes: ['src'], gives: ['out'], check: .hash, flow: body)
 	c.execute(['build'])!
@@ -263,7 +272,7 @@ fn test_custom_cache_dir_keeps_state_out_of_default() {
 	c.execute(['--cache-dir=build-state', 'build'])!
 	assert contents('runs') == 'x'
 	// a different directory has no state, so the flow runs again
-	mut other := new()
+	mut other := fixture_context()
 	other.cache_dir = 'other-state'
 	other.add_flow(id: 'build', takes: ['src'], gives: ['out'], check: .hash, flow: body)
 	other.execute(['build'])!
@@ -277,7 +286,7 @@ fn test_explicit_path_dep_links_and_invalidates() {
 	os.write_file('src', '')!
 	os.write_file('extra', 'a')!
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'gen', gives: ['extra'], check: .none, flow: run)
 	c.add_flow(
 		id:    'build'
@@ -300,7 +309,7 @@ fn test_order_only_dep_does_not_invalidate() {
 	set_mtime('src', -100)
 	os.write_file('stamp.txt', 'a')!
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'gen', gives: ['stamp.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'build'
@@ -320,7 +329,7 @@ fn test_order_only_dep_does_not_invalidate() {
 // flows that share no paths at all.
 fn test_explicit_id_dep_links_without_path() {
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'first', check: .none, flow: run)
 	c.add_flow(id: 'second', deps: [Dep{ id: 'first' }], check: .none, flow: run)
 	c.execute(['second'])!
@@ -331,7 +340,7 @@ fn test_explicit_id_dep_links_without_path() {
 // reported before any flow runs.
 fn test_unknown_explicit_dep_is_rejected() {
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'ok', check: .none, flow: run)
 	c.add_flow(id: 'bad', deps: [Dep{ id: 'nope' }], check: .none, flow: run)
 	mut msg := ''
@@ -345,7 +354,7 @@ fn test_unknown_explicit_dep_is_rejected() {
 fn test_dry_run_plans_without_side_effects() {
 	sandbox('dry_run')
 	os.write_file('src', '')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'build', takes: ['src'], gives: ['out'], flow: record)
 	c.execute(['-n', 'build'])!
 	assert !os.exists('out')
@@ -356,7 +365,7 @@ fn test_dry_run_plans_without_side_effects() {
 
 fn test_declared_flags_keep_their_meaning_across_runs() {
 	sandbox('declared_modes')
-	mut c := new()
+	mut c := fixture_context()
 	c.flag(id: 'verbose')
 	c.add_flow(
 		id:    'build'
@@ -379,7 +388,7 @@ fn test_declared_flags_keep_their_meaning_across_runs() {
 fn test_unwritable_flow_state_counts_as_failure() {
 	sandbox('state_failure')
 	os.write_file('.imp', 'blocked')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'build', gives: ['out'], flow: record)
 	mut failed := false
 	c.execute(['-v', 'build']) or { failed = true }
@@ -392,7 +401,7 @@ fn test_unwritable_flow_state_counts_as_failure() {
 // progress of the pass that failed, including flows that already succeeded.
 fn test_failed_pass_keeps_its_counts() {
 	sandbox('failed_counts')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'dep', check: .none, flow: noop)
 	c.add_flow(
 		id:    'fails'
@@ -407,7 +416,7 @@ fn test_failed_pass_keeps_its_counts() {
 // test_missing_output_keeps_its_counts covers the other failure path in run.
 fn test_missing_output_keeps_its_counts() {
 	sandbox('missing_counts')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'build', check: .none, gives: ['out'], flow: noop)
 	c.execute(['build']) or {}
 	assert c.ran == 1 && c.skipped == 0 && c.failed == 1
@@ -424,7 +433,7 @@ fn test_dry_run_does_not_skip_planned_consumer() {
 	set_mtime('src', -100)
 	set_mtime('mid', -50)
 	set_mtime('out', 0)
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'generate'
 		takes: ['src']
@@ -460,7 +469,7 @@ fn test_dry_run_plans_auto_clean_removals() {
 	os.write_file('out', '')!
 	set_mtime('src', -100)
 	set_mtime('out', 0)
-	mut c := new()
+	mut c := fixture_context()
 	c.add_target('out')
 	c.add_auto_flow(.clean)
 	c.add_flow(id: 'build', takes: ['src'], gives: ['out'], flow: record)
@@ -489,7 +498,7 @@ fn test_verbose_and_summary_reports_counts() {
 	sandbox('summary')
 	os.write_file('src', '')!
 	set_mtime('src', -100)
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'build', takes: ['src'], gives: ['out'], flow: record)
 	c.execute(['-v', 'build'])!
 	c.execute(['-v', 'build'])!
@@ -500,7 +509,7 @@ fn test_verbose_and_summary_reports_counts() {
 // visits both required and optional hooks, but writes no files at all.
 fn test_dry_run_plans_all_hooks_of_a_non_skipped_flow() {
 	sandbox('dry_hooks')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'req', check: .none, flow: record)
 	c.add_flow(id: 'opt', check: .none, flow: record)
 	c.add_flow(id: 'build', check: .none, pre: [required('req'), hook('opt')], flow: record)
@@ -514,13 +523,13 @@ fn test_dry_run_plans_all_hooks_of_a_non_skipped_flow() {
 fn test_hash_flow_reruns_when_cmd_changes() {
 	sandbox('hash_cmd')
 	os.write_file('src', '')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'h', cmd: 'v1', takes: ['src'], gives: ['out'], check: .hash, flow: record)
 	c.execute(['h'])!
 	c.execute(['h'])!
 	assert contents('log') == 'h '
 	// the same id and inputs under a new build program with a different command
-	mut next := new()
+	mut next := fixture_context()
 	next.add_flow(id: 'h', cmd: 'v2', takes: ['src'], gives: ['out'], check: .hash, flow: record)
 	next.execute(['h'])!
 	assert contents('log') == 'h h '
@@ -537,7 +546,7 @@ fn test_context_literal_tracks_the_running_program() {
 fn test_hash_flow_reruns_when_tool_key_changes() {
 	sandbox('hash_tool_key')
 	os.write_file('src', '')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'h', takes: ['src'], gives: ['out'], check: .hash, flow: record)
 	c.execute(['h'])!
 	c.execute(['h'])!
@@ -555,12 +564,12 @@ fn test_mtime_flow_reruns_when_cmd_changes() {
 	os.write_file('out', '')!
 	set_mtime('src', -100)
 	set_mtime('out', -50)
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'f', cmd: 'v1', takes: ['src'], gives: ['out'], flow: record)
 	c.execute(['f'])!
 	c.execute(['f'])!
 	assert contents('log') == 'f '
-	mut next := new()
+	mut next := fixture_context()
 	next.add_flow(id: 'f', cmd: 'v2', takes: ['src'], gives: ['out'], flow: record)
 	next.execute(['f'])!
 	assert contents('log') == 'f f '
@@ -574,7 +583,7 @@ fn test_mtime_flow_reruns_when_tool_key_changes() {
 	os.write_file('out', '')!
 	set_mtime('src', -100)
 	set_mtime('out', -50)
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'f', takes: ['src'], gives: ['out'], flow: record)
 	c.execute(['f'])!
 	c.execute(['f'])!
@@ -670,7 +679,7 @@ fn test_depfile_discovered_inputs_invalidate_hash() {
 	sandbox('depfile_hash')
 	os.write_file('src', '')!
 	os.write_file('header.h', 'a')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:      'h'
 		takes:   ['src']
@@ -697,7 +706,7 @@ fn test_depfile_escaped_space_in_hash_check() {
 	sandbox('depfile_space')
 	os.write_file('src', '')!
 	os.write_file('header with space.h', 'a')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:      'h'
 		takes:   ['src']
@@ -785,7 +794,7 @@ fn test_missing_depfile_state_forces_rebuild() {
 	os.write_file('src', '')!
 	set_mtime('src', -100)
 	os.write_file('header.h', 'a')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:      'build'
 		takes:   ['src']
@@ -813,7 +822,7 @@ fn test_missing_depfile_state_forces_rebuild() {
 fn test_depfile_links_discovered_producers() {
 	sandbox('depfile_link')
 	os.write_file('src', '')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['header.h']
@@ -845,7 +854,7 @@ fn test_depfile_links_discovered_producers() {
 	c.execute(['--dry-run', 'build'])!
 	assert c.ran == 2 && c.skipped == 0
 	// on the next pass, the discovered header makes gen a producer of build
-	mut next := new()
+	mut next := fixture_context()
 	next.add_flow(
 		id:    'gen'
 		gives: ['header.h']
@@ -870,7 +879,7 @@ fn test_depfile_links_discovered_producers() {
 // ends the build instead of silently caching nothing.
 fn test_depfile_bad_file_fails() {
 	sandbox('depfile_bad')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:      'h'
 		gives:   ['out']
@@ -890,7 +899,7 @@ fn test_depfile_bad_file_fails() {
 fn test_restat_tracks_discovered_input_content() {
 	sandbox('restat_depfile')
 	os.write_file('header.h', 'one')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:      'build'
 		gives:   ['out']
@@ -916,7 +925,7 @@ fn test_restat_keeps_downstream_up_to_date() {
 	sandbox('restat')
 	os.write_file('src', '')!
 	set_mtime('src', -100)
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:     'gen'
 		gives:  ['mid']
@@ -947,7 +956,7 @@ fn test_restat_mtime_producer_skips_with_newer_input() {
 	set_mtime('mid', -100)
 	set_mtime('src', 0)
 	mid_mtime := os.file_last_mod_unix('mid')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:     'gen'
 		takes:  ['src']
@@ -981,7 +990,7 @@ fn test_restat_mtime_producer_reruns_when_same_second_input_changes() {
 	set_mtime('mid', -100)
 	set_mtime('src', 0)
 	mid_mtime := os.file_last_mod_unix('mid')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:     'gen'
 		takes:  ['src']
@@ -1010,7 +1019,7 @@ fn test_restat_mtime_producer_reruns_when_a_non_newest_input_changes() {
 	set_mtime('mid', -100)
 	set_mtime('old', -50)
 	set_mtime('new', 0)
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:     'gen'
 		takes:  ['old', 'new']
@@ -1032,7 +1041,7 @@ fn test_restat_mtime_producer_reruns_when_a_non_newest_input_changes() {
 fn test_restat_mtime_producer_becomes_up_to_date() {
 	sandbox('restat_mtime')
 	os.write_file('src', 'input')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:     'gen'
 		takes:  ['src']
@@ -1062,7 +1071,7 @@ fn test_restat_rebuilds_newer_modified_output() {
 	sandbox('restat_modified')
 	os.write_file('src', 'input')!
 	set_mtime('src', -100)
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'gen', takes: ['src'], gives: ['mid'], restat: true, flow: record)
 	c.execute(['gen'])!
 	os.write_file('mid', 'modified')!
@@ -1075,7 +1084,7 @@ fn test_restat_rebuilds_newer_modified_output() {
 // hidden by restat.
 fn test_restat_reruns_when_content_changes() {
 	sandbox('restat_change')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:     'gen'
 		gives:  ['mid']
@@ -1103,7 +1112,7 @@ fn test_restat_leaves_symlink_output_alone() {
 	set_mtime('target2', -50)
 	before := os.file_last_mod_unix('target2')
 	os.symlink('target1', 'out')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:     'gen'
 		gives:  ['out']
@@ -1129,7 +1138,7 @@ fn test_restat_ignores_output_replaced_by_link() {
 	set_mtime('out', -100)
 	set_mtime('target2', -50)
 	before := os.file_last_mod_unix('target2')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:     'gen'
 		gives:  ['out']
@@ -1165,7 +1174,7 @@ fn test_walks_do_not_follow_links() {
 		flow:  noop
 	}
 	assert is_up_to_date_default(f)
-	c := new()
+	c := fixture_context()
 	digest := c.digest(f)
 	assert c.digest(f) == digest
 	os.rm('src/dangling')!
@@ -1195,7 +1204,7 @@ fn test_remove_deletes_links_not_their_targets() {
 
 // test_cycle_is_rejected checks that implicit dependency cycles are errors.
 fn test_cycle_is_rejected() {
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'a', takes: ['y'], gives: ['x'], flow: noop)
 	c.add_flow(id: 'b', takes: ['x'], gives: ['y'], flow: noop)
 	c.execute(['a']) or {
@@ -1207,7 +1216,7 @@ fn test_cycle_is_rejected() {
 
 // test_unknown_flow_and_hook_are_rejected checks that unknown ids are errors.
 fn test_unknown_flow_and_hook_are_rejected() {
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'a', pre: [FlowDep{ id: 'nope' }], check: .none, flow: noop)
 	c.execute(['b']) or {
 		assert err.msg().contains('`b`')
@@ -1222,7 +1231,7 @@ fn test_unknown_flow_and_hook_are_rejected() {
 // test_pre_hook_cycle_is_rejected checks that cycles running through pre hooks,
 // required or not, are errors like those through implicit dependencies.
 fn test_pre_hook_cycle_is_rejected() {
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'a', pre: [hook('b')], check: .none, flow: noop)
 	c.add_flow(id: 'b', takes: ['x'], check: .none, flow: noop)
 	c.add_flow(id: 'c', gives: ['x'], pre: [required('a')], check: .none, flow: noop)
@@ -1239,7 +1248,7 @@ fn test_flow_taking_its_own_output_is_not_a_cycle() {
 	sandbox('in_place')
 	os.write_file('main.v', '')!
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'fmt', takes: ['main.v'], gives: ['main.v'], check: .none, flow: run)
 	c.execute(['fmt'])!
 	assert trace.ran == ['fmt']
@@ -1250,7 +1259,7 @@ fn test_flow_taking_its_own_output_is_not_a_cycle() {
 // before anything ran, and that the message says where the name is.
 fn test_mistakes_are_reported_before_any_flow_runs() {
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'ok', check: .none, flow: run)
 	mut msg := ''
 	c.execute(['ok', 'nope']) or { msg = err.msg() }
@@ -1266,7 +1275,7 @@ fn test_mistakes_are_reported_before_any_flow_runs() {
 // build with nothing to run is an error, as is an unknown default.
 fn test_default_flows() {
 	sandbox('defaults')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'b'
 		check: .none
@@ -1295,7 +1304,7 @@ fn test_default_flows() {
 // of the generated help, whichever way the help is asked for.
 fn test_help_flow_replaces_the_help() {
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'help', check: .none, flow: run)
 	for arg in ['help', '-h', '--help'] {
 		c.execute([arg])!
@@ -1306,7 +1315,7 @@ fn test_help_flow_replaces_the_help() {
 // test_missing_output_fails_the_flow checks gives are verified after a run.
 fn test_missing_output_fails_the_flow() {
 	sandbox('no_output')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'a', gives: ['out'], flow: noop)
 	c.execute(['a']) or {
 		assert err.msg().contains('did not produce')
@@ -1693,7 +1702,7 @@ fn test_failed_mtime_flow_reruns() {
 	os.write_file('src', '')!
 	set_mtime('src', -100)
 	os.write_file('poison', '')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'build'
 		takes: ['src']
@@ -1724,7 +1733,7 @@ fn test_flag_of_another_flow_does_not_defeat_a_skip() {
 	set_mtime('src', -100)
 	set_mtime('out', -50)
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'timed', takes: ['src'], gives: ['out'], flow: run)
 	c.add_flow(id: 'hashed', takes: ['src'], gives: ['hashed.out'], check: .hash, flow: run)
 	c.add_flow(
@@ -1750,7 +1759,7 @@ fn test_hash_flow_reruns_when_a_script_flag_changes() {
 	sandbox('script_flag_hash')
 	os.write_file('src', '')!
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	// declared as a build script would; the test binary was not given it
 	assert !c.flag(id: 'android')
 	c.add_flow(id: 'h', takes: ['src'], gives: ['h.out'], check: .hash, flow: run)
@@ -1766,7 +1775,7 @@ fn test_hash_flow_reruns_when_a_script_flag_changes() {
 fn test_hash_check_ignores_rewrites_with_the_same_content() {
 	sandbox('rewrite')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -1790,7 +1799,7 @@ fn test_hash_flow_reruns_when_an_input_is_renamed() {
 	os.mkdir_all('data')!
 	os.write_file('data/a', '1')!
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'h', takes: ['data'], gives: ['h.out'], check: .hash, flow: run)
 	c.execute(['h'])!
 	os.rename('data/a', 'data/b')!
@@ -1804,7 +1813,7 @@ fn test_hash_flow_reruns_when_an_input_is_renamed() {
 fn test_shared_dependency_runs_once_per_pass() {
 	sandbox('diamond')
 	mut trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, flow: run)
 	c.add_flow(id: 'left', takes: ['gen.txt'], gives: ['l.txt'], check: .none, flow: run)
 	c.add_flow(id: 'right', takes: ['gen.txt'], gives: ['r.txt'], check: .none, flow: run)
@@ -1822,7 +1831,7 @@ fn test_shared_dependency_runs_once_per_pass() {
 fn test_pre_hooks_and_dependencies_run_in_order() {
 	sandbox('pre_order')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'top'
 		takes: ['dep.txt']
@@ -1844,7 +1853,7 @@ fn test_pre_hooks_and_dependencies_run_in_order() {
 fn test_post_hooks_of_a_dependency_run_before_the_dependent() {
 	sandbox('post_dep')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, post: [hook('note')], flow: run)
 	c.add_flow(id: 'build', takes: ['gen.txt'], check: .none, flow: run)
 	c.add_flow(id: 'note', check: .none, flow: run)
@@ -1856,7 +1865,7 @@ fn test_post_hooks_of_a_dependency_run_before_the_dependent() {
 // flow that pulled in its owner runs after that flow, not before it.
 fn test_post_hook_waits_for_active_producer() {
 	sandbox('post_waits')
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -1899,7 +1908,7 @@ fn test_post_hook_waits_for_active_producer() {
 fn test_post_hooks_keep_order_when_using_owner_output() {
 	sandbox('post_order')
 	mut trace := &FlowTrace{}
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'build'
 		gives: ['out']
@@ -1944,7 +1953,7 @@ fn test_post_hooks_keep_order_when_using_owner_output() {
 fn test_post_hooks_keep_order_when_waiting_for_active_producer() {
 	sandbox('post_wait_order')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -1973,7 +1982,7 @@ fn test_post_hooks_keep_order_when_waiting_for_active_producer() {
 fn test_post_hooks_keep_order_when_nested_hooks_wait() {
 	sandbox('post_wait_nested')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'pkg', takes: ['app.txt'], gives: ['pkg.txt'], check: .none, flow: run)
 	c.add_flow(id: 'build', takes: ['gen.txt'], gives: ['app.txt'], check: .none, flow: run)
 	c.add_flow(
@@ -2012,7 +2021,7 @@ fn test_post_hooks_keep_order_when_nested_hooks_wait() {
 fn test_post_hook_waits_again_for_a_flow_further_out() {
 	sandbox('post_wait_again')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'pkg', takes: ['app.txt'], gives: ['pkg.txt'], check: .none, flow: run)
 	c.add_flow(id: 'build', takes: ['gen.txt'], gives: ['app.txt'], check: .none, flow: run)
 	c.add_flow(
@@ -2034,7 +2043,7 @@ fn test_post_hook_waits_again_for_a_flow_further_out() {
 fn test_waiting_hooks_run_before_own_post_hooks() {
 	sandbox('post_queue')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'build'
 		takes: ['a.txt', 'b.txt']
@@ -2062,7 +2071,7 @@ fn test_waiting_hooks_run_before_own_post_hooks() {
 fn test_post_hook_naming_the_pulling_flow_runs_it_once() {
 	sandbox('post_ancestor')
 	mut trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -2088,7 +2097,7 @@ fn test_post_hook_naming_the_pulling_flow_runs_it_once() {
 // other run once per pass, whichever of them is requested.
 fn test_post_hook_cycle_runs_each_hook_once() {
 	mut trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'x', check: .none, post: [hook('y')], flow: run)
 	c.add_flow(id: 'y', check: .none, post: [hook('x'), hook('z')], flow: run)
 	c.add_flow(id: 'z', check: .none, flow: run)
@@ -2106,7 +2115,7 @@ fn test_post_hook_cycle_runs_each_hook_once() {
 fn test_reused_hook_keeps_waiting_post_work_first() {
 	sandbox('post_shared')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'build'
 		takes: ['a.txt', 'b.txt']
@@ -2139,7 +2148,7 @@ fn test_reused_hook_keeps_waiting_post_work_first() {
 fn test_post_hook_cycle_waiting_on_itself_still_runs() {
 	sandbox('post_cycle_wait')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'top', takes: ['a.txt', 'b.txt'], gives: ['top.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'a'
@@ -2163,7 +2172,7 @@ fn test_post_hook_cycle_waiting_on_itself_still_runs() {
 fn test_post_hook_naming_the_pulling_flow_waits_for_its_post_hooks() {
 	sandbox('post_ancestor_post')
 	mut trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -2199,7 +2208,7 @@ fn test_post_hook_naming_the_pulling_flow_waits_for_its_post_hooks() {
 fn test_post_hook_cycle_keeps_waits_outside_it() {
 	sandbox('post_cycle_outside')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'top'
 		takes: ['w.txt', 'q.txt', 'b.txt']
@@ -2234,7 +2243,7 @@ fn test_post_hook_cycle_keeps_waits_outside_it() {
 // it waits on a, and after b when it waits on b.
 fn direct_cycle_waiter(wait_on string, run FlowFn, y_body FlowFn) Context {
 	outside := if wait_on == 'a' { 'q' } else { 'r' }
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'top'
 		takes: if wait_on == 'a' {
@@ -2320,7 +2329,7 @@ fn test_failing_post_cycle_hook_keeps_direct_waiter_blocked() {
 fn test_inline_post_hook_cycle_keeps_outside_waiter_after_post_work() {
 	sandbox('post_cycle_inline_wait')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'a'
 		gives: ['app.txt']
@@ -2352,7 +2361,7 @@ fn test_skipped_flow_reached_by_a_released_hook_waits_for_its_post_hooks() {
 	sandbox('post_ancestor_skipped')
 	os.write_file('src', '')!
 	mut trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		takes: ['src']
@@ -2402,7 +2411,7 @@ fn test_skipped_flow_reached_by_a_released_hook_waits_for_its_post_hooks() {
 fn test_post_hook_cycles_are_broken_one_at_a_time() {
 	sandbox('post_cycles')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'top'
 		takes: ['a.txt', 'b.txt', 'c.txt', 'd.txt']
@@ -2442,7 +2451,7 @@ fn test_post_hook_cycles_are_broken_one_at_a_time() {
 fn test_chain_into_post_hook_cycle_keeps_its_order() {
 	sandbox('post_cycle_chain')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'top'
 		takes: ['w.txt', 'q.txt', 'r.txt', 'b.txt']
@@ -2483,7 +2492,7 @@ fn test_chain_into_post_hook_cycle_keeps_its_order() {
 fn test_post_hook_cycle_through_the_pulling_flow_runs_each_once() {
 	sandbox('post_ancestor_cycle')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -2510,7 +2519,7 @@ fn test_post_hook_cycle_through_the_pulling_flow_runs_each_once() {
 fn test_failing_hook_released_by_drain_stops_the_rest() {
 	sandbox('post_cycle_fails')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'top'
 		takes: ['w.txt', 'q.txt', 'b.txt']
@@ -2547,7 +2556,7 @@ fn test_failing_hook_released_by_drain_stops_the_rest() {
 fn test_post_hook_cycles_do_not_leak_into_the_next_pass() {
 	sandbox('post_cycle_passes')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'top', takes: ['a.txt', 'b.txt'], gives: ['top.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'a'
@@ -2568,7 +2577,7 @@ fn test_post_hook_cycles_do_not_leak_into_the_next_pass() {
 // own post hooks is not run again, and does not wait for itself.
 fn test_flow_naming_itself_as_post_hook_runs_once() {
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'a', check: .none, post: [hook('a'), hook('x')], flow: run)
 	c.add_flow(id: 'x', check: .none, flow: run)
 	c.execute(['a'])!
@@ -2581,7 +2590,7 @@ fn test_flow_naming_itself_as_post_hook_runs_once() {
 fn test_flow_naming_itself_after_a_waiting_hook_runs_once() {
 	sandbox('post_self_wait')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'top', takes: ['a.txt'], gives: ['top.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'a'
@@ -2602,7 +2611,7 @@ fn test_flow_naming_itself_after_a_waiting_hook_runs_once() {
 fn test_repeated_post_hook_runs_once() {
 	sandbox('post_repeated')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -2623,7 +2632,7 @@ fn test_repeated_post_hook_runs_once() {
 fn test_hooks_waiting_for_the_same_post_work_keep_their_order() {
 	sandbox('post_ancestor_many')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'build'
 		takes: ['g1.txt', 'g2.txt']
@@ -2659,7 +2668,7 @@ fn test_hooks_waiting_for_the_same_post_work_keep_their_order() {
 fn test_nested_hook_reaching_the_releasing_flow_waits_for_its_post_hooks() {
 	sandbox('post_nested_ancestor')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'build'
 		takes: ['gen.txt']
@@ -2688,7 +2697,7 @@ fn test_nested_hook_reaching_the_releasing_flow_waits_for_its_post_hooks() {
 fn test_wait_for_post_work_ends_at_the_pulling_flow() {
 	sandbox('post_ancestor_outer')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'pkg', takes: ['app.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'build'
@@ -2717,7 +2726,7 @@ fn test_wait_for_post_work_ends_at_the_pulling_flow() {
 fn test_released_hook_waits_again_for_an_active_flow() {
 	sandbox('post_wait_then_defer')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'top', takes: ['app.txt'], gives: ['top.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'build'
@@ -2747,7 +2756,7 @@ fn test_released_hook_waits_again_for_an_active_flow() {
 fn test_failing_post_hook_of_the_pulling_flow_stops_the_waiting_hooks() {
 	sandbox('post_ancestor_fails')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -2769,7 +2778,7 @@ fn test_failing_post_hook_of_the_pulling_flow_stops_the_waiting_hooks() {
 fn test_failing_body_drops_the_hooks_waiting_for_it() {
 	sandbox('post_body_fails')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -2798,7 +2807,7 @@ fn test_failing_body_drops_the_hooks_waiting_for_it() {
 fn test_post_hook_cycle_of_three_runs_each_once() {
 	sandbox('post_cycle_three')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'top'
 		takes: ['a.txt', 'b.txt', 'c.txt']
@@ -2843,7 +2852,7 @@ fn test_post_hook_cycle_of_three_runs_each_once() {
 fn test_post_hook_that_is_a_pre_hook_of_the_pulling_flow_runs_once() {
 	sandbox('post_is_pre')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'build'
 		takes: ['gen.txt']
@@ -2871,7 +2880,7 @@ fn test_skipped_producer_leaves_out_hooks_naming_the_pulling_flow() {
 	sandbox('post_ancestor_left_out')
 	os.write_file('src', '')!
 	mut trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		takes: ['src']
@@ -2895,7 +2904,7 @@ fn test_skipped_producer_leaves_out_hooks_naming_the_pulling_flow() {
 fn test_nested_pulling_flows_finish_their_post_work_inside_out() {
 	sandbox('post_ancestor_chain')
 	mut trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'a'
 		gives: ['a.txt']
@@ -2937,7 +2946,7 @@ fn test_pre_hook_naming_the_flow_it_runs_ahead_of_waits_for_its_post_hooks() {
 	for dep in [hook('lint'), required('lint')] {
 		sandbox('post_pre_ancestor_${dep.required}')
 		trace, run := trace_flows()
-		mut c := new()
+		mut c := fixture_context()
 		c.add_flow(
 			id:    'build'
 			gives: ['app.txt']
@@ -2965,7 +2974,7 @@ fn test_pre_hook_naming_the_flow_it_runs_ahead_of_waits_for_its_post_hooks() {
 fn test_post_hook_naming_a_finished_producer_does_not_wait() {
 	sandbox('post_done_producer')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, post: [hook('audit')], flow: run)
 	c.add_flow(
 		id:    'build'
@@ -2986,7 +2995,7 @@ fn test_post_hook_naming_a_finished_producer_does_not_wait() {
 fn test_repeated_request_waits_for_post_work_each_pass() {
 	sandbox('post_ancestor_twice')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -3012,7 +3021,7 @@ fn test_repeated_request_waits_for_post_work_each_pass() {
 // flow failing ends the build, so the flows requested after it never run.
 fn test_failing_pass_stops_the_requested_flows_after_it() {
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'bad', check: .none, post: [hook('note')], flow: run_then_fail(run))
 	c.add_flow(id: 'ok', check: .none, flow: run)
 	c.add_flow(id: 'note', check: .none, flow: run)
@@ -3028,7 +3037,7 @@ fn test_failing_pass_stops_the_requested_flows_after_it() {
 fn test_post_hook_cycle_of_a_dependency_finishes_before_the_dependent() {
 	sandbox('post_cycle_dep')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'top', takes: ['x.txt'], check: .none, flow: run)
 	c.add_flow(id: 'x', gives: ['x.txt'], check: .none, post: [hook('y'), hook('w')], flow: run)
 	c.add_flow(id: 'y', check: .none, post: [hook('x'), hook('z')], flow: run)
@@ -3045,7 +3054,7 @@ fn test_post_hook_cycle_of_a_dependency_finishes_before_the_dependent() {
 fn test_post_hook_ring_is_broken_at_the_flow_in_it_waited_for_first() {
 	sandbox('post_ring_entry')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'top'
 		takes: ['a.txt', 'b.txt', 'c.txt', 'w.txt', 'q.txt']
@@ -3146,7 +3155,7 @@ fn test_cycle_start_picks_the_ring_member_waited_for_first() {
 // flow, so the state is made by hand.
 fn test_drain_completes_a_flow_waiting_on_nothing() {
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'note', check: .none, flow: run)
 	mut pass := Pass{
 		state:   {
@@ -3171,7 +3180,7 @@ fn test_drain_completes_a_flow_waiting_on_nothing() {
 // never do this, so the state is made by hand.
 fn test_reaching_a_running_flow_is_an_internal_error() {
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'a', check: .none, flow: run)
 	mut pass := Pass{
 		state: {
@@ -3227,8 +3236,6 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 		state: 20261104
 	}
 	mut trace, record_run := trace_flows()
-	// The executable stays the same across graphs. Hash it once for all the fresh contexts.
-	tool_key := new().tool_key
 	for round in 0 .. 1200 {
 		forward := round % 2 == 0
 		n := 2 + r.next(7)
@@ -3278,9 +3285,7 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 				flow:  record_run
 			}
 		}
-		mut c := Context{
-			tool_key: tool_key
-		}
+		mut c := fixture_context()
 		for f in flows {
 			c.add_flow(f)
 		}
@@ -3447,7 +3452,7 @@ fn has_cycle(within map[string]bool, hooks map[string][]string) bool {
 fn test_hook_after_post_work_running_further_up_waits_for_it() {
 	sandbox('post_running_above')
 	mut trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -3476,7 +3481,7 @@ fn test_required_post_hooks_of_a_skipped_flow_keep_order() {
 	sandbox('post_skipped')
 	os.write_file('src', '')!
 	mut trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		takes: ['src']
@@ -3505,7 +3510,7 @@ fn test_required_post_hooks_of_a_skipped_flow_keep_order() {
 fn test_failing_waiting_post_hook_stops_the_rest() {
 	sandbox('post_fails')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
@@ -3533,7 +3538,7 @@ fn test_absolute_and_relative_paths_match() {
 	sandbox('abs_paths')
 	assert paths_overlap(os.abs_path('gen.txt'), 'gen.txt')
 	assert paths_overlap('./', os.abs_path('gen.txt'))
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: [os.abs_path('gen.txt')]
@@ -3559,7 +3564,7 @@ fn test_absolute_and_relative_paths_match() {
 fn test_dependencies_follow_directories() {
 	sandbox('dir_deps')
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'gen'
 		gives: ['out/gen.txt']
@@ -3593,7 +3598,7 @@ fn test_hash_flow_over_own_state_dir() {
 	os.mkdir('proj')!
 	os.chdir('proj')!
 	os.write_file('a', '1')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(
 		id:    'build'
 		takes: ['.']
@@ -3650,7 +3655,7 @@ fn test_long_ids_get_bounded_state_files() {
 	os.write_file('src', '')!
 	set_mtime('src', -10)
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: long, takes: ['src'], gives: ['out'], flow: run)
 	c.execute([long])!
 	c.execute([long])!
@@ -3665,7 +3670,7 @@ fn test_flows_keep_their_state_apart() {
 	os.write_file('x', 'x')!
 	os.write_file('y', 'y')!
 	trace, run := trace_flows()
-	mut c := new()
+	mut c := fixture_context()
 	c.add_flow(id: 'a/b', takes: ['x'], gives: ['x.out'], check: .hash, flow: run)
 	c.add_flow(id: 'a_b', takes: ['y'], gives: ['y.out'], check: .hash, flow: run)
 	for id in ['a/b', 'a_b', 'a/b', 'a_b'] {
@@ -3683,7 +3688,7 @@ fn test_clean_removes_targets_added_later() {
 	os.mkdir_all('dist/sub')!
 	os.write_file('dist/sub/file', '')!
 	os.write_file('keep', '')!
-	mut c := new()
+	mut c := fixture_context()
 	c.add_auto_flow(.clean)
 	c.add_target('bin')
 	c.add_target('dist')
