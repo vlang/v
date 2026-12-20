@@ -98,7 +98,7 @@ fn (mut h ShutdownBlockHandler) handle(_ Request) Response {
 	}
 }
 
-fn read_response_headers(mut conn net.TcpConn) !string {
+fn wait_for_response_headers(mut conn net.TcpConn) ! {
 	mut buf := []u8{len: 4096}
 	mut out := []u8{}
 	for {
@@ -111,7 +111,17 @@ fn read_response_headers(mut conn net.TcpConn) !string {
 			break
 		}
 	}
-	return out.bytestr()
+}
+
+// The only worker is busy, so the next accepted connection stays queued.
+fn wait_for_queued_connection(server &Server) ! {
+	watch := time.new_stopwatch()
+	for server.worker_ch.len == 0 {
+		if watch.elapsed() >= time.second {
+			return error('server did not queue the connection')
+		}
+		time.sleep(time.millisecond)
+	}
 }
 
 // test_shutdown_closes_queued_connection_without_serving is a regression test
@@ -120,8 +130,8 @@ fn read_response_headers(mut conn net.TcpConn) !string {
 // abort snapshot and served anyway.
 fn test_shutdown_closes_queued_connection_without_serving() ! {
 	mut handler := ShutdownBlockHandler{
-		started: chan int{cap: 8}
-		release: chan int{cap: 8}
+		started: chan int{cap: 1}
+		release: chan int{cap: 1}
 	}
 	mut server := &Server{
 		addr:                 '127.0.0.1:0'
@@ -133,9 +143,11 @@ fn test_shutdown_closes_queued_connection_without_serving() ! {
 		show_startup_message: false
 	}
 	listen_thread := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	server.wait_till_running(max_retries: 1000, retry_period_ms: 1)!
 	defer {
-		server.shutdown()
+		if server.status() != .closed {
+			server.shutdown()
+		}
 		listen_thread.wait()
 	}
 	addr := server.addr
@@ -154,24 +166,29 @@ fn test_shutdown_closes_queued_connection_without_serving() ! {
 	}
 	queued.set_read_timeout(2 * time.second)
 	queued.write_string('GET /queued HTTP/1.1\r\nHost: ${addr}\r\nConnection: close\r\n\r\n')!
-	// The accept loop is a tight loop, so the second connection is accepted
-	// and queued behind the busy worker long before this. The assertions
-	// below hold even if it is still in the listener backlog, but the delay
-	// makes the queued path the normal one.
-	time.sleep(100 * time.millisecond)
+	wait_for_queued_connection(server)!
+	// Keep the worker busy until shutdown has stopped accepting work.
+	shutdown_thread := spawn server.shutdown()
+	watch := time.new_stopwatch()
+	for server.status() == .running && watch.elapsed() < time.second {
+		time.sleep(time.millisecond)
+	}
+	shutdown_started := server.status() == .closed
 	handler.release <- 1
-	server.shutdown()
+	shutdown_thread.wait()
+	assert shutdown_started, 'shutdown did not begin while the handler was busy'
 	assert server.status() == .closed
 	assert server.active_conns.len == 0
 	mut buf := []u8{len: 4096}
-	mut text := ''
+	mut response := []u8{}
 	for {
 		n := queued.read(mut buf) or { 0 }
 		if n <= 0 {
 			break
 		}
-		text += buf[..n].bytestr()
+		response << buf[..n]
 	}
+	text := response.bytestr()
 	assert !text.contains('200 OK'), 'queued connection was served: ${text}'
 }
 
@@ -181,8 +198,8 @@ fn test_shutdown_closes_queued_connection_without_serving() ! {
 // loop, and must not let a queued connection block it in a read.
 fn test_shutdown_returns_promptly_with_blocked_enqueue() ! {
 	mut handler := ShutdownBlockHandler{
-		started: chan int{cap: 8}
-		release: chan int{cap: 8}
+		started: chan int{cap: 1}
+		release: chan int{cap: 1}
 	}
 	mut server := &Server{
 		addr:                 '127.0.0.1:0'
@@ -195,8 +212,11 @@ fn test_shutdown_returns_promptly_with_blocked_enqueue() ! {
 		show_startup_message: false
 	}
 	listen_thread := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	server.wait_till_running(max_retries: 1000, retry_period_ms: 1)!
 	defer {
+		if server.status() != .closed {
+			server.shutdown()
+		}
 		listen_thread.wait()
 	}
 	addr := server.addr
@@ -209,15 +229,13 @@ fn test_shutdown_returns_promptly_with_blocked_enqueue() ! {
 	first.write_string('GET /first HTTP/1.1\r\nHost: ${addr}\r\nConnection: keep-alive\r\n\r\n')!
 	_ := <-handler.started
 	handler.release <- 1
-	read_response_headers(mut first)!
+	wait_for_response_headers(mut first)!
 	// Fill the one-slot queue; the worker is still parked in the read.
 	mut queued := net.dial_tcp(addr)!
 	defer {
 		queued.close() or {}
 	}
-	// The accept loop is a tight loop: the connection is accepted and fills
-	// the one-slot queue while the worker is parked in the keep-alive read.
-	time.sleep(100 * time.millisecond)
+	wait_for_queued_connection(server)!
 	// A third connection leaves the accept loop waiting for a free slot.
 	mut blocked := net.dial_tcp(addr)!
 	defer {
