@@ -30,7 +30,7 @@ fn (mut g FlatGen) gen_builder_interpolation_call(node &flat.Node, target string
 	if parts.len == 0 { return false }
 	params := g.param_types_for('strings.Builder.write_string', 'write_string')
 	if params.len != 2 { return false }
-	name := '__internal_symbol_builder_${g.tmp_count}'
+	name := '__Bi_${g.tmp_count}'
 	g.tmp_count++
 	g.write('({ Array* ${name}_receiver = ')
 	g.gen_arg_for_expected_type(g.a.child(node, 1), params[0])

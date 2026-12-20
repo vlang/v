@@ -3,6 +3,8 @@ module transform
 import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
+const struct_field_temp_prefix = 'Sf'
+
 // transform_field_init_expr transforms transform field init expr data for transform.
 fn (mut t Transformer) transform_field_init_expr(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
@@ -213,7 +215,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				if snap_typ == 0 {
 					snap_typ = field_type
 				}
-				new_val = t.snapshot_transformed_expr_for_reuse(new_val, snap_typ, 'struct_field')
+				new_val = t.snapshot_transformed_expr_for_reuse(new_val, snap_typ, struct_field_temp_prefix)
 			}
 			t.drain_pending(mut prelude)
 			if int(child_id) in t.local_closure_field_cleanups {
