@@ -1,7 +1,7 @@
 module dwarf
 
 fn line_fixture() []u8 {
-	mut b := []u8{}
+	mut b := []u8{cap: 64}
 	// unit_length = 60 (patched below by construction)
 	b << [u8(60), 0, 0, 0]
 	// version 4
@@ -128,7 +128,7 @@ fn test_loc_branch_displacements_are_signed() {
 }
 
 fn test_line_truncated_header_params() {
-	mut c := []u8{}
+	mut c := []u8{cap: 12}
 	c << [u8(0), 0, 0, 0]
 	c << [u8(4), 0]
 	c << [u8(2), 0, 0, 0]
@@ -143,7 +143,7 @@ fn test_line_truncated_header_params() {
 }
 
 fn test_line_truncated_extended_leb() {
-	mut b := []u8{}
+	mut b := []u8{cap: 46}
 	b << [u8(0), 0, 0, 0]
 	b << [u8(4), 0]
 	header_len_pos := b.len
@@ -185,7 +185,7 @@ fn test_line_rejects_multi_op() {
 }
 
 fn test_line_define_file() {
-	mut b := []u8{}
+	mut b := []u8{cap: 79}
 	b << [u8(0), 0, 0, 0]
 	b << [u8(4), 0]
 	header_len_pos := b.len
@@ -225,7 +225,7 @@ fn test_line_define_file() {
 }
 
 fn v5_zero_based_fixture() []u8 {
-	mut b := []u8{}
+	mut b := []u8{cap: 76}
 	b << [u8(0), 0, 0, 0]
 	b << [u8(5), 0]
 	b << [u8(8), 0]
@@ -289,7 +289,7 @@ fn test_line_v5_zero_based() {
 }
 
 fn test_line_v5_bad_strp_offset() {
-	mut d := []u8{}
+	mut d := []u8{cap: 41}
 	d << [u8(0), 0, 0, 0]
 	d << [u8(5), 0]
 	d << [u8(8), 0]
@@ -401,7 +401,7 @@ fn finish_line_unit(mut b []u8, hlpos int, hstart int) {
 }
 
 fn test_line_v5_initial_file_is_one() {
-	mut b := []u8{}
+	mut b := []u8{cap: 94}
 	hlpos, hstart := v5_two_file_header(mut b)
 	finish_line_unit(mut b, hlpos, hstart)
 	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
@@ -426,7 +426,7 @@ fn test_line_v5_initial_file_is_one() {
 }
 
 fn test_line_v5_huge_set_file_is_unknown() {
-	mut b := []u8{}
+	mut b := []u8{cap: 90}
 	hlpos, hstart := v5_two_file_header(mut b)
 	finish_line_unit(mut b, hlpos, hstart)
 	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
@@ -448,7 +448,7 @@ fn test_line_v5_huge_set_file_is_unknown() {
 }
 
 fn test_line_v5_huge_dir_index_is_unknown() {
-	mut b := []u8{}
+	mut b := []u8{cap: 74}
 	b << [u8(0), 0, 0, 0]
 	b << [u8(5), 0]
 	b << [u8(8), 0]
@@ -496,7 +496,7 @@ fn test_line_v5_huge_dir_index_is_unknown() {
 // v5_md5_fixture is a v5 line table whose file entries carry a
 // DW_LNCT_MD5 column in DW_FORM_data16, as clang always emits.
 fn v5_md5_fixture() []u8 {
-	mut b := []u8{}
+	mut b := []u8{cap: 107}
 	b << [u8(0), 0, 0, 0]
 	b << [u8(5), 0]
 	b << [u8(8), 0]
