@@ -6,6 +6,7 @@ const line_program_parameters = [u8(1), 1, 1, 0xfb, 14, 13, 0, 0, 0, 0, 0, 0, 0,
 const max_u64_uleb128 = [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]
 
 const set_address_4000 = [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+const end_sequence_bytes = [u8(0), 1, 1]
 
 // Reserve space for the full unit. The caller fills in the unit length.
 fn v4_line_header(capacity int) []u8 {
@@ -30,8 +31,7 @@ fn line_fixture() []u8 {
 	b << u8(1)
 	// advance_pc +4, copy
 	b << [u8(2), 4, 1]
-	// end_sequence
-	b << [u8(0), 1, 1]
+	b << end_sequence_bytes
 	return b
 }
 
@@ -52,8 +52,7 @@ fn test_line_table() {
 }
 
 fn test_line_tables_plural() {
-	mut both := line_fixture()
-	both << line_fixture()
+	both := line_fixture().repeat(2)
 	ts := parse_line_tables(both, 8, [], [])!
 	assert ts.len == 2
 	assert ts[0].rows.len == 3
@@ -179,7 +178,7 @@ fn test_line_define_file() {
 	b << u8(0)
 	b << [u8(4), 2]
 	b << u8(1)
-	b << [u8(0), 1, 1]
+	b << end_sequence_bytes
 	unit_len := b.len - 4
 	b[0] = u8(unit_len)
 	b[1] = u8(unit_len >> 8)
@@ -229,7 +228,7 @@ fn v5_zero_based_fixture() []u8 {
 	b << u8(1)
 	b << [u8(4), 1]
 	b << u8(1)
-	b << [u8(0), 1, 1]
+	b << end_sequence_bytes
 	unit_len := b.len - 4
 	b[0] = u8(unit_len)
 	b[1] = u8(unit_len >> 8)
@@ -270,7 +269,7 @@ fn test_line_v5_bad_strp_offset() {
 	d[hlpos + 1] = u8(hlen >> 8)
 	d[hlpos + 2] = u8(hlen >> 16)
 	d[hlpos + 3] = u8(hlen >> 24)
-	d << [u8(0), 1, 1]
+	d << end_sequence_bytes
 	ulen := d.len - 4
 	d[0] = u8(ulen)
 	d[1] = u8(ulen >> 8)
@@ -363,10 +362,10 @@ fn test_line_v5_initial_file_is_one() {
 	finish_line_unit(mut b, hlpos, hstart)
 	b << set_address_4000
 	b << u8(1)
-	b << [u8(0), 1, 1]
+	b << end_sequence_bytes
 	b << [u8(0), 9, 2, 0x00, 0x50, 0, 0, 0, 0, 0, 0]
 	b << u8(1)
-	b << [u8(0), 1, 1]
+	b << end_sequence_bytes
 	ulen := b.len - 4
 	b[0] = u8(ulen)
 	b[1] = u8(ulen >> 8)
@@ -390,7 +389,7 @@ fn test_line_v5_huge_set_file_is_unknown() {
 	b << u8(4)
 	b << max_u64_uleb128
 	b << u8(1)
-	b << [u8(0), 1, 1]
+	b << end_sequence_bytes
 	ulen := b.len - 4
 	b[0] = u8(ulen)
 	b[1] = u8(ulen >> 8)
@@ -429,7 +428,7 @@ fn test_line_v5_huge_dir_index_is_unknown() {
 	b << max_u64_uleb128
 	finish_line_unit(mut b, hlpos, hstart)
 	b << set_address_4000
-	b << [u8(0), 1, 1]
+	b << end_sequence_bytes
 	ulen := b.len - 4
 	b[0] = u8(ulen)
 	b[1] = u8(ulen >> 8)
@@ -482,7 +481,7 @@ fn v5_md5_fixture() []u8 {
 	b << u8(1)
 	b << [u8(4), 1]
 	b << u8(1)
-	b << [u8(0), 1, 1]
+	b << end_sequence_bytes
 	unit_len := b.len - 4
 	b[0] = u8(unit_len)
 	b[1] = u8(unit_len >> 8)
