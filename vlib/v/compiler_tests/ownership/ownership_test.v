@@ -4730,3 +4730,49 @@ fn main() {
 		assert run.output.trim_space() == expected, run.output
 	}
 }
+
+// A factory closure that captures a parameter shares the caller's value, so the
+// receiving local must not destroy it: the caller frees its own copy once.
+fn test_returned_closure_keeps_borrowed_parameter_capture() {
+	v_bin := ownership_compiler
+	code := r'
+struct Resource {
+	id int
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	println("resource freed ${r.id}")
+}
+
+fn make_from(r Resource) fn () int {
+	return fn [r] () int {
+		return r.id
+	}
+}
+
+fn make_from_copy(r Resource) fn () int {
+	x := r
+	return fn [x] () int {
+		return x.id
+	}
+}
+
+fn main() {
+	res := Resource{id: 9}
+	{
+		g := make_from(res)
+		println(g())
+		h := make_from_copy(res)
+		println(h())
+	}
+	println(res.id)
+	println("after")
+}
+'
+	result := run_autofree_check(v_bin, 'returned_closure_borrowed_parameter', code)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, 'returned_closure_borrowed_parameter', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '9\n9\n9\nafter\nresource freed 9', run.output
+}
