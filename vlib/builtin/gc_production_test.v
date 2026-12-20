@@ -26,6 +26,11 @@ fn testsuite_end() {
 	os.rmdir_all(production_gc_dir) or {}
 }
 
+fn test_deferred_initial_collection() {
+	result := os.exec([production_gc_probe, 'first-collection'])
+	assert result.exit_code == 0, result.output
+}
+
 // The bundled `gc.c` amalgamation only has `HANDLE_FORK` through the `-DHANDLE_FORK=1` flag in
 // builtin_d_gcboehm.c.v. Without it, a child forked from a program with other threads aborts in
 // its first collection (`pthread_kill failed at suspend`).
