@@ -442,6 +442,21 @@ fn main() {
 	assert ok_lambda_match_branch_local.exit_code == 0, ok_lambda_match_branch_local.output
 }
 
+// #34039: the upstream generic anon fn test must also build under -ownership.
+// It combines a generic registry, $for field reflection, a generic callback
+// captured in a struct and an `or` branch holding a reflected type local.
+fn test_ownership_generic_anon_fn_inside_generic_fn() {
+	v_bin := ownership_compiler
+	source_path := os.join_path(ownership_vlib_dir, 'v', 'tests', 'generics',
+		'generic_anon_fn_inside_generic_fn_test.v')
+	source := os.read_file(source_path) or { panic(err) }
+	// run_ownership_check writes the program as main.v, so the upstream
+	// `test_main` entry point becomes `main`.
+	result := run_ownership_check(v_bin, 'generic_anon_fn_inside_generic_fn',
+		source.replace_once('fn test_main()', 'fn main()'))
+	assert result.exit_code == 0, result.output
+}
+
 // #34040: an imported generic default value instantiated with a concrete
 // single-letter type must keep its array identity under -ownership.
 fn test_ownership_generic_json_single_letter_type() {
