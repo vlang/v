@@ -12899,6 +12899,7 @@ pub fn run(args []string) {
 	mut ownership_mode := false
 	mut meta_limit := u64(1_000_000)
 	mut verbose := false
+	mut partial_eval := false
 	mut show_timings := false
 	mut show_instructions := false
 	mut show_regalloc_stats := false
@@ -13433,6 +13434,9 @@ pub fn run(args []string) {
 			if 'autofree' !in user_defines {
 				user_defines << 'autofree'
 			}
+			i++
+		} else if args[i] == '-partial-eval' {
+			partial_eval = true
 			i++
 		} else if args[i] == '-v' {
 			verbose = true
@@ -14692,6 +14696,7 @@ pub fn run(args []string) {
 	prefs.no_builtin = no_builtin
 	prefs.no_preludes = no_preludes
 	prefs.verbose = verbose
+	prefs.partial_eval = partial_eval
 	if verbose {
 		eprintln('v.pref.lookup_path: ${os.join_path(prefs.vroot, 'vlib')}')
 	}
@@ -17526,6 +17531,16 @@ pub fn run(args []string) {
 		skip_transform_generics = building_v || !uses_generics
 		if incremental_cache_hit {
 			skip_transform_generics = true
+		}
+		// Run before transform lowers structured control flow: after it, `if`
+		// statements are no longer `if_expr` nodes, and const declarations may no
+		// longer be reachable from the file roots.
+		if partial_eval {
+			pe_config := transform.collect_partial_eval_config(a)
+			pe_result := transform.partial_eval(mut a, pe_config)
+			if verbose {
+				eprintln('  [partial_eval] ifs: ${pe_result.seen_ifs}, pruned: ${pe_result.pruned_branches}, folded: ${pe_result.folded_expressions} exprs, ${pe_result.folded_calls} calls, ${pe_result.folded_idents} idents')
+			}
 		}
 		mut transform_used_fns := map[string]bool{}
 		pre_transform_node_count := a.nodes.len
