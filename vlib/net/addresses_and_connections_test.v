@@ -169,7 +169,7 @@ fn test_resolve_invalid_host_reports_getaddrinfo_error() {
 	}
 }
 
-const deadline_fallback_timeout = $if windows { 20 * time.millisecond } $else { 10 * time.millisecond }
+const deadline_fallback_timeout = $if windows { 20 * time.millisecond } $else { 8 * time.millisecond }
 const deadline_delay_margin = deadline_fallback_timeout
 
 fn tcp_write_after_deadline_delay(addr string, read_ready chan bool) ! {
@@ -205,7 +205,7 @@ fn test_far_future_tcp_deadlines_allow_delayed_readiness() ! {
 	}
 	server.set_read_timeout(deadline_fallback_timeout)
 	server.set_read_deadline(deadline)
-	mut buf := []u8{len: 16}
+	mut buf := [16]u8{}
 	read_ready <- true
 	read := server.read(mut buf)!
 	writer.wait()!
@@ -253,7 +253,7 @@ fn test_far_future_udp_deadlines_allow_delayed_readiness() ! {
 	deadline := time.parse_iso8601('9999-12-31T23:59:59Z')!
 	payload := 'future udp packet'
 	mut readers := []thread !UdpDeadlineResult{cap: 2}
-	for use_default_timeout in [true, false] {
+	for use_default_timeout in [true, false]! {
 		readers << spawn read_udp_after_timeout(use_default_timeout, deadline, payload)
 	}
 	results := readers.wait()!
@@ -270,7 +270,7 @@ fn test_far_future_udp_deadlines_allow_delayed_readiness() ! {
 const msg_count = 200
 
 // Pace both writers in small bursts to keep reads and writes interleaved.
-const writes_per_burst = 8
+const writes_per_burst = 16
 
 fn drain_conn(mut c net.TcpConn) {
 	mut buf := [256]u8{}
@@ -295,7 +295,7 @@ fn serve_slowly(mut l net.TcpListener) {
 
 fn read_all(mut c net.TcpConn) int {
 	mut got := 0
-	mut buf := []u8{len: 1}
+	mut buf := [1]u8{}
 	for got < msg_count {
 		n := c.read(mut buf) or { break }
 		got += n
@@ -436,7 +436,7 @@ fn test_tcp_self_dialing() {
 	}
 
 	mut seen := [self_dial_clients]bool{}
-	mut data := []u8{len: 1}
+	mut data := [1]u8{}
 	for mut peer in peers {
 		peer.set_read_timeout(self_dial_timeout)
 		io.read_exact(mut peer, mut data)!
@@ -462,8 +462,9 @@ fn test_lookup_host_localhost() {
 
 fn test_lookup_host_numeric_passthrough() {
 	assert net.lookup_host('127.0.0.1')! == ['127.0.0.1']
-	assert net.lookup_host('::1')! == ['::1']
-	assert net.lookup_host('[::1]')! == ['::1']
+	ipv6_loopback := ['::1']
+	assert net.lookup_host('::1')! == ipv6_loopback
+	assert net.lookup_host('[::1]')! == ipv6_loopback
 	assert net.lookup_host('2001:db8::1')! == ['2001:db8::1']
 	assert net.lookup_host('::')! == ['::']
 	assert net.resolve_ip('127.0.0.1')! == '127.0.0.1'
@@ -486,7 +487,7 @@ fn test_lookup_host_unknown_name_errors() {
 
 fn test_lookup_host_rejects_ports_and_malformed_brackets() {
 	for name in ['127.0.0.1:80', '[::1]:80', '[::1]suffix', '[localhost]', '[::1', '::1]', '[[::1]]',
-		'localhost\x00.invalid'] {
+		'localhost\x00.invalid']! {
 		assert_lookup_host_rejected(name)
 	}
 }
@@ -570,7 +571,7 @@ fn test_cidr_malformed() {
 	inputs := ['192.168.1.0', '192.168.1.0/33', '192.168.1.0/abc', '999.1.1.0/24', '1.2.3/24',
 		'01.2.3.4/24', '4294967296.1.1.0/24', '18446744073709551616.1.1.0/24', '192.168.1.0/4294967296',
 		'192.168.1.0/999999999999999999999999999', '192.168.1.0/-1', '192.168.1.0/24/1', '192.168.1.0/',
-		'1..2.3/8']
+		'1..2.3/8']!
 	for input in inputs {
 		if _ := net.parse_cidr(input) {
 			assert false, 'must reject ${input}'
@@ -629,7 +630,7 @@ fn test_raw_socket_protocols() {
 		net.Protocol.icmp,
 		net.Protocol.icmpv6,
 		net.Protocol.raw,
-	]
+	]!
 
 	for proto in protocols {
 		config := net.RawSocketConfig{
