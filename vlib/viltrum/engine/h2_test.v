@@ -451,22 +451,21 @@ fn (r &Response) body_text() string {
 }
 
 // responses decodes the frames per stream, in order.
-fn (mut cl Client) responses(fs []Frame) map[u32]Response {
+fn (mut cl Client) responses(fs []Frame, opts ResponseOptions) map[u32]Response {
 	mut r := map[u32]Response{}
-	cl.collect_responses(fs, mut r)
+	cl.collect_responses(fs, mut r, opts)
 	return r
 }
 
 // response_summaries keeps only the status, end flag and reset code per stream.
 fn (mut cl Client) response_summaries(fs []Frame) map[u32]Response {
-	mut r := map[u32]Response{}
-	cl.collect_responses(fs, mut r, summary_only: true)
-	return r
+	return cl.responses(fs, skip_headers: true, skip_body: true)
 }
 
 @[params]
 struct ResponseOptions {
-	summary_only bool
+	skip_headers bool
+	skip_body    bool
 }
 
 fn (mut cl Client) collect_responses(fs []Frame, mut r map[u32]Response, opts ResponseOptions) {
@@ -483,7 +482,7 @@ fn (mut cl Client) collect_responses(fs []Frame, mut r map[u32]Response, opts Re
 			for k in 0 .. flds.n {
 				h := flds.f[k]
 				name := http1.str_view(out, h.name_off, h.name_len)
-				if opts.summary_only && name != ':status' {
+				if opts.skip_headers && name != ':status' {
 					continue
 				}
 				value := out[h.value_off..h.value_off + h.value_len].bytestr()
@@ -496,7 +495,7 @@ fn (mut cl Client) collect_responses(fs []Frame, mut r map[u32]Response, opts Re
 			x.ended = f.flags & http2.flag_end_stream != 0
 		} else if f.typ == http2.frame_data {
 			assert !x.ended, 'DATA after END_STREAM'
-			if !opts.summary_only {
+			if !opts.skip_body {
 				x.body << f.payload
 			}
 			x.ended = f.flags & http2.flag_end_stream != 0
@@ -547,7 +546,7 @@ fn test_repeated_blocks_follow_the_table() {
 	}
 	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
-	mut r := cl.responses(batch.frames)
+	mut r := cl.responses(batch.frames, skip_headers: true)
 	for id in [u32(1), 3, 5, 7]! {
 		assert r[id].status == '200' && r[id].body_text() == '2', 'stream ${id}'
 	}
@@ -556,7 +555,7 @@ fn test_repeated_blocks_follow_the_table() {
 	cl.feed_get(mut w, mut c, 9, '/baseline2?a=20&b=22')
 	feed_headers(mut w, mut c, 11, again)
 	batch.read(mut w, mut c)
-	r = cl.responses(batch.frames)
+	r = cl.responses(batch.frames, skip_headers: true)
 	assert r[9].body_text() == '42'
 	assert r[11].status == '200' && r[11].body_text() == '42'
 }
@@ -575,11 +574,11 @@ fn test_remembered_head_outlives_other_requests() {
 	assert a.h2.memo_parsed
 	cb.feed_get(mut w, mut b, 1, '/baseline2?a=20&b=22')
 	feed_headers(mut w, mut a, 5, again)
-	ra := ca.responses(parse(take(mut w, mut a)))
+	ra := ca.responses(parse(take(mut w, mut a)), skip_headers: true)
 	for id in [u32(1), 3, 5]! {
 		assert ra[id].status == '200' && ra[id].body_text() == '2', 'stream ${id}'
 	}
-	assert cb.responses(parse(take(mut w, mut b)))[1].body_text() == '42'
+	assert cb.responses(parse(take(mut w, mut b)), skip_headers: true)[1].body_text() == '42'
 }
 
 fn test_http1_on_an_h2_listener() {
@@ -609,7 +608,7 @@ fn test_many_streams_in_one_read() {
 		cl.append_get(mut c.rbuf, u32(2 * i + 1), '/baseline2?a=${i}&b=1')
 	}
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	r := cl.responses(parse(take(mut w, mut c)), skip_headers: true)
 	assert r.len == 100
 	for i in 0 .. 100 {
 		assert r[u32(2 * i + 1)].body_text() == '${i + 1}'
@@ -647,7 +646,7 @@ fn test_body_across_frames_and_trailers() {
 		'x-trailer: t',
 	]))
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	r := cl.responses(parse(take(mut w, mut c)), skip_headers: true)
 	assert r[1].status == '200' && r[1].body == body
 	assert !c.reading
 }
@@ -666,7 +665,7 @@ fn test_content_length_must_match() {
 	// the connection goes on
 	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
 	batch.read(mut w, mut c)
-	assert cl.responses(batch.frames)[3].body_text() == '2'
+	assert cl.responses(batch.frames, skip_headers: true)[3].body_text() == '2'
 }
 
 // Uploader sends bodies the way a client must: within the windows the server gives.
@@ -793,7 +792,7 @@ fn test_body_past_the_limit() {
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
 	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
 	batch.read(mut w, mut c)
-	assert cl.responses(batch.frames)[3].body_text() == '2'
+	assert cl.responses(batch.frames, skip_headers: true)[3].body_text() == '2'
 	assert c.h2.buffered == 0
 }
 
@@ -811,7 +810,7 @@ fn test_window_given_during_the_body_reaches_the_response() {
 	append_frame(mut c.rbuf, http2.frame_data, 0, 1, body[16000..32000])
 	append_frame(mut c.rbuf, http2.frame_data, http2.flag_end_stream, 1, body[32000..])
 	process_pending(mut w, mut c)
-	r := cl.responses(parse(take(mut w, mut c)))
+	r := cl.responses(parse(take(mut w, mut c)), skip_headers: true)
 	assert r[1].ended && r[1].body == body
 }
 
@@ -1886,7 +1885,7 @@ fn test_small_bodies_at_once_are_served() {
 	process_pending(mut w, mut c)
 	mut batch := FrameBatch{}
 	batch.read(mut w, mut c)
-	r := cl.responses(batch.frames)
+	r := cl.responses(batch.frames, skip_headers: true)
 	assert r.len == n
 	for _, x in r {
 		assert x.status == '200' && x.body == payload && x.ended
