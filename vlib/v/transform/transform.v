@@ -23214,6 +23214,22 @@ fn (mut t Transformer) restore_outer_pending(outer_pending []NodeId) {
 }
 
 fn (mut t Transformer) transform_block_expr_in_own_scope(id NodeId, node Node) NodeId {
+	// A propagated result or fallback at the end of a value block supplies
+	// its payload to the enclosing expression. Lowering it as a statement
+	// keeps the error branch but discards the successful value.
+	if node.children_count > 0 {
+		last_id := t.last_child(node)
+		last := t.node_value(last_id)
+		if last.kind == .expr_stmt && last.children_count == 1
+			&& t.node_value(t.first_child(last)).kind == .or_expr {
+			typ := t.checker_expr_type_name(id) or { t.stmt_value_type(last_id) }
+			if decl_type_is_usable(typ) && typ != flat.source_type_void {
+				if lowered := t.transform_block_expr_for_type_in_own_scope(id, node, typ) {
+					return lowered
+				}
+			}
+		}
+	}
 	heaped_state := t.save_heaped_local_state()
 	defer {
 		t.restore_heaped_local_state(heaped_state)
