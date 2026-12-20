@@ -900,12 +900,22 @@ fn test_smuggling_cl_and_te_is_400() {
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n') == 400
 }
 
+const transfer_encoding_header = 'GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: '
+
 fn test_te_value_must_be_chunked() {
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n') == 0
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n\r\n') == 0
 	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding:  chunked  \r\n\r\n') == 0
-	for v in ['gzip', 'identity', 'foo', 'chunked, gzip', 'gzip, chunked', 'chunked chunked', ''] {
-		assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: ${v}\r\n\r\n') == 400, v
+	for raw in [
+		transfer_encoding_header + 'gzip\r\n\r\n',
+		transfer_encoding_header + 'identity\r\n\r\n',
+		transfer_encoding_header + 'foo\r\n\r\n',
+		transfer_encoding_header + 'chunked, gzip\r\n\r\n',
+		transfer_encoding_header + 'gzip, chunked\r\n\r\n',
+		transfer_encoding_header + 'chunked chunked\r\n\r\n',
+		transfer_encoding_header + '\r\n\r\n',
+	]! {
+		assert parse_status(raw) == 400, raw
 	}
 }
 
@@ -1038,14 +1048,31 @@ fn test_framing_errors_carry_status() {
 	assert status_of('GET /' + 'a'.repeat(100000)) == 414
 }
 
+const chunked_post_head = 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
+
 fn test_chunk_errors_carry_status() {
-	head := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
-	for body in ['0x5\r\nhello\r\n0\r\n\r\n', '-5\r\nhello\r\n0\r\n\r\n', '000000005\r\nhello\r\n0\r\n\r\n',
-		'5\r\nhelloX0\r\n\r\n', '5\nhello\r\n0\r\n\r\n', '5 x\r\nhello\r\n0\r\n\r\n',
-		'0\r\nBad Trailer\r\n\r\n', '5 \r\nhello\r\n0\r\n\r\n', '5;\r\nhello\r\n0\r\n\r\n',
-		'5;a=\r\nhello\r\n0\r\n\r\n', '5;a b\r\nhello\r\n0\r\n\r\n', '5;a@b\r\nhello\r\n0\r\n\r\n',
-		'5;a="x\r\nhello\r\n0\r\n\r\n', '5;a;\r\nhello\r\n0\r\n\r\n'] {
-		assert status_of(head + body) == 400, body
+	// Reject prefixed, signed and overlong chunk sizes.
+	for raw in [
+		chunked_post_head + '0x5\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '-5\r\nhello\r\n0\r\n\r\n',
+		chunked_post_head + '000000005\r\nhello\r\n0\r\n\r\n',
+	]! {
+		assert status_of(raw) == 400, raw
+	}
+	for body in [
+		'5\r\nhelloX0\r\n\r\n',
+		'5\nhello\r\n0\r\n\r\n',
+		'5 x\r\nhello\r\n0\r\n\r\n',
+		'0\r\nBad Trailer\r\n\r\n',
+		'5 \r\nhello\r\n0\r\n\r\n',
+		'5;\r\nhello\r\n0\r\n\r\n',
+		'5;a=\r\nhello\r\n0\r\n\r\n',
+		'5;a b\r\nhello\r\n0\r\n\r\n',
+		'5;a@b\r\nhello\r\n0\r\n\r\n',
+		'5;a="x\r\nhello\r\n0\r\n\r\n',
+		'5;a;\r\nhello\r\n0\r\n\r\n',
+	] {
+		assert status_of(chunked_post_head + body) == 400, body
 	}
 	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffff\r\n') == 413
 	assert status_of('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: ' + 'a'.repeat(9000) + '\r\n\r\n') == 431
