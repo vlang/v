@@ -886,20 +886,17 @@ fn test_flow_control_holds_and_releases() {
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
 	mut cl := Client{}
 	cl.feed_get(mut w, mut c, 1, '/big')
-	mut fs := parse(take(mut w, mut c))
-	mut r := cl.responses(fs)
+	mut r := map[u32]Response{}
+	r[1] = Response{ body: []u8{cap: big_body.len} }
+	cl.collect_responses(parse(take(mut w, mut c)), mut r)
 	assert r[1].status == '200' && r[1].body.len == 1000 && !r[1].ended
-	mut got := []u8{cap: big_body.len}
-	got << r[1].body
 	// the stream window opens; the connection window (65535) then holds it
 	feed(mut w, mut c, window_update(1, 200000))
-	r = cl.responses(parse(take(mut w, mut c)))
-	assert got.len + r[1].body.len == http2.default_window
-	got << r[1].body
+	cl.collect_responses(parse(take(mut w, mut c)), mut r)
+	assert r[1].body.len == http2.default_window
 	feed(mut w, mut c, window_update(0, 200000))
-	r = cl.responses(parse(take(mut w, mut c)))
-	got << r[1].body
-	assert r[1].ended && got == big_body
+	cl.collect_responses(parse(take(mut w, mut c)), mut r)
+	assert r[1].ended && r[1].body == big_body
 	assert c.h2.open == 0 && c.h2.sending == 0
 }
 
@@ -956,19 +953,16 @@ fn test_trailers_follow_the_body() {
 	assert r[1].headers['grpc-status'] == '0' && r[1].headers['grpc-message'] == 'ok'
 	// held back: the trailers wait for the last DATA
 	cl.feed_get(mut w, mut c, 3, '/bigtr')
-	r = cl.responses(parse(take(mut w, mut c)))
+	r[3] = Response{ body: []u8{cap: big_body.len} }
+	cl.collect_responses(parse(take(mut w, mut c)), mut r)
 	assert r[3].body.len == 1000 && !r[3].ended && 'grpc-status' !in r[3].headers
-	mut got := []u8{cap: big_body.len}
-	got << r[3].body
 	feed(mut w, mut c, window_update(3, 200000))
-	r = cl.responses(parse(take(mut w, mut c)))
+	cl.collect_responses(parse(take(mut w, mut c)), mut r)
 	assert !r[3].ended && 'grpc-status' !in r[3].headers // the connection window holds it
-	got << r[3].body
 	feed(mut w, mut c, window_update(0, 200000))
 	fs = parse(take(mut w, mut c))
-	r = cl.responses(fs)
-	got << r[3].body
-	assert got == big_body && r[3].ended && r[3].headers['grpc-status'] == '0'
+	cl.collect_responses(fs, mut r)
+	assert r[3].body == big_body && r[3].ended && r[3].headers['grpc-status'] == '0'
 	assert fs.last().typ == http2.frame_headers
 	assert c.h2.open == 0 && c.h2.sending == 0
 	// the next response on the stream's slot carries none
@@ -990,20 +984,17 @@ fn test_file_answer_streams() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{cap: http2.frame_header_len + 4 + request_headers_capacity(1)}
-	append_window_update(mut b, 0, 1 << 20)
-	cl.append_get(mut b, 1, '/file')
-	feed(mut w, mut c, b)
-	mut r := cl.responses(parse(take(mut w, mut c)))
-	mut got := []u8{cap: data.len}
-	got << r[1].body
+	append_window_update(mut c.rbuf, 0, 1 << 20)
+	cl.append_get(mut c.rbuf, 1, '/file')
+	process_pending(mut w, mut c)
+	mut r := map[u32]Response{}
+	r[1] = Response{ body: []u8{cap: data.len} }
+	cl.collect_responses(parse(take(mut w, mut c)), mut r)
 	assert r[1].headers['content-length'] == '150000' && !r[1].ended
-	b.clear()
-	append_window_update(mut b, 1, 1 << 20)
-	feed(mut w, mut c, b)
-	r = cl.responses(parse(take(mut w, mut c)))
-	got << r[1].body
-	assert r[1].ended && got == data
+	append_window_update(mut c.rbuf, 1, 1 << 20)
+	process_pending(mut w, mut c)
+	cl.collect_responses(parse(take(mut w, mut c)), mut r)
+	assert r[1].ended && r[1].body == data
 	assert c.h2.open == 0 && c.h2.streams.all(it.file_fd < 0)
 }
 
