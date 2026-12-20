@@ -1282,17 +1282,23 @@ fn test_reset_streams_keep_counting_until_due() {
 	assert r[601].body_text() == '3'
 }
 
-// requests is n copies of frames on streams from id on, two apart: the client's
-// block is the same bytes once its encoder has indexed the fields.
+// Each request is a read-only slice of the batch, with its own stream ID.
 fn requests(mut cl Client, path string, id u32, n int, window bool) [][]u8 {
 	mut out := [][]u8{cap: n}
+	update_len := if window { http2.frame_header_len + 4 } else { 0 }
+	mut batch := []u8{cap: request_headers_capacity(n) + n * update_len}
 	for k in 0 .. n {
 		sid := id + u32(2 * k)
-		mut b := cl.get(sid, path)
-		if window {
-			append_window_update(mut b, sid, 0x7fff0000)
+		start := batch.len
+		// The first GET indexes the fields. The second and later GETs use the same indices.
+		if k < 2 {
+			cl.begin_request('GET', path)
 		}
-		out << b
+		append_frame(mut batch, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, sid, cl.header_block)
+		if window {
+			append_window_update(mut batch, sid, 0x7fff0000)
+		}
+		out << batch[start..]
 	}
 	return out
 }
