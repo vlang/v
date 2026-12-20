@@ -1169,6 +1169,13 @@ fn (g &Generator) has_element_address_argument(function Function, argument_ids [
 // with them does not matter, and V's types rule out other sharing.
 fn (g &Generator) parameters_may_alias(first Parameter, second Parameter) bool {
 	if first.typ == .opaque || second.typ == .opaque { return false }
+	// An immutable array of unmodeled elements, as `args []string`, is only
+	// read: its elements read as fresh values and its length is a copy, so a
+	// shared buffer changes nothing the proof uses.
+	if (!first.is_mut && first.typ == .array && first.element_type == .opaque)
+		|| (!second.is_mut && second.typ == .array && second.element_type == .opaque) {
+		return false
+	}
 	// An interface value points to the caller's object, which a `mut`
 	// parameter can name or contain.
 	if (first.typ == .record && first.record_name in g.interfaces)

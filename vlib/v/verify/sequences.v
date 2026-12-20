@@ -139,6 +139,9 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	if owner := g.opaque_operand(g.a.child(node, 0), state) {
 		return g.opaque_selector(node, owner, mut state)
 	}
+	if constant := g.imported_constant(node, state) {
+		return constant
+	}
 	value := g.expression(g.a.child(node, 0), mut state)!
 	if (node.value == 'str' && value.typ == .text) || (node.value == 'data' && value.typ == .array) {
 		return g.raw_pointer(node, value, state)
@@ -312,6 +315,9 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 
 fn (mut g Generator) string_literal(node &flat.Node) !Value {
 	source := g.source_text(node)
+	if source in string_pseudo_variables {
+		return g.fresh_text(source)
+	}
 	if source.len == 0 || (source[0] != u8(39) && source[0] != u8(34)) {
 		return g.failure(node, 'prefixed string literals are unsupported')
 	}
@@ -338,6 +344,26 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
 	file := g.node_files[int(node.pos.id)] or { g.file }
 	scope := if file in g.constant_scopes { g.constant_scopes[file] } else { g.constants }
+	return g.constant_in(node, name, scope)
+}
+
+// imported_constant resolves `time.second` to the constant `second` of the
+// imported module `time`, evaluated in its own module.
+fn (mut g Generator) imported_constant(node &flat.Node, state State) ?Value {
+	if node.children_count != 1 { return none }
+	owner := g.a.child_node(node, 0)
+	if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
+		return none
+	}
+	file := g.node_files[int(node.pos.id)] or { g.file }
+	module_name := g.file_imports[file][owner.value] or { return none }
+	if module_name !in g.module_constants || node.value !in g.module_constants[module_name] {
+		return none
+	}
+	return g.constant_in(node, node.value, g.module_constants[module_name]) or { return none }
+}
+
+fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]flat.NodeId) !Value {
 	id := scope[name] or { return g.builtin_bound(node, name) }
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
 		if value := g.global_read(node, name) { return value }

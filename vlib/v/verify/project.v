@@ -297,6 +297,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for file, module_name in modules {
 		g.constant_scopes[file] = constants[module_name]
 	}
+	g.module_constants = constants.clone()
 	mut failures := map[string]string{}
 	mut function_modules := map[string]string{}
 	for id in functions {

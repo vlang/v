@@ -208,6 +208,8 @@ mut:
 	uses_arrays      bool
 	constants        map[string]flat.NodeId
 	constant_scopes  map[string]map[string]flat.NodeId
+	// Constants of every module, for `mod.NAME` of an imported module.
+	module_constants map[string]map[string]flat.NodeId
 	// `__global` declarations by module and name.
 	global_decls      map[string]map[string]flat.NodeId
 	constant_values   map[string]Value
@@ -327,9 +329,15 @@ pub fn generate(file string, source string, word_bits int) !Program {
 // is_compile_time_name reports whether a scanned name is a compile-time
 // pseudo-variable such as `@FN` or `@VEXE`. An `@` before a lowercase name,
 // as in `@union` or `@type`, only escapes a keyword and names an identifier.
+// Pseudo variables that the parser replaces with a string literal. Their text
+// depends on paths, names and the build, so they read as strings of unknown
+// bytes.
+const string_pseudo_variables = ['@FN', '@METHOD', '@MOD', '@STRUCT', '@FILE', '@LINE', '@COLUMN',
+	'@FILE_LINE', '@LOCATION', '@DIR']
+
 fn is_compile_time_name(lit string) bool {
 	// `@BACKEND` is decided in `$if` conditions; other uses fail translation.
-	if lit == '@BACKEND' { return false }
+	if lit == '@BACKEND' || lit in string_pseudo_variables { return false }
 	return lit.starts_with('@') && !(lit.len > 1 && (lit[1] == `_` || lit[1].is_letter() && lit[1] >= `a`))
 }
 
