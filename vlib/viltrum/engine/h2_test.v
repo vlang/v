@@ -318,6 +318,20 @@ fn open(mut w Worker, params [][]u32) &Conn {
 
 fn feed(mut w Worker, mut c Conn, b []u8) {
 	c.rbuf << b
+	process_pending(mut w, mut c)
+}
+
+fn (mut cl Client) feed_get(mut w Worker, mut c Conn, stream u32, path string) {
+	cl.append_get(mut c.rbuf, stream, path)
+	process_pending(mut w, mut c)
+}
+
+fn feed_headers(mut w Worker, mut c Conn, stream u32, block []u8) {
+	append_frame(mut c.rbuf, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, stream, block)
+	process_pending(mut w, mut c)
+}
+
+fn process_pending(mut w Worker, mut c Conn) {
 	for {
 		before := c.rbuf.len
 		w.process(mut c)
@@ -431,7 +445,7 @@ fn test_prior_knowledge_request() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	feed(mut w, mut c, cl.get(1, '/baseline2?a=13&b=42'))
+	cl.feed_get(mut w, mut c, 1, '/baseline2?a=13&b=42')
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '200' && r[1].body_text() == '55' && r[1].ended
 	assert r[1].headers['content-type'] == 'text/plain; charset=utf-8'
@@ -448,13 +462,11 @@ fn test_repeated_blocks_follow_the_table() {
 	mut cl := Client{}
 	fields := [':method: GET', ':scheme: http', ':path: /baseline2?a=1&b=1', ':authority: x']
 	first := cl.block(fields) // adds :path and :authority to both tables
-	feed(mut w, mut c, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
-		1, first))
+	feed_headers(mut w, mut c, 1, first)
 	again := cl.block(fields) // all indexed now: decoding it changes nothing
 	assert again.len == 4
 	for id in [u32(3), 5, 7] {
-		feed(mut w, mut c, frame(http2.frame_headers,
-			http2.flag_end_headers | http2.flag_end_stream, id, again))
+		feed_headers(mut w, mut c, id, again)
 	}
 	mut r := cl.responses(parse(take(mut w, mut c)))
 	for id in [u32(1), 3, 5, 7] {
@@ -462,9 +474,8 @@ fn test_repeated_blocks_follow_the_table() {
 	}
 	assert c.h2.memo_bn == again.len // streams 5 and 7 came from it
 	// a new :path entry: the same four bytes now name it and :authority
-	feed(mut w, mut c, cl.get(9, '/baseline2?a=20&b=22'))
-	feed(mut w, mut c, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
-		11, again))
+	cl.feed_get(mut w, mut c, 9, '/baseline2?a=20&b=22')
+	feed_headers(mut w, mut c, 11, again)
 	r = cl.responses(parse(take(mut w, mut c)))
 	assert r[9].body_text() == '42'
 	assert r[11].status == '200' && r[11].body_text() == '42'
@@ -1036,8 +1047,7 @@ fn test_malformed_requests_reset_the_stream() {
 	mut cl := Client{}
 	mut id := u32(1)
 	for name, fields in cases {
-		feed(mut w, mut c, frame(http2.frame_headers,
-			http2.flag_end_headers | http2.flag_end_stream, id, cl.block(fields)))
+		feed_headers(mut w, mut c, id, cl.block(fields))
 		r := cl.responses(parse(take(mut w, mut c)))
 		assert r[id].reset == http2.err_protocol, name
 		id += 2
@@ -1046,11 +1056,10 @@ fn test_malformed_requests_reset_the_stream() {
 	// indexing, its name spelled out
 	mut blk := cl.block([':method: GET', ':scheme: http', ':path: /baseline2'])
 	blk << [u8(0x00), 4, `X`, `-`, `U`, `p`, 1, `1`]
-	feed(mut w, mut c, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
-		id, blk))
+	feed_headers(mut w, mut c, id, blk)
 	assert cl.responses(parse(take(mut w, mut c)))[id].reset == http2.err_protocol
 	id += 2
-	feed(mut w, mut c, cl.get(id, '/baseline2?a=2&b=2'))
+	cl.feed_get(mut w, mut c, id, '/baseline2?a=2&b=2')
 	assert cl.responses(parse(take(mut w, mut c)))[id].body_text() == '4'
 }
 
@@ -1149,14 +1158,13 @@ fn test_large_header_list_answers_431() {
 	}, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	feed(mut w, mut c, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
-		1, cl.block([':method: GET', ':scheme: http', ':path: /baseline2?a=1&b=1', ':authority: x',
-			'x-big: ${'y'.repeat(2000)}'])))
+	feed_headers(mut w, mut c, 1, cl.block([':method: GET', ':scheme: http', ':path: /baseline2?a=1&b=1',
+		':authority: x', 'x-big: ${'y'.repeat(2000)}']))
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '431'
 	// the decoder kept the table in step: the client's next block refers to entries
 	// the refused one added
-	feed(mut w, mut c, cl.get(3, '/baseline2?a=1&b=1'))
+	cl.feed_get(mut w, mut c, 3, '/baseline2?a=1&b=1')
 	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
 }
 
