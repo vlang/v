@@ -26,9 +26,9 @@ pub const rate_384 = 104
 // rate_512 is the rate, in bytes, absorbed into the sponge on every permutation
 pub const rate_512 = 72
 
-// xof_rate_128 is the capacity, in bytes, of a 128 bit extended output function sponge
+// xof_rate_128 is the rate, in bytes, of a SHAKE128 sponge (its capacity is 32 bytes)
 pub const xof_rate_128 = 168
-// xof_rate_256 is the capacity, in bytes, of a 256 bit extended output function sponge
+// xof_rate_256 is the rate, in bytes, of a SHAKE256 sponge (its capacity is 64 bytes)
 pub const xof_rate_256 = 136
 
 // new512 initializes the digest structure for a sha3 512 bit hash
@@ -140,8 +140,9 @@ pub:
 // absorption_rate is the number of bytes to be absorbed into the
 //     sponge per permutation.
 //
-// hash_size - the number if bytes in the generated hash.
-//     Legal values are 224, 256, 384, and 512.
+// hash_size - the number of bytes in the generated hash.
+//     Legal values are size_224, size_256, size_384, and size_512
+//     (28, 32, 48, and 64).
 //
 // config - the padding setting for hash generation. .sha3 should be used for FIPS PUB 202 compliant SHA3-224, SHA3-256, SHA3-384 and SHA3-512. Use .keccak if you want a legacy Keccak-224, Keccak-256, Keccak-384 or Keccak-512 algorithm. .xof is for extended output functions. .cshake is for the cSHAKE domain suffix used by NIST SP 800-185.
 pub fn new_digest(absorption_rate int, hash_size int, config PaddingConfig) !&Digest {

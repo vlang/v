@@ -2,15 +2,20 @@
 
 module base58
 
-// encode_int encodes any integer type to base58 string with Bitcoin alphabet
+// encode_int encodes a non-negative integer to a base58 string with the Bitcoin alphabet.
+// Zero encodes to the first symbol of the alphabet (`1`).
 pub fn encode_int(input int) !string {
 	return encode_int_walpha(input, btc_alphabet)
 }
 
-// encode_int_walpha any integer type to base58 string with custom alphabet
+// encode_int_walpha encodes a non-negative integer to a base58 string with a custom alphabet.
+// Zero encodes to the first symbol of the alphabet.
 pub fn encode_int_walpha(input int, alphabet Alphabet) !string {
-	if input <= 0 {
-		return error(@MOD + '.' + @FN + ': input must be greater than zero')
+	if input < 0 {
+		return error(@MOD + '.' + @FN + ': input must not be negative')
+	}
+	if input == 0 {
+		return alphabet.encode[0].ascii_str()
 	}
 
 	mut buffer := []u8{}

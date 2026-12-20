@@ -3471,7 +3471,15 @@ fn (mut t Transformer) refresh_interface_impl_indexes_for_boxed_types() {
 	mut iface_names := boxed_types.keys()
 	iface_names.sort_with_compare(compare_helper_source_types)
 	for iface_name_id in iface_names {
-		old_index := t.interface_impl_indexes[iface_name_id] or { continue }
+		// A specialized generic interface (`Gen[int]`) has no prepared index; start
+		// one from the checker's implementers so its boxed types are recorded too.
+		old_index := t.interface_impl_indexes[iface_name_id] or {
+			syntax := source_type_syntax(iface_name_id)
+			if !syntax.generic_app_valid() || syntax.generic_app_base() !in t.tc.interface_names {
+				continue
+			}
+			t.interface_impl_index_for_transform(iface_name_id)
+		}
 		mut impls := old_index.names.ids.clone()
 		mut seen := map[u32]bool{}
 		for name in impls {
@@ -14161,7 +14169,7 @@ pub fn (mut t Transformer) transform_stmt(id NodeId) []NodeId {
 			return t.transform_comptime_if_stmt(id, node)
 		}
 		.comptime_for {
-			return t.expand_comptime_for(id, node)
+			return t.mark_comptime_for_iterations(t.expand_comptime_for(id, node))
 		}
 		.if_expr {
 			return t.transform_if_stmt(id, node)
@@ -16598,7 +16606,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				t.drain_pending(mut result)
 			}
 			tmp_name := t.new_temp('drop_assign')
-			tmp_type := lhs_type.source_type_id()
+			// The recorded storage spelling can be a bare program-module sum name
+			// (`Thing`). Re-resolving it while this specialized body is transformed in
+			// the generic's module would bind that module's same-named sum type for the
+			// temporary, while the initializer keeps the caller's type. Keep the
+			// caller's identity by locking the spelling first.
+			tmp_type := t.lock_colliding_main_generic_type_text(lhs_type.source_type_id(),
+				t.cur_module)
 			mut tmp_value := new_children[1]
 			// A clone call can retain the assignment's optional expected type on its
 			// transformed call node even though the lowered call still returns the

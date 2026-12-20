@@ -2275,6 +2275,23 @@ fn (mut t Transformer) make_clear_map_ptr_value(ptr_name string, value_type_id u
 }
 
 // lower_map_or_body_to_stmts converts lower map or body to stmts data for transform.
+// unsafe_block_value returns the expression of an `unsafe` block that has only one
+// expression, such as `unsafe { nil }`.
+fn (mut t Transformer) unsafe_block_value(node Node) ?NodeId {
+	if node.kind != .block || node.value != 'unsafe' || node.children_count != 1 {
+		return none
+	}
+	stmt := t.child_value(node, 0)
+	if stmt.kind != .expr_stmt || stmt.children_count == 0 {
+		return none
+	}
+	value_id := t.first_child(stmt)
+	if t.node_type(value_id) == flat.source_type_void {
+		return none
+	}
+	return value_id
+}
+
 fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name string, target_type_id u32, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
@@ -2318,9 +2335,23 @@ fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name st
 			}
 			continue
 		}
+		// The value of `unsafe { nil }` is its expression. A statement block for it
+		// would not assign the target, and it would take the drops of a source scope.
+		if is_last && target_name != '' {
+			if value_id := t.unsafe_block_value(child) {
+				value := t.transform_expr(value_id)
+				t.drain_pending(mut result)
+				result << t.make_named_assign(target_name, value)
+				continue
+			}
+		}
 		if is_last && child.kind == .expr_stmt && child.children_count > 0 {
-			inner_id := t.first_child(child)
-			inner := t.node_value(inner_id)
+			mut inner_id := t.first_child(child)
+			mut inner := t.node_value(inner_id)
+			if unsafe_value_id := t.unsafe_block_value(inner) {
+				inner_id = unsafe_value_id
+				inner = t.node_value(inner_id)
+			}
 			if inner.kind == .none_expr && t.map_value_type_is_optional(target_type_id) {
 				result << t.make_assign(t.make_ident(target_name), t.make_optional_none(target_type_id))
 				continue

@@ -6,6 +6,7 @@ and reports skipped functions with reasons. Cross-file and imported public
 calls use verified callee contracts; skipped or failed callees block callers.
 
 Options:
+  --experimental-ranges  Enable experimental integer range subtypes.
   --solver-kind KIND  z3 (default) or cvc5.
   --solver PATH       Solver executable. Defaults to Z3_EXE or CVC5_EXE for
                       the selected kind, then z3 or cvc5 on PATH.

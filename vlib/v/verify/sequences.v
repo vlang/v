@@ -89,6 +89,7 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		return Value{
 			typ:       .opaque
 			type_name: g.type_name_in(g.modules[file], node.typ_text())
+			pointer:   is_pointer_type(node.typ_text())
 		}
 	}
 	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
@@ -227,11 +228,28 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 	if node.children_count == 0 {
 		return g.failure(node, 'empty inferred array literals require a supported element type')
 	}
+	children := g.a.children_of(node)
+	if _ := g.opaque_operand(children[0], state) {
+		return g.unmodeled_array_literal(node, fixed, mut state)
+	}
 	mut values := []Value{}
 	mut has_value_branch := false
-	for child in g.a.children_of(node) {
+	for index, child in children {
 		if g.contains_value_branch(child) { has_value_branch = true }
-		values << g.expression(child, mut state)!
+		if index == 0 && g.a.node(child).kind == .string_literal {
+			return g.unmodeled_array_literal(node, fixed, mut state)
+		}
+		value := g.expression(child, mut state)!
+		if value.typ in [.dictionary, .channel, .worker] {
+			return g.failure(node, 'a map or handle cannot become an unmodeled value')
+		}
+		if index == 0 && !value.typ.is_integer() && value.typ != .boolean {
+			// The first element was evaluated; the others are forgotten too.
+			g.escape_value(value, state)
+			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
+				state)
+		}
+		values << value
 	}
 	if has_value_branch && values.any(it.promoted) {
 		return g.failure(node, 'promoted narrow array elements beside value branches require explicit typed variables')
@@ -264,9 +282,8 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 	if source.len == 0 || (source[0] != u8(39) && source[0] != u8(34)) {
 		return g.failure(node, 'prefixed string literals are unsupported')
 	}
-	if source.contains('\\') {
-		return g.failure(node, 'escaped string literals are unsupported; use a string parameter')
-	}
+	// The parser decodes escapes such as `\n`, `\x41` and `\u00e9` into the
+	// bytes that the program sees at run time.
 	g.uses_arrays = true
 	symbol := 'a${g.next_symbol}'
 	g.next_symbol++
@@ -290,6 +307,7 @@ fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
 	scope := if file in g.constant_scopes { g.constant_scopes[file] } else { g.constants }
 	id := scope[name] or { return g.builtin_bound(node, name) }
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		if value := g.global_read(node, name) { return value }
 		return g.failure(node, 'constant/global declaration requires unsupported resolution')
 	}
 	key := int(id).str()

@@ -125,7 +125,7 @@ fn main() {
 	map_signature := 'void compare_map_index(void) {'
 	assert c_code.contains(map_signature), c_code
 	map_body := c_code.all_after(map_signature).all_before('\n}')
-	map_pos := map_body.index('map __in_lhs_') or { panic('missing map temporary') }
+	map_pos := map_body.index('map __Il_') or { panic('missing map temporary') }
 	key_pos := map_body.index('string __Mk_') or { panic('missing map key temporary') }
 	assert map_pos < key_pos, map_body
 
