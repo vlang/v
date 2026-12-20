@@ -26,6 +26,11 @@ fn init_local_scheduler() {
 		}
 		p:     &Processor{}
 	}
+	$if windows {
+		// execute() switches from g0 to a goroutine fiber, so the main thread must
+		// already be a fiber, and g0 must hold it to switch back on yield or exit.
+		local_scheduler.machine.g0.context = convert_thread_to_fiber()
+	}
 	local_scheduler.wake.init(0)
 }
 

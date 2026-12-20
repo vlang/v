@@ -152,6 +152,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false
 }
 
+// ownership_unwrapped_fresh_string requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_assoc_base_moves_value reports no consumed struct-update bases without ownership checking.
 pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(_ flat.NodeId) bool {
 	return false
@@ -253,6 +258,11 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(_ flat.NodeId, _ bool) boo
 	return false
 }
 
+// ownership_append_moved_source requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_append_moved_source(_ flat.NodeId) ?string {
+	return none
+}
+
 // ownership_parameter_borrows_temporary requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(_ string, _ int, _ Type, _ flat.NodeId) bool {
 	return false
@@ -266,6 +276,16 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(_ flat.NodeId, _ O
 // ownership_fresh_argument requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_fresh_argument(_ flat.NodeId, _ OwnershipTemporaryCallSpec) bool {
 	return false
+}
+
+// ownership_struct_literal_fresh_fields requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(_ flat.NodeId) []string {
+	return []string{}
+}
+
+// ownership_struct_literal_shallow_fields requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_struct_literal_shallow_fields(_ flat.NodeId) []string {
+	return []string{}
 }
 
 // ownership_independent_literal requires ownership analysis.
@@ -300,5 +320,10 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(_ flat.NodeId, _
 
 // ownership_independent_call_result requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_independent_call_result(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_expr_is_owned_string_range requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_expr_is_owned_string_range(_ flat.NodeId) bool {
 	return false
 }

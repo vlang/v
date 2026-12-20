@@ -34,6 +34,9 @@ pub mut:
 	alloca_offsets map[int]int
 	stack_size     int
 	curr_offset    int
+	// fn_offsets holds each generated function body's offset in .text, so an
+	// `@[export]` C entry can call it directly.
+	fn_offsets map[string]int
 
 	block_offsets  map[int]int
 	pending_labels map[int][]int
@@ -182,6 +185,8 @@ pub fn (g &Gen) validate_c_extern_calls() ! {
 			}
 		}
 	}
+	g.validate_export_abi()!
+	g.validate_c_struct_fn_stores()!
 }
 
 fn (g &Gen) is_c_function_address_value(value_id int) bool {
@@ -243,6 +248,282 @@ fn (g &Gen) validate_c_callback_type(typ_id ssa.TypeID, name string) ! {
 			return error('amd64: unsupported C callback argument convention: ${name}')
 		}
 		g.validate_c_callback_type(param_type, name)!
+	}
+}
+
+// validate_export_abi rejects `@[export]` signatures the amd64 C entry cannot lower.
+fn (g &Gen) validate_export_abi() ! {
+	mut names := g.m.export_aliases.keys()
+	names.sort()
+	for fn_name in names {
+		func := g.export_function(fn_name) or { continue }
+		if func.blocks.len == 0 {
+			continue
+		}
+		if func.is_variadic {
+			return error('amd64: variadic @[export] functions are not supported yet: ${fn_name}')
+		}
+		if g.is_aggregate_type(func.typ) {
+			return error('amd64: C aggregate return values are not supported yet: ${fn_name}')
+		}
+		for param_id in func.params {
+			if g.is_aggregate_type(g.m.values[param_id].typ) {
+				return error('amd64: C aggregate arguments are not supported yet: ${fn_name}')
+			}
+		}
+	}
+}
+
+// export_function finds the V body an `@[export]` alias names.
+fn (g &Gen) export_function(fn_name string) ?ssa.Function {
+	for func in g.m.funcs {
+		if func.name == fn_name && !func.is_c_extern {
+			return func
+		}
+	}
+	return none
+}
+
+// validate_c_struct_fn_stores rejects storing a V function into a C struct
+// function-pointer field when C would call it with a convention the V body
+// does not use (floating-point, narrow integer, aggregate or variadic).
+fn (g &Gen) validate_c_struct_fn_stores() ! {
+	for instr in g.m.instrs {
+		if instr.op != .store || instr.operands.len < 2 {
+			continue
+		}
+		field_type := g.c_struct_field_type_id(instr.operands[1])
+		if field_type <= 0 || field_type >= g.m.type_store.types.len
+			|| g.m.type_store.types[field_type].kind != .func_t {
+			continue
+		}
+		vfn_name := g.v_function_address_name(instr.operands[0])
+		if vfn_name.len == 0 {
+			continue
+		}
+		g.validate_c_callback_type(field_type, vfn_name)!
+	}
+}
+
+// ExportArg maps one C-ABI argument register or stack slot to the V-internal
+// argument position the body reads.
+struct ExportArg {
+	v_index   int
+	src_kind  int // 0: C GP register, 1: C XMM register, 2: C stack slot
+	src_index int
+	is_f32    bool
+}
+
+// export_needs_c_entry reports whether C and V disagree about the arguments or
+// result of an exported function.
+fn (g &Gen) export_needs_c_entry(func ssa.Function) bool {
+	if g.is_float_type(func.typ) {
+		return true
+	}
+	for param_id in func.params {
+		if g.is_float_type(g.m.values[param_id].typ) {
+			return true
+		}
+	}
+	return false
+}
+
+// plan_export_args assigns every C-ABI argument to its V-internal position.
+fn (g &Gen) plan_export_args(func ssa.Function) []ExportArg {
+	mut args := []ExportArg{cap: func.params.len}
+	mut c_gp := 0
+	mut c_xmm := 0
+	mut c_stack := 0
+	mut c_slot := 0
+	is_win := g.target_os == 'windows'
+	for param_id in func.params {
+		typ := g.m.values[param_id].typ
+		is_float := g.is_float_type(typ)
+		mut src_kind := 0
+		mut src_index := 0
+		if is_win {
+			// Win64: one positional slot per argument, shared by both files.
+			if c_slot < 4 {
+				if is_float { src_kind = 1 } else { src_kind = 0 }
+				src_index = c_slot
+			} else {
+				src_kind = 2
+				src_index = c_stack
+				c_stack++
+			}
+			c_slot++
+		} else {
+			// SysV: independent GP and XMM register files.
+			if is_float {
+				if c_xmm < 8 {
+					src_kind = 1
+					src_index = c_xmm
+					c_xmm++
+				} else {
+					src_kind = 2
+					src_index = c_stack
+					c_stack++
+				}
+			} else {
+				if c_gp < 6 {
+					src_kind = 0
+					src_index = c_gp
+					c_gp++
+				} else {
+					src_kind = 2
+					src_index = c_stack
+					c_stack++
+				}
+			}
+		}
+		args << ExportArg{
+			v_index:   args.len
+			src_kind:  src_kind
+			src_index: src_index
+			is_f32:    is_float && g.is_f32_type(typ)
+		}
+	}
+	return args
+}
+
+// gen_export_entries gives every `@[export: 'name']` function a symbol under
+// its C name. When C and V disagree about the ABI (floating-point arguments or
+// result), a C-convention entry maps the registers and calls the V body.
+fn (mut g Gen) gen_export_entries() {
+	mut names := g.m.export_aliases.keys()
+	names.sort()
+	for fn_name in names {
+		cname := g.m.export_aliases[fn_name]
+		body_offset := g.fn_offsets[fn_name] or { continue }
+		func := g.export_function(fn_name) or { continue }
+		if func.blocks.len == 0 {
+			continue
+		}
+		if !g.export_needs_c_entry(func) {
+			g.export_symbol_alias(cname, fn_name, body_offset)
+			continue
+		}
+		args := g.plan_export_args(func)
+		if cname == fn_name {
+			// The body owns the C name; relocations keep pointing at the body
+			// while the C entry takes the name.
+			g.elf.rename_symbol(fn_name, fn_name + '.v_native')
+		} else {
+			g.free_export_symbol_name(cname)
+		}
+		g.elf.add_symbol(cname, u64(g.elf.text_data.len), true, 1)
+		g.gen_export_entry(args, body_offset, func.typ)
+	}
+}
+
+// export_symbol_alias publishes a body under its C name when no C entry is needed.
+fn (mut g Gen) export_symbol_alias(cname string, fn_name string, body_offset int) {
+	if cname != fn_name {
+		g.free_export_symbol_name(cname)
+	}
+	g.elf.add_symbol(cname, u64(body_offset), true, 1)
+}
+
+// free_export_symbol_name moves an unrelated defined symbol out of the way so
+// the C entry can own `cname`. Relocations reference symbols by index, so the
+// moved symbol stays reachable from V code.
+fn (mut g Gen) free_export_symbol_name(cname string) {
+	idx := g.elf.symbol_by_name[cname] or { return }
+	if g.elf.symbols[idx].shndx != 0 {
+		g.elf.rename_symbol(cname, cname + '.v_native')
+	}
+}
+
+// gen_export_entry emits the C-convention entry: it saves the incoming C
+// argument registers, rebuilds the V argument registers and stack arguments,
+// calls the body, and moves a floating-point result back to xmm0.
+fn (mut g Gen) gen_export_entry(args []ExportArg, body_offset int, ret_type ssa.TypeID) {
+	c_gp_regs := if g.target_os == 'windows' {
+		[int(rcx), int(rdx), int(r8), int(r9)]
+	} else {
+		[int(rdi), int(rsi), int(rdx), int(rcx), int(r8), int(r9)]
+	}
+	v_gp_regs := if g.target_os == 'windows' {
+		[int(rcx), int(rdx), int(r8), int(r9)]
+	} else {
+		[int(rdi), int(rsi), int(rdx), int(rcx), int(r8), int(r9)]
+	}
+	mut stack_args := []ExportArg{}
+	for arg in args {
+		if arg.v_index >= v_gp_regs.len {
+			stack_args << arg
+		}
+	}
+	asm_endbr64(mut g)
+	asm_push_rbp(mut g)
+	asm_mov_rbp_rsp(mut g)
+	// 48 bytes hold the six incoming SysV GP argument registers; the saved
+	// area keeps rsp 16-byte aligned.
+	asm_sub_rsp_imm8(mut g, u8(48))
+	for i, reg in c_gp_regs {
+		asm_store_rbp_disp_reg(mut g, -(i + 1) * 8, Reg(reg))
+	}
+	if stack_args.len % 2 == 1 {
+		asm_push(mut g, rax)
+	}
+	for i := stack_args.len - 1; i >= 0; i-- {
+		g.export_arg_to_reg(stack_args[i], rax)
+		asm_push(mut g, rax)
+	}
+	for arg in args {
+		if arg.v_index < v_gp_regs.len {
+			g.export_arg_to_reg(arg, Reg(v_gp_regs[arg.v_index]))
+		}
+	}
+	if g.target_os == 'windows' {
+		asm_sub_rsp_imm8(mut g, 32)
+	}
+	asm_call_rel32(mut g)
+	call_end := g.elf.text_data.len + 4
+	g.emit_u32(u32(body_offset - call_end))
+	if g.target_os == 'windows' {
+		asm_add_rsp_imm8(mut g, 32)
+	}
+	cleanup := (stack_args.len + stack_args.len % 2) * 8
+	if cleanup > 0 {
+		if cleanup <= 127 {
+			asm_add_rsp_imm8(mut g, u8(cleanup))
+		} else {
+			asm_add_rsp_imm32(mut g, u32(cleanup))
+		}
+	}
+	asm_mov_reg_reg(mut g, rsp, rbp)
+	if ret_type > 0 && ret_type < g.m.type_store.types.len
+		&& g.m.type_store.types[ret_type].kind == .float_t {
+		if g.is_f32_type(ret_type) {
+			asm_movd_xmm0_eax(mut g)
+		} else {
+			asm_movq_xmm0_rax(mut g)
+		}
+	}
+	asm_pop_rbp(mut g)
+	asm_ret(mut g)
+}
+
+// export_arg_to_reg loads one C-ABI argument into a general register.
+fn (mut g Gen) export_arg_to_reg(arg ExportArg, dst Reg) {
+	match arg.src_kind {
+		0 {
+			asm_load_reg_rbp_disp(mut g, dst, -(arg.src_index + 1) * 8)
+		}
+		1 {
+			if arg.is_f32 {
+				asm_movd_gp_xmm(mut g, dst, u8(arg.src_index))
+			} else {
+				asm_movq_gp_xmm(mut g, dst, u8(arg.src_index))
+			}
+		}
+		else {
+			// Win64 leaves the 32-byte shadow space between the return
+			// address and the first stack argument.
+			stack_base := if g.target_os == 'windows' { 48 } else { 16 }
+			asm_load_reg_rbp_disp(mut g, dst, stack_base + arg.src_index * 8)
+		}
 	}
 }
 
@@ -311,6 +592,7 @@ pub fn (mut g Gen) gen() {
 	g.emit_integer_zero_panic(g.division_zero_jumps, 'division by zero')
 	g.emit_integer_zero_panic(g.modulo_zero_jumps, 'modulo by zero')
 	g.gen_post_pass()
+	g.gen_export_entries()
 	if g.regalloc_stats_enabled {
 		eprintln('amd64 regalloc functions=${g.regalloc_functions} candidates=${g.regalloc_candidates} assigned=${g.regalloc_assigned} stack=${g.regalloc_candidates - g.regalloc_assigned} callee_saved=${g.regalloc_callee_saved}')
 	}
@@ -443,6 +725,7 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 		return
 	}
 	g.curr_offset = g.elf.text_data.len
+	g.fn_offsets[func.name] = g.curr_offset
 	g.stack_map = map[int]int{}
 	g.alloca_offsets = map[int]int{}
 	g.block_offsets = map[int]int{}
@@ -1274,9 +1557,22 @@ fn (mut g Gen) gen_instr(val_id int) {
 			if g.is_zero_const(src_id) && g.is_aggregate_type(dst_type) {
 				g.load_val_to_reg(int(r11), ptr_id)
 				asm_xor_reg_reg(mut g, rax)
-				for off := 0; off < dst_elem_size; off += 8 {
+				// Compact fields can end partway through a word. Leave the
+				// following field intact, even for an implicit zero initializer.
+				mut off := 0
+				for off + 8 <= dst_elem_size {
 					asm_mov_mem_base_disp_rax(mut g, r11, off)
+					off += 8
 				}
+				if dst_elem_size - off >= 4 {
+					asm_store_dword_base_disp(mut g, r11, off)
+					off += 4
+				}
+				if dst_elem_size - off >= 2 {
+					asm_store_word_base_disp(mut g, r11, off)
+					off += 2
+				}
+				if off < dst_elem_size { asm_store_byte_base_disp(mut g, r11, off) }
 				return
 			}
 
@@ -2294,8 +2590,134 @@ fn (g &Gen) call_is_c_extern(instr ssa.Instruction) bool {
 		return false
 	}
 	callee := g.m.values[instr.operands[0]]
-	return callee.kind == .func_ref && callee.index >= 0 && callee.index < g.m.funcs.len
-		&& g.m.funcs[callee.index].is_c_extern
+	if callee.kind == .func_ref && callee.index >= 0 && callee.index < g.m.funcs.len {
+		return g.m.funcs[callee.index].is_c_extern
+	}
+	// A function pointer read from a C struct field is a C function: the call
+	// must use the target C ABI, not V's internal convention.
+	return instr.op == .call_indirect && g.c_function_pointer_signature(instr.operands[0]) != 0
+}
+
+// c_struct_field_type_id resolves `value_id` to the type of the C struct field
+// it addresses, or 0 when it does not address one. The trace follows the
+// get_element_ptr that indexes the field, through bitcasts and copies.
+fn (g &Gen) c_struct_field_type_id(value_id int) ssa.TypeID {
+	mut current := value_id
+	for _ in 0 .. 16 {
+		if current <= 0 || current >= g.m.values.len {
+			return 0
+		}
+		value := g.m.values[current]
+		if value.kind != .instruction || value.index < 0 || value.index >= g.m.instrs.len {
+			return 0
+		}
+		instr := g.m.instrs[value.index]
+		match instr.op {
+			.bitcast, .assign {
+				if instr.operands.len == 0 {
+					return 0
+				}
+				current = instr.operands.last()
+			}
+			.get_element_ptr {
+				if instr.operands.len == 0 {
+					return 0
+				}
+				base_typ := g.m.values[instr.operands[0]].typ
+				if base_typ <= 0 || base_typ >= g.m.type_store.types.len {
+					return 0
+				}
+				base := g.m.type_store.types[base_typ]
+				mut container := base
+				if base.kind == .ptr_t {
+					if base.elem_type <= 0 || base.elem_type >= g.m.type_store.types.len {
+						return 0
+					}
+					container = g.m.type_store.types[base.elem_type]
+				}
+				if container.kind != .struct_t || !container.is_c_struct {
+					return 0
+				}
+				if value.typ <= 0 || value.typ >= g.m.type_store.types.len {
+					return 0
+				}
+				field := g.m.type_store.types[value.typ]
+				return if field.kind == .ptr_t { field.elem_type } else { value.typ }
+			}
+			else {
+				return 0
+			}
+		}
+	}
+	return 0
+}
+
+// c_function_pointer_signature returns the function type of a C struct
+// function-pointer field that `value_id` was loaded from, or 0.
+fn (g &Gen) c_function_pointer_signature(value_id int) ssa.TypeID {
+	mut current := value_id
+	for _ in 0 .. 16 {
+		if current <= 0 || current >= g.m.values.len {
+			return 0
+		}
+		value := g.m.values[current]
+		if value.kind != .instruction || value.index < 0 || value.index >= g.m.instrs.len {
+			return 0
+		}
+		instr := g.m.instrs[value.index]
+		match instr.op {
+			.bitcast, .assign {
+				if instr.operands.len == 0 {
+					return 0
+				}
+				current = instr.operands.last()
+			}
+			.load {
+				if instr.operands.len == 0 {
+					return 0
+				}
+				field_type := g.c_struct_field_type_id(instr.operands[0])
+				if field_type > 0 && field_type < g.m.type_store.types.len
+					&& g.m.type_store.types[field_type].kind == .func_t {
+					return field_type
+				}
+				return 0
+			}
+			else {
+				return 0
+			}
+		}
+	}
+	return 0
+}
+
+// v_function_address_name returns the name of the V function whose address
+// `value_id` holds (directly, or through a bitcast/copy), or ''. C functions
+// already use the C convention, so only V-defined bodies are reported.
+fn (g &Gen) v_function_address_name(value_id int) string {
+	mut current := value_id
+	for _ in 0 .. 16 {
+		if current <= 0 || current >= g.m.values.len {
+			return ''
+		}
+		value := g.m.values[current]
+		if value.kind == .func_ref {
+			if value.index < 0 || value.index >= g.m.funcs.len
+				|| g.m.funcs[value.index].is_c_extern {
+				return ''
+			}
+			return value.name
+		}
+		if value.kind != .instruction || value.index < 0 || value.index >= g.m.instrs.len {
+			return ''
+		}
+		instr := g.m.instrs[value.index]
+		if instr.op !in [.bitcast, .assign] || instr.operands.len == 0 {
+			return ''
+		}
+		current = instr.operands.last()
+	}
+	return ''
 }
 
 // load_win64_vararg_f32 promotes an unnamed float to double before passing it.

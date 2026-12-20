@@ -1910,7 +1910,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 			g.writeln('\tif (i->_typ == ${id}) return ${g.interface_method_call_cname(call.method_name)}(${recv});')
 		}
 		if panic_on_default {
-			g.writeln('\tv_panic(_str_${sid});')
+			g.writeln('\tv_panic(_s${sid});')
 		}
 		g.writeln('\treturn (${ret_ct}){0};')
 		g.writeln('}')
@@ -2103,7 +2103,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 		}
 		g.gen_interface_dispatch_export_lookup(cn, method, ret_ct, storage_cn, sig_params,
 			arg_names)
-		g.writeln('\tv_panic(_str_${sid});')
+		g.writeln('\tv_panic(_s${sid});')
 	} else if ret_ct == 'void' {
 		g.writeln('\treturn;')
 	}
@@ -2585,6 +2585,9 @@ struct InterfaceStringifyVisit {
 
 fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quote_string bool, mut stack []InterfaceStringifyVisit) ?string {
 	clean := g.interface_unaliased_type(typ)
+	if types.is_custom_integer(clean) {
+		return '${raw_integer_name(clean)}__str(${expr})'
+	}
 	if typ is types.Alias {
 		if custom := g.interface_custom_str_expr(typ.source_type_id(), typ, expr) {
 			return custom
@@ -2770,6 +2773,17 @@ fn (mut g FlatGen) interface_pointer_str_expr(base_type types.Type, expr string,
 			inner = custom
 		}
 	}
+	// A blank field can be an opaque handle placeholder. Restrict this
+	// fallback to pointees so a C value still prints its actual member.
+	if inner.len == 0 && clean_base is types.Struct
+		&& flat.source_type_query(clean_base.source_type_id()).has(.c_prefix) {
+		if fields := g.struct_fields_for_type(clean_base.source_type_id()) {
+			if fields.len == 1 && fields[0].name == '_' {
+				name := flat.source_type_name(clean_base.source_type_id()).all_after_last('.')
+				inner = g.interface_str_lit('${name}{}')
+			}
+		}
+	}
 	if inner.len == 0 {
 		inner = g.interface_implicit_str_expr(base_type, '*${tmp}', clean_base is types.String, mut
 			stack) or { 'ptr_str(${tmp})' }
@@ -2826,11 +2840,15 @@ fn (mut g FlatGen) interface_array_str_expr(arr types.Array, expr string, mut st
 }
 
 fn (mut g FlatGen) interface_fixed_array_str_expr(arr types.ArrayFixed, expr string, mut stack []InterfaceStringifyVisit) ?string {
-	elem_ct := g.interface_str_storage_c_type(arr.elem_type)
+	elem_ct := if arr.is_packed { 'u8' } else { g.interface_str_storage_c_type(arr.elem_type) }
 	tmp := g.interface_tmp('iface_str_fixed')
 	out := g.interface_tmp('iface_str_out')
 	idx := g.interface_tmp('iface_str_i')
-	item := '${tmp}[${idx}]'
+	item := if arr.is_packed {
+		width_pack('vbi_read_${raw_integer_name(arr.elem_type)}(${tmp}, ${idx})', arr.elem_type)
+	} else {
+		'${tmp}[${idx}]'
+	}
 	mut item_str := g.interface_implicit_str_expr(arr.elem_type, item, true, mut stack) or {
 		g.interface_str_lit('<array value>')
 	}

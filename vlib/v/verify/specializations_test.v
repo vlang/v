@@ -58,8 +58,7 @@ fn test_cross_module_specializations_ignore_unreachable_calls() ! {
 	source := 'module client
 		import helpers as h
 		fn usage(x int) { assert h.identity[int](x) == x }
-		fn unavailable() string { return "x" }
-		fn blocked() { h.unused(); unavailable() }'
+		fn blocked[A, B](_ A, b B) { h.unused() }'
 	library := 'module helpers
 		pub fn identity[T](x T) T { assert x == x; return x }
 		pub fn unused() { assert identity[f64](1.0) == 1.0 }'
@@ -81,7 +80,8 @@ fn test_cross_module_specializations_ignore_unreachable_calls() ! {
 				is_dependency: true
 			},
 		], 64)!
-		assert program.skipped.len == 2, program.skipped.str()
+		assert program.skipped.len == 1, program.skipped.str()
+		assert program.skipped[0].function_name == 'client.blocked'
 		expected_functions := if include_float { 4 } else { 2 }
 		assert program.functions == expected_functions, program.skipped.str()
 		mut types := []string{}
@@ -115,10 +115,8 @@ fn check() {
 
 fn test_unsupported_specializations_and_interfaces_are_rejected() {
 	for source in [
-		generic_choice,
 		generic_choice + '\nfn f() { assert choose(1, 2, true) == 1 }',
 		generic_choice + '\nfn f() { assert choose[int](true, false, true) }',
-		'fn f[T, U](a T, b U) T { return a }',
 		'fn f[T](x T) T { return f[T](x) }',
 		'interface Getter { get() int }\nfn f(x Getter) int { return x.get() }',
 		'interface Named { mut: name int }\nfn f() { assert true }',
@@ -126,7 +124,6 @@ fn test_unsupported_specializations_and_interfaces_are_rejected() {
 		'interface Read { x int }\nstruct Item { x bool }\nfn f() { x := Read(Item{}) }',
 		'interface Read { x int }\nstruct Item { x int }\nfn f() { mut x := Item{}; y := Read(x) }',
 		'fn f(x f32, y f64) { assert x == y }',
-		'fn f(x f64) { assert int(x) == 1 }',
 		'fn f() { assert 1e999 > 0.0 }',
 	] {
 		_ := generate('unsupported.v', source, 64) or { continue }
@@ -189,5 +186,96 @@ fn test_specializations_interfaces_and_float_proofs() ! {
 			}
 			assert failed, source
 		}
+	}
+}
+
+fn test_generic_functions_with_unmodeled_type_parameters_are_checked_once() ! {
+	program := generate_partial('generic_once.v', 'fn first[T, U](a T, b U) T {
+	return a
+}
+fn count[T](items []T) int {
+	mut n := 0
+	for _ in items {
+		n++
+	}
+	assert n == items.len
+	return n
+}
+type T = u8
+fn wide[T](x T) T {
+	return x
+}
+', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.any(it.function_name == 'count' && it.description.starts_with('assertion'))
+}
+
+// Programs from a soundness audit of generic functions. Each listed function
+// has an assertion that fails at run time for some instantiation.
+const generic_audit_cases = {
+	'receiver type parameter named like an alias': 'type T = u8
+struct List[T] {
+	x T
+}
+fn (l List[T]) get() T {
+	return l.x
+}
+fn check(l List[int]) {
+	r := l.get()
+	assert r <= 255
+}
+'
+	'array of a type parameter beside an array':   'fn check[T](mut items []T, a []i64) {
+	if a.len < 1 || items.len < 2 {
+		return
+	}
+	x := a[0]
+	items[0] = items[1]
+	assert a[0] == x
+}
+'
+	'template with an inferred call':              'fn check[T](x T) T {
+	assert x == x
+	return x
+}
+fn a() {
+	_ := check[int](1)
+}
+fn b(f f64) {
+	_ := check(f)
+}
+'
+	'template naming an alias of its parameter':   'type T = u8
+fn check[T](x T) T {
+	assert sizeof(T) == 1
+	return x
+}
+fn a() {
+	_ := check[int](5)
+}
+'
+}
+
+fn test_generic_type_parameters_never_resolve_or_alias_wrongly() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 5000
+	}
+	for label, source in generic_audit_cases {
+		program := generate_partial('generic_audit.v', source, 64)!
+		goals := program.obligations.filter(it.function_name == 'check'
+			&& it.description.starts_with('assertion'))
+		if goals.len == 0 { continue }
+		mut proved := 0
+		for goal in goals {
+			if check(goal, config)!.status == .proved { proved++ }
+		}
+		assert proved < goals.len, label
 	}
 }

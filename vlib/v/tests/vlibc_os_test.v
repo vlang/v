@@ -29,6 +29,18 @@ fn main() {
 	root := os.args[1]
 	file_path := os.join_path(root, 'file.txt')
 	os.write_file(file_path, 'x')!
+	os.chmod(file_path, 0o600)!
+	assert os.stat(file_path)!.mode & 0o777 == 0o600
+	assert os.is_readable(file_path) && os.is_writable(file_path) && !os.is_executable(file_path)
+	os.chmod(file_path, 0o500)!
+	assert os.is_readable(file_path) && !os.is_writable(file_path) && os.is_executable(file_path)
+	os.chmod(file_path, 0o600)!
+	// chmod follows symlinks: the target changes, not the link.
+	file_link := os.join_path(root, 'file_link')
+	os.symlink(file_path, file_link)!
+	os.chmod(file_link, 0o640)!
+	assert os.stat(file_path)!.mode & 0o777 == 0o640
+	os.rm(file_link)!
 	renamed := os.join_path(root, 'renamed.txt')
 	os.rename(file_path, renamed)!
 	assert !os.exists(file_path)
@@ -56,6 +68,38 @@ fn main() {
 	os.rm(link)!
 	assert !os.exists(link), 'directory symlink was not removed'
 	println('rm ok')
+}
+"
+
+const vlibc_process_program = "import os
+
+#include <pthread.h>
+
+fn C.pthread_atfork(prepare voidptr, parent voidptr, child voidptr) int
+
+fn atfork_child() {
+	os.setenv('VLIBC_ATFORK_CHILD', '1', true)
+}
+
+fn main() {
+	assert os.getgid() == os.args[1].int()
+	assert os.getegid() == os.args[2].int()
+	assert C.pthread_atfork(unsafe { nil }, unsafe { nil }, voidptr(atfork_child)) == 0
+	pid := os.fork()
+	if pid == 0 {
+		// Hosted vlibc keeps libc's pthreads, so fork must run the atfork handlers.
+		if os.getenv('VLIBC_ATFORK_CHILD') != '1' {
+			exit(92)
+		}
+		os.execve('/bin/sh', ['-c', 'exit 42'], ['PATH=/usr/bin:/bin']) or { exit(90) }
+		exit(91)
+	}
+	assert pid > 0
+	mut status := 0
+	waited := os.wait4(pid, &status, 0, unsafe { nil })
+	assert waited == pid
+	assert (status >> 8) & 0xff == 42
+	println('process ok')
 }
 "
 
@@ -220,6 +264,41 @@ fn test_vlibc_os_rm_file_dir_and_symlink() {
 	}
 }
 
+fn test_vlibc_os_fork_execve() {
+	$if !(linux || macos || freebsd || openbsd || netbsd || dragonfly || solaris) {
+		return
+	}
+	$if !amd64 && !arm64 {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'vlibc_os_process_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, vlibc_process_program)!
+	for optimized in [false, true] {
+		exe := os.join_path(root, 'process_${optimized}')
+		mut args := vlibc_os_compile_args(false, optimized)
+		args << ['-o', exe, source]
+		build := os.exec(args)
+		assert build.exit_code == 0, '${optimized}: ${build.output}'
+		run := os.exec([exe, os.getgid().str(), os.getegid().str()])
+		assert run.exit_code == 0, '${optimized}: ${run.output}'
+		assert run.output == 'process ok\n', run.output
+	}
+}
+
+fn test_uname_keeps_its_doc_comment() {
+	// A declaration between the doc comment and `pub fn uname` hides it from vdoc.
+	source := os.read_file(os.join_path(@VEXEROOT, 'vlib', 'os', 'os_nix.c.v'))!
+	lines := source.split_into_lines()
+	idx := lines.index('pub fn uname() Uname {')
+	assert idx > 0
+	assert lines[idx - 1].starts_with('//'), lines[idx - 1]
+}
+
 fn test_vlibc_rejects_unsupported_backend_and_target() {
 	root := os.join_path(os.vtmp_dir(), 'vlibc_target_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -262,5 +341,29 @@ fn test_os_portable_c_drops_inactive_vlibc_branches() ! {
 		assert code.contains('os__getwd(')
 		assert !code.contains('vlibc_getcwd(')
 		assert !code.contains('vlibc_sys_gettid(')
+	}
+}
+
+fn test_vlibc_bsd_chmod_passes_fchmodat_flag() ! {
+	root := os.join_path(os.vtmp_dir(), 'vlibc_bsd_chmod_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'import os\nfn main() { os.chmod(os.args[1], 0o600) or { panic(err) } }')!
+	// fchmodat takes a 4th flag argument on these kernels; sys_call3 would leave
+	// it uninitialised, so chmod could fail or act on the symlink itself.
+	for target in ['freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris'] {
+		output := os.join_path(root, '${target}.c')
+		result := os.exec([@VEXE, '-nocache', '-d', 'vlibc', '-os', target, '-arch', 'amd64', '-o',
+			output, source])
+		assert result.exit_code == 0, '${target}: ${result.output}'
+		code := os.read_file(output)!
+		start := code.index('vlibc_chmod(string path, u64 mode) {') or {
+			assert false, '${target}: vlibc_chmod was not generated'
+			return
+		}
+		body := code[start..code.index_after('\n}', start) or { code.len }]
+		assert body.contains('sys_call4(builtin__vlibc_nr_fchmodat,'), '${target}: ${body}'
+		assert body.contains('mode, 0);'), '${target}: ${body}'
 	}
 }

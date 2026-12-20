@@ -59,6 +59,16 @@ fn ranged() {
  assert digits[0] == 11
  eprintln('SLICE LIVE')
 }
+fn digit_copy(n Num) u64 { return n.digits[0] }
+fn digit_ref(n Num) &u64 { return n.digits[0] }
+fn copied_argument() {
+ assert digit_copy(new_num(29)) == 29
+}
+fn referenced_argument() {
+ digit := digit_ref(new_num(31))
+ assert *digit == 31
+ eprintln('ARGUMENT REFERENCE LIVE')
+}
 fn referenced() {
  digit := new_num(13).reference()
  assert *digit == 13
@@ -144,6 +154,12 @@ fn main() {
  eprintln('BEGIN ranged')
  ranged()
  eprintln('END ranged')
+ eprintln('BEGIN copied_argument')
+ copied_argument()
+ eprintln('END copied_argument')
+ eprintln('BEGIN referenced_argument')
+ referenced_argument()
+ eprintln('END referenced_argument')
  eprintln('BEGIN referenced')
  referenced()
  eprintln('END referenced')
@@ -179,10 +195,11 @@ fn test_autofree_releases_temporary_method_receivers_after_the_call() {
 			'none', '-d', 'trace_free', ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
-			'temporary': 2
-			'chained':   3
-			'named':     2
-			'ordered':   1
+			'temporary':       2
+			'chained':         3
+			'named':           2
+			'ordered':         1
+			'copied_argument': 1
 		} {
 			trace := temporary_receiver_trace(out.output, region)
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
@@ -205,6 +222,7 @@ fn test_autofree_releases_temporary_method_receivers_after_the_call() {
 		for region, marker in {
 			'ranged':                    'SLICE LIVE'
 			'referenced':                'REFERENCE LIVE'
+			'referenced_argument':       'ARGUMENT REFERENCE LIVE'
 			'optional_referenced':       'OPTIONAL REFERENCE LIVE'
 			'optional_field_referenced': 'OPTIONAL FIELD LIVE'
 			'stored_reference':          'STORED REFERENCE LIVE'

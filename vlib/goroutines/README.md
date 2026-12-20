@@ -15,7 +15,8 @@ cooperative scheduler for detached `go` calls with `-use-coroutines`.
 
 ### GMP Model
 
-- **G (Goroutine)**: Lightweight unit of execution with its own stack (256 KiB on Unix)
+- **G (Goroutine)**: Lightweight unit of execution with its own stack
+  (1 MiB on Unix, 256 KiB on Windows)
 - **M (Machine)**: OS thread that executes goroutines
 - **P (Processor)**: Logical processor with a local run queue (one per CPU core)
 
@@ -58,9 +59,11 @@ Translated from Go's runtime source:
 
 On Windows, workers use native fibers. Completed fibers are deleted after returning to the
 worker's scheduler. The main thread uses a semaphore when a channel operation blocks, so
-it keeps every processor available to workers even on a single-core machine.
-Channel parking holds the channel lock until the worker's context has been saved. Yielded
-and completed goroutines reach run queues and free lists only after returning to the scheduler,
+it keeps every processor available to workers even on a single-core machine. With
+`-use-coroutines`, the main thread is also converted to a fiber, so the local scheduler can
+switch to goroutine fibers and back. Channel parking holds the channel lock until the
+worker's context has been saved. Yielded and completed goroutines reach run queues and free
+lists only after returning to the scheduler,
 so another worker cannot resume or reuse an active context. Closing a channel wakes blocked
 receivers with `ok == false`; a blocked send fails with `send on closed channel`.
 

@@ -47,11 +47,13 @@ fn widths_of(source string, names []string, ops []OpCode) map[string][]int {
 
 // The asserts below record: `1` on the right of a u32 or i32 (sub_u32, sub_i32) and on the left
 // of a u32 (lit_left_u32) gives a 32-bit operation, as the C backend computes it; `1` beside a u64 (sub_u64)
-// and `1` or `2` beside a u8 or u16 (add_u8, lit_left_u16) give a 64-bit one: `x + 1` with x u8
-// 255 is 256 in an i64 slot, as under the C backend. Two typed operands of different widths
+// gives a 64-bit one; `1` or `2` beside an 8- or 16-bit operand (add_u8, lit_left_u16, add_i16 and
+// add_alias) gives one of that width: `x + 1` with x u8 255 is 0 in an i64 slot, as under the C
+// backend, which does not wrap a char (add_char, 64 bits). Two typed operands of different widths
 // (mul_*, add_u32_*) and two literals (both_literals) give 64 bits.
 fn test_untyped_literal_width_follows_the_typed_operand_from_32_bits() {
 	widths := op_widths('module main
+type Small = u8
 fn sub_u32(x u32) u32 {
     return (x - 1) >> 31
 }
@@ -69,6 +71,15 @@ fn add_u8(x u8) i64 {
 }
 fn lit_left_u16(x u16) i64 {
     return 2 * x
+}
+fn add_i16(x i16) i64 {
+    return x + 1
+}
+fn add_alias(x Small) i64 {
+    return i64(x + 1)
+}
+fn add_char(x char) int {
+    return int(x + 1)
 }
 fn mul_u8_i64(x u8, y i64) i64 {
     return x * y
@@ -94,14 +105,18 @@ fn both_literals() u32 {
 }
 fn main() {}
 ',
-		['sub_u32', 'lit_left_u32', 'sub_i32', 'sub_u64', 'add_u8', 'lit_left_u16', 'mul_u8_i64',
-			'mul_i64_u8', 'mul_i32_i64', 'mul_i64_i32', 'add_u32_u64', 'add_u32_int', 'both_literals'])
+		['sub_u32', 'lit_left_u32', 'sub_i32', 'sub_u64', 'add_u8', 'lit_left_u16', 'add_i16',
+			'add_alias', 'add_char', 'mul_u8_i64', 'mul_i64_u8', 'mul_i32_i64', 'mul_i64_i32',
+			'add_u32_u64', 'add_u32_int', 'both_literals'])
 	assert widths['sub_u32'] == [32], widths.str()
 	assert widths['lit_left_u32'] == [32], widths.str()
 	assert widths['sub_i32'] == [32], widths.str()
 	assert widths['sub_u64'] == [64], widths.str()
-	assert widths['add_u8'] == [64], widths.str()
-	assert widths['lit_left_u16'] == [64], widths.str()
+	assert widths['add_u8'] == [8], widths.str()
+	assert widths['lit_left_u16'] == [16], widths.str()
+	assert widths['add_i16'] == [16], widths.str()
+	assert widths['add_alias'] == [8], widths.str()
+	assert widths['add_char'] == [64], widths.str()
 	assert widths['mul_u8_i64'] == [64], widths.str()
 	assert widths['mul_i64_u8'] == [64], widths.str()
 	assert widths['mul_i32_i64'] == [64], widths.str()
@@ -111,11 +126,9 @@ fn main() {}
 	assert widths['both_literals'] == [64], widths.str()
 }
 
-// The assert records the current widths of sub_widened: `u64((x * 2) - y)` with x u16 and y u32
-// multiplies and subtracts at 64 bits, where the C backend wraps the subtraction at 32 bits. It
-// is there so that a change to these widths is a decision; making them 32 bits is left for a
-// follow-up.
-fn test_widened_sub_expression_still_widens_the_outer_operation() {
+// The assert records the widths of sub_widened: `u64((x * 2) - y)` with x u16 and y u32 multiplies
+// at 16 bits and subtracts at 32 bits, so both wrap as under the C backend.
+fn test_a_narrow_sub_expression_does_not_widen_the_outer_operation() {
 	widths := op_widths('module main
 fn sub_widened(x u16, y u32) u64 {
     return u64((x * 2) - y)
@@ -123,7 +136,7 @@ fn sub_widened(x u16, y u32) u64 {
 fn main() {}
 ',
 		['sub_widened'])
-	assert widths['sub_widened'] == [64, 64], widths.str()
+	assert widths['sub_widened'] == [16, 32], widths.str()
 }
 
 // The asserts below record, beside a u32 or i32 (and in the first list also a rune): the literals
@@ -317,7 +330,7 @@ fn test_a_translated_unsigned_literal_stays_32_bits_under_a_minus() {
 // literal's side and the kind of file, and of a literal on the left of a shift by each count
 // type. Each row of `crossing_widths` is "<file> <operator> <type> <side>" ("count" for a shift):
 // its digits are the widths of the operation for each literal of `crossing_literals` (of
-// `crossing_shift_literals` for a shift) in order, 3 for 32 bits and 6 for 64. They were recorded
+// `crossing_shift_literals` for a shift) in order, 0 for 8 bits, 3 for 32 and 6 for 64. They were recorded
 // from a run of this test. On master 3937500f without this change, every digit of the rows of
 // the eight operators was 6 and the shift rows were as below (`build_infix` takes a shift's width
 // from its left operand's checker type before the rule this test is for).
@@ -349,24 +362,24 @@ const crossing_widths = {
 	'normal + i32 right':       '336366633363'
 	'normal + i64 left':        '666666666666'
 	'normal + i64 right':       '666666666666'
-	'normal + u8 left':         '666666666666'
-	'normal + u8 right':        '666666666666'
+	'normal + u8 left':         '066666600660'
+	'normal + u8 right':        '066666600660'
 	'normal - u32 left':        '336333633333'
 	'normal - u32 right':       '336333633333'
 	'normal - i32 left':        '336366633363'
 	'normal - i32 right':       '336366633363'
 	'normal - i64 left':        '666666666666'
 	'normal - i64 right':       '666666666666'
-	'normal - u8 left':         '666666666666'
-	'normal - u8 right':        '666666666666'
+	'normal - u8 left':         '066666600660'
+	'normal - u8 right':        '066666600660'
 	'normal * u32 left':        '336333633333'
 	'normal * u32 right':       '336333633333'
 	'normal * i32 left':        '336366633363'
 	'normal * i32 right':       '336366633363'
 	'normal * i64 left':        '666666666666'
 	'normal * i64 right':       '666666666666'
-	'normal * u8 left':         '666666666666'
-	'normal * u8 right':        '666666666666'
+	'normal * u8 left':         '066666600660'
+	'normal * u8 right':        '066666600660'
 	'normal / u32 left':        '336333633333'
 	'normal / u32 right':       '336333633333'
 	'normal / i32 left':        '336366633363'

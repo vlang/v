@@ -333,7 +333,8 @@ fn replace_borrowed_payload(mut target Payload, holder &Holder) {
 
 
 fn remember_alias(mut entries map[string]Entry, key string) {
-	alias := &(entries[key] as Payload)
+	// These fixtures insert each key before taking the address of its stored payload.
+	alias := unsafe { &(entries[key] as Payload) }
 	_ = alias
 }
 
@@ -344,7 +345,7 @@ fn replace_after_alias_function(mut entries map[string]Entry, key string, alias 
 
 fn replace_in_sibling_branch(mut entries map[string]Entry, key string, mut alias Entry, cond bool) {
 	if cond {
-		alias = &(entries[key] as Payload)
+		alias = unsafe { &(entries[key] as Payload) }
 	} else {
 		entries[key] = alias
 	}
@@ -353,7 +354,7 @@ fn replace_in_sibling_branch(mut entries map[string]Entry, key string, mut alias
 
 fn replace_after_branch_merge(mut entries map[string]Entry, key string, mut alias Entry, cond bool) {
 	if cond {
-		alias = &(entries[key] as Payload)
+		alias = unsafe { &(entries[key] as Payload) }
 	}
 	entries[key] = alias
 }

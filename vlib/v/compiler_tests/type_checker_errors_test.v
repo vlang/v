@@ -1836,7 +1836,7 @@ fn main() {
 		// Struct fields, array elements, and reassigned callback locals retain the
 		// per-instance context when the method value escapes.
 		TypeCheckerRuntimeCase{'good_method_value_struct_field_assign', mv + 'struct Holder {\nmut:\n\tcb fn () int\n}\nfn main() {\n\tc := Counter{\n\t\tid: 5\n\t}\n\tmut h := Holder{}\n\th.cb = c.report\n\tprintln(int_str(h.cb()))\n}\n', '5'},
-		TypeCheckerRuntimeCase{'good_method_value_index_assign', mv + 'fn main() {\n\tc := Counter{\n\t\tid: 6\n\t}\n\tmut cbs := []fn () int{len: 1}\n\tcbs[0] = c.report\n\tprintln(int_str(cbs[0]()))\n}\n', '6'},
+		TypeCheckerRuntimeCase{'good_method_value_index_assign', mv + 'fn main() {\n\tc := Counter{\n\t\tid: 6\n\t}\n\tmut cbs := unsafe { []fn () int{len: 1} }\n\tcbs[0] = c.report\n\tprintln(int_str(cbs[0]()))\n}\n', '6'},
 		TypeCheckerRuntimeCase{'good_method_value_local_eq_then_return_escape', mv + 'fn dummy() int {\n\treturn 0\n}\nfn make_callback(c Counter) fn () int {\n\tmut cb := dummy\n\tcb = c.report\n\treturn cb\n}\nfn main() {\n\tcb := make_callback(Counter{\n\t\tid: 7\n\t})\n\tprintln(int_str(cb()))\n}\n', '7'},
 		// Assigning a method value to a local (including reassignment) and passing it straight to a
 		// callback parameter does not escape, so it stays valid.

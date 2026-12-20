@@ -1,4 +1,4 @@
-vlib/v/checker/tests/unsafe_required.vv:8:4: warning: method `S1.f` must be called from an `unsafe` block
+vlib/v/checker/tests/unsafe_required.vv:8:4: error: method `S1.f` must be called from an `unsafe` block
     6 | fn test_funcs() {
     7 |     s := S1{}
     8 |     s.f()

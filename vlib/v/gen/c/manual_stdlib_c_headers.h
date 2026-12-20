@@ -421,6 +421,10 @@ V_CRT_LINKAGE int V_CRT_CALL _vsnprintf_s(char *buffer, size_t size, size_t coun
 #ifndef _IONBF
 	#define _IONBF 0x0004
 #endif
+// os.File.set_line_buffered passes BUFSIZ to setvbuf on Windows.
+#ifndef BUFSIZ
+	#define BUFSIZ 512
+#endif
 #else
 #ifndef _IOFBF
 	#define _IOFBF 0

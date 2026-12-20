@@ -101,10 +101,8 @@ pub fn parse_handshake_message(buf []u8) !(HandshakeMessage, int) {
 // compute_finished_verify_data implements RFC 8446 §4.4.4's Finished
 // message computation:
 //
-// ```
-// finished_key = HKDF-Expand-Label(BaseKey, "finished", "", Hash.length)
-// verify_data  = HMAC(finished_key, Transcript-Hash(...))
-// ```
+//	finished_key = HKDF-Expand-Label(BaseKey, "finished", "", Hash.length)
+//	verify_data  = HMAC(finished_key, Transcript-Hash(...))
 //
 // `base_secret` is whichever side's traffic secret applies — the client's
 // Finished uses client_handshake_traffic_secret, the server's uses
@@ -117,6 +115,20 @@ pub fn parse_handshake_message(buf []u8) !(HandshakeMessage, int) {
 pub fn compute_finished_verify_data(base_secret []u8, transcript_hash []u8) ![]u8 {
 	finished_key := derive_secret(base_secret, 'finished', []u8{})!
 	return hmac.new(finished_key, transcript_hash, sha256.sum256, sha256.block_size)
+}
+
+// build_finished constructs a complete Finished handshake message (RFC 8446
+// §4.4.4) from `base_secret`/`transcript_hash`, framed via
+// encode_handshake_message. Side-agnostic like compute_finished_verify_data
+// itself, which this function wraps directly -- the caller picks which
+// traffic secret to sign with (client_handshake_traffic_secret for the
+// client's own Finished, server_handshake_traffic_secret for the server's)
+// and which transcript_hash checkpoint applies; see
+// compute_finished_verify_data's own doc comment for the exact checkpoint
+// each side uses.
+pub fn build_finished(base_secret []u8, transcript_hash []u8) ![]u8 {
+	verify_data := compute_finished_verify_data(base_secret, transcript_hash)!
+	return encode_handshake_message(.finished, verify_data)!
 }
 
 // verify_finished checks a peer-supplied Finished message's verify_data

@@ -333,22 +333,25 @@ fn test_small_string_joins_own_their_buffer() {
 fn test_byte_search_respects_unaligned_string_boundaries() {
 	bytes := []u8{len: 320, init: u8(index)}
 	for start in [0, 1, 3, 7, 15, 31] {
+		mut first_indexes := [256]int{init: -1}
+		mut last_indexes := [256]int{init: -1}
+		// Sizes increase, so only new bytes can change the reference indexes.
+		mut scanned := 0
 		for size in [0, 1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257] {
 			view := unsafe { tos(&bytes[start], size) }
-			mut first_indexes := [256]int{init: -1}
-			mut last_indexes := [256]int{init: -1}
-			for i in 0 .. size {
+			for i in scanned .. size {
 				byte := bytes[start + i]
 				if first_indexes[byte] < 0 {
 					first_indexes[byte] = i
 				}
 				last_indexes[byte] = i
 			}
+			scanned = size
 			for byte in 0 .. 256 {
 				first := first_indexes[byte]
 				last := last_indexes[byte]
-				needle_bytes := [u8(byte)]!
-				needle := unsafe { tos(&needle_bytes[0], 1) }
+				// The first 256 bytes contain each needle at its own index.
+				needle := unsafe { tos(&bytes[byte], 1) }
 				assert view.index_u8(u8(byte)) == first
 				assert view.contains_u8(u8(byte)) == (first >= 0)
 				assert view.index_(needle) == first
@@ -370,23 +373,14 @@ fn byte_search_reference_matches_at(s string, needle string, start int) bool {
 	return true
 }
 
-fn byte_search_reference_index(s string, needle string) int {
-	if needle.len == 0 {
-		return 0
+fn byte_search_reference_after(view string, needle string, offset int, first int, last int) int {
+	from := if offset < 0 { 0 } else { offset }
+	if from >= view.len || from > last { return -1 }
+	if first >= from { return first }
+	for i in from .. last {
+		if byte_search_reference_matches_at(view, needle, i) { return i }
 	}
-	for start := 0; start + needle.len <= s.len; start++ {
-		mut matches := true
-		for i in 0 .. needle.len {
-			if s[start + i] != needle[i] {
-				matches = false
-				break
-			}
-		}
-		if matches {
-			return start
-		}
-	}
-	return -1
+	return last
 }
 
 fn test_short_needle_search_handles_repeated_prefixes_and_nuls() {
@@ -395,31 +389,23 @@ fn test_short_needle_search_handles_repeated_prefixes_and_nuls() {
 		for needle in ['', 'a', 'b', 'c', '\x00', '\x00a', 'a\x00b', 'ab', 'aba', 'ababac', 'aaab',
 			'aaaaaaaaaaaaaaaaab', 'typeof(', '.suffix', 'missing'] {
 			for start in 0 .. text.len + 1 {
+				mut expected := -1
+				mut last := -1
 				for end in start .. text.len + 1 {
 					view := unsafe { tos(text.str + start, end - start) }
-					expected := byte_search_reference_index(view, needle)
+					// Extending the view by one byte adds only one possible match.
+					at := view.len - needle.len
+					if at >= 0 && byte_search_reference_matches_at(view, needle, at) {
+						if expected < 0 { expected = at }
+						last = at
+					}
 					assert view.index_(needle) == expected
 					assert view.contains(needle) == (expected >= 0)
 					assert view.starts_with(needle) == (expected == 0)
-					mut last := -1
-					for offset := view.len - needle.len; offset >= 0; offset-- {
-						if byte_search_reference_matches_at(view, needle, offset) {
-							last = offset
-							break
-						}
-					}
-					assert view.ends_with(needle) == (last >= 0 && last == view.len - needle.len)
+					assert view.ends_with(needle) == (at >= 0 && last == at)
 					assert view.index_last_(needle) == last
 					for offset in [-1, 0, view.len / 2, view.len, view.len + 1]! {
-						from := if offset < 0 { 0 } else { offset }
-						mut after := -1
-						if from < view.len && last >= from {
-							after = if expected >= from {
-								expected
-							} else {
-								from + byte_search_reference_index(view[from..], needle)
-							}
-						}
+						after := byte_search_reference_after(view, needle, offset, expected, last)
 						assert view.index_after_(needle, offset) == after
 						assert (view.index_after(needle, offset) or { -1 }) == after
 					}
@@ -465,23 +451,26 @@ fn test_byte_search_handles_adjacent_borrows_and_repeated_bytes() {
 }
 
 fn test_byte_contains_checks_every_short_match_position() {
-	for size in 1 .. 34 {
-		for start in [0, 1, 3, 7, 15, 31] {
-			for byte in [u8(0), 1, 0x7f, 0x80, 0xfe, 0xff]! {
-				mut bytes := []u8{len: start + size + 32, init: byte ^ 1}
+	for byte in [u8(0), 1, 0x7f, 0x80, 0xfe, 0xff]! {
+		filler := byte ^ 1
+		mut bytes := []u8{len: 31 + 33 + 32, init: filler}
+		for size in 1 .. 34 {
+			for start in [0, 1, 3, 7, 15, 31] {
 				view := unsafe { tos(&bytes[start], size) }
 				assert !view.contains_u8(byte)
 				for position in 0 .. size {
 					bytes[start + position] = byte
 					assert view.contains_u8(byte)
-					bytes[start + position] = byte ^ 1
+					bytes[start + position] = filler
 				}
 				bytes[start + size] = byte
 				assert !view.contains_u8(byte)
 				if start > 0 {
 					bytes[start - 1] = byte
 					assert !view.contains_u8(byte)
+					bytes[start - 1] = filler
 				}
+				bytes[start + size] = filler
 			}
 		}
 	}
@@ -489,12 +478,13 @@ fn test_byte_contains_checks_every_short_match_position() {
 
 fn test_pair_search_respects_every_short_window_and_borrowed_boundary() {
 	for first in [u8(0), 1, 0x7f, 0x80, 0xfe, 0xff]! {
+		filler := first ^ 1
+		mut bytes := []u8{len: 7 + 34 + 2, init: filler}
 		for second in [u8(0), 1, 0x7f, 0x80, 0xfe, 0xff]! {
 			needle_bytes := [first, second]!
 			needle := unsafe { tos(&needle_bytes[0], 2) }
 			for start in 0 .. 8 {
 				for size in 0 .. 35 {
-					mut bytes := []u8{len: start + size + 2, init: first ^ 1}
 					view := unsafe { tos(&bytes[start], size) }
 					// A match starts at first, which differs from the filler.
 					assert view.index_(needle) == -1
@@ -503,13 +493,15 @@ fn test_pair_search_respects_every_short_window_and_borrowed_boundary() {
 						bytes[start + at + 1] = second
 						assert view.index_(needle) == at
 						assert view.contains(needle)
-						bytes[start + at] = first ^ 1
-						bytes[start + at + 1] = first ^ 1
+						bytes[start + at] = filler
+						bytes[start + at + 1] = filler
 					}
 					// A pair straddling the end must not become an in-span match.
 					if size > 0 { bytes[start + size - 1] = first }
 					bytes[start + size] = second
 					assert view.index_(needle) == -1
+					if size > 0 { bytes[start + size - 1] = filler }
+					bytes[start + size] = filler
 				}
 			}
 		}

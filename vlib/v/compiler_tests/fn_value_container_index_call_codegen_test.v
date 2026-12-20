@@ -56,7 +56,7 @@ fn main() {
 		total += r.fns[i](i + 1)
 	}
 	key := "d"
-	total += r.named[key](10)
+	total += unsafe { r.named[key](10) }
 	idx := 0
 	r.void_fns[idx]()
 	println(total)
@@ -85,7 +85,7 @@ fn call_local_container_values() {
 		fns[slot]()
 	}
 	key := "k"
-	m[key]()
+	unsafe { m[key]() }
 }
 ')!
 	out := os.join_path(root, 'v_fn_index_container_calls')
@@ -101,5 +101,5 @@ fn call_local_container_values() {
 	assert !generated.contains('Registry__named'), generated
 	assert generated.contains('array_get(r.fns,'), generated
 	// array_push needs the address of the stored pointer so it can copy the pointer bytes.
-	assert generated.contains('array_push(&fns, &__arr_val_'), generated
+	assert generated.contains('array_push(&fns, &__Av_'), generated
 }

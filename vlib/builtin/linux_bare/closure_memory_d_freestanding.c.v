@@ -1,6 +1,6 @@
 module builtin
 
-$if !native && (amd64 || arm64) {
+$if !native && (amd64 || arm64 || i386) {
 	// These private C bridges let the closure module reuse the bare mapping layer
 	// without making kernel types part of its public interface.
 	@[export: 'v_closure_map'; markused]
@@ -14,6 +14,8 @@ $if !native && (amd64 || arm64) {
 	fn bare_closure_protect(p voidptr, size uint, protection i32) i32 {
 		$if amd64 {
 			return i32(i64(sys_call3(10, u64(p), u64(size), u64(protection))))
+		} $else $if i386 {
+			return i32(i64(sys_call3(125, u64(p), u64(size), u64(protection))))
 		} $else {
 			return i32(i64(sys_call3(226, u64(p), u64(size), u64(protection))))
 		}

@@ -26,7 +26,7 @@ fn test_project_sources_match_the_c_host_backend_family() {
 	}
 	project := load_verification_project([path]) or { panic(err) }
 	mut names := []string{}
-	for source in project.sources {
+	for source in project.inputs() {
 		names << os.file_name(source.file)
 	}
 	assert 'backendfiles.c.v' in names
@@ -49,6 +49,6 @@ fn test_c_backend_selection_applies_to_root_paths() {
 		}
 	}
 	project := load_verification_project([dir]) or { panic(err) }
-	assert project.sources.len == 1
-	assert os.file_name(project.sources[0].file) == 'root.c.v'
+	assert project.inputs().len == 1
+	assert os.file_name(project.inputs()[0].file) == 'root.c.v'
 }

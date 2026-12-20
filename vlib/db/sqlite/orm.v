@@ -152,6 +152,13 @@ pub fn (mut db DB) orm_rollback() ! {
 	db.rollback()!
 }
 
+// orm_in_transaction reports whether a transaction is open on the connection,
+// so the ORM does not start a nested transaction inside one the caller opened.
+@[markused]
+pub fn (db &DB) orm_in_transaction() bool {
+	return db.in_transaction()
+}
+
 // orm_savepoint creates a savepoint for ORM helpers.
 pub fn (mut db DB) orm_savepoint(name string) ! {
 	db.savepoint(name)!

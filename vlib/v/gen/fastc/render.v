@@ -5149,7 +5149,9 @@ fn (g &Parser) render_call_argument_expression(tokens []FastcExpressionToken, ex
 		if operand.len == 1 && operand[0].tok == .name && !operand[0].has_source() {
 			if local := g.locals[operand[0].lit] {
 				if local.is_reference && (tokens.len == 2 || local.is_heap_value) {
-					if expected_type_source_id != 0 && !fastc_is_pointer_type(expected_type_source_id) {
+					// A pointer alias (`type StateRef = &State`) still expects the address.
+					if expected_type_source_id != 0 && !fastc_is_pointer_type(expected_type_source_id)
+						&& !fastc_is_pointer_type(g.underlying_alias_type(expected_type_source_id)) {
 						return g.render_call_argument_expression(operand, expected_type_source_id)
 					}
 					return g.resolved_expression_name(operand[0].lit, .unknown)

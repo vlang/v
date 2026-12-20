@@ -7,7 +7,7 @@ pub:
 
 // address gets the address of a socket
 pub fn (s &Socket) address() !Addr {
-	return addr_from_socket_handle(s.handle)
+	return addr_from_socket_handle(s.handle)!
 }
 
 // set_blocking will change the state of the socket to either blocking,

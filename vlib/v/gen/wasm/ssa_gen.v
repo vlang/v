@@ -975,7 +975,7 @@ fn (g &SSAGen) intrinsic_name(value ssa.Value) ?string {
 	}
 	name := g.function_name(value).trim_string_left('C.')
 	if name in ['write', 'malloc', 'calloc', 'realloc', 'memcmp', 'free', 'memcpy', 'memmove',
-		'memset', 'exit', 'abort'] {
+		'memset', 'exit', 'abort', 'strlen'] {
 		return name
 	}
 	return none
@@ -1301,6 +1301,37 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 			// i32 against an i64 local.
 			if g.wtype(g.m.values[id].typ) == .i64 {
 				g.cur.raw(0xac) // i64.extend_i32_s, as coerce emits
+			}
+			g.result(id)
+		}
+		'strlen' {
+			// strlen(s) as a byte loop: the length up to the first NUL byte.
+			// SSA registers the C declaration with an i64 result on every
+			// target, so the i32 count is widened when the caller wants i64.
+			ptr := g.temp(.i32)
+			count := g.temp(.i32)
+			g.intrinsic_arg(ops[1])!
+			g.cur.local_set(ptr)
+			g.cur.i32_const(0)
+			g.cur.local_set(count)
+			g.cur.block_void()
+			g.cur.loop_void()
+			g.cur.local_get(ptr)
+			g.cur.local_get(count)
+			g.cur.raw(0x6a) // i32.add
+			g.cur.load(0x2d, 0, 0) // i32.load8_u
+			g.cur.raw(0x45) // i32.eqz
+			g.cur.br_if(1)
+			g.cur.local_get(count)
+			g.cur.i32_const(1)
+			g.cur.raw(0x6a)
+			g.cur.local_set(count)
+			g.cur.br(0)
+			g.cur.end()
+			g.cur.end()
+			g.cur.local_get(count)
+			if g.wtype(instr.typ) == .i64 {
+				g.cur.raw(0xad) // i64.extend_i32_u
 			}
 			g.result(id)
 		}

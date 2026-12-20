@@ -9,7 +9,7 @@ import viltrum.driver
 // Viltrum is an HTTP/1.1 framework for V with its own engine: one epoll worker per
 // CPU, and no allocation per request inside the framework.
 
-pub const version = '2.11.1'
+pub const version = '2.15.0'
 
 pub type Ctx = http1.Context
 pub type Handler = fn (mut Ctx)
@@ -226,13 +226,18 @@ pub fn (app &App) publish_event(topic string, name string, data string) {
 }
 
 // server_options replaces the engine options (workers, limits, timeouts, Date, Server).
+// Drivers registered with App.driver stay, under the ids it returned.
 pub fn (mut app App) server_options(opts Options) {
+	mut drivers := app.opts.driver_factories.clone()
+	drivers << opts.driver_factories
 	app.opts = opts
+	app.opts.driver_factories = drivers
 }
 
 // upstream declares a server handlers can fetch from (Ctx.fetch), as
-// `http://host[:port]`, before the app serves. The host is resolved now, once; every
-// worker keeps its own pool of keep-alive connections to it.
+// `http://host[:port]`, before the app serves. The host is resolved now, and again off the
+// event loop after a connection to it failed; every worker keeps its own pool of keep-alive
+// connections to it.
 pub fn (mut app App) upstream(url string, opts UpstreamOptions) !Upstream {
 	app.upstreams << engine.new_upstream(url, opts)!
 	return Upstream{
@@ -242,8 +247,9 @@ pub fn (mut app App) upstream(url string, opts UpstreamOptions) !Upstream {
 
 // postgres declares a database handlers can query (Ctx.db_query), as
 // `postgres://user:password@host[:port]/database`, before the app serves. The host is
-// resolved now, once; every worker keeps its own pool of connections to it, opened
-// when the first query needs one. Declare its queries with prepare.
+// resolved now, and again off the event loop whenever a connection is lost; every
+// worker keeps its own pool of connections to it, opened when the first query needs
+// one. Declare its queries with prepare.
 pub fn (mut app App) postgres(url string, opts PgOptions) !Postgres {
 	app.databases << engine.new_postgres(url, opts)!
 	return Postgres{
@@ -253,8 +259,8 @@ pub fn (mut app App) postgres(url string, opts PgOptions) !Postgres {
 
 // redis declares a Redis server handlers can send commands to (Ctx.redis), as
 // `redis://[[user]:password@]host[:port][/db]`, before the app serves. As with
-// postgres, the host is resolved now and every worker keeps its own pool of
-// connections, opened when the first command needs one.
+// postgres, the host is resolved now (and again when a connection is lost) and every
+// worker keeps its own pool of connections, opened when the first command needs one.
 pub fn (mut app App) redis(url string, opts RedisOptions) !Redis {
 	app.databases << engine.new_redis(url, opts)!
 	return Redis{

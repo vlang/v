@@ -940,7 +940,7 @@ fn source_uses_pseudo(source string, names []string) bool {
 		}
 		if source[pos] == `$` {
 			mut matched_path_call := false
-			for fn_name in ['embed_file', 'tmpl', 'res'] {
+			for fn_name in ['embed_file', 'embed_dir', 'embed_files', 'tmpl', 'res'] {
 				name_start := pos + 1
 				name_end := name_start + fn_name.len
 				if name_end > source.len || source[name_start..name_end] != fn_name
@@ -2922,7 +2922,15 @@ fn object_entry_stamp(dir string, salt string, source_hash string, dependency_in
 	mut paths := dependency_inputs.keys()
 	paths.sort()
 	for path in paths {
-		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${file_metadata_signature_from_before_build(path)}')
+		// A directory of an embedded tree records no metadata, so every check lists its
+		// entries again: adding an entry need not change the size of a directory (ext4
+		// allocates them in blocks), and within one timestamp tick its times stay the same.
+		metadata := if os.is_dir(path) {
+			''
+		} else {
+			file_metadata_signature_from_before_build(path)
+		}
+		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${metadata}')
 	}
 	return out.str()
 }
@@ -2981,7 +2989,7 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 		// run even when it appears in many transitive object stamps.
 		signature_key := '\x00${dependency.path}'
 		current_signature := dependency_metadata[signature_key] or {
-			signature := file_signature(dependency.path.clone())
+			signature := dependency_signature(dependency.path.clone())
 			dependency_metadata[signature_key] = signature
 			signature
 		}
@@ -7157,6 +7165,16 @@ struct CachedSourcePathEdit {
 	replacement string
 }
 
+// CachedEmbedArgument is the first argument of one `$embed_*` call in a source
+// file, with the offsets of the argument text (inside the quotes) and its end.
+struct CachedEmbedArgument {
+	start int
+	end   int
+	value string
+}
+
+const cached_embed_call_names = ['embed_file', 'embed_dir', 'embed_files']
+
 // node_calls_panic reports whether the declaration `id` calls `panic`. It matches
 // the callee by name, because the bodies of generic functions stay unresolved; a
 // function of that name of the module's own only costs a needless directive.
@@ -7325,12 +7343,21 @@ fn cached_embedded_source_paths(source string, vroot string, source_file string,
 			i++
 			continue
 		}
-		if c == `$` && i + 1 < source.len && source[i + 1..].starts_with('embed_file') {
-			if edit := cached_embed_file_path_edit(source, i, vroot, source_file) {
-				out.write_string(source[last..edit.start])
-				out.write_string(edit.replacement)
-				last = edit.end
-				i = edit.end
+		if c == `$` && i + 1 < source.len {
+			mut edit := ?CachedSourcePathEdit(none)
+			for call_name in cached_embed_call_names {
+				if source[i + 1..].starts_with(call_name) {
+					edit = cached_embed_call_path_edit(source, i, call_name, vroot, source_file)
+					if edit != none {
+						break
+					}
+				}
+			}
+			if found := edit {
+				out.write_string(source[last..found.start])
+				out.write_string(found.replacement)
+				last = found.end
+				i = found.end
 				continue
 			}
 		}
@@ -7401,8 +7428,10 @@ fn cached_source_pseudo_edit(source string, start int, source_file string, line_
 	}
 }
 
-fn cached_embed_file_path_edit(source string, start int, vroot string, source_file string) ?CachedSourcePathEdit {
-	mut pos := start + 1 + 'embed_file'.len
+// cached_embed_argument reads the first argument of `$call_name(...)` at
+// `start`, when it is a string literal or `@FILE`.
+fn cached_embed_argument(source string, start int, call_name string) ?CachedEmbedArgument {
+	mut pos := start + 1 + call_name.len
 	if pos > source.len || (pos < source.len && (source[pos].is_alnum() || source[pos] == `_`)) {
 		return none
 	}
@@ -7422,11 +7451,10 @@ fn cached_embed_file_path_edit(source string, start int, vroot string, source_fi
 		if end < source.len && (source[end].is_alnum() || source[end] == `_`) {
 			return none
 		}
-		path := os.real_path(source_file)
-		return CachedSourcePathEdit{
-			start:       argument_start
-			end:         end
-			replacement: "'${escape_v_string(path)}'"
+		return CachedEmbedArgument{
+			start: argument_start
+			value: '@FILE'
+			end:   end
 		}
 	}
 	mut is_raw := false
@@ -7458,36 +7486,172 @@ fn cached_embed_file_path_edit(source string, start int, vroot string, source_fi
 	}
 	raw_path := source[content_start..content_end]
 	path_value := if is_raw { raw_path } else { cached_unescape_v_string(raw_path) }
-	path := cached_resolve_embedded_source_path(path_value, vroot, source_file) or { return none }
-	return CachedSourcePathEdit{
-		start:       argument_start
-		end:         content_end + 1
-		replacement: "'${escape_v_string(path)}'"
+	return CachedEmbedArgument{
+		start: argument_start
+		value: path_value
+		end:   content_end + 1
 	}
 }
 
-// embedded_source_paths lists the resolved `$embed_file` paths in one source
-// file. Callers use it to keep resources that cached declaration bodies omit in
-// the whole-program cache identity.
+// cached_embed_call_path_edit rewrites the path argument of a cached `$embed_*`
+// call to an absolute one, so that a declaration header re-parsed from the cache
+// directory still names the files of the module it came from.
+fn cached_embed_call_path_edit(source string, start int, call_name string, vroot string, source_file string) ?CachedSourcePathEdit {
+	argument := cached_embed_argument(source, start, call_name) or { return none }
+	if argument.value == '@FILE' {
+		if call_name != 'embed_file' {
+			return none
+		}
+		return CachedSourcePathEdit{
+			start:       argument.start
+			end:         argument.end
+			replacement: "'${escape_v_string(os.real_path(source_file))}'"
+		}
+	}
+	if call_name == 'embed_file' {
+		resolved := cached_resolve_embedded_source_path(argument.value, vroot, source_file) or {
+			return none
+		}
+		return CachedSourcePathEdit{
+			start:       argument.start
+			end:         argument.end
+			replacement: "'${escape_v_string(resolved)}'"
+		}
+	}
+	prefix := util.embed_pattern_prefix(argument.value)
+	mut resolved_prefix := if prefix.len == 0 {
+		os.real_path(os.dir(source_file))
+	} else {
+		cached_embedded_source_abs(prefix, vroot, source_file)
+	}
+	if !os.exists(resolved_prefix) {
+		return none
+	}
+	resolved_prefix = os.real_path(resolved_prefix)
+	rest := if prefix.len == 0 { argument.value } else { argument.value[prefix.len..] }
+	separator := if prefix.len == 0 { '/' } else { '' }
+	new_value := resolved_prefix + separator + rest
+	return CachedSourcePathEdit{
+		start:       argument.start
+		end:         argument.end
+		replacement: "'${escape_v_string(new_value)}'"
+	}
+}
+
+// add_embedded_file adds an existing file, by its real path, once.
+fn add_embedded_file(mut paths []string, mut seen map[string]bool, file string) {
+	if !os.is_file(file) {
+		return
+	}
+	real := os.real_path(file)
+	if real !in seen {
+		seen[real] = true
+		paths << real
+	}
+}
+
+// add_embedded_tree adds every regular file below root, without following links.
+fn add_embedded_tree(mut paths []string, mut seen map[string]bool, root string) {
+	for file in util.embed_walk(root, true).files {
+		add_embedded_file(mut paths, mut seen, file)
+	}
+}
+
+// embedded_source_paths lists the resolved `$embed_file`, `$embed_dir` and
+// `$embed_files` inputs in one source file. Embedded directories are expanded
+// to their current files, so a file added to one changes the set too. Callers
+// use it to keep resources that cached declaration bodies omit in the
+// whole-program cache identity.
 pub fn embedded_source_paths(source_file string, vroot string) []string {
 	source := os.read_file(source_file) or { return [] }
 	mut paths := []string{}
-	mut search_from := 0
-	for {
-		marker := source.index_after('$embed_file', search_from) or { break }
-		search_from = marker + '$embed_file'.len
-		edit := cached_embed_file_path_edit(source, marker, vroot, source_file) or { continue }
-		if edit.replacement.len < 3 {
-			continue
+	mut seen := map[string]bool{}
+	for call_name in cached_embed_call_names {
+		mut search_from := 0
+		for {
+			marker := source.index_after('$' + call_name, search_from) or { break }
+			search_from = marker + 1 + call_name.len
+			argument := cached_embed_argument(source, marker, call_name) or { continue }
+			search_from = argument.end
+			if argument.value == '@FILE' {
+				if call_name == 'embed_file' {
+					add_embedded_file(mut paths, mut seen, os.real_path(source_file))
+				}
+				continue
+			}
+			if call_name == 'embed_file' {
+				if resolved := cached_resolve_embedded_source_path(argument.value, vroot, source_file) {
+					add_embedded_file(mut paths, mut seen, resolved)
+				}
+				continue
+			}
+			prefix := util.embed_pattern_prefix(argument.value)
+			root := if prefix.len == 0 {
+				os.real_path(os.dir(source_file))
+			} else {
+				cached_embedded_source_abs(prefix, vroot, source_file)
+			}
+			add_embedded_tree(mut paths, mut seen, root)
 		}
-		escaped_path := edit.replacement[1..edit.replacement.len - 1]
-		path := cached_unescape_v_string(escaped_path)
-		if os.is_file(path) && path !in paths {
-			paths << path
-		}
-		search_from = edit.end
 	}
 	return paths
+}
+
+// add_embedded_dirs adds root and every directory below it, without following links.
+fn add_embedded_dirs(mut dirs []string, mut seen map[string]bool, root string) {
+	for dir in util.embed_walk(root, true).dirs {
+		real := os.real_path(dir)
+		if real !in seen {
+			seen[real] = true
+			dirs << real
+		}
+	}
+}
+
+// embedded_dir_signature signs the entry names of one directory of an embedded
+// tree. Adding, removing or renaming an entry changes it; the files themselves are
+// signed separately, and so is every directory below it.
+pub fn embedded_dir_signature(dir string) string {
+	mut names := os.ls(dir) or { return '' }
+	names.sort()
+	return hash_text('embedded-dir\n' + names.join('\n'))
+}
+
+// dependency_signature is file_signature for a stamp dependency, which can also be
+// a directory of an embedded tree.
+fn dependency_signature(path string) string {
+	if os.is_dir(path) {
+		return embedded_dir_signature(path)
+	}
+	return file_signature(path)
+}
+
+// embedded_source_dir_paths lists every directory below an `$embed_dir` or
+// `$embed_files` root named in one source file. A directory's metadata changes
+// when an entry is added to it, so a file added anywhere in an embedded tree
+// changes at least one signed input even when a cached AST still has the old
+// file list.
+pub fn embedded_source_dir_paths(source_file string, vroot string) []string {
+	source := os.read_file(source_file) or { return [] }
+	mut dirs := []string{}
+	mut seen := map[string]bool{}
+	for call_name in ['embed_dir', 'embed_files'] {
+		mut search_from := 0
+		for {
+			marker := source.index_after('$' + call_name, search_from) or { break }
+			search_from = marker + 1 + call_name.len
+			argument := cached_embed_argument(source, marker, call_name) or { continue }
+			search_from = argument.end
+			prefix := util.embed_pattern_prefix(argument.value)
+			root := if prefix.len == 0 {
+				os.real_path(os.dir(source_file))
+			} else {
+				cached_embedded_source_abs(prefix, vroot, source_file)
+			}
+			add_embedded_dirs(mut dirs, mut seen, root)
+		}
+	}
+	return dirs
 }
 
 fn cached_unescape_v_string(value string) string {
@@ -7589,10 +7753,9 @@ fn cached_v_string_hex_digit(c u8) ?u32 {
 	return none
 }
 
-fn cached_resolve_embedded_source_path(path string, vroot string, source_file string) ?string {
-	if path.len == 0 || source_file.len == 0 {
-		return none
-	}
+// cached_embedded_source_abs resolves the compile time parts of an embed path
+// against the source file, without requiring it to exist.
+fn cached_embedded_source_abs(path string, vroot string, source_file string) string {
 	mut resolved := path
 	if resolved.starts_with('@VEXEROOT') && vroot.len > 0 {
 		resolved = vroot + resolved['@VEXEROOT'.len..]
@@ -7606,6 +7769,14 @@ fn cached_resolve_embedded_source_path(path string, vroot string, source_file st
 	if !os.is_abs_path(resolved) {
 		resolved = os.join_path_single(os.dir(source_file), resolved)
 	}
+	return resolved
+}
+
+fn cached_resolve_embedded_source_path(path string, vroot string, source_file string) ?string {
+	if path.len == 0 || source_file.len == 0 {
+		return none
+	}
+	resolved := cached_embedded_source_abs(path, vroot, source_file)
 	if !os.exists(resolved) {
 		return none
 	}

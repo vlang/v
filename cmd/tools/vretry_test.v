@@ -1,5 +1,6 @@
 import os
 import log
+import v.cmdexec
 
 const vexe = @VEXE
 const vroot = os.dir(vexe)
@@ -14,6 +15,11 @@ fn testsuite_begin() {
 		args := os.args[2..]
 		println(args)
 		exit(if args == failing_args { 1 } else { 0 })
+	}
+	// Keep all launcher invocations on the same unoptimized tool build.
+	flags := os.getenv('VFLAGS')
+	if '-no-prod-options' !in flags.fields() {
+		os.setenv('VFLAGS', (flags + ' -no-prod-options').trim_space(), true)
 	}
 }
 
@@ -140,6 +146,29 @@ fn test_retry_keeps_a_quoted_argument_whole() {
 	assert res.output.trim_space().ends_with('one two'), res.output
 }
 
+// Resolve the launcher build for the direct invocation, including a cold cache.
+fn cached_retry_binary() ?string {
+	if os.getenv('VTOOLS_NO_CACHE').trim_space().to_lower() in ['1', 'true', 'yes', 'on'] {
+		return none
+	}
+	res := cmdexec.run_in_merged_with_env(vexe, ['retry', '--help'], vroot, {
+		'VTOOLS_CACHE_VERBOSE': '1'
+	})
+	assert res.exit_code == 0, res.output
+	for line in res.output.split_into_lines() {
+		for prefix in ['> reusing the cached `vretry` at `',
+			'> recompiling `vretry`, because there is no cached binary at `'] {
+			if line.starts_with(prefix) && line.ends_with('`') && line.len > prefix.len + 1 {
+				path := line[prefix.len..line.len - 1]
+				if os.is_executable(path) {
+					return path
+				}
+			}
+		}
+	}
+	return none
+}
+
 // Direct and launcher runs both pass the first user argument to the parser.
 // Cover a first flag, the vector separator, and a real command named retry.
 fn test_retry_binary_run_directly_keeps_its_first_argument() {
@@ -154,9 +183,13 @@ fn test_retry_binary_run_directly_keeps_its_first_argument() {
 	$if windows {
 		binary += '.exe'
 	}
-	build := os.exec([vexe, '-cc', @CCOMPILER, '-o', binary,
-		os.join_path(vroot, 'cmd', 'tools', 'vretry.v')])
-	assert build.exit_code == 0, build.output
+	if cached := cached_retry_binary() {
+		os.cp(cached, binary)!
+	} else {
+		build := os.exec([vexe, '-cc', @CCOMPILER, '-o', binary,
+			os.join_path(vroot, 'cmd', 'tools', 'vretry.v')])
+		assert build.exit_code == 0, build.output
+	}
 
 	first_flag := os.exec([binary, '-r', '1', '--', vexe, 'version'])
 	dump_on_ci(first_flag)

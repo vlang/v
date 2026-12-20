@@ -586,7 +586,10 @@ fn (mut ft FT) draw_run(x f32, y f32, text_ string) {
 			pen_y := baseline + g.y
 			sub_x := i32(math.floor((pen_x - math.floor(pen_x)) * 4))
 			sub_y := i32(math.floor((pen_y - math.floor(pen_y)) * 4))
-			key := shape.new_cache_key(u64(ft.current), g.gid, em, sub_x, sub_y).str()
+			// The key names the font that provides the glyph, not the font selected
+			// for the run: a fallback glyph's index is only meaningful within the
+			// font it came from, so two fonts can share an index for different ink.
+			key := shape.new_cache_key(u64(voidptr(gf)), g.gid, em, sub_x, sub_y).str()
 			mut entry := AtlasGlyph{}
 			if key in ft.rt.glyphs {
 				entry = ft.rt.glyphs[key]

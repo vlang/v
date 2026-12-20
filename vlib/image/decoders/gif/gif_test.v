@@ -122,9 +122,9 @@ fn gif_base(width int, height int) []u8 {
 	mut d := [u8(0x47), u8(0x49), u8(0x46), u8(0x38), u8(0x39), u8(0x61)]
 	d << le16(width)
 	d << le16(height)
-	d << [u8(0x80)] // GCT present, size 0 -> 2 entries
-	d << [u8(0)] // bg index
-	d << [u8(0)] // aspect
+	d << u8(0x80) // GCT present, size 0 -> 2 entries
+	d << u8(0) // bg index
+	d << u8(0) // aspect
 	d << [u8(0), u8(0), u8(0), u8(0), u8(0), u8(0)] // 2-entry GCT
 	return d
 }
@@ -137,8 +137,8 @@ fn image_desc_1x1(min_code_size int, lzw []u8) []u8 {
 	d << le16(0) // top
 	d << le16(1) // width
 	d << le16(1) // height
-	d << [u8(0x00)] // no LCT, no interlace
-	d << [u8(min_code_size)]
+	d << u8(0x00) // no LCT, no interlace
+	d << u8(min_code_size)
 	d << lzw
 	return d
 }
@@ -160,27 +160,27 @@ fn test_malformed_truncated_header() ! {
 
 fn test_malformed_no_image() ! {
 	mut d := gif_base(2, 2)
-	d << [u8(0x3b)] // trailer, no image descriptor
+	d << u8(0x3b) // trailer, no image descriptor
 	expect_fail('no_image', d)!
 }
 
 fn test_malformed_unknown_introducer() ! {
 	mut d := gif_base(2, 2)
-	d << [u8(0x12)] // unknown block introducer
+	d << u8(0x12) // unknown block introducer
 	expect_fail('unknown_introducer', d)!
 }
 
 fn test_malformed_bad_min_code_size() ! {
 	mut d := gif_base(1, 1)
 	d << image_desc_1x1(1, [u8(0x00)]) // min code size 1 is invalid
-	d << [u8(0x3b)]
+	d << u8(0x3b)
 	expect_fail('bad_min_code_size', d)!
 }
 
 fn test_malformed_lzw_truncated() ! {
 	mut d := gif_base(1, 1)
 	d << image_desc_1x1(2, [u8(0x00)]) // empty LZW payload -> EOF
-	d << [u8(0x3b)]
+	d << u8(0x3b)
 	expect_fail('lzw_truncated', d)!
 }
 
@@ -189,6 +189,6 @@ fn test_malformed_palette_index_out_of_range() ! {
 	// beyond the 2-entry global color table.
 	mut d := gif_base(1, 1)
 	d << image_desc_1x1(2, [u8(0x01), u8(0x2b), u8(0x00)])
-	d << [u8(0x3b)]
+	d << u8(0x3b)
 	expect_fail('palette_index_out_of_range', d)!
 }

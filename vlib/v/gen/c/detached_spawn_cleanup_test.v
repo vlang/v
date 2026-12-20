@@ -439,7 +439,7 @@ fn change_first(mut value &[2]Node) { unsafe { (*value)[0] = Node(11) } }
 fn replace(mut value &[2]Node, other &[2]Node) { value = other }
 type SlotCallback = fn (&&[2]Node) &&[2]Node
 struct SlotHolder { slot &&[2]Node
- callback SlotCallback }
+ callback SlotCallback @[required] }
 fn identity_slot(value &&[2]Node) &&[2]Node { return value }
 fn store_slot(value &&[2]Node, other &[2]Node) { unsafe { *value = other } }
 fn rebind(mut value Node, other &[2]Node) {
