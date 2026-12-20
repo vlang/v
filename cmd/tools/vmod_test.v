@@ -74,10 +74,11 @@ fn prepare_fixture() ! {
 	os.rmdir_all(tfolder) or {}
 	os.mkdir_all(tfolder)!
 	// `app` imports `lib`, which imports `deeper`, so the chain is three deep.
-	// `lib` also uses the `as` and `{ }` import forms.
+	// Keep both import forms local so graph walks don't traverse the standard library.
 	write_file(os.join_path(tfolder, 'app', 'v.mod'), "Module {\n\tname: 'app'\n}\n")!
 	write_file(os.join_path(tfolder, 'app', 'main.v'), 'module main\n\nimport lib\n\nfn main() {\n\tprintln(lib.hello())\n}\n')!
-	write_module('lib', 'module lib\n\nimport deeper as d\nimport os { getwd }\n\npub fn hello() string {\n\t_ := getwd()\n\treturn d.value()\n}\n')!
+	write_module('lib', 'module lib\n\nimport deeper as d\nimport helper { wrap }\n\npub fn hello() string {\n\treturn wrap(d.value())\n}\n')!
+	write_module('helper', 'module helper\n\npub fn wrap(s string) string { return s }\n')!
 	write_module('deeper', "module deeper\n\npub fn value() string {\n\treturn 'deep'\n}\n")!
 	write_module('orphan', 'module orphan\n\npub fn unused() int {\n\treturn 1\n}\n')!
 	os.chdir(os.join_path(tfolder, 'app'))!
@@ -152,6 +153,7 @@ fn test_v_mod_graph_prints_the_dependency_graph() {
 	assert lines[0] == 'app', res.output
 	assert lines.contains('lib'), res.output
 	assert lines.contains('  deeper'), res.output
+	assert lines.contains('  helper'), res.output
 	// Nested dependencies follow their parent and are indented.
 	lib_idx := lines.index('lib')
 	deeper_idx := lines.index('  deeper')
