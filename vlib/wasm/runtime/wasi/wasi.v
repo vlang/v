@@ -94,15 +94,35 @@ fn random_get(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
 	return [runtime.Value.i32(0)]
 }
 
-fn empty_sizes(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
-	put_u32(mut vm, u32(args[0].bits), 0)!
-	put_u32(mut vm, u32(args[1].bits), 0)!
+fn environ_sizes_get(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
+	envs := os.environ()
+	mut size := u64(0)
+	for name, value in envs {
+		size += u64(name.len) + 1 + u64(value.len) + 1
+	}
+	if size > 0xffffffff {
+		return error('WASI environment too large')
+	}
+	put_u32(mut vm, u32(args[0].bits), u32(envs.len))!
+	put_u32(mut vm, u32(args[1].bits), u32(size))!
 	return [runtime.Value.i32(0)]
 }
 
-fn empty_get(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
-	_ = vm
-	_ = args
+fn environ_get(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
+	envs := os.environ()
+	mut pointers := u64(u32(args[0].bits))
+	mut address := u64(u32(args[1].bits))
+	for name, value in envs {
+		entry := '${name}=${value}'
+		if pointers + 4 > 0x100000000 || address + u64(entry.len) + 1 > 0x100000000 {
+			return error('WASI environment out of bounds')
+		}
+		put_u32(mut vm, u32(pointers), u32(address))!
+		vm.write_memory(u32(address), entry.bytes())!
+		vm.write_memory(u32(address + u64(entry.len)), [u8(0)])!
+		pointers += 4
+		address += u64(entry.len) + 1
+	}
 	return [runtime.Value.i32(0)]
 }
 
@@ -115,7 +135,7 @@ fn host(name string, parameters []runtime.ValueType, results []runtime.ValueType
 	}
 }
 
-// imports supplies stdio, process exit, arguments, and an empty environment.
+// imports supplies stdio, process exit, arguments, and the process environment.
 // No filesystem or network access is provided. Include argv[0] in args.
 pub fn imports(args []string) []runtime.HostFunction {
 	guest_args := args.clone()
@@ -124,8 +144,8 @@ pub fn imports(args []string) []runtime.HostFunction {
 		host('fd_read', [.i32, .i32, .i32, .i32], [.i32], fd_read),
 		host('proc_exit', [.i32], [], proc_exit),
 		host('random_get', [.i32, .i32], [.i32], random_get),
-		host('environ_sizes_get', [.i32, .i32], [.i32], empty_sizes),
-		host('environ_get', [.i32, .i32], [.i32], empty_get),
+		host('environ_sizes_get', [.i32, .i32], [.i32], environ_sizes_get),
+		host('environ_get', [.i32, .i32], [.i32], environ_get),
 		host('args_sizes_get', [.i32, .i32], [.i32], fn [guest_args] (mut vm runtime.Instance, values []runtime.Value) ![]runtime.Value {
 			mut size := u64(0)
 			for arg in guest_args { size += u64(arg.len) + 1 }

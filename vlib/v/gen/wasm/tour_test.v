@@ -303,6 +303,32 @@ const wasi = {
 			}
 			return 0;
 		},
+		// Serves a fixed environment, so the guest reads exactly these entries.
+		environ_sizes_get(countPtr, sizePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const env = ['FOO=bar', 'BAZ=qux'];
+			let size = 0;
+			for (const e of env) size += e.length + 1;
+			dv.setUint32(countPtr, env.length, true);
+			dv.setUint32(sizePtr, size, true);
+			return 0;
+		},
+		environ_get(envvPtr, bufPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const bytes = new Uint8Array(memory.buffer);
+			const env = ['FOO=bar', 'BAZ=qux'];
+			let addr = bufPtr;
+			for (let i = 0; i < env.length; i++) {
+				dv.setUint32(envvPtr + i * 4, addr, true);
+				for (let j = 0; j < env[i].length; j++) {
+					bytes[addr++] = env[i].charCodeAt(j);
+				}
+				bytes[addr++] = 0;
+			}
+			return 0;
+		},
 	},
 };
 let instance = null;
@@ -540,6 +566,16 @@ fn test_tour_os_args_reads_through_wasi_args_get() {
 	assert out.split_into_lines() == ['args 3', '0=guest', '1=alpha', '2=beta'], out
 }
 
+// os.environ and os.getenv read through WASI environ_sizes_get/environ_get. The
+// host serves a fixed environment, so the assertion is on the exact entries.
+fn test_tour_os_environ_reads_through_wasi_environ_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('envget', module, 'envget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['env FOO=bar', 'env NOPE=[]', 'env count=2'], out
+}
+
 fn test_tour_fixed_float_is_refused_not_misanswered() {
 	source := 'fn main() {\n\tf := 1.5\n\tprintln("\${f:.2f}")\n}\n'
 	tour_compile('fixed_float', source) or {
@@ -652,6 +688,16 @@ fn argsget() {
 	for i, a in os.args {
 		println("\${i}=\${a}")
 	}
+}
+
+@[export: "envget"]
+fn envget() {
+	foo := os.getenv("FOO")
+	println("env FOO=\${foo}")
+	missing := os.getenv("NOPE")
+	println("env NOPE=[\${missing}]")
+	envs := os.environ()
+	println("env count=\${envs.len}")
 }
 
 fn main() {}

@@ -7,7 +7,7 @@ import wasm.runtime
 fn test_wasi_arguments_environment_and_exit() ! {
 	mut m := wasm.Module{}
 	m.assign_memory('memory', true, 1, 1)
-	for name in ['args_sizes_get', 'args_get', 'environ_sizes_get'] {
+	for name in ['args_sizes_get', 'args_get', 'environ_sizes_get', 'environ_get'] {
 		m.new_function_import('wasi_snapshot_preview1', name, [.i32_t, .i32_t], [.i32_t])
 	}
 	m.new_function_import('wasi_snapshot_preview1', 'proc_exit', [.i32_t], [])
@@ -24,6 +24,10 @@ fn test_wasi_arguments_environment_and_exit() ! {
 	f.i32_const(28)
 	f.call_import('wasi_snapshot_preview1', 'environ_sizes_get')
 	f.drop()
+	f.i32_const(1024)
+	f.i32_const(4096)
+	f.call_import('wasi_snapshot_preview1', 'environ_get')
+	f.drop()
 	m.commit(f, true)
 	mut exit_fn := m.new_function('exit', [.i32_t], [])
 	exit_fn.local_get(0)
@@ -37,9 +41,35 @@ fn test_wasi_arguments_environment_and_exit() ! {
 	assert get_u32(meta, 4) == 23
 	assert get_u32(meta, 8) == 64
 	assert get_u32(meta, 12) == 75
-	assert get_u32(meta, 24) == 0
-	assert get_u32(meta, 28) == 0
 	assert vm.read_memory(64, 23)!.bytestr() == 'guest.wasm\x00hello world\x00'
+	// The host serves this process's environment, so the expected values are
+	// derived from os.environ rather than hardcoded.
+	envs := os.environ()
+	mut want_size := 0
+	for name, value in envs {
+		want_size += name.len + 1 + value.len + 1
+	}
+	env_count := int(get_u32(meta, 24))
+	assert env_count == envs.len
+	assert int(get_u32(meta, 28)) == want_size
+	raw_pointers := vm.read_memory(1024, u32(env_count * 4))!
+	raw_env := vm.read_memory(4096, u32(want_size))!
+	mut want := []string{}
+	for name, value in envs {
+		want << '${name}=${value}'
+	}
+	want.sort()
+	mut got := []string{}
+	for i in 0 .. env_count {
+		offset := int(get_u32(raw_pointers, i * 4)) - 4096
+		mut end := offset
+		for end < raw_env.len && raw_env[end] != 0 {
+			end++
+		}
+		got << raw_env[offset..end].bytestr()
+	}
+	got.sort()
+	assert got == want
 	mut exited := false
 	vm.call('exit', [runtime.Value.i32(7)]) or {
 		assert err is Exit
