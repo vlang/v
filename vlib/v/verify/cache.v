@@ -18,11 +18,6 @@ struct ProofCache {
 	context   string
 }
 
-fn prepare_proof_cache(executable string, query string, config SolverConfig) !ProofCache {
-	mut solver := Solver{ executable: executable, config: config }
-	return solver.proof_cache(query)
-}
-
 fn (mut solver Solver) proof_cache(query string) !ProofCache {
 	config := solver.config
 	if solver.cache_directory == '' {

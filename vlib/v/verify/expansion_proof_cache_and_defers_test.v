@@ -365,6 +365,11 @@ fn test_proof_cache_leaves_a_directory_at_the_record_path() ! {
 	assert os.ls(directory)!.len == 2
 }
 
+fn prepare_proof_cache(executable string, query string, config SolverConfig) !ProofCache {
+	mut solver := Solver{ executable: executable, config: config }
+	return solver.proof_cache(query)
+}
+
 fn cache_test_solver(directory string) !string {
 	executable := os.join_path(directory, 'solver ; literal')
 	os.write_file(executable, r'#!/bin/sh

@@ -1180,10 +1180,10 @@ fn (mut g Generator) call_effects(node &flat.Node, argument_ids []flat.NodeId, m
 // that can call code, such as `a.name() < b.name()` or an `<` overload of the
 // elements, runs like an abstract call.
 fn (mut g Generator) array_order_method(node &flat.Node, receiver &flat.Node, value Value, method string, mut state State) !Value {
-	arguments := g.a.children_of(node)[1..]
+	argument_ids := g.a.children_of(node)[1..]
 	// A comparator must be a named function: a closure can capture and write
 	// locals, and a call could build one with effects.
-	for argument in arguments {
+	for argument in argument_ids {
 		if g.contains_closure(argument) || (method.ends_with('with_compare')
 			&& g.a.node(argument).kind != .ident) {
 			return g.failure(node, 'sorting with a closure or computed comparator is unsupported')
@@ -1192,7 +1192,7 @@ fn (mut g Generator) array_order_method(node &flat.Node, receiver &flat.Node, va
 			return g.failure(node, 'sorting with a comparator variable is unsupported')
 		}
 	}
-	if arguments.any(g.contains_call(it)) || value.element_type == .opaque
+	if argument_ids.any(g.contains_call(it)) || value.element_type == .opaque
 		|| method.ends_with('with_compare') {
 		g.unseen_effect(node, value.element_type == .opaque || method.ends_with('with_compare'), mut
 			state)!
