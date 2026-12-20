@@ -215,7 +215,7 @@ fn test_match_len() {
 	mut other := base.clone()
 	for diff in 4 .. 41 {
 		other[diff] ^= 0x5a
-		for lim in [diff, diff + 1, 40, 41, 64] {
+		for lim in [diff, diff + 1, 40, 41, 64]! {
 			mut want := 4
 			for want < lim && base[want] == other[want] {
 				want++
@@ -235,11 +235,11 @@ fn test_round_trips_edge_shapes() {
 	mut d := new_deflater()
 	round_trip(mut d, []u8{}, 'empty')
 	round_trip(mut d, [u8(7)], 'one byte')
-	run := []u8{len: longest_test_run, init: `a`}
+	run := request_bytes('a'.repeat(longest_test_run))
 	for n in test_deflate_lengths {
 		round_trip(mut d, run[..n], 'run ${n}')
 	}
-	round_trip(mut d, 'abcabcabcabcabcabcabcabcabcabcabcabcabcabcabc'.bytes(), 'period 3')
+	round_trip(mut d, request_bytes('abcabcabcabcabcabcabcabcabcabcabcabcabcabcabc'), 'period 3')
 	round_trip(mut d, request_bytes('{"a":1}'.repeat(5000)), 'json repeat')
 }
 
@@ -365,16 +365,16 @@ fn gz_run(raw string, h Handler) !Ctx {
 fn test_gzip_round_trips() {
 	mut d := new_deflater()
 	for src in ['', 'hello', '{"a":1}'.repeat(5000)] {
-		packed := d.gzip(src.bytes())!
+		packed := d.gzip(request_bytes(src))!
 		back := vgzip.decompress(packed)!
 		assert str_view(back, 0, back.len) == src
 	}
 }
 
 fn test_accepts_gzip() {
-	yes := ['gzip', 'gzip, br', 'br;q=1, gzip;q=0.8', 'GZIP', '*', 'identity, *;q=0.5', 'gzip;q=1.0']
+	yes := ['gzip', 'gzip, br', 'br;q=1, gzip;q=0.8', 'GZIP', '*', 'identity, *;q=0.5', 'gzip;q=1.0']!
 	no := ['', 'br', 'gzip;q=0', 'gzip; q=0.000, *', '*;q=0.5, gzip;q=0', '*;q=0', 'gzipx', 'x-gzip',
-		'gzip;q=0\t, br']
+		'gzip;q=0\t, br']!
 	for v in yes {
 		assert accepts_gzip(v), v
 	}
@@ -471,7 +471,7 @@ fn test_put_spare_full_and_slice() {
 }
 
 fn test_views_share_memory() {
-	buf := 'GET /abc HTTP/1.1'.bytes()
+	buf := request_bytes('GET /abc HTTP/1.1')
 	v := view(buf, 4, 4)
 	assert str_view(v, 0, v.len) == '/abc'
 	assert unsafe { &u8(v.data) } == unsafe { &u8(buf.data) + 4 }
@@ -580,6 +580,8 @@ fn test_form_needs_a_form_content_type() {
 	assert !it.malformed()
 }
 
+const multipart_names = ['title', 'doc', 'empty', 'n']
+
 fn test_multipart_parts() {
 	mut c := post('multipart/form-data; boundary=XyZ', mp_body)!
 	assert c.form_value('title')? == 'Hello, world'
@@ -598,13 +600,13 @@ fn test_multipart_parts() {
 	if _ := e.safe_filename() {
 		assert false
 	}
-	mut names := []string{}
+	mut names := []string{cap: multipart_names.len}
 	mut it := c.form_parts()
 	for {
 		p := it.next() or { break }
 		names << p.name
 	}
-	assert names == ['title', 'doc', 'empty', 'n']
+	assert names == multipart_names
 	assert !it.malformed()
 }
 
@@ -1091,7 +1093,7 @@ fn test_decode_chunked() {
 	assert f.chunked
 	mut out := []u8{cap: raw.len - f.head_end}
 	decode_chunked(raw, f.head_end, mut out)
-	assert out.bytestr() == 'Wikipedia in\r\n\r\nchunks.'
+	assert str_view(out, 0, out.len) == 'Wikipedia in\r\n\r\nchunks.'
 }
 
 fn test_header_value_skips_request_line_and_trims() {
