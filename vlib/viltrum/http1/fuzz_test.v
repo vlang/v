@@ -10,11 +10,12 @@ import rand
 
 const pieces = ['\r\n', '\r', '\n', ':', ': ', ' ', '\t', 'a', 'X', 'c', 'T', 'e', 'Content-Length',
 	'content-length:', 'Transfer-Encoding', 'transfer-encoding: chunked', 'Expect',
-	'expect:100-continue', 'chunked', '5', '\r\n\r\n', 'Host: x', '\x00', '\x7f', '\xff']
+	'expect:100-continue', 'chunked', '5', '\r\n\r\n', 'Host: x', '\x00', '\x7f', '\xff']!
+
+const request_line_prefix = 'GET / HTTP/1.1\r\n'
 
 fn noise_head(mut b []u8, r int) {
-	b.clear()
-	append_str(mut b, 'GET / HTTP/1.1\r\n')
+	b.trim(request_line_prefix.len)
 	n := rand.intn(24) or { 0 }
 	for _ in 0 .. n {
 		if rand.intn(8) or { 0 } == 0 {
@@ -56,14 +57,18 @@ fn test_tchar_table() {
 }
 
 fn test_head_end_and_framing_fields_match_the_plain_scans() {
-	mut b := []u8{}
+	mut b := []u8{cap: 256}
+	append_str(mut b, request_line_prefix)
 	for r in 0 .. 100_000 {
 		noise_head(mut b, r)
+		// The fixed prefix keeps these offsets in bounds and in ascending order.
+		// A match holds until the start moves past its first byte.
+		mut expected := ref_find_head_end(b, 0)
 		for from in [0, 1, 3, b.len / 2, b.len - 3, b.len]! {
-			if from < 0 || from > b.len {
-				continue
+			if expected >= 0 && from > expected - 4 {
+				expected = ref_find_head_end(b, from)
 			}
-			assert find_head_end(b, from) == ref_find_head_end(b, from), b.hex()
+			assert find_head_end(b, from) == expected, b.hex()
 		}
 		mut te := Span{}
 		mut cl := Span{}
@@ -263,28 +268,30 @@ fn ref_parse_request_line(buf []u8, limit int, mut h Head) !int {
 	return le
 }
 
-fn ref_line_end_at(buf []u8, from int, limit int) int {
-	for i in from .. limit {
-		if buf[i] == `\n` {
-			return -1
+// Walking backwards, each suffix inherits the next suffix's result unless
+// its first byte is itself a line delimiter.
+fn check_line_ends(b []u8) {
+	mut expected := -3
+	for from := b.len - 1; from >= 0; from-- {
+		if b[from] == `\n` {
+			expected = -1
+		} else if b[from] == `\r` {
+			expected = if from + 1 >= b.len || b[from + 1] != `\n` { -2 } else { from }
 		}
-		if buf[i] == `\r` {
-			return if i + 1 >= limit || buf[i + 1] != `\n` { -2 } else { i }
-		}
+		assert line_end_at(b, from, b.len) == expected, '${b.bytestr()} from ${from}'
 	}
-	return -3
 }
 
 const line_pieces = ['GET', 'OPTIONS', 'get', ' ', '  ', '/', '?', '??', 'a=1', '&', '*', 'http://',
 	'HTTPS://', 'h', 'host:1', 'x'.repeat(9), 'HTTP/1.1', 'HTTP/1.0', 'HTTP/2.0', 'HTTP/1.10',
-	'\r\n', '\r', '\n', '\t', '\x00', '\x1f', '!', '~', '\x7f', '\x80', '\xff', '%41']
+	'\r\n', '\r', '\n', '\t', '\x00', '\x1f', '!', '~', '\x7f', '\x80', '\xff', '%41']!
 
 fn status_of(err IError) int {
 	return if err is HttpError { err.status } else { -1 }
 }
 
 fn test_request_line_and_line_end_match_the_byte_scans() {
-	mut b := []u8{}
+	mut b := []u8{cap: 160}
 	for r in 0 .. 200_000 {
 		b.clear()
 		// a usual line most of the time, then noise; lengths cross the 8-byte steps
@@ -310,15 +317,13 @@ fn test_request_line_and_line_end_match_the_byte_scans() {
 		mut h2 := Head{}
 		le1 := parse_request_line(b, b.len, mut h1) or { -status_of(err) }
 		le2 := ref_parse_request_line(b, b.len, mut h2) or { -status_of(err) }
-		assert le1 == le2, '${b.bytestr()}'
+		assert le1 == le2, b.bytestr()
 		if le1 >= 0 {
 			assert h1.method == h2.method && h1.method_raw == h2.method_raw
 				&& h1.target == h2.target && h1.path == h2.path && h1.query == h2.query
-				&& h1.minor == h2.minor, '${b.bytestr()}'
+				&& h1.minor == h2.minor, b.bytestr()
 		}
-		for from in 0 .. b.len {
-			assert line_end_at(b, from, b.len) == ref_line_end_at(b, from, b.len), '${b.bytestr()} from ${from}'
-		}
+		check_line_ends(b)
 	}
 }
 
