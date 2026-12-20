@@ -105,25 +105,46 @@ fn test_doc_strings_at_every_offset() {
 		r'\t':     '\t'
 		r'\u00e9': 'é'
 	}
-	for lead in ['', r'\n'] {
-		decoded_lead := if lead == '' { '' } else { '\n' }
+	padding := []u8{len: 19, init: `z`}
+	mut src := []u8{cap: 32}
+	mut expected := []u8{cap: 24}
+	for lead in ['', r'\n']! {
+		src.clear()
+		src << json_input('["')
+		src << json_input(lead)
+		expected.clear()
+		if lead != '' {
+			expected << `\n`
+		}
 		for at in 0 .. 20 {
-			a := 'a'.repeat(at)
-			z := 'z'.repeat(19 - at)
-			prefix := '["' + lead + a
-			expected := decoded_lead + a
+			// Keep the prefix and replace only the escape and trailing bytes.
+			prefix_len := src.len
+			decoded_len := expected.len
+			z := padding[at..]
 			for esc, want in escapes {
-				src := prefix + esc + z + '"]'
-				got := d.parse(json_input(src)) or { panic('refused ${src}') }
-				assert got.at(0).as_string() == expected + want + z
+				src << json_input(esc)
+				src << z
+				src << json_input('"]')
+				expected << json_input(want)
+				expected << z
+				got := d.parse(src) or { panic('refused ${json_output(src)}') }
+				assert got.at(0).as_string() == json_output(expected)
+				src.trim(prefix_len)
+				expected.trim(decoded_len)
 			}
-			plain_src := prefix + '"]'
-			plain := d.parse(json_input(plain_src)) or { panic('refused plain') }
-			assert plain.at(0).as_string() == expected
-			invalid := prefix + '\x01' + z + '"]'
-			if _ := d.parse(json_input(invalid)) {
+			src << json_input('"]')
+			plain := d.parse(src) or { panic('refused plain') }
+			assert plain.at(0).as_string() == json_output(expected)
+			src.trim(prefix_len)
+			src << u8(1)
+			src << z
+			src << json_input('"]')
+			if _ := d.parse(src) {
 				assert false, 'took a control byte at ${at}'
 			}
+			src.trim(prefix_len)
+			src << `a`
+			expected << `a`
 		}
 	}
 }
@@ -524,7 +545,7 @@ fn test_escapes_are_found_at_every_offset() {
 	for c, want in escapes {
 		for at in 0 .. b.len {
 			b[at] = c
-			check_encoding(b.bytestr(), prefixes[at] + want + suffixes[at])
+			check_encoding(json_output(b), prefixes[at] + want + suffixes[at])
 			b[at] = `a`
 		}
 	}
