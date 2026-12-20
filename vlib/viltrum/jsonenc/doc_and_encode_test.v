@@ -5,6 +5,7 @@ import time
 import math
 import os
 import rand
+import strings
 import viltrum.jsondoc
 
 // Doc keeps views of unescaped strings, so keep s alive through the last use of the value.
@@ -150,18 +151,17 @@ fn test_doc_strings_at_every_offset() {
 }
 
 fn test_doc_refuses_what_is_not_json() {
+	mut d := jsondoc.Doc{}
 	for s in ['', ' ', '[1,]', '{"a":1,}', '[01]', '[1.]', '[.5]', '[1e]', '[-]', '[+1]', "['a']",
 		'[NaN]', '[Infinity]', '{"a" 1}', '{1:1}', '[1 2]', '[1', '{"a":[1,2}', '["a\tb"]', r'["\x"]',
 		r'["\u12"]', r'["\ud800"]', r'["\udc00"]', r'["\ud800A"]', '[tru]', '[1]x', '[1e999]',
-		'[] []', '\xef\xbb\xbf[]', '/* c */ []'] {
-		mut d := jsondoc.Doc{}
+		'[] []', '\xef\xbb\xbf[]', '/* c */ []']! {
 		if _ := d.parse(json_input(s)) {
 			assert false, 'took ${s}'
 		}
 	}
-	mut deep := []u8{len: 100000, init: `[`}
-	mut d := jsondoc.Doc{}
-	if _ := d.parse(deep) {
+	deep := strings.repeat(`[`, 100000)
+	if _ := d.parse(json_input(deep)) {
 		assert false
 	}
 }
@@ -539,13 +539,19 @@ fn test_escapes_are_found_at_every_offset() {
 		u8(0x01): '\\u0001'
 		u8(0x1f): '\\u001f'
 	}
-	prefixes := []string{len: 20, init: '"' + 'a'.repeat(index)}
-	suffixes := []string{len: 20, init: 'a'.repeat(19 - index) + '"'}
 	mut b := []u8{len: 20, init: `a`}
+	padding := []u8{len: b.len - 1, init: `a`}
+	mut expected := []u8{cap: 32}
 	for c, want in escapes {
 		for at in 0 .. b.len {
 			b[at] = c
-			check_encoding(json_output(b), prefixes[at] + want + suffixes[at])
+			expected.clear()
+			expected << `"`
+			expected << padding[..at]
+			expected << json_input(want)
+			expected << padding[at..]
+			expected << `"`
+			check_encoding(json_output(b), json_output(expected))
 			b[at] = `a`
 		}
 	}
