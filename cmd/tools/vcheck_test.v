@@ -1,6 +1,7 @@
 import os
 
-const vexe = @VEXE
+// Avoid optimizing the checker for short-lived test fixtures.
+const check_md_args = [@VEXE, '-no-prod-options', 'check-md', '-hide-warnings', '-silent']
 const git_exe = os.find_abs_path_of_executable('git') or { '' }
 
 fn test_check_md_respects_vcheckignore() {
@@ -27,9 +28,7 @@ fn test_check_md_respects_vcheckignore() {
 	write_text_file(os.join_path(repo_dir, '.vcheckignore'), 'docs/skip.md\ndocs/sub/*.md\n')!
 	write_text_file(os.join_path(repo_dir, 'docs', '.vcheckignore'), 'cwd_skip.md\n')!
 
-	check_cmd := '${os.quoted_path(vexe)} check-md -hide-warnings -silent .'
-
-	root_res := run_in_dir(repo_dir, check_cmd, true)!
+	root_res := run_in_dir(repo_dir, ['.'], true)!
 	assert root_res.exit_code == 0, root_res.output
 	assert root_res.output.contains('SKIP: docs/cwd_skip.md'), root_res.output
 	assert root_res.output.contains('SKIP: docs/skip.md'), root_res.output
@@ -40,11 +39,11 @@ fn test_check_md_respects_vcheckignore() {
 	assert root_res.output.contains('> Found: 2 .md files.'), root_res.output
 	assert root_res.output.contains('Skipped by .vcheckignore: 3.'), root_res.output
 	assert root_res.output.contains('Checked .md files: 2 |'), root_res.output
-	root_non_verbose_res := run_in_dir(repo_dir, check_cmd, false)!
+	root_non_verbose_res := run_in_dir(repo_dir, ['.'], false)!
 	assert root_non_verbose_res.exit_code == 0, root_non_verbose_res.output
 	assert !root_non_verbose_res.output.contains('SKIP:'), root_non_verbose_res.output
 
-	docs_res := run_in_dir(os.join_path(repo_dir, 'docs'), check_cmd, true)!
+	docs_res := run_in_dir(os.join_path(repo_dir, 'docs'), ['.'], true)!
 	assert docs_res.exit_code == 0, docs_res.output
 	assert docs_res.output.contains('SKIP: docs/cwd_skip.md'), docs_res.output
 	assert docs_res.output.contains('SKIP: docs/skip.md'), docs_res.output
@@ -54,7 +53,7 @@ fn test_check_md_respects_vcheckignore() {
 	assert docs_res.output.contains('Skipped by .vcheckignore: 3.'), docs_res.output
 	assert docs_res.output.contains('Checked .md files: 0 |'), docs_res.output
 
-	sub_res := run_in_dir(os.join_path(repo_dir, 'docs', 'sub'), check_cmd, true)!
+	sub_res := run_in_dir(os.join_path(repo_dir, 'docs', 'sub'), ['.'], true)!
 	assert sub_res.exit_code == 0, sub_res.output
 	assert sub_res.output.contains('SKIP: docs/sub/skip2.md'), sub_res.output
 	assert !sub_res.output.contains('SKIP: docs/cwd_skip.md'), sub_res.output
@@ -87,7 +86,7 @@ fn test_check_md_respects_vcheckignore_glob_in_scanned_dir() {
 	write_text_file(os.join_path(repo_dir, 'doc', 'plans', 'keep3.md'), '# keep\n')!
 	write_text_file(os.join_path(repo_dir, 'doc', 'plans', '.vcheckignore'), 'ignored*.md\n')!
 
-	res := run_in_dir(repo_dir, '${os.quoted_path(vexe)} check-md -hide-warnings -silent doc/plans', true)!
+	res := run_in_dir(repo_dir, ['doc/plans'], true)!
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('SKIP: doc/plans/ignored1.md'), res.output
 	assert res.output.contains('SKIP: doc/plans/ignored2.md'), res.output
@@ -119,7 +118,7 @@ fn test_check_md_respects_vcheckignore_anchored_pattern() {
 	write_text_file(os.join_path(repo_dir, 'docs', '.vcheckignore'), '/root_only.md\n')!
 
 	res :=
-		run_in_dir(repo_dir, '${os.quoted_path(vexe)} check-md -hide-warnings -silent docs', true)!
+		run_in_dir(repo_dir, ['docs'], true)!
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('SKIP: docs/root_only.md'), res.output
 	assert res.output.contains('from docs/.vcheckignore: /root_only.md'), res.output
@@ -150,7 +149,7 @@ fn test_check_md_respects_vcheckignore_anchored_directory_pattern() {
 	write_text_file(os.join_path(repo_dir, 'docs', '.vcheckignore'), '/sub/\n')!
 
 	res :=
-		run_in_dir(repo_dir, '${os.quoted_path(vexe)} check-md -hide-warnings -silent docs', true)!
+		run_in_dir(repo_dir, ['docs'], true)!
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('SKIP: docs/sub/ignored.md'), res.output
 	assert res.output.contains('from docs/.vcheckignore: /sub/'), res.output
@@ -181,7 +180,7 @@ fn test_check_md_respects_vcheckignore_non_anchored_directory_pattern() {
 	write_text_file(os.join_path(repo_dir, 'docs', '.vcheckignore'), 'sub/\n')!
 
 	res :=
-		run_in_dir(repo_dir, '${os.quoted_path(vexe)} check-md -hide-warnings -silent docs', true)!
+		run_in_dir(repo_dir, ['docs'], true)!
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('SKIP: docs/sub/ignored1.md'), res.output
 	assert res.output.contains('SKIP: docs/nested/sub/ignored2.md'), res.output
@@ -211,7 +210,7 @@ fn test_check_md_respects_vcheckignore_anchored_directory_glob_pattern() {
 	write_text_file(os.join_path(repo_dir, 'other', 'keep.md'), '# keep\n')!
 	write_text_file(os.join_path(repo_dir, '.vcheckignore'), '/docs-*/\n')!
 
-	res := run_in_dir(repo_dir, '${os.quoted_path(vexe)} check-md -hide-warnings -silent .', true)!
+	res := run_in_dir(repo_dir, ['.'], true)!
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('SKIP: docs-a/sub/ignored1.md'), res.output
 	assert res.output.contains('SKIP: docs-b/sub/ignored2.md'), res.output
@@ -243,7 +242,7 @@ fn test_check_md_respects_vcheckignore_comments_and_blank_lines() {
 	write_text_file(os.join_path(repo_dir, 'docs', '.vcheckignore'), '# comment\n\nignored.md # inline comment\nignored2.md\n')!
 
 	res :=
-		run_in_dir(repo_dir, '${os.quoted_path(vexe)} check-md -hide-warnings -silent docs', true)!
+		run_in_dir(repo_dir, ['docs'], true)!
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('SKIP: docs/ignored.md'), res.output
 	assert res.output.contains('SKIP: docs/ignored2.md'), res.output
@@ -273,7 +272,7 @@ fn test_check_md_file_argument_does_not_use_vcheckignore_directory_filtering() {
 	write_text_file(os.join_path(repo_dir, 'docs', 'ignored.md'), '# ignored by dir scan\n')!
 	write_text_file(os.join_path(repo_dir, 'docs', '.vcheckignore'), 'ignored.md\n')!
 
-	res := run_in_dir(repo_dir, '${os.quoted_path(vexe)} check-md -hide-warnings -silent docs/ignored.md', true)!
+	res := run_in_dir(repo_dir, ['docs/ignored.md'], true)!
 	assert res.exit_code == 0, res.output
 	assert !res.output.contains('SKIP: docs/ignored.md'), res.output
 	assert res.output.contains('> Found: 1 .md files.'), res.output
@@ -303,7 +302,7 @@ fn test_check_md_uses_scanned_dir_repo_root_for_vcheckignore() {
 	write_text_file(os.join_path(repo_b, 'docs', 'outside1.md'), '# outside but should not be skipped\n')!
 	write_text_file(os.join_path(repo_b, 'docs', 'keep1.md'), '# keep\n')!
 
-	res := run_in_dir(repo_a, '${os.quoted_path(vexe)} check-md -hide-warnings -silent ${os.quoted_path(os.join_path(repo_b, 'docs'))}', true)!
+	res := run_in_dir(repo_a, [os.join_path(repo_b, 'docs')], true)!
 	assert res.exit_code == 0, res.output
 	assert !res.output.contains('SKIP: '), res.output
 	assert res.output.contains('> Found: 2 .md files.'), res.output
@@ -332,7 +331,7 @@ fn test_check_md_multiple_directories_accumulate_skipped_count() {
 	write_text_file(os.join_path(repo_dir, 'notes', 'keep.md'), '# keep\n')!
 	write_text_file(os.join_path(repo_dir, '.vcheckignore'), 'docs/ignored.md\nnotes/ignored.md\n')!
 
-	res := run_in_dir(repo_dir, '${os.quoted_path(vexe)} check-md -hide-warnings -silent docs notes', true)!
+	res := run_in_dir(repo_dir, ['docs', 'notes'], true)!
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('SKIP: docs/ignored.md'), res.output
 	assert res.output.contains('SKIP: notes/ignored.md'), res.output
@@ -341,7 +340,7 @@ fn test_check_md_multiple_directories_accumulate_skipped_count() {
 	assert res.output.contains('Checked .md files: 2 |'), res.output
 }
 
-fn run_in_dir(path string, cmd string, verbose bool) !os.Result {
+fn run_in_dir(path string, targets []string, verbose bool) !os.Result {
 	original_wd := os.getwd()
 	os.chdir(path)!
 	if verbose {
@@ -349,7 +348,7 @@ fn run_in_dir(path string, cmd string, verbose bool) !os.Result {
 	} else {
 		os.unsetenv('VERBOSE')
 	}
-	res := os.exec(os.split_args(cmd) or { panic(err) })
+	res := os.exec([...check_md_args, ...targets])
 	os.unsetenv('VERBOSE')
 	os.chdir(original_wd)!
 	return res
@@ -385,7 +384,7 @@ fn after_vml() {}
 ```
 ')!
 	res :=
-		os.exec([vexe, 'check-md', '-hide-warnings', '-silent', md_path])
+		os.exec([...check_md_args, md_path])
 	assert res.exit_code == 0, res.output
 	assert !res.output.contains('unrecognized command'), res.output
 	assert res.output.contains('Checked .md files: 1 | Ex.: 1 |'), res.output
@@ -414,7 +413,7 @@ fn after_vml() {}
 ```
 ')!
 	res :=
-		os.exec([vexe, 'check-md', '-hide-warnings', '-silent', md_path])
+		os.exec([...check_md_args, md_path])
 	assert res.exit_code == 0, res.output
 	assert !res.output.contains('unrecognized command'), res.output
 	assert res.output.contains('Checked .md files: 1 | Ex.: 1 |'), res.output

@@ -190,7 +190,11 @@ fn run_verification(args []string) int {
 	}
 	println('${proved} proved, ${disproved} disproved, ${unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${cached} cached')
 	if disproved + unknown > 0 { return 1 }
-	return if program.skipped.len > 0 && !allow_skips { 3 } else { 0 }
+	return if program.skipped.len > 0 && (!allow_skips || program.requires_coverage) {
+		3
+	} else {
+		0
+	}
 }
 
 fn write_queries(path string, content string) ! {

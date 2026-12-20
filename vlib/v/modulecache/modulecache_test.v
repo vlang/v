@@ -256,6 +256,9 @@ fn test_object_stamp_notices_an_entry_added_to_an_embedded_dir() {
 	assert inputs[data] != ''
 	expected := entry_stamp('salt', 'source')
 	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags')
+	// A directory records no metadata: on ext4 an added entry can leave its size and,
+	// within one timestamp tick, its times unchanged.
+	assert stamp.split_into_lines().filter(it.starts_with('dependency=')).all(it.ends_with('\t'))
 	// Without metadata, the stamp is checked against the entries of the directory.
 	unknown := stamp.split_into_lines().map(if it.starts_with('dependency=') {
 		it.all_before_last('\t') + '\t'

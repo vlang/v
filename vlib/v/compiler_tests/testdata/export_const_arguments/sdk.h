@@ -8,6 +8,7 @@ typedef struct { uint64_t value; } SDKRequest;
 uint64_t sdk_read(const SDKRequest *request);
 uint64_t sdk_bytes(const void *data, size_t count);
 size_t sdk_text(const char *text);
+size_t sdk_raw_text(const char *text);
 void sdk_store(uint32_t *target, const uint32_t *source);
 uint64_t sdk_scalar(uint64_t value);
 
@@ -27,6 +28,7 @@ static inline int sdk_verify(void) {
     store(&target, &source);
     if (target != 91 || source != 91) return 4;
     if (sdk_scalar(100) != 101) return 5;
+    if (sdk_raw_text(text) != sizeof(text) - 1) return 6;
     return 0;
 }
 #endif

@@ -1335,6 +1335,7 @@ pub mut:
 	enum_fields                           map[u32][]string
 	flag_enums                            map[u32]bool
 	non_exhaustive_enums                  map[u32]bool
+	distinct_types                        map[u32]bool
 	non_exhaustive_sums                   map[u32]bool
 	enum_modules                          map[u32]string
 	sum_modules                           map[u32]string
@@ -1388,6 +1389,7 @@ pub mut:
 	file_modules              map[string]string
 	translated_files          map[string]bool
 	generated_files           map[string]bool // files of `@[generated]` modules: relaxed naming rules
+	ravenscar_modules         map[string]bool
 	has_globals_files         map[string]bool
 	deprecated_symbols        map[string]DeprecationInfo
 	deprecated_modules        map[string]DeprecationInfo
@@ -1956,6 +1958,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		enum_fields:                           tc.enum_fields
 		flag_enums:                            tc.flag_enums
 		non_exhaustive_enums:                  tc.non_exhaustive_enums
+		distinct_types:                        tc.distinct_types
 		non_exhaustive_sums:                   tc.non_exhaustive_sums
 		enum_modules:                          tc.enum_modules
 		sum_modules:                           tc.sum_modules
@@ -2011,6 +2014,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		file_modules:                          tc.file_modules
 		translated_files:                      tc.translated_files
 		generated_files:                       tc.generated_files
+		ravenscar_modules:                     tc.ravenscar_modules
 		has_globals_files:                     tc.has_globals_files
 		deprecated_symbols:                    tc.deprecated_symbols
 		deprecated_modules:                    tc.deprecated_modules
@@ -2400,6 +2404,7 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 	tc.enum_fields = clone_owned_source_type_string_list_map(tc.enum_fields)
 	tc.flag_enums = tc.flag_enums.clone()
 	tc.non_exhaustive_enums = tc.non_exhaustive_enums.clone()
+	tc.distinct_types = tc.distinct_types.clone()
 	tc.non_exhaustive_sums = tc.non_exhaustive_sums.clone()
 	tc.enum_modules = clone_owned_source_type_string_map(tc.enum_modules)
 	tc.sum_modules = clone_owned_source_type_string_map(tc.sum_modules)
@@ -2708,6 +2713,7 @@ fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.insert_include_dirs_by_file = map[string][]string{}
 	tc.translated_files = map[string]bool{}
 	tc.generated_files = map[string]bool{}
+	tc.ravenscar_modules = map[string]bool{}
 	tc.has_globals_files = map[string]bool{}
 	tc.strings_builder_candidates = []i32{cap: 1024}
 	tc.synthetic_top_level_type_ids = []i32{cap: 2048}
@@ -4193,6 +4199,9 @@ fn (mut tc TypeChecker) collect_module_attributes(node flat.Node, file string) {
 			'generated' {
 				tc.generated_files[file] = true
 			}
+			'profile' {
+				tc.ravenscar_modules[tc.a.nodes[node.value.all_after(':').int()].value] = true
+			}
 			'has_globals' {
 				tc.has_globals_files[file] = true
 			}
@@ -5087,6 +5096,9 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 						tc.qualify_type_text_with_generic_params(node.typ, param_ids)
 					} else {
 						tc.qualify_type_text(node.typ)
+					}
+					if node.flags & flat.node_flag_distinct != 0 {
+						tc.distinct_types[qname_id] = true
 					}
 					tc.type_aliases.set_id(qname_id, alias_target)
 					tc.type_alias_modules[qname_id] = tc.cur_module
@@ -6952,6 +6964,13 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
 	}
 	owner := tc.const_modules[key] or { return true }
 	return owner == 'builtin'
+}
+
+// main_const_key returns the bare key of a const of `main` that a later stage names `main.name`.
+fn (tc &TypeChecker) main_const_key(name string) ?string {
+	if !name.starts_with('main.') || name in tc.const_types { return none }
+	key := name[5..]
+	return if key in tc.const_types { key } else { none }
 }
 
 fn (tc &TypeChecker) const_key_for_name(name string) ?string {
@@ -11320,7 +11339,15 @@ fn (mut tc TypeChecker) annotate_call_expected_exprs(id flat.NodeId, source_node
 	info := tc.builtin_copy_call_info(id, node, tc.specialized_plain_generic_call_info(node,
 		info0), false)
 	if info.name.len > 0 && !is_array_dsl_call_name(info.name) {
-		tc.remember_resolved_call(id, info.name)
+		// Keep the binding recorded by semantic checking (and copied by the
+		// transformer). Annotation also walks lowered bodies that embed nodes from
+		// another module (a generic field default, for example); resolving such a
+		// call in the enclosing function's scope would replace its declaring-module
+		// binding with a same-named function of the caller. Calls whose binding was
+		// invalidated by lowering were cleared, so they still take `info.name`.
+		if previous_call_name == '' || previous_call_name == info.name {
+			tc.remember_resolved_call(id, info.name)
+		}
 	}
 	if tc.is_generic_enum_from_call(node) {
 		tc.check_call_arg_types(id, node, info)
@@ -13068,6 +13095,10 @@ fn (mut tc TypeChecker) check_top_level_values(node_id flat.NodeId, node flat.No
 }
 
 fn (mut tc TypeChecker) check_global_permission(node_id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules[tc.cur_module] {
+		tc.record_error_at(.compile_error, 'ravenscar prohibits mutable globals', node_id, node.pos)
+		return
+	}
 	if !tc.enable_globals && !tc.has_globals_files[tc.cur_file]
 		&& !tc.node_is_from_translated_file(node) {
 		tc.record_error_at(.duplicate_decl, 'use `v -enable-globals ...` to enable globals', node_id, tc.source_line_declaration_pos(node_id))
@@ -18906,6 +18937,8 @@ const builtin_attribute_names = [
 	'generic',
 	'get',
 	'has_default',
+	'profile',
+	'verify',
 	'has_globals',
 	'head',
 	'heap',
@@ -19124,6 +19157,17 @@ fn (tc &TypeChecker) attribute_field_kind(type_id u32) AttributeFieldKind {
 		return .enum_
 	}
 	return .unsupported
+}
+
+// enum_storage_type returns the type that stores the enum in C: the type after `as`, or int.
+pub fn (tc &TypeChecker) enum_storage_type(typ Enum) Type {
+	if index := tc.first_type_declaration_ids[typ.source_type_id()] {
+		decl := tc.a.nodes[index]
+		if decl.kind == .enum_decl && decl.enum_backing_type_id() != 0 {
+			return *unalias_type(tc.parse_type(decl.enum_backing_type_id()))
+		}
+	}
+	return Type(int_)
 }
 
 // attribute_enum_decl finds the enum declaration for `type_id`, trying the

@@ -128,7 +128,7 @@ pub fn (mut statement Stmt) exec(params []string) ![]DriverRow {
 pub fn (mut statement Stmt) exec_one(params []string) !DriverRow {
 	rows := statement.run(params, true)!
 	if rows.len == 0 {
-		return error('db: query returned no rows')
+		return ErrNoRows{}
 	}
 	return rows[0]
 }
@@ -238,7 +238,7 @@ fn (mut c Conn) exec_stmt(statement &Stmt, params []string, one bool) ![]DriverR
 	rows := c.state.driver.exec_param_many(statement.query, params)!
 	if one {
 		if rows.len == 0 {
-			return error('db: query returned no rows')
+			return ErrNoRows{}
 		}
 		return [rows[0]]
 	}

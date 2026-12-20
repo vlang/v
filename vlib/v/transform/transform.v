@@ -518,10 +518,14 @@ mut:
 	interface_boxed_impl_processed map[u64]bool
 	interface_boxed_types_done     bool
 	interface_boxed_types_frozen   bool
-	interface_impl_indexes         map[u32]&types.InterfaceImplIndex
-	interface_impl_spec_count      int
-	ierror_none_type_id            int
-	interface_var_concrete_types   flat.TypeTextBindings
+	// interface_type_pattern_names holds the type names `is`, `as` and `match`
+	// patterns spell; see collect_interface_type_pattern_names.
+	interface_type_pattern_names       map[u32]bool
+	interface_type_pattern_names_ready bool
+	interface_impl_indexes             map[u32]&types.InterfaceImplIndex
+	interface_impl_spec_count          int
+	ierror_none_type_id                int
+	interface_var_concrete_types       flat.TypeTextBindings
 	// alias_receiver_fns lists, by method name and in signature order, every signature
 	// whose receiver is a type alias, whether or not its parameters are known yet. It
 	// describes the checker tables while they hold alias_receiver_fns_signatures
@@ -5047,8 +5051,8 @@ fn (mut t Transformer) collect_types() {
 					ret_typ_id := t.normalize_type_in_module(node.typ, cur_mod)
 					name := node.value_text()
 					bare_name := if name.starts_with('C.') { name[2..] } else { name }
-					c_name := if name.starts_with('C.') { name } else { 'C.${name}' }
-					t.fn_ret_types.set_id(c_name, ret_typ_id)
+					c_fn_name := if name.starts_with('C.') { name } else { 'C.${name}' }
+					t.fn_ret_types.set_id(c_fn_name, ret_typ_id)
 					// A C alias must not replace a V function's return type, such as malloc's &u8.
 					if isnil(t.tc) || bare_name !in t.tc.v_fn_semantic_names {
 						t.fn_ret_types.set_id(bare_name, ret_typ_id)
@@ -6477,6 +6481,12 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		}
 		interface_boxed_types_done:             t.interface_boxed_types_done
 		interface_boxed_types_frozen:           t.interface_boxed_types_frozen
+		interface_type_pattern_names:           if t.interface_type_pattern_names_ready {
+			t.interface_type_pattern_names
+		} else {
+			map[u32]bool{}
+		}
+		interface_type_pattern_names_ready:     t.interface_type_pattern_names_ready
 		interface_impl_indexes:                 t.interface_impl_indexes
 		interface_impl_spec_count:              t.interface_impl_spec_count
 		ierror_none_type_id:                    t.ierror_none_type_id
@@ -9421,9 +9431,9 @@ fn (mut t Transformer) heap_value(value NodeId, typ_id u32) NodeId {
 	}
 	name := t.new_temp('heap_value')
 	t.pending_stmts << t.make_stack_value_decl_assign_typed(name, value, typ_id)
-	copy := t.make_memdup_call_for_type(t.make_prefix(.amp, t.make_ident(name)), typ_id)
+	heap_copy := t.make_memdup_call_for_type(t.make_prefix(.amp, t.make_ident(name)), typ_id)
 	ptr_typ := pointer_to(typ_id)
-	return t.cast_to(ptr_typ, copy)
+	return t.cast_to(ptr_typ, heap_copy)
 }
 
 // mark_escaping_amp_ptrs runs a structural pre-pass over a function body to find
@@ -15798,19 +15808,19 @@ fn (mut t Transformer) rewrite_escaping_interface_box_tail_child(node Node, min_
 fn (mut t Transformer) copy_node_with_children(node Node, children []NodeId) NodeId {
 	start := t.a.children.len
 	t.a.children << children
-	mut copy := node
-	copy.flags = 0
-	return t.add_clone(copy, start, flat.child_count(children.len))
+	mut copied_node := node
+	copied_node.flags = 0
+	return t.add_clone(copied_node, start, flat.child_count(children.len))
 }
 
 fn (mut t Transformer) add_clone(node Node, start int, count int) NodeId {
-	mut copy := node
-	copy.children_start = start
-	copy.children_count = count
+	mut copied_node := node
+	copied_node.children_start = start
+	copied_node.children_count = count
 	if node.payload != 0 {
-		copy.payload = node.clone_owned().payload
+		copied_node.payload = node.clone_owned().payload
 	}
-	return t.a.add_node(copy)
+	return t.a.add_node(copied_node)
 }
 
 fn return_expr_node_can_hold_escaping_interface_box(node Node) bool {
@@ -16764,6 +16774,16 @@ fn (t &Transformer) assignment_reuses_owned_storage(node flat.Node) bool {
 	return t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
 }
 
+// Match transform_assoc_expr's clone decision on the original base node.
+// A shallow update still needs its source's inherited fields.
+fn (t &Transformer) autofree_clones_indexed_assoc_base(base_id NodeId) bool {
+	if !t.valid_node_id(base_id) || t.node_value(t.unwrap_parens(base_id)).kind != .index {
+		return false
+	}
+	base_type := t.node_type(base_id)
+	return !is_pointer_type(base_type) && t.borrowed_projection_clone_required(base_id, base_type)
+}
+
 // assoc_target_overwritten_fields reports the fields to drop when `rhs_id` is a struct
 // update spreading the assignment target (`h = T{...h, f: v}`). The replacement shares
 // every retained field with the old value, so only fields replaced by unrelated values
@@ -16781,6 +16801,11 @@ fn (t &Transformer) assoc_target_overwritten_fields(rhs_id NodeId, lhs_id NodeId
 	if node.kind != .assoc || node.children_count == 0 { return none }
 	base_id := t.unwrap_parens(t.first_child(node))
 	if !t.tc.ownership_expr_moves_storage(base_id, lhs_id) { return none }
+	if t.tc.autofree_enabled() && t.node_value(lhs_id).kind == .index
+		&& t.autofree_clones_indexed_assoc_base(t.first_child(node)) {
+		// Only explicit initializers can still retain fields of the old element.
+		return t.struct_init_target_overwritten_fields(src_id, node, lhs_id)
+	}
 	mut fields := []string{}
 	if t.tc.autofree_enabled() && t.tc.ownership_assoc_base_moves_value(base_id) {
 		// The struct update lowering already drops the moved base's replaced fields.
@@ -16914,10 +16939,11 @@ fn (t &Transformer) autofree_index_value_reuses_storage(id flat.NodeId, target_i
 		return false
 	}
 	if node.kind == .assoc && node.children_count > 0 {
-		// A struct update may keep shallow fields from its base. Only a recorded
-		// indexed move guarantees that the base storage was cleared before this drop.
-		base_id := t.unwrap_parens(t.a.child(&node, 0))
-		if !t.tc.ownership_index_read_moves_value(base_id) {
+		// A move clears the source slot. A clone gives the update independent
+		// storage. In either case, still inspect the replacement fields below.
+		base_id := t.a.child(&node, 0)
+		if !t.tc.ownership_index_read_moves_value(t.unwrap_parens(base_id))
+			&& !t.autofree_clones_indexed_assoc_base(base_id) {
 			return true
 		}
 	}
@@ -23198,6 +23224,22 @@ fn (mut t Transformer) restore_outer_pending(outer_pending []NodeId) {
 }
 
 fn (mut t Transformer) transform_block_expr_in_own_scope(id NodeId, node Node) NodeId {
+	// A propagated result or fallback at the end of a value block supplies
+	// its payload to the enclosing expression. Lowering it as a statement
+	// keeps the error branch but discards the successful value.
+	if node.children_count > 0 {
+		last_id := t.last_child(node)
+		last := t.node_value(last_id)
+		if last.kind == .expr_stmt && last.children_count == 1
+			&& t.node_value(t.first_child(last)).kind == .or_expr {
+			typ := t.checker_expr_type_name(id) or { t.stmt_value_type(last_id) }
+			if decl_type_is_usable(typ) && typ != flat.source_type_void {
+				if lowered := t.transform_block_expr_for_type_in_own_scope(id, node, typ) {
+					return lowered
+				}
+			}
+		}
+	}
 	heaped_state := t.save_heaped_local_state()
 	defer {
 		t.restore_heaped_local_state(heaped_state)

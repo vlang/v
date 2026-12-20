@@ -220,6 +220,7 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 	for id in g.a.children_of(node) {
 		field := g.a.node(id)
 		meta := field.generic_params()
+		if field.kind == .fn_contract && field.value == 'invariant' { continue }
 		flags := meta[0] or { '' }
 		// Field attributes such as `@[required]` or `@[json: '-']` only affect
 		// compile-time checks and generated serializers, not field values.
@@ -369,7 +370,9 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	if g.omitted_fields_run_code(name, initialized) {
 		return g.failure(node, 'a struct literal with computed defaults is unsupported')
 	}
-	return Value{ typ: .record, record_name: name, fields: fields }
+	result := Value{ typ: .record, record_name: name, fields: fields }
+	g.record_invariant(node, result, mut state, false)!
+	return result
 }
 
 // omitted_fields_run_code reports whether a literal of `record` that leaves out
@@ -573,5 +576,28 @@ fn (g &Generator) set_field(node &flat.Node, mut fields map[string]string, key s
 		else {
 			fields[key] = g.stored_value(g.coerce(node, value, field.typ, false)!).term
 		}
+	}
+}
+
+// Evaluate the predicate with only the record's own scalar fields in scope.
+fn (mut g Generator) record_invariant(site &flat.Node, value Value, mut state State, assume bool) ! {
+	decl_id := g.struct_nodes[value.record_name] or { return }
+	decl := g.a.node(decl_id)
+	if decl.children_count == 0 { return }
+	clause := g.a.child_node(decl, decl.children_count - 1)
+	if clause.kind != .fn_contract || clause.value != 'invariant' { return }
+	mut local := State{ path: state.path }
+	for name, field in g.structs[value.record_name] {
+		if !field.typ.is_scalar() || name !in value.fields {
+			return g.failure(clause, 'invariants require scalar fields')
+		}
+		local.bindings[name] = Binding{ value: Value{ typ: field.typ, term: value.fields[name] } }
+	}
+	condition := g.expression(g.a.child(clause, 0), mut local)!
+	if condition.typ != .boolean { return g.failure(clause, 'expected boolean invariant') }
+	if assume {
+		state.path = g.path_and(state.path, condition.term)
+	} else {
+		g.safety(site, 'invariant of ${value.record_name}', condition.term, mut state)
 	}
 }

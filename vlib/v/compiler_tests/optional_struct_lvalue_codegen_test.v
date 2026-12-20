@@ -200,8 +200,8 @@ fn main() {
 	assert !c_code.contains('holder.opt.err'), c_code
 	assert !c_code.contains('holder->opt.err'), c_code
 	for line in c_code.split_into_lines() {
-		assert !(line.contains('__or_val_') && line.contains('.name =') && !line.contains('= (')), line
-		assert !(line.contains('__or_val_') && line.contains('.inner.name =')
+		assert !(line.contains('__Ov_') && line.contains('.name =') && !line.contains('= (')), line
+		assert !(line.contains('__Ov_') && line.contains('.inner.name =')
 			&& !line.contains('= (')), line
 	}
 

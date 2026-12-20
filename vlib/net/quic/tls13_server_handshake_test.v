@@ -37,7 +37,10 @@ fn server_handshake_test_client_params() ClientHandshakeParams {
 // P-256) rather than shared, so tests never accidentally depend on
 // call-ordering.
 fn server_handshake_test_server_params() !ServerHandshakeParams {
-	_, signing_key := ecdsa.generate_key()!
+	public_key, signing_key := ecdsa.generate_key()!
+	// The mbedTLS keys own C memory that the GC does not track: the caller frees
+	// signing_key.
+	public_key.free()
 	return ServerHandshakeParams{
 		transport_parameters:     QuicTransportParameters{
 			initial_source_connection_id:       []u8{len: 8, init: 0xbb}
@@ -273,6 +276,9 @@ fn test_server_handshake_retries_when_supported_group_has_no_key_share() {
 		body: body
 	}
 	params := server_handshake_test_server_params()!
+	defer {
+		params.signing_key.free()
+	}
 	mut h, reply := Tls13ServerHandshake.start(msg, framed, params)!
 	defer {
 		h.free()
@@ -305,6 +311,9 @@ fn test_server_handshake_completes_after_hello_retry() {
 		[]u8{len: 97, init: 0x04})!)!
 	first_framed := encode_handshake_message(.client_hello, first_body)!
 	params := server_handshake_test_server_params()!
+	defer {
+		params.signing_key.free()
+	}
 	mut h, reply := Tls13ServerHandshake.start(HandshakeMessage{ typ: .client_hello, body: first_body },
 		first_framed, params)!
 	hrr := match reply {
@@ -350,6 +359,9 @@ fn test_server_handshake_rejects_client_hello2_that_changes_other_extensions() {
 		[]u8{len: 97, init: 0x04})!)!
 	first_framed := encode_handshake_message(.client_hello, first_body)!
 	params := server_handshake_test_server_params()!
+	defer {
+		params.signing_key.free()
+	}
 	mut h, _ := Tls13ServerHandshake.start(HandshakeMessage{ typ: .client_hello, body: first_body },
 		first_framed, params)!
 	defer {
@@ -428,6 +440,9 @@ fn test_server_handshake_negotiates_x25519() {
 	}
 
 	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
 	mut server_h, flight := Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params)!
 	defer {
 		server_h.free()
@@ -461,6 +476,9 @@ fn test_server_handshake_rejects_malformed_server_name_extension() {
 	}
 	framed := encode_handshake_message(.client_hello, body)!
 	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params) or {
 		assert err.code() == int(tls_alert_to_quic_error(.decode_error))
 		assert err.msg().contains('server_name')
@@ -498,6 +516,9 @@ fn test_server_handshake_full_flow_agrees_with_real_client() {
 	assert ch_consumed == client_hello.len
 
 	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
 	mut server_h, flight := Tls13ServerHandshake.respond_to_client_hello(ch_msg, client_hello, server_params)!
 	defer {
 		server_h.free()
@@ -584,6 +605,9 @@ fn test_server_handshake_process_finished_rejects_tampered_verify_data() {
 	}
 	ch_msg, _ := parse_handshake_message(client_hello)!
 	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
 	mut server_h, flight := Tls13ServerHandshake.respond_to_client_hello(ch_msg, client_hello, server_params)!
 	defer {
 		server_h.free()
@@ -617,6 +641,9 @@ fn test_server_handshake_rejects_unoffered_cipher_suite() {
 	}
 	bad_framed := encode_handshake_message(.client_hello, bad_body)!
 	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
 	Tls13ServerHandshake.respond_to_client_hello(bad_msg, bad_framed, server_params) or {
 		assert err.msg().contains('TLS_AES_128_GCM_SHA256')
 		return
@@ -636,6 +663,9 @@ fn test_server_handshake_rejects_key_share_absent_from_supported_groups() {
 	}
 	framed := encode_handshake_message(.client_hello, body)!
 	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params) or {
 		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter))
 		assert err.msg().contains('absent from supported_groups')
@@ -666,6 +696,9 @@ fn test_server_handshake_rejects_duplicate_key_share_groups() {
 	}
 	framed := encode_handshake_message(.client_hello, body)!
 	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params) or {
 		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter)), '${err.code()}: ${err.msg()}'
 		assert err.msg().contains('duplicate group')
@@ -686,6 +719,9 @@ fn test_server_handshake_rejects_alpn_mismatch() {
 	)!
 	msg, _ := parse_handshake_message(client_hello)!
 	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, client_hello, server_params) or {
 		assert err.msg().contains('no ALPN protocol in common')
 		return
@@ -704,6 +740,9 @@ fn test_server_handshake_rejects_server_only_transport_parameter_from_client() {
 	}
 	framed := encode_handshake_message(.client_hello, body)!
 	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params) or {
 		assert err.msg().contains('stateless_reset_token')
 		assert err.code() == int(quic_error_transport_parameter)
@@ -739,6 +778,9 @@ fn test_server_handshake_propagates_nonempty_session_id_error_code() {
 	}
 	framed := encode_handshake_message(.client_hello, body)!
 	server_params := server_handshake_test_server_params()!
+	defer {
+		server_params.signing_key.free()
+	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params) or {
 		assert err.code() == int(quic_error_protocol_violation)
 		return
