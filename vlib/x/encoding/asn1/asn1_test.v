@@ -1236,7 +1236,7 @@ fn test_tag_new_constructor() {
 		TagCreation{.application, false, 16000, none},
 		TagCreation{.application, false, 16384, error('Unallowed tag number, 16384 exceed limit')},
 		TagCreation{.application, true, 65535, error('Unallowed tag number, 65535 exceed limit')},
-	]
+	]!
 	for i, c in tags {
 		// creates tag with constructed bit set
 		t := Tag.new(c.class, c.constructed, c.number) or {
@@ -1270,7 +1270,7 @@ fn test_class_tag_length_handling() ! {
 		TagLengthTest{.private, 16383, 3, none},
 		TagLengthTest{.application, 16384, 4, error('Unallowed tag number, 16384 exceed limit')},
 		TagLengthTest{.application, 65535, 4, error('Unallowed tag number, 65535 exceed limit')},
-	]
+	]!
 
 	for i, c in tags {
 		// creates tag with constructed bit set
@@ -1308,7 +1308,7 @@ fn test_tag_decode() ! {
 		TagDecodeTest{[u8(0x1f), 0x85, 0x81], .universal, false, 0, 0, error('Tag: truncated base 128 integer')},
 		TagDecodeTest{[u8(0x30), 0x80], .universal, true, 0x10, 1, none},
 		TagDecodeTest{[u8(0xa0), 0x82, 0x00, 0xff], .context_specific, true, 0, 1, none},
-	]
+	]!
 
 	for i, c in data {
 		// dump(i)
@@ -1347,7 +1347,7 @@ fn test_serialize_tag() ! {
 		TagNumberTest{16383, .private, false, [u8(0xdf), 0xff, 0x7f], none}, // multibyte tag: 0x1f 0xff 0x7f
 		// overflow max_tag_value
 		TagNumberTest{16385, .context_specific, true, [u8(0x1f), 0xff, 0x7f], error('Unallowed tag number, 16385 exceed limit')}, // multibyte tag: 0x1f 0xff 0x7f
-	]
+	]!
 
 	for i, c in data {
 		mut dst := []u8{}
@@ -1374,7 +1374,7 @@ fn test_encode_decode_boolean_in_der_rule() {
 		BooleanTest{[u8(1), 0x02, 0x00], false, error('Boolean: should have length 1')}, // bad length
 		BooleanTest{[u8(1), 0x00, 0x00], false, error('Boolean: should have length 1')}, // bad length
 		BooleanTest{[u8(2), 0x01, 0x00], false, error('Unexpected non-boolean tag')}, // bad tag number
-	]
+	]!
 	for c in bd {
 		out, _ := Boolean.decode(c.inp) or {
 			assert err == c.err
@@ -2183,7 +2183,7 @@ fn test_tagandlength_handling() ! {
 		TagAndLengthTest{[u8(0x1f), 0x87, 0xFF, 0xFF, 0xFF, 0x7F, 0x00], Tag{.universal, false, 2147483647}, 0, 7, error('Tag number: base 128 integer too large')},
 		// Long tag number form may not be used for tags that fit in short form.
 		TagAndLengthTest{[u8(0x1f), 0x1e, 0x00], Tag{.universal, false, 0}, 0, 0, error('Tag: non-minimal tag')}, //{}},
-	]
+	]!
 
 	for i, c in bs {
 		// dump(i)
@@ -2219,7 +2219,7 @@ fn test_length_pack_and_unpack_tofrom_asn() ! {
 		LengthPackTest{65535, [u8(0x82), 0xff, 0xff], none},
 		LengthPackTest{65536, [u8(0x83), 0x01, 0x00, 0x00], none},
 		LengthPackTest{16777215, [u8(0x83), 0xff, 0xff, 0xff], none},
-	]
+	]!
 	for i, c in edata {
 		mut dst := []u8{}
 		s := Length.new(c.value)!
@@ -2263,7 +2263,7 @@ fn test_length_pack_and_append() ! {
 		ByteLengthTest{65535, [u8(0xff), 0xff]},
 		ByteLengthTest{65537, [u8(0x01), 0x00, 0x01]},
 		ByteLengthTest{16777215, [u8(0xff), 0xff, 0xff]},
-	]
+	]!
 
 	for v in bdata {
 		mut dst := []u8{}
@@ -2292,7 +2292,7 @@ fn test_length_bytes_len() ! {
 		LengthTest{16777215, 3},
 		LengthTest{16777216, 4},
 		LengthTest{2147483647, 4}, // math.max_i32
-	]
+	]!
 
 	for c in ldata {
 		len := Length.new(c.value)!
@@ -2314,7 +2314,7 @@ fn test_calc_length_of_length() ! {
 		LengthTest{16777215, 4},
 		LengthTest{16777216, 5},
 		LengthTest{2147483647, 5}, // math.max_i32
-	]
+	]!
 
 	for c in data {
 		len := Length.new(c.value)!
