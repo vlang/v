@@ -3247,6 +3247,10 @@ fn (mut tc TypeChecker) check_map_literal_slot_type(value_id flat.NodeId, expect
 }
 
 fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules[tc.cur_module] {
+		tc.check_isolated_spawn(id, node)
+	}
+
 	child_id := tc.first_child_id(node) or { return }
 	child := tc.a.node(child_id)
 	if child.kind == .or_expr && child.children_count >= 2 {

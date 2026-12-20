@@ -1384,6 +1384,7 @@ pub mut:
 	file_modules              map[string]string
 	translated_files          map[string]bool
 	generated_files           map[string]bool // files of `@[generated]` modules: relaxed naming rules
+	ravenscar_modules         map[string]bool
 	has_globals_files         map[string]bool
 	deprecated_symbols        map[string]DeprecationInfo
 	deprecated_modules        map[string]DeprecationInfo
@@ -2007,6 +2008,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		file_modules:                          tc.file_modules
 		translated_files:                      tc.translated_files
 		generated_files:                       tc.generated_files
+		ravenscar_modules:                     tc.ravenscar_modules
 		has_globals_files:                     tc.has_globals_files
 		deprecated_symbols:                    tc.deprecated_symbols
 		deprecated_modules:                    tc.deprecated_modules
@@ -2704,6 +2706,7 @@ fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.insert_include_dirs_by_file = map[string][]string{}
 	tc.translated_files = map[string]bool{}
 	tc.generated_files = map[string]bool{}
+	tc.ravenscar_modules = map[string]bool{}
 	tc.has_globals_files = map[string]bool{}
 	tc.strings_builder_candidates = []i32{cap: 1024}
 	tc.synthetic_top_level_type_ids = []i32{cap: 2048}
@@ -4188,6 +4191,9 @@ fn (mut tc TypeChecker) collect_module_attributes(node flat.Node, file string) {
 			}
 			'generated' {
 				tc.generated_files[file] = true
+			}
+			'profile' {
+				tc.ravenscar_modules[tc.a.nodes[node.value.all_after(':').int()].value] = true
 			}
 			'has_globals' {
 				tc.has_globals_files[file] = true
@@ -13064,6 +13070,10 @@ fn (mut tc TypeChecker) check_top_level_values(node_id flat.NodeId, node flat.No
 }
 
 fn (mut tc TypeChecker) check_global_permission(node_id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules[tc.cur_module] {
+		tc.record_error_at(.compile_error, 'ravenscar prohibits mutable globals', node_id, node.pos)
+		return
+	}
 	if !tc.enable_globals && !tc.has_globals_files[tc.cur_file]
 		&& !tc.node_is_from_translated_file(node) {
 		tc.record_error_at(.duplicate_decl, 'use `v -enable-globals ...` to enable globals', node_id, tc.source_line_declaration_pos(node_id))
@@ -18856,6 +18866,8 @@ const builtin_attribute_names = [
 	'generic',
 	'get',
 	'has_default',
+	'profile',
+	'verify',
 	'has_globals',
 	'head',
 	'heap',

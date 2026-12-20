@@ -143,6 +143,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut constants := map[string]map[string]flat.NodeId{}
 	mut skipped := []SkippedFunction{}
 	mut attributes := map[int][]string{}
+	mut silver := map[string]bool{}
 	mut unsupported_files := map[string]string{}
 	mut unsupported_modules := map[string]string{}
 	// Declarations inside a top-level `$if` are verified whichever branch the
@@ -186,6 +187,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		for child in a.children_of(file_node) {
 			node := a.node(child)
+			if node.kind == .module_decl && attributes[int(child)].any(attribute_name(it) == 'verify') {
+				silver[module_name] = true
+			}
 			if node.kind == .module_decl
 				&& attributes[int(child)].any(!is_neutral_module_attribute(it)) {
 				unsupported_files[file] = 'module attributes are unsupported in verification'
@@ -401,7 +405,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		line, column := source_position(source_texts[file], node.pos.offset)
 		skipped << SkippedFunction{node.value, file, line, column, failures[node.value]}
 	}
-	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped }
+	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: skipped.any(silver[modules[it.file]]) }
 }
 
 // is_source_override_group mirrors the compiler's acceptance of one declaration
@@ -724,8 +728,8 @@ fn attribute_name(attr string) string {
 // meaning of the module's function bodies unchanged. Globals stay unsupported
 // at their uses, so `has_globals` alone does not affect global-free functions.
 fn is_neutral_module_attribute(attr string) bool {
-	return attribute_name(attr) in ['has_globals', 'generated', 'manualfree', 'deprecated',
-		'deprecated_after']
+	return attribute_name(attr) in ['verify', 'profile', 'has_globals', 'generated', 'manualfree',
+		'deprecated', 'deprecated_after']
 }
 
 // is_neutral_function_attribute reports whether a function attribute leaves the

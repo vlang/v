@@ -213,3 +213,8 @@ selected solver. The command trusts the solver's result; it does not
 independently check a proof certificate.
 
 Check the number of obligations and skipped functions before reporting coverage.
+
+## Required module coverage
+
+With `@[verify: 'silver']` before the module declaration, a skipped function still gives
+exit 3 under `v verify --allow-skips`. Run verification on the whole module for CI.
