@@ -1405,7 +1405,7 @@ fn test_fixed_array_optional_abi_conversions_use_memcpy() {
 		len:       2
 	})
 	mut forward_gen := FlatGen.new()
-	forward := forward_gen.optional_forward_return_abi_wrap_expr('__v_option_source', '__v_option_destination', fixed, 'source()')
+	forward := forward_gen.optional_forward_return_abi_wrap_expr('__Vo_source', '__Vo_destination', fixed, 'source()')
 	assert forward.contains('if (_t1.ok) { memcpy(_t2.value, _t1.value, sizeof(_t2.value)); }'), forward
 	assert !forward.contains('.value = _t1.value'), forward
 }

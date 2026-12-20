@@ -1314,7 +1314,7 @@ fn (mut g FlatGen) ensure_thread_arr_wait_fn(ret_name_id u32) string {
 		}
 	}
 	// Match the ABI return type the spawn wrapper stores (gen_spawn_expr): an
-	// option/result payload is `__v_option_T`, a fixed-array payload its `_v_ret_*`
+	// option/result payload is `__Vo_T`, a fixed-array payload its `_v_ret_*`
 	// wrapper — not the bare `c_type`, or the malloc'd and read-back layouts diverge.
 	ret_ct := if is_void {
 		'void'

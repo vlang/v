@@ -14,7 +14,7 @@ BEGIN {
 		if (line ~ /^[ \t]*#[ \t]*include[ \t]+<sys\/select\.h>[ \t]*$/) snapshot_has_select_header = 1
 		if (line ~ /^bool machosign__fastc_hash_code_pages\([^;]*\) \{$/) portable_macho_hash = 1
 		if (line ~ /^__v_result machosign__fastc_sign_macho_adhoc_buffered\(string path\) \{$/) portable_macho_signer = 1
-		if (line ~ /^__v_result_bool driver__publish_native_c_object\(string temporary, string destination\) \{$/) cache_publish_start = snapshot_line
+		if (line ~ /^(__v_result_bool|__Vr_bool) driver__publish_native_c_object\(string temporary, string destination\) \{$/) cache_publish_start = snapshot_line
 		if (cache_publish_start && line ~ /^[ \t]*__v_result [A-Za-z_][A-Za-z0-9_]* = os__link\(temporary, destination\);$/) {
 			cache_publish_functions[cache_publish_start] = 1
 			cache_publish_calls[snapshot_line] = 1

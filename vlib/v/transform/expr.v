@@ -2074,7 +2074,7 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id NodeId, node Node) 
 			rhs_type = t.node_type(rhs_id)
 		}
 		if !t.is_optional_type_name(lhs_type) || !t.is_optional_type_name(rhs_type) { return none }
-		// This operation compares the __v_option_T wrappers themselves. A payload
+		// This operation compares the __Vo_T wrappers themselves. A payload
 		// smartcast left by an earlier assignment must not leak into this comparison
 		// or into a following wrapper comparison in the same logical condition.
 		t.invalidate_smartcast_for_lvalue(lhs_id)
@@ -2223,7 +2223,7 @@ fn (mut t Transformer) collect_discarded_nil_operand_effects(id NodeId, mut stmt
 	}
 }
 
-// transform_optional_wrapper_expr preserves the __v_option_T wrapper when a prior
+// transform_optional_wrapper_expr preserves the __Vo_T wrapper when a prior
 // payload assignment has left an option smartcast active for the same expression.
 // Wrapper-level operations such as `x == none` and optional equality must inspect
 // `.ok` on the wrapper, not on the smartcasted `.value` payload.

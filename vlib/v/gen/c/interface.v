@@ -3006,7 +3006,7 @@ fn (mut g FlatGen) interface_dynamic_str_expr(iface types.Interface, expr string
 			continue
 		}
 		// The checker spells every option and result `__v_option`/`__v_result`, whose
-		// `value` is a placeholder; a boxed `?Named` is a `__v_option_Named`.
+		// `value` is a placeholder; a boxed `?Named` is a `__Vo_Named`.
 		clean_concrete := g.interface_unaliased_type(concrete_type)
 		storage_ct := if clean_concrete is types.OptionType || clean_concrete is types.ResultType {
 			g.optional_type_name(clean_concrete)

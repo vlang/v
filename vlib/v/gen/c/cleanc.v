@@ -1197,7 +1197,7 @@ mut:
 	optional_types_ready           bool
 	fixed_array_ret_wrappers       map[string]bool // bare fixed-array c_type name -> has a return wrapper struct
 	emitted_fixed_array_typedefs   map[string]bool // bare fixed-array typedefs already written (shared across passes)
-	concrete_optional_abi_fns      map[string]bool // emitted fn names whose option/result params use __v_option_T ABI
+	concrete_optional_abi_fns      map[string]bool // emitted fn names whose option/result params use __Vo_T ABI
 	fixed_array_typedefs_needed    map[string]FixedArrayTypedefInfo
 	fixed_array_typedefs_ready     bool
 	no_sum_pointer_slots           bool
@@ -28022,7 +28022,7 @@ fn (mut g FlatGen) fn_capture_shared_global_c_type(name string) ?string {
 	return '${g.shared_wrapper_c_name(qualified)}*'
 }
 
-// global_init_optional_c_type returns the concrete `__v_option_T` / `__v_result_T`
+// global_init_optional_c_type returns the concrete `__Vo_T` / `__Vr_T`
 // C name a global must be declared with. A declared-by-type global
 // (`__global ( g ?int )`) has no initializer, but every use of it is typed, so the
 // declared option/result type is the authority; falling back to the generic
