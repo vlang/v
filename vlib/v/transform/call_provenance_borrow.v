@@ -159,8 +159,9 @@ fn (t &Transformer) decl_param_name(decl int, index int) string {
 // call_provenance_body_retains walks one callee body looking for any way `param`
 // can outlive the callee's frame. Every store, append or return of a value that
 // can carry the parameter's address counts, whatever its target: a `mut` or
-// reference parameter, the receiver, a pointer copied into a local, or a local
-// that is later stored elsewhere can all reach storage that outlives the call.
+// reference parameter, the receiver, a pointer copied into a local, a channel,
+// or a local that is later stored elsewhere can all reach storage that outlives
+// the call.
 fn (t &Transformer) call_provenance_body_retains(id NodeId, param string, depth int) bool {
 	if !t.valid_node_id(id) || depth > 8 { return true }
 	node := t.a.node(id)
@@ -181,8 +182,9 @@ fn (t &Transformer) call_provenance_body_retains(id NodeId, param string, depth 
 			}
 		}
 		.infix {
-			// `arr << p` appends the pointer into an array that may outlive the call.
-			if node.op == .left_shift && node.children_count == 2 {
+			// `arr << p` appends the pointer into an array that may outlive the call;
+			// `ch <- p` (also as a `select` send arm) hands it to another thread.
+			if node.op in [.left_shift, .arrow] && node.children_count == 2 {
 				_, rhs_id := t.operands(node)
 				if t.call_provenance_value_can_carry_param(rhs_id, param) {
 					return true

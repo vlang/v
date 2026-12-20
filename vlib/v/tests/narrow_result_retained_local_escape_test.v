@@ -1,7 +1,8 @@
 // A frame whose only Result unwrap is a zero-argument narrow scalar call must
 // still move a local to the heap when a callee keeps its address through a
 // `mut` receiver, a `mut` parameter, a local alias, a wrapper value, an append,
-// a dereferenced out-parameter, an interface method, or a spawned thread.
+// a dereferenced out-parameter, an interface method, a spawned thread, or a
+// channel send (plain or as a `select` send arm).
 import time
 
 struct Val {
@@ -71,6 +72,17 @@ fn spawner(p &Val, ch chan int) {
 
 fn go_spawner(p &Val, ch chan int) {
 	go spawn_worker(p, ch)
+}
+
+fn send_ptr(ch chan &Val, p &Val) {
+	ch <- p
+}
+
+fn select_send_ptr(ch chan &Val, p &Val) {
+	select {
+		ch <- p {
+		}
+	}
 }
 
 fn read() !u8 {
@@ -156,6 +168,20 @@ fn w11(seed int, ch chan int) u8 {
 	return read() or { 0 }
 }
 
+@[noinline]
+fn w12(seed int, ch chan &Val) u8 {
+	local := Val{seed}
+	send_ptr(ch, &local)
+	return read() or { 0 }
+}
+
+@[noinline]
+fn w13(seed int, ch chan &Val) u8 {
+	local := Val{seed}
+	select_send_ptr(ch, &local)
+	return read() or { 0 }
+}
+
 fn test_narrow_result_frame_keeps_retained_locals_on_heap() {
 	mut k := Keeper{}
 	w2(mut k, 22)
@@ -197,4 +223,13 @@ fn test_narrow_result_frame_keeps_retained_locals_on_heap() {
 	churn(5)
 	got31 := <-ch
 	assert got31 == 31
+	pch := chan &Val{cap: 1}
+	w12(32, pch)
+	churn(5)
+	got32 := <-pch
+	assert got32.v == 32
+	w13(33, pch)
+	churn(5)
+	got33 := <-pch
+	assert got33.v == 33
 }
