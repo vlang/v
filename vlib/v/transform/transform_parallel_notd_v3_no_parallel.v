@@ -22,11 +22,11 @@ const max_selfhost_transform_jobs = 7
 // decision. Bound the combined clone size instead of trusting the lane cap
 // alone: a bigger program on the same machine then keeps its memory ceiling.
 const selfhost_transform_clone_budget_bytes = u64(2_600_000_000)
-// Shared-base workers share the AST but retain private checker and transform
-// scratch. Eight lanes keep large user builds below the ordinary memory ceiling.
+// The threads of the interface boxing scan share the AST but each has its own checker context. Eight
+// keep a large build below the ordinary memory ceiling.
 const max_shared_transform_jobs = 8
-// Compiler builds use bounded batches and can fill more cores without cloning
-// the base AST. Ordinary import graphs retain the smaller scratch budget.
+// The shared transform of a compiler build uses bounded batches and can fill more cores without
+// cloning the base AST.
 const max_shared_selfhost_transform_jobs = 18
 // One chunk per lane bounds the number of private worker views kept until merge.
 const shared_transform_chunks_per_job = 1
@@ -41,8 +41,8 @@ const default_bounded_monomorph_jobs = 8
 const scoped_transform_batches = 16
 const scoped_selfhost_transform_batches = 4
 const scoped_transform_max_batch_items = 2048
-// Shared-base helpers rewind one scratch arena per batch, so the transform peak
-// holds every helper's largest batch at once. Large chunks use more, smaller
+// Helpers rewind one scratch arena per batch, so the transform peak holds every
+// helper's largest batch at once. Large chunks use more, smaller
 // batches; each batch stays big enough that its fork and publication are cheap.
 const shared_helper_transform_batches = 64
 const shared_helper_min_batch_cost = 2048
@@ -512,7 +512,13 @@ fn transform_chunk_thread(arg voidptr) voidptr {
 	mut w := unsafe { &Transformer(a.worker) }
 	items := unsafe { &[]FnWorkItem(a.items_ptr) }
 	if w.scope_parallel_workers && w.retain_worker_results {
-		batches := if w.building_v { scoped_selfhost_transform_batches } else { 1 }
+		// A batch releases its scratch memory at its end. One batch for a whole chunk would keep all
+		// of it until the chunk is done: gigabytes for functions with many dense `match` expressions.
+		batches := if w.building_v {
+			scoped_selfhost_transform_batches
+		} else {
+			shared_helper_transform_batches
+		}
 		w.transform_scoped_helper_batches(*items, batches, false)
 	} else {
 		w.transform_pure_items_serial(*items)
@@ -3059,6 +3065,41 @@ fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, ne
 	t.ignored_comptime_for_log << batch.ignored_comptime_for_log
 }
 
+// reserve_for_remaining_batches grows the tree of a helper in one step to at least the size that its batches so
+// far predict (`grow_cap` rounds up to a doubling).
+// Growing by doubling would leave each smaller copy in the arena until the stage ends.
+fn (mut t Transformer) reserve_for_remaining_batches(first_node int, first_child int, done_cost i64, total_cost i64) {
+	nodes := predicted_growth(t.a.nodes.len, t.a.nodes.cap, first_node, done_cost, total_cost)
+	if nodes > 0 {
+		t.a.nodes.grow_cap(nodes)
+	}
+	children := predicted_growth(t.a.children.len, t.a.children.cap, first_child, done_cost, total_cost)
+	if children > 0 {
+		t.a.children.grow_cap(children)
+	}
+}
+
+// predicted_growth returns how much capacity an array of `len` elements lacks for the rest of the
+// work, or 0. `first` was its length before the work that cost `done_cost` of `total_cost`; the rest
+// is taken to append as much per cost, plus an eighth. A growth at least doubles `capacity`, as an
+// append does, so a prediction that rises with every batch does not copy the array every time.
+fn predicted_growth(len int, capacity int, first int, done_cost i64, total_cost i64) int {
+	if done_cost <= 0 || done_cost >= total_cost {
+		return 0
+	}
+	rest := i64(len - first) * (total_cost - done_cost) / done_cost
+	if rest >= max_i32 {
+		return 0
+	}
+	needed := i64(len) + rest * 9 / 8
+	if needed <= capacity || needed >= max_i32 {
+		return 0
+	}
+	doubled := i64(capacity) * 2
+	target := if needed > doubled || doubled >= max_i32 { needed } else { doubled }
+	return int(target - capacity)
+}
+
 // transform_scoped_helper_batches keeps one worker-pool dispatch but bounds
 // scratch lifetime within each helper. A fresh Transformer/TypeChecker fork per
 // batch prevents caches from retaining pointers into the released arena.
@@ -3108,6 +3149,9 @@ fn (mut t Transformer) transform_scoped_helper_batches(items []FnWorkItem, max_b
 	mut scratch_scope := unsafe { nil }
 	mut start := 0
 	mut batch_idx := 0
+	first_node := t.a.nodes.len
+	first_child := t.a.children.len
+	mut done_cost := i64(0)
 	for start < items.len {
 		mut end := start
 		mut batch_cost := i64(0)
@@ -3168,6 +3212,10 @@ fn (mut t Transformer) transform_scoped_helper_batches(items []FnWorkItem, max_b
 		}
 		start = end
 		batch_idx++
+		done_cost += batch_cost
+		if !t.building_v {
+			t.reserve_for_remaining_batches(first_node, first_child, done_cost, total_cost)
+		}
 	}
 	transform_worker_scope_free(scratch_scope)
 	// The checker outlives the stage arena that holds its list of static methods.
@@ -3333,9 +3381,8 @@ fn (mut t Transformer) run_parallel_transform(items []FnWorkItem, base_nodes int
 	_ = t.cached_generic_fn_decls()
 
 	// Generic body lowering can discover signatures, so generic builds use the
-	// cloned-worker path below. Skip-generic builds, including self-hosts, can use
-	// the fixed shared regions: compiler interpolation expansion is bounded in
-	// transform_serial_then_collect_pure. Each worker owns its signature maps, and
+	// cloned-worker path below. Other programs use it too; only a build of the compiler
+	// can use the fixed shared regions. Each worker owns its signature maps, and
 	// the deterministic merge publishes additions after all body work has joined.
 	if isnil(t.a.worker_pool) {
 		t.a.worker_pool = workers.new(runtime.nr_jobs() - 1)
@@ -3363,8 +3410,14 @@ fn (mut t Transformer) run_parallel_transform(items []FnWorkItem, base_nodes int
 	// Clone-free shared-base path: needs the checker's top-level index for
 	// exact per-item subtree ranges, and skip_generics (the generic passes
 	// scan and mutate arbitrary AST regions, which the shared design forbids).
-	if t.skip_generics && !isnil(t.tc) && t.tc.top_level_idx.len > 0 {
-		shared_jobs := shared_transform_job_count(t.a.worker_pool.size() + 1, items.len, t.building_v)
+	// Its append regions cannot grow, and what a function appends can be many times
+	// its cost: a `match` branch is lowered once for each type it lists, and code for an
+	// interface value once for each type behind the interface. So only a build of the
+	// compiler takes this path: no function of the compiler appends more than its region
+	// keeps free for it (shared_region_item_room), and a worker hands back a function
+	// its region has no room for.
+	if t.building_v && t.skip_generics && !isnil(t.tc) && t.tc.top_level_idx.len > 0 {
+		shared_jobs := shared_transform_job_count(t.a.worker_pool.size() + 1, items.len)
 		if shared_jobs > 1 {
 			return t.run_parallel_transform_shared(items, base_nodes, base_children, shared_jobs)
 		}
@@ -3470,6 +3523,21 @@ fn (mut t Transformer) run_parallel_transform(items []FnWorkItem, base_nodes int
 		&& os.getenv('V3_NO_MERGE_RELOC').len == 0 {
 		absorbed = t.absorb_worker_regions(transform_workers, base_nodes, base_children)
 	}
+	if !t.building_v {
+		mut new_nodes := t.a.nodes.len
+		mut new_children := t.a.children.len
+		for worker in transform_workers {
+			ww := unsafe { &Transformer(worker) }
+			new_nodes += ww.a.nodes.len - base_nodes
+			new_children += ww.a.children.len - base_children
+		}
+		if new_nodes > t.a.nodes.cap {
+			t.a.nodes.grow_cap(new_nodes - t.a.nodes.cap)
+		}
+		if new_children > t.a.children.cap {
+			t.a.children.grow_cap(new_children - t.a.children.cap)
+		}
+	}
 	// Merge each helper in fixed chunk order for deterministic node ids.
 	for ci in 0 .. thread_count {
 		ww := unsafe { &Transformer(transform_workers[ci]) }
@@ -3567,12 +3635,11 @@ fn (mut t Transformer) mark_parallel_worker_maps_shared() {
 
 // shared_transform_job_count caps the shared-base worker count: no clones, so
 // only core count and item count matter.
-fn shared_transform_job_count(n_runtime_jobs int, n_items int, building_v bool) int {
+fn shared_transform_job_count(n_runtime_jobs int, n_items int) int {
 	if n_runtime_jobs <= 0 || n_items <= 0 { return 0 }
 	mut n := n_runtime_jobs
-	limit := if building_v { max_shared_selfhost_transform_jobs } else { max_shared_transform_jobs }
-	if n > limit {
-		n = limit
+	if n > max_shared_selfhost_transform_jobs {
+		n = max_shared_selfhost_transform_jobs
 	}
 	if n > n_items {
 		n = n_items

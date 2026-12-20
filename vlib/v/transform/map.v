@@ -14,10 +14,9 @@ const array_literal_base_expansion_estimate = 12
 const array_literal_entry_expansion_estimate = 16
 const external_string_infix_expansion_estimate = 8
 
-// A larger expansion is deliberately lowered after the bounded shared-worker
-// phase. Large const maps can be referenced from a tiny function while their
-// initializer lies outside its parsed subtree, so the complete worker reserve
-// may be smaller than that single function's generated AST.
+// A function whose estimated expansion is larger is lowered after the parallel workers, by one
+// thread. Large const maps can be referenced from a tiny function while their initializer lies
+// outside its parsed subtree. A build of the compiler makes no map estimate.
 const deferred_map_expansion_threshold = 2048
 
 // MapIndexInfo stores map index info metadata used by transform.
@@ -96,7 +95,7 @@ fn (t &Transformer) array_literal_expansion_estimate(id NodeId, node Node, is_ex
 	if t.array_literal_can_emit_direct(node) {
 		// Direct literals already inside the function reuse their parsed storage.
 		// An external const initializer is rebuilt at the use site, including its
-		// child-ID span, so it must still fit in the bounded worker arena.
+		// child-ID span.
 		return if is_external { node.children_count + 1 } else { 0 }
 	}
 	if t.array_literal_spread_requires_deferral(id, node) {
@@ -219,7 +218,7 @@ fn (t &Transformer) fixed_array_empty_init_may_expand(elem_type_id u32) bool {
 	if t.sum_default_may_expand(clean_type) { return true }
 	if isnil(t.tc) { return false }
 	// Struct fields can carry runtime defaults. Treat every struct conservatively here;
-	// this estimate only decides whether lowering should leave the bounded worker arena.
+	// this estimate only decides whether the function is lowered after the parallel workers.
 	return unalias_type(t.tc.parse_type(clean_type)) is types.Struct
 }
 
@@ -247,7 +246,7 @@ fn (mut t Transformer) external_map_tree_expansion_estimate(root NodeId, lo int,
 		if node.kind == .match_stmt {
 			// Match lowering synthesizes comparison, block, and nested conditional
 			// trees that are not bounded by the source child count. Defer the whole
-			// external tree instead of risking a shared-arena underestimate.
+			// external tree instead of estimating it.
 			estimate += deferred_map_expansion_threshold + 1
 		}
 		if node.kind == .fn_literal {
@@ -287,7 +286,7 @@ fn (mut t Transformer) external_map_tree_expansion_estimate(root NodeId, lo int,
 		if node.kind == .in_expr {
 			// Membership lowering can synthesize equality and OR trees whose size is
 			// not bounded by the source node's physical children. Defer external
-			// membership expressions instead of risking a shared-arena underestimate.
+			// membership expressions instead of estimating them.
 			estimate += deferred_map_expansion_threshold + 1
 		}
 		if node.kind in [.is_expr, .as_expr] {
@@ -1245,9 +1244,9 @@ fn (mut t Transformer) forwarded_return_conversion_expansion_estimate(actual_typ
 const match_branch_lowering_estimate = 3
 
 // fn_span_match_lowering_estimate measures the lowering of the `match` branches
-// in a function span. A shared worker region is a share of the append pool by
-// cost, and a function that is one `match` with thousands of small branches
-// grows past the share its node count alone gives it.
+// in a function span. It counts towards the cost that spreads the functions over the
+// workers: a function that is one `match` with thousands of small branches appends
+// more than its node count.
 fn (t &Transformer) fn_span_match_lowering_estimate(lo int, hi int) int {
 	mut estimate := 0
 	for idx in lo .. hi {

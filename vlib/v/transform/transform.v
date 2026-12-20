@@ -2344,7 +2344,9 @@ const scoped_monomorph_spec_child_headroom = 10240
 const monomorph_tail_specs = 16
 
 fn reserve_parallel_transform_ast_with_cache_mode(mut a flat.FlatAst, skip_generics bool, cache_mode bool, monomorph_tail bool) {
-	// The shared-base parallel path partitions this headroom between workers.
+	// Builds of the compiler use the shared-base parallel path, which partitions this
+	// headroom between workers. In other programs the output of the cloned workers is
+	// appended into it.
 	// Generic lowering needs more headroom than self-host transform because worker
 	// regions cannot grow while their disposable arenas are active. The shared path
 	// admits at most half of this pool's estimated growth, leaving the other half for
@@ -5690,10 +5692,8 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 				t.item_range_lo = old_range_lo
 				t.item_range_hi = old_range_hi
 			} else {
-				// Clone-free workers need conservative expansion estimates because they
-				// append into fixed .nogrow regions. Generic transform workers have
-				// private growable ASTs, as do self-host transforms. Avoid rescanning
-				// those functions to estimate capacity they do not use.
+				// A parallel build of the compiler needs no estimates. For other programs they balance the
+				// workers' loads and send a function that expands a lot to the serial pass after them.
 				if est_profile {
 					scsw.restart()
 				}
@@ -5713,8 +5713,8 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 				} else {
 					0
 				}
-				// A region is a share of the pool by cost, and the node count of a
-				// dense `match` is less than what lowering its branches appends.
+				// The node count of a dense `match` is less than what lowering its
+				// branches appends.
 				match_est := if t.skip_generics && !t.building_v {
 					t.fn_span_match_lowering_estimate(range_lo, i)
 				} else {
@@ -5916,9 +5916,9 @@ fn (t &Transformer) item_fits_region(it FnWorkItem) bool {
 }
 
 // transform_deferred_expansion_items lowers the functions held back from the
-// parallel workers: those whose auto-str or const-map expansion cannot fit
-// safely in a bounded worker region, and those a worker handed back because its
-// region had no room left for them. They run serially against the growable
+// parallel workers: those whose auto-str or const-map expansion can be large, and,
+// in a build of the compiler, those a worker handed back because its region had no
+// room left for them. They run serially against the growable
 // master arena after the workers finish.
 fn (mut t Transformer) transform_deferred_expansion_items() {
 	t.deferred_expansion_count = t.deferred_expansion_items.len
