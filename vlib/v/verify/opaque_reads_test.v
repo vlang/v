@@ -1335,3 +1335,55 @@ fn test_initializers_and_membership_never_assume_skipped_code() ! {
 		assert !results.all(it == .proved), label
 	}
 }
+
+const forwarding_source = 'struct Node {
+	v int
+}
+fn inner(x int) !int {
+	if x < 0 {
+		return error("negative")
+	}
+	return x
+}
+fn outer(x int) !int {
+	return inner(x)
+}
+fn user(x int) int {
+	y := outer(x) or { return -1 }
+	assert y >= 0
+	return y
+}
+fn null_node(n &Node) bool {
+	return n == unsafe { nil }
+}
+fn parts(n int) []int {
+	return [n, n + 1]
+}
+fn literal_loop(a int, b int) int {
+	mut s := 0
+	for x in [a, b] {
+		if x > 0 && x < 10 {
+			s += x
+		}
+	}
+	assert s < 20
+	return s
+}
+fn call_loop(n int) int {
+	mut s := 0
+	for x in parts(n) {
+		if x == 0 {
+			s++
+		}
+	}
+	return s
+}
+'
+
+fn test_forwarded_results_nil_references_and_loops_over_values() ! {
+	program := generate_partial('forwarding.v', forwarding_source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'user', config)! == [Status.proved]
+	assert statuses(program, 'literal_loop', config)! == [Status.proved]
+}
