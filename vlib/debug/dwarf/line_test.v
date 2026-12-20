@@ -8,6 +8,7 @@ const line_program_parameters = [u8(1), 1, 1, 0xfb, 14, 13, 0, 0, 0, 0, 0, 0, 0,
 const max_u64_uleb128 = [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]
 
 const set_address_4000 = [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+const set_address_5000 = [u8(0), 9, 2, 0x00, 0x50, 0, 0, 0, 0, 0, 0]
 const end_sequence_bytes = [u8(0), 1, 1]
 
 // Reserve space for the full unit. The caller fills in the unit length.
@@ -23,16 +24,14 @@ fn v4_line_header(capacity int) []u8 {
 	return b
 }
 
+// Advance line by 9, copy, advance PC by 4, copy.
+const v4_line_rows = [u8(3), 9, 1, 2, 4, 1]
+
 fn line_fixture() []u8 {
 	mut b := v4_line_header(64)
 	b[0] = 60 // unit length excluding the four-byte length field
 	b << set_address_4000
-	// advance_line +9
-	b << [u8(3), 9]
-	// copy
-	b << u8(1)
-	// advance_pc +4, copy
-	b << [u8(2), 4, 1]
+	b << v4_line_rows
 	b << end_sequence_bytes
 	return b
 }
@@ -164,14 +163,10 @@ fn test_line_rejects_multi_op() {
 fn test_line_define_file() {
 	mut b := v4_line_header(79)
 	b << set_address_4000
-	b << [u8(0), 16, 3]
-	b << 'generated.c'.bytes()
-	b << u8(0)
-	b << u8(1)
-	b << u8(0)
-	b << u8(0)
-	b << [u8(4), 2]
-	b << u8(1)
+	// Define generated.c in directory 1 with time and size zero.
+	b << '\x00\x10\x03generated.c\x00\x01\x00\x00'.bytes()
+	// Set file 2 and copy.
+	b << '\x04\x02\x01'.bytes()
 	b << end_sequence_bytes
 	unit_len := b.len - 4
 	b[0] = u8(unit_len)
@@ -234,13 +229,12 @@ fn test_line_v5_zero_based() {
 	assert t.rows[1].file == 'b.c'
 }
 
+// One DW_FORM_line_strp directory path with an invalid line-string offset.
+const v5_bad_directory_offset = [u8(1), 1, 0x1f, 1, 0xff, 0xff, 0xff, 0xff]
+
 fn test_line_v5_bad_strp_offset() {
 	mut d := v5_line_header(41)
-	d << u8(1)
-	d << u8(1)
-	d << u8(0x1f)
-	d << u8(1)
-	d << [u8(0xff), 0xff, 0xff, 0xff]
+	d << v5_bad_directory_offset
 	program_start := d.len
 	d << end_sequence_bytes
 	finish_v5_line_unit(mut d, program_start)
@@ -300,7 +294,7 @@ fn test_line_v5_initial_file_is_one() {
 	b << set_address_4000
 	b << u8(1)
 	b << end_sequence_bytes
-	b << [u8(0), 9, 2, 0x00, 0x50, 0, 0, 0, 0, 0, 0]
+	b << set_address_5000
 	b << u8(1)
 	b << end_sequence_bytes
 	finish_v5_line_unit(mut b, program_start)
@@ -345,29 +339,21 @@ fn test_line_v5_huge_dir_index_is_unknown() {
 	assert t.files[0].dir == ''
 }
 
+// One inline directory path, then file formats for path, directory index and MD5.
+const v5_md5_formats = [u8(1), 1, 0x08, 1, `d`, `0`, 0, 3, 1, 0x08, 2, 0x0f, 5, 0x1e]
+
 // v5_md5_fixture is a v5 line table whose file entries carry a
 // DW_LNCT_MD5 column in DW_FORM_data16, as clang always emits.
 fn v5_md5_fixture() []u8 {
 	mut b := v5_line_header(107)
-	// directory formats: path/string
-	b << u8(1)
-	b << [u8(1), 0x08]
-	// one directory: "d0"
-	b << u8(1)
-	b << 'd0'.bytes()
-	b << u8(0)
-	// file formats: path/string, directory_index/udata, MD5/data16
-	b << u8(3)
-	b << [u8(1), 0x08, 2, 0x0f, 5, 0x1e]
+	b << v5_md5_formats
 	// two files, each with a 16-byte checksum
 	b << u8(2)
-	b << 'a.c'.bytes()
-	b << [u8(0), 0]
+	b << 'a.c\x00\x00'.bytes()
 	for i in 0 .. 16 {
 		b << u8(i)
 	}
-	b << 'b.h'.bytes()
-	b << [u8(0), 0]
+	b << 'b.h\x00\x00'.bytes()
 	for i in 0 .. 16 {
 		b << u8(0xf0 + i)
 	}
