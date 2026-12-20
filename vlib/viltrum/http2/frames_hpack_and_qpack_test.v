@@ -276,28 +276,35 @@ fn test_huffman_padding() {
 	assert huff_decode(enc, 0, enc.len, mut out) && out == all
 }
 
+struct InvalidBlock {
+	name  string
+	block []u8
+}
+
+const invalid_blocks = [
+	InvalidBlock{'index 0', [u8(0x80)]},
+	InvalidBlock{'index past the tables', [u8(0xbe)]},
+	InvalidBlock{'size update past limit', [u8(0x3f), 0xe2, 0x1f]}, // 4097
+	InvalidBlock{'size update after field', [u8(0x82), 0x20]},
+	InvalidBlock{'literal name cut short', [u8(0x40), 0x0a, `c`]},
+	InvalidBlock{'literal value cut short', [u8(0x40), 0x01, `a`, 0x05, `b`]},
+	InvalidBlock{'name index past tables', [u8(0x7e), 0x01, `a`]},
+	InvalidBlock{'integer too large', [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0x0f]},
+	InvalidBlock{'bad huffman value', [u8(0x40), 0x01, `a`, 0x81, 0x18]},
+]!
+
 fn test_decode_errors() {
-	cases := {
-		'index 0':                 [u8(0x80)]
-		'index past the tables':   [u8(0xbe)]
-		'size update past limit':  [u8(0x3f), 0xe2, 0x1f] // 4097
-		'size update after field': [u8(0x82), 0x20]
-		'literal name cut short':  [u8(0x40), 0x0a, `c`]
-		'literal value cut short': [u8(0x40), 0x01, `a`, 0x05, `b`]
-		'name index past tables':  [u8(0x7e), 0x01, `a`]
-		'integer too large':       [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0x0f]
-		'bad huffman value':       [u8(0x40), 0x01, `a`, 0x81, 0x18]
-	}
-	for name, block in cases {
-		mut d := new_decoder(default_table_size)
-		mut out := []u8{}
-		mut fs := Fields{}
-		assert d.decode(block, mut out, mut fs, 1 << 20) == hpack_bad, name
-	}
-	// a size update at the start is fine, and so are two in a row
 	mut d := new_decoder(default_table_size)
 	mut out := []u8{}
 	mut fs := Fields{}
+	for c in invalid_blocks {
+		d.reset()
+		out.clear()
+		assert d.decode(c.block, mut out, mut fs, 1 << 20) == hpack_bad, c.name
+	}
+	// a size update at the start is fine, and so are two in a row
+	d.reset()
+	out.clear()
 	assert d.decode([u8(0x20), 0x3f, 0xe1, 0x1f, 0x82], mut out, mut fs, 1 << 20) == hpack_ok
 	assert d.t.max == default_table_size && list(out, fs) == [':method: GET']
 }
