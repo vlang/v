@@ -283,30 +283,31 @@ fn test_rejects_count_larger_than_payload() {
 	assert_bad(single_section_module(1, [u8(0x05)]))
 }
 
+// Reserve space for a code section after the type and function sections.
+fn module_with_function(code_size int) []u8 {
+	mut b := module_buffer(7 + code_size)
+	b << '\x01\x01\x01'.bytes() // type section, count 1
+	b << '\x03\x02\x01\x00'.bytes() // one function of type 0
+	return b
+}
+
 fn test_rejects_function_code_mismatch() {
-	mut without_code := module_buffer(7)
-	tsection(mut without_code, 1, [u8(0x01)])
-	tsection(mut without_code, 3, [u8(0x01), 0x00])
-	assert_bad(without_code)
-	mut wrong_code_count := module_buffer(10)
-	tsection(mut wrong_code_count, 1, [u8(0x01)])
-	tsection(mut wrong_code_count, 3, [u8(0x01), 0x00])
-	tsection(mut wrong_code_count, 10, [u8(0x00)])
-	assert_bad(wrong_code_count)
+	mut b := module_with_function(3)
+	assert_bad(b) // missing code section
+	b << '\x0a\x01\x00'.bytes() // code section with zero bodies
+	assert_bad(b)
 }
 
 fn test_rejects_body_size_past_section() {
-	mut b := module_buffer(12)
-	tsection(mut b, 1, [u8(0x01)])
-	tsection(mut b, 3, [u8(0x01), 0x00])
-	tsection(mut b, 10, [u8(0x01), 0x05, 0x00])
+	mut b := module_with_function(5)
+	b << '\x0a\x03\x01\x05\x00'.bytes() // one body claims five bytes, only one follows
 	assert_bad(b)
 }
 
 fn test_rejects_data_count_mismatch() {
 	mut b := module_buffer(6)
-	tsection(mut b, 12, [u8(0x02)])
-	tsection(mut b, 11, [u8(0x01)])
+	b << '\x0c\x01\x02'.bytes() // data count declares two segments
+	b << '\x0b\x01\x01'.bytes() // data section declares one
 	assert_bad(b)
 }
 
