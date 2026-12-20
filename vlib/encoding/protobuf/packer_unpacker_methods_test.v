@@ -6,14 +6,14 @@ fn extra_wire(expected string) []u8 {
 }
 
 fn test_packer_writes_uint64_and_enum() {
-	mut p := new_packer()
+	mut p := new_packer(EncodeOpts{ initial_cap: 5 })
 	p.write_uint64(1, 300)
 	p.write_enum(2, 5)
 	assert p.bytes() == extra_wire('\x08\xac\x02\x10\x05')
 }
 
 fn test_packer_writes_packed_sint64s_and_bools() {
-	mut p := new_packer()
+	mut p := new_packer(EncodeOpts{ initial_cap: 8 })
 	// -1 zigzags to 1, 1 zigzags to 2.
 	p.write_packed_sint64s(1, [i64(-1), 1])
 	p.write_packed_bools(2, [true, false])
@@ -21,7 +21,7 @@ fn test_packer_writes_packed_sint64s_and_bools() {
 }
 
 fn test_packer_writes_packed_fixed64s() {
-	mut p := new_packer()
+	mut p := new_packer(EncodeOpts{ initial_cap: 18 })
 	p.write_packed_fixed64s(3, [u64(1), 0x0102030405060708])
 	assert p.bytes() == extra_wire('\x1a\x10\x01\x00\x00\x00\x00\x00\x00\x00\x08\x07\x06\x05\x04\x03\x02\x01')
 }
