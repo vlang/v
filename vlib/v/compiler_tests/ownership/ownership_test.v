@@ -5675,3 +5675,71 @@ fn main() {
 	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
 	assert run.exit_code == 0, run.output
 }
+
+// A generic function's specialized body is transformed in the declaring module,
+// where a same-named sum type can capture the caller's bare program-module type
+// when an ownership drop temporary is declared.
+fn test_ownership_generic_sum_cast_keeps_callers_same_named_type() {
+	v_bin := ownership_compiler
+	name := 'generic_sum_module_name_collision'
+	result := run_ownership_check_with_module(v_bin, name, r'
+import sum_name_collision
+
+type Thing = string | bool
+type OtherThing = string | bool
+
+fn main() {
+	value := sum_name_collision.to_sum[Thing]("direct")
+	assert value is string
+	if value is string {
+		assert value == "direct"
+	}
+	reflected := sum_name_collision.to_sum_comptime[Thing]("reflected")
+	assert reflected is string
+	if reflected is string {
+		assert reflected == "reflected"
+	}
+	foreign := sum_name_collision.to_sum[sum_name_collision.Thing]("foreign")
+	assert foreign is string
+	if foreign is string {
+		assert foreign == "foreign"
+	}
+	local := sum_name_collision.local_sum("local")
+	assert local is string
+	if local is string {
+		assert local == "local"
+	}
+	other := sum_name_collision.to_sum[OtherThing]("other")
+	assert other is string
+	if other is string {
+		assert other == "other"
+	}
+}
+', 'sum_name_collision', r'
+module sum_name_collision
+
+pub type Thing = int | bool | string
+
+pub fn to_sum[T](s string) T {
+	return T(s)
+}
+
+pub fn to_sum_comptime[T](s string) T {
+	mut result := T{}
+	$for variant in T.variants {
+		$if variant.typ is string {
+			result = T(s)
+		}
+	}
+	return result
+}
+
+pub fn local_sum(s string) Thing {
+	return Thing(s)
+}
+')
+	assert result.exit_code == 0, result.output
+	binary := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}

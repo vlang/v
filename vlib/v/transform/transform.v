@@ -16606,7 +16606,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				t.drain_pending(mut result)
 			}
 			tmp_name := t.new_temp('drop_assign')
-			tmp_type := lhs_type.source_type_id()
+			// The recorded storage spelling can be a bare program-module sum name
+			// (`Thing`). Re-resolving it while this specialized body is transformed in
+			// the generic's module would bind that module's same-named sum type for the
+			// temporary, while the initializer keeps the caller's type. Keep the
+			// caller's identity by locking the spelling first.
+			tmp_type := t.lock_colliding_main_generic_type_text(lhs_type.source_type_id(),
+				t.cur_module)
 			mut tmp_value := new_children[1]
 			// A clone call can retain the assignment's optional expected type on its
 			// transformed call node even though the lowered call still returns the
