@@ -34,6 +34,8 @@ const system_ca_files = [
 	'/usr/local/etc/ssl/cert.pem', // FreeBSD with ca_root_nss
 ]
 
+const cert_dir_separator = $if windows { ';' } $else { ':' }
+
 // probe_ca_candidates inspects `paths` in order and reports the first
 // existing candidate. Missing candidates are skipped, but an existing empty
 // or unreadable one stops the search: falling through to a later path (or to
@@ -75,9 +77,76 @@ pub fn probe_ca_candidates(paths []string) CaStoreProbe {
 	}
 }
 
-// probe_system_ca_store probes $SSL_CERT_FILE when it is set and otherwise
-// the well-known OS CA bundle paths. The environment override is
-// authoritative: a path it names that does not exist is reported as
+// probe_ca_directories inspects SSL_CERT_DIR entries: a platform-separated
+// list of directories laid out like OpenSSL's c_rehash output. Every file
+// containing a PEM certificate is concatenated in stable name order. An
+// explicitly configured directory that is missing, is not a directory, or
+// contains an unreadable entry is an error rather than something to skip.
+pub fn probe_ca_directories(dir_list string) CaStoreProbe {
+	dirs := dir_list.split(cert_dir_separator).filter(it != '')
+	if dirs.len == 0 {
+		return CaStoreProbe{
+			state: .empty
+			path:  dir_list
+		}
+	}
+	mut pem := ''
+	for dir in dirs {
+		if !os.exists(dir) || !os.is_dir(dir) {
+			return CaStoreProbe{
+				state: .unreadable
+				path:  dir
+			}
+		}
+		mut names := os.ls(dir) or {
+			return CaStoreProbe{
+				state: .unreadable
+				path:  dir
+			}
+		}
+		names.sort()
+		for name in names {
+			path := os.join_path(dir, name)
+			if os.is_dir(path) {
+				continue
+			}
+			if !os.exists(path) {
+				if os.is_link(path) {
+					return CaStoreProbe{
+						state: .unreadable
+						path:  path
+					}
+				}
+				continue
+			}
+			content := os.read_file(path) or {
+				return CaStoreProbe{
+					state: .unreadable
+					path:  path
+				}
+			}
+			if content.contains('-----BEGIN CERTIFICATE-----') {
+				pem += content + '\n'
+			}
+		}
+	}
+	if pem.trim_space() == '' {
+		return CaStoreProbe{
+			state: .empty
+			path:  dir_list
+		}
+	}
+	return CaStoreProbe{
+		state: .available
+		path:  dir_list
+		pem:   pem
+	}
+}
+
+// probe_system_ca_store probes $SSL_CERT_FILE, then $SSL_CERT_DIR, then the
+// Windows ROOT store on Windows, and otherwise the well-known OS CA bundle
+// paths. Environment overrides are
+// authoritative: a path they name that is missing or unusable is reported as
 // unreadable, never skipped in favour of another store or embedded roots.
 pub fn probe_system_ca_store() CaStoreProbe {
 	env_file := os.getenv('SSL_CERT_FILE')
@@ -90,6 +159,16 @@ pub fn probe_system_ca_store() CaStoreProbe {
 			}
 		}
 		return probe
+	}
+	env_dir := os.getenv('SSL_CERT_DIR')
+	if env_dir != '' {
+		return probe_ca_directories(env_dir)
+	}
+	$if windows {
+		native := probe_native_ca_store()
+		if native.state != .absent {
+			return native
+		}
 	}
 	return probe_ca_candidates(system_ca_files)
 }
@@ -127,6 +206,17 @@ pub struct CaTrustStore {
 pub:
 	pem    string
 	source CaTrustSource
+	// path names the selected file, directory list or native store, for
+	// diagnostics.
+	path string
+}
+
+// description names the selected trust source, for diagnostics and logs.
+pub fn (store CaTrustStore) description() string {
+	return match store.source {
+		.system { 'system CA trust store (${store.path})' }
+		.fallback { 'application CA fallback (net.mbedtls.fallback)' }
+	}
 }
 
 // resolve_ca_store applies the trust-store policy to a probe result:
@@ -139,6 +229,7 @@ fn resolve_ca_store(probe CaStoreProbe, fallback_pem string) !CaTrustStore {
 			return CaTrustStore{
 				pem:    probe.pem
 				source: .system
+				path:   probe.path
 			}
 		}
 		.absent {
@@ -146,13 +237,14 @@ fn resolve_ca_store(probe CaStoreProbe, fallback_pem string) !CaTrustStore {
 				return CaTrustStore{
 					pem:    fallback_pem
 					source: .fallback
+					path:   'net.mbedtls.fallback'
 				}
 			}
-			return error_with_code('net.mbedtls: no OS CA trust store found; pass an explicit CA bundle, set SSL_CERT_FILE, or install the opt-in net.mbedtls.fallback',
+			return error_with_code('net.mbedtls: no OS CA trust store found; pass an explicit CA bundle, set SSL_CERT_FILE or SSL_CERT_DIR, or install the opt-in net.mbedtls.fallback',
 				net.err_tls_certificate_invalid_code)
 		}
 		.empty {
-			return error_with_code('net.mbedtls: OS CA trust store ${probe.path} exists but is empty; refusing to substitute embedded public roots',
+			return error_with_code('net.mbedtls: OS CA trust store ${probe.path} exists but is empty or has no usable certificates; refusing to substitute embedded public roots',
 				net.err_tls_certificate_invalid_code)
 		}
 		.unreadable {

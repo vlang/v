@@ -3,8 +3,8 @@ import time
 import net
 import net.unix
 
-const unix_test_timeout = $if windows { 25 * time.millisecond } $else { 10 * time.millisecond }
-const unix_deadline_fallback_timeout = $if windows { 20 * time.millisecond } $else { 10 * time.millisecond }
+const unix_test_timeout = $if windows { 25 * time.millisecond } $else { 8 * time.millisecond }
+const unix_deadline_fallback_timeout = $if windows { 20 * time.millisecond } $else { 8 * time.millisecond }
 const unix_deadline_probe_delay = 2 * unix_deadline_fallback_timeout
 
 fn testsuite_begin() {
@@ -35,7 +35,6 @@ fn test_accept_honours_the_accept_deadline() ! {
 
 fn check_accept_timeout(use_deadline bool) ! {
 	path := 'v_unix_accept_${use_deadline}_${os.getpid()}.sock'
-	os.rm(path) or {}
 	mut l := unix.listen_stream(path)!
 	defer {
 		l.close() or {}
@@ -80,7 +79,6 @@ fn unblock_read_if_stuck(mut client unix.StreamConn, done chan bool) {
 
 fn check_read_timeout(use_deadline bool) ! {
 	path := 'v_unix_read_${use_deadline}_${os.getpid()}.sock'
-	os.rm(path) or {}
 	mut l := unix.listen_stream(path)!
 	defer {
 		l.close() or {}
@@ -103,7 +101,7 @@ fn check_read_timeout(use_deadline bool) ! {
 		server.set_read_timeout(timeout)
 	}
 	sw := time.new_stopwatch()
-	mut buf := []u8{len: 8}
+	mut buf := [8]u8{}
 	timed_out := if _ := server.read(mut buf) {
 		false
 	} else {
@@ -129,7 +127,6 @@ fn test_read_honours_the_read_deadline() ! {
 // A read deadline takes precedence over the connection timeout.
 fn test_a_read_deadline_wins_over_the_timeout() ! {
 	path := 'v_unix_deadline_${os.getpid()}.sock'
-	os.rm(path) or {}
 	mut l := unix.listen_stream(path)!
 	defer {
 		l.close() or {}
@@ -162,7 +159,6 @@ fn unix_connect_after_deadline_delay(path string) {
 fn test_epoch_subsecond_accept_deadlines_are_due() ! {
 	for nanosecond in [1, 999999999] {
 		path := 'v_unix_epoch_${os.getpid()}_${nanosecond}.sock'
-		os.rm(path) or {}
 		mut listener := unix.listen_stream(path)!
 		defer {
 			listener.close() or {}
@@ -185,7 +181,6 @@ fn test_epoch_subsecond_accept_deadlines_are_due() ! {
 
 fn check_unset_accept_deadline(i int, deadline time.Time) ! {
 	path := 'v_unix_unset_${os.getpid()}_${i}.sock'
-	os.rm(path) or {}
 	mut listener := unix.listen_stream(path)!
 	defer {
 		listener.close() or {}
@@ -226,7 +221,6 @@ fn unix_write_after_deadline_delay(path string, read_ready chan bool) ! {
 fn test_far_future_unix_deadlines_allow_delayed_readiness() ! {
 	deadline := time.parse_iso8601('9999-12-31T23:59:59Z')!
 	path := 'v_unix_future_${os.getpid()}.sock'
-	os.rm(path) or {}
 	mut listener := unix.listen_stream(path)!
 	defer {
 		listener.close() or {}
@@ -245,7 +239,7 @@ fn test_far_future_unix_deadlines_allow_delayed_readiness() ! {
 	server.set_read_deadline(deadline)
 	read_ready <- true
 	server.wait_for_read()!
-	mut buf := []u8{len: 16}
+	mut buf := [16]u8{}
 	read := server.read(mut buf)!
 	writer.wait()!
 	assert buf[..read].bytestr() == 'future'

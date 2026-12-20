@@ -155,9 +155,9 @@ fn tx_database_worker(mut database DB, result chan string) {
 }
 
 fn tx_wait_for_waiter(mut database DB) {
-	deadline := time.now().add(5 * time.second)
+	watch := time.new_stopwatch()
 	for database.stats().wait_count == 0 {
-		assert time.now() < deadline, 'database worker did not wait for capacity'
+		assert watch.elapsed() < 5 * time.second, 'database worker did not wait for capacity'
 		time.sleep(time.millisecond)
 	}
 }
@@ -256,7 +256,7 @@ fn test_tx_finished_state_is_shared_by_copies_and_releases_once() {
 }
 
 fn test_tx_begin_and_terminal_failures_discard_uncertain_connections() {
-	for command in ['BEGIN', 'COMMIT', 'ROLLBACK'] {
+	for command in ['BEGIN', 'COMMIT', 'ROLLBACK']! {
 		mut state := &TxTestState{}
 		mut database := new_db(TxTestFactory{ state: state }, max_open_conns: 1)
 		if command == 'BEGIN' {
@@ -305,7 +305,7 @@ fn test_tx_native_transaction_hook_and_savepoint_validation() {
 	tx.savepoint('point')!
 	tx.rollback_to('point')!
 	tx.release_savepoint('point')!
-	for name in ['', 'bad name', 'point; COMMIT', '1point', '"point"'] {
+	for name in ['', 'bad name', 'point; COMMIT', '1point', '"point"']! {
 		if _ := tx.savepoint(name) {
 			assert false
 		} else {
@@ -627,8 +627,9 @@ fn test_pool_copied_released_handles_cannot_reach_the_next_checkout() {
 	another_copy.close()!
 	first.close()!
 	assert state.resets == 1
-	assert pool.stats().in_use == 1
-	assert pool.stats().idle == 0
+	stats := pool.stats()
+	assert stats.in_use == 1
+	assert stats.idle == 0
 	assert current.exec_one('id')!.val(0) == '1'
 	current.close()!
 	assert state.resets == 2
@@ -655,9 +656,10 @@ fn test_pool_concurrent_copies_release_the_physical_connection_once() {
 	worker.wait()
 	another_worker.wait()
 	assert state.resets == 1
-	assert pool.stats().open_connections == 1
-	assert pool.stats().idle == 1
-	assert pool.stats().in_use == 0
+	stats := pool.stats()
+	assert stats.open_connections == 1
+	assert stats.idle == 1
+	assert stats.in_use == 0
 	if _ := first.exec('id') {
 		assert false, 'closing a copy did not invalidate the original handle'
 	} else {
@@ -777,9 +779,9 @@ fn pool_waiter(mut pool Pool, result chan string) {
 }
 
 fn wait_for_pool_waiter(mut pool Pool) {
-	deadline := time.now().add(5 * time.second)
+	watch := time.new_stopwatch()
 	for pool.stats().wait_count == 0 {
-		assert time.now() < deadline, 'waiter did not enter pool'
+		assert watch.elapsed() < 5 * time.second, 'waiter did not enter pool'
 		time.sleep(time.millisecond)
 	}
 }

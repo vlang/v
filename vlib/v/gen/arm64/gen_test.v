@@ -53,6 +53,21 @@ fn test_constant_logical_ops_emit_immediates() {
 	assert arm64_constant_rhs_words(.and_, 64, true, '0x1234').len == 4
 }
 
+fn test_complement_wraps_to_unsigned_width() {
+	// MVN W8, W8 clears the upper half without a separate extract.
+	words := arm64_constant_rhs_words(.xor, 32, true, '-1')
+	assert words == [u32(0xf85f83a8), 0x2a2803e8, 0xf81f03a8]
+	assert instruction_writes_rd(words[1])
+	assert !instruction_writes_rd(0x2a0803e8) // mov w8, w8
+	// MVN X8, X8 followed by a byte or halfword extract.
+	assert arm64_constant_rhs_words(.xor, 8, true, '-1') == [u32(0xf85f83a8), 0xaa2803e8, 0xd3401d08,
+		0xf81f03a8]
+	assert arm64_constant_rhs_words(.xor, 16, true, '-1') == [u32(0xf85f83a8), 0xaa2803e8, 0xd3403d08,
+		0xf81f03a8]
+	// Inverting a sign-extended value preserves its sign extension.
+	assert arm64_constant_rhs_words(.xor, 32, false, '-1') == [u32(0xf85f83a8), 0xaa2803e8, 0xf81f03a8]
+}
+
 fn test_constant_integer_shifts_emit_immediate_instructions() {
 	// ldur x8, [x29, #-8]; lsl/asr/lsr x8, x8, #17; stur x8, [x29, #-16]
 	for i, op in [ssa.OpCode.shl, .ashr, .lshr] {

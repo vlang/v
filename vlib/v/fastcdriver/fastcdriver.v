@@ -537,7 +537,7 @@ pub fn run(args []string) {
 			}
 		} else {
 			link_worker := spawn fastc.fastc_prepare_link(tcc, tcc_lib, cc_args, link_libs)
-			fastc.fastc_compile_c_units(tcc, cc_args, unit_paths, prepared_units) or {
+			fastc.fastc_compile_c_units(tcc, cc_args, unit_paths, prepared_units, fastc.FastcUnitObjectCache{}) or {
 				mut failed_link := link_worker.wait()
 				fastc.fastc_discard_link(mut failed_link)
 				fastc.fastc_remove_codesign_shim_dir(shim_dir)

@@ -4,6 +4,7 @@ import time
 const exec_helpers_dir = os.join_path(os.vtmp_dir(), 'exec helpers ${os.getpid()}')
 const exec_helpers_exe = os.join_path(exec_helpers_dir, $if windows { 'args.exe' } $else { 'args' })
 const exec_helpers_probe = '--vtest-exec-helpers'
+const close_output_delay = 300 * time.millisecond
 
 fn run_exec_helpers_probe(args []string) {
 	match args[0] {
@@ -22,6 +23,23 @@ fn run_exec_helpers_probe(args []string) {
 		}
 		'fail' {
 			exit(23)
+		}
+		'close-output', 'close-output-hold' {
+			println('before')
+			flush_stdout()
+			os.fd_close(1)
+			os.fd_close(2)
+			// The output has ended for the caller, and this process still runs.
+			if args[0] == 'close-output' {
+				closed := time.new_stopwatch()
+				time.sleep(close_output_delay)
+				// Give the caller its own code back only if this process did outlive its output for
+				// the delay. A tick of the system's timer is allowed.
+				outlived := closed.elapsed() >= close_output_delay - 50 * time.millisecond
+				exit(if outlived { args[1].int() } else { 1 })
+			}
+			// The caller decides when this process ends, and with which code.
+			exit(os.get_line().int())
 		}
 		else {
 			for arg in args {
@@ -72,6 +90,63 @@ fn test_exec_helpers_preserve_arguments_and_exit_codes() {
 		return
 	}
 	assert false
+}
+
+// chosen_exit_code returns a code that the helper cannot know unless it is told.
+fn chosen_exit_code() int {
+	return 10 + os.getpid() % 90
+}
+
+// The end of the output is not the end of the process: `os.exec` has to wait for its exit code.
+// The child lives `close_output_delay` after its output ends, and that is this test's margin: an
+// `os.exec` whose wait gives up after longer than that, or a parent held up for longer between
+// the end of the output and its wait, passes. The next test checks that the output ends first.
+fn test_exec_waits_for_a_process_that_closed_its_output() {
+	code := chosen_exit_code()
+	result := os.exec([exec_helpers_exe, exec_helpers_probe, 'close-output', code.str()])
+	assert result.exit_code == code, result.output
+	assert result.output.replace('\r\n', '\n') == 'before\n', result.output
+}
+
+fn slurp_exec_helpers_output(mut p os.Process, ch chan string) {
+	output := p.stdout_slurp()
+	ch <- output + p.stderr_slurp()
+}
+
+// The child closes its output and then reads its exit code from its input, so it cannot exit before
+// the caller has read its output to the end. If it did not close both streams, the read would
+// end only at its exit, and the limit below fails the test instead of letting it hang.
+fn test_close_output_helper_ends_its_output_before_it_exits() {
+	mut p := os.new_process(exec_helpers_exe)
+	p.set_args([exec_helpers_probe, 'close-output-hold'])
+	p.set_redirect_stdio()
+	p.run()
+	ch := chan string{cap: 1}
+	spawn slurp_exec_helpers_output(mut p, ch)
+	mut output := ''
+	mut ended := false
+	select {
+		got := <-ch {
+			output = got
+			ended = true
+		}
+		10 * time.second {
+		}
+	}
+	alive := p.is_alive()
+	expected_code := chosen_exit_code()
+	p.stdin_write('${expected_code}\n')
+	p.wait()
+	if !ended {
+		// The reader ends at the child's exit; let it finish before the pipes are closed.
+		_ := <-ch
+	}
+	code := p.code
+	p.close()
+	assert ended, 'the output did not end while the child was waiting for its input'
+	assert alive
+	assert output.replace('\r\n', '\n') == 'before\n', output
+	assert code == expected_code
 }
 
 fn test_exec_helpers_reject_empty_arguments() {

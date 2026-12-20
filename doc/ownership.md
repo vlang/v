@@ -628,6 +628,12 @@ declaration. Passing the handle on, as a call argument, by assigning it to anoth
 by appending it to an array, by storing it in a field, or by capturing it in a closure,
 ends the requirement: the receiver is then responsible for joining it, and is not checked.
 
+A handle bound to a local must also be joined, or passed on, before the local leaves
+scope. Dropping it without `wait()` would leak the thread and the heap storage of its
+result, including any owned values in that result. `_ = t` does not join the thread, so it
+does not release the requirement either; use a discarded spawn expression
+(`spawn work()`) for a thread whose result is not needed.
+
 Struct authors can override inference independently for each property.
 
 | Attribute | Effect |

@@ -268,7 +268,9 @@ fn test_dial_completes_full_handshake_and_reads_app_data() ! {
 }
 
 // Stop reading after the handshake. The server watchdog closes the socket if
-// a regression blocks the client inside send instead of timing out.
+// a regression blocks the client inside send instead of timing out. A passing run
+// releases it at once, so it allows for slow builds: MemorySanitizer ones encrypt
+// several times slower.
 fn test_dial_write_timeout_when_peer_stops_reading() ! {
 	release := chan bool{cap: 1}
 	addr, res_ch := start_scripted_server(fn [release] (mut c net.TcpConn) ! {
@@ -277,7 +279,7 @@ fn test_dial_write_timeout_when_peer_stops_reading() ! {
 		select {
 			_ := <-release {
 			}
-			10 * time.second {
+			30 * time.second {
 				return error('client write did not time out')
 			}
 		}
@@ -296,8 +298,29 @@ fn test_dial_write_timeout_when_peer_stops_reading() ! {
 	mut buf := []u8{len: 64}
 	_ := conn.read(mut buf)!
 	conn.sock.sock.set_option_int(.send_buf_size, 4096)!
+	conn.sock.set_write_timeout(time.second)
+	// Fill the socket buffers with raw bytes first; the peer never parses them. How much a
+	// stalled loopback peer absorbs depends on the OS (about 576 KiB on macOS, evidently
+	// more than one 128 KiB write batch on Windows CI), and encrypting that much with the
+	// constant-time AES takes seconds in an unoptimized build, longer than the server
+	// watchdog. The fill waits a full second per stall: macOS keeps accepting data about
+	// every 100 ms (delayed ACKs) until the peer's buffer reaches its limit, which would end
+	// a 100 ms fill early.
+	junk := []u8{len: 64 * 1024}
+	mut filled := false
+	for _ in 0 .. 256 {
+		conn.sock.write(junk) or {
+			assert err.msg().contains(net.err_timed_out.msg())
+			filled = true
+			break
+		}
+	}
+	assert filled, 'the stalled peer never filled the socket buffers'
+	// One full record is more than the few KiB that can still fit after the fill, and
+	// it is all that gets encrypted: an unoptimized build needs about 2 s for 16 KiB, so
+	// 64 KiB alone came close to the watchdog even without a sanitizer.
 	conn.sock.set_write_timeout(100 * time.millisecond)
-	conn.write([]u8{len: 1024 * 1024}) or {
+	conn.write([]u8{len: 16 * 1024}) or {
 		release <- true
 		result := <-res_ch
 		assert result == 'OK'

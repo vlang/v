@@ -16,8 +16,8 @@ mut:
 // embed_pattern_split splits a pattern into the literal directory prefix and
 // the wildcard remainder, both using `/` separators.
 fn embed_pattern_split(pattern string) (string, string) {
-	normalized := pattern.replace('\\', '/')
-	prefix := util.embed_pattern_prefix(normalized)
+	normalized := if os.path_separator == '\\' { pattern.replace('\\', '/') } else { pattern }
+	prefix := util.embed_pattern_prefix(pattern)
 	if prefix.len == 0 {
 		return '', normalized
 	}
@@ -80,35 +80,13 @@ fn embed_hidden_ok(rest string, include_all bool) bool {
 	return true
 }
 
-// embed_walk_files lists the regular files below root, without following
-// symlinks, in sorted order.
-fn embed_walk_files(root string, include_all bool) []string {
-	mut pending := [root]
-	mut files := []string{}
-	for pending.len > 0 {
-		dir := pending.pop()
-		for name in os.ls(dir) or { continue } {
-			if !include_all && (name.starts_with('.') || name.starts_with('_')) {
-				continue
-			}
-			full := os.join_path_single(dir, name)
-			attr := os.lstat(full) or { continue }
-			match attr.get_filetype() {
-				.directory { pending << full }
-				.regular { files << full }
-				else {}
-			}
-		}
-	}
-	files.sort()
-	return files
-}
-
 // embed_relative_name returns the slash-separated name of file below root.
 fn embed_relative_name(root string, file string) string {
-	mut rel := file[root.len..]
-	rel = rel.trim_left('/\\')
-	return rel.replace('\\', '/')
+	rel := file[root.len..]
+	if os.path_separator == '\\' {
+		return rel.trim_left('/\\').replace('\\', '/')
+	}
+	return rel.trim_left('/')
 }
 
 // embed_source_path is the value stored in EmbedFileData.path: what the user
@@ -122,14 +100,22 @@ fn embed_source_path(root string, rel string) string {
 	return trimmed + '/' + rel
 }
 
+// embed_normalize_path turns native separators into `/`.
+fn embed_normalize_path(p string) string {
+	if os.path_separator == '\\' {
+		return p.replace('\\', '/')
+	}
+	return p
+}
+
 // embed_common_prefix returns the longest common leading elements of paths.
 fn embed_common_prefix(paths []string) string {
 	if paths.len == 0 {
 		return ''
 	}
-	mut common := paths[0].replace('\\', '/').trim_right('/').split('/')
+	mut common := embed_normalize_path(paths[0]).trim_right('/').split('/')
 	for other in paths[1..] {
-		parts := other.replace('\\', '/').trim_right('/').split('/')
+		parts := embed_normalize_path(other).trim_right('/').split('/')
 		mut n := 0
 		for n < common.len && n < parts.len && common[n] == parts[n] {
 			n++
@@ -227,7 +213,7 @@ fn (mut p Parser) embed_dir_node(embed_start int, dir string, options EmbedDirOp
 			p.prev_tok_end)
 		return p.embed_empty_fs(embed_start)
 	}
-	files := embed_walk_files(abs_root, options.include_all)
+	files := util.embed_walk(abs_root, options.include_all).files
 	return p.embed_fs_node(embed_start, if display_root == '' { '.' } else { display_root },
 		abs_root, files, options)
 }
@@ -240,8 +226,13 @@ fn (mut p Parser) embed_files_node(embed_start int, patterns []string, options E
 	mut display_prefixes := []string{}
 	for pattern in patterns {
 		prefix, rest := embed_pattern_split(pattern)
-		mut abs_prefix := p.embed_file_abs_path(prefix)
+		mut abs_prefix := if prefix == '' {
+			os.real_path(os.dir(p.cur_file))
+		} else {
+			p.embed_file_abs_path(prefix)
+		}
 		mut remainder := rest
+		mut display_prefix := prefix
 		if os.is_file(abs_prefix) {
 			remainder = os.file_name(abs_prefix) + if remainder == '' {
 				''
@@ -249,10 +240,11 @@ fn (mut p Parser) embed_files_node(embed_start int, patterns []string, options E
 				'/' + remainder
 			}
 			abs_prefix = os.dir(abs_prefix)
+			display_prefix = os.dir(prefix)
 		}
 		abs_prefixes << abs_prefix
 		remainders << remainder
-		display_prefixes << prefix
+		display_prefixes << display_prefix
 	}
 	common_abs := embed_common_prefix(abs_prefixes)
 	if common_abs == '' || !os.is_dir(common_abs) {
@@ -265,7 +257,7 @@ fn (mut p Parser) embed_files_node(embed_start int, patterns []string, options E
 	mut files := []string{}
 	mut matched := []bool{len: patterns.len}
 	for i, abs_prefix in abs_prefixes {
-		for file in embed_walk_files(abs_prefix, true) {
+		for file in util.embed_walk(abs_prefix, true).files {
 			rest := embed_relative_name(abs_prefix, file)
 			if !embed_hidden_ok(rest, options.include_all) {
 				continue

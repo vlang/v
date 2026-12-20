@@ -87,7 +87,7 @@ fn (mut b Builder) generate_bounds_panic_body(func_id int) {
 			message = b.block_instr3(.call, message_block, b.str_type, plus_ref, message, suffix)
 		}
 		b.block_instr2(.call, message_block, b.void_type, panic_ref, message)
-		b.block_instr0(.unreachable, message_block, b.void_type)
+		b.end_panic_stub_call(message_block)
 	}
 }
 
@@ -189,7 +189,7 @@ fn (mut b Builder) emit_bounds_failure_branch(fn_id int, failed ValueID, kind In
 	fn_ref := b.m.add_value(.func_ref, b.void_type, bounds_panic_fn_name, fn_id)
 	kind_value := b.m.get_or_add_const(b.i64_type, '${int(kind)}')
 	b.emit4(.call, b.void_type, fn_ref, kind_value, index, length)
-	b.emit0(.unreachable, b.void_type)
+	b.end_internal_panic(fail)
 	b.cur_block = ok
 }
 

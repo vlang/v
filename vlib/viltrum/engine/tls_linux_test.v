@@ -682,8 +682,25 @@ fn key_update_session(addr string, cmd string) string {
 	return output + client.stdout_slurp().replace('\r', '')
 }
 
-// TLS 1.3 with AES-GCM moves to tls13 after the handshake. mbedtls answers a client's
-// KeyUpdate with an error, so this passing is also what shows the move happened.
+// kernel_takes_key_updates reports whether kTLS can carry a session through a
+// KeyUpdate: the kernel's tls module is loaded, and the kernel is 6.14 or later, the
+// first that takes a second key on a socket. Call it after a TLS 1.3 session, which
+// loads the module when the kernel can.
+fn kernel_takes_key_updates() bool {
+	if !os.exists('/proc/net/tls_stat') {
+		return false
+	}
+	parts := os.uname().release.split('.')
+	if parts.len < 2 {
+		return false
+	}
+	major := parts[0].int()
+	return major > 6 || (major == 6 && parts[1].int() >= 14)
+}
+
+// TLS 1.3 records go to the kernel (kTLS) after the handshake. Without kTLS mbedtls
+// answers a client's KeyUpdate with an error, and a kernel before 6.14 cannot take
+// the next key, so on such a host the KeyUpdate sessions are skipped.
 fn test_tls13_records_with_openssl() {
 	if !have_openssl() || !aesgcm_supported {
 		eprintln('skipped: needs openssl and an AES-NI/PCLMUL build')
@@ -693,11 +710,16 @@ fn test_tls13_records_with_openssl() {
 	defer {
 		stop.request()
 	}
-	// K: the client updates and asks us to update as well; k: it only updates
-	for cmd in ['K', 'k'] {
-		out := key_update_session(addrs[0], cmd)
-		assert out.count('KEYUPDATE') == 2, out
-		assert out.count('\nhello\n') == 3, out
+	assert served_fingerprint(addrs[0]) != ''
+	if kernel_takes_key_updates() {
+		// K: the client updates and asks us to update as well; k: it only updates
+		for cmd in ['K', 'k'] {
+			out := key_update_session(addrs[0], cmd)
+			assert out.count('KEYUPDATE') == 2, out
+			assert out.count('\nhello\n') == 3, out
+		}
+	} else {
+		eprintln('skipped KeyUpdate: needs kTLS on Linux 6.14+ (kernel ${os.uname().release})')
 	}
 	// every TLS 1.3 suite, and TLS 1.2, which stays on mbedtls
 	for args in ['-tls1_3 -ciphersuites TLS_AES_128_GCM_SHA256',

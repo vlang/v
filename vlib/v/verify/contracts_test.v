@@ -342,3 +342,16 @@ fn test_inherited_contracts_generate_method_proofs_without_receiver_assumptions(
 	}
 	assert disproved
 }
+
+fn test_range_subtype_assumption_and_cast_obligation() ! {
+	config := contract_solver() or { return }
+	for bits in [32, 64] {
+		program := generate_partial('ranges.v', 'type Percent = int in 0..100
+ fn use(p Percent) { assert p >= 0 && p <= 100 }
+ fn convert(n int) Percent { return Percent(n) }', bits)!
+		mut results := []CheckResult{}
+		for obligation in program.obligations { results << check(obligation, config)! }
+		assert results.any(it.status == .proved && it.obligation.description.contains('assertion'))
+		assert results.any(it.status == .disproved && it.obligation.description.contains('Percent range'))
+	}
+}

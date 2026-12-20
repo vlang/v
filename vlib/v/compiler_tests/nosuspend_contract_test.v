@@ -337,6 +337,11 @@ fn test_nosuspend_contracts_in_build_and_check() {
 			source:   '@[nosuspend]\nfn handler() { go fn () {}() }\nfn main() { handler() }\n'
 		},
 		NosuspendCase{
+			name:     'libm_math_functions'
+			accepted: true
+			source:   'import math\n@[nosuspend]\nfn handler(x f64) f64 { root := math.sqrt(x); return math.pow(math.cos(root), 2.0) + math.sin(root) }\nfn main() { assert handler(0.0) == 1.0 }\n'
+		},
+		NosuspendCase{
 			name:     'immediate_closure'
 			accepted: true
 			source:   '@[nosuspend]\nfn handler() int { return fn () int { return 2 }() }\nfn main() { assert handler() == 2 }\n'

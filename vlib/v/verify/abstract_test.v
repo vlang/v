@@ -60,9 +60,8 @@ fn text(x int) int { return x.str().len }
 
 fn test_calls_to_skipped_functions_do_not_skip_the_caller() ! {
 	program := abstract_program('fn hard(xs []string) int {
-	mut n := 0
-	for x in xs { n += x.len }
-	return n
+	assert xs.len > 0, "assertion messages are unsupported"
+	return xs.len
 }
 fn caller(xs []string, d int) int {
 	h := hard(xs)

@@ -37,7 +37,7 @@ fn test_translated_bool_conversions_with_unsigned_char_storage() {
 	zero := translated_bool_test_node(mut g, .int_literal, '0', types.Type(types.int_))
 	one := translated_bool_test_node(mut g, .int_literal, '1', types.Type(types.int_))
 	value := translated_bool_test_node(mut g, .ident, 'value', bool_type)
-	g.write('typedef unsigned char bool; typedef int i32; typedef long long i64; typedef unsigned long long u64;\n')
+	g.write('typedef unsigned char bool; typedef int i32; typedef unsigned int u32; typedef long long i64; typedef unsigned long long u64;\n')
 	g.write('static bool initial = ')
 	g.write(g.global_scalar_static_initializer(wide, bool_type) or { panic('expected static initializer') })
 	g.write(';\nint main(void) { bool value; if (initial != 1) return 1;\n')
