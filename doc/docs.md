@@ -12810,6 +12810,10 @@ Environment `CFLAGS` are applied before explicit `-cflags` options.
 The launcher builds an optional compiler for the host before compiling the target.
 It applies the target's `CFLAGS` and `LDFLAGS` when compiling and linking the target.
 Exported V functions and their dependencies remain available to linked C code.
+`@[export]` functions take their arguments and return their result with the C
+calling convention, including floating-point ones; variadic exports and
+exports passing or returning C aggregates by value are not supported by the
+AMD64 backend.
 Object output (`-o hello_world.o`) works without a target linker, including from an AMD64 host.
 For a Linux AMD64 ELF object, use `v -b amd64 -o hello_world.o hello_world.v`.
 
@@ -12848,10 +12852,12 @@ v -b amd64 -o hello_world examples/hello_world.v
 Stored C function values support integer and pointer arguments with 64-bit integer, pointer,
 or void returns. Taking the address of a variadic C function, one with floating-point arguments
 or returns, or one returning a narrower integer produces a diagnostic. Direct C calls retain
-their scalar calling convention.
+their scalar calling convention. Calling a function pointer read from a C struct field uses the
+C calling convention, including floating-point arguments and results.
 C callbacks passed to or returned from C functions support 64-bit integer and pointer
 arguments, and 64-bit integer, pointer, or void returns. Unsupported callback conventions,
 including floating-point, narrow integer, aggregate, and variadic signatures, produce a diagnostic.
+Storing a V function into a C function-pointer field is checked as a C callback.
 
 Native 128-bit integers support the arithmetic, bitwise and shift operators, comparisons,
 compound assignments such as `+=` and `<<=`, `++` and `--`, range iteration, and casts to and

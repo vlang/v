@@ -645,6 +645,7 @@ fn (mut b Builder) register_types() {
 				field_names:   field_names
 				is_union:      'union' in node.typ_text().split(',')
 				is_packed:     is_packed
+				is_c_struct:   node.value_text().starts_with('C.')
 				alignment:     c_align
 				size:          c_size
 				field_offsets: c_offsets
@@ -20911,6 +20912,26 @@ fn (mut b Builder) resolve_c_decl_type(name_id u32) TypeID {
 	}
 	if flat.source_type_query(name_id).has(.c_prefix) {
 		return b.resolve_c_decl_type(flat.source_type_syntax(name_id).first_dot_suffix())
+	}
+	shape_function := shape.has(.function_compact) || shape.has(.function_spaced)
+	if shape_function {
+		// A C function pointer member keeps its signature so ABI checks and
+		// indirect calls can see which arguments and result it passes.
+		syntax := flat.source_type_syntax(name_id)
+		mut params := []TypeID{cap: syntax.function_params().len}
+		for param in syntax.function_params() {
+			params << b.resolve_c_decl_type(param)
+		}
+		ret_type := if syntax.function_has_result() {
+			b.resolve_c_decl_type(syntax.function_result())
+		} else {
+			b.void_type
+		}
+		return b.m.type_store.register(Type{
+			kind:     .func_t
+			params:   params
+			ret_type: ret_type
+		})
 	}
 	if name_id == flat.source_type_int { return b.i32_type }
 	// uint is USize (C size_t), so it keeps normal target-width resolution.
