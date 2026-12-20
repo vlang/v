@@ -100,6 +100,31 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 		child := p.a.child(n, i)
 		types << p.range_expr(child, file, mut locals, result)
 	}
+	if n.kind in [.array_init, .array_literal, .map_init] {
+		mut container := if n.kind == .map_init { n.value_text() } else { n.typ_text() }
+		if container == '' {
+			first := if n.kind == .map_init { 1 } else { 0 }
+			if first >= types.len || types[first] !in file.bounds { return '' }
+			container = if first == 1 { 'map[]' + types[first] } else { '[]' + types[first] }
+		}
+		p.check_range_container(n, container, file)
+		return container
+	}
+	if n.kind == .index && types.len == 2 {
+		if p.a.child_node(n, 1).kind == .range { return types[0] }
+		return range_element(types[0])
+	}
+	if n.kind == .infix && n.op == .left_shift && types.len == 2 && types[0].starts_with('[]') {
+		element := range_element(types[0])
+		if element in file.bounds && !types[1].starts_with('[') {
+			rhs := *p.a.child_node(n, 1)
+			if rhs.kind == .array_literal {
+				p.check_range_container(rhs, types[0], file)
+			} else {
+				p.checked_operand(n, 1, element, file.bounds[element], true)
+			}
+		}
+	}
 	if n.kind == .match_stmt && types.len > 0 && types[0] in file.bounds {
 		p.check_range_patterns(n, file.bounds[types[0]])
 	}
@@ -121,11 +146,19 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 	if n.kind == .decl_assign && n.children_count == 2 {
 		locals[p.a.child_node(n, 0).value] = types[1]
 	}
-	if n.kind in [.assign, .selector_assign] && n.children_count == 2 && types[0] in file.bounds {
-		if n.op !in [.assign, .none] {
-			p.module_error('use a simple assignment for a range subtype', n.pos)
-		} else {
-			p.checked_operand(n, 1, types[0], file.bounds[types[0]], true)
+	if n.kind == .prefix && types.len == 1 {
+		if n.op == .amp && types[0] in file.bounds { return '&' + types[0] }
+		if n.op == .mul { return types[0].trim_left('&') }
+	}
+	if n.kind in [.assign, .selector_assign, .index_assign] {
+		// Multiple assignments alternate targets and values.
+		for i := 0; i + 1 < types.len; i += 2 {
+			bounds := file.bounds[types[i]] or { continue }
+			if n.op !in [.assign, .none] {
+				p.module_error('use a simple assignment for a range subtype', n.pos)
+			} else {
+				p.checked_operand(n, i + 1, types[i], bounds, true)
+			}
 		}
 	}
 	if n.kind == .postfix && types.len > 0 && types[0] in file.bounds {
@@ -153,6 +186,46 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 		}
 	}
 	return ''
+}
+
+fn range_element(container string) string {
+	if !container.starts_with('[') && !container.starts_with('map[') { return '' }
+	return container.all_after(']')
+}
+
+fn (mut p Parser) check_range_container(n flat.Node, container string, file &RangeFile) {
+	element := range_element(container)
+	bounds := file.bounds[element] or { return }
+	if n.kind == .map_init {
+		for i := 1; i < n.children_count; i += 2 {
+			if p.a.child_node(n, i).kind != .empty {
+				p.checked_operand(n, i, element, bounds, true)
+			}
+		}
+		return
+	}
+	if n.kind == .array_literal {
+		for i in 0 .. n.children_count {
+			p.checked_operand(n, i, element, bounds, true)
+		}
+		return
+	}
+	mut needs_init := !container.starts_with('[]')
+	for i in 0 .. n.children_count {
+		field := *p.a.child_node(n, i)
+		if field.kind != .field_init || field.children_count != 1 { continue }
+		if field.value == 'init' {
+			p.checked_operand(field, 0, element, bounds, true)
+			return
+		}
+		if field.value == 'len' {
+			length := p.a.child_node(field, 0)
+			needs_init = length.kind != .int_literal || length.value != '0'
+		}
+	}
+	if needs_init && (bounds.all_before('..').int() > 0 || bounds.all_after('..').int() < 0) {
+		p.module_error('implicit zero outside ${element} range ${bounds}; provide an init value', n.pos)
+	}
 }
 
 fn (mut p Parser) range_number(site flat.Node, text string) flat.NodeId {

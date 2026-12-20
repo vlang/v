@@ -115,3 +115,19 @@ fn units_value(n int) int requires n >= 0 && n <= 100 ensures result == n {
 	bad := os.exec(command)
 	assert bad.exit_code == 1 && bad.output.contains('value in u.Percent range'), bad.output
 }
+
+fn test_imported_range_indexed_write() ! {
+	root := os.join_path(os.vtmp_dir(), 'indexed_range_${os.getpid()}')
+	lib := os.join_path(root, 'units')
+	os.mkdir_all(lib)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(lib, 'units.v'), 'module units\npub type Slot = int in 1..8')!
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+import units as u
+fn main() {
+ mut slots := []u.Slot{len: 1, init: 1}
+ slots[0] = 9
+}')!
+	bad := os.exec([@VEXE, '-check', root])
+	assert bad.exit_code != 0 && bad.output.contains('outside u.Slot range'), bad.output
+}
