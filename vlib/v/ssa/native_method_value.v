@@ -98,7 +98,7 @@ fn (b &Builder) method_value_key(id flat.NodeId, node flat.Node) ?string {
 	if type_name_id == 0 {
 		return none
 	}
-	type_name := flat.source_type_name(type_name_id)
+	type_name := flat.source_type_name(type_name_id).trim_left('&')
 	method := node.value_text()
 	mut candidates := ['${type_name}.${method}']
 	if type_name.contains('.') {
