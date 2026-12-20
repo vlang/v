@@ -2883,6 +2883,16 @@ fn (g &FlatGen) fn_decl_noreturn_prefix(node_id flat.NodeId) string {
 	return ''
 }
 
+// Earlier callers and users of cached modules see only the prototype.
+// For a live function the public name belongs to a generated dispatch
+// wrapper. The attribute belongs to its separately named implementation.
+fn (mut g FlatGen) write_forward_noreturn(id flat.NodeId, module_name string) {
+	prefix := g.fn_decl_noreturn_prefix(id)
+	if prefix != '' && !g.is_live_function(id, module_name) {
+		g.write(prefix)
+	}
+}
+
 // A `@[naked]` (or the older `@[_naked]`) body is the whole function: the
 // compiler must not wrap it in a prologue and epilogue, or the hand-written
 // `ret` returns through a frame it never set up. Keep it separate from
@@ -18333,6 +18343,7 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 				g.write(g.exported_symbol_attribute())
 			}
 		}
+		g.write_forward_noreturn(item.node_id, item.module)
 		// Keep the prototype consistent with the definition for firmware
 		// attributes; both are valid on a C declaration.
 		g.write(g.fn_decl_naked_prefix(item.node_id))
@@ -18419,6 +18430,7 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		g.tc.cur_module = item.module
 		ret_type := g.fn_node_return_type(node, item.module)
 		object_export_linkage := g.begin_object_export_linkage(qfn)
+		g.write_forward_noreturn(item.node_id, item.module)
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
 		g.write(g.fn_node_callconv_prefix(node))

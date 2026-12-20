@@ -102,6 +102,42 @@ fn test_headerless_test_statistics_without_importing_time() {
 	assert run.output.contains('1 passed'), run.output
 }
 
+fn test_headerless_os_declarations_pass_clang_diagnostics() {
+	$if !linux || freestanding {
+		return
+	}
+	clang := os.find_abs_path_of_executable('clang') or { return }
+	root := os.join_path(os.vtmp_dir(), 'headerless_os_decls_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	c_file := os.join_path(root, 'main.c')
+	// The first function calls the second through its forward declaration.
+	os.write_file(source, 'import os
+
+@[noreturn]
+fn fail_walk() {
+	stop_walk()
+}
+
+@[noreturn]
+fn stop_walk() {
+	panic("missing path")
+}
+
+fn main() {
+	if os.args.len < 2 { fail_walk() }
+	os.walk(os.args[1], fn (path string) { println(path) })
+}
+')!
+	generated := run_headerless_v(['-b', 'c', '-nocache', '-gc', 'none', '-o', c_file, source])
+	assert generated.exit_code == 0, generated.output
+	checked := cmdexec.run(clang, ['-fsyntax-only', '-Werror=format', '-Werror=invalid-noreturn',
+		'-Werror=macro-redefined', '-Werror=incompatible-library-redeclaration',
+		'-Werror=incompatible-pointer-types-discards-qualifiers', c_file])
+	assert checked.exit_code == 0, checked.output
+}
+
 fn test_posix_hello_world_c_has_no_includes() {
 	$if windows || freestanding || vinix {
 		return
