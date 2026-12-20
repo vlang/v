@@ -277,9 +277,11 @@ struct CommonStruct {
 }
 
 fn main() {
-	doc := toml.parse_text("field = \"some\"")!
+	doc := toml.parse_text("field = \"some\"\nparent.child = \"nested\"\n[section]\nkey = \"yes\"")!
 	decoded := doc.decode[CommonStruct]()!
 	assert decoded.field == "some"
+	assert doc.value("parent.child").string() == "nested"
+	assert doc.value("section.key").string() == "yes"
 }
 ')!
 	for mode in ['-no-parallel', '', '-autofree -no-parallel', '-autofree'] {
