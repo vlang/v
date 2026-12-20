@@ -1076,7 +1076,7 @@ fn test_levenshtein_distance_percentage_known_pairs() {
 
 fn test_levenshtein_distance_percentage_is_symmetric() {
 	pairs := [['', 'two'], ['one', 'two'], ['cats', 'hats'], ['hugs', 'shrugs'], ['flomax', 'volmax'],
-		['kitten', 'sitting'], ['abcd', 'dcba'], ['bananna', 'banana']]
+		['kitten', 'sitting'], ['abcd', 'dcba'], ['bananna', 'banana']]!
 	for pair in pairs {
 		forward := strings.levenshtein_distance_percentage(pair[0], pair[1])
 		backward := strings.levenshtein_distance_percentage(pair[1], pair[0])
@@ -1086,7 +1086,7 @@ fn test_levenshtein_distance_percentage_is_symmetric() {
 
 fn test_levenshtein_distance_percentage_matches_the_distance_divisor() {
 	pairs := [['one', 'two'], ['cats', 'hats'], ['broom', 'shroom'], ['flomax', 'volmax'],
-		['kitten', 'sitting'], ['bus', 'bat'], ['alphabet', 'alphabeta']]
+		['kitten', 'sitting'], ['bus', 'bat'], ['alphabet', 'alphabeta']]!
 	for pair in pairs {
 		distance := f64(strings.levenshtein_distance(pair[0], pair[1]))
 		divisor := f64(longer_len(pair[0].len, pair[1].len))
@@ -1097,7 +1097,7 @@ fn test_levenshtein_distance_percentage_matches_the_distance_divisor() {
 }
 
 fn test_levenshtein_distance_percentage_stays_within_bounds() {
-	words := ['', 'a', 'ab', 'kit', 'kitten', 'flomax', 'bananna', 'sitting']
+	words := ['', 'a', 'ab', 'kit', 'kitten', 'flomax', 'bananna', 'sitting']!
 	for left in words {
 		for right in words {
 			score := strings.levenshtein_distance_percentage(left, right)
@@ -1196,20 +1196,23 @@ fn test_get_close_matches_equal_scores_keep_order() {
 	assert strings.get_close_matches('', ['', 'a'], 100) == ['']
 }
 
-// A path with at most limit edits cannot stray more than limit columns
-// from the diagonal. Use the ordinary scalar recurrence inside that band.
+// Insertions and deletions together cost at most limit, and their difference
+// is fixed by the lengths. This bounds how far a path can leave the diagonal
+// in each direction and still reach the final cell.
 fn lev_reference(a string, b string, limit int) int {
 	if a.len == 0 { return b.len }
 	if b.len == 0 { return a.len }
+	if a == b { return 0 }
+	max_insertions := (limit + b.len - a.len) / 2
+	max_deletions := (limit + a.len - b.len) / 2
 	mut row := []int{len: a.len + 1, init: index}
 	for index, byte_value in b {
 		j := index + 1
-		start := if j > limit { j - limit } else { 1 }
-		end := if j + limit < a.len { j + limit } else { a.len }
-		mut diag := row[start - 1]
+		start := if j > max_insertions { j - max_insertions } else { 1 }
+		end := if j + max_deletions < a.len { j + max_deletions } else { a.len }
+		mut diag := if start == 1 { j - 1 } else { row[start - 1] }
 		// Exclude stale cells just outside the band on either side.
 		mut left := if start == 1 { j } else { limit + 1 }
-		row[start - 1] = left
 		if end < a.len { row[end + 1] = limit + 1 }
 		for i in start .. end + 1 {
 			above := row[i]
@@ -1264,6 +1267,7 @@ mut:
 
 @[ignore_overflow]
 fn lev_bytes(n int, alphabet int, mut rng LevRng) string {
+	if n == 0 { return '' }
 	mut bytes := []u8{len: n}
 	for i in 0 .. n {
 		rng.state ^= rng.state << 13
@@ -1309,7 +1313,7 @@ fn test_levenshtein_adaptive_wavefront_and_bytes() {
 		}
 	}
 	lev_check('cafe\u0301', 'cafe')
-	lev_check([u8(0), 255, 128, 1].bytestr(), [u8(0), 128, 255, 1].bytestr())
+	lev_check('\x00\xff\x80\x01', '\x00\x80\xff\x01')
 }
 
 const lev_edit_lengths = [128, 256, 1024, 4096]!
