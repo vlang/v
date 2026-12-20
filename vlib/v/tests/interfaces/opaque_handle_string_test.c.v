@@ -23,3 +23,21 @@ fn test_implicit_interface_printer_keeps_opaque_pointers_opaque() {
 	assert text.contains('id: 17')
 	assert text.contains('handle: &nil')
 }
+
+@[typedef]
+struct C.CompleteHandle {
+	_ int
+}
+
+fn C.make_complete_handle() C.CompleteHandle
+fn C.complete_handle_calls() int
+
+fn test_formatting_a_complete_c_value_preserves_receiver_calls() {
+	before := C.complete_handle_calls()
+	a := C.make_complete_handle().str()
+	assert a.len > 0
+	assert C.complete_handle_calls() == before + 1
+	b := '${C.make_complete_handle()}'
+	assert b == a
+	assert C.complete_handle_calls() == before + 2
+}

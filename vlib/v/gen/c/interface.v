@@ -2773,6 +2773,17 @@ fn (mut g FlatGen) interface_pointer_str_expr(base_type types.Type, expr string,
 			inner = custom
 		}
 	}
+	// A blank field can be an opaque handle placeholder. Restrict this
+	// fallback to pointees so a C value still prints its actual member.
+	if inner.len == 0 && clean_base is types.Struct
+		&& flat.source_type_query(clean_base.source_type_id()).has(.c_prefix) {
+		if fields := g.struct_fields_for_type(clean_base.source_type_id()) {
+			if fields.len == 1 && fields[0].name == '_' {
+				name := flat.source_type_name(clean_base.source_type_id()).all_after_last('.')
+				inner = g.interface_str_lit('${name}{}')
+			}
+		}
+	}
 	if inner.len == 0 {
 		inner = g.interface_implicit_str_expr(base_type, '*${tmp}', clean_base is types.String, mut
 			stack) or { 'ptr_str(${tmp})' }
@@ -2873,10 +2884,7 @@ fn (mut g FlatGen) interface_struct_str_expr(struct_name_id u32, expr string, mu
 		return g.interface_str_lit(empty_struct)
 	}
 	fields := g.struct_fields_for_type(struct_name_id) or { return none }
-	// Like the transform printer, never copy an opaque C handle just to
-	// print its blank placeholder field.
-	if fields.len == 0 || (fields.len == 1 && fields[0].name == '_'
-		&& flat.source_type_query(struct_name_id).has(.c_prefix)) {
+	if fields.len == 0 {
 		return g.interface_str_lit(empty_struct)
 	}
 	stack << visit
