@@ -1700,6 +1700,8 @@ fn instruction_writes_rd(word u32) bool {
 		0x11, 0x51 {
 			true
 		}
+		// MVN Wd, Wm (ORN Wd, WZR, Wm).
+		0x2a { word & 0xffe0ffe0 == 0x2a2003e0 }
 		// MOVZ and MOVN define all bits. MOVK (0xf2) needs its original destination.
 		0x92, 0xb2, 0xd2 { true }
 		// CLZ Wd/Wn or Xd/Xn and FMOV Wd, Sn finish scalar bit counts.

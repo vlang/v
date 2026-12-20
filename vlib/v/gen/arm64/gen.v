@@ -2277,7 +2277,13 @@ fn (mut g Gen) gen_instr(val_id int) {
 				if rhs.kind == .constant && !g.is_float_type(rhs.typ) {
 					mask := parse_arm64_int(rhs.name)
 					if instr.op == .xor && mask == -1 {
-						g.emit32(asm_mvn(Reg(8), Reg(lhs_reg)))
+						word := asm_mvn(Reg(8), Reg(lhs_reg))
+						if g.is_signed_int_type(val.typ) {
+							// Inverting a sign-extended value preserves its sign extension.
+							g.emit32(word)
+						} else {
+							g.emit_wrapping_arithmetic(word, val.typ)
+						}
 						g.store_val(8, val_id)
 						return
 					}
@@ -4649,7 +4655,7 @@ fn (mut g Gen) store_sign_extended(reg int, val_id int) {
 	}
 }
 
-// ADD, SUB and MUL produce the same low 32 bits at either width.
+// ADD, SUB, MUL and MVN produce the same low 32 bits at either width.
 // Clearing sf selects a W destination, which also zeroes the high half.
 fn (mut g Gen) emit_wrapping_arithmetic(word u32, typ ssa.TypeID) {
 	if g.narrow_int_width(typ) == 32 && !g.is_signed_int_type(typ) {
