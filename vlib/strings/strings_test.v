@@ -1199,22 +1199,29 @@ fn test_get_close_matches_equal_scores_keep_order() {
 // A path with at most limit edits cannot stray more than limit columns
 // from the diagonal. Use the ordinary scalar recurrence inside that band.
 fn lev_reference(a string, b string, limit int) int {
+	if a.len == 0 { return b.len }
+	if b.len == 0 { return a.len }
 	mut row := []int{len: a.len + 1, init: index}
-	for j in 1 .. b.len + 1 {
+	for index, byte_value in b {
+		j := index + 1
 		start := if j > limit { j - limit } else { 1 }
 		end := if j + limit < a.len { j + limit } else { a.len }
 		mut diag := row[start - 1]
 		// Exclude stale cells just outside the band on either side.
-		row[start - 1] = if start == 1 { j } else { limit + 1 }
+		mut left := if start == 1 { j } else { limit + 1 }
+		row[start - 1] = left
 		if end < a.len { row[end + 1] = limit + 1 }
 		for i in start .. end + 1 {
-			old := row[i]
-			mut best := row[i - 1] + 1
-			if old + 1 < best { best = old + 1 }
-			d := diag + int(a[i - 1] != b[j - 1])
-			if d < best { best = d }
-			row[i] = best
-			diag = old
+			above := row[i]
+			mut distance := diag
+			if a[i - 1] != byte_value {
+				if left < distance { distance = left }
+				if above < distance { distance = above }
+				distance++
+			}
+			row[i] = distance
+			left = distance
+			diag = above
 		}
 	}
 	return row[a.len]
@@ -1235,10 +1242,12 @@ fn lev_check_bounded(a string, b string, limit int) {
 }
 
 fn test_levenshtein_adaptive_exhaustive() {
-	mut inputs := ['']
+	// All binary strings of lengths zero through five.
+	mut inputs := []string{cap: (1 << 6) - 1}
+	inputs << ''
 	for n in 1 .. 6 {
+		mut bytes := []u8{len: n}
 		for value in 0 .. (1 << n) {
-			mut bytes := []u8{len: n}
 			for i in 0 .. n { bytes[i] = u8((value >> i) & 1) }
 			inputs << bytes.bytestr()
 		}
@@ -1287,17 +1296,16 @@ fn test_levenshtein_adaptive_wavefront_and_bytes() {
 	mut rng := LevRng{ state: 0x3485abcd }
 	for n in lev_wavefront_lengths {
 		a := lev_bytes(n, 256, mut rng)
+		// Each case adds one more substitution. Keep the extra byte for the insertion case.
+		mut b := a.bytes()
+		b << u8(123)
 		for edits in 0 .. 13 {
-			mut b := a.bytes()
-			for i in 0 .. edits {
-				b[i * (n - 1) / 12] ^= u8(1)
+			if edits > 0 {
+				b[(edits - 1) * (n - 1) / 12] ^= u8(1)
 			}
-			lev_check_bounded(a, b.bytestr(), edits)
-			if n > 0 {
-				lev_check_bounded(a, b[1..].bytestr(), edits + 1)
-				b << u8(123)
-				lev_check_bounded(a, b.bytestr(), edits + 1)
-			}
+			lev_check_bounded(a, b[..n].bytestr(), edits)
+			lev_check_bounded(a, b[1..n].bytestr(), edits + 1)
+			lev_check_bounded(a, b.bytestr(), edits + 1)
 		}
 	}
 	lev_check('cafe\u0301', 'cafe')
