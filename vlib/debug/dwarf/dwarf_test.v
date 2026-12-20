@@ -33,7 +33,7 @@ fn abbrev_fixture() []u8 {
 }
 
 fn info_fixture() []u8 {
-	mut b := []u8{}
+	mut b := []u8{cap: 54}
 	// unit_length = 50
 	b << [u8(50), 0, 0, 0]
 	// version 4
@@ -166,13 +166,18 @@ fn abbrev_refaddr_fixture() []u8 {
 	return [u8(1), 0x11, 0x01, 0x03, 0x10, 0x00, 0x00, 0x00]
 }
 
+// Start a DWARF 2 or 4 unit with a zero length and abbreviation offset.
+// The caller appends the remaining bytes and patches the unit length.
+fn info_prefix(version u8, remaining int) []u8 {
+	mut info := []u8{len: 12, cap: 12 + remaining}
+	info[4] = version
+	info[10] = 8 // address size
+	info[11] = 1 // first DIE abbreviation code
+	return info
+}
+
 fn test_ref_addr_v4_is_4_bytes() {
-	mut b := []u8{}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(4), 0]
-	b << [u8(0), 0, 0, 0]
-	b << u8(8)
-	b << u8(1)
+	mut b := info_prefix(4, 5)
 	b << [u8(0x78), 0x56, 0x34, 0x12]
 	b << u8(0)
 	unit_len := b.len - 4
@@ -181,12 +186,7 @@ fn test_ref_addr_v4_is_4_bytes() {
 	assert units.len == 1
 	assert units[0].dies[0].attrs[0].value == AttrValue(u64(0x12345678))
 	// truncated 3-byte ref_addr must fail
-	mut t := []u8{}
-	t << [u8(0), 0, 0, 0]
-	t << [u8(4), 0]
-	t << [u8(0), 0, 0, 0]
-	t << u8(8)
-	t << u8(1)
+	mut t := info_prefix(4, 3)
 	t << [u8(0x78), 0x56, 0x34]
 	unit_len2 := t.len - 4
 	t[0] = u8(unit_len2)
@@ -198,12 +198,7 @@ fn test_ref_addr_v4_is_4_bytes() {
 }
 
 fn test_ref_addr_v2_is_addr_sized() {
-	mut b := []u8{}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(2), 0]
-	b << [u8(0), 0, 0, 0]
-	b << u8(8)
-	b << u8(1)
+	mut b := info_prefix(2, 9)
 	b << [u8(0x00), 0x40, 0, 0, 0, 0, 0, 0]
 	b << u8(0)
 	unit_len := b.len - 4
@@ -214,12 +209,7 @@ fn test_ref_addr_v2_is_addr_sized() {
 
 fn test_rejects_truncated_udata_attr() {
 	abbr := [u8(1), 0x11, 0x00, 0x03, 0x0f, 0x00, 0x00, 0x00]
-	mut info := []u8{}
-	info << [u8(0), 0, 0, 0]
-	info << [u8(4), 0]
-	info << [u8(0), 0, 0, 0]
-	info << u8(8)
-	info << u8(1)
+	mut info := info_prefix(4, 1)
 	info << u8(0x80)
 	unit_len := info.len - 4
 	info[0] = u8(unit_len)
@@ -235,12 +225,7 @@ fn block_abbr_fixture() []u8 {
 }
 
 fn info_with_block_payload(payload []u8) []u8 {
-	mut info := []u8{}
-	info << [u8(0), 0, 0, 0]
-	info << [u8(4), 0]
-	info << [u8(0), 0, 0, 0]
-	info << u8(8)
-	info << u8(1)
+	mut info := info_prefix(4, payload.len + 1)
 	info << payload
 	info << u8(0)
 	unit_len := info.len - 4
@@ -264,12 +249,7 @@ fn test_block_valid_two_bytes() {
 }
 
 fn test_block_truncated_returns_error() {
-	mut info := []u8{}
-	info << [u8(0), 0, 0, 0]
-	info << [u8(4), 0]
-	info << [u8(0), 0, 0, 0]
-	info << u8(8)
-	info << u8(1)
+	mut info := info_prefix(4, 3)
 	info << u8(5)
 	info << u8(0xaa)
 	info << u8(0xbb)
@@ -289,12 +269,7 @@ fn test_block_wrapping_length_returns_error() {
 		payload << u8(0xff)
 	}
 	payload << u8(0x01)
-	mut info := []u8{}
-	info << [u8(0), 0, 0, 0]
-	info << [u8(4), 0]
-	info << [u8(0), 0, 0, 0]
-	info << u8(8)
-	info << u8(1)
+	mut info := info_prefix(4, payload.len)
 	info << payload
 	unit_len := info.len - 4
 	info[0] = u8(unit_len)
@@ -313,12 +288,7 @@ fn indirect_high_pc_abbrev() []u8 {
 }
 
 fn indirect_high_pc_info(resolved u8, payload []u8) []u8 {
-	mut info := []u8{}
-	info << [u8(0), 0, 0, 0]
-	info << [u8(4), 0]
-	info << [u8(0), 0, 0, 0]
-	info << u8(8)
-	info << u8(1)
+	mut info := info_prefix(4, payload.len + 2)
 	info << resolved
 	info << payload
 	info << u8(0)
@@ -379,7 +349,7 @@ fn test_abbrev_implicit_const_keeps_following_decls() {
 }
 
 fn test_implicit_const_attr_value() {
-	mut b := []u8{}
+	mut b := []u8{cap: 25}
 	b << [u8(0), 0, 0, 0]
 	// version 5, unit_type compile, addr_size 8, abbrev_offset 0
 	b << [u8(5), 0, 0x01, 8, 0, 0, 0, 0]
