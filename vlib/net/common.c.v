@@ -74,6 +74,13 @@ pub fn shutdown(handle int, config ShutdownConfig) int {
 // it causes an error to be propagated to `TcpSocket.close()`, which is not intended.
 // Therefore, `select` is used just like `connect()`.
 pub fn close(handle int) ! {
+	$if is_coroutine ? {
+		$if linux {
+			// Wake a coroutine parked on this fd before it is closed, so it
+			// does not wait for its timeout on a dead descriptor.
+			goroutines.netpoll_close(handle)
+		}
+	}
 	res := $if windows {
 		C.closesocket(handle)
 	} $else {
@@ -142,6 +149,7 @@ $if is_coroutine ? {
 				match goroutines.netpoll_wait(handle, event, timeout) {
 					.ready { return true }
 					.timeout { return false }
+					.closed { return error('socket closed') }
 					.not_supported {}
 				}
 			}

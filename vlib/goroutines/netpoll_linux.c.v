@@ -62,9 +62,11 @@ pub enum NetpollEvent {
 // NetpollResult is the outcome of a netpoll wait.
 // not_supported means the caller should fall back to its own polling: it is
 // not a local coroutine, the fd is already being waited on, or epoll rejected it.
+// closed means another coroutine closed the fd while this one was waiting.
 pub enum NetpollResult {
 	ready
 	timeout
+	closed
 	not_supported
 }
 
@@ -77,6 +79,7 @@ mut:
 	deadline  u64 // monotonic ns, 0 means no deadline
 	ready     bool
 	timed_out bool
+	closed    bool
 }
 
 // NetpollState is the process-wide poller state. Only the poller thread
@@ -144,7 +147,9 @@ fn netpoll_wait_linux(fd int, event NetpollEvent, timeout time.Duration) Netpoll
 	// poller that acquires it afterwards sees a parked goroutine.
 	gopark_unlock('netpoll', &netpoll_state.mu)
 
-	result := if w.ready {
+	result := if w.closed {
+		NetpollResult.closed
+	} else if w.ready {
 		NetpollResult.ready
 	} else if w.timed_out {
 		NetpollResult.timeout
@@ -157,6 +162,35 @@ fn netpoll_wait_linux(fd int, event NetpollEvent, timeout time.Duration) Netpoll
 	}
 	unsafe { free(w) }
 	return result
+}
+
+// netpoll_close wakes a coroutine parked on `fd`, if any, before the fd is
+// closed. The caller still closes it. The closing thread and the poller thread
+// serialize on netpoll_state.mu, so the waiter is removed exactly once.
+pub fn netpoll_close(fd int) {
+	$if is_coroutine ? {
+		if fd < 0 {
+			return
+		}
+		netpoll_state.mu.acquire()
+		if netpoll_state.started {
+			mut idx := -1
+			for i, waiter in netpoll_state.waiters {
+				if waiter.fd == fd {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				mut waiter := netpoll_state.waiters[idx]
+				netpoll_state.waiters.delete(idx)
+				C.epoll_ctl(netpoll_state.epfd, C.EPOLL_CTL_DEL, fd, unsafe { nil })
+				waiter.closed = true
+				goready(waiter.g)
+			}
+		}
+		netpoll_state.mu.release()
+	}
 }
 
 // netpoll_cancel removes a waiter that never parked.

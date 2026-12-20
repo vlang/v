@@ -59,6 +59,11 @@ $if is_coroutine ? {
 		results <- '${result}'
 	}
 
+	fn netpoll_probe_closer(read_fd int) {
+		sleep_local(30 * time.millisecond)
+		netpoll_close(read_fd)
+	}
+
 	// drive_local runs the local scheduler until `done` yields a value or the
 	// deadline passes, returning the value.
 	fn drive_local(done chan string) string {
@@ -108,5 +113,20 @@ fn test_netpoll_timeout_wakes_waiting_coroutine() {
 		seen := drive_local(results)
 		assert seen == 'timeout'
 		assert ticks.len >= 3
+	}
+}
+
+fn test_netpoll_close_wakes_waiting_coroutine() {
+	$if is_coroutine ? {
+		read_fd, write_fd := netpoll_socket_pair()
+		defer {
+			os.fd_close(read_fd)
+			os.fd_close(write_fd)
+		}
+		results := chan string{cap: 2}
+		go netpoll_probe_reader(read_fd, results)
+		go netpoll_probe_closer(read_fd)
+		seen := drive_local(results)
+		assert seen == 'wait:closed'
 	}
 }
