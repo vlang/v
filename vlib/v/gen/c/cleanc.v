@@ -22559,14 +22559,14 @@ fn (mut g FlatGen) headerless_execinfo_declarations() {
 
 fn (g &FlatGen) uses_bare_threads() bool {
 	return 'freestanding' in g.compile_defines && 'v_bare_no_startup' !in g.compile_defines
-		&& ((g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64'])
+		&& ((g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64', 'x86'])
 			|| (g.target.os in ['macos', 'darwin'] && g.target.arch == 'amd64'))
 }
 
 fn (g &FlatGen) unsupported_freestanding_threads() bool {
 	return 'freestanding' in g.compile_defines
 		&& g.target.os !in ['macos', 'darwin', 'vinix']
-		&& !(g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64'])
+		&& !(g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64', 'x86'])
 }
 
 fn (mut g FlatGen) unsupported_freestanding_thread_runtime() {

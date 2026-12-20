@@ -4,7 +4,7 @@ module builtin
 // Compiler-owned thread arguments/results use the ordinary heap directly. The
 // creation gate publishes the complete mapping before a detached worker can
 // reclaim it; a worker and a detacher transfer exclusive ownership with CAS.
-$if !native && (amd64 || arm64) {
+$if !native && (amd64 || arm64 || i386) {
 	type BareThreadStart = fn (voidptr) voidptr
 
 	struct BareThreadContext {
@@ -17,14 +17,14 @@ $if !native && (amd64 || arm64) {
 		state u32
 	}
 
-	$if !v_bare_no_startup ? {
+	$if !v_bare_no_startup && !i386 {
 		fn C.v_freestanding_thread_cleanup()
 	}
 
 	fn bare_thread_entry(argument u64) {
 		mut context := unsafe { &BareThreadContext(argument) }
 		context.result = context.start(context.arg)
-		$if !v_bare_no_startup ? {
+		$if !v_bare_no_startup && !i386 {
 			C.v_freestanding_thread_cleanup()
 		}
 		for bare_load_u32(&context.state) == 0 {
@@ -47,6 +47,8 @@ $if !native && (amd64 || arm64) {
 		mut result := i64(0)
 		$if amd64 {
 			result = i64(sys_call4(14, 0, u64(&mask), 0, 8))
+		} $else $if i386 {
+			result = i64(sys_call4(175, 0, u64(&mask), 0, 8))
 		} $else {
 			result = i64(sys_call4(135, 0, u64(&mask), 0, 8))
 		}
@@ -98,6 +100,42 @@ $if !native && (amd64 || arm64) {
 				  cc
 				  memory
 			}
+		} $else $if i386 {
+			// set_tid_address (258), munmap (91), exit (1). The operands are
+			// register-bound and the function never returns, so the template
+			// may reuse them as scratch.
+			stack32 := uint(stack)
+			stack_size32 := uint(stack_size)
+			tls32 := uint(tls)
+			tls_size32 := uint(tls_size)
+			asm volatile i386 {
+				mov edx, stack32
+				push stack_size32
+				mov eax, 258
+				xor ebx, ebx
+				int 0x80
+				test tls32, tls32
+				jz '1f'
+				mov eax, 91
+				mov ebx, tls32
+				mov ecx, tls_size32
+				int 0x80
+				1:
+				pop ecx
+				mov eax, 91
+				mov ebx, edx
+				int 0x80
+				mov eax, 1
+				xor ebx, ebx
+				int 0x80
+				; ; b (stack32)
+				  c (stack_size32)
+				  S (tls32)
+				  D (tls_size32)
+				; edx
+				  cc
+				  memory
+			}
 		} $else {
 			asm volatile arm64 {
 				mov x12, stack
@@ -146,11 +184,11 @@ $if !native && (amd64 || arm64) {
 	}
 
 	fn bare_thread_create_guarded(start BareThreadStart, arg voidptr, requested_stack uint, guard uint, detached i32, error_code &i32) voidptr {
-		$if !v_bare_no_startup ? {
+		$if !v_bare_no_startup && !i386 {
 			bare_compat_lock(&bare_credential_mutex)
 		}
 		defer {
-			$if !v_bare_no_startup ? {
+			$if !v_bare_no_startup && !i386 {
 				bare_compat_unlock(&bare_credential_mutex)
 			}
 		}
@@ -163,12 +201,12 @@ $if !native && (amd64 || arm64) {
 		}
 		context.start = start
 		context.arg = arg
-		$if !v_bare_no_startup ? {
+		$if !v_bare_no_startup && !i386 {
 			bare_credential_threads++
 		}
 		mapping, code := bare_thread_mapping_spawn(bare_thread_entry, u64(context), stack_size, u64(guard))
 		if code != .enoerror {
-			$if !v_bare_no_startup ? {
+			$if !v_bare_no_startup && !i386 {
 				bare_credential_threads--
 			}
 			unsafe { __free(context) }
