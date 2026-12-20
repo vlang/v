@@ -6453,3 +6453,147 @@ pub fn local_sum(s string) Thing {
 	run := os.exec([binary])
 	assert run.exit_code == 0, run.output
 }
+
+// generated_fn_body returns the C body of the function whose definition starts with
+// `signature`, up to its closing brace in the first column.
+fn generated_fn_body(code string, signature string) string {
+	start := code.index(signature) or { panic('missing generated function `${signature}`') }
+	end := code.index_after('\n}', start) or { return code[start..] }
+	return code[start..end]
+}
+
+fn test_autofree_keeps_returned_by_value_string_params_independent() {
+	v_bin := ownership_compiler
+	name := 'autofree_returned_string_params'
+	result := run_autofree_check(v_bin, name, "
+fn pick_opt(s string) ?string {
+	if s.len > 0 {
+		return s
+	}
+	return none
+}
+
+fn pick_res(s string) !string {
+	if s.len > 0 {
+		return s
+	}
+	return error('empty')
+}
+
+fn pick_plain(s string) string {
+	return s
+}
+
+fn opt_escape(n int) string {
+	x := 'ab'.repeat(n)
+	y := pick_opt(x) or { '' }
+	return y
+}
+
+fn res_escape(n int) string {
+	x := 'cd'.repeat(n)
+	y := pick_res(x) or { '' }
+	return y
+}
+
+fn plain_escape(n int) string {
+	x := 'ef'.repeat(n)
+	y := pick_plain(x)
+	return y
+}
+
+fn main() {
+	opt := opt_escape(3)
+	res := res_escape(3)
+	plain := plain_escape(3)
+	// Churn the heap so a buffer freed before its value was returned is reused.
+	mut junk := []string{}
+	for i in 0 .. 2000 {
+		junk << 'zzzzzzzzzzzzzzzzzzzz'.repeat(i % 7 + 1)
+	}
+	println('\${opt} \${res} \${plain} \${junk.len}')
+}
+")
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	// The callee borrows its parameter, while the caller frees its argument and
+	// the returned wrapper, so every returned payload needs its own copy.
+	for signature in ['main__pick_opt(string s) {', 'main__pick_res(string s) {',
+		'main__pick_plain(string s) {'] {
+		body := generated_fn_body(generated, signature)
+		assert body.contains('string__clone(s)'), '${signature}: ${body}'
+	}
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ababab cdcdcd efefef 2000', run.output
+}
+
+fn test_autofree_frees_moved_for_in_binding_after_call() {
+	v_bin := ownership_compiler
+	name := 'autofree_for_in_binding_move'
+	result := run_autofree_check(v_bin, name, "
+struct Func {
+	name string
+}
+
+fn new_func(name string) Func {
+	return Func{name}
+}
+
+fn main() {
+	mut funcs := []Func{}
+	for name in ['abs'.repeat(3), 'mod'.repeat(3)] {
+		funcs << new_func(name)
+	}
+	println(funcs.map(it.name))
+}
+")
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == "['absabsabs', 'modmodmod']", run.output
+}
+
+fn test_autofree_frees_locals_read_for_their_length() {
+	v_bin := ownership_compiler
+	name := 'autofree_local_length_reads'
+	result := run_autofree_check(v_bin, name, "
+fn str_len(i int) int {
+	s := 'x \${i}'
+	return s.len
+}
+
+fn arr_len(n int) int {
+	mut a := []int{}
+	for i in 0 .. n {
+		a << i
+	}
+	return a.len
+}
+
+fn passed_on(i int) int {
+	s := 'y \${i}'
+	println(s.len)
+	return s.len
+}
+
+fn main() {
+	println(str_len(1) + arr_len(3) + passed_on(2))
+}
+")
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	str_body := generated_fn_body(generated, 'main__str_len(i64 i) {')
+	assert str_body.contains('string__free(&(s))'), str_body
+	arr_body := generated_fn_body(generated, 'main__arr_len(i64 n) {')
+	assert arr_body.contains('array__free(&(a))'), arr_body
+	passed_body := generated_fn_body(generated, 'main__passed_on(i64 i) {')
+	assert passed_body.contains('string__free(&(s))'), passed_body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['3', '9'], run.output
+}
