@@ -1614,6 +1614,22 @@ fn (g &Parser) sumtype_common_field_type(sum_type_id u32, field_name string) ?u3
 	return common_type
 }
 
+// sumtype_common_option_value_type returns the wrapped type of a common sum-type field that
+// every variant declares as the same option, as `err ?ErrorKind` in each result variant.
+fn (g &Parser) sumtype_common_option_value_type(sum_type_id u32, field_name string) ?u32 {
+	g.sumtype_common_field_type(sum_type_id, field_name) or { return none }
+	mut payload := u32(0)
+	for variant in g.sum_type_leaf_variants(fastc_trim_pointer_type(sum_type_id)) {
+		field := g.struct_field_metadata(variant, field_name) or { return none }
+		if field.option_value_type == u32(0)
+			|| (payload != u32(0) && field.option_value_type != payload) {
+			return none
+		}
+		payload = field.option_value_type
+	}
+	return if payload == u32(0) { none } else { payload }
+}
+
 // resolve_cross_module_global_type returns the type of a `__global` declared in ANY module,
 // looked up by its bare name — `__global`s are truly global, so a reference from a different
 // module than the declaring one (`global_table` in v.ast, used from v.checker) still resolves.

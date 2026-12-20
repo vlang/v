@@ -78,3 +78,34 @@ fn (g &Parser) spawn_escaping_parameters() []string {
 	}
 	return names
 }
+
+// scan_escaping_address_locals returns the names whose address the function body, which
+// starts at the current token, stores in a struct literal field (`field: &name`), appends
+// (`<< &name`) or returns (`return &name`). V allocates such locals on the heap, so the
+// address stays valid after the function returns.
+fn (g &Parser) scan_escaping_address_locals() map[string]bool {
+	mut names := map[string]bool{}
+	if !g.selfhost || !g.s.src.contains('&') {
+		return names
+	}
+	mut scan := g.s
+	mut tok := g.tok
+	mut braces := 1
+	mut previous := token.Token.unknown
+	for tok != .eof && braces > 0 {
+		if tok == .amp && previous in [.colon, .key_return, .left_shift] {
+			mut look := scan
+			if look.scan() == .name {
+				name := look.lit
+				if look.scan() != .lpar {
+					names[name] = true
+				}
+			}
+		}
+		if tok == .lcbr { braces++ }
+		if tok == .rcbr { braces-- }
+		previous = tok
+		tok = scan.scan()
+	}
+	return names
+}

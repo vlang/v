@@ -15,6 +15,19 @@ fn C.iconv_open(tocode charptr, fromcode charptr) voidptr
 fn C.iconv_close(cd voidptr) i32
 fn C.iconv(cd voidptr, inbuf &charptr, inbytesleft &uint, outbuf &charptr, outbytesleft &uint) uint
 
+// codepage_number_to_name returns `CP<n>` for a name made only of digits.
+fn codepage_number_to_name(name string) string {
+	if name == '' {
+		return name
+	}
+	for c in name {
+		if !c.is_digit() {
+			return name
+		}
+	}
+	return 'CP' + name
+}
+
 // conv convert `fromcode` encoding string to `tocode` encoding string
 @[direct_array_access]
 fn conv(tocode string, fromcode string, src &u8, src_len int) ![]u8 {
@@ -41,6 +54,11 @@ fn conv(tocode string, fromcode string, src &u8, src_len int) ![]u8 {
 		'UTF32BE' { dst_encoding = 'UTF-32BE' }
 		else {}
 	}
+
+	// A bare number names a code page, as on Windows. glibc iconv has no
+	// numeric alias for most code pages (`1252` fails, `CP1252` works).
+	src_encoding = codepage_number_to_name(src_encoding)
+	dst_encoding = codepage_number_to_name(dst_encoding)
 
 	mut cd := C.iconv_open(charptr(dst_encoding.str), charptr(src_encoding.str))
 	if int(cd) == -1 {

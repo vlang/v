@@ -257,7 +257,7 @@ fn test_direct_array_access_makes_element_stores_direct() {
 	// and the index are hoisted into temporaries: a call in either place has to
 	// run once, not once per mention of the lvalue.
 	direct_pow_from_call := direct_store_body(generated, 'direct_pow_from_call')
-	assert direct_pow_from_call.contains('Array* __internal_symbol_array_store_base_0 = &arr_of(*a); int __internal_symbol_array_store_index_0 = 0;'), direct_pow_from_call
+	assert direct_pow_from_call.contains('Array* __internal_symbol_array_store_base_0 = &arr_of(*a); i64 __internal_symbol_array_store_index_0 = 0;'), direct_pow_from_call
 	assert direct_pow_from_call.split('arr_of(*a)').len == 2, direct_pow_from_call
 
 	// An element type that needs its own lowering keeps the bounds-checked store,

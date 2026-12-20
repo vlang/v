@@ -2128,3 +2128,110 @@ fn test_emoji_and_for_i_r_in_iterator() {
 		assert srunes[i] == r
 	}
 }
+
+fn test_ascii_word_ops_long_strings() {
+	long := 'The Quick Brown Fox Jumps Over The Lazy Dog 0123456789! '.repeat(20)
+	assert long.is_pure_ascii()
+	assert long.to_lower_ascii() == long.to_lower()
+	assert long.to_upper_ascii() == long.to_upper()
+	assert long.to_lower_ascii().len == long.len
+	assert long.to_upper_ascii().len == long.len
+}
+
+fn test_ascii_word_ops_non_ascii_boundaries() {
+	base := 'AbCdEfGh' // exactly one word
+	for pos in 0 .. base.len + 1 {
+		s := base[..pos] + 'Ä' + base[pos..]
+		assert !s.is_pure_ascii()
+		// bytes after the non-ASCII one are still folded exactly
+		assert s.to_lower_ascii() == base[..pos].to_lower() + 'Ä' + base[pos..].to_lower()
+		assert s.to_upper_ascii() == base[..pos].to_upper() + 'Ä' + base[pos..].to_upper()
+	}
+	assert 'abcdefgh'.is_pure_ascii()
+	assert !'abcdefgÄ'.is_pure_ascii()
+	assert !'Äbcdefgh'.is_pure_ascii()
+}
+
+fn test_ascii_case_matches_scalar() {
+	// includes high bytes and every case-range edge
+	alphabet := [0x61, 0x41, 0x7a, 0x5a, 0x30, 0x20, 0x7f, 0x80, 0xc3, 0xa4, 0x21]
+	for n in 0 .. 41 {
+		mut raw := []u8{len: n}
+		for i in 0 .. n {
+			raw[i] = u8(alphabet[(i * 7 + n) % alphabet.len])
+		}
+		s := raw.bytestr()
+		mut exp_lower := []u8{len: n}
+		mut exp_upper := []u8{len: n}
+		mut exp_ascii := true
+		for i in 0 .. n {
+			c := raw[i]
+			exp_lower[i] = if c >= `A` && c <= `Z` { c + 32 } else { c }
+			exp_upper[i] = if c >= `a` && c <= `z` { c - 32 } else { c }
+			if c >= 0x80 {
+				exp_ascii = false
+			}
+		}
+		assert s.to_lower_ascii() == exp_lower.bytestr(), 'lower n=${n}'
+		assert s.to_upper_ascii() == exp_upper.bytestr(), 'upper n=${n}'
+		assert s.is_pure_ascii() == exp_ascii, 'ascii n=${n}'
+	}
+}
+
+fn test_ascii_case_fold_after_odd_sized_allocations() {
+	// Under -prealloc string buffers are not 8-byte aligned; the word loop must not
+	// assume an aligned destination.
+	for k in 1 .. 9 {
+		pad := 'a'.repeat(k)
+		lower := 'HELLO WORLD ABCDEFGH'.to_lower_ascii()
+		upper := 'hello world abcdefgh'.to_upper_ascii()
+		assert lower == 'hello world abcdefgh'
+		assert upper == 'HELLO WORLD ABCDEFGH'
+		assert pad.len == k
+	}
+}
+
+fn test_after_char_long_and_missing() {
+	s := 'abc'.repeat(20) + ':tail'
+	assert s.after_char(`:`) == 'tail'
+	assert 'no colon here'.after_char(`:`) == 'no colon here'
+	assert ':leading'.after_char(`:`) == 'leading'
+	assert ''.after_char(`:`) == ''
+	assert 'first:second:third'.after_char(`:`) == 'second:third'
+}
+
+fn test_ascii_predicates_match_scalar() {
+	// edges of every range the predicates use, including high bytes
+	alphabet := [0x09, 0x1f, 0x20, 0x21, 0x30, 0x5a, 0x5f, 0x61, 0x7a, 0x7e, 0x7f, 0x80, 0x85,
+		0xa0, 0xc3]
+	for n in 0 .. 41 {
+		mut raw := []u8{len: n}
+		for i in 0 .. n {
+			raw[i] = u8(alphabet[(i * 5 + n) % alphabet.len])
+		}
+		s := raw.bytestr()
+		mut exp_ascii := true
+		mut exp_blank := true
+		for i in 0 .. n {
+			c := raw[i]
+			if c < u8(` `) || c > u8(`~`) {
+				exp_ascii = false
+			}
+			if !c.is_space() {
+				exp_blank = false
+			}
+		}
+		assert s.is_ascii() == exp_ascii, 'is_ascii n=${n}'
+		assert s.is_blank() == exp_blank, 'is_blank n=${n}'
+	}
+}
+
+fn test_ascii_predicates_long() {
+	assert 'abc'.repeat(100).is_ascii()
+	assert !('abc'.repeat(100) + 'Ä').is_ascii()
+	assert !('Ä' + 'abc'.repeat(100)).is_ascii()
+	assert ' '.repeat(100).is_blank()
+	assert '\t'.repeat(100).is_blank()
+	assert !(' '.repeat(100) + 'x').is_blank()
+	assert !('x' + ' '.repeat(100)).is_blank()
+}

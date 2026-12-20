@@ -2457,11 +2457,11 @@ fn (mut g Parser) render_expression_stream_token(mut expression_tokens []FastcEx
 	} else {
 		// Only legacy spellings need the extra context checks. Keep ordinary
 		// self-host names on the direct path above.
+		// __offsetof's second operand is a member, even if a local or function shares its name.
+		if stored_tok == .name && previous_token == .comma {
+			offsetof_member = fastc_token_is_offsetof_member(expression_tokens, expression_tokens.len - 1)
+		}
 		if stored_tok == .name && previous_token != .dot && fastc_is_removed_integer_name(g.lit) {
-			// __offsetof's second operand is a member, even if a local shares its name.
-			if previous_token == .comma {
-				offsetof_member = fastc_token_is_offsetof_member(expression_tokens, expression_tokens.len - 1)
-			}
 			if !offsetof_member && g.expression_name_is_type_argument(expression_tokens) {
 				return g.unsupported(fastc_removed_integer_type(g.lit))
 			}
@@ -2739,6 +2739,17 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			.lsbr,
 		] && fastc_source_range_has_newline(g.s.src, previous_token_end, g.s.pos) {
 			break
+		}
+		if g.source_has_packed && previous_token != .dot && (g.tok == .key_sizeof
+			|| (g.tok == .name && (g.packed_access_follows() || g.packed_wide_operand(g.lit, g.s) != none || (g.lit !in g.locals && flat.is_custom_integer_name(g.lit))))) {
+			atom := g.packed_atom()!
+			result.write_string(atom.lit)
+			expression_tokens << atom
+			previous_token = .name
+			previous_lit = atom.lit
+			previous_module_separator = false
+			previous_token_end = g.s.pos
+			continue
 		}
 		if g.selfhost && g.tok == .key_unsafe && previous_token != .dot
 			&& g.unsafe_block_has_statements() {
@@ -3350,6 +3361,12 @@ fn (mut g Parser) finish_read_expression(mut result strings.Builder, mut express
 	}
 	mut flags := fastc_special_token_flags(expression_tokens)
 	mut rendered_expression := fastc_take_trimmed(mut result)
+	if g.source_has_packed && g.lower_packed_scalars(mut expression_tokens) {
+		flags = fastc_special_token_flags(expression_tokens)
+		rendered_expression = g.render_raw_expression_tokens(expression_tokens) or {
+			return g.unsupported('packed integer expression')
+		}
+	}
 	if g.selfhost && fastc_expression_tokens_contain_power(expression_tokens) {
 		// C has no `**`: each power becomes a typed atom, as `as` casts do below.
 		lowered := g.lower_power_expressions(expression_tokens) or {
@@ -5895,6 +5912,8 @@ fn (g &Parser) render_selfhost_special_expression(tokens []FastcExpressionToken,
 				inner_source = array_expression.source
 			} else if defaulted_call := g.render_missing_call_arguments(inner_tokens) {
 				inner_source = defaulted_call.source
+			} else if sum_field := g.render_sumtype_common_field_access(inner_tokens) {
+				inner_source = sum_field.source
 			}
 			value_type := g.option_value_type_for_expression(inner_tokens)
 			temporary := '__vf_op'

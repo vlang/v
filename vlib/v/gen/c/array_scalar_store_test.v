@@ -176,6 +176,8 @@ fn test_checked_scalar_store_has_a_typed_success_path() {
 	helper := scalar_array_helper(generated, 'store')
 	assert helper.contains('->data'), helper
 	assert helper.contains('->len'), helper
+	// A C int would turn 1 << 32 into index zero before checking the length.
+	assert helper.contains('i64 __internal_symbol_scalar_store_index_'), helper
 	assert helper.contains('else { array__set('), helper
 	assert !store.contains('&(i64[]){'), store
 	// Composite and compound-assignment lowering keeps its established helpers.
@@ -185,7 +187,7 @@ fn test_checked_scalar_store_has_a_typed_success_path() {
 
 fn test_scalar_append_has_a_typed_spare_capacity_path() {
 	generated := scalar_array_program(false)!
-	macro := '#define __internal_symbol_scalar_array_push('
+	macro := '#define _v_ap('
 	assert generated.count(macro) == 1
 	definition := generated.all_after(macro).all_before('\n')
 	assert definition.contains('->data'), definition
@@ -196,11 +198,11 @@ fn test_scalar_append_has_a_typed_spare_capacity_path() {
 	assert definition.contains('else { array_push('), definition
 	for name in ['append_scalar', 'append_alias'] {
 		body := scalar_array_body(generated, name)
-		assert body.count('__internal_symbol_scalar_array_push(') == 1, body
+		assert body.count('_v_ap(') == 1, body
 		assert !body.contains('->data'), body
 		assert !body.contains('[]){'), body
 	}
-	assert !scalar_array_body(generated, 'append_string').contains('__internal_symbol_scalar_array_push(')
+	assert !scalar_array_body(generated, 'append_string').contains('_v_ap(')
 }
 
 fn test_scalar_store_respects_disabled_bounds_checking() {
@@ -215,16 +217,16 @@ fn test_scalar_store_respects_disabled_bounds_checking() {
 
 fn test_scalar_fast_paths_are_shared_across_statements() {
 	generated := scalar_array_program(false)!
-	assert generated.count('#define __internal_symbol_scalar_array_push(') == 1
+	assert generated.count('#define _v_ap(') == 1
 	assert generated.count('#define __internal_symbol_scalar_store(') == 1
 	body := scalar_array_body(generated, 'repeated_scalars')
-	assert body.count('__internal_symbol_scalar_array_push(') == 32, body
+	assert body.count('_v_ap(') == 32, body
 	assert body.count('__internal_symbol_scalar_store(') == 32, body
 	// MSVC lowering finds statement boundaries before macro expansion. A
 	// missing terminator can hoist the next expression out of its scope.
 	mut statements := 0
 	for line in body.split_into_lines() {
-		if line.contains('__internal_symbol_scalar_') {
+		if line.contains('__internal_symbol_scalar_store(') || line.contains('_v_ap(') {
 			assert line.trim_space().ends_with(');'), line
 			statements++
 		}
@@ -253,13 +255,13 @@ fn test_user_array_push_call_keeps_its_qualified_function() {
 	generated := scalar_array_library()!
 	body := scalar_array_body(generated, 'scalar_callback__check_callback')
 	assert body.contains('scalar_callback__array_push('), body
-	assert !body.contains('__internal_symbol_scalar_array_push('), body
+	assert !body.contains('_v_ap('), body
 }
 
 fn test_scalar_append_outside_main_has_a_typed_spare_capacity_path() {
 	generated := scalar_array_library()!
 	body := scalar_array_body(generated, 'scalar_library__append')
-	assert body.contains('__internal_symbol_scalar_array_push('), body
+	assert body.contains('_v_ap('), body
 	assert !body.contains('[]){'), body
 }
 
@@ -267,17 +269,17 @@ fn test_user_generic_array_push_call_keeps_its_qualified_function() {
 	generated := scalar_array_library()!
 	body := scalar_array_body(generated, 'scalar_generic__check_generic_callback')
 	assert body.contains('scalar_generic__array_push'), body
-	assert !body.contains('__internal_symbol_scalar_array_push('), body
+	assert !body.contains('_v_ap('), body
 }
 
 fn test_global_array_push_callback_keeps_its_call() {
 	generated := scalar_array_global()!
 	body := scalar_array_body(generated, 'scalar_global__check')
 	assert body.contains('scalar_global__array_push('), body
-	assert !body.contains('__internal_symbol_scalar_array_push('), body
+	assert !body.contains('_v_ap('), body
 	// An append lowered in that module is still an append, not a call of the global.
 	appended := scalar_array_body(generated, 'scalar_global__append')
-	assert appended.contains('__internal_symbol_scalar_array_push('), appended
+	assert appended.contains('_v_ap('), appended
 	assert !appended.contains('scalar_global__array_push('), appended
 }
 

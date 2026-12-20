@@ -1,0 +1,114 @@
+module embed_file
+
+import io
+import io.fs
+import os
+
+fn data_path(name string) string {
+	return @DIR + '/tests/' + name
+}
+
+// A const with nested structs and an EmbedFileData proves the shape `$embed_dir`
+// generates can live in a constant.
+const const_embedded_fs = EmbeddedFS{
+	root:  'tests'
+	files: [
+		EmbeddedFile{
+			name: 'a.txt'
+			file: $embed_file('tests/a.txt')
+		},
+	]
+}
+
+fn sample_fs() EmbeddedFS {
+	return EmbeddedFS{
+		root:  'tests'
+		files: [
+			EmbeddedFile{
+				name: 'a.txt'
+				file: $embed_file('tests/a.txt')
+			},
+			EmbeddedFile{
+				name: 'sub/b.txt'
+				file: $embed_file('tests/v.png')
+			},
+		]
+	}
+}
+
+fn test_const_embedded_fs() {
+	assert fs.read_file(const_embedded_fs, 'a.txt')! == os.read_bytes(data_path('a.txt'))!
+}
+
+fn test_embedded_fs_read_dir_and_stat() {
+	ef := sample_fs()
+	entries := fs.read_dir(ef, '.')!
+	assert entries.map(it.name()) == ['a.txt', 'sub']
+	assert !entries[0].is_dir()
+	assert entries[1].is_dir()
+	sub_entries := fs.read_dir(ef, 'sub')!
+	assert sub_entries.map(it.name()) == ['b.txt']
+	assert fs.stat(ef, 'sub')!.is_dir()
+	assert fs.stat(ef, 'a.txt')!.size() == u64(os.read_bytes(data_path('a.txt'))!.len)
+}
+
+fn test_embedded_file_handle_reads_and_seeks() {
+	ef := sample_fs()
+	expected := os.read_bytes(data_path('a.txt'))!
+	mut file := ef.open_file('a.txt')!
+	info := file.stat()!
+	assert !info.is_dir()
+	mut buf := []u8{len: 2}
+	assert file.read(mut buf)! == 2
+	assert buf.bytestr() == expected[..2].bytestr()
+	file.seek(0, .start)!
+	assert file.read(mut buf)! == 2
+	assert buf.bytestr() == expected[..2].bytestr()
+	file.seek(-1, .end)!
+	mut last := []u8{len: 1}
+	assert file.read(mut last)! == 1
+	assert last.bytestr() == expected[expected.len - 1..].bytestr()
+	if _ := file.read(mut last) {
+		assert false
+	} else {
+		assert err is io.Eof
+	}
+	file.close()
+}
+
+fn test_embedded_fs_sub() {
+	ef := sample_fs()
+	subbed := fs.sub(ef, 'sub')!
+	assert fs.read_file(subbed, 'b.txt')! == os.read_bytes(data_path('v.png'))!
+	if _ := fs.sub(ef, 'a.txt') {
+		assert false
+	}
+}
+
+struct Walked {
+mut:
+	paths []string
+}
+
+fn test_embedded_fs_walk() {
+	ef := sample_fs()
+	mut walked := &Walked{}
+	fs.walk_dir(ef, '.', fn [mut walked] (cpath string, _ os.WalkDirEntry) os.WalkDirAction {
+		walked.paths << cpath
+		return .proceed
+	})!
+	assert walked.paths == ['.', 'a.txt', 'sub', 'sub/b.txt']
+}
+
+fn test_embedded_fs_rejects_invalid_paths() {
+	ef := sample_fs()
+	if _ := ef.open('../a.txt') {
+		assert false
+	}
+	if _ := fs.read_dir(ef, 'a.txt') {
+		assert false
+	}
+	if _ := ef.open('missing') {
+		assert false
+	}
+}

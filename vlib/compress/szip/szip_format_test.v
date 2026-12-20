@@ -6,6 +6,12 @@ import time
 const testdata = os.join_path(@DIR, 'testdata')
 const format_fixture_root = os.join_path(os.vtmp_dir(), 'szip_format_${os.getpid()}_fixtures')
 const zip64_fixture_path = os.join_path(format_fixture_root, 'many.zip')
+const zip64_text = 'zip64 deflated entry\n'.repeat(50)
+
+fn literal_bytes(text string) []u8 {
+	// The fixtures have static storage and write_entry copies its input.
+	return unsafe { text.str.vbytes(text.len) }
+}
 
 fn testsuite_begin() {
 	if os.exists(format_fixture_root) {
@@ -39,7 +45,7 @@ fn test_reads_zip64_entries_written_by_python() {
 	mut z := szip.open(os.join_path(testdata, 'zip64.zip'), .no_compression, .read_only)!
 	defer { z.close() }
 	assert z.total()! == 3
-	assert entry_bytes(mut z, 'dir/deflated.txt')! == 'zip64 deflated entry\n'.repeat(50).bytes()
+	assert entry_bytes(mut z, 'dir/deflated.txt')! == literal_bytes(zip64_text)
 	want := []u8{len: 256, init: u8(index)}
 	assert entry_bytes(mut z, 'stored.bin')! == want
 	z.open_entry('dir/')!
@@ -60,7 +66,7 @@ fn test_append_keeps_cp437_names_byte_for_byte() {
 	os.cp(os.join_path(testdata, 'cp437.zip'), path)!
 	mut a := szip.open(path, .default_compression, .append)!
 	a.open_entry('new.txt')!
-	a.write_entry('added'.bytes())!
+	a.write_entry(literal_bytes('added'))!
 	a.close()
 	bytes := os.read_bytes(path)!
 	// The first local header still holds the CP437 name, without the UTF-8 flag.
@@ -111,13 +117,8 @@ fn has_zip64_end(path string) bool {
 	defer { file.close() }
 	// Seek to the 20-byte locator before the 22-byte end record.
 	file.seek(-(22 + 20), .end) or { return false }
-	mut signature := []u8{len: 4}
-	defer {
-		// The file read uses this test-owned buffer.
-		unsafe { signature.free() }
-	}
-	n := file.read(mut signature) or { return false }
-	return n == signature.len && u32_at(signature, 0) == 0x07064b50
+	signature := file.read_le[u32]() or { return false }
+	return signature == 0x07064b50
 }
 
 fn test_zip64_end_records_are_written_from_0xffff_entries() {
@@ -177,7 +178,7 @@ fn test_new_entries_get_the_current_time_and_default_permissions() {
 	before := time.now().unix()
 	mut w := szip.open(path, .default_compression, .write)!
 	w.open_entry('a.txt')!
-	w.write_entry('a'.bytes())!
+	w.write_entry(literal_bytes('a'))!
 	w.close_entry()
 	w.open_entry('sub/')!
 	w.close_entry()
@@ -199,7 +200,7 @@ fn test_an_archive_is_only_replaced_when_it_is_closed() {
 	original := os.read_bytes(path)!
 	mut w := szip.open(path, .default_compression, .write)!
 	w.open_entry('replacement.txt')!
-	w.write_entry('new'.bytes())!
+	w.write_entry(literal_bytes('new'))!
 	w.close_entry()
 	// Until close, the archive on disk is the previous one.
 	assert os.read_bytes(path)! == original
@@ -229,7 +230,7 @@ fn test_append_keeps_existing_entries_readable_and_their_unicode_path() {
 		a.close_entry()
 		assert buf.bytestr() == content
 		a.open_entry('added.txt')!
-		a.write_entry('added'.bytes())!
+		a.write_entry(literal_bytes('added'))!
 		a.close()
 		mut z := szip.open(path, .no_compression, .read_only)!
 		// The Unicode Path block is written back, so the name does not change.
@@ -244,7 +245,7 @@ fn test_append_counts_existing_entries_against_the_total_size() {
 	os.mkdir(root)!
 	path := os.join_path(root, 'two.zip')
 	mut w := szip.open(path, .no_compression, .write)!
-	payload := '123456'.bytes()
+	payload := literal_bytes('123456')
 	for name in ['a.txt', 'b.txt'] {
 		w.open_entry(name)!
 		w.write_entry(payload)!
@@ -262,7 +263,7 @@ fn test_append_counts_existing_entries_against_the_total_size() {
 fn test_size_and_checksum_follow_the_written_bytes() {
 	mut w := szip.open(os.join_path(format_fixture_root, 'live.zip'), .default_compression, .write)!
 	w.open_entry('a.txt')!
-	data := 'hello'.bytes()
+	data := literal_bytes('hello')
 	w.write_entry(data[..3])!
 	w.write_entry(data[3..])!
 	assert w.size() == 5
@@ -340,7 +341,7 @@ fn test_a_stored_entry_whose_sizes_differ_is_rejected_before_reading() {
 fn write_dated(path string, modified time.Time) {
 	mut w := szip.open(path, .no_compression, .write) or { panic(err) }
 	w.open_entry('a') or { panic(err) }
-	w.write_entry('x'.bytes()) or { panic(err) }
+	w.write_entry(literal_bytes('x')) or { panic(err) }
 	w.entries[w.entries.len - 1].modified = modified
 	w.close()
 }
@@ -438,7 +439,7 @@ fn test_directory_permissions_and_mode_000_are_restored() {
 	w.entries[w.entries.len - 1].mode = 0o040700
 	w.close_entry()
 	w.open_entry('private/locked')!
-	w.write_entry('secret'.bytes())!
+	w.write_entry(literal_bytes('secret'))!
 	w.entries[w.entries.len - 1].mode = 0o100000
 	w.close_entry()
 	w.close()

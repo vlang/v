@@ -947,6 +947,43 @@ fn test_hamming_distance() {
 	assert strings.hamming_distance('broom', 'shroom') == 5
 	assert strings.hamming_distance('flomax', 'volmax') == 3
 	assert strings.hamming_distance('ab', 'cd') == 2
+	// the word fast path counts 8 bytes at a time; check word boundaries and tails
+	assert strings.hamming_distance('a'.repeat(240), 'b'.repeat(240)) == 240
+	assert strings.hamming_distance('a'.repeat(241), 'b'.repeat(241)) == 241
+	assert strings.hamming_distance('a'.repeat(481), 'b'.repeat(481)) == 481
+	assert strings.hamming_distance('a'.repeat(481), 'a'.repeat(481)) == 0
+	assert strings.hamming_distance('a'.repeat(300), 'a'.repeat(290)) == 10
+	assert strings.hamming_distance('\xff'.repeat(300), '\x00'.repeat(300)) == 300
+	mut flipped := 'a'.repeat(481).bytes()
+	for i := 0; i < flipped.len; i += 20 {
+		flipped[i] = `b`
+	}
+	assert strings.hamming_distance('a'.repeat(481), flipped.bytestr()) == 25
+}
+
+// Build one nine-byte string per byte value, including embedded NULs.
+fn byte_variants_at(fill u8, pos int) []string {
+	mut bytes := []u8{len: 9, init: fill}
+	mut variants := []string{cap: 256}
+	for value in 0 .. 256 {
+		bytes[pos] = u8(value)
+		variants << bytes.bytestr()
+	}
+	return variants
+}
+
+fn test_hamming_distance_every_byte_pair_in_a_word() {
+	// Exercise the start, interior and end of an eight-byte word and its tail.
+	for pos in [0, 3, 7, 8]! {
+		left := byte_variants_at(`q`, pos)
+		right := byte_variants_at(`q`, pos)
+		for x, a in left {
+			for y, b in right {
+				want := if x == y { 0 } else { 1 }
+				assert strings.hamming_distance(a, b) == want, '${x} ${y} ${pos}'
+			}
+		}
+	}
 }
 
 fn test_hamming_similarity() {
@@ -1039,7 +1076,7 @@ fn test_levenshtein_distance_percentage_known_pairs() {
 
 fn test_levenshtein_distance_percentage_is_symmetric() {
 	pairs := [['', 'two'], ['one', 'two'], ['cats', 'hats'], ['hugs', 'shrugs'], ['flomax', 'volmax'],
-		['kitten', 'sitting'], ['abcd', 'dcba'], ['bananna', 'banana']]
+		['kitten', 'sitting'], ['abcd', 'dcba'], ['bananna', 'banana']]!
 	for pair in pairs {
 		forward := strings.levenshtein_distance_percentage(pair[0], pair[1])
 		backward := strings.levenshtein_distance_percentage(pair[1], pair[0])
@@ -1049,7 +1086,7 @@ fn test_levenshtein_distance_percentage_is_symmetric() {
 
 fn test_levenshtein_distance_percentage_matches_the_distance_divisor() {
 	pairs := [['one', 'two'], ['cats', 'hats'], ['broom', 'shroom'], ['flomax', 'volmax'],
-		['kitten', 'sitting'], ['bus', 'bat'], ['alphabet', 'alphabeta']]
+		['kitten', 'sitting'], ['bus', 'bat'], ['alphabet', 'alphabeta']]!
 	for pair in pairs {
 		distance := f64(strings.levenshtein_distance(pair[0], pair[1]))
 		divisor := f64(longer_len(pair[0].len, pair[1].len))
@@ -1060,7 +1097,7 @@ fn test_levenshtein_distance_percentage_matches_the_distance_divisor() {
 }
 
 fn test_levenshtein_distance_percentage_stays_within_bounds() {
-	words := ['', 'a', 'ab', 'kit', 'kitten', 'flomax', 'bananna', 'sitting']
+	words := ['', 'a', 'ab', 'kit', 'kitten', 'flomax', 'bananna', 'sitting']!
 	for left in words {
 		for right in words {
 			score := strings.levenshtein_distance_percentage(left, right)
@@ -1159,36 +1196,61 @@ fn test_get_close_matches_equal_scores_keep_order() {
 	assert strings.get_close_matches('', ['', 'a'], 100) == ['']
 }
 
-// Independent scalar oracle with the ordinary row recurrence.
-fn lev_reference(a string, b string) int {
+// Insertions and deletions together cost at most limit, and their difference
+// is fixed by the lengths. This bounds how far a path can leave the diagonal
+// in each direction and still reach the final cell.
+fn lev_reference(a string, b string, limit int) int {
+	if a.len == 0 { return b.len }
+	if b.len == 0 { return a.len }
+	if a == b { return 0 }
+	max_insertions := (limit + b.len - a.len) / 2
+	max_deletions := (limit + a.len - b.len) / 2
 	mut row := []int{len: a.len + 1, init: index}
-	for j in 0 .. b.len {
-		mut diag := row[0]
-		row[0] = j + 1
-		for i in 1 .. a.len + 1 {
-			old := row[i]
-			mut best := row[i - 1] + 1
-			if old + 1 < best { best = old + 1 }
-			d := diag + int(a[i - 1] != b[j])
-			if d < best { best = d }
-			row[i] = best
-			diag = old
+	for index, byte_value in b {
+		j := index + 1
+		start := if j > max_insertions { j - max_insertions } else { 1 }
+		end := if j + max_deletions < a.len { j + max_deletions } else { a.len }
+		mut diag := if start == 1 { j - 1 } else { row[start - 1] }
+		// Exclude stale cells just outside the band on either side.
+		mut left := if start == 1 { j } else { limit + 1 }
+		if end < a.len { row[end + 1] = limit + 1 }
+		for i in start .. end + 1 {
+			above := row[i]
+			mut distance := diag
+			if a[i - 1] != byte_value {
+				if left < distance { distance = left }
+				if above < distance { distance = above }
+				distance++
+			}
+			row[i] = distance
+			left = distance
+			diag = above
 		}
 	}
 	return row[a.len]
 }
 
 fn lev_check(a string, b string) {
-	expected := lev_reference(a, b)
+	lev_check_bounded(a, b, longer_len(a.len, b.len))
+}
+
+fn lev_check_bounded(a string, b string, limit int) {
+	if a.len - b.len > limit || b.len - a.len > limit {
+		panic('edit bound below length difference')
+	}
+	expected := lev_reference(a, b, limit)
+	if expected > limit { panic('reference distance exceeds edit bound ${limit}') }
 	assert strings.levenshtein_distance(a, b) == expected
 	assert strings.levenshtein_distance(b, a) == expected
 }
 
 fn test_levenshtein_adaptive_exhaustive() {
-	mut inputs := ['']
+	// All binary strings of lengths zero through five.
+	mut inputs := []string{cap: (1 << 6) - 1}
+	inputs << ''
 	for n in 1 .. 6 {
+		mut bytes := []u8{len: n}
 		for value in 0 .. (1 << n) {
-			mut bytes := []u8{len: n}
 			for i in 0 .. n { bytes[i] = u8((value >> i) & 1) }
 			inputs << bytes.bytestr()
 		}
@@ -1205,6 +1267,7 @@ mut:
 
 @[ignore_overflow]
 fn lev_bytes(n int, alphabet int, mut rng LevRng) string {
+	if n == 0 { return '' }
 	mut bytes := []u8{len: n}
 	for i in 0 .. n {
 		rng.state ^= rng.state << 13
@@ -1237,21 +1300,20 @@ fn test_levenshtein_adaptive_wavefront_and_bytes() {
 	mut rng := LevRng{ state: 0x3485abcd }
 	for n in lev_wavefront_lengths {
 		a := lev_bytes(n, 256, mut rng)
+		// Each case adds one more substitution. Keep the extra byte for the insertion case.
+		mut b := a.bytes()
+		b << u8(123)
 		for edits in 0 .. 13 {
-			mut b := a.bytes()
-			for i in 0 .. edits {
-				b[i * (n - 1) / 12] ^= u8(1)
+			if edits > 0 {
+				b[(edits - 1) * (n - 1) / 12] ^= u8(1)
 			}
-			lev_check(a, b.bytestr())
-			if n > 0 {
-				lev_check(a, b[1..].bytestr())
-				b << u8(123)
-				lev_check(a, b.bytestr())
-			}
+			lev_check_bounded(a, b[..n].bytestr(), edits)
+			lev_check_bounded(a, b[1..n].bytestr(), edits + 1)
+			lev_check_bounded(a, b.bytestr(), edits + 1)
 		}
 	}
 	lev_check('cafe\u0301', 'cafe')
-	lev_check([u8(0), 255, 128, 1].bytestr(), [u8(0), 128, 255, 1].bytestr())
+	lev_check('\x00\xff\x80\x01', '\x00\x80\xff\x01')
 }
 
 const lev_edit_lengths = [128, 256, 1024, 4096]!
@@ -1267,8 +1329,8 @@ fn test_levenshtein_intermediate_edits() {
 			for i in 0 .. edits {
 				b[i * (n - 1) / (edits - 1)] ^= u8(1)
 			}
-			lev_check(a, b.bytestr())
-			lev_check(a, b[1..].bytestr())
+			lev_check_bounded(a, b.bytestr(), edits)
+			lev_check_bounded(a, b[1..].bytestr(), edits + 1)
 		}
 	}
 }
@@ -1282,18 +1344,18 @@ fn test_levenshtein_wide_affix_boundaries() {
 		suffix := lev_bytes(n + 1, 256, mut rng)
 		with_a := prefix + 'a' + suffix
 		with_ab := prefix + 'ab' + suffix
-		lev_check(with_a, prefix + 'b' + suffix)
-		lev_check(with_ab, prefix + 'x' + suffix)
-		lev_check(with_a, with_ab)
+		lev_check_bounded(with_a, prefix + 'b' + suffix, 1)
+		lev_check_bounded(with_ab, prefix + 'x' + suffix, 2)
+		lev_check_bounded(with_a, with_ab, 1)
 	}
 }
 
 const lev_mask_alphabet_sizes = [31, 32]!
 
 fn test_levenshtein_mask_table_boundary() {
+	mut a := []u8{len: 1025}
+	mut b := []u8{len: 1031}
 	for alphabet in lev_mask_alphabet_sizes {
-		mut a := []u8{len: 1025}
-		mut b := []u8{len: 1031}
 		for i in 0 .. a.len {
 			a[i] = u8(i % alphabet)
 		}
@@ -1376,6 +1438,34 @@ fn test_equal_fold() {
 	assert !equal_fold('abc', 'abd')
 	assert !equal_fold('Ä', 'ä'), 'non-ASCII is not folded'
 	assert equal_fold('Ä', 'Ä')
+	// the word fast path folds 8 bytes at a time; check the word boundaries
+	assert equal_fold('aBcDeFgHiJkLmNoP', 'AbCdEfGhIjKlMnOp')
+	assert equal_fold('aBcDeFgHiJkLmNoPq', 'AbCdEfGhIjKlMnOpQ')
+	assert equal_fold('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef', 'abcdefghijklmnopqrstuvwxyzABCDEF')
+	assert equal_fold('AAAAAAAAAAAAAAAAA', 'aaaaaaaaaaaaaaaaa')
+	assert equal_fold('ABCDEFGHIJKLMNOPq', 'abcdefghijklmnopQ')
+	assert !equal_fold('ABCDEFGHIJKLMNOPq', 'abcdefghijklmnopX')
+	assert !equal_fold('A'.repeat(17), 'a'.repeat(16) + 'b')
+	assert equal_fold('A'.repeat(64) + 'x', 'a'.repeat(64) + 'X')
+	assert !equal_fold('A'.repeat(64) + 'x', 'a'.repeat(64) + 'y')
+	assert !equal_fold('A'.repeat(32) + 'x', 'a'.repeat(32) + 'y')
+	assert !equal_fold('A'.repeat(15) + 'Ä', 'a'.repeat(15) + 'ä'), 'non-ASCII is not folded'
+	assert equal_fold('A'.repeat(15) + 'Ä', 'a'.repeat(15) + 'Ä')
+}
+
+fn test_equal_fold_every_byte_pair_in_a_word() {
+	// Only 'A'..'Z' fold to 'a'..'z'. All other positions differ only in case.
+	for pos in [0, 4, 7, 8]! {
+		left := byte_variants_at(`Q`, pos)
+		right := byte_variants_at(`q`, pos)
+		for x, a in left {
+			fx := if x >= `A` && x <= `Z` { x + 32 } else { x }
+			for y, b in right {
+				fy := if y >= `A` && y <= `Z` { y + 32 } else { y }
+				assert equal_fold(a, b) == (fx == fy), '${x} ${y} ${pos}'
+			}
+		}
+	}
 }
 
 fn test_last_index_any() {

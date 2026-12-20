@@ -46,7 +46,6 @@ fn borrowed(s string, b Box) {
 	println(s)
 	println(b)
 	println(b.str())
-	println(id(s))
 }
 
 fn in_loop(n int) {
@@ -71,6 +70,9 @@ fn main() {
 	eprintln("BEGIN borrowed")
 	borrowed(s, b)
 	eprintln("END borrowed")
+	eprintln("BEGIN returned_copy")
+	println(id(s))
+	eprintln("END returned_copy")
 	eprintln("BEGIN loop")
 	in_loop(3)
 	eprintln("END loop")
@@ -81,8 +83,8 @@ fn main() {
 
 // A fresh string passed straight to a print builtin is freed after the call: a
 // `.str()` temporary of a number, an interpolation, a concatenation or a clone.
-// Strings the caller doesn't own (locals, parameters, user `str()` results that
-// return a field, results of a function returning its parameter) are left alone.
+// Printing the parameter leaves it alive. Returning it through id creates a
+// separate string that must be freed after printing.
 fn test_autofree_frees_fresh_print_args() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_print_fresh_arg_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -94,10 +96,11 @@ fn test_autofree_frees_fresh_print_args() {
 			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
-			'ints':     4
-			'strings':  4
-			'borrowed': 0
-			'loop':     3
+			'ints':          4
+			'strings':       4
+			'borrowed':      0
+			'returned_copy': 1
+			'loop':          3
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'

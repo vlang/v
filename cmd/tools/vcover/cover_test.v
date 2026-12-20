@@ -1,4 +1,6 @@
 // vtest retry: 2
+module main
+
 import os
 import v.cmdexec
 
@@ -17,6 +19,11 @@ fn np(path string) string {
 }
 
 fn testsuite_begin() {
+	// Run the linked CLI in a child before creating any suite fixtures.
+	if os.getenv('VTEST_VCOVER_CLI') == '1' {
+		main()
+		exit(0)
+	}
 	os.setenv('VCOLORS', 'never', true)
 	os.chdir(vroot)!
 	os.rmdir_all(tfolder) or {}
@@ -26,6 +33,10 @@ fn testsuite_begin() {
 fn testsuite_end() {
 	os.rmdir_all(os.join_path(vroot, example1_workspace)) or {}
 	os.rmdir_all(tfolder) or {}
+}
+
+fn run_coverage(path string, dir string) os.Result {
+	return execute('${os.quoted_path(vexe)} -no-skip-unused -coverage ${os.quoted_path(dir)} ${os.quoted_path(path)}')
 }
 
 fn example1_coverage() string {
@@ -40,24 +51,32 @@ fn example1_coverage() string {
 	os.cp('cmd/tools/vcover/testdata/example1/abc.v', np(os.join_path(target, 'abc.v'))) or {
 		panic(err)
 	}
-	for test in [
-		'internal_abc01_test.v',
-		'internal_abc10_abc30_test.v',
-		'internal_abc20_abc25_test.v',
-	] {
-		os.cp('cmd/tools/vcover/testdata/example1/${test}', np(os.join_path(target, test))) or {
-			panic(err)
-		}
-	}
 	// The compiler needs a v.mod in the directory to resolve the tests.
 	os.write_file(np(os.join_path(target, 'v.mod')), '') or { panic(err) }
 
-	// Collect the same three test runs once for the reports and test generation.
-	source := execute('${os.quoted_path(vexe)} -no-skip-unused -coverage ${os.quoted_path(example1_coverage_dir)} test ${os.quoted_path(target)}')
-	if source.exit_code != 0 {
-		os.rmdir_all(example1_coverage_dir) or {}
+	tests := [
+		'internal_abc01_test.v',
+		'internal_abc10_abc30_test.v',
+		'internal_abc20_abc25_test.v',
+	]
+	for test in tests {
+		path := np(os.join_path(target, test))
+		os.cp('cmd/tools/vcover/testdata/example1/${test}', path) or { panic(err) }
 	}
-	assert source.exit_code == 0, source.str()
+	// Each compiler writes metadata for abc.v. Keep the writes separate and
+	// let vcover merge the runs when it walks the parent directory.
+	mut workers := []thread os.Result{}
+	for i, test in tests {
+		path := np(os.join_path(target, test))
+		dir := np(os.join_path(example1_coverage_dir, i.str()))
+		workers << spawn run_coverage(path, dir)
+	}
+	for source in workers.wait() {
+		if source.exit_code != 0 {
+			os.rmdir_all(example1_coverage_dir) or {}
+		}
+		assert source.exit_code == 0, source.str()
+	}
 	assert os.is_dir(example1_coverage_dir), example1_coverage_dir
 	return example1_coverage_dir
 }
@@ -81,8 +100,9 @@ fn test_simple() {
 	assert !os.exists(t1), t1
 	assert !os.exists(t2), t2
 
-	r1 :=
-		execute('${os.quoted_path(vexe)} -no-skip-unused -coverage ${os.quoted_path(t1)} cmd/tools/vcover/testdata/simple/t1_test.v')
+	second := spawn run_coverage('cmd/tools/vcover/testdata/simple/t2_test.v', t2)
+	r1 := run_coverage('cmd/tools/vcover/testdata/simple/t1_test.v', t1)
+	r2 := second.wait()
 	assert r1.exit_code == 0, r1.str()
 	assert r1.output.trim_space() == '10', r1.str()
 	assert os.exists(t1), t1
@@ -120,8 +140,6 @@ fn test_simple() {
 	assert nzeros1.any(it.contains('simple.v:8')), nzeros1.str()
 	assert nzeros1.any(it.contains('simple.v:25')), nzeros1.str()
 
-	r2 :=
-		execute('${os.quoted_path(vexe)} -no-skip-unused -coverage ${os.quoted_path(t2)} cmd/tools/vcover/testdata/simple/t2_test.v')
 	assert r2.exit_code == 0, r2.str()
 	assert r2.output.trim_space() == '24', r2.str()
 	assert os.exists(t2), t2
@@ -259,7 +277,7 @@ fn test_write_tests_generates_only_for_untested_code() {
 	assert !content.contains('fn test_abc01() {'), content
 	assert !content.contains('fn test_abc30() {'), content
 	// The generated test file compiles and passes.
-	check := execute('${os.quoted_path(vexe)} test ${os.quoted_path(test_path)}')
+	check := execute('${os.quoted_path(vexe)} ${os.quoted_path(test_path)}')
 	assert check.exit_code == 0, check.str()
 	// A second run changes nothing: the functions are still reported uncovered,
 	// because the coverage data still says so, but every one of them already has
@@ -286,7 +304,7 @@ fn test_the_generated_tests_leave_a_comment_where_no_call_can_be_built() {
 	// that does not assert anything yet.
 	cov := np(os.join_path(tfolder, 'params_cov'))
 	assert !os.exists(cov), cov
-	r := execute('${os.quoted_path(vexe)} -no-skip-unused -coverage ${os.quoted_path(cov)} test cmd/tools/vcover/testdata/params/')
+	r := run_coverage('cmd/tools/vcover/testdata/params/params_test.v', cov)
 	assert r.exit_code == 0, r.str()
 
 	uncovered := execute('${os.quoted_path(vexe)} cover ${os.quoted_path(cov)} -U -P false --filter testdata/params')
@@ -307,11 +325,15 @@ fn test_the_generated_tests_leave_a_comment_where_no_call_can_be_built() {
 }
 
 fn execute(cmd string) os.Result {
-	// Each coverage directory gives the nested test runner a new cache key.
-	// Avoid optimizing the temporary helpers for these small fixtures.
 	mut args := os.split_args(cmd) or { panic(err) }
+	eprintln('Executing: ' + cmd)
+	if args[1] == 'cover' {
+		// The launcher strips the subcommand before passing arguments to vcover.
+		return cmdexec.run_in_merged_with_env(os.executable(), args[2..], vroot, {
+			'VTEST_VCOVER_CLI': '1'
+		})
+	}
 	args.insert(1, '-no-prod-options')
-	eprintln('Executing: ' + args.map(os.quoted_path(it)).join(' '))
 	// Suite selection applies to this test file; fixtures need to run in full.
 	return cmdexec.run_in_merged_with_env(args[0], args[1..], vroot, {
 		'VTOOLS_CACHE_DIR': os.join_path(tfolder, 'tools')

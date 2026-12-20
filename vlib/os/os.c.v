@@ -40,15 +40,17 @@ $if !gcboehm ?&& !vgc ?&& !prealloc {
 			wd_at_startup.free()
 			(&array(&windows_temp_env_names)).free()
 			(&array(&executable_suffixes)).free()
-			for arg in args {
-				arg.free()
+			// An index, because with -autofree the value of a for-in loop is a
+			// copy, and freeing it would not free the argument.
+			for i in 0 .. args.len {
+				args[i].free()
 			}
 			(&array(&args)).free()
 		}
 	}
 }
 
-fn C.readdir(voidptr) &C.dirent
+fn C.readdir(&C.DIR) &C.dirent
 
 fn C.readlink(pathname &char, buf &char, bufsiz uint) i32
 
@@ -351,13 +353,22 @@ pub fn rename_dir(src string, dst string) ! {
 			)
 		}
 	} $else {
-		ret := C.rename(&char(src.str), &char(dst.str))
-		if ret != 0 {
-			code := C.errno
-			return error_posix(
-				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
-				code: code
-			)
+		$if vlibc ? {
+			e := vlibc_rename(src, dst)
+			if e != .enoerror {
+				code := int(e)
+				return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}',
+					code)
+			}
+		} $else {
+			ret := C.rename(&char(src.str), &char(dst.str))
+			if ret != 0 {
+				code := C.errno
+				return error_posix(
+					msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
+					code: code
+				)
+			}
 		}
 	}
 }
@@ -749,6 +760,13 @@ pub fn is_executable(path string) bool {
 		return (u32(stx.mode) & s_ixusr) != 0 || (u32(stx.mode) & s_ixgrp) != 0
 			|| (u32(stx.mode) & s_ixoth) != 0
 	}
+	$if vlibc ? {
+		st, e := vlibc_stat(path)
+		if e != .enoerror {
+			return false
+		}
+		return (st.mode & s_ixusr) != 0 || (st.mode & s_ixgrp) != 0 || (st.mode & s_ixoth) != 0
+	}
 	$if !freestanding && !syscalls {
 		return C.access(&char(path.str), x_ok) != -1
 	}
@@ -775,6 +793,13 @@ pub fn is_writable(path string) bool {
 		return (u32(stx.mode) & s_iwusr) != 0 || (u32(stx.mode) & s_iwgrp) != 0
 			|| (u32(stx.mode) & s_iwoth) != 0
 	}
+	$if vlibc ? {
+		st, e := vlibc_stat(path)
+		if e != .enoerror {
+			return false
+		}
+		return (st.mode & s_iwusr) != 0 || (st.mode & s_iwgrp) != 0 || (st.mode & s_iwoth) != 0
+	}
 	$if !freestanding && !syscalls {
 		$if windows {
 			p := path.replace('/', '\\')
@@ -794,6 +819,21 @@ pub fn is_writable(path string) bool {
 // (for more information: https://github.com/vlang/v/blob/master/vlib/os/README.md).
 @[manualfree]
 pub fn is_readable(path string) bool {
+	$if freestanding || syscalls {
+		stx, e := bf_stat(path, true)
+		if e != 0 {
+			return false
+		}
+		return (u32(stx.mode) & s_irusr) != 0 || (u32(stx.mode) & s_irgrp) != 0
+			|| (u32(stx.mode) & s_iroth) != 0
+	}
+	$if vlibc ? {
+		st, e := vlibc_stat(path)
+		if e != .enoerror {
+			return false
+		}
+		return (st.mode & s_irusr) != 0 || (st.mode & s_irgrp) != 0 || (st.mode & s_iroth) != 0
+	}
 	$if windows {
 		p := path.replace('/', '\\')
 		wp := p.to_wide()
@@ -1675,6 +1715,9 @@ pub fn fork() int {
 	} $else $if freestanding || syscalls {
 		return bf_fork()
 	} $else {
+		// Hosted vlibc builds keep libc's pthreads and allocator, so they must use
+		// libc's fork: it runs the pthread_atfork handlers (Boehm GC registers some)
+		// and resets libc's internal locks in the child.
 		return C.fork()
 	}
 }
@@ -1756,8 +1799,15 @@ pub fn chmod(path string, mode int) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
-		if C.chmod(&char(path.str), mode) != 0 {
-			return error_posix(msg: 'chmod failed: ' + posix_get_error_msg(C.errno))
+		$if vlibc ? {
+			e := vlibc_chmod(path, u64(mode))
+			if e != .enoerror {
+				return error_with_code('chmod failed: ' + posix_get_error_msg(int(e)), int(e))
+			}
+		} $else {
+			if C.chmod(&char(path.str), mode) != 0 {
+				return error_posix(msg: 'chmod failed: ' + posix_get_error_msg(C.errno))
+			}
 		}
 	}
 }
@@ -1865,6 +1915,14 @@ pub fn execve(cmdpath string, cmdargs []string, envs []string) ! {
 		res = C._execve(&char(cmdpath.str), cargv.data, cenvs.data)
 	} $else $if freestanding || syscalls {
 		res = bf_execve(&char(cmdpath.str), cargv.data, cenvs.data)
+	} $else $if vlibc ? {
+		// argv[0] is the program path, matching the C execve call below.
+		mut vargv := []string{cap: cmdargs.len + 1}
+		vargv << cmdpath
+		for arg in cmdargs {
+			vargv << arg
+		}
+		res = vlibc_execve(cmdpath, vargv, child_envs)
 	} $else {
 		res = C.execve(&char(cmdpath.str), cargv.data, cenvs.data)
 	}
@@ -1873,6 +1931,12 @@ pub fn execve(cmdpath string, cmdargs []string, envs []string) ! {
 	$if freestanding || syscalls {
 		if res == -1 {
 			return last_error()
+		}
+	} $else $if vlibc ? {
+		// vlibc_execve reports the raw negative errno instead of setting errno.
+		if res < 0 {
+			code := -res
+			return error_with_code(posix_get_error_msg(code), code)
 		}
 	} $else {
 		if res == -1 {

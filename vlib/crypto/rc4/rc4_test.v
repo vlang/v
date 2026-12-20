@@ -42,6 +42,19 @@ fn test_crypto_rc4() {
 	assert src == expected
 }
 
+fn test_xor_key_stream_rejects_short_dst() {
+	mut c := rc4.new_cipher(test_key_bytes)!
+	mut backing := [8]u8{init: u8(0xAA)}
+	mut short := unsafe { (&backing[0]).vbytes(1) }
+	mut msg := ''
+	defer {
+		msg = recover() or { '' }
+		assert msg.contains('output smaller than input')
+		assert backing == [8]u8{init: u8(0xAA)}
+	}
+	c.xor_key_stream(mut short, [u8(1), 2, 3, 4])
+}
+
 fn test_crypto_rc4_reset_zeroes_sbox() ! {
 	key_text := 'Key'
 	plain_bytes := [16]u8{init: u8(`A`)}

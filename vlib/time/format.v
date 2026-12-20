@@ -657,7 +657,7 @@ pub fn (t Time) get_fmt_time_str(fmt_time FormatTime) string {
 		.hhmmss24_micro {
 			'${t.hour:02d}:${t.minute:02d}:${t.second:02d}.${(t.nanosecond / 1_000):06d}'
 		}
-		.hhmmss24_nano { '${t.hour:02d}:${t.minute:02d}:${t.second:02d}.${t.nanosecond:06d}' }
+		.hhmmss24_nano { '${t.hour:02d}:${t.minute:02d}:${t.second:02d}.${t.nanosecond:09d}' }
 		else { 'unknown enumeration ${fmt_time}' }
 	}
 }
@@ -829,15 +829,4 @@ pub fn (t Time) push_to_http_header(mut buffer []u8) {
 		t.write_http_header(&buf[0], 29) or {} // 29 >= http_date_len: cannot fail
 		buffer.push_many(&buf[0], 29)
 	}
-}
-
-// mceil returns the least integer value greater than or equal to x.
-fn mceil(x f64) f64 {
-	if x > 0 {
-		return 1 + int(x)
-	}
-	if x < 0 {
-		return -int(-x)
-	}
-	return 0
 }

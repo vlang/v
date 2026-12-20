@@ -1131,11 +1131,8 @@ fn (g &FlatGen) current_file_import_alias_module(alias string) ?string {
 }
 
 fn optional_payload_is_bare_struct(t &types.Type) bool {
-	mut clean := t
-	for clean is types.Pointer {
-		clean = clean.base_type
-	}
-	return clean is types.Struct && !flat.source_type_shape(clean.source_type_id()).has(.dotted)
+	name := optional_payload_struct_name(t) or { return false }
+	return !flat.source_type_shape(name).has(.dotted)
 }
 
 // is_generic_struct_instance_c_type reports whether `c_type` names an instance of
@@ -2389,7 +2386,7 @@ fn (mut g FlatGen) enum_decls() {
 						field_values[f.value] = i64(val)
 						cfield := g.cname(f.value)
 						comma := if i + 1 < node.children_count { ',' } else { '' }
-						g.writeln('\t${cn}__${cfield} = ${1 << val}${comma}')
+						g.writeln('\t${cn}__${cfield} = ${enum_int_c_text(flag_enum_bit_value(val))}${comma}')
 						val++
 					}
 				} else {

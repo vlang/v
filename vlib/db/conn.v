@@ -9,6 +9,8 @@ import time
 pub struct Conn {
 	pool       &Pool
 	created_at time.Time
+	id         u64
+	slot       &SlotState
 	state      &ConnState = &ConnState{}
 }
 

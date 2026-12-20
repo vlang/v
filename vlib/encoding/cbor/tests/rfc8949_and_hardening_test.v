@@ -750,7 +750,7 @@ fn test_decode_simple_extended() {
 		assert v0.value == 16
 	}
 	// 1-byte form for simple(32) — first valid two-byte simple value.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 2 })
 	p.pack_simple(32) or { panic(err) }
 	v32 := cbor.decode[cbor.Value](p.bytes(), cbor.DecodeOpts{}) or { panic(err) }
 	assert v32 is cbor.Simple
@@ -1394,9 +1394,9 @@ fn test_time_round_trip_preserves_full_nanoseconds() {
 	// Bit-exact round-trip across the full nanosecond range. The
 	// sub-second path uses tag 0 (RFC 3339 ns string), so unlike a
 	// tag-1 float it doesn't lose precision past the f64 mantissa.
-	for ns in [int(1), 999, 1_000_000, 250_000_000, 999_999_999] {
+	for ns in [int(1), 999, 1_000_000, 250_000_000, 999_999_999]! {
 		t := time.unix_nanosecond(1_700_000_000, ns)
-		bytes := cbor.encode[time.Time](t, cbor.EncodeOpts{})!
+		bytes := cbor.encode[time.Time](t, cbor.EncodeOpts{ initial_cap: 33 })!
 		back := cbor.decode[time.Time](bytes, cbor.DecodeOpts{})!
 		assert back.unix() == t.unix(), 'ns=${ns}: unix drift'
 		assert back.nanosecond == ns, 'ns=${ns}: got ${back.nanosecond}'

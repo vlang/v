@@ -69,6 +69,7 @@ fn decode_struct[T](doc Any, mut typ T) {
 					// `is_enum` too, and the bare enum branch would assign a
 					// plain `int` into the Option.
 					decode_option(mut typ.$(field.name), value)
+					typ.$(field.name) = decode_option_array(typ.$(field.name), value)
 				} $else $if field.is_enum {
 					typ.$(field.name) = value.int()
 				} $else $if field.typ is string {
@@ -142,10 +143,8 @@ fn decode_struct[T](doc Any, mut typ T) {
 
 // decode_option fills `val` from `value`. It mirrors the conversions
 // `decode_struct` applies to a plain field of the same type, so that `a = 5`
-// fills a `?int` instead of being ignored. A payload that is itself an array or
-// a map is not unwrapped: the element type of a container cannot be named from
-// its container type, so `decode_array` and `decode_map` cannot be instantiated
-// for it.
+// fills a `?int` instead of being ignored. An array payload is decoded by
+// `decode_option_array`.
 fn decode_option[T](mut val ?T, value Any) {
 	$if T is string {
 		val = value.string()
@@ -209,6 +208,19 @@ fn decode_option[T](mut val ?T, value Any) {
 		decode_struct(value, mut inner)
 		val = inner
 	}
+}
+
+// decode_option_array returns `current` with an array payload replaced by the
+// array decoded from `value`; other payloads are returned unchanged. It returns
+// the option instead of assigning a `mut ?T` parameter, which is not lowered
+// for every array instance (an array of structs crashed).
+fn decode_option_array[T](current ?T, value Any) ?T {
+	$if T is $array {
+		mut arr := T{}
+		decode_array_element(mut arr, value.array())
+		return arr
+	}
+	return current
 }
 
 // to_narrow_int converts `value` to the narrow integer type `T` and reports
@@ -844,15 +856,21 @@ fn (d Doc) value_(value ast.Value, key []string) Any {
 	k, index := parse_array_key(key[0])
 
 	if k == '' {
-		a := value as []ast.Value
-		ast_value = a[index] or { return null }
+		if value is []ast.Value {
+			ast_value = value[index] or { return null }
+		} else {
+			return null
+		}
 	}
 
 	if value is map[string]ast.Value {
 		ast_value = value[k] or { return null }
 		if index > -1 {
-			a := ast_value as []ast.Value
-			ast_value = a[index] or { return null }
+			if ast_value is []ast.Value {
+				ast_value = ast_value[index] or { return null }
+			} else {
+				return null
+			}
 		}
 	}
 
@@ -864,7 +882,7 @@ fn (d Doc) value_(value ast.Value, key []string) Any {
 			return d.value_(ast_value, key[1..])
 		}
 		else {
-			return ast_to_any(value)
+			return null
 		}
 	}
 }

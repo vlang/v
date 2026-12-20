@@ -53,6 +53,47 @@ fn test_pasv_rejects_malformed_or_out_of_range_fields() {
 	}
 }
 
+// cd must surface a denied or unexpected server reply instead of silently
+// succeeding, and must still accept the success codes.
+fn test_cd_reports_denied_and_unexpected_replies() ! {
+	for reply_text, should_fail in {
+		'250 directory changed':      false
+		'200 directory changed':      false
+		'550 no such directory':      true
+		'500 command not understood': true
+	} {
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+		port := listener.addr()!.port()!
+		server := spawn fn (mut listener net.TcpListener, reply_text string) {
+			mut conn := listener.accept() or { return }
+			defer { conn.close() or {} }
+			conn.write_string('220 ready\r\n') or { return }
+			for {
+				line := conn.read_line()
+				if line == '' {
+					return
+				}
+				if line.starts_with('CWD ') {
+					conn.write_string('${reply_text}\r\n') or { return }
+					return
+				}
+			}
+		}(mut listener, reply_text)
+		mut zftp := new()
+		assert zftp.connect('127.0.0.1:${port}')!
+		if should_fail {
+			if _ := zftp.cd('/missing') {
+				assert false, 'cd must fail for "${reply_text}"'
+			}
+		} else {
+			zftp.cd('/tmp')!
+		}
+		zftp.conn.close() or {}
+		server.wait()
+		listener.close() or {}
+	}
+}
+
 fn check_for_network(tname string) ? {
 	_ = tname
 	$if !network ? {

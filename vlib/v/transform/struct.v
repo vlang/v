@@ -836,6 +836,13 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 	}
 	mut missing_defaults := map[string]NodeId{}
 	resolved_node_type := t.normalize_type_alias(node.source_value_id())
+	// A union's members share their storage. Defaults of the other members
+	// would be emitted after the provided one and overwrite it in C.
+	if provided.len > 0
+		&& (t.type_is_union(node.source_value_id()) || t.type_is_union(resolved_node_type)) {
+		t.pending_stmts << prelude
+		return id
+	}
 	syntax := source_type_syntax(resolved_node_type)
 	mut lower_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
 	for field in info.fields {
@@ -1404,6 +1411,15 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 	clone_base := !is_pointer_type(base_type) && t.borrowed_projection_clone_required(base_id, base_type)
 	cleanup_base := clone_base || (!isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
 		&& t.tc.ownership_assoc_base_moves_value(base_id))
+	// The assignment target itself is the base: its fields can be updated in
+	// place instead of copying the whole struct into a temporary.
+	inplace_target := if int(id) == t.inplace_assoc_node_id && t.inplace_assoc_target.len > 0
+		&& t.expr_key(base_id) == t.inplace_assoc_target {
+		t.inplace_assoc_target
+	} else {
+		''
+	}
+	inplace := inplace_target.len > 0
 	mut drop_fields := map[string]bool{}
 	if clone_base {
 		// Every replaced field of the copy is owned by the copy alone.
@@ -1440,7 +1456,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 			}
 		}
 	}
-	tmp_name := t.new_temp('assoc')
+	tmp_name := if inplace { inplace_target } else { t.new_temp('assoc') }
 	outer_pending := t.take_pending()
 
 	mut prelude := []NodeId{}
@@ -1471,7 +1487,9 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		transformed_base
 	}
 	t.drain_pending(mut prelude)
-	if init_base := t.assoc_mapped_base_init(base, base_type, assoc_type, mut prelude) {
+	if inplace {
+		// The target already holds the base value; only the overrides are written.
+	} else if init_base := t.assoc_mapped_base_init(base, base_type, assoc_type, mut prelude) {
 		// A cross-type spread can leave target fields uninitialized until their overrides.
 		// Only a same-type moved base owns every field that can be replaced below.
 		drop_fields.clear()
@@ -1535,6 +1553,12 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 				replacements << t.make_call_stmt('drop_owned', [lvalue])
 			}
 			replacements << t.make_assign_without_ownership_drop(lvalue, t.make_ident(value_name))
+		} else if inplace {
+			// Hoist every replacement before writing any field, so a later value
+			// still reads the target and its fields as they were before the update.
+			value_name := t.new_temp('assoc_field')
+			prelude << t.make_decl_assign_typed(value_name, value, field_type_id)
+			replacements << t.make_assign(lvalue, t.make_ident(value_name))
 		} else {
 			prelude << t.make_assign(lvalue, value)
 		}
@@ -1545,6 +1569,9 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		if guard > 0 {
 			prelude << t.make_named_assign('__assoc_guard_${guard}', t.make_int_literal(int(base_id) + 1))
 		}
+	}
+	if inplace {
+		t.inplace_assoc_used = true
 	}
 
 	t.pending_stmts = outer_pending
@@ -1775,6 +1802,7 @@ fn (mut t Transformer) fixed_array_data_to_array(data_id NodeId, fixed_type_id u
 // transform_array_init_expr transforms .array_init nodes (e.g. `[]int{len: n}`).
 // Recursively transforms any child expressions (len, cap, init values).
 fn (mut t Transformer) transform_array_init_expr(id NodeId, node Node) NodeId {
+	if flat.packed_element(node.value_text()) != '' { return id }
 	if fixed := t.transform_fixed_array_init_expr(node) { return fixed }
 	lowered := t.lower_array_init_to_runtime(id, node)
 	if lowered != id { return lowered }
