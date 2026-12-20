@@ -1,7 +1,9 @@
 module math
 
+@[noalloc; nosuspend]
 fn C.pow(x f64, y f64) f64
 
+@[noalloc; nosuspend]
 fn C.powf(x f32, y f32) f32
 
 // pow returns the base x, raised to the provided power y. (float64)

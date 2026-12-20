@@ -1,6 +1,11 @@
 import io
 import json2 as json
 
+fn scanner_bytes(text string) []u8 {
+	// The scanners only read these bytes, and the fixtures outlive the scanners.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 struct ChunkedReader {
 	data       []u8
 	chunk_size int
@@ -55,7 +60,7 @@ fn test_public_scanner_iterates_tokens() {
 
 fn test_reader_scanner_iterates_tokens() {
 	mut reader := ChunkedReader{
-		data:       '[10,true,"chunked",null]'.bytes()
+		data:       scanner_bytes('[10,true,"chunked",null]')
 		chunk_size: 2
 	}
 	mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 3)
@@ -86,7 +91,7 @@ fn test_reader_scanner_iterates_tokens() {
 
 fn test_reader_scanner_reports_errors() {
 	mut reader := ChunkedReader{
-		data:       r'["\z"]'.bytes()
+		data:       scanner_bytes(r'["\z"]')
 		chunk_size: 1
 	}
 	mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 1)
@@ -101,98 +106,99 @@ fn test_reader_scanner_reports_errors() {
 	assert false
 }
 
-const replacement = 'efbfbd'
+const replacement = '\ufffd'
 
 struct StringCase {
 	json string
-	hex  string
+	want string
 }
 
 const string_cases = [
 	StringCase{
 		json: r'"\ud83d\ude00"'
-		hex:  'f09f9880'
+		want: '😀'
 	},
 	StringCase{
 		json: r'"\uD83D\uDE00"'
-		hex:  'f09f9880'
+		want: '😀'
 	},
 	StringCase{
 		json: r'"\ud800\udc00"'
-		hex:  'f0908080'
+		want: '\U00010000'
 	},
 	StringCase{
 		json: r'"\udbff\udfff"'
-		hex:  'f48fbfbf'
+		want: '\U0010ffff'
 	},
 	StringCase{
 		json: r'"abc\ud83d\ude00"'
-		hex:  '616263f09f9880'
+		want: 'abc😀'
 	},
 	StringCase{
 		json: r'"\ud83d\ude00abc"'
-		hex:  'f09f9880616263'
+		want: '😀abc'
 	},
 	StringCase{
 		json: r'"\ud83d\ude00\ud83d\ude01"'
-		hex:  'f09f9880f09f9881'
+		want: '😀😁'
 	},
 	StringCase{
 		json: r'"\ud83d"'
-		hex:  replacement
+		want: replacement
 	},
 	StringCase{
 		json: r'"\ude00"'
-		hex:  replacement
+		want: replacement
 	},
 	StringCase{
 		json: r'"a\ud83db"'
-		hex:  '61' + replacement + '62'
+		want: 'a' + replacement + 'b'
 	},
 	StringCase{
 		json: r'"\ude00\ud83d"'
-		hex:  replacement + replacement
+		want: replacement + replacement
 	},
 	StringCase{
 		json: r'"\ud83d\ud83d\ude00"'
-		hex:  replacement + 'f09f9880'
+		want: replacement + '😀'
 	},
 	StringCase{
 		json: r'"\ud83d\ude00\ude00"'
-		hex:  'f09f9880' + replacement
+		want: '😀' + replacement
 	},
 	StringCase{
 		json: r'"\ud83dx\ude00"'
-		hex:  replacement + '78' + replacement
+		want: replacement + 'x' + replacement
 	},
 	StringCase{
 		json: r'"\ud83d\n\ude00"'
-		hex:  replacement + '0a' + replacement
+		want: replacement + '\n' + replacement
 	},
 	StringCase{
 		json: r'"\ud83d\u0041"'
-		hex:  replacement + '41'
+		want: replacement + 'A'
 	},
 	StringCase{
 		json: r'"\u0041\u00e9\u20ac\ud7ff\ue000\uffff"'
-		hex:  '41c3a9e282aced9fbfee8080efbfbf'
+		want: 'Aé€\ud7ff\ue000\uffff'
 	},
 	StringCase{
 		json: '"plain é € 😀"'
-		hex:  'plain é € 😀'.bytes().hex()
+		want: 'plain é € 😀'
 	},
 ]
 
 fn test_scanner_joins_surrogate_pair_escapes() {
 	for c in string_cases {
+		want := scanner_bytes(c.want)
 		mut scanner := json.new_scanner(c.json)
 		token := scanner.next()!
 		assert token.kind == .str, c.json
-		assert token.lit.hex() == c.hex, c.json
+		assert token.lit == want, c.json
 		assert scanner.next()!.is_eof(), c.json
 
-		mut from_bytes := json.new_scanner_from_bytes(c.json.bytes())
-		assert from_bytes.next()!.lit.hex() == c.hex, c.json
+		mut from_bytes := json.new_scanner_from_bytes(scanner_bytes(c.json))
+		assert from_bytes.next()!.lit == want, c.json
 	}
 }
 
@@ -200,13 +206,13 @@ fn test_reader_scanner_joins_surrogate_pair_escapes() {
 	for chunk_size in [1, 5, 4096] {
 		for c in string_cases {
 			mut reader := ChunkedReader{
-				data:       c.json.bytes()
+				data:       scanner_bytes(c.json)
 				chunk_size: chunk_size
 			}
 			mut scanner := json.new_reader_scanner(reader: reader, buffer_size: chunk_size)
 			token := scanner.next()!
 			assert token.kind == .str, '${c.json} in chunks of ${chunk_size}'
-			assert token.lit.hex() == c.hex, '${c.json} in chunks of ${chunk_size}'
+			assert token.lit == scanner_bytes(c.want), '${c.json} in chunks of ${chunk_size}'
 			assert scanner.next()!.is_eof(), '${c.json} in chunks of ${chunk_size}'
 			scanner.free()
 		}
@@ -232,7 +238,7 @@ fn test_scanner_goes_on_after_a_surrogate_pair() {
 
 fn test_reader_scanner_goes_on_after_a_surrogate_pair() {
 	mut reader := ChunkedReader{
-		data:       array_json.bytes()
+		data:       scanner_bytes(array_json)
 		chunk_size: 3
 	}
 	mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 3)
@@ -270,7 +276,7 @@ fn test_scanner_still_reports_malformed_escapes() {
 fn test_reader_scanner_still_reports_malformed_escapes() {
 	for text, message in error_cases {
 		mut reader := ChunkedReader{
-			data:       text.bytes()
+			data:       scanner_bytes(text)
 			chunk_size: 1
 		}
 		mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 1)
@@ -893,49 +899,49 @@ fn test_surrogate() {
 // unreadable. A head surrogate directly followed by a trail surrogate escape
 // still decodes as one code point (see test_surrogate).
 fn test_lone_surrogate_decodes_as_wtf8() {
-	assert json.decode[string](r'"\ud800"')!.hex() == 'eda080'
-	assert json.decode[string](r'"\ud83d"')!.hex() == 'eda0bd'
-	assert json.decode[string](r'"\udc00"')!.hex() == 'edb080'
-	assert json.decode[string](r'"\ude00"')!.hex() == 'edb880'
-	assert json.decode[string](r'"a\udc00b"')!.hex() == '61edb08062'
+	assert json.decode[string](r'"\ud800"')! == '\xed\xa0\x80'
+	assert json.decode[string](r'"\ud83d"')! == '\xed\xa0\xbd'
+	assert json.decode[string](r'"\udc00"')! == '\xed\xb0\x80'
+	assert json.decode[string](r'"\ude00"')! == '\xed\xb8\x80'
+	assert json.decode[string](r'"a\udc00b"')! == 'a\xed\xb0\x80b'
 	// A head surrogate only joins a trail surrogate escape directly after it;
 	// otherwise each half is kept on its own, like JavaScript engines do.
-	assert json.decode[string](r'"\ud83d\ud83d\ude00"')!.hex() == 'eda0bdf09f9880'
-	assert json.decode[string](r'"\ud83d\ude00\ude00"')!.hex() == 'f09f9880edb880'
-	assert json.decode[string](r'"\ud83d\n\n\n\n"')!.hex() == 'eda0bd0a0a0a0a'
-	assert json.decode[string](r'"\ud83dx\ude00"')!.hex() == 'eda0bd78edb880'
-	assert json.decode[string](r'"\ud83d\u0041"')!.hex() == 'eda0bd41'
+	assert json.decode[string](r'"\ud83d\ud83d\ude00"')! == '\xed\xa0\xbd😀'
+	assert json.decode[string](r'"\ud83d\ude00\ude00"')! == '😀\xed\xb8\x80'
+	assert json.decode[string](r'"\ud83d\n\n\n\n"')! == '\xed\xa0\xbd\n\n\n\n'
+	assert json.decode[string](r'"\ud83dx\ude00"')! == '\xed\xa0\xbdx\xed\xb8\x80'
+	assert json.decode[string](r'"\ud83d\u0041"')! == '\xed\xa0\xbdA'
 	// The report in #32389, via the generic value type.
 	value := json.decode[json.Any]('["\\ud800", "a\\udc00b"]')!
-	assert value.as_array().map(it.str().hex()) == ['eda080', '61edb08062']
+	assert value.as_array().map(it.str()) == ['\xed\xa0\x80', 'a\xed\xb0\x80b']
 }
 
 // A preserved WTF-8 surrogate must encode as `\uXXXX` in both default and
 // `escape_unicode` modes, so decode/encode/decode round-trips instead of
 // emitting invalid UTF-8 (default) or three U+FFFD (escaped).
 fn test_lone_surrogate_encode_roundtrip() {
+	combo := json.decode[string](r'"\ud83d\ud83d\ude00"')!
+	pair := json.decode[string](r'"\ud83d\ude00"')!
 	for escape_unicode in [false, true] {
 		// Lone units keep their lowercase escape in both modes.
 		for raw in [r'"\ud800"', r'"\udc00"', r'"a\udc00b"'] {
 			decoded := json.decode[string](raw)!
 			encoded := json.encode(decoded, escape_unicode: escape_unicode)
 			assert encoded == raw
-			assert json.decode[string](encoded)!.hex() == decoded.hex()
+			assert json.decode[string](encoded)! == decoded
 		}
 		// A lone head before a valid pair escapes on its own; the pair stays
 		// one code point (raw emoji by default, surrogate pair when escaped).
-		combo := json.decode[string](r'"\ud83d\ud83d\ude00"')!
-		assert combo.hex() == 'eda0bdf09f9880'
+		assert combo == '\xed\xa0\xbd😀'
 		encoded_combo := json.encode(combo, escape_unicode: escape_unicode)
 		if escape_unicode {
 			assert encoded_combo == r'"\ud83d\uD83D\ude00"'
 		} else {
 			assert encoded_combo == '"\\ud83d😀"'
 		}
-		assert json.decode[string](encoded_combo)!.hex() == combo.hex()
+		assert json.decode[string](encoded_combo)! == combo
 		// Valid-pair control: no lone unit, so default keeps raw UTF-8.
-		pair := json.decode[string](r'"\ud83d\ude00"')!
-		assert pair.hex() == 'f09f9880'
+		assert pair == '😀'
 		encoded_pair := json.encode(pair, escape_unicode: escape_unicode)
 		if escape_unicode {
 			assert encoded_pair == r'"\uD83D\ude00"'
@@ -947,7 +953,7 @@ fn test_lone_surrogate_encode_roundtrip() {
 		any_value := json.decode[json.Any](r'"\ud800"')!
 		encoded_any := json.encode(any_value, escape_unicode: escape_unicode)
 		assert encoded_any == r'"\ud800"'
-		assert json.decode[json.Any](encoded_any)!.str().hex() == 'eda080'
+		assert json.decode[json.Any](encoded_any)!.str() == '\xed\xa0\x80'
 		// Map keys go through the same string encoder, so they round-trip too.
 		key_map := json.decode[map[string]string](r'{"\ud800":"v","a\udc00b":"w","ok":"x"}')!
 		assert key_map.keys().len == 3

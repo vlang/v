@@ -242,6 +242,38 @@ fn test_object_stamp_stays_valid_in_a_copy_of_the_cache() {
 	assert !object_stamp_valid(copy, stamp, expected)
 }
 
+fn test_object_stamp_notices_an_entry_added_to_an_embedded_dir() {
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_embedded_dir_${os.getpid()}')
+	data := os.join_path(root, 'data')
+	os.mkdir_all(data)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(data, 'a.txt'), 'a')!
+	inputs := {
+		data: embedded_dir_signature(data)
+	}
+	assert inputs[data] != ''
+	expected := entry_stamp('salt', 'source')
+	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags')
+	// Without metadata, the stamp is checked against the entries of the directory.
+	unknown := stamp.split_into_lines().map(if it.starts_with('dependency=') {
+		it.all_before_last('\t') + '\t'
+	} else {
+		it
+	}).join('\n')
+	assert object_stamp_valid(root, unknown, expected)
+	// Editing a file leaves the entries alone; the file is a dependency of its own.
+	os.write_file(os.join_path(data, 'a.txt'), 'changed')!
+	assert object_stamp_valid(root, unknown, expected)
+	os.write_file(os.join_path(data, 'b.txt'), 'b')!
+	assert embedded_dir_signature(data) != inputs[data]
+	assert !object_stamp_valid(root, unknown, expected)
+	assert !object_stamp_valid(root, stamp, expected)
+	os.rm(os.join_path(data, 'b.txt'))!
+	assert object_stamp_valid(root, unknown, expected)
+}
+
 fn test_object_stamp_lines_are_all_checked() {
 	root := os.join_path(os.vtmp_dir(), 'v_modulecache_stamp_lines_${os.getpid()}')
 	os.mkdir_all(root)!

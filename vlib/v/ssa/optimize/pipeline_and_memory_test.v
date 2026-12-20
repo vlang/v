@@ -579,7 +579,8 @@ fn test_arm64_promotes_only_unaliased_pointer_slots() {
 		ret := m.add_instr(.ret, done, 0, [v])
 		rebuild_use_lists(mut m)
 		// A reassigned pointer is promoted like a scalar and gets a phi when needed.
-		assert is_promotable(m, slot, true, 0) == (mode in ['direct', 'overwrite'])
+		promotable, _ := is_promotable(m, slot, true, 0)
+		assert promotable == (mode in ['direct', 'overwrite'])
 		if mode in ['direct', 'overwrite'] {
 			optimize_strict(mut m)
 			want := if mode == 'direct' { p } else { m.get_or_add_const(ptr, '0') }

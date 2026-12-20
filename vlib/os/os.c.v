@@ -40,8 +40,10 @@ $if !gcboehm ?&& !vgc ?&& !prealloc {
 			wd_at_startup.free()
 			(&array(&windows_temp_env_names)).free()
 			(&array(&executable_suffixes)).free()
-			for arg in args {
-				arg.free()
+			// An index, because with -autofree the value of a for-in loop is a
+			// copy, and freeing it would not free the argument.
+			for i in 0 .. args.len {
+				args[i].free()
 			}
 			(&array(&args)).free()
 		}
@@ -758,6 +760,13 @@ pub fn is_executable(path string) bool {
 		return (u32(stx.mode) & s_ixusr) != 0 || (u32(stx.mode) & s_ixgrp) != 0
 			|| (u32(stx.mode) & s_ixoth) != 0
 	}
+	$if vlibc ? {
+		st, e := vlibc_stat(path)
+		if e != .enoerror {
+			return false
+		}
+		return (st.mode & s_ixusr) != 0 || (st.mode & s_ixgrp) != 0 || (st.mode & s_ixoth) != 0
+	}
 	$if !freestanding && !syscalls {
 		return C.access(&char(path.str), x_ok) != -1
 	}
@@ -784,6 +793,13 @@ pub fn is_writable(path string) bool {
 		return (u32(stx.mode) & s_iwusr) != 0 || (u32(stx.mode) & s_iwgrp) != 0
 			|| (u32(stx.mode) & s_iwoth) != 0
 	}
+	$if vlibc ? {
+		st, e := vlibc_stat(path)
+		if e != .enoerror {
+			return false
+		}
+		return (st.mode & s_iwusr) != 0 || (st.mode & s_iwgrp) != 0 || (st.mode & s_iwoth) != 0
+	}
 	$if !freestanding && !syscalls {
 		$if windows {
 			p := path.replace('/', '\\')
@@ -803,6 +819,21 @@ pub fn is_writable(path string) bool {
 // (for more information: https://github.com/vlang/v/blob/master/vlib/os/README.md).
 @[manualfree]
 pub fn is_readable(path string) bool {
+	$if freestanding || syscalls {
+		stx, e := bf_stat(path, true)
+		if e != 0 {
+			return false
+		}
+		return (u32(stx.mode) & s_irusr) != 0 || (u32(stx.mode) & s_irgrp) != 0
+			|| (u32(stx.mode) & s_iroth) != 0
+	}
+	$if vlibc ? {
+		st, e := vlibc_stat(path)
+		if e != .enoerror {
+			return false
+		}
+		return (st.mode & s_irusr) != 0 || (st.mode & s_irgrp) != 0 || (st.mode & s_iroth) != 0
+	}
 	$if windows {
 		p := path.replace('/', '\\')
 		wp := p.to_wide()

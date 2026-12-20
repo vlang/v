@@ -3496,14 +3496,16 @@ fn make_cache() map[string]Slot {
 	mut local := Item{
 		value: 7
 	}
-	cache["entry"].item = &local
+	// The entry was inserted above. Exercise a direct selector write to its pointer field.
+	unsafe { cache["entry"].item = &local }
 	local.value = 9
 	return cache
 }
 
 fn main() {
 	cache := make_cache()
-	println(int_str(cache["entry"].item.value))
+	slot := cache["entry"] or { panic("missing entry") }
+	println(int_str(slot.item.value))
 }
 ', '9'},
 	])
@@ -4473,7 +4475,7 @@ fn main() {
 	println(int_str(total))
 }
 '
-			cleanup_target: '__arr_val_'
+			cleanup_target: '__Av_'
 		},
 		LocalCallbackFixture{
 			name:           'local_bulk_callback_array_append_hot_loop'
@@ -6284,7 +6286,7 @@ fn main() {}
 
 fn check_optional_append_to_shared_array_autolock_c(c_source string) {
 	body := c_fn_body(c_source, 'void optional_append_to_shared_array_autolock_c(void) {')
-	push_idx := body.index('array_push(') or { -1 }
+	push_idx := body.index('_v_ap(') or { -1 }
 	assert push_idx >= 0, body
 	lock_idx := body[..push_idx].last_index('sync__RwMutex__lock(') or { -1 }
 	assert lock_idx >= 0, body

@@ -6061,6 +6061,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.ownership_loop_control_index = 0
 	g.ownership_loop_iteration_index = 0
 	g.ownership_scope_index = 0
+	g.comptime_for_iteration_depth = 0
 	g.cur_return_drops.clear()
 	g.loop_depth = 0
 	g.loop_label_depths.clear()
@@ -8323,16 +8324,16 @@ fn (mut g FlatGen) gen_traced_call(id flat.NodeId, trace_name string) bool {
 	trace_global := g.cname('${hook_module}.g_trace')
 	before_hook := g.cname('${hook_module}.before_call_hook')
 	after_hook := g.cname('${hook_module}.after_call_hook')
-	g.write('({ if (!${trace_global}.in_hook) { ${before_hook}(_str_${trace_sid}); } ')
+	g.write('({ if (!${trace_global}.in_hook) { ${before_hook}(_s${trace_sid}); } ')
 	if ret_type is types.Void {
 		g.write('${call_expr}; ')
-		g.write('if (!${trace_global}.in_hook) { ${after_hook}(_str_${trace_sid}); } })')
+		g.write('if (!${trace_global}.in_hook) { ${after_hook}(_s${trace_sid}); } })')
 		return true
 	}
 	tmp := g.tmp_count
 	g.tmp_count++
 	g.write('${g.value_c_type(ret_type)} _trace_ret_${tmp} = ${call_expr}; ')
-	g.write('if (!${trace_global}.in_hook) { ${after_hook}(_str_${trace_sid}); } ')
+	g.write('if (!${trace_global}.in_hook) { ${after_hook}(_s${trace_sid}); } ')
 	g.write('_trace_ret_${tmp}; })')
 	return true
 }
@@ -16976,7 +16977,7 @@ fn call_arg_is_generated_storage_pointer_arg(arg_idx int, node flat.Node) bool {
 	if node.kind != .ident {
 		return false
 	}
-	if arg_idx == 1 && node.value.starts_with('__arr_val_') {
+	if arg_idx == 1 && node.value.starts_with('__Av_') {
 		return true
 	}
 	return arg_idx == 2
@@ -16984,7 +16985,7 @@ fn call_arg_is_generated_storage_pointer_arg(arg_idx int, node flat.Node) bool {
 }
 
 fn generated_storage_pointer_arg_name(name string) bool {
-	return name.starts_with('__arr_val_') || name.starts_with('__vararg_')
+	return name.starts_with('__Av_') || name.starts_with('__vararg_')
 		|| name.starts_with('__map_val_')
 		|| name.starts_with('__map_zero_')
 }

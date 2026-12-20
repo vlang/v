@@ -960,6 +960,48 @@ fn (tc &TypeChecker) ownership_param_for_in_reads_elements(node flat.Node, param
 	return 3
 }
 
+// A scalar array element is addressable. Returning it as &T, or storing it
+// in a ?&T slot, borrows the array even though the element itself owns nothing.
+fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
+	mut seen := map[u32]bool{}
+	mut parent := tc.direct_parent_id(id)
+	for tc.valid_node_id(parent) {
+		node := tc.a.node(parent)
+		match node.kind {
+			.paren, .expr_stmt, .if_expr, .match_stmt, .match_branch, .block {
+				parent = tc.direct_parent_id(parent)
+			}
+			.return_stmt {
+				parent = tc.diagnostic_enclosing_fn(parent)
+			}
+			.fn_decl {
+				return !tc.ownership_type_reaches_reference(tc.parse_type(node.typ), mut seen)
+			}
+			.field_init {
+				owner := tc.direct_parent_id(parent)
+				if !tc.valid_node_id(owner) { return false }
+				if tc.a.node(owner).kind == .array_init {
+					return node.value != 'init'
+						|| !tc.ownership_type_reaches_reference(tc.resolve_type(owner), mut seen)
+				}
+				field := tc.struct_field_type_name(tc.resolve_type(owner).source_type_id(), node.value) or {
+					return false
+				}
+				return !tc.ownership_type_reaches_reference(tc.parse_type(field), mut seen)
+			}
+			.assign, .selector_assign, .index_assign, .decl_assign {
+				return node.children_count == 2
+					&& !tc.ownership_type_reaches_reference(tc.resolve_type(tc.a.child(node, 0)), mut seen)
+			}
+			.array_literal, .map_init, .cast_expr, .infix, .prefix {
+				return !tc.ownership_type_reaches_reference(tc.resolve_type(parent), mut seen)
+			}
+			else { return false }
+		}
+	}
+	return false
+}
+
 fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter string, param_type Type, depth int) bool {
 	if !tc.ownership_expr_mentions_name(id, parameter) { return true }
 	node := tc.a.node(id)
@@ -972,7 +1014,7 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			// nothing, or a function value) shares nothing with the argument when
 			// it is copied.
 			if tc.ownership_param_value_has_nothing_to_free(typ) {
-				return true
+				return !tc.ownership_expr_has_index_projection(id) || tc.ownership_index_projection_is_copy(id)
 			}
 		}
 	}
