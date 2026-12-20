@@ -565,9 +565,10 @@ This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
 The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals. The `noinline`,
-`manualfree`, `markused`, `unsafe`, `must_use`, `deprecated` and `deprecated_after` attributes
-do not change a body's meaning and are accepted too; other function attributes, such as
-`@[if flag ?]` and `noreturn`, are skipped. The `has_globals`, `generated`, `manualfree`,
+`manualfree`, `markused`, `unsafe`, `must_use`, `deprecated`, `deprecated_after` and
+`no_profile` attributes do not change a body's meaning and are accepted too. A call to a
+`noreturn` function is treated as a call that can return. Other function attributes, such as
+`@[if flag ?]`, are skipped. The `has_globals`, `generated`, `manualfree`,
 `deprecated` and `deprecated_after` module attributes are accepted; uses of globals are still
 skipped. Other module attributes, such as `translated`, block verification of the file.
 
@@ -666,7 +667,9 @@ their own obligations and receives a fresh value of the declared result type. A 
 passed to a `mut` parameter or receiver, as in `buf.clear()`, gets a fresh value too. The
 caller's proof does not depend on the callee, which is reported as skipped on its own when it
 belongs to the selection. A callee that panics or never returns only removes paths.
-`a, b := f(x)` of a callee with several results gives each binding a fresh value.
+`a, b := f(x)` of a callee with several results gives each binding a fresh value. A call
+through a function-typed parameter, as `predicate(x)` for `predicate fn (int) bool`, is an
+abstract call through the declared type that can write any memory the caller exposed.
 Named arguments such as `f(x, n: 4)` are fields of the trailing `@[params]` struct, an omitted
 trailing argument only runs its defaults, and extra arguments go to a variadic tail; each one
 is handled like a separate argument. A call to a checked function without `requires` clauses
