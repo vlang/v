@@ -325,7 +325,7 @@ fn test_decode_http_request_uses_framer_offsets_for_bare_lf_headers() {
 
 fn test_decode_http_request_malformed_no_double_crlf() {
 	// Request that never finishes headers
-	buffer := 'GET / HTTP/1.1\r\nHost: example.com\r\n'.bytes()
+	buffer := frame_fixture_bytes('GET / HTTP/1.1\r\nHost: example.com\r\n')
 	req := decode_http_request(buffer) or { panic(err) }
 
 	// Based on our implementation, if no \r\n\r\n is found,
@@ -539,7 +539,7 @@ fn test_chunked_hex_digit_value_uppercase_and_invalid() {
 }
 
 fn test_frame_chunked_extensions_and_malformed_lines() {
-	valid := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4;foo=bar\r\nWiki\r\n0\r\n\r\n'.bytes()
+	valid := frame_fixture_bytes('POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4;foo=bar\r\nWiki\r\n0\r\n\r\n')
 	assert frame_request_length_lim_idx(valid, 0, 0) == valid.len
 
 	invalid := [
@@ -555,7 +555,7 @@ fn test_frame_chunked_extensions_and_malformed_lines() {
 		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n0\r\nBad Trailer: v\r\n\r\n',
 	]
 	for req in invalid {
-		assert frame_request_length_lim_idx(req.bytes(), 0, 0) == frame_err_malformed, req
+		assert frame_request_length_lim_idx(frame_fixture_bytes(req), 0, 0) == frame_err_malformed, req
 	}
 }
 
@@ -604,26 +604,26 @@ fn test_request_head_validation_edge_cases() {
 		'GET / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked, gzip\r\n\r\n0\r\n\r\n',
 	]
 	for req in malformed {
-		assert frame_request_length_lim_idx(req.bytes(), 0, 0) == frame_err_malformed, req
+		assert frame_request_length_lim_idx(frame_fixture_bytes(req), 0, 0) == frame_err_malformed, req
 	}
 
 	// Parameters on non-chunked transfer codings are allowed when non-empty.
-	params := 'POST / HTTP/1.1\r\nTransfer-Encoding: gzip ; foo=bar, chunked\r\n\r\n0\r\n\r\n'.bytes()
+	params := frame_fixture_bytes('POST / HTTP/1.1\r\nTransfer-Encoding: gzip ; foo=bar, chunked\r\n\r\n0\r\n\r\n')
 	assert frame_request_length_lim_idx(params, 0, 0) == params.len
 
 	// A trailing CR waiting for the final LF is incomplete, or 431 at the cap.
-	partial_cr := 'GET / HTTP/1.1\r\nHost: h\r'.bytes()
+	partial_cr := frame_fixture_bytes('GET / HTTP/1.1\r\nHost: h\r')
 	assert frame_request_length_lim_idx(partial_cr, 0, 0) == -1
 	assert frame_request_length_lim_idx(partial_cr, partial_cr.len, 0) == frame_err_header
 
-	partial_header := 'GET / HTTP/1.1\r\nHost: h'.bytes()
+	partial_header := frame_fixture_bytes('GET / HTTP/1.1\r\nHost: h')
 	assert frame_request_length_lim_idx(partial_header, 0, 0) == -1
 	assert frame_request_length_lim_idx(partial_header, partial_header.len, 0) == frame_err_header
 
 	// Empty and header-incomplete inputs do not report a complete request.
 	assert frame_request_length_lim_idx([]u8{}, 0, 0) == -1
 	assert frame_expected_total([]u8{}) == -1
-	assert frame_expected_total('GET / HTTP/1.1\r\nHost:'.bytes()) == -1
+	assert frame_expected_total(frame_fixture_bytes('GET / HTTP/1.1\r\nHost:')) == -1
 
 	// A huge Content-Length is not pre-sized by the hint.
 	overflow := 'POST / HTTP/1.1\r\nContent-Length: ${max_int}\r\n\r\n'.bytes()
@@ -631,7 +631,7 @@ fn test_request_head_validation_edge_cases() {
 }
 
 fn test_decode_http_request_malformed_framing_and_headerless() ! {
-	bad := 'GET / HTTP/1.1\r\nBad Header: x\r\n\r\n'.bytes()
+	bad := frame_fixture_bytes('GET / HTTP/1.1\r\nBad Header: x\r\n\r\n')
 	if _ := decode_http_request(bad) {
 		return error('expected malformed header framing to fail')
 	} else {
@@ -641,7 +641,7 @@ fn test_decode_http_request_malformed_framing_and_headerless() ! {
 
 	// A request line with no header block is still decodable for callers that
 	// only need method/path/version.
-	headerless := decode_http_request('GET / HTTP/1.1\r\n'.bytes())!
+	headerless := decode_http_request(frame_fixture_bytes('GET / HTTP/1.1\r\n'))!
 	assert headerless.method.to_string(headerless.buffer) == 'GET'
 	assert headerless.path.to_string(headerless.buffer) == '/'
 	assert headerless.version.to_string(headerless.buffer) == 'HTTP/1.1'
