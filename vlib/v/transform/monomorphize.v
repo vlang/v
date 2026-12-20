@@ -12440,7 +12440,7 @@ fn (mut t Transformer) retarget_cloned_map_key_storage_type(node Node, mut child
 }
 
 fn is_lowered_map_key_temp_name(name string) bool {
-	return name.starts_with('__map_key_') || name.starts_with('__map_eq_key_')
+	return name.starts_with('__Mk_') || name.starts_with('__map_eq_key_')
 }
 
 // hold_receiver_type_args has a check of the instances report the explicit type
