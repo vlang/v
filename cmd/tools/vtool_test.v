@@ -187,16 +187,18 @@ fn test_v_tool_omits_unresolvable_dotted_installed_directory_names() {
 
 fn test_v_tool_passes_args_to_tool() {
 	prepare_fixture()!
-	modname := 'argtool'
-	modroot := os.join_path_single(vmodules, modname)
-	write_file(os.join_path_single(modroot, 'v.mod'), "Module {\n\tname: '${modname}'\n}\n")!
-	write_file(os.join_path_single(modroot, 'main.v'), "module main\n\nfn main() {\n\tprintln('${modname}: \${arguments()[1..]}')\n}\n")!
+	// Give the concurrent v run invocations separate build outputs.
+	for modname in ['argtool', 'opttool'] {
+		modroot := os.join_path_single(vmodules, modname)
+		write_file(os.join_path_single(modroot, 'v.mod'), "Module {\n\tname: '${modname}'\n}\n")!
+		write_file(os.join_path_single(modroot, 'main.v'), "module main\n\nfn main() {\n\tprintln('${modname}: \${arguments()[1..]}')\n}\n")!
+	}
 
-	out := os.exec([...tool_cmd, modname, 'a', 'b', 'c'])
+	args_run := spawn os.exec([...tool_cmd, 'argtool', 'a', 'b', 'c'])
+	out_opts := os.exec([...tool_cmd, '--', 'opttool', '--help'])
+	out := args_run.wait()
 	assert out.exit_code == 0, out.output
-	assert out.output.contains("${modname}: ['a', 'b', 'c']"), out.output
-
-	out_opts := os.exec([...tool_cmd, '--', modname, '--help'])
+	assert out.output.contains("argtool: ['a', 'b', 'c']"), out.output
 	assert out_opts.exit_code == 0, out_opts.output
-	assert out_opts.output.contains("${modname}: ['--help']"), out_opts.output
+	assert out_opts.output.contains("opttool: ['--help']"), out_opts.output
 }
