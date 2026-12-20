@@ -114,7 +114,8 @@ branches, loops, and numeric globals. `print` and `println` support integers, bo
 literals. Pointer-to-string helpers (`tos2`, `vstring`, `vstring_with_len`, `tos_clone`) lower
 through a WebAssembly `strlen` byte loop, so NUL-terminated buffers convert without a C runtime.
 WASI output uses `wasi_snapshot_preview1.fd_write`; `crypto.rand` reads entropy through
-`wasi_snapshot_preview1.random_get`. Main-module scalar functions are exported
+`wasi_snapshot_preview1.random_get`, and `os.args` reads the command line through
+`wasi_snapshot_preview1.args_sizes_get` and `args_get`. Main-module scalar functions are exported
 using their V names; imported functions use their qualified module name with dots replaced by
 double underscores. An explicit `@[export: 'name']` attribute supplies the export name.
 

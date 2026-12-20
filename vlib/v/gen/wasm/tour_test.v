@@ -257,6 +257,33 @@ const wasi = {
 		proc_exit(code) {
 			throw new ProcExit(code);
 		},
+		// Serves a fixed argv, so the guest's os.args is exactly what the test
+		// expects instead of whatever node was started with.
+		args_sizes_get(countPtr, sizePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const argv = ['guest', 'alpha', 'beta'];
+			let size = 0;
+			for (const a of argv) size += a.length + 1;
+			dv.setUint32(countPtr, argv.length, true);
+			dv.setUint32(sizePtr, size, true);
+			return 0;
+		},
+		args_get(argvPtr, bufPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const bytes = new Uint8Array(memory.buffer);
+			const argv = ['guest', 'alpha', 'beta'];
+			let addr = bufPtr;
+			for (let i = 0; i < argv.length; i++) {
+				dv.setUint32(argvPtr + i * 4, addr, true);
+				for (let j = 0; j < argv[i].length; j++) {
+					bytes[addr++] = argv[i].charCodeAt(j);
+				}
+				bytes[addr++] = 0;
+			}
+			return 0;
+		},
 	},
 };
 let instance = null;
@@ -475,6 +502,17 @@ fn test_tour_struct_primitive_pointer_field_roundtrips() {
 	tour_check_value('primitive_pointer', '42')
 }
 
+// os.args reads the command line through WASI args_sizes_get/args_get. The host
+// serves a fixed argv, so the assertion is on the exact strings and order the
+// guest received.
+fn test_tour_os_args_reads_through_wasi_args_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('argsget', module, 'argsget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['args 3', '0=guest', '1=alpha', '2=beta'], out
+}
+
 fn test_tour_fixed_float_is_refused_not_misanswered() {
 	source := 'fn main() {\n\tf := 1.5\n\tprintln("\${f:.2f}")\n}\n'
 	tour_compile('fixed_float', source) or {
@@ -487,6 +525,7 @@ fn test_tour_fixed_float_is_refused_not_misanswered() {
 
 const tour_values_program = '
 import crypto.rand
+import os
 
 struct ParameterPoint {
 	x int
@@ -578,6 +617,14 @@ fn randget() {
 		return
 	}
 	println("rand empty ok")
+}
+
+@[export: "argsget"]
+fn argsget() {
+	println("args \${os.args.len}")
+	for i, a in os.args {
+		println("\${i}=\${a}")
+	}
 }
 
 fn main() {}
