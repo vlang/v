@@ -336,7 +336,7 @@ fn test_octetstring_handling() ! {
 	data := [
 		OctetStringTest{'', [u8(0x04), 0x00], none},
 		OctetStringTest{'abc', [u8(0x04), 0x03, 97, 98, 99], none},
-	]
+	]!
 
 	for o in data {
 		octets := OctetString.new(o.inp)!
@@ -364,7 +364,7 @@ fn test_ia5string_handling() ! {
 		IA5StringTest{`🚀`.str(), []u8{}, error('IA5String: contains non-ascii chars')},
 		IA5StringTest{')', '\x16\x01)'.bytes(), none},
 		IA5StringTest{'\x13\x03ab\x00', []u8{}, error('IA5String: contains non-ascii chars')},
-	]
+	]!
 
 	for c in data {
 		s := IA5String.new(c.src) or {
@@ -403,7 +403,7 @@ fn test_visible_string_handling() {
 		VisibleTest{'abc', [u8(26), 0x03, 97, 98, 99], none},
 		VisibleTest{'abc\x1A', [u8(26), 0x03, 97, 98, 99, 26], error('VisibleString: contains control chars')},
 		VisibleTest{'abc\x5A', [u8(26), 0x04, 97, 98, 99, 0x5a], none},
-	]
+	]!
 
 	for i, c in vb {
 		vs := VisibleString.new(c.inp) or {
@@ -447,7 +447,7 @@ fn test_uf8string_handling() ! {
 		UTF8StringTest{'Test User 1', '\x0c\x0bTest User 1'.bytes(), none},
 		// invalid utf8 string, emoji with removed first and fifth byte
 		UTF8StringTest{'🐶🐶🐶🚀'.substr(0, 5), []u8{}, error('Utf8String: invalid UTF-8 string')},
-	]
+	]!
 
 	for c in data {
 		us := Utf8String.new(c.s) or {
@@ -572,7 +572,7 @@ fn test_encode_printablestring_generic() {
 			116, 114, 105, 110, 103]},
 		EncodingTest[string]{'Test User 1', [u8(0x13), 0x0b, 84, 101, 115, 116, 32, 85, 115, 101,
 			114, 32, 49]},
-	]
+	]!
 
 	for t in data {
 		ps := PrintableString.new(string(t.input))!
@@ -615,7 +615,7 @@ fn test_parse_string_option() ! {
 		StringOption{'application:20; inner:4', 'application', 0, '', '0', false, false, error('Invalid zonk or uncorerct mode value')},
 		StringOption{'application:20; implicit', 'application', 0, '', '0', false, false, error('You provides incorrect inner number')},
 		StringOption{'implicit;inner:33', '', -1, 'implicit', '33', false, false, error('You provides incorrect inner number')},
-	]
+	]!
 	for i, item in data {
 		// dump(i)
 		fo := FieldOptions.from_string(item.src) or {
@@ -657,7 +657,7 @@ fn test_tag_marker_parsing() ! {
 		TagMarker{'private_embuh', '', 0, error('bad tag marker length')},
 		TagMarker{'private:', 'private', 0, error('bad tag number')},
 		TagMarker{'private:bb', 'private', 0, error('bad tag number')},
-	]
+	]!
 	for item in data {
 		k, v := parse_tag_marker(item.attr) or {
 			assert err == item.err
@@ -686,7 +686,7 @@ fn test_mode_marker_parsing() ! {
 		ModeMarker{'xx_implicit', '', error('not mode marker')},
 		ModeMarker{'implicitkey', '', error('bad mode value')},
 		ModeMarker{'exoplicit implicit', '', error('not mode marker')},
-	]
+	]!
 	for i, item in data {
 		// dump(i)
 		v := parse_mode_marker(item.attr) or {
@@ -734,7 +734,7 @@ fn test_has_default_marker_parsing() ! {
 		HasDefaultMarker{'', error('not has_default marker')},
 		HasDefaultMarker{'has_default:', error('bad has_default marker')},
 		HasDefaultMarker{'has_defaultaa', error('bad has_default marker')},
-	]
+	]!
 	for item in data {
 		s := parse_default_marker(item.attr) or {
 			assert err == item.err
@@ -768,7 +768,7 @@ fn test_optional_marker_parsing() ! {
 		OptionalMarker{'optional_aaa', false, false, error('bad optional key')},
 		OptionalMarker{'opt', false, false, error('not optional marker')},
 		OptionalMarker{'xx_optional_ ', false, false, error('not optional marker')},
-	]
+	]!
 	for i, item in data {
 		// dump(i)
 		key, prs := parse_optional_marker(item.attr) or {
