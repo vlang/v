@@ -442,6 +442,54 @@ fn main() {
 	assert ok_lambda_match_branch_local.exit_code == 0, ok_lambda_match_branch_local.output
 }
 
+fn test_ownership_closure_capture_map_read_keeps_entry() {
+	v_bin := ownership_compiler
+	name := 'closure_capture_map_read'
+	code := "
+fn from_map() {
+	values := map[string]string{'a': 'one'}
+	handler := fn [values] () string {
+		return values['a'] or { '' }
+	}
+	assert handler() == 'one'
+	assert handler() == 'one'
+}
+
+fn from_map_of_arrays() {
+	values := map[string][]string{'a': ['one']}
+	handler := fn [values] () []string {
+		return values['a'] or { [] }
+	}
+	assert handler() == ['one']
+	assert handler() == ['one']
+}
+
+struct Holder {
+	values map[string]string
+}
+
+fn from_struct_field() {
+	holder := Holder{values: {'a': 'one'}}
+	handler := fn [holder] () string {
+		return holder.values['a'] or { '' }
+	}
+	assert handler() == 'one'
+	assert handler() == 'one'
+}
+
+fn main() {
+	from_map()
+	from_map_of_arrays()
+	from_struct_field()
+}
+"
+	build := run_ownership_check(v_bin, name, code)
+	assert build.exit_code == 0, build.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
 fn test_ownership_rejects_local_shadowing() {
 	v_bin := ownership_compiler
 	for i, body in [

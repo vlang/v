@@ -354,7 +354,7 @@ mut:
 	map_fallbacks                  map[int]int
 	skip_drop_before_assign        map[int]bool
 	autofree_guard_sources         map[string]string
-	autofree_closure_captures      map[string]bool
+	closure_captures               map[string]bool
 	autofree_unsafe_aliases        map[string]bool
 	autofree_static_locals         map[string]bool
 	scope_frames                   []OwnershipScopeFrame
@@ -3456,7 +3456,7 @@ fn (mut tc TypeChecker) ownership_note_decl(name string) {
 	mut st := tc.ownership_state()
 	// A new local with the name of an earlier -autofree guard binding is not that binding.
 	st.autofree_guard_sources.delete('${st.cur_fn}\x01${name}')
-	st.autofree_closure_captures.delete('${st.cur_fn}\x01${name}')
+	st.closure_captures.delete('${st.cur_fn}\x01${name}')
 	st.autofree_unsafe_aliases.delete('${st.cur_fn}\x01${name}')
 	st.autofree_static_locals.delete('${st.cur_fn}\x01${name}')
 	if st.scope_frames.len == 0 {
@@ -3892,7 +3892,7 @@ fn (mut tc TypeChecker) ownership_return_clones_closure_capture(name string, exp
 	}
 	mut st := tc.ownership_state()
 	root := name.all_before('.').all_before('[')
-	if '${st.cur_fn}\x01${root}' !in st.autofree_closure_captures || root in st.owned_vars
+	if '${st.cur_fn}\x01${root}' !in st.closure_captures || root in st.owned_vars
 		|| name in st.owned_vars {
 		return false
 	}
@@ -3914,6 +3914,20 @@ fn (mut tc TypeChecker) ownership_return_clones_closure_capture(name string, exp
 	st.borrowed_projection_actions[int(expr_id)] = .clone_value
 	st.borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+// ownership_name_is_closure_capture reports whether `name`, or the root it
+// projects from, is captured by the fn literal being checked. The closure
+// context keeps owning a capture across invocations, so a read through it must
+// not consume the storage.
+fn (tc &TypeChecker) ownership_name_is_closure_capture(name string) bool {
+	if name == '' || tc.ownership == unsafe { nil } {
+		return false
+	}
+	root_end := name.index_any('.[')
+	root := if root_end > 0 { name[..root_end] } else { name }
+	st := tc.ownership
+	return st.closure_captures['${st.cur_fn}\x01${root}']
 }
 
 fn (mut tc TypeChecker) ownership_guard_source_for_binding(cond_id flat.NodeId, name string) flat.NodeId {
@@ -9272,18 +9286,19 @@ fn (mut tc TypeChecker) ownership_begin_fn_literal(id flat.NodeId, node flat.Nod
 	st.ownership_fn_value_vars = map[string]string{}
 	st.pointer_index_aliases = captured_pointer_aliases.clone()
 	st.path_active = true
+	// Record the captured roots: their storage outlives this invocation, so a read
+	// through them must not consume it.
+	for i in 0 .. node.children_count {
+		child := tc.a.child_node(&node, i)
+		if child.kind == .ident && child.value.len > 0 {
+			st.closure_captures['${fn_name}\x01${child.value}'] = true
+		}
+	}
 	// An autofree invocation borrows its closure's captured state. Only locals
 	// created by this call may be destroyed when it returns.
 	if !tc.autofree_mode {
 		for capture in captures {
 			tc.ownership_mark_owned_name(capture.name, capture.type_name, capture.pos)
-		}
-	} else {
-		for i in 0 .. node.children_count {
-			child := tc.a.child_node(&node, i)
-			if child.kind == .ident && child.value.len > 0 {
-				st.autofree_closure_captures['${fn_name}\x01${child.value}'] = true
-			}
 		}
 	}
 	mut param_idx := 0
@@ -14834,11 +14849,13 @@ fn (mut tc TypeChecker) ownership_unwrapped_call_returns_uncopied_param(id flat.
 	return false
 }
 
-// ownership_mark_autofree_branch_index_copy makes a branch result that reads a map value or an
-// array element, as in `x := if c { m[k] } else { y }`, a copy under -autofree, like the same
+// ownership_mark_branch_index_copy makes a branch result that reads a map value or an
+// array element, as in `x := if c { m[k] } else { y }`, a copy, like the same
 // read in `x := m[k]` leaves the container alone. Moving it out would leave an empty value in
-// the container, which a later read would get.
-fn (mut tc TypeChecker) ownership_mark_autofree_branch_index_copy(lhs_name string, expr_id flat.NodeId, id flat.NodeId, typ Type, pos flat.NodeId) bool {
+// the container, which a later read would get. -autofree uses it for every index branch;
+// strict ownership uses it for a read through a closure capture, which the closure context
+// keeps owning across calls.
+fn (mut tc TypeChecker) ownership_mark_branch_index_copy(lhs_name string, expr_id flat.NodeId, id flat.NodeId, typ Type, pos flat.NodeId) bool {
 	if tc.ownership_cur_fn_is_manualfree() || tc.ownership_expr_is_mutable_index_move(id, typ) {
 		return false
 	}
@@ -15007,6 +15024,15 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 
 	name := tc.ownership_expr_ident_name(id)
 	if name.len > 0 {
+		source_type := tc.resolve_type(id)
+		if node.kind == .index && tc.ownership_name_is_closure_capture(name)
+			&& tc.ownership_type_requires_destruction(source_type)
+			&& tc.ownership_mark_branch_index_copy(lhs_name, expr_id, id, source_type, pos) {
+			// The capture keeps the entry: the closure context owns it across calls,
+			// so this invocation must not also move or drop it.
+			tc.ownership_clear_temp_storage(name)
+			return true
+		}
 		if (name in tc.ownership_state().owned_vars
 			|| tc.ownership_owned_descendant_names(name).len > 0)
 			&& tc.ownership_clone_autofree_owned_field_read(expr_id, name, lhs_type) {
@@ -15016,11 +15042,9 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 		if tc.ownership_collect_named_conditional_move_sources(name, mut moved_sources) {
 			return true
 		}
-		source_type := tc.resolve_type(id)
 		if node.kind == .index && tc.ownership_type_requires_destruction(source_type) {
-			if tc.autofree_mode && tc.ownership_mark_autofree_branch_index_copy(lhs_name, expr_id,
-				id, source_type, pos)
-			{
+			if tc.autofree_mode && tc.ownership_mark_branch_index_copy(lhs_name, expr_id,
+				id, source_type, pos) {
 				return true
 			}
 			tc.ownership_mark_owned(name, source_type, pos)
