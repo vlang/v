@@ -477,11 +477,17 @@ mut:
 	borrow_iface_header_mode      bool
 	call_provenance_borrow_params map[int][]bool
 	preserve_call_provenance      bool
-	frame_address_uses            FrameAddressUses
-	borrow_param_mentions         &BorrowParamMentions = unsafe { nil }
-	used_fns                      map[string]bool
-	used_fns_parent               &map[string]bool = unsafe { nil }
-	used_fns_root                 &map[string]bool = unsafe { nil }
+	// narrow_scalar_result_in_frame keeps the frame-wide scan for a zero-argument
+	// narrow Result only when a call in the frame provably retains a pointer.
+	narrow_scalar_result_in_frame bool
+	// definite_retain_cache memoizes call_definitely_retains_param by
+	// (declaration, parameter).
+	definite_retain_cache map[u64]bool
+	frame_address_uses    FrameAddressUses
+	borrow_param_mentions &BorrowParamMentions = unsafe { nil }
+	used_fns              map[string]bool
+	used_fns_parent       &map[string]bool = unsafe { nil }
+	used_fns_root         &map[string]bool = unsafe { nil }
 	// used_names indexes used_fns for the scans over all of it (see
 	// UsedNameIndex); nil until one asks.
 	used_names &UsedNameIndex = unsafe { nil }
@@ -2280,6 +2286,7 @@ fn (mut t Transformer) release_finished_scratch() {
 			t.fixed_array_borrow_params.free()
 			t.iface_header_borrow_params.free()
 			t.call_provenance_borrow_params.free()
+			t.definite_retain_cache.free()
 		}
 	}
 }
@@ -9278,11 +9285,18 @@ fn (mut t Transformer) scan_escaping_amp_ptrs(body_ids []NodeId) bool {
 		}
 	}
 	previous_call_provenance := t.preserve_call_provenance
+	previous_narrow_result := t.narrow_scalar_result_in_frame
 	t.preserve_call_provenance = false
+	t.narrow_scalar_result_in_frame = false
 	for id in body_ids {
-		if t.has_consumable_scalar_result(id) {
+		reach := t.scalar_result_reach(id)
+		if reach == .provenance {
 			t.preserve_call_provenance = true
+			t.narrow_scalar_result_in_frame = true
 			break
+		}
+		if reach == .narrow {
+			t.narrow_scalar_result_in_frame = true
 		}
 	}
 	previous_address_uses := t.frame_address_uses
@@ -9291,6 +9305,7 @@ fn (mut t Transformer) scan_escaping_amp_ptrs(body_ids []NodeId) bool {
 	}
 	defer {
 		t.preserve_call_provenance = previous_call_provenance
+		t.narrow_scalar_result_in_frame = previous_narrow_result
 		t.frame_address_uses = previous_address_uses
 	}
 	mut amp_ptrs := map[string]bool{}

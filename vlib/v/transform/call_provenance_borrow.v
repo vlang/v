@@ -5,26 +5,280 @@ import v.types
 
 // Preserve earlier call effects only in a frame where consuming a narrow Result
 // can remove the ordinary returned-provenance path. Scan the whole frame first:
-// a void/captured call can retain a source before the consuming reader appears.
-fn (t &Transformer) has_consumable_scalar_result(id NodeId) bool {
+// a call that retains a source before the consuming reader appears still needs
+// the conservative pass.
+enum ScalarResultReach {
+	none
+	narrow
+	provenance
+}
+
+// scalar_result_reach classifies the narrow-scalar Result unwraps under `id`.
+// `provenance` marks one whose source call can carry provenance from the caller;
+// `narrow` marks one that cannot (see scalar_result_call_has_provenance).
+fn (t &Transformer) scalar_result_reach(id NodeId) ScalarResultReach {
 	node := t.a.node(id)
-	if is_function_node(node.kind) { return false }
+	if is_function_node(node.kind) { return .none }
+	mut reach := ScalarResultReach.none
 	if node.kind in [.or_expr, .cast_expr] && node.children_count > 0 {
 		source := t.unwrap_parens(t.first_child(node))
 		if t.a.node(source).kind == .call {
 			result := types.unalias_type(t.tc.resolve_type(source))
-			if result is types.Unknown { return true }
-			if result is types.ResultType {
+			consumable := if result is types.Unknown {
+				true
+			} else if result is types.ResultType {
 				success := t.tc.resolve_type(id)
-				if success is types.Unknown || (escape_call_result_is_scalar(success)
-					&& !escape_scalar_result_can_encode_address(success)) {
-					return true
+				success is types.Unknown || (escape_call_result_is_scalar(success)
+					&& !escape_scalar_result_can_encode_address(success))
+			} else {
+				false
+			}
+			if consumable {
+				reach = if t.scalar_result_call_has_provenance(source) {
+					ScalarResultReach.provenance
+				} else {
+					ScalarResultReach.narrow
 				}
 			}
 		}
 	}
+	if reach == .provenance { return .provenance }
 	for i in 0 .. node.children_count {
-		if t.has_consumable_scalar_result(t.child(node, i)) { return true }
+		child_reach := t.scalar_result_reach(t.child(node, i))
+		if child_reach == .provenance { return .provenance }
+		if child_reach == .narrow { reach = .narrow }
+	}
+	return reach
+}
+
+// A resolved zero-argument function has no inputs whose provenance this unwrap
+// could discard. Function values may hold captures, and methods have a receiver;
+// an unresolved declaration must keep the conservative frame scan.
+fn (t &Transformer) scalar_result_call_has_provenance(id NodeId) bool {
+	call := t.a.node(id)
+	if call.children_count != 1 {
+		return true
+	}
+	summary := t.scalar_result_call_summary(id) or { return true }
+	return summary.len != 0
+}
+
+// call_definitely_retains_any reports whether the callee of `id` provably keeps
+// a pointer it is given: a parameter stored in nonlocal storage, returned, or
+// captured, transitively through other V calls. An opaque C call proves nothing,
+// so its arguments keep the conservative frame-wide scan.
+fn (mut t Transformer) call_definitely_retains_any(id NodeId, call Node) bool {
+	if isnil(t.tc) || call.children_count == 0 { return false }
+	name := t.call_name_for_node(id, call)
+	mut param_types := t.call_param_types_for_node(name, call)
+	mut is_variadic := t.call_is_variadic_for_node(name, call)
+	if concrete := t.concrete_generic_call_param_types(id, call) {
+		param_types = concrete.clone()
+		is_variadic = is_variadic || t.concrete_generic_call_is_variadic(id, call)
+	}
+	offset := if t.call_is_selector_form(call) && t.concrete_generic_call_is_method(id) {
+		1
+	} else {
+		t.call_param_offset_for_node(name, call, param_types)
+	}
+	callee := t.first_child_node(call)
+	if is_selector(callee) && offset == 1 {
+		receiver := t.first_child(callee)
+		if !t.callee_base_is_not_a_runtime_value(receiver)
+			&& t.call_definitely_retains_param(id, 0, 0) {
+			return true
+		}
+	}
+	for i in 1 .. call.children_count {
+		index := t.call_argument_param_index(call, i, offset, param_types.len, is_variadic)
+		if index >= 0 && t.call_definitely_retains_param(id, index, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// call_definitely_retains_param proves that parameter `index` of the callee of
+// `id` is kept somewhere that outlives the callee's frame. It reads only V
+// bodies reachable in this AST and memoizes each (declaration, parameter) pair.
+fn (mut t Transformer) call_definitely_retains_param(id NodeId, index int, depth int) bool {
+	if isnil(t.tc) || index < 0 || depth > 8 { return false }
+	call := t.a.node(id)
+	name := t.call_name_for_node(id, *call)
+	decl := t.fixed_array_call_param_ref(name, *call, 0) or { return false }
+	if !t.valid_node_id(NodeId(decl.decl)) { return false }
+	fn_node := t.a.node(NodeId(decl.decl))
+	if fn_node.kind !in [.fn_decl, .c_fn_decl] { return false }
+	key := call_provenance_param_key(decl.decl, index)
+	if cached := t.definite_retain_cache[key] { return cached }
+	param := t.decl_param_name(decl.decl, index)
+	if param.len == 0 { return false }
+	locals := t.call_provenance_fn_locals(decl.decl)
+	mut retains := false
+	for j in 0 .. fn_node.children_count {
+		body := t.child(fn_node, j)
+		if t.a.node(body).kind == .param { continue }
+		if t.call_provenance_body_retains(body, param, locals, depth) {
+			retains = true
+			break
+		}
+	}
+	t.definite_retain_cache[key] = retains
+	return retains
+}
+
+fn (t &Transformer) decl_param_name(decl int, index int) string {
+	fn_node := t.a.node(NodeId(decl))
+	mut current := 0
+	for i in 0 .. fn_node.children_count {
+		param := t.a.child_node(fn_node, i)
+		if param.kind != .param { continue }
+		if current == index { return param.value }
+		current++
+	}
+	return ''
+}
+
+// call_provenance_fn_locals collects the parameters and declared locals of a
+// function, so a store target can be classified as local or nonlocal storage.
+fn (t &Transformer) call_provenance_fn_locals(decl int) map[string]bool {
+	mut locals := map[string]bool{}
+	fn_node := t.a.node(NodeId(decl))
+	for i in 0 .. fn_node.children_count {
+		child := t.a.child_node(fn_node, i)
+		if child.kind == .param {
+			locals[child.value] = true
+			continue
+		}
+		t.collect_declared_local_names(t.child(fn_node, i), mut locals)
+	}
+	return locals
+}
+
+fn (t &Transformer) collect_declared_local_names(id NodeId, mut locals map[string]bool) {
+	if !t.valid_node_id(id) { return }
+	node := t.a.node(id)
+	if node.kind == .decl_assign {
+		for i := 0; i + 1 < node.children_count; i += 2 {
+			lhs := t.a.child_node(node, i)
+			if lhs.kind == .ident && lhs.value_text().len > 0 {
+				locals[lhs.value_text()] = true
+			}
+		}
+	}
+	for i := 0; i < node.children_count; i++ {
+		t.collect_declared_local_names(t.child(node, i), mut locals)
+	}
+}
+
+// call_provenance_body_retains walks one callee body looking for a definite
+// retention of `param`: a store into nonlocal storage, a return of its address,
+// a capture, or a hand-off to another callee that retains it.
+fn (t &Transformer) call_provenance_body_retains(id NodeId, param string, locals map[string]bool, depth int) bool {
+	if !t.valid_node_id(id) || depth > 8 { return false }
+	node := t.a.node(id)
+	match node.kind {
+		.assign, .selector_assign, .index_assign {
+			if node.op == .assign && node.children_count == 2 {
+				lhs_id, rhs_id := t.operands(node)
+				if t.call_provenance_expr_holds_param_address(rhs_id, param)
+					&& t.call_provenance_store_is_nonlocal(lhs_id, locals) {
+					return true
+				}
+			}
+		}
+		.decl_assign {
+			for i := 0; i + 1 < node.children_count; i += 2 {
+				if t.call_provenance_expr_holds_param_address(t.child(node, i + 1), param)
+					&& t.call_provenance_store_is_nonlocal(t.child(node, i), locals) {
+					return true
+				}
+			}
+		}
+		.return_stmt {
+			for i := 0; i < node.children_count; i++ {
+				if t.call_provenance_expr_holds_param_address(t.child(node, i), param) {
+					return true
+				}
+			}
+		}
+		.fn_literal, .lambda_expr {
+			// A nested body is another frame: only a capture keeps the pointer.
+			return t.escape_fn_literal_capture_names(id).contains(param)
+		}
+		.call {
+			if t.call_provenance_call_hands_param(id, param, depth) { return true }
+		}
+		else {}
+	}
+	for i := 0; i < node.children_count; i++ {
+		if t.call_provenance_body_retains(t.child(node, i), param, locals, depth) {
+			return true
+		}
+	}
+	return false
+}
+
+// call_provenance_expr_holds_param_address reports whether the expression is the
+// parameter itself or an address inside its storage.
+fn (t &Transformer) call_provenance_expr_holds_param_address(id NodeId, param string) bool {
+	node := t.a.node(t.fixed_array_unwrap_arg(id))
+	match node.kind {
+		.ident {
+			return node.value == param
+		}
+		.prefix {
+			if node.op == .amp && node.children_count == 1 {
+				return t.fixed_array_arg_hands_param_storage(t.first_child(node), param)
+			}
+		}
+		.cast_expr, .paren {
+			if node.children_count == 1 {
+				return t.call_provenance_expr_holds_param_address(t.first_child(node), param)
+			}
+		}
+		else {}
+	}
+	return false
+}
+
+fn (t &Transformer) call_provenance_store_is_nonlocal(id NodeId, locals map[string]bool) bool {
+	root := t.escape_address_root_name(id) or { return false }
+	return root !in locals
+}
+
+// call_provenance_call_hands_param follows a call inside a callee body: the
+// parameter reaches it as a receiver, an argument, or part of one.
+fn (t &Transformer) call_provenance_call_hands_param(id NodeId, param string, depth int) bool {
+	call := t.a.node(id)
+	if call.children_count == 0 { return false }
+	name := t.call_name_for_node(id, *call)
+	mut param_types := t.call_param_types_for_node(name, *call)
+	mut is_variadic := t.call_is_variadic_for_node(name, *call)
+	if concrete := t.concrete_generic_call_param_types(id, *call) {
+		param_types = concrete.clone()
+		is_variadic = is_variadic || t.concrete_generic_call_is_variadic(id, *call)
+	}
+	offset := if t.call_is_selector_form(*call) && t.concrete_generic_call_is_method(id) {
+		1
+	} else {
+		t.call_param_offset_for_node(name, *call, param_types)
+	}
+	callee := t.first_child_node(call)
+	if is_selector(callee) {
+		receiver := t.first_child(callee)
+		if !t.callee_base_is_not_a_runtime_value(receiver)
+			&& t.fixed_array_expr_mentions_param(receiver, param)
+			&& t.call_definitely_retains_param(id, 0, depth + 1) {
+			return true
+		}
+	}
+	for i := 1; i < call.children_count; i++ {
+		if !t.fixed_array_expr_mentions_param(t.child(call, i), param) { continue }
+		index := t.call_argument_param_index(*call, i, offset, param_types.len, is_variadic)
+		if index >= 0 && t.call_definitely_retains_param(id, index, depth + 1) {
+			return true
+		}
 	}
 	return false
 }
@@ -504,7 +758,11 @@ fn (t &Transformer) call_provenance_known_borrow(id NodeId, call Node) bool {
 // Effects happen even when a later pure scalar call discards the inner call's
 // provenance. Preserve unproven argument sources when the call is evaluated.
 fn (mut t Transformer) mark_call_provenance_argument_escapes(id NodeId, call Node, amp_sources map[string][]string, ptr_aliases map[string]string, reference_backing_sources map[string][]string) {
-	if !t.preserve_call_provenance || t.call_provenance_known_borrow(id, call) { return }
+	if t.call_provenance_known_borrow(id, call) { return }
+	if !t.preserve_call_provenance
+		&& !(t.narrow_scalar_result_in_frame && t.call_definitely_retains_any(id, call)) {
+		return
+	}
 	summary := t.scalar_result_call_summary(id) or { []bool{} }
 	name := t.call_name_for_node(id, call)
 	mut param_types := t.call_param_types_for_node(name, call)

@@ -4659,3 +4659,41 @@ fn main() {
 		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
 	}
 }
+
+fn test_unrelated_zero_argument_result_keeps_local_storage() {
+	v_bin := ownership_compiler
+	name := 'unrelated_zero_argument_result_storage'
+	compiled := run_ownership_check(v_bin, name, '
+fn C.memset(voidptr, int, u64)
+
+struct Owner {
+mut:
+	value i32
+}
+
+fn (mut o Owner) destroy() {
+	C.memset(&o.value, 0, u64(sizeof(i32)))
+}
+
+fn read() !u8 {
+	return 7
+}
+
+fn main() {
+	mut o := Owner{value: 1}
+	o.destroy()
+	assert o.value == 0
+	assert read()! == 7
+}
+')
+	assert compiled.exit_code == 0, compiled.output
+	binary := os.join_path(ownership_work_dir, name, 'out')
+	generated := os.read_file(binary + '.c') or { panic(err) }
+	// The zero-argument narrow Result carries no provenance from `o`, so the
+	// escaping scan must not move `o` to the heap for `destroy`.
+	assert generated.contains('main__Owner o = '), 'local was moved to the heap'
+	assert generated.contains('Owner__destroy(&o)'), 'local storage was not borrowed'
+	assert !generated.contains('main__Owner* o = '), 'local was moved to the heap'
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
