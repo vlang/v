@@ -6552,9 +6552,12 @@ fn (mut g FlatGen) export_wrapper_call_args(node flat.Node, module_name string) 
 				abi_ct := g.c_extern_interop_type_name(abi_type) or {
 					g.c_extern_param_c_type(abi_type)
 				}
-				// Do not cast away a real pointee ABI mismatch, such as C int*
-				// versus V int* on a target where the latter stores 64-bit values.
-				if ct == abi_ct { args[index] = '(${ct})${args[index]}' }
+				// A V voidptr also accepts typed object pointers, as in the
+				// bare strlen wrapper. Keep mismatched typed pointees visible
+				// to the C compiler, such as C int* versus V i64*.
+				if ct == abi_ct || (ct == 'void*' && abi_ct.ends_with('*')) {
+					args[index] = '(${ct})${args[index]}'
+				}
 			}
 		}
 		index++
