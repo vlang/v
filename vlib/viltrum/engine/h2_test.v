@@ -1867,18 +1867,25 @@ fn test_flood_counts_every_idle_frame() {
 	// A priority flood can trigger h2_cancels + 1 resets followed by GOAWAY.
 	mut batch := FrameBatch{ frames: []Frame{cap: h2_cancels + 2} }
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut c := new_conn()
 	mut cl := Client{}
+	mut responses := map[u32]Response{}
 	// Each connection starts with the same GET and an empty HPACK table.
 	request := cl.get(1, '/baseline2')
 	for name, f in kinds {
-		mut c := open_into(mut w, [], mut batch.data, mut batch.frames)
+		c.reset(-1)
+		exchange_settings(mut w, mut c, [], mut batch.data, mut batch.frames)
 		cl.dec.reset()
 		feed(mut w, mut c, request) // stream 1 is closed from here on
 		batch.read(mut w, mut c)
-		assert cl.responses(batch.frames)[1].status == '200', name
+		responses.clear()
+		cl.collect_responses(batch.frames, mut responses)
+		assert responses[1].status == '200', name
 		b := f.repeat(h2_flood + 1)
 		feed(mut w, mut c, b)
 		batch.read(mut w, mut c)
 		assert goaway_code(batch.frames) == http2.err_enhance_your_calm, name
+		w.h2_end_streams(mut c)
+		c.h2.close_streams()
 	}
 }
