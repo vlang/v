@@ -2114,6 +2114,11 @@ fn (mut t Transformer) collect_interface_boxed_types_after_transform(scanned int
 	for i, key in t.tc.transform_boxed_types {
 		t.interface_boxed_types[key] = t.tc.transform_boxed_values[i]
 	}
+	for i, key in t.tc.transform_boxed_types {
+		if t.tc.transform_boxed_values[i] {
+			t.mark_generic_instance_boxed_for_other_interfaces(key)
+		}
+	}
 	skipped := t.tc.transform_boxed_skipped
 	mut skip := []bool{len: scanned}
 	for idx in 0 .. scanned {
@@ -3082,6 +3087,31 @@ fn (mut t Transformer) mark_interface_boxed_type_key(key u64) {
 		t.interface_boxed_types_late[key] = true
 	} else {
 		t.interface_boxed_types[key] = true
+	}
+	t.mark_generic_instance_boxed_for_other_interfaces(key)
+}
+
+// mark_generic_instance_boxed_for_other_interfaces treats a generic struct
+// instance boxed into one interface as boxed into every other interface it
+// implements. A non-generic implementer is already listed for all of them by
+// the checker; an instance is known only from its boxes, and an `is`/`as` from
+// one interface to another needs it in the target's implementers and methods.
+fn (mut t Transformer) mark_generic_instance_boxed_for_other_interfaces(key u64) {
+	iface := u32(key >> 32)
+	concrete := u32(key)
+	if iface == 0 || concrete == 0 || isnil(t.tc) || !source_type_syntax(concrete).generic_app_valid() {
+		return
+	}
+	for other in t.tc.interface_names.keys() {
+		if other == iface || t.is_builtin_ierror_interface_name(other) { continue }
+		other_key := interface_boxed_type_key(other, concrete)
+		if t.interface_boxed_type_key_marked(other_key) { continue }
+		if !t.tc.named_type_implements_interface(concrete, other) { continue }
+		if t.interface_boxed_types_frozen {
+			t.interface_boxed_types_late[other_key] = true
+		} else {
+			t.interface_boxed_types[other_key] = true
+		}
 	}
 }
 
