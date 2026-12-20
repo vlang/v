@@ -49,9 +49,27 @@ mut:
 }
 fn set_params(mut p Params, i int) { p.vals[i & 7] = Slice{i, 1}; p.n++ }
 fn read_params(p &Params, i int) int { return p.vals[i & 7].start + p.n }
+fn read_copy(p &Params, i int) int { item := p.vals[i & 7]; return item.start + item.len }
+fn read_alias(p &Params, i int) int { item := &p.vals[i & 7]; return item.start + item.len }
+fn read_pair(p &Params, i int) int {
+ left := &p.vals[i & 7]
+ right := p.vals[(i + 1) & 7]
+ return left.start + right.len
+}
+fn read_field(p &Params, i int) int {
+ if i >= 0 {
+  item := &p.vals[i & 7]
+  return item.start
+ }
+ return -1
+}
 fn (mut p Params) set(i int) { p.vals[i & 7] = Slice{i, 1}; p.n++ }
 fn params_by_mut(i int) int { mut p := Params{}; set_params(mut p, i); return p.n }
 fn params_by_ref(i int) int { p := Params{}; return read_params(&p, i) }
+fn params_by_copy(i int) int { mut p := Params{}; p.set(i); return read_copy(&p, i) }
+fn params_by_alias(i int) int { mut p := Params{}; p.set(i); return read_alias(&p, i) }
+fn params_by_pair(i int) int { mut p := Params{}; p.set(i); return read_pair(&p, i) }
+fn params_by_field(i int) int { mut p := Params{}; p.set(i); return read_field(&p, i) }
 fn params_by_unsafe_ref(i int) int {
  p := Params{}
  ptr := unsafe { &p }
@@ -66,6 +84,10 @@ fn params_retained_pointer(i int) &Slice {
  p.vals[0] = Slice{i, 1}
  return retain_pointer(&p)
 }
+fn retain_alias(p &Params, i int) &Slice { item := &p.vals[i & 7]; return item }
+fn params_retained_alias(i int) &Slice { mut p := Params{}; p.set(i); return retain_alias(&p, i) }
+fn retain_field(p &Params, i int) &int { item := &p.vals[i & 7]; return &item.start }
+fn params_retained_field(i int) &int { mut p := Params{}; p.set(i); return retain_field(&p, i) }
 fn forward(p &Params, cb fn (&Params) int) int { return cb(p) }
 fn params_forwarded(i int) int {
  p := Params{}
@@ -74,21 +96,29 @@ fn params_forwarded(i int) int {
 fn main() {
  assert params_by_mut(3) == 1
  assert params_by_ref(3) == 0
+ assert params_by_copy(3) == 4
+ assert params_by_alias(4) == 5
+ assert params_by_pair(4) == 4
+ assert params_by_field(5) == 5
  assert params_by_unsafe_ref(3) == 0
  assert params_by_method(3) == 1
  assert params_retained(7)[0].start == 7
  assert params_retained_pointer(8).start == 8
+ assert params_retained_alias(9).start == 9
+ assert *params_retained_field(10) == 10
  assert params_forwarded(9) == 9
  println("OK")
 }
 ')!
 	source, binary := build_fixed_array_borrow_fixture(root, [])!
-	for name in ['params_by_mut', 'params_by_ref', 'params_by_unsafe_ref', 'params_by_method'] {
+	for name in ['params_by_mut', 'params_by_ref', 'params_by_unsafe_ref', 'params_by_method',
+		'params_by_copy', 'params_by_alias', 'params_by_pair', 'params_by_field'] {
 		body := fixed_array_borrow_body(source, name)
 		assert body.len > 0, name
 		assert !body.contains('memdup('), body
 	}
-	for name in ['params_retained', 'params_retained_pointer', 'params_forwarded'] {
+	for name in ['params_retained', 'params_retained_pointer', 'params_retained_alias',
+		'params_retained_field', 'params_forwarded'] {
 		body := fixed_array_borrow_body(source, name)
 		assert body.contains('memdup('), body
 	}
