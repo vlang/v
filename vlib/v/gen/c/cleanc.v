@@ -30334,6 +30334,11 @@ fn (g &FlatGen) is_runtime_assignable_call(node &flat.Node) bool {
 // evaluation would be integer-promoted (u8/u16/i8/i16). Returns false when the
 // operand does not need truncation (caller emits it normally).
 fn (mut g FlatGen) gen_small_int_arith_operand_truncated(id flat.NodeId, node flat.Node, typ types.Type) bool {
+	if g.expr_is_in_translated_file(id) {
+		// Translated C code keeps C's integer promotion: a `u8 + u8` operand
+		// of a comparison has type `int` in C and must not wrap at 8 bits.
+		return false
+	}
 	mut inner := node
 	for inner.kind == .paren && inner.children_count > 0 {
 		inner = g.a.nodes[int(g.a.child(&inner, 0))]
