@@ -80,7 +80,7 @@ fn test_an_example_that_panics_before_its_assert_is_an_error() {
 }
 
 fn test_an_example_that_never_ends_is_stopped_and_reported() {
-	endless := '```v\nimport os\nimport time\n\nfor os.args.len > 0 {\n\ttime.sleep(50 * time.millisecond)\n}\nassert os.args.len == 0\n```\n'
+	endless := '```v\nimport time\n\ndelay := 50 * time.millisecond\nassert delay > 0\nfor {\n\ttime.sleep(delay)\n}\n```\n'
 	res := check('endless', endless, [], {
 		'VCHECK_MD_RUN_TIMEOUT_MS': '1500'
 	})
