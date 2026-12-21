@@ -1614,11 +1614,12 @@ fn (mut transport HttpTransport) send(message string) ! {
 		// The 2026-07-28 headers mirror the body, so a mismatch is impossible
 		// by construction. The version comes from the `_meta` the client just
 		// injected rather than from a field that could drift.
-		header.set_custom(mcp_protocol_version_header, extract_stateless_meta(envelope.params).protocol_version) or {}
-		header.set_custom(mcp_method_header, method) or {}
+		header.set_custom(mcp_protocol_version_header, extract_stateless_meta(envelope.params).protocol_version)!
+		header.set_custom(mcp_method_header, method)!
 		name := request_target(envelope)
 		if name != '' {
-			header.set_custom(mcp_name_header, name) or {}
+			// A name that is not plain ASCII goes Base64-encoded.
+			header.set_custom(mcp_name_header, encode_header_value(name))!
 		}
 		if method == 'subscriptions/listen' {
 			// The stream stays open: read it on a thread of its own, and let

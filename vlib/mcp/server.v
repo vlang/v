@@ -5107,25 +5107,35 @@ fn method_target_field(method string) string {
 }
 
 // validate_stateless_headers enforces the 2026-07-28 `Mcp-Method` / `Mcp-Name`
-// request headers against the JSON-RPC body.
+// request headers against the JSON-RPC body, after decoding a Base64-encoded
+// `Mcp-Name`.
 fn validate_stateless_headers(req http.Request, envelope MessageEnvelope) ?ResponseError {
-	method := (req.header.get_custom(mcp_method_header) or { '' }).trim_space()
+	method := (single_header_line(req.header, mcp_method_header) or {
+		return header_mismatch_error('${err.msg()}.')
+	}).trim_space()
 	if method == '' {
 		return header_mismatch_error('Missing the `${mcp_method_header}` header.')
 	}
 	if method != envelope.method {
 		return header_mismatch_error('`${mcp_method_header}` contradicts the request body.')
 	}
-	name := (req.header.get_custom(mcp_name_header) or { '' }).trim_space()
+	raw_name := trim_header_ows(single_header_line(req.header, mcp_name_header) or {
+		return header_mismatch_error('${err.msg()}.')
+	})
 	field := method_target_field(envelope.method)
 	if field == '' {
-		if name != '' {
+		if raw_name != '' {
 			return header_mismatch_error('`${mcp_name_header}` does not apply to `${envelope.method}`.')
 		}
 		return none
 	}
-	if name == '' {
+	if raw_name == '' {
 		return header_mismatch_error('`${mcp_name_header}` is required for `${envelope.method}`.')
+	}
+	// A name outside plain ASCII travels Base64-encoded: decode it before the
+	// comparison.
+	name := decode_header_value(raw_name) or {
+		return header_mismatch_error('`${mcp_name_header}` ${err.msg()}.')
 	}
 	target := decode_optional_params[NamedTargetParams](envelope.params) or {
 		NamedTargetParams{}
@@ -5135,4 +5145,16 @@ fn validate_stateless_headers(req http.Request, envelope MessageEnvelope) ?Respo
 		return header_mismatch_error('`${mcp_name_header}` contradicts the request body.')
 	}
 	return none
+}
+
+// single_header_line returns the value of the header `name`, empty when the
+// request lacks it. A header sent on several field lines is an error: RFC 9110
+// reads them as one comma-joined value, which an intermediary may route on
+// differently from the value the server compares with the body.
+fn single_header_line(header http.Header, name string) !string {
+	values := header.custom_values(name)
+	if values.len > 1 {
+		return error('`${name}` is sent more than once')
+	}
+	return if values.len == 1 { values[0] } else { '' }
 }

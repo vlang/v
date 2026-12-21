@@ -443,10 +443,15 @@ anything else:
 
 Over HTTP, a 2026-07-28 POST must also carry `MCP-Protocol-Version` (equal to
 the `_meta` value) plus `Mcp-Method`, and `Mcp-Name` for the methods that
-address a named tool, resource or prompt. A mismatch is a `HeaderMismatchError`
-(-32020); an unknown revision is an `UnsupportedProtocolVersionError` (-32022)
-whose `data` names the versions the server does speak. Both answer HTTP 400. A
-method the server does not implement answers HTTP 404 with -32601, and a
+address a named tool, resource or prompt. A name that is not plain ASCII, has
+leading or trailing whitespace, or looks like the sentinel travels as
+`=?base64?...?=`: the client encodes it and the server decodes it before the
+comparison. A mismatch, a raw value holding a character a header cannot carry, a
+sentinel that is not canonical Base64, or an `Mcp-Method` or `Mcp-Name` sent on
+more than one field line is a `HeaderMismatchError` (-32020); an unknown
+revision is an `UnsupportedProtocolVersionError` (-32022) whose `data` names the
+versions the server does speak. Both answer HTTP 400. A method the server does
+not implement answers HTTP 404 with -32601, and a
 `MissingRequiredClientCapabilityError` (-32021) answers HTTP 400. Errors echo
 the request id whenever it could be read. No `MCP-Session-Id` is ever issued or
 expected.
