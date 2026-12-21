@@ -1320,7 +1320,8 @@ fn test_http_stateless_rejects_removed_methods() {
 			data:   stateless_request(1, method, '', '', '')
 			header: stateless_http_header(method, '')
 		})
-		assert response.status_code == 200
+		// The transport requires 404 for a method the server does not implement.
+		assert response.status_code == 404
 		assert decode_response(response.body)!.error.code == method_not_found.code
 	}
 }
@@ -1880,8 +1881,8 @@ fn test_stateless_request_requires_client_capabilities_in_meta() {
 		params: missing
 	}.encode(), stdio_session_id, .stdio)!
 	response := decode_response(dispatch.response)!
-	assert response.error.code == invalid_request.code
-	assert response.error.code == -32600
+	// A request missing a required field is malformed: invalid params.
+	assert response.error.code == invalid_params.code
 	// The message names the key that is missing.
 	assert response.error.message.contains(meta_client_capabilities_key)
 

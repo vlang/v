@@ -365,8 +365,8 @@ template.
 
 Under 2026-07-28 there is no session and no handshake. Every request carries
 its own protocol state in `params._meta`. The first two are **required** by
-the schema — a request missing either is rejected as a malformed request
-(`-32600`):
+the schema — a request missing either, or carrying a key of the wrong type or
+an unknown `logLevel`, is rejected as malformed (`-32602`, HTTP 400):
 
 - `io.modelcontextprotocol/protocolVersion` — the revision, required
 - `io.modelcontextprotocol/clientCapabilities` — what the client can do, required
@@ -409,8 +409,11 @@ Over HTTP, a 2026-07-28 POST must also carry `MCP-Protocol-Version` (equal to
 the `_meta` value) plus `Mcp-Method`, and `Mcp-Name` for the methods that
 address a named tool, resource or prompt. A mismatch is a `HeaderMismatchError`
 (-32020); an unknown revision is an `UnsupportedProtocolVersionError` (-32022)
-whose `data` names the versions the server does speak. No `MCP-Session-Id` is
-ever issued or expected.
+whose `data` names the versions the server does speak. Both answer HTTP 400. A
+method the server does not implement answers HTTP 404 with -32601, and a
+`MissingRequiredClientCapabilityError` (-32021) answers HTTP 400. Errors echo
+the request id whenever it could be read. No `MCP-Session-Id` is ever issued or
+expected.
 
 ### Client
 

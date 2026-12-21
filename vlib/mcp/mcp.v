@@ -307,10 +307,81 @@ pub:
 	error   ResponseError
 }
 
-// is_notification_id reports whether a JSON-RPC `id` field encodes the
-// "absent or null" form, which per spec marks the envelope as a notification.
+// is_notification_id reports whether a JSON-RPC `id` field is absent or null.
+// Servers reject a request with a null id first (check_envelope), so for them
+// only an absent id marks a notification.
 fn is_notification_id(id string) bool {
 	return id == '' || id == null.str()
+}
+
+// is_request_id reports whether a raw JSON-RPC `id` is a string or an integer,
+// the only forms an MCP request id may take.
+fn is_request_id(id string) bool {
+	if id.len == 0 {
+		return false
+	}
+	if id[0] == `"` {
+		return true
+	}
+	start := if id[0] == `-` { 1 } else { 0 }
+	if start == id.len {
+		return false
+	}
+	for i in start .. id.len {
+		if !id[i].is_digit() {
+			return false
+		}
+	}
+	return true
+}
+
+// reply_id returns the id an error about `env` must carry: its own id when it
+// is usable, and the empty id (encoded as `null`) otherwise.
+fn (env MessageEnvelope) reply_id() string {
+	return if is_request_id(env.id) { env.id } else { '' }
+}
+
+// invalid_message_text is the message of the invalid request error answering
+// something that is neither a request, a notification nor a response.
+const invalid_message_text = 'A message must be a request, a notification or a response.'
+
+// check_envelope validates the JSON-RPC 2.0 framing of a message received by a
+// server: `jsonrpc` must be "2.0", a request id must be a string or an integer
+// (never `null`), `params` must be an object or an array (`null` is taken as
+// absent), and a message without a method must be a response: it has an id
+// and a `result` or an `error`.
+fn check_envelope(env MessageEnvelope) ?ResponseError {
+	if env.jsonrpc != jsonrpc_version {
+		return ResponseError{
+			code:    invalid_request.code
+			message: 'The `jsonrpc` member must be "${jsonrpc_version}".'
+		}
+	}
+	if env.method.len == 0 {
+		// A response may carry a null id when the request id was unreadable.
+		if (env.id == null.str() || is_request_id(env.id))
+			&& (env.result != '' || env.error.code != 0 || env.error.message != '') {
+			return none
+		}
+		return ResponseError{
+			code:    invalid_request.code
+			message: invalid_message_text
+		}
+	}
+	params := env.params.trim_space()
+	if params != '' && params[0] != `{` && params[0] != `[` && params != null.str() {
+		return ResponseError{
+			code:    invalid_request.code
+			message: 'The `params` member must be an object or an array.'
+		}
+	}
+	if env.id == '' || is_request_id(env.id) {
+		return none
+	}
+	return ResponseError{
+		code:    invalid_request.code
+		message: 'A request id must be a string or an integer.'
+	}
 }
 
 fn (env MessageEnvelope) encode() string {
@@ -335,7 +406,40 @@ fn (env MessageEnvelope) encode() string {
 }
 
 fn decode_envelope(raw string) !MessageEnvelope {
-	return json.decode_standard[MessageEnvelope](raw) or { return err }
+	envelope := json.decode_standard[MessageEnvelope](raw) or { return err }
+	if envelope.method.len != 0 && envelope.method[0] in [`[`, `{`] {
+		// decode_standard reads an array or an object into a string field as
+		// its raw text, so look at the raw member to tell it from a string.
+		member := json.decode_standard[EnvelopeMethod](raw) or { return err }
+		if !member.method.starts_with('"') {
+			return error('The `method` member must be a string.')
+		}
+	}
+	return envelope
+}
+
+// EnvelopeMethod reads the raw `method` member of a message.
+struct EnvelopeMethod {
+	method string @[raw]
+}
+
+// EnvelopeId reads only the `id` of a message, whatever its other members hold.
+struct EnvelopeId {
+	id string @[raw]
+}
+
+// envelope_decode_error tells why `raw` did not decode as a MessageEnvelope,
+// and the id an answer must echo. JSON-RPC keeps the parse error for text that
+// is not JSON: valid JSON that is not a well-typed message, such as a numeric
+// `jsonrpc` or `method`, is an invalid request, which echoes a readable id.
+fn envelope_decode_error(raw string) (ResponseError, string) {
+	json.decode[json.Any](raw) or { return parse_error, '' }
+	envelope := json.decode_standard[EnvelopeId](raw) or { EnvelopeId{} }
+	id := if is_request_id(envelope.id) { envelope.id } else { '' }
+	return ResponseError{
+		code:    invalid_request.code
+		message: invalid_message_text
+	}, id
 }
 
 // Transport is the boundary between MCP messages and the wire format.

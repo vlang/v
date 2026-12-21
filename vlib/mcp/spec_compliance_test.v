@@ -830,7 +830,7 @@ fn test_2026_header_mismatch_error_shape() {
 	assert body.jsonrpc == '2.0'
 }
 
-fn test_2026_missing_client_capabilities_is_invalid_request() {
+fn test_2026_missing_client_capabilities_is_invalid_params() {
 	mut server := new_server(name: 's', version: '0')
 
 	// `RequestMetaObject` requires the protocol version AND the client
@@ -847,8 +847,9 @@ fn test_2026_missing_client_capabilities_is_invalid_request() {
 		header: post_2026_header('tools/list')
 	})
 	assert response.status_code == 400
-	// A malformed request, not a header/body contradiction.
-	assert decode_response(response.body)!.error.code == -32600
+	// A malformed request, not a header/body contradiction: the spec asks for
+	// -32602 (Invalid params).
+	assert decode_response(response.body)!.error.code == -32602
 }
 
 fn test_2026_listen_acknowledgement_is_tagged_with_subscription_id() {
@@ -1652,4 +1653,422 @@ fn test_serve_stdio_transport_compiles_after_monomorphize() {
 		return
 	}
 	assert writer.len == 0
+}
+
+// post_2026_raw posts a raw body with the 2026-07-28 headers of `method`.
+fn post_2026_raw(mut server Server, method string, body string) http.Response {
+	return server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   body
+		header: post_2026_header(method)
+	})
+}
+
+// error_of decodes the error and the raw id of a JSON-RPC error body.
+fn error_of(body string) (int, string) {
+	response := decode_response(body) or { panic('${err}: ${body}') }
+	return response.error.code, response.id
+}
+
+fn test_is_request_id_accepts_only_strings_and_integers() {
+	for id in ['1', '-7', '0', '"a"', '""', '12345678901234567890'] {
+		assert is_request_id(id), id
+	}
+	for id in ['', 'null', 'true', '1.5', '1e3', '-', '{"a":1}', '[1]'] {
+		assert !is_request_id(id), id
+	}
+}
+
+fn test_stdio_rejects_invalid_jsonrpc_envelopes() {
+	mut server := new_server(name: 's', version: '0')
+	cases := {
+		'{"jsonrpc":"2.0","id":null,"method":"ping"}':    'null'
+		'{"jsonrpc":"2.0","id":true,"method":"ping"}':    'null'
+		'{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}': 'null'
+		'{"jsonrpc":"2.0","id":1.5,"method":"ping"}':     'null'
+		'{"jsonrpc":"1.0","id":5,"method":"ping"}':       '5'
+		'{"id":6,"method":"ping"}':                       '6'
+		'{"jsonrpc":"2.0","id":"s","result":{},"x":1}':   ''
+		'{"jsonrpc":"2.0"}':                              'null'
+		// Without a method, a message must carry `result` or `error`.
+		'{"jsonrpc":"2.0","id":2,"params":{}}':           '2'
+		'{"jsonrpc":"2.0","id":3,"method":""}':           '3'
+		'{"jsonrpc":"2.0","id":1}':                       '1'
+		'{"jsonrpc":"2.0","id":null}':                    'null'
+		'{"jsonrpc":"2.0","id":"t","result":null}':       ''
+	}
+	for line, id in cases {
+		dispatch := server.dispatch_message(line, stdio_session_id, .stdio)!
+		if id == '' {
+			// A well-formed response is delivered, not answered.
+			assert !dispatch.has_response, line
+			continue
+		}
+		assert dispatch.has_response, line
+		code, got_id := error_of(dispatch.response)
+		assert code == invalid_request.code, line
+		assert got_id == id, line
+	}
+	// An error response whose id is null stays valid and is not answered.
+	dispatch := server.dispatch_message('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"x"}}',
+		stdio_session_id, .stdio)!
+	assert !dispatch.has_response
+}
+
+fn test_http_rejects_invalid_jsonrpc_envelopes() {
+	mut server := new_server(name: 's', version: '0')
+	meta := '"params":{"_meta":${meta_params()}}'
+	for body in ['{"jsonrpc":"2.0","id":null,"method":"tools/list",${meta}}',
+		'{"jsonrpc":"2.0","id":true,"method":"tools/list",${meta}}',
+		'{"jsonrpc":"1.0","id":3,"method":"tools/list",${meta}}'] {
+		response := post_2026_raw(mut server, 'tools/list', body)
+		assert response.status_code == 400, body
+		code, id := error_of(response.body)
+		assert code == invalid_request.code, body
+		assert id == if body.contains('"id":3') { '3' } else { 'null' }, body
+	}
+	// The 2025-11-25 path goes through the same check.
+	response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   '{"jsonrpc":"2.0","id":null,"method":"initialize","params":{}}'
+	})
+	assert response.status_code == 400
+	code, _ := error_of(response.body)
+	assert code == invalid_request.code
+	// A 2025-11-25 message without a method, a `result` or an `error` is not a
+	// response: it is rejected, not delivered to nobody with a 202.
+	header := http.new_header(http.HeaderConfig{
+		key:   .accept
+		value: 'application/json, text/event-stream'
+	})
+	for body, want in {
+		'{"jsonrpc":"2.0","id":2,"params":{}}': '2'
+		'{"jsonrpc":"2.0","id":3,"method":""}': '3'
+		'{"jsonrpc":"2.0","id":1}':             '1'
+	} {
+		got := server.handle_http_request(http.Request{
+			method: .post
+			url:    '/mcp'
+			data:   body
+			header: header
+		})
+		assert got.status_code == 400, body
+		got_code, got_id := error_of(got.body)
+		assert got_code == invalid_request.code, body
+		assert got_id == want, body
+	}
+}
+
+fn test_http_pre_dispatch_errors_echo_the_request_id() {
+	mut server := new_server(name: 's', version: '0')
+	// A missing `Mcp-Method` header.
+	mut header := post_2026_header('tools/list')
+	header.delete_custom(mcp_method_header)
+	mut response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   request_2026(5, 'tools/list', '')
+		header: header
+	})
+	assert response.status_code == 400
+	mut code, mut id := error_of(response.body)
+	assert code == header_mismatch.code
+	assert id == '5'
+	// A 2025-11-25 request without a session.
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   new_request(8, 'tools/list', empty).encode()
+	})
+	code, id = error_of(response.body)
+	assert code == server_not_initialized.code
+	assert id == '8'
+	// A 2026-07-28 request to a server that only speaks 2025-11-25.
+	mut legacy := new_server(
+		name:               's'
+		version:            '0'
+		supported_versions: [protocol_version_2025_11_25]
+	)
+	response = post_2026_raw(mut legacy, 'tools/list', request_2026(14, 'tools/list', ''))
+	assert response.status_code == 400
+	code, id = error_of(response.body)
+	assert code == unsupported_protocol_version.code
+	assert id == '14'
+	// The request id is a string here.
+	response = post_2026_raw(mut legacy, 'tools/list', Request{
+		id:     '"req-1"'
+		method: 'tools/list'
+		params: '{"_meta":${meta_params()}}'
+	}.encode())
+	_, id = error_of(response.body)
+	assert id == '"req-1"'
+}
+
+fn test_http_2026_maps_errors_to_http_statuses() {
+	mut server := new_server(name: 's', version: '0')
+	server.add_tool(Tool{
+		name:         'needs_sampling'
+		input_schema: '{"type":"object"}'
+	}, fn (_ Context, _ string) !ToolResult {
+		return missing_required_client_capability.err()
+	})!
+	for method in ['foo/bar', 'ping', 'initialize', 'logging/setLevel', 'resources/unsubscribe'] {
+		response := post_2026_raw(mut server, method, request_2026(1, method, ''))
+		assert response.status_code == 404, method
+		assert (response.header.get(.content_type) or { '' }) == 'application/json'
+		code, id := error_of(response.body)
+		assert code == method_not_found.code, method
+		assert id == '1'
+	}
+	mut header := post_2026_header('tools/call')
+	header.set_custom(mcp_name_header, 'needs_sampling')!
+	mut response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   request_2026(2, 'tools/call', '"name":"needs_sampling","arguments":{}')
+		header: header
+	})
+	assert response.status_code == 400
+	code, id := error_of(response.body)
+	assert code == missing_required_client_capability.code
+	assert id == '2'
+	// Other errors and results keep 200.
+	response = post_2026_raw(mut server, 'tools/list', request_2026(3, 'tools/list', ''))
+	assert response.status_code == 200
+	// An SSE-only client gets the status on its stream.
+	header = post_2026_header('foo/bar')
+	header.set(.accept, 'text/event-stream')
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   request_2026(4, 'foo/bar', '')
+		header: header
+	})
+	assert response.status_code == 404
+	assert response.body.contains('-32601')
+}
+
+fn test_http_2026_malformed_requests_get_the_spec_error_codes() {
+	mut server := new_server(name: 's', version: '0')
+	pv := '"${meta_protocol_version_key}":"${protocol_version_2026_07_28}"'
+	cc := '"${meta_client_capabilities_key}":{}'
+	invalid_params_cases := [
+		'{}',
+		'{"_meta":{${cc}}}',
+		'{"_meta":{${pv}}}',
+		'{"_meta":{${pv},"${meta_client_capabilities_key}":null}}',
+		'{"_meta":{${pv},"${meta_client_capabilities_key}":"x"}}',
+		'{"_meta":{${pv},${cc},"${meta_log_level_key}":"verbose"}}',
+		'{"_meta":{${pv},${cc},"${meta_log_level_key}":5}}',
+		'{"_meta":{"${meta_protocol_version_key}":5,${cc}}}',
+		'{"_meta":{${pv},${cc},"${meta_client_info_key}":42}}',
+	]
+	for i, params in invalid_params_cases {
+		body := '{"jsonrpc":"2.0","id":${i + 1},"method":"tools/list","params":${params}}'
+		response := post_2026_raw(mut server, 'tools/list', body)
+		assert response.status_code == 400, params
+		code, id := error_of(response.body)
+		assert code == invalid_params.code, params
+		assert id == '${i + 1}', params
+	}
+	mut response := post_2026_raw(mut server, 'tools/list', '{"jsonrpc":"2.0","id":7,')
+	assert response.status_code == 400
+	mut code, mut id := error_of(response.body)
+	assert code == parse_error.code
+	assert id == 'null'
+	response = post_2026_raw(mut server, 'tools/list', '[${request_2026(8, 'tools/list', '')}]')
+	code, _ = error_of(response.body)
+	assert code == invalid_request.code
+	// A response body is not a 2026-07-28 request.
+	response = post_2026_raw(mut server, 'tools/list', '{"jsonrpc":"2.0","id":20,"result":{}}')
+	assert response.status_code == 400
+	code, id = error_of(response.body)
+	assert code == invalid_request.code
+	assert id == '20'
+	// An unsupported header version, with or without `_meta`, is -32022.
+	mut header := post_2026_header('tools/list')
+	header.set_custom(mcp_protocol_version_header, '2099-01-01')!
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   '{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}'
+		header: header
+	})
+	assert response.status_code == 400
+	code, id = error_of(response.body)
+	assert code == unsupported_protocol_version.code
+	assert id == '9'
+	assert decode_response(response.body)!.error.data.contains('"supported":')
+	// A header and a `_meta` version that differ stay a header mismatch.
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   request_2026(10, 'tools/list', '')
+		header: header
+	})
+	code, _ = error_of(response.body)
+	assert code == header_mismatch.code
+	// A valid logLevel is still accepted.
+	response = post_2026_raw(mut server, 'tools/list', '{"jsonrpc":"2.0","id":11,"method":"tools/list","params":{"_meta":{${pv},${cc},"${meta_log_level_key}":"debug"}}}')
+	assert response.status_code == 200
+}
+
+fn test_stdio_2026_malformed_meta_is_invalid_params() {
+	mut server := new_server(name: 's', version: '0')
+	pv := '"${meta_protocol_version_key}":"${protocol_version_2026_07_28}"'
+	cc := '"${meta_client_capabilities_key}":{}'
+	for params in ['{"_meta":{${pv},${cc},"${meta_log_level_key}":5}}',
+		'{"_meta":{${pv},${cc},"${meta_log_level_key}":"verbose"}}', '{"_meta":{${cc}}}'] {
+		dispatch := server.dispatch_message('{"jsonrpc":"2.0","id":6,"method":"tools/list","params":${params}}',
+			stdio_session_id, .stdio)!
+		code, id := error_of(dispatch.response)
+		assert code == invalid_params.code, params
+		assert id == '6'
+	}
+}
+
+// legacy_initialize_with_meta is a 2025-11-25 `initialize` whose `_meta` holds a
+// reserved 2026-07-28 key but no protocol version.
+const legacy_initialize_with_meta = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"},"_meta":{"io.modelcontextprotocol/clientInfo":{"name":"c","version":"1"}}}}'
+
+fn test_legacy_initialize_with_reserved_meta_is_not_a_2026_request() {
+	mut server := new_server(name: 's', version: '0')
+	dispatch := server.dispatch_message(legacy_initialize_with_meta, stdio_session_id, .stdio)!
+	response := decode_response(dispatch.response)!
+	assert response.error.code == 0, dispatch.response
+	assert response.result.contains('"protocolVersion":"2025-11-25"'), dispatch.response
+}
+
+fn test_http_reserved_meta_without_header_stays_legacy() {
+	mut server := new_server(name: 's', version: '0')
+	header := http.new_header(http.HeaderConfig{
+		key:   .content_type
+		value: 'application/json'
+	}, http.HeaderConfig{
+		key:   .accept
+		value: 'application/json, text/event-stream'
+	})
+	response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   legacy_initialize_with_meta
+		header: header
+	})
+	assert response.status_code == 200, response.body
+	session_id := response.header.get_custom(mcp_session_id_header) or { '' }
+	assert session_id != ''
+	assert decode_response(response.body)!.result.contains('"protocolVersion":"2025-11-25"')
+	// Without a 2026-07-28 header or `_meta` version, an HTTP request carrying
+	// reserved keys keeps the 2025-11-25 session rules.
+	mut list_header := header
+	list_header.set_custom(mcp_session_id_header, session_id)!
+	list_header.set_custom(mcp_protocol_version_header, protocol_version_2025_11_25)!
+	server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+		header: list_header
+	})
+	list := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"${meta_client_capabilities_key}":{}}}}'
+		header: list_header
+	})
+	assert list.status_code == 200, list.body
+	assert decode_response(list.body)!.error.code == 0, list.body
+}
+
+// cancelled_with_meta is a `notifications/cancelled` line whose `_meta` holds `meta`.
+fn cancelled_with_meta(meta string) string {
+	return '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3,"_meta":{${meta}}}}'
+}
+
+fn test_stdio_notifications_with_odd_meta_get_no_reply() {
+	mut server := new_server(name: 's', version: '0')
+	pv := '"${meta_protocol_version_key}":"${protocol_version_2026_07_28}"'
+	cc := '"${meta_client_capabilities_key}":{}'
+	for meta in [cc, '"${meta_client_info_key}":42', '${pv},${cc},"${meta_log_level_key}":"bogus"',
+		pv, '"${meta_protocol_version_key}":"1999-01-01"'] {
+		line := cancelled_with_meta(meta)
+		dispatch := server.dispatch_message(line, stdio_session_id, .stdio)!
+		assert !dispatch.has_response, line
+	}
+}
+
+fn test_http_2026_notification_is_not_held_to_request_meta() {
+	mut server := new_server(name: 's', version: '0')
+	pv := '"${meta_protocol_version_key}":"${protocol_version_2026_07_28}"'
+	cc := '"${meta_client_capabilities_key}":{}'
+	for meta in [pv, '${pv},${cc},"${meta_log_level_key}":"bogus"'] {
+		response := post_2026_raw(mut server, 'notifications/cancelled', cancelled_with_meta(meta))
+		assert response.status_code == 202, '${meta}: ${response.body}'
+	}
+}
+
+fn test_wrongly_typed_envelope_members_are_invalid_requests() {
+	mut server := new_server(name: 's', version: '0')
+	cases := {
+		'{"jsonrpc":2.0,"id":1,"method":"ping"}':     '1'
+		'{"jsonrpc":"2.0","id":2,"method":5}':        '2'
+		'{"jsonrpc":"2.0","id":"a","method":["x"]}':  '"a"'
+		'{"jsonrpc":"2.0","id":1.5,"method":true}':   'null'
+		'{"jsonrpc":"2.0","method":{},"id":{"a":3}}': 'null'
+	}
+	for line, want in cases {
+		dispatch := server.dispatch_message(line, stdio_session_id, .stdio)!
+		assert dispatch.has_response, line
+		code, id := error_of(dispatch.response)
+		assert code == invalid_request.code, line
+		assert id == want, line
+		response := post_2026_raw(mut server, 'ping', line)
+		assert response.status_code == 400, line
+		http_code, http_id := error_of(response.body)
+		assert http_code == invalid_request.code, line
+		assert http_id == want, line
+	}
+	// Only a body that is not JSON at all is a parse error.
+	for line in ['{"jsonrpc":"2.0","id":1,', 'nope', '{"a":1}}'] {
+		server.dispatch_message(line, stdio_session_id, .stdio) or {
+			assert err.code() == parse_error.code, line
+			continue
+		}
+		assert false, line
+	}
+}
+
+fn test_unstructured_params_are_invalid_requests() {
+	mut server := new_server(name: 's', version: '0')
+	for line, want in {
+		'{"jsonrpc":"2.0","id":6,"method":"ping","params":5}':      '6'
+		'{"jsonrpc":"2.0","id":"s","method":"ping","params":"x"}':  '"s"'
+		'{"jsonrpc":"2.0","id":8,"method":"ping","params":true}':   '8'
+		'{"jsonrpc":"2.0","id":9,"method":"ping","params":-1.5e3}': '9'
+	} {
+		dispatch := server.dispatch_message(line, stdio_session_id, .stdio)!
+		assert dispatch.has_response, line
+		code, id := error_of(dispatch.response)
+		assert code == invalid_request.code, line
+		assert id == want, line
+		response := post_2026_raw(mut server, 'ping', line)
+		assert response.status_code == 400, line
+		http_code, http_id := error_of(response.body)
+		assert http_code == invalid_request.code, line
+		assert http_id == want, line
+	}
+	// An object, an array or a null `params` passes the envelope check.
+	for line in ['{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}',
+		'{"jsonrpc":"2.0","id":1,"method":"ping","params":[]}',
+		'{"jsonrpc":"2.0","id":1,"method":"ping","params":null}'] {
+		dispatch := server.dispatch_message(line, stdio_session_id, .stdio)!
+		assert dispatch.has_response, line
+		assert !dispatch.response.contains('"error"'), dispatch.response
+	}
+	// Every path names an invalid message the same way.
+	for line in ['{"jsonrpc":"2.0","id":2,"method":5}', '{"jsonrpc":"2.0","id":2,"method":null}'] {
+		dispatch := server.dispatch_message(line, stdio_session_id, .stdio)!
+		assert dispatch.response.contains(invalid_message_text), dispatch.response
+	}
 }
