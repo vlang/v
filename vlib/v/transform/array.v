@@ -1449,6 +1449,42 @@ fn (mut t Transformer) finish_bulk_append(operand AppendOperand, rhs NodeId, rhs
 	}
 }
 
+// clear_moved_append_source empties a local whose elements a bulk append moved into
+// the destination. The destination owns them now, so the source must not release
+// them again at scope exit. The checker records the transfer while marking the
+// append; only a plain local can be emptied safely, and the destination must be a
+// different array.
+fn (mut t Transformer) clear_moved_append_source(source_id NodeId, target_id NodeId, rhs_type_id u32, mut result []NodeId) {
+	if isnil(t.tc) {
+		return
+	}
+	source_name := t.tc.ownership_append_moved_source(source_id) or { return }
+	// A field or slice projection leaves the storage that really owns the
+	// elements behind, so emptying the projection would not release them safely.
+	if source_name.contains_any('.[') {
+		return
+	}
+	target := t.node_value(target_id)
+	if target.kind != .ident || target.value == source_name {
+		return
+	}
+	mut source_type := t.var_type(source_name)
+	if source_type == 0 {
+		source_type = rhs_type_id
+	}
+	if is_pointer_type(source_type) || (!is_array_type(source_type)
+		&& !t.is_fixed_array_type(source_type)) {
+		return
+	}
+	if is_array_type(source_type) {
+		free_call := t.make_method_call(t.make_ident_typed(source_name, source_type), 'free', []NodeId{})
+		t.drain_pending(mut result)
+		result << t.make_expr_stmt(free_call)
+	}
+	result << t.make_assign_without_ownership_drop(t.make_ident_typed(source_name, source_type),
+		t.zero_value_for_type(source_type))
+}
+
 fn (mut t Transformer) prepare_insert_element(source NodeId, expr NodeId, elem_type u32) NodeId {
 	value := t.coerce_transformed_expr_to_type(expr, source, elem_type)
 	// `s[a..b]` is a new string (substr allocates), so the array owns it.
@@ -1559,6 +1595,7 @@ fn (mut t Transformer) try_lower_array_append_stmt(id NodeId) ?[]NodeId {
 			t.drain_pending(mut result)
 		}
 		t.append_bulk_call(lhs_addr, rhs, rhs_type, mut result)
+		t.clear_moved_append_source(rhs_id, lhs_id, rhs_type, mut result)
 		if bulk_cleanup_name.len > 0 {
 			base := t.make_ident_typed(bulk_cleanup_name, bulk_cleanup_type)
 			t.append_local_closure_initializer_cleanups_for_value(base, rhs_id, bulk_cleanup_type, mut result)
@@ -1771,6 +1808,7 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node Node, lhs_id N
 	}
 	if push_many {
 		t.append_bulk_call(lhs_addr, rhs, rhs_type, mut result)
+		t.clear_moved_append_source(rhs_id, lhs_id, rhs_type, mut result)
 		t.finish_bulk_append(operand, rhs, rhs_type, owned_temp_name, mut result)
 		return result
 	}
@@ -1935,9 +1973,17 @@ fn (mut t Transformer) array_storage_source_is_mut_param(source_id NodeId) bool 
 			id = t.unwrap_parens(t.first_child(node))
 			continue
 		}
-		if node.kind == .prefix && node.op in [.amp, .mul] && node.children_count == 1 {
-			id = t.unwrap_parens(t.first_child(node))
-			continue
+		if node.kind == .prefix && node.children_count == 1 {
+			if node.op == .amp {
+				id = t.unwrap_parens(t.first_child(node))
+				continue
+			}
+			if node.op == .mul {
+				// An explicit dereference of a `mut` parameter is a view of the caller's
+				// storage: the checker records a clone when the value must be retained,
+				// so the fallback must not acquire it again.
+				return false
+			}
 		}
 		if node.kind != .ident || !t.mut_param_values[node.value]
 			|| t.pointer_value_rvalues[node.value] {
@@ -2375,8 +2421,12 @@ fn (mut t Transformer) clone_owned_rvalue_slice_projection(value NodeId, source_
 	}
 	stable_slice := t.copy_node_with_children(slice_node, children)
 	cloned := t.make_compiler_default_borrowed_clone_value(stable_slice, typ_id, true)
+	// The clone reads the slice's view of the base storage, so it must run before
+	// the base temporary is destroyed.
+	owned_name := t.new_temp('owned_slice_clone')
+	t.pending_stmts << t.make_decl_assign_typed(owned_name, cloned, typ_id)
 	t.pending_stmts << t.make_call_stmt('drop_owned', [stable_base])
-	return cloned
+	return t.make_ident(owned_name)
 }
 
 fn (t &Transformer) borrowed_projection_clone_required(source_id NodeId, typ_id u32) bool {
@@ -3773,7 +3823,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 	mut loop_body := []NodeId{}
 	loop_body << elem_decl
 	loop_body << mapped_pending
-	value_name := t.new_temp('map_val')
+	value_name := t.new_temp(map_val_temp_prefix)
 	loop_body << t.make_decl_assign_typed(value_name, mapped_expr, result_elem_type)
 	mut pushed_name := value_name
 	if mapped_result_needs_clone {

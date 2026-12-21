@@ -122,11 +122,12 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	// Facts that `init` established only hold when it ran.
 	state.path = g.path_and(state.path, '(or (not ${positive}) ${filled.path})')
 	return Value{
-		typ:          .array
-		element_type: element
-		term:         g.array_term(element, '((as const ${g.array_sort(element)}) ${fill})')
-		length:       length
-		fixed_length: fixed_length
+		typ:            .array
+		element_type:   element
+		element_bounds: g.array_range(node)
+		term:           g.array_term(element, '((as const ${g.array_sort(element)}) ${fill})')
+		length:         length
+		fixed_length:   fixed_length
 	}
 }
 
@@ -248,9 +249,19 @@ fn is_append(node &flat.Node) bool {
 fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	owner := g.a.child_node(node, 0)
 	if _ := g.opaque_operand(g.a.child(node, 0), state) {
-		// Appending to an unmodeled array, such as a field `s.items`, only
-		// writes unmodeled memory. The appended value is no longer modeled.
+		// Appending to an unmodeled array, such as a field `s.items`, writes
+		// unmodeled memory, which can be an escaped local or the caller's
+		// array behind a pointer. The appended value is no longer modeled.
 		g.forget_value(g.a.child(node, 1), mut state)!
+		// A field of a modeled local struct, as `c.subs << x`, is memory of its
+		// own; any other unmodeled array can be reached through pointers.
+		owner_node := g.a.node(g.a.child(node, 0))
+		in_record := owner_node.kind == .selector && owner_node.children_count == 1
+			&& g.record_path(g.a.child(owner_node, 0), state) != none
+		if !in_record {
+			g.check_local_effect(node)!
+			g.unseen_effect(node, true, mut state)!
+		}
 		return
 	}
 	array := g.mutable_array(owner, state)!
@@ -264,7 +275,17 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 		}
 	} else {
 		rhs := g.expression(g.a.child(node, 1), mut state)!
+		if array.element_bounds != '' && rhs.typ == .array && rhs.element_type == .integer && rhs.fixed_length < 0 {
+			g.check_range_elements(node, array.element_bounds, rhs, 'appended', array.element_bounds, mut state)
+			length := g.grown_length(node, array.length, rhs.length, false, mut state)
+			// Retain the exact length, forgetting contents after a symbolic copy.
+			state.bindings[owner.value] = Binding{ is_mut: true, value: Value{ ...array, term: g.fresh_array(array.element_type), length: length } }
+			return
+		}
 		g.stored_value(g.coerce(node, rhs, array.element_type, false)!)
+	}
+	if array.element_bounds != '' {
+		g.safety(node, 'appended value in ${array.element_bounds} range', g.integer_bounds_condition(array.element_bounds, value.term), mut state)
 	}
 	length := g.grown_length(node, array.length, '(_ bv1 ${g.word_bits})', false, mut state)
 	g.store_element(owner.value, array, array.length, value.term, length, mut state)
@@ -312,13 +333,14 @@ fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut s
 		state.path = g.path_and(state.path, '(bvsge ${length} (_ bv0 ${g.word_bits}))')
 	}
 	return Value{
-		typ:          value.typ
-		element_type: value.element_type
-		term:         g.fresh_array(value.element_type)
-		length:       length
-		fixed_length: if value.typ == .text { -1 } else { value.fixed_length }
+		typ:            value.typ
+		element_type:   value.element_type
+		element_bounds: value.element_bounds
+		term:           g.fresh_array(value.element_type)
+		length:         length
+		fixed_length:   if value.typ == .text { -1 } else { value.fixed_length }
 		// The element type of an array of unmodeled elements stays known.
-		type_name:    value.type_name
+		type_name:      value.type_name
 	}
 }
 

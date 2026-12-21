@@ -1,0 +1,7 @@
+vlib/v/parser/tests/struct_init_unexpected_closer_err.vv:8:16: error: invalid expression: unexpected token `]`
+    6 |     mut sra := []S{}
+    7 |     sra << S{ s:0 }
+    8 |     sra << S{ s:0 ]}
+      |                   ^
+    9 |     println(sra)
+   10 | }
