@@ -118,7 +118,8 @@ fn (mut w BitWriter) grow(extra int) {
 		vmemcpy(next.data, w.buf.data, w.n)
 		w.buf = next
 		w.cap = want
-		w.p = &u8(next.data)
+		// With -autofree, the field can get a copy of `next`, which is then freed.
+		w.p = &u8(w.buf.data)
 	}
 }
 
@@ -192,7 +193,8 @@ fn (mut w BitWriter) flush() {
 
 // output returns the bytes written, and hands the buffer over.
 fn (mut w BitWriter) output() []u8 {
-	out := unsafe { w.buf[..w.n] }
+	// A copy, as `w.buf` is replaced below, and -autofree then frees its storage.
+	out := w.buf[..w.n].clone()
 	w.buf = []u8{}
 	w.p = unsafe { nil }
 	w.n = 0
