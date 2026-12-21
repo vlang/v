@@ -1,4 +1,4 @@
-import arrays
+import arrays.parallel
 import os
 import v.cmdexec
 
@@ -278,26 +278,28 @@ fn build_and_run(dir string, c Case, flags []string) !os.Result {
 	return os.exec([exe])
 }
 
-// check_cases builds and runs each case with `flags`, and returns what did not match.
-fn check_cases(dir string, part []Case, flags []string) []string {
+struct PanicFrameProbe {
+	dir   string
+	flag  string
+	input Case
+}
+
+fn check_panic_frame(probe PanicFrameProbe) string {
+	c := probe.input
+	mut build_flags := [probe.flag]
 	// On Linux x64, omit backtrace symbolization from the panic-frame matrix.
-	mut build_flags := flags.clone()
 	$if linux && amd64 {
 		build_flags << ['-d', 'no_backtrace']
 	}
-	mut failures := []string{}
-	for c in part {
-		want := if flags == ['-no-skip-unused'] { c.kept_cleanup } else { c.cleanup }
-		run := build_and_run(dir, c, build_flags) or {
-			failures << '${c.name} ${build_flags}: ${err}'
-			continue
-		}
-		if run.exit_code != c.code || run.output.contains('cleanup') != want
-			|| (c.output != '' && run.output != c.output) {
-			failures << '${c.name} ${build_flags}: exit ${run.exit_code}: ${run.output}'
-		}
+	want := if probe.flag == '-no-skip-unused' { c.kept_cleanup } else { c.cleanup }
+	run := build_and_run(probe.dir, c, build_flags) or {
+		return '${c.name} ${build_flags}: ${err}'
 	}
-	return failures
+	if run.exit_code != c.code || run.output.contains('cleanup') != want
+		|| (c.output != '' && run.output != c.output) {
+		return '${c.name} ${build_flags}: exit ${run.exit_code}: ${run.output}'
+	}
+	return ''
 }
 
 fn test_panic_frames_with_and_without_no_skip_unused() {
@@ -308,27 +310,19 @@ fn test_panic_frames_with_and_without_no_skip_unused() {
 	}
 	// -nocache: the module cache turns the frames on for a whole build when
 	// a cached module's code calls `recover()`, which is not what this tests.
-	// The builds are independent, so they run side by side, a half of the cases each.
-	// Each run has a folder of its own, made here: os.mkdir_all fails when another
-	// thread makes the same folder at the same time.
-	for flags in [['-nocache'], ['-no-skip-unused']] {
-		for i in 0 .. 2 {
-			os.mkdir_all(os.join_path(dir, '${flags[0].trim_left('-')}_${i}'))!
+	// Share four workers across both modes so the longer builds start first.
+	mut probes := []PanicFrameProbe{}
+	for flag in ['-no-skip-unused', '-nocache'] {
+		mode_dir := os.join_path(dir, flag.trim_left('-'))
+		os.mkdir_all(mode_dir)!
+		for c in cases {
+			if flag == '-nocache' && c.name in unused_recover_cases {
+				continue
+			}
+			probes << PanicFrameProbe{ dir: mode_dir, flag: flag, input: c }
 		}
 	}
-	mut checks := []thread []string{}
-	for flags in [['-nocache'], ['-no-skip-unused']] {
-		selected := if flags[0] == '-nocache' {
-			cases.filter(it.name !in unused_recover_cases)
-		} else {
-			cases
-		}
-		for i, part in [selected[..selected.len / 2], selected[selected.len / 2..]] {
-			part_dir := os.join_path(dir, '${flags[0].trim_left('-')}_${i}')
-			checks << spawn check_cases(part_dir, part, flags)
-		}
-	}
-	failures := arrays.flatten(checks.wait())
+	failures := parallel.amap(probes, check_panic_frame, workers: 4).filter(it != '')
 	assert failures.len == 0, failures.join('\n')
 }
 
