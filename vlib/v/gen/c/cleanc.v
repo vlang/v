@@ -20085,7 +20085,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				// handled
 			} else if embedded_path := g.embedded_field_path_for_promoted_selector(base_type0, node.value) {
 				if g.cu_field_access_is_checkable(base_id, base_type0, node.op == .arrow
-					|| base_type0 is types.Pointer) {
+					|| base_type0 is types.Pointer)
+					&& !embedded_path.any(g.cu_type_is_c_struct(it.typ)) {
 					cu_start = g.sb.len
 					cu_line_start = g.line_start
 				}

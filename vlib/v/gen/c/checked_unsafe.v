@@ -111,7 +111,20 @@ fn (g &FlatGen) cu_field_access_is_checkable(base_id flat.NodeId, base_type type
 		// The address of a packed member is not a usable C pointer.
 		return false
 	}
+	if g.cu_type_is_c_struct(owner) {
+		// A `C.` struct member may be a bit-field, and C rejects both `&` and
+		// `sizeof` on bit-fields. Such memory is not tracked by the registry anyway.
+		return false
+	}
 	return g.cu_field_base_is_repeatable(base_id)
+}
+
+// cu_type_is_c_struct reports whether `typ` (after aliases and pointers) is a
+// struct declared in C, whose layout V does not know.
+fn (g &FlatGen) cu_type_is_c_struct(typ types.Type) bool {
+	base := cgen_unalias_unwrap_all_pointers(typ)
+	return base is types.Struct && (flat.source_type_query(base.source_type_id()).has(.c_prefix)
+		|| (g.c_anon_struct_ids.len > 0 && base.source_type_id() in g.c_anon_struct_ids))
 }
 
 // cu_wrap_field_access rewrites the field access generated since `start` into

@@ -236,3 +236,52 @@ fn test_checked_field_access_is_gated() {
 	assert checked.contains('[cu_checked_index((voidptr)&('), 'checked build did not wrap a field access'
 	assert !unchecked.contains('[cu_checked_index((voidptr)&('), 'unchecked build wrapped a field access'
 }
+
+const c_bitfield_header = 'typedef struct BF {
+	unsigned int a : 3;
+	unsigned int b : 5;
+	int n;
+} BF;
+static BF bf_global;
+static BF* bf_ptr(void) { return &bf_global; }
+'
+
+const c_bitfield_source = '#include "@DIR/bf.h"
+
+@[typedef]
+struct C.BF {
+mut:
+	a u32
+	b u32
+	n int
+}
+
+fn C.bf_ptr() &C.BF
+
+fn main() {
+	mut c := C.bf_ptr()
+	c.a = 5
+	c.b += 2
+	c.n = 7
+	println("\${c.a} \${c.b} \${c.n}")
+}
+'
+
+// C forbids `&` and `sizeof` on bit-fields, and V cannot tell whether a `C.`
+// struct member is one, so field accesses through `&C.Struct` must stay plain.
+fn test_checked_field_access_skips_c_struct_bitfields() {
+	dir := os.join_path(os.vtmp_dir(), 'checked_unsafe_c_bitfield_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(dir, 'bf.h'), c_bitfield_header)!
+	path := os.join_path(dir, 'main.v')
+	os.write_file(path, c_bitfield_source)!
+	exe := os.join_path(dir, 'main' + if os.user_os() == 'windows' { '.exe' } else { '' })
+	compile := os.exec([@VEXE, '-cc', 'cc', '-checked-unsafe', '-gc', 'none', '-o', exe, path])
+	assert compile.exit_code == 0, compile.output
+	res := os.exec([exe])
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '5 2 7'
+}
