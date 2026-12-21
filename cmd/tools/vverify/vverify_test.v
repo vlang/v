@@ -249,8 +249,8 @@ fn test_contract_cli_checks_calls_and_blocks_false_callee_guarantees() {
 	}
 	directory := contract_cli_directory()
 	defer { os.rmdir_all(directory) or {} }
-	path := os.join_path(directory, 'calls.v')
-	os.write_file(path, 'module properties
+	precondition_path := os.join_path(directory, 'precondition.v')
+	os.write_file(precondition_path, 'module properties
 pub fn positive(x int) int
 	requires x > 0
 	ensures result == x
@@ -261,12 +261,8 @@ pub fn client(x int) int {
 	return positive(x)
 }
 ')!
-	precondition := contract_cli('z3', solver, path)
-	assert precondition.exit_code == 1, precondition.output
-	assert precondition.output.contains('requires'), precondition.output
-	assert precondition.output.contains('counterexample:'), precondition.output
-	assert precondition.output.contains('x = '), precondition.output
-	os.write_file(path, 'module properties
+	false_callee_path := os.join_path(directory, 'false_callee.v')
+	os.write_file(false_callee_path, 'module properties
 pub fn incorrect(x u32) u32
 	ensures result > x
 {
@@ -278,7 +274,13 @@ pub fn client(x u32) u32
 	return incorrect(x)
 }
 ')!
-	false_callee := contract_cli('z3', solver, path)
+	precondition_worker := spawn contract_cli('z3', solver, precondition_path)
+	false_callee := contract_cli('z3', solver, false_callee_path)
+	precondition := precondition_worker.wait()
+	assert precondition.exit_code == 1, precondition.output
+	assert precondition.output.contains('requires'), precondition.output
+	assert precondition.output.contains('counterexample:'), precondition.output
+	assert precondition.output.contains('x = '), precondition.output
 	assert false_callee.exit_code == 1, false_callee.output
 	assert false_callee.output.contains('depends on unproved contracts in `incorrect`'), false_callee.output
 	assert false_callee.output.contains('not proved in `client`'), false_callee.output
@@ -291,16 +293,14 @@ fn test_contract_cli_checks_unannotated_arithmetic_and_unsigned_models() {
 	}
 	directory := contract_cli_directory()
 	defer { os.rmdir_all(directory) or {} }
-	path := os.join_path(directory, 'arithmetic.v')
-	os.write_file(path, 'module properties
+	division_path := os.join_path(directory, 'division.v')
+	os.write_file(division_path, 'module properties
 pub fn quotient(x u32, y u32) u32 {
 	return x / y
 }
 ')!
-	division := contract_cli('z3', solver, path)
-	assert division.exit_code == 1, division.output
-	assert division.output.contains('y = 0'), division.output
-	os.write_file(path, 'module properties
+	boundary_path := os.join_path(directory, 'boundary.v')
+	os.write_file(boundary_path, 'module properties
 pub fn boundary(x u32) u32
 	requires x == ~u32(0)
 	ensures result < x
@@ -308,14 +308,20 @@ pub fn boundary(x u32) u32
 	return x
 }
 ')!
-	boundary := contract_cli('z3', solver, path)
-	assert boundary.exit_code == 1, boundary.output
-	assert boundary.output.contains('x = 4294967295'), boundary.output
-	os.write_file(path, 'module properties
+	guarded_path := os.join_path(directory, 'guarded.v')
+	os.write_file(guarded_path, 'module properties
 pub fn guarded(x u32, y u32) bool {
 	return y == 0 || x / y <= x
 }
 ')!
-	guarded := contract_cli('z3', solver, path)
+	division_worker := spawn contract_cli('z3', solver, division_path)
+	boundary_worker := spawn contract_cli('z3', solver, boundary_path)
+	guarded := contract_cli('z3', solver, guarded_path)
+	division := division_worker.wait()
+	boundary := boundary_worker.wait()
+	assert division.exit_code == 1, division.output
+	assert division.output.contains('y = 0'), division.output
+	assert boundary.exit_code == 1, boundary.output
+	assert boundary.output.contains('x = 4294967295'), boundary.output
 	assert guarded.exit_code == 0, guarded.output
 }
