@@ -1398,9 +1398,11 @@ To use a format specifier, follow this pattern:
   runtime widths, wrap an `int` expression in parentheses, for example `${name:(width)}`.
 - precision: an integer value preceded by a `.` will guarantee that many digits after the decimal
   point without any insignificant trailing zeros. If displaying insignificant zero's is desired,
-  append a `f` specifier to the precision value (see examples below). Applies only to float
-  variables and is ignored for integer variables. Runtime precisions use the same parenthesized
-  form, for example `${value:(width).(precision)f}`.
+  append an `f` specifier to the precision value (see examples below). Precision applies only to
+  floats. An integer with an inferred conversion ignores the width and padding as well when a
+  precision is given (`${5:5.2}` is `5`); only zero padding with a `.0` precision is kept, so
+  `${5:02.0}` is `05`. Explicit integer conversions such as `d` reject precision.
+  Runtime precisions use the same parenthesized form, for example `${value:(width).(precision)f}`.
   Negative zero keeps its sign when formatted, including when trailing zeros are omitted.
 - type: `f` and `F` specify the input is a float and should be rendered as such, `e` and `E` specify
   the input is a float and should be rendered as an exponent (partially broken), `g` and `G` specify
@@ -1768,6 +1770,11 @@ Use `<< ...array` to explicitly append the array's elements. For an interface ar
 converts each element separately. `array.insert(index, ...values)` and
 `array.prepend(...values)` also convert each source element to the destination element type.
 
+The display representation of a string array wraps each element in single quotes.
+Quotes in the elements stay verbatim, so arrays with different element boundaries
+can produce identical display strings. Compare the arrays directly for equality
+and use a serialization format when the element boundaries must be recoverable.
+
 #### Array Fields
 
 There are two fields that control the "size" of an array:
@@ -2011,6 +2018,11 @@ processed in filter/map methods.
 User-defined struct methods named `map` keep their declared return type, including when chained.
 Additionally, `.any()` and `.all()` can be used to conveniently test
 for elements that satisfy a condition.
+
+Predicate evaluation can depend on the backend. The default C backend evaluates
+each element's predicate. With `-b fastc`, `.any()` stops at the first match and
+`.all()` stops at the first rejection. Use predicates without side effects for
+consistent behavior across backends.
 
 ```v
 nums := [1, 2, 3]
@@ -3346,6 +3358,10 @@ When iterating a reference to a map (`for key, value in &m`), values with ordina
 are pointers to their entries. Assigning one to another variable preserves its reference to the
 same entry. If the map element is already a pointer or an optional, the loop value keeps that
 element type instead.
+
+On the C backend, a mutable optional loop value obtained through a local map
+reference is a copy. Assigning to the loop value updates the copy. Iterate over
+the map value itself to replace the stored option.
 A pointer to a nested array or map remains a reference container when iterated again,
 including through parentheses or a closure capture.
 Fixed-array map values also refer to their entry storage, so changes through the reference update
@@ -3642,6 +3658,12 @@ need to defer a statement to execute right at the function end (like the above),
 if you are inside an inner scope (deep inside an `if` or `for`).
 
 For these more rare cases, you can use: `defer(fn) {}` instead of just `defer {}`.
+
+When a loop reaches a `defer(fn)` block several times, it runs that block once per
+registration at function exit. Registrations of one block run together, in reverse
+source order of the blocks. Each execution reads its bindings at function exit.
+For example, registering an `a` block and then a `b` block on each of two loop
+iterations runs the blocks in the order `b, b, a, a`.
 
 #### Recovering from panics
 
@@ -4576,7 +4598,9 @@ fn main() {
 		'sqr':  sqr
 		'cube': cube
 	}
-	println(fns_map['cube'](2)) // "8"
+	// Reading a function from a map needs an `or {}` block for a missing key:
+	cube_fn := fns_map['cube'] or { panic('missing function') }
+	println(cube_fn(2)) // "8"
 }
 ```
 
@@ -4750,6 +4774,9 @@ or result interface; the conversion is applied once.
 Returning a stored pointer field returns that pointer value. It does not borrow the storage of
 the containing struct, unlike taking the address of one of its fields.
 
+With the C backend's default memory management, a local struct whose implicit
+reference can escape through a returned call stays alive after its function returns.
+
 For a field declared as `letter ?rune`, `field := &token.letter` takes the address of the
 whole option. The pointer has type `&?rune` and remains valid when the field holds `none`.
 Use `if letter := *field { ... }` to read the payload. A guard on `field` itself is invalid
@@ -4794,6 +4821,10 @@ fn (foo &Foo) bar() {
 
 `foo` is still immutable and can't be changed. For that,
 `(mut foo Foo)` must be used.
+
+When a returned call borrows a constant struct through an implicit reference
+parameter of the same pointer type, it uses the constant's address. This is
+the same storage as when the caller uses an explicit `&`.
 
 When immutable reference parameters to structs are compared with `==` or `!=`,
 V compares their addresses, not their fields. Dereference the parameters explicitly
@@ -6971,6 +7002,11 @@ fn main() {
 	}
 }
 ```
+
+Sending a value through a channel can preserve references to its backing storage.
+For example, arrays nested in the sent value can still share elements with the
+sender. Synchronize later access to those elements or make independent copies
+before sending if both goroutines need to modify them.
 
 #### Buffered Channels
 
@@ -10544,7 +10580,7 @@ You can iterate over struct fields using `.fields`, it also works with generic t
 (e.g. `T.fields`) and generic arguments (e.g. `param.fields` where `fn gen[T](param T) {`).
 
 Each field's `.attrs` is an array of strings, deprecated in favour of the typed
-`.attributes` view (see [.attributes](#comptime-attrs)). Inside the reflection loop, you can use
+`.attributes` view (see `.attributes` below). Inside the reflection loop, you can use
 `for attr in field.attrs` or `for index, attr in field.attrs` to process these strings at runtime,
 including calls such as `attr.split_any(':')`. The index has type `int`.
 
@@ -11693,6 +11729,10 @@ and hardening builds. It composes with `-gc none` and with sanitizer flags
 (`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
 affect `C.` calls, which stay outside V's bounds information.
 
+Pointer field accesses (`p.field`) are validated against the tracked allocation
+too, so reading or writing a field after `free` panics instead of touching stale
+memory.
+
 > [!NOTE]
 > This is work in progress.
 
@@ -12810,6 +12850,10 @@ Environment `CFLAGS` are applied before explicit `-cflags` options.
 The launcher builds an optional compiler for the host before compiling the target.
 It applies the target's `CFLAGS` and `LDFLAGS` when compiling and linking the target.
 Exported V functions and their dependencies remain available to linked C code.
+`@[export]` functions take their arguments and return their result with the C
+calling convention, including floating-point ones; variadic exports and
+exports passing or returning C aggregates by value are not supported by the
+AMD64 backend.
 Object output (`-o hello_world.o`) works without a target linker, including from an AMD64 host.
 For a Linux AMD64 ELF object, use `v -b amd64 -o hello_world.o hello_world.v`.
 
@@ -12827,10 +12871,13 @@ ARM64 floating-point comparisons with NaN return false for `==`, `<`, `<=`, `>` 
 and true for `!=`.
 ARM64 builds reject native source files included with `#include`, `#insert`, `#preinclude`, or
 `#postinclude`, because its linker cannot link those sources yet. Use the C backend for them.
-ARM64 resolves a fixed set of platform C constants. Other C constants produce an error;
-use the C backend when a header defines a constant the native backend does not support.
+ARM64 knows a fixed set of platform C constants. When producing a macOS ARM64 executable,
+it can ask the C toolchain for additional constants from the build's C includes and flags.
+Use the C backend if the native executable build still reports an unresolved C constant.
+Standalone ARM64 object output uses the known constants available to the native backend.
 The supported set includes the memory-order and pthread compatibility constants used by
 V's synchronization runtime.
+The supported signal and terminal constants also include `C.SIGSTOP` and `C.BRKINT`.
 The AMD64 backend is experimental. Calls without a native implementation fail compilation
 or linking rather than producing placeholder implementations.
 It requires a Linux AMD64 host. Passing or returning C structs and arrays by value is
@@ -12848,10 +12895,12 @@ v -b amd64 -o hello_world examples/hello_world.v
 Stored C function values support integer and pointer arguments with 64-bit integer, pointer,
 or void returns. Taking the address of a variadic C function, one with floating-point arguments
 or returns, or one returning a narrower integer produces a diagnostic. Direct C calls retain
-their scalar calling convention.
+their scalar calling convention. Calling a function pointer read from a C struct field uses the
+C calling convention, including floating-point arguments and results.
 C callbacks passed to or returned from C functions support 64-bit integer and pointer
 arguments, and 64-bit integer, pointer, or void returns. Unsupported callback conventions,
 including floating-point, narrow integer, aggregate, and variadic signatures, produce a diagnostic.
+Storing a V function into a C function-pointer field is checked as a C callback.
 
 Native 128-bit integers support the arithmetic, bitwise and shift operators, comparisons,
 compound assignments such as `+=` and `<<=`, `++` and `--`, range iteration, and casts to and
@@ -13950,6 +13999,31 @@ alignment and symbol directives `.align`, `.p2align`, `.balign`, `.globl`, `.glo
 `.p2align 1, 0x41`, whose fill can be a prefix of the next instruction, stop both checks for that
 template, and so does a `{`, as in a `{att|intel}` alternative, or a `//` comment. Neither check
 runs in a generic function in a normal build.
+
+In amd64 raw blocks of either syntax, the compiler also reports a block whose operands and clobbers
+need more registers at once than a class has: more than 4 of `rax`, `rbx`, `rcx` and `rdx`, which
+`Q` allows, more than 7 of those and `rsi`, `rdi` and `rbp`, which `R` allows, or more than 15
+general-purpose registers, all but `rsp`. When the template ends, each output and each clobber holds
+a register of its own. When it starts, so do each clobber, each early-clobber (`&`) output, and each
+register that an input or an in-out (`+`) output is fixed to. Each distinct integer literal that an
+input binds needs a register then too, but may share one with a fixed input or in-out output, which
+may hold the same value. An in-out output that is neither fixed to one register nor early-clobber
+may share with a fixed input or a literal in the same way, and a plain output with any input, so
+both count only at the end: 15 outputs and 15 different literal inputs fit. Only an operand whose
+constraint holds nothing but the letters `r`, `q`, `Q`, `R`, `a`, `b`, `c`, `d`, `S` and `D`, with
+`=`, `+` and `&`, is counted, or one without a constraint. A constraint that also allows memory or a
+constant, such as `rm` or `g`, a match to an output, `A`, `U`, `l`, a braced register name, or a
+second alternative is not counted, nor is an input bound to a variable unless its constraint fixes
+it to one register, as its value may equal another input's, nor a clobber given by number. So no
+report does not prove that a block builds: without optimization, or with a frame pointer, `rbp` is
+not free and only 14 fit. Some builds accept a block that this check reports: GCC and clang with
+`-mapxf -mapx-inline-asm-use-gpr32` let `r` use `r16` to `r31` as well, and tcc lets `R` use any
+register. A C compiler also accepts one that it drops before it assigns registers: a block under `if
+false`, or, with optimization, a block without `volatile` whose outputs are never read. clang
+accepts too many outputs or literal inputs of a constraint that lists several pinned registers, such
+as `=abcd`, but puts them all in one register, where they overwrite each other. Like the checks
+above, this one covers a function that is never called, but does not run in a generic function in a
+normal build.
 
 For a loop over a V buffer, bind a pointer and a block count as read-write register operands, bump
 the pointer inside the template, and decrement the count until it reaches zero:

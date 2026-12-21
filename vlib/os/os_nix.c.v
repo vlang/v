@@ -302,7 +302,7 @@ pub fn uname() Uname {
 				u.machine = (&u8(d + 260)).vstring().clone()
 			}
 		}
-		free(d)
+		unsafe { free(d) }
 	} $else {
 		// `$else` keeps libc's uname out of freestanding builds: on FreeBSD the
 		// C preamble's inline uname calls libc's __xuname
@@ -610,7 +610,7 @@ pub fn readlink(path string) !string {
 		if e != 0 {
 			return error_with_code(fsys_errno_message(e), e)
 		}
-		return (&d[0]).vstring_with_len(nr).clone()
+		return unsafe { (&d[0]).vstring_with_len(nr) }.clone()
 	}
 	$if vlibc ? {
 		mut d := [max_path_buffer_size]u8{}

@@ -7,6 +7,14 @@ fn test_encode_int() {
 	assert encode_int(a)! == 'd'
 }
 
+fn test_encode_int_zero_round_trips() {
+	assert encode_int(0)! == '1'
+	assert encode_int(0)! == btc_alphabet.encode[0].ascii_str()
+	assert decode_int('1')! == 0
+	assert encode_int_walpha(0, custom_alphabet)! == custom_alphabet.encode[0].ascii_str()
+	assert decode_int_walpha(custom_alphabet.encode[0].ascii_str(), custom_alphabet)! == 0
+}
+
 fn test_encode_int_walpha() {
 	a := 0x24 // should be '_' in base58 with our custom alphabet
 	assert encode_int_walpha(a, custom_alphabet)! == '_'
@@ -43,12 +51,10 @@ fn test_decode_string() {
 
 fn test_fails() ! {
 	a := -238
-	b := 0
 	if z := encode_int(a) {
 		return error(@MOD + '.' + @FN + ': expected encode_int to fail, got ${z}')
-	}
-	if z := encode_int(b) {
-		return error(@MOD + '.' + @FN + ': expected encode_int to fail, got ${z}')
+	} else {
+		assert err.msg() == 'base58.encode_int_walpha: input must not be negative'
 	}
 
 	c := '!'

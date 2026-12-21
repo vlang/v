@@ -2177,7 +2177,7 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 // Share the fast path across append sites. Block-local temporaries evaluate
 // the destination and value once, in order, before inspecting the buffer.
 // Since len and cap are signed native ints, len < cap also rules out overflow.
-const scalar_array_push_macro = '#define __internal_symbol_scalar_array_push(T, dst, val) do { ' +
+const scalar_array_push_macro = '#define _v_ap(T, dst, val) do { ' +
 	'Array* __internal_symbol_a = dst; T __internal_symbol_v = val; ' +
 	'if (__internal_symbol_a->len >= 0 && __internal_symbol_a->len < __internal_symbol_a->cap && !(__internal_symbol_a->flags & ArrayFlags__is_slice)) { ' +
 	'((T*)__internal_symbol_a->data)[__internal_symbol_a->len] = __internal_symbol_v; __internal_symbol_a->len++; ' +
@@ -2238,7 +2238,7 @@ fn (mut g FlatGen) gen_scalar_array_push_call_stmt(id flat.NodeId, node flat.Nod
 	}
 	// Parenthesize both arguments so commas in compound literals stay inside
 	// the argument when the C preprocessor expands the macro.
-	g.write('__internal_symbol_scalar_array_push(${g.value_c_type(arr.elem_type)}, (')
+	g.write('_v_ap(${g.value_c_type(arr.elem_type)}, (')
 	g.gen_expr(array_id)
 	g.write('), (')
 	g.gen_expr_with_expected_type(scalar_id, arr.elem_type)

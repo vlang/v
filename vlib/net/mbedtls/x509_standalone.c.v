@@ -79,6 +79,77 @@ pub fn free_certificate_chain(chain &C.mbedtls_x509_crt) {
 	C.mbedtls_x509_crt_free(chain)
 }
 
+fn C.v_mbedtls_x509_crt_get_sig_md(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_sig_pk(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_sig_pss_mgf1_md(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_sig_pss_salt_len(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_public_key_type(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_public_key_curve_id(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_next(&C.mbedtls_x509_crt) &C.mbedtls_x509_crt
+
+fn C.v_mbedtls_x509_crt_is_self_issued(&C.mbedtls_x509_crt) int
+
+// CertificateSignatureInfo describes one parsed X.509 certificate's signature
+// and, when the issuer is present in the chain (or the certificate is
+// self-issued), the issuer public key that created it. The integer algorithm
+// identifiers are the vendored mbedTLS enum values; callers should map only
+// combinations they explicitly support.
+pub struct CertificateSignatureInfo {
+pub:
+	signature_public_key_type  int
+	signature_digest_type      int
+	signature_pss_mgf1_digest  int
+	signature_pss_salt_len     int
+	issuer_public_key_type     int
+	issuer_public_key_curve_id int
+	issuer_known               bool
+	self_issued                bool
+}
+
+// certificate_signature_infos returns signature metadata for every
+// certificate in a parsed chain, in the same leaf-first order as the input.
+// A terminal non-self-issued certificate has `issuer_known == false`: its
+// issuer key was omitted, so an ECDSA curve or RSA-PSS SPKI type cannot be
+// inferred safely from that certificate's signature OID alone.
+pub fn certificate_signature_infos(chain &C.mbedtls_x509_crt) []CertificateSignatureInfo {
+	mut infos := []CertificateSignatureInfo{}
+	mut current := unsafe { chain }
+	for current != unsafe { nil } {
+		next := C.v_mbedtls_x509_crt_get_next(current)
+		self_issued := C.v_mbedtls_x509_crt_is_self_issued(current) == 1
+		mut issuer_public_key_type := -1
+		mut issuer_public_key_curve_id := -1
+		mut issuer_known := false
+		if next != unsafe { nil } {
+			issuer_public_key_type = C.v_mbedtls_x509_crt_get_public_key_type(next)
+			issuer_public_key_curve_id = C.v_mbedtls_x509_crt_get_public_key_curve_id(next)
+			issuer_known = true
+		} else if self_issued {
+			issuer_public_key_type = C.v_mbedtls_x509_crt_get_public_key_type(current)
+			issuer_public_key_curve_id = C.v_mbedtls_x509_crt_get_public_key_curve_id(current)
+			issuer_known = true
+		}
+		infos << CertificateSignatureInfo{
+			signature_public_key_type:  C.v_mbedtls_x509_crt_get_sig_pk(current)
+			signature_digest_type:      C.v_mbedtls_x509_crt_get_sig_md(current)
+			signature_pss_mgf1_digest:  C.v_mbedtls_x509_crt_get_sig_pss_mgf1_md(current)
+			signature_pss_salt_len:     C.v_mbedtls_x509_crt_get_sig_pss_salt_len(current)
+			issuer_public_key_type:     issuer_public_key_type
+			issuer_public_key_curve_id: issuer_public_key_curve_id
+			issuer_known:               issuer_known
+			self_issued:                self_issued
+		}
+		current = unsafe { next }
+	}
+	return infos
+}
+
 // MbedtlsMdType names the subset of mbedtls_md_type_t (md.h) this module's
 // signature-verification functions accept, as the exact enum values mbedTLS
 // itself defines (confirmed against the vendored header, not assumed) --

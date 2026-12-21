@@ -1,6 +1,7 @@
 // vtest vflags: -w
 // Exercise the deprecated shell-string API separately from strict OS tests.
 import os
+import time
 
 const tfolder = os.join_path(os.vtmp_dir(), 'os_execute_legacy_${os.getpid()}')
 const output_exe = os.join_path(tfolder, $if windows { 'stream output.exe' } $else { 'stream output' })
@@ -47,7 +48,46 @@ fn testsuite_begin() {
 
 fn testsuite_end() {
 	os.chdir(os.wd_at_startup) or { panic(err) }
-	os.rmdir_all(tfolder) or { panic(err) }
+	remove_folder(tfolder, 10 * time.second) or { panic(err) }
+}
+
+// remove_folder deletes `folder`, and tries again until `limit` has passed before it reports a
+// failure. On Windows an open file can refuse to be deleted, and deleting `output_exe` after the
+// tests was seen to fail and to work 10 ms later.
+fn remove_folder(folder string, limit time.Duration) ! {
+	sw := time.new_stopwatch()
+	for {
+		os.rmdir_all(folder) or {
+			if sw.elapsed() >= limit {
+				return err
+			}
+			time.sleep(10 * time.millisecond)
+			continue
+		}
+		return
+	}
+}
+
+fn test_remove_folder_waits_for_an_open_file() {
+	if os.user_os() != 'windows' {
+		return
+	}
+	folder := os.join_path(tfolder, 'open file')
+	os.mkdir(folder)!
+	path := os.join_path(folder, 'held')
+	os.write_file(path, 'held')!
+	mut held := os.open(path)!
+	mut failed := false
+	remove_folder(folder, 50 * time.millisecond) or { failed = true }
+	assert failed
+	assert os.exists(path)
+	closer := spawn fn [mut held] () {
+		time.sleep(100 * time.millisecond)
+		held.close()
+	}()
+	remove_folder(folder, 10 * time.second)!
+	closer.wait()
+	assert !os.exists(folder)
 }
 
 fn output_probe_command(mode string) string {
@@ -159,7 +199,8 @@ fn test_execute_with_semicolon_inside_quoted_string_on_windows() {
 }
 
 fn test_execute_pipe_into_vfmt() {
-	result := os.execute('${output_probe_command('vfmt-input')} | ${os.quoted_path(@VEXE)} fmt')
+	// Match vfmt_test.v so the pipe check can reuse its formatter on a cold CI runner.
+	result := os.execute('${output_probe_command('vfmt-input')} | ${os.quoted_path(@VEXE)} -no-prod-options fmt')
 	assert result.exit_code == 0, result.output
 	assert result.output.replace('\r\n', '\n') == 'fn main() { println(1) }\n'
 }

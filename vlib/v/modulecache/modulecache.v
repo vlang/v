@@ -2922,7 +2922,15 @@ fn object_entry_stamp(dir string, salt string, source_hash string, dependency_in
 	mut paths := dependency_inputs.keys()
 	paths.sort()
 	for path in paths {
-		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${file_metadata_signature_from_before_build(path)}')
+		// A directory of an embedded tree records no metadata, so every check lists its
+		// entries again: adding an entry need not change the size of a directory (ext4
+		// allocates them in blocks), and within one timestamp tick its times stay the same.
+		metadata := if os.is_dir(path) {
+			''
+		} else {
+			file_metadata_signature_from_before_build(path)
+		}
+		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${metadata}')
 	}
 	return out.str()
 }
@@ -2981,7 +2989,7 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 		// run even when it appears in many transitive object stamps.
 		signature_key := '\x00${dependency.path}'
 		current_signature := dependency_metadata[signature_key] or {
-			signature := file_signature(dependency.path.clone())
+			signature := dependency_signature(dependency.path.clone())
 			dependency_metadata[signature_key] = signature
 			signature
 		}
@@ -7544,21 +7552,8 @@ fn add_embedded_file(mut paths []string, mut seen map[string]bool, file string) 
 
 // add_embedded_tree adds every regular file below root, without following links.
 fn add_embedded_tree(mut paths []string, mut seen map[string]bool, root string) {
-	if !os.is_dir(root) {
-		return
-	}
-	mut pending := [root]
-	for pending.len > 0 {
-		dir := pending.pop()
-		for name in os.ls(dir) or { continue } {
-			full := os.join_path_single(dir, name)
-			attr := os.lstat(full) or { continue }
-			match attr.get_filetype() {
-				.directory { pending << full }
-				.regular { add_embedded_file(mut paths, mut seen, full) }
-				else {}
-			}
-		}
+	for file in util.embed_walk(root, true).files {
+		add_embedded_file(mut paths, mut seen, file)
 	}
 }
 
@@ -7604,25 +7599,31 @@ pub fn embedded_source_paths(source_file string, vroot string) []string {
 
 // add_embedded_dirs adds root and every directory below it, without following links.
 fn add_embedded_dirs(mut dirs []string, mut seen map[string]bool, root string) {
-	if !os.is_dir(root) {
-		return
-	}
-	mut pending := [root]
-	for pending.len > 0 {
-		dir := pending.pop()
+	for dir in util.embed_walk(root, true).dirs {
 		real := os.real_path(dir)
 		if real !in seen {
 			seen[real] = true
 			dirs << real
 		}
-		for name in os.ls(dir) or { continue } {
-			full := os.join_path_single(dir, name)
-			attr := os.lstat(full) or { continue }
-			if attr.get_filetype() == .directory {
-				pending << full
-			}
-		}
 	}
+}
+
+// embedded_dir_signature signs the entry names of one directory of an embedded
+// tree. Adding, removing or renaming an entry changes it; the files themselves are
+// signed separately, and so is every directory below it.
+pub fn embedded_dir_signature(dir string) string {
+	mut names := os.ls(dir) or { return '' }
+	names.sort()
+	return hash_text('embedded-dir\n' + names.join('\n'))
+}
+
+// dependency_signature is file_signature for a stamp dependency, which can also be
+// a directory of an embedded tree.
+fn dependency_signature(path string) string {
+	if os.is_dir(path) {
+		return embedded_dir_signature(path)
+	}
+	return file_signature(path)
 }
 
 // embedded_source_dir_paths lists every directory below an `$embed_dir` or

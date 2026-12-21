@@ -68,3 +68,72 @@ fn (g &FlatGen) cu_children_are_pure(node flat.Node) bool {
 	}
 	return true
 }
+
+// in_checked_unsafe_runtime reports whether the current function is part of the
+// checked allocator or registry. Their field accesses must stay plain: the
+// registry lock is not recursive, so instrumenting them would deadlock.
+fn (g &FlatGen) in_checked_unsafe_runtime() bool {
+	return g.cur_fn_name.starts_with('cu_')
+		|| g.cur_fn_source_file.ends_with('checked_unsafe_d_checked_unsafe.c.v')
+		|| g.cur_fn_source_file.ends_with('checked_unsafe_registry_d_checked_unsafe.c.v')
+}
+
+// cu_field_base_is_repeatable reports whether evaluating the base of a field
+// access twice has no side effect. It is stricter than cu_node_is_pure: an
+// infix expression can call a user-defined operator, so only names, literals
+// and field chains are accepted.
+fn (g &FlatGen) cu_field_base_is_repeatable(id flat.NodeId) bool {
+	node := g.a.nodes[int(id)]
+	return match node.kind {
+		.ident, .int_literal, .float_literal, .bool_literal, .char_literal { true }
+		.paren, .selector { g.cu_field_children_are_repeatable(node) }
+		else { false }
+	}
+}
+
+fn (g &FlatGen) cu_field_children_are_repeatable(node flat.Node) bool {
+	for i in 0 .. node.children_count {
+		if !g.cu_field_base_is_repeatable(g.a.child(node, i)) {
+			return false
+		}
+	}
+	return true
+}
+
+// cu_field_access_is_checkable reports whether a pointer field access can be
+// wrapped in the registry check without changing its evaluation.
+fn (g &FlatGen) cu_field_access_is_checkable(base_id flat.NodeId, base_type types.Type, base_is_pointer bool) bool {
+	if !g.checked_unsafe || !base_is_pointer || g.in_checked_unsafe_runtime() {
+		return false
+	}
+	owner := types.unwrap_pointer(base_type)
+	if owner is types.Struct && g.struct_decl_pack_for_name(owner.source_type_id()).len > 0 {
+		// The address of a packed member is not a usable C pointer.
+		return false
+	}
+	if g.cu_type_is_c_struct(owner) {
+		// A `C.` struct member may be a bit-field, and C rejects both `&` and
+		// `sizeof` on bit-fields. Such memory is not tracked by the registry anyway.
+		return false
+	}
+	return g.cu_field_base_is_repeatable(base_id)
+}
+
+// cu_type_is_c_struct reports whether `typ` (after aliases and pointers) is a
+// struct declared in C, whose layout V does not know.
+fn (g &FlatGen) cu_type_is_c_struct(typ types.Type) bool {
+	base := cgen_unalias_unwrap_all_pointers(typ)
+	return base is types.Struct && (flat.source_type_query(base.source_type_id()).has(.c_prefix)
+		|| (g.c_anon_struct_ids.len > 0 && base.source_type_id() in g.c_anon_struct_ids))
+}
+
+// cu_wrap_field_access rewrites the field access generated since `start` into
+// `(&access)[cu_checked_index(&access, 0, sizeof(access))]`. The subscript keeps
+// the expression an lvalue, so reads, stores, compound assignments, `&` and
+// `++`/`--` all stay checked.
+fn (mut g FlatGen) cu_wrap_field_access(start int, saved_line_start bool) {
+	access := g.sb.after(start).clone()
+	g.sb.go_back_to(start)
+	g.line_start = saved_line_start
+	g.write('(&(${access}))[cu_checked_index((voidptr)&(${access}), (i64)(0), (i64)(sizeof(${access})))]')
+}

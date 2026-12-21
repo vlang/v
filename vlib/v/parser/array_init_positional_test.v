@@ -34,7 +34,7 @@ fn test_array_initializer_rejects_positional_elements_in_compiler_and_formatter(
 			assert lines[diagnostic.line - 1].trim_space() == 'x := ${expressions[i]}'
 		}
 	}
-	result := os.exec([@VEXE, 'fmt', '-w', ...sources.keys()])
+	result := os.exec([@VEXE, '-no-prod-options', 'fmt', '-w', ...sources.keys()])
 	assert result.exit_code != 0, result.output
 	diagnostics := result.output.split_into_lines()
 	for path, source in sources {

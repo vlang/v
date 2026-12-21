@@ -64,7 +64,7 @@ fn test_the_search_has_no_results_without_a_section() {
 	// The private type has no section, unlike its public method.
 	os.write_file(os.join_path(dir, 'src', 'a', 'a.v'), 'module a\n\nstruct priv {}\n\n// run runs.\npub fn (p priv) run() {}\n\n// Pub is public.\npub struct Pub {}\n')!
 	out := os.join_path(dir, 'html')
-	res := os.exec_opt([vexe_path, 'doc', '-f', 'html', '-m', '-o', out, os.join_path(dir, 'src')])!
+	res := os.exec_opt([vdoc_exe, 'doc', '-f', 'html', '-m', '-o', out, os.join_path(dir, 'src')])!
 	assert res.exit_code == 0, res.output
 	index := os.read_file(os.join_path(out, 'search_index.js'))!
 	assert !index.contains('"priv"'), index
@@ -992,8 +992,8 @@ fn test_the_platform_selector_hides_the_members_and_the_constants_of_hidden_plat
 	os.write_file(os.join_path(dir, 'a.v'), 'module a\n\n// close closes it.\npub fn (h Handle) close() {}\n\n// Handle.new returns a handle.\npub fn Handle.new() Handle {\n\treturn Handle{}\n}\n')!
 	html_dir := os.join_path(os.vtmp_dir(), 'vdoc_platform_members_html_${os.getpid()}')
 	defer { os.rmdir_all(html_dir) or {} }
-	res := os.exec_opt([vexe_path, 'doc', '-no-timestamp', '-f', 'html', '-os', 'cross', '-o',
-		html_dir, dir]) or { panic(err) }
+	res := os.exec_opt([vdoc_exe, 'doc', '-no-timestamp', '-f', 'html', '-os', 'cross', '-o', html_dir,
+		dir]) or { panic(err) }
 	assert res.exit_code == 0
 	page := os.read_file(os.join_path(html_dir, 'a.html'))!
 	assert page.contains('<section id="Handle.close" class="doc-node" data-platforms="windows">')
@@ -1459,7 +1459,7 @@ fn test_the_platform_selector_hides_the_comments_and_the_examples_of_other_decla
 	// `sep` has another comment and example on each platform, and `home` only another example.
 	os.write_file(os.join_path(dir, 'a_nix.c.v'), "module a\n\n// sep is '/' on Unix.\n// Example: assert sep() == '/'\npub fn sep() string {\n\treturn '/'\n}\n\n// home returns the home folder.\n// Example: assert home() == '/home'\npub fn home() string {\n\treturn '/home'\n}\n")!
 	os.write_file(os.join_path(dir, 'a_windows.c.v'), "module a\n\n// sep is a backslash on Windows.\n// Example: assert sep(0) == 'win'\npub fn sep(i int) string {\n\treturn 'win'\n}\n\n// home returns the home folder.\n// Example: assert home(0) == 'C:'\npub fn home(i int) string {\n\treturn 'C:'\n}\n")!
-	res := os.exec_opt([vexe_path, 'doc', '-os', 'cross', '-f', 'html', '-o', '-', '-html-only-contents',
+	res := os.exec_opt([vdoc_exe, 'doc', '-os', 'cross', '-f', 'html', '-o', '-', '-html-only-contents',
 		dir])!
 	assert res.exit_code == 0, res.output
 	for name, values in {

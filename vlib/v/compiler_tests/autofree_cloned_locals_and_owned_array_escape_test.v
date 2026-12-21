@@ -33,13 +33,17 @@ fn nested(a string, b string) int {
 	return if x < y { -1 } else { if x == y { 0 } else { 1 } }
 }
 
-fn borrowed(s string) string {
+fn returned_copy(s string) string {
 	return s
 }
 
 fn borrowed_condition(a string, b string) int {
-	x := borrowed(a)
-	y := borrowed(b)
+	return if a < b { -1 } else { 1 }
+}
+
+fn copied_condition(a string, b string) int {
+	x := returned_copy(a)
+	y := returned_copy(b)
 	return if x < y { -1 } else { 1 }
 }
 
@@ -76,6 +80,12 @@ fn main() {
 	assert left == 'left'
 	assert right == 'right'
 	eprintln('END borrowed')
+	eprintln('BEGIN copied')
+	assert copied_condition(left, right) == -1
+	assert copied_condition(right, left) == 1
+	assert left == 'left'
+	assert right == 'right'
+	eprintln('END copied')
 }
 "
 
@@ -96,6 +106,7 @@ fn test_autofree_if_return_frees_cloned_locals_after_the_condition() {
 			'nested':   6
 			'caller':   4
 			'borrowed': 0
+			'copied':   4
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'

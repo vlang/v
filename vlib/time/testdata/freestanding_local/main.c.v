@@ -62,7 +62,7 @@ fn main() {
 	$for field in time.Time.fields {
 		$if field.name == 'local_offset_known' || field.name == 'local_offset_seconds' {
 			snapshots++
-			require(!field.is_pub && field.attrs.contains("json: '-'"), 'offset snapshot is private and omitted from JSON metadata')
+			require(!field.is_pub && field.attributes.any(it.name == 'json' && it.arg == '-'), 'offset snapshot is private and omitted from JSON metadata')
 		}
 	}
 	require(snapshots == 2, 'both offset fields visible to reflection')

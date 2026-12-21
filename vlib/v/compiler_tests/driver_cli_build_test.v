@@ -1638,14 +1638,17 @@ fn test_driver_cli_opt_level_warmed_cache() {
 	os.mkdir_all(cache) or { panic(err) }
 	os.mkdir_all(tmp) or { panic(err) }
 	environment := {
-		'VFLAGS':                 ''
-		'VTMP':                   tmp
-		'V3CACHE':                cache
-		'V3_CACHE_TRACE':         '1'
-		'V_MACOS_V3_NO_FALLBACK': '1'
+		'VFLAGS':                           ''
+		'VTMP':                             tmp
+		'V3CACHE':                          cache
+		'V3_DISABLE_UNCHANGED_BUILD_CACHE': '1'
+		'V3_CACHE_TRACE':                   '1'
+		'V_MACOS_V3_NO_FALLBACK':           '1'
 	}
 	build := fn (v_bin string, source string, output string, extra []string, environment map[string]string) os.Result {
-		mut args := []string{}
+		// Native runtime objects can require a separate manifest-building link.
+		// Keep the first link eligible to publish the executable at each level.
+		mut args := ['-gc', 'none', '-d', 'no_segfault_handler']
 		args << extra
 		args << ['-o', output, source]
 		return run_driver_with_environment(v_bin, args, environment)

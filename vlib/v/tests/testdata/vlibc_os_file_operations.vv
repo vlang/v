@@ -14,6 +14,12 @@ fn check_vlibc_os_files(args []string) ! {
 	os.write_bytes(path, bytes)!
 	assert os.exists(path) && os.exists(link)
 	assert os.readlink(link)! == path
+	assert os.real_path(path).starts_with('/')
+	real_link := path + '.real'
+	os.symlink(path, real_link)!
+	assert os.real_path(real_link) == os.real_path(path)
+	os.rm(real_link)!
+	assert os.real_path(missing) == missing
 	second_link := path + '.second'
 	os.symlink(path, second_link)!
 	assert os.readlink(second_link)! == path

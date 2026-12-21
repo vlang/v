@@ -85,3 +85,56 @@ fn test_prod_build_carries_the_payloads() {
 	probe.rebuild()!
 	assert probe.run() == 'a.txt=A\nc.txt=c\nsub/b.txt=b\n'
 }
+
+// ModuleProbe builds a project whose embedded directory lives in an imported
+// module, so the file list is produced by a cached module object.
+struct ModuleProbe {
+	dir  string
+	exe  string
+	main string
+	data string
+}
+
+fn build_module_probe(name string) !ModuleProbe {
+	dir := os.join_path(os.vtmp_dir(), 'embed_dir_module_${name}_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	project := os.join_path(dir, 'project')
+	installed := os.join_path(dir, 'installed')
+	data := os.join_path(installed, 'assets', 'data')
+	os.mkdir_all(os.join_path(data, 'sub'))!
+	os.mkdir_all(project)!
+	os.write_file(os.join_path(project, 'v.mod'), "Module {\n\tname: 'probe'\n}\n")!
+	os.write_file(os.join_path(installed, 'assets', 'v.mod'), "Module {\n\tname: 'assets'\n}\n")!
+	os.write_file(os.join_path(installed, 'assets', 'mod.v'), "module assets\n\nimport v.embed_file\n\npub const all = \$embed_dir('data')\n")!
+	os.write_file(os.join_path(project, 'main.v'), 'import assets\n\nfn main() {\n\tprintln(assets.all.files.len)\n}\n')!
+	os.write_file(os.join_path(data, 'a.txt'), 'a')!
+	probe := ModuleProbe{
+		dir:  dir
+		exe:  os.join_path(dir, $if windows { 'probe.exe' } $else { 'probe' })
+		main: os.join_path(project, 'main.v')
+		data: data
+	}
+	return probe
+}
+
+fn (p ModuleProbe) run() string {
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-o', p.exe, 'run', p.main], '', {
+		'VFLAGS':   ''
+		'V3CACHE':  os.join_path(p.dir, 'cache')
+		'VMODULES': os.join_path(p.dir, 'installed')
+	})
+	assert res.exit_code == 0, res.output
+	return res.output.trim_space()
+}
+
+fn test_cached_module_notices_a_file_added_to_an_embedded_dir() {
+	probe := build_module_probe('added')!
+	defer {
+		os.rmdir_all(probe.dir) or {}
+	}
+	assert probe.run() == '1'
+	os.write_file(os.join_path(probe.data, 'sub', 'y.txt'), 'y')!
+	assert probe.run() == '2'
+	os.write_file(os.join_path(probe.data, 'a.txt'), 'changed')!
+	assert probe.run() == '2'
+}

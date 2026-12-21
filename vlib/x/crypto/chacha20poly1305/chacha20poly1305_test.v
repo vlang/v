@@ -5,6 +5,7 @@
 module chacha20poly1305
 
 import encoding.hex
+import os
 import rand
 import x.crypto.chacha20
 import x.crypto.poly1305
@@ -555,4 +556,58 @@ fn test_chacha20_core() ! {
 		0x4e3c50a2]!
 	x1 := chacha20_core(u32input)
 	assert x1 == exp_x1
+}
+
+fn test_aead_decrypt_rejects_bad_tag_and_wipes_otkey() ! {
+	key := []u8{len: key_size, init: u8(index + 1)}
+	nonce := []u8{len: nonce_size, init: u8(index + 2)}
+	plaintext := 'sensitive payload'.bytes()
+	ad := 'header'.bytes()
+
+	ct := encrypt(plaintext, key, nonce, ad)!
+	assert decrypt(ct, key, nonce, ad)! == plaintext
+
+	mut tampered := ct.clone()
+	tampered[tampered.len - 1] ^= 0x01
+	if _ := decrypt(tampered, key, nonce, ad) {
+		assert false, 'expected tampered tag to fail decryption'
+	} else {
+		assert err.msg() == 'chacha20poly1305: unmatching tag'
+	}
+
+	// Verify generated C wipes otkey and unauthenticated dst via crypto.subtle.secure_zero.
+	probe_path := os.join_path(os.vtmp_dir(), 'chacha20poly1305_zero_cgen_${os.getpid()}.v')
+	os.write_file(probe_path, 'import x.crypto.chacha20poly1305\nfn main() {\n\tkey := []u8{len: 32}\n\tnonce := []u8{len: 12}\n\tct := chacha20poly1305.encrypt([u8(1)], key, nonce, []) or { panic(err) }\n\t_ := chacha20poly1305.decrypt(ct, key, nonce, []) or { panic(err) }\n}\n')!
+	defer {
+		os.rm(probe_path) or {}
+	}
+	vflags := os.getenv('VFLAGS')
+	os.unsetenv('VFLAGS')
+	defer {
+		if vflags != '' {
+			os.setenv('VFLAGS', vflags, true)
+		}
+	}
+	res := os.exec([@VEXE, '-o', '-', probe_path])
+	assert res.exit_code == 0, res.output
+	sig := 'chacha20poly1305__Chacha20Poly1305__generic_crypt('
+	mut def_idx := -1
+	mut search_from := 0
+	for {
+		found := res.output.index_after(sig, search_from) or { break }
+		line_end := res.output.index_after('\n', found) or { res.output.len }
+		if res.output[found..line_end].ends_with('{') {
+			def_idx = found
+			break
+		}
+		search_from = found + sig.len
+	}
+	assert def_idx >= 0, 'generic_crypt definition missing from generated C'
+	body_end := res.output.index_after('\n}\n', def_idx) or { res.output.len }
+	generic_crypt_c := res.output[def_idx..body_end]
+	assert generic_crypt_c.contains('subtle__secure_zero(&otkey);')
+	assert generic_crypt_c.contains('subtle__secure_zero(&dst);')
+	// The scratch cipher and Poly1305 state must be released on every exit path.
+	assert generic_crypt_c.contains('chacha20__Cipher__free(')
+	assert generic_crypt_c.contains('poly1305__Poly1305__free(')
 }

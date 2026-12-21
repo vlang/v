@@ -60,9 +60,8 @@ fn text(x int) int { return x.str().len }
 
 fn test_calls_to_skipped_functions_do_not_skip_the_caller() ! {
 	program := abstract_program('fn hard(xs []string) int {
-	mut n := 0
-	for x in xs { n += x.len }
-	return n
+	assert xs.len > 0, "assertion messages are unsupported"
+	return xs.len
 }
 fn caller(xs []string, d int) int {
 	h := hard(xs)
@@ -94,8 +93,8 @@ fn handles() {
 }
 ')!
 	assert abstract_skip_reason(program, 'ambiguous') != ''
-	// An immutable map cannot be written through; a channel can always be used.
-	assert abstract_skip_reason(program, 'sharing') == ''
+	// V lets a callee write an immutable map through a `mut` field.
+	assert abstract_skip_reason(program, 'sharing').contains('maps')
 	assert abstract_skip_reason(program, 'handles').contains('channel')
 }
 

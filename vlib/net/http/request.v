@@ -1537,6 +1537,10 @@ fn parse_request_line_fast(line string) !(Method, string, Version) {
 	if version == .unknown {
 		return error('unsupported version')
 	}
+	$if ownership ? {
+		// `line` is consumed, so the returned view must own an independent copy.
+		return method, line[space1 + 1..space2_rel].clone(), version
+	}
 	return method, line[space1 + 1..space2_rel], version
 }
 

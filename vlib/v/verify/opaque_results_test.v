@@ -75,8 +75,9 @@ fn collect() []string {
 }
 fn first(xs []string) string { return xs[0] }
 ')!
-	assert program.skipped.len == 1, program.skipped.str()
-	assert opaque_skip_reason(program, 'first') != ''
+	assert program.skipped.len == 0, program.skipped.str()
+	// An element of `[]string` is a fresh string.
+	assert program.obligations.any(it.function_name == 'first' && it.description.contains('in bounds'))
 	assert program.obligations.any(it.function_name == 'at' && it.description.contains('in bounds'))
 	// No element of an opaque array is ever given an SMT value.
 	assert program.obligations.all(!it.inputs.any(it.type_name == 'unmodeled value'))
