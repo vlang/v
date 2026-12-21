@@ -100,3 +100,72 @@ fn test_sum_type_matches_bind_the_variant() ! {
 		}
 	}
 }
+
+fn test_match_arm_jumps_and_selective_imports_are_not_trusted() ! {
+	config := sum_match_config() or { return }
+	program := generate_partial('jump.v', 'struct Pt {
+	x u8
+}
+struct Qt {
+	x int
+}
+type Val = Pt | Qt
+fn (p Pt) m() u8 {
+	return p.x
+}
+fn (v Val) m() int {
+	return 1000
+}
+fn check(v Val) {
+	for {
+		match v {
+			Pt { break }
+			else { return }
+		}
+	}
+	assert v.m() <= 255
+}
+', 64)!
+	for status in sum_match_statuses(program, 'check', config)! {
+		assert status != .proved
+	}
+	imported := generate_sources([
+		SourceFile{
+			file:          'm/m.v'
+			module_name:   'm'
+			is_dependency: true
+			source:        'module m
+pub struct Foo {
+pub:
+	x int
+}
+'
+		},
+		SourceFile{
+			file:        'a.v'
+			module_name: 'main'
+			imports:     {
+				'm': 'm'
+			}
+			source:      'import m { Foo }
+fn check(v Foo) {
+	assert v.x <= 255
+}
+'
+		},
+		SourceFile{
+			file:        'b.v'
+			module_name: 'main'
+			source:      'struct Foo {
+	x u8
+}
+fn other() int {
+	return 1
+}
+'
+		},
+	], 64)!
+	for status in sum_match_statuses(imported, 'check', config)! {
+		assert status != .proved
+	}
+}

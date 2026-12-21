@@ -232,6 +232,11 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 			body:  parts[count..]
 		}
 		if count == 1 {
+			// `break` or `continue` would carry the arm's binding out of the
+			// arm with the loop state.
+			if parts[count..].any(g.contains_jump(it)) {
+				return g.failure(branch, 'break or continue in a smart-cast match arm is unsupported')
+			}
 			text := g.type_pattern_text(g.a.node(parts[0])) or {
 				return g.failure(branch, 'unsupported match type pattern')
 			}
@@ -258,6 +263,16 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 	}
 	if arms.len == 0 { return g.failure(node, 'match has no arms') }
 	return g.match_chain(node, arms, wants_value, mut state)
+}
+
+fn (g &Generator) contains_jump(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.break_stmt, .continue_stmt] { return true }
+	for child in g.a.children_of(node) {
+		if g.contains_jump(child) { return true }
+	}
+	return false
 }
 
 // type_pattern_text spells a match type pattern, as `int`, `Pt` or `json2.Null`.
