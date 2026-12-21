@@ -24,7 +24,7 @@ v run main.v -- --verbose --input=x
 | Flag | Cost | Use |
 | --- | --- | --- |
 | `-g` | larger binary, V line numbers | whenever you will debug |
-| `-cg` | adds C line numbers too | when you need to step into the C |
+| `-cg` | adds C line numbers; keeps the C beside the output | when you need to step into the C |
 | `-prod` | slower build | release builds only |
 | `-O2` | request level 2 C optimization | tuning without `-prod` |
 | `-Os`, `-Oz` | optimize for size | when size is the constraint |
@@ -72,7 +72,7 @@ v -cxx-std=c++20 run main.v
 The default C dialect is `gnu11`. Unknown standard values are rejected.
 `c_standard_flags_test.v` in the parent skills directory checks these
 preference and option-parsing claims. Full GNU fallback status is documented
-in `docs/gnu-extensions.md`.
+in `doc/gnu-extensions.md`.
 
 ### C flags
 
@@ -115,6 +115,9 @@ portable V code compiles; use the `c` backend, and `$if` for the rest. See
 v -gc boehm run main.v      # default; tracing GC
 v -gc none -prod build.c.v  # no GC, for a static binary
 ```
+
+Portable C program output (`-cross`) omits Boehm by default. To keep Boehm in
+the generated source, add `-gc boehm` (see [the regression test](../../cross_gc_test.v)).
 
 `-gc none` removes the collector entirely, which means no cycles, no finalisers
 and no freeing of unreachable memory. It is a real constraint, not a switch to

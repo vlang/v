@@ -161,6 +161,22 @@ The `json2.decode`, `json2.decode_standard`, and `json2.decode_reuse` functions 
 source text while producing independent decoded values.
 The standard `json2.encode` function borrows its input, so you can encode the same value twice.
 The standard `toml.encode` function borrows its input, so you can encode the same value twice.
+The `toml.parse_text()` and `toml.decode()` parsers borrow their source text.
+The `yaml.decode()` parser borrows its source text, and `yaml.encode()` borrows the value it
+serializes.
+The XML parser and entity helpers (`XMLDocument.from_string()`, `xml.escape_text()`,
+`xml.unescape_text()`) borrow their source text.
+The `regex_opt()` compiler and `RE.matches_string()` matcher borrow their input strings.
+`net.urllib.parse()` borrows the URL it parses.
+The paths passed to `os.dir()`, `os.write_file()`, `os.rm()`, `os.mv()` and `os.cp()` are borrowed.
+`http.get()` borrows its URL.
+The `term` styling helpers (`bold`, `format`, colors) borrow the strings they style.
+Compression backends borrow the byte array they compress or decompress.
+The pure `arrays` helpers (`uniq`, `flatten`, `merge`, `binary_search`) borrow their source
+collections and search targets.
+The pure `strings` helpers (`repeat_string`, `indent`, similarity and find-between functions)
+borrow their input strings; `cut` and the padding functions borrow their separator or padding
+argument, while a source string they may return is still transferred.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
@@ -298,6 +314,7 @@ A reference returned through a receiver call or an addressed range remains tied 
 storage and cannot escape the ownership scope of a local value. Caller-backed mutable parameters
 and explicit heap-pointer receivers can return such references. The check follows nested return
 aliases to their source regardless of call depth; unresolved alias cycles are rejected.
+When a method returns the address of an owned field, the caller's view keeps that field borrowed.
 The same rule applies to references returned inside options, results, arrays, struct fields,
 interfaces, or sum-type payloads.
 
@@ -516,9 +533,11 @@ println(*r)
 ```
 
 A local reference can stop borrowing after its last read. This also applies to a reference
-stored in a local struct with no cleanup. The checker considers the current branch and
-the code after the branches join. It keeps the borrow active when it cannot rule out a
-later read, for example through an alias, a deferred statement or a loop back edge.
+stored in a local struct with no cleanup. When a local pointer is copied directly with
+`t := s`, the owner can move or be reassigned after the last read of both references.
+The checker considers the current branch and the code after the branches join. It keeps
+the borrow active when it cannot rule out a later read, for example through an alias,
+a deferred statement or a loop back edge.
 
 ```v
 fn main() {
@@ -617,6 +636,20 @@ This also applies through an immutable local bound to that expression. The point
 must still be Send and Sync. A closure literal is checked through its captures.
 Opaque function values and interfaces lack enough information to verify their contents.
 
+A spawned thread handle that received a borrowed local must be joined before that local
+leaves scope. For `t := spawn work(unsafe { &value })`, calling `t.wait()` releases the
+requirement; a scope exit that drops `value`, or the function that declares it, while `t`
+has not been waited is rejected. This is tracked for handles bound to a local by
+declaration. Passing the handle on, as a call argument, by assigning it to another name,
+by appending it to an array, by storing it in a field, or by capturing it in a closure,
+ends the requirement: the receiver is then responsible for joining it, and is not checked.
+
+A handle bound to a local must also be joined, or passed on, before the local leaves
+scope. Dropping it without `wait()` would leak the thread and the heap storage of its
+result, including any owned values in that result. `_ = t` does not join the thread, so it
+does not release the requirement either; use a discarded spawn expression
+(`spawn work()`) for a thread whose result is not needed.
+
 Struct authors can override inference independently for each property.
 
 | Attribute | Effect |
@@ -669,7 +702,7 @@ struct Config {
 }
 
 fn main() {
-	config := arc.new(Config{ name: 'prod' })
+	config := arc.new[Config](name: 'prod')
 	other := config.clone() // another owner, Config is not cloned
 	println(config.strong_count()) // 2
 	println(arc.ptr_eq(&config, &other)) // true
@@ -688,7 +721,7 @@ struct Config {
 }
 
 fn make_weak() arc.Weak[Config] {
-	config := arc.new(Config{ name: 'prod' })
+	config := arc.new[Config](name: 'prod')
 	// `config`, the last strong owner, drops the value when it leaves scope.
 	return config.downgrade()
 }

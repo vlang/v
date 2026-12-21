@@ -20,7 +20,8 @@ fn test_amd64_bounds_checks() {
 		binary := os.join_path(root, 'bounds')
 		cases := [
 			['a := [10, 20, 30]', 'println(a[idx(5)])', 'array.get: index out of range (i,a.len):5, 3'],
-			['a := [10, 20, 30]!', 'println(a[idx(3)])', 'fixed array index out of range (index: 3, len: 3)'],
+			['a := [10, 20, 30]!', 'println(a[idx(3)])',
+				'fixed array index out of range (index: 3, len: 3)'],
 			["a := 'abc'", 'println(a[idx(3)])', 'string index out of range(idx,s.len):3, 3'],
 		]
 		for i, c in cases {

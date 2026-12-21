@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn fixed_array_write_project(name string, fixture_src string, main_src string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_typedef_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_typedef_${name}_${tempname.unique_token()}')
 	fixture_dir := os.join_path(root, 'fixture')
 	os.mkdir_all(fixture_dir) or { panic(err) }
 	os.write_file(os.join_path(fixture_dir, 'arrays.c.v'), fixture_src) or { panic(err) }
@@ -56,7 +56,7 @@ fn main() {
 }
 
 fn test_fixed_array_typedefs_and_callback_layouts() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_typedef_runtime_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_typedef_runtime_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	header := os.join_path(root, 'callbacks.h')

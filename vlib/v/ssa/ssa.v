@@ -5,6 +5,12 @@ import v.token
 // ValueID aliases value id values used by ssa.
 pub type ValueID = int
 
+// ir_version is the version of the SSA text format described in
+// vlib/v/ssa/ir_spec.md and implemented in vlib/v/ssa/ir_text.v.
+// Bump it on any incompatible format change; module_from_text
+// rejects versions it does not understand.
+pub const ir_version = 1
+
 // TypeID aliases type id values used by ssa.
 pub type TypeID = int
 
@@ -129,19 +135,20 @@ pub enum TypeKind {
 // Type represents type data used by ssa.
 pub struct Type {
 pub:
-	kind        TypeKind
-	width       int
-	is_unsigned bool
-	elem_type   TypeID // For Ptr, Array
-	len         int    // For Array
-	fields      []TypeID
-	field_names []string
-	params      []TypeID
-	ret_type    TypeID
-	is_c_struct bool // True for C interop structs (raw field names, typedef to C struct)
-	is_union    bool // True for union types (all fields overlap at offset 0)
-	is_packed   bool // True when struct fields have byte alignment
-	alignment   int  // Explicit aggregate alignment in bytes; 0 uses the natural alignment
+	kind         TypeKind
+	width        int
+	is_unsigned  bool
+	integer_bits u16    // Precision of a compact integer held in a wider register.
+	elem_type    TypeID // For Ptr, Array
+	len          int    // For Array
+	fields       []TypeID
+	field_names  []string
+	params       []TypeID
+	ret_type     TypeID
+	is_c_struct  bool // True for C interop structs (raw field names, typedef to C struct)
+	is_union     bool // True for union types (all fields overlap at offset 0)
+	is_packed    bool // True when struct fields have byte alignment
+	alignment    int  // Explicit aggregate alignment in bytes; 0 uses the natural alignment
 	// A C struct laid out by the C compiler (cgo-style probe): its size and the
 	// offset of each field, -1 for a field the probe did not find.
 	size          int
@@ -151,8 +158,9 @@ pub:
 // TypeStore represents type store data used by ssa.
 pub struct TypeStore {
 pub mut:
-	types []Type
-	cache map[string]TypeID
+	types                []Type
+	cache                map[string]TypeID
+	has_compact_integers bool
 }
 
 const recursive_type_slot_size = 256
@@ -512,13 +520,30 @@ pub fn (t TargetData) is_linux() bool {
 	}
 }
 
+// is_amd64 reports whether the target architecture is amd64. An empty arch means
+// the compiler host, like an empty os in is_linux.
+pub fn (t TargetData) is_amd64() bool {
+	if t.arch.len > 0 {
+		return t.arch in ['amd64', 'x64']
+	}
+	$if amd64 {
+		return true
+	} $else {
+		return false
+	}
+}
+
 // Module represents module data used by ssa.
 @[heap]
 pub struct Module {
 pub mut:
 	name string
 	// errors contains unsupported source expressions encountered during SSA construction.
-	errors     []string
+	errors []string
+	// fallbacks collects the optimizer passes that declined to optimize
+	// something, for the driver's -stats / -v report. Notes only: passes never
+	// read it back.
+	fallbacks  FallbackLog
 	target     TargetData
 	track_uses bool = true
 	type_store TypeStore
@@ -625,8 +650,11 @@ pub fn (mut m Module) add_value(kind ValueKind, typ TypeID, name string, index i
 	return id
 }
 
-// add_instr updates add instr state for Module.
+// add_instr appends an instruction and records its operands' uses.
 pub fn (mut m Module) add_instr(op OpCode, block BlockID, typ TypeID, operands []ValueID) ValueID {
+	if m.type_store.has_compact_integers && op in [.load, .store] {
+		if result := m.compact_integer_access(op, block, typ, operands) { return result }
+	}
 	instr_idx := m.instrs.len
 	m.instrs << Instruction{
 		op:       op
@@ -1031,7 +1059,8 @@ fn (m &Module) type_size_inner(typ_id TypeID, depth int, mut visiting []bool, mu
 		return typ.size
 	}
 	if typ.width > 0 {
-		size := (typ.width + 7) / 8
+		width := if typ.integer_bits > 0 { int(typ.integer_bits) } else { typ.width }
+		size := (width + 7) / 8
 		cache[typ_id] = size
 		return size
 	}
@@ -1171,6 +1200,9 @@ fn (m &Module) type_align_for_layout_inner(typ_id TypeID, depth int) int {
 		}
 		if size >= 4 {
 			return 4
+		}
+		if size >= 2 {
+			return 2
 		}
 		return 1
 	}

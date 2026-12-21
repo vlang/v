@@ -5,6 +5,7 @@
 module chacha20poly1305
 
 import encoding.hex
+import os
 import rand
 import x.crypto.chacha20
 import x.crypto.poly1305
@@ -57,7 +58,7 @@ fn test_aead_decrypt_vector_test_51() ! {
 	// Received Tag
 	expected_tag := hex.decode('eead9d67890cbb22392336fea1851f38')!
 	// Ciphertext msg is concatenation of ciphertext and tag
-	mut ciphertext_msg := []u8{}
+	mut ciphertext_msg := []u8{cap: ciphertext.len + expected_tag.len}
 	ciphertext_msg << ciphertext
 	ciphertext_msg << expected_tag
 
@@ -236,17 +237,15 @@ fn rfc8439_nonce12() ![]u8 {
 	return hex.decode('000000000102030405060708')!
 }
 
-fn rfc8439_msg() []u8 {
-	// 43 bytes, so a single ChaCha20 block plus a partial one.
-	return 'In the end, we remember only the struggle'.bytes()
-}
+const test_message = 'In the end, we remember only the struggle'.bytes()
+const test_ad = 'some ad'.bytes()
 
 fn test_chacha20poly1305_nonce_size_matches_the_constant() {
 	key := rfc8439_key()!
 
 	// Each accepted nonce size gets its own instance, and its nonce_size()
 	// accessor has to report what the instance was built with.
-	for n in [nonce_size, x_nonce_size, orig_nonce_size] {
+	for n in [nonce_size, x_nonce_size, orig_nonce_size]! {
 		c := new(key, n)!
 		assert c.nonce_size() == n, 'instance built for ${n}-byte nonces'
 		assert c.overhead() == tag_size
@@ -259,7 +258,7 @@ fn test_chacha20poly1305_rejects_unaccepted_nonce_size() {
 
 	// The constructor validates nsize, not the nonce itself: 9 and 16 bytes are
 	// not sizes it accepts.
-	for n in [0, 11, 13, 16, 32] {
+	for n in [0, 11, 13, 16, 32]! {
 		new(key, n) or {
 			assert err.msg() == 'chacha20poly1305: bad nonce size supplied, its should 8, 12 or 24'
 			continue
@@ -269,8 +268,8 @@ fn test_chacha20poly1305_rejects_unaccepted_nonce_size() {
 }
 
 fn test_chacha20poly1305_rejects_wrong_key_size() {
-	for n in [nonce_size, x_nonce_size, orig_nonce_size] {
-		bad := []u8{len: 31}
+	bad := []u8{len: 31}
+	for n in [nonce_size, x_nonce_size, orig_nonce_size]! {
 		new(bad, n) or {
 			assert err.msg() == 'chacha20poly1305: bad key size'
 			continue
@@ -283,10 +282,10 @@ fn test_chacha20poly1305_rejects_wrong_key_size() {
 // nonce size, including the two the existing tests do not use together.
 fn test_chacha20poly1305_ciphertext_length_is_msg_plus_tag() ! {
 	key := rfc8439_key()!
-	msg := rfc8439_msg()
-	ad := 'some ad'.bytes()
+	msg := test_message
+	ad := test_ad
 
-	for n in [nonce_size, x_nonce_size, orig_nonce_size] {
+	for n in [nonce_size, x_nonce_size, orig_nonce_size]! {
 		nonce := []u8{len: n, init: u8(0x42)}
 
 		c := new(key, n)!
@@ -309,11 +308,11 @@ fn test_chacha20poly1305_ciphertext_length_is_msg_plus_tag() ! {
 // instance is rejected rather than silently used.
 fn test_chacha20poly1305_rejects_wrong_nonce_length_for_instance() ! {
 	key := rfc8439_key()!
-	msg := rfc8439_msg()
+	msg := test_message
 	ad := []u8{}
 
 	c := new(key, nonce_size)!
-	for n in [0, 8, 24] {
+	for n in [0, 8, 24]! {
 		c.encrypt(msg, []u8{len: n}, ad) or {
 			assert err.msg() == 'chacha20poly1305: unmatching nonce size', 'nonce length ${n}'
 			continue
@@ -336,15 +335,16 @@ fn test_chacha20poly1305_rejects_wrong_nonce_length_for_instance() ! {
 fn test_chacha20poly1305_rejects_any_flipped_byte() ! {
 	key := rfc8439_key()!
 	nonce := rfc8439_nonce12()!
-	msg := rfc8439_msg()
-	ad := 'some ad'.bytes()
+	msg := test_message
+	ad := test_ad
 	ct := encrypt(msg, key, nonce, ad)!
 
+	mut bad := ct.clone()
 	for i in 0 .. ct.len {
-		mut bad := ct.clone()
 		bad[i] ^= u8(0x01)
 		decrypt(bad, key, nonce, ad) or {
 			assert err.msg() == 'chacha20poly1305: unmatching tag', 'byte ${i}'
+			bad[i] = ct[i]
 			continue
 		}
 		assert false, 'decrypt accepted a flip at byte ${i}'
@@ -556,4 +556,58 @@ fn test_chacha20_core() ! {
 		0x4e3c50a2]!
 	x1 := chacha20_core(u32input)
 	assert x1 == exp_x1
+}
+
+fn test_aead_decrypt_rejects_bad_tag_and_wipes_otkey() ! {
+	key := []u8{len: key_size, init: u8(index + 1)}
+	nonce := []u8{len: nonce_size, init: u8(index + 2)}
+	plaintext := 'sensitive payload'.bytes()
+	ad := 'header'.bytes()
+
+	ct := encrypt(plaintext, key, nonce, ad)!
+	assert decrypt(ct, key, nonce, ad)! == plaintext
+
+	mut tampered := ct.clone()
+	tampered[tampered.len - 1] ^= 0x01
+	if _ := decrypt(tampered, key, nonce, ad) {
+		assert false, 'expected tampered tag to fail decryption'
+	} else {
+		assert err.msg() == 'chacha20poly1305: unmatching tag'
+	}
+
+	// Verify generated C wipes otkey and unauthenticated dst via crypto.subtle.secure_zero.
+	probe_path := os.join_path(os.vtmp_dir(), 'chacha20poly1305_zero_cgen_${os.getpid()}.v')
+	os.write_file(probe_path, 'import x.crypto.chacha20poly1305\nfn main() {\n\tkey := []u8{len: 32}\n\tnonce := []u8{len: 12}\n\tct := chacha20poly1305.encrypt([u8(1)], key, nonce, []) or { panic(err) }\n\t_ := chacha20poly1305.decrypt(ct, key, nonce, []) or { panic(err) }\n}\n')!
+	defer {
+		os.rm(probe_path) or {}
+	}
+	vflags := os.getenv('VFLAGS')
+	os.unsetenv('VFLAGS')
+	defer {
+		if vflags != '' {
+			os.setenv('VFLAGS', vflags, true)
+		}
+	}
+	res := os.exec([@VEXE, '-o', '-', probe_path])
+	assert res.exit_code == 0, res.output
+	sig := 'chacha20poly1305__Chacha20Poly1305__generic_crypt('
+	mut def_idx := -1
+	mut search_from := 0
+	for {
+		found := res.output.index_after(sig, search_from) or { break }
+		line_end := res.output.index_after('\n', found) or { res.output.len }
+		if res.output[found..line_end].ends_with('{') {
+			def_idx = found
+			break
+		}
+		search_from = found + sig.len
+	}
+	assert def_idx >= 0, 'generic_crypt definition missing from generated C'
+	body_end := res.output.index_after('\n}\n', def_idx) or { res.output.len }
+	generic_crypt_c := res.output[def_idx..body_end]
+	assert generic_crypt_c.contains('subtle__secure_zero(&otkey);')
+	assert generic_crypt_c.contains('subtle__secure_zero(&dst);')
+	// The scratch cipher and Poly1305 state must be released on every exit path.
+	assert generic_crypt_c.contains('chacha20__Cipher__free(')
+	assert generic_crypt_c.contains('poly1305__Poly1305__free(')
 }

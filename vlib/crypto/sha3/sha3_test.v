@@ -270,8 +270,13 @@ fn test_200_length_xof() {
 	assert output_256 == test_200_message_shake256
 }
 
+fn fixture_bytes(text string) []u8 {
+	// The hash functions only read these views of string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_api_call() {
-	input := 'abc'.bytes()
+	input := fixture_bytes('abc')
 
 	// Digest generation
 	mut digest_224 := new_digest(rate_224, size_224)!
@@ -369,8 +374,8 @@ fn test_api_call() {
 }
 
 fn test_digest_hashes_a_second_message() {
-	abc := 'abc'.bytes()
-	xyz := 'xyz'.bytes()
+	abc := fixture_bytes('abc')
+	xyz := fixture_bytes('xyz')
 	ab := abc[..2]
 	expected_abc := sum256(abc)
 	// a checksum must leave the digest reusable: the next message hashes
@@ -392,7 +397,7 @@ fn test_digest_hashes_a_second_message() {
 
 fn test_digest_reset_boundaries_and_variants() {
 	input := []u8{len: rate_224 * 3 + 1, init: u8(index)}
-	discard := 'discard'.bytes()
+	discard := fixture_bytes('discard')
 	for size, rate in {
 		size_224: rate_224
 		size_256: rate_256
@@ -419,7 +424,7 @@ fn test_digest_reset_boundaries_and_variants() {
 	}
 	// Extended-output digests preserve their output size and absorption rate on reset.
 	mut xof := new128xof(xof_rate_128 * 2 + 1)!
-	message := 'message'.bytes()
+	message := fixture_bytes('message')
 	xof.write(message)!
 	first := xof.checksum()
 	xof.write(message)!
@@ -508,7 +513,7 @@ fn test_shake256_incremental_read() {
 }
 
 fn test_shake128_large_output() {
-	data := 'large output test'.bytes()
+	data := fixture_bytes('large output test')
 	mut s := new_shake128()
 	s.write(data)
 	// more than one block (168 bytes in shake128)
@@ -612,7 +617,7 @@ fn sequential_bytes(start int, count int) []u8 {
 }
 
 fn test_cshake128_nist_vectors() {
-	customization := 'Email Signature'.bytes()
+	customization := fixture_bytes('Email Signature')
 
 	expected := [u8(0xC1), 0xC3, 0x69, 0x25, 0xB6, 0x40, 0x9A, 0x04, 0xF1, 0xB5, 0x04, 0xFC, 0xBC,
 		0xA9, 0xD8, 0x2B, 0x40, 0x17, 0x27, 0x7C, 0xB5, 0xED, 0x2B, 0x20, 0x65, 0xFC, 0x1D, 0x38,
@@ -626,7 +631,7 @@ fn test_cshake128_nist_vectors() {
 }
 
 fn test_cshake256_nist_vectors() {
-	customization := 'Email Signature'.bytes()
+	customization := fixture_bytes('Email Signature')
 
 	expected := [u8(0xD0), 0x08, 0x82, 0x8E, 0x2B, 0x80, 0xAC, 0x9D, 0x22, 0x18, 0xFF, 0xEE, 0x1D,
 		0x07, 0x0C, 0x48, 0xB8, 0xE4, 0xC8, 0x7B, 0xFF, 0x32, 0xC9, 0x69, 0x9D, 0x5B, 0x68, 0x96,
@@ -652,7 +657,7 @@ fn test_kmac128_nist_vectors() {
 		0x45, 0x6E, 0xE1, 0x4E]
 	assert kmac128(key, data, []u8{}, 32)! == expected
 
-	tagged := 'My Tagged Application'.bytes()
+	tagged := fixture_bytes('My Tagged Application')
 	expected_tagged := [u8(0x3B), 0x1F, 0xBA, 0x96, 0x3C, 0xD8, 0xB0, 0xB5, 0x9E, 0x8C, 0x1A, 0x6D,
 		0x71, 0x88, 0x8B, 0x71, 0x43, 0x65, 0x1A, 0xF8, 0xBA, 0x0A, 0x70, 0x70, 0xC0, 0x97, 0x9E,
 		0x28, 0x11, 0x32, 0x4A, 0xA5]
@@ -667,7 +672,7 @@ fn test_kmac128_nist_vectors() {
 fn test_kmac256_nist_vectors() {
 	key := sequential_bytes(0x40, 32)
 	data := [u8(0x00), 0x01, 0x02, 0x03]
-	tagged := 'My Tagged Application'.bytes()
+	tagged := fixture_bytes('My Tagged Application')
 
 	expected := [u8(0x20), 0xC5, 0x70, 0xC3, 0x13, 0x46, 0xF7, 0x03, 0xC9, 0xAC, 0x36, 0xC6, 0x1C,
 		0x03, 0xCB, 0x64, 0xC3, 0x97, 0x0D, 0x0C, 0xFC, 0x78, 0x7E, 0x9B, 0x79, 0x59, 0x9D, 0x27,
@@ -701,9 +706,9 @@ fn test_cshake_with_empty_name_and_customization_is_shake() {
 }
 
 fn test_output_lengths() {
-	data := 'the quick brown fox'.bytes()
-	customization := 'application'.bytes()
-	key := 'key material'.bytes()
+	data := fixture_bytes('the quick brown fox')
+	customization := fixture_bytes('application')
+	key := fixture_bytes('key material')
 	full128 := cshake128(data, customization, 200)!
 	full256 := cshake256(data, customization, 200)!
 	for output_len in [0, 1, 32, 200] {
@@ -750,7 +755,7 @@ fn test_invalid_output_lengths() {
 
 fn test_cshake_padding_digest() {
 	mut d := new_digest(xof_rate_128, 32, padding: .cshake)!
-	d.write('abc'.bytes())!
+	d.write(fixture_bytes('abc'))!
 	assert d.checksum().len == 32
 
 	if _ := new_digest(rate_512, 32, padding: .cshake) {
@@ -773,7 +778,7 @@ fn test_sp800_185_encodings() {
 	assert right_encode(255) == [u8(0xFF), 0x01]
 	assert right_encode(256) == [u8(0x01), 0x00, 0x02]
 
-	assert encode_string('abc'.bytes()) == [u8(0x01), 0x18, 0x61, 0x62, 0x63]
+	assert encode_string(fixture_bytes('abc')) == [u8(0x01), 0x18, 0x61, 0x62, 0x63]
 	assert bytepad([u8(0x01), 0x02, 0x03], 8) == [u8(0x01), 0x08, 0x01, 0x02, 0x03, 0x00, 0x00,
 		0x00]
 }
@@ -803,4 +808,27 @@ fn test_round_constants() {
 	assert iota_round_constants[21] == 0x8000000000008080
 	assert iota_round_constants[22] == 0x0000000080000001
 	assert iota_round_constants[23] == 0x8000000080008008
+}
+
+fn test_invalid_digest_parameters_report_reason() {
+	if _ := new_digest(rate_256, 7) {
+		assert false, 'invalid hash size must be rejected'
+	} else {
+		assert err.msg() == 'Hash size 7 must be 28, 32, 48, or 64'
+	}
+	if _ := new_digest(rate_256, size_224) {
+		assert false, 'incompatible absorption rate must be rejected'
+	} else {
+		assert err.msg() == 'Absorption rate 136 is not compatible with a hash size of 28'
+	}
+	if _ := new_xof_digest(100, size_256) {
+		assert false, 'invalid XOF rate must be rejected'
+	} else {
+		assert err.msg() == 'Extended output rate 100 must be 168 or 136'
+	}
+	if _ := new_xof_digest(xof_rate_128, 0) {
+		assert false, 'empty XOF output must be rejected'
+	} else {
+		assert err.msg() == 'Extended output size 0 must be > 0'
+	}
 }

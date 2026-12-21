@@ -155,9 +155,9 @@ fn tx_database_worker(mut database DB, result chan string) {
 }
 
 fn tx_wait_for_waiter(mut database DB) {
-	deadline := time.now().add(5 * time.second)
+	watch := time.new_stopwatch()
 	for database.stats().wait_count == 0 {
-		assert time.now() < deadline, 'database worker did not wait for capacity'
+		assert watch.elapsed() < 5 * time.second, 'database worker did not wait for capacity'
 		time.sleep(time.millisecond)
 	}
 }
@@ -256,7 +256,7 @@ fn test_tx_finished_state_is_shared_by_copies_and_releases_once() {
 }
 
 fn test_tx_begin_and_terminal_failures_discard_uncertain_connections() {
-	for command in ['BEGIN', 'COMMIT', 'ROLLBACK'] {
+	for command in ['BEGIN', 'COMMIT', 'ROLLBACK']! {
 		mut state := &TxTestState{}
 		mut database := new_db(TxTestFactory{ state: state }, max_open_conns: 1)
 		if command == 'BEGIN' {
@@ -305,7 +305,7 @@ fn test_tx_native_transaction_hook_and_savepoint_validation() {
 	tx.savepoint('point')!
 	tx.rollback_to('point')!
 	tx.release_savepoint('point')!
-	for name in ['', 'bad name', 'point; COMMIT', '1point', '"point"'] {
+	for name in ['', 'bad name', 'point; COMMIT', '1point', '"point"']! {
 		if _ := tx.savepoint(name) {
 			assert false
 		} else {
@@ -627,8 +627,9 @@ fn test_pool_copied_released_handles_cannot_reach_the_next_checkout() {
 	another_copy.close()!
 	first.close()!
 	assert state.resets == 1
-	assert pool.stats().in_use == 1
-	assert pool.stats().idle == 0
+	stats := pool.stats()
+	assert stats.in_use == 1
+	assert stats.idle == 0
 	assert current.exec_one('id')!.val(0) == '1'
 	current.close()!
 	assert state.resets == 2
@@ -655,9 +656,10 @@ fn test_pool_concurrent_copies_release_the_physical_connection_once() {
 	worker.wait()
 	another_worker.wait()
 	assert state.resets == 1
-	assert pool.stats().open_connections == 1
-	assert pool.stats().idle == 1
-	assert pool.stats().in_use == 0
+	stats := pool.stats()
+	assert stats.open_connections == 1
+	assert stats.idle == 1
+	assert stats.in_use == 0
 	if _ := first.exec('id') {
 		assert false, 'closing a copy did not invalidate the original handle'
 	} else {
@@ -777,9 +779,9 @@ fn pool_waiter(mut pool Pool, result chan string) {
 }
 
 fn wait_for_pool_waiter(mut pool Pool) {
-	deadline := time.now().add(5 * time.second)
+	watch := time.new_stopwatch()
 	for pool.stats().wait_count == 0 {
-		assert time.now() < deadline, 'waiter did not enter pool'
+		assert watch.elapsed() < 5 * time.second, 'waiter did not enter pool'
 		time.sleep(time.millisecond)
 	}
 }
@@ -841,10 +843,13 @@ fn test_pool_waiter_discards_invalid_released_connection() {
 	}
 }
 
-struct NilPoolFactory {}
+// NilPoolFactory hands out its nil driver field, like a broken driver factory would.
+struct NilPoolFactory {
+	driver &Driver = unsafe { nil }
+}
 
 fn (factory NilPoolFactory) connect() !&Driver {
-	return unsafe { nil }
+	return factory.driver
 }
 
 struct GatedPoolFactory {
@@ -902,4 +907,145 @@ fn test_pool_closes_connection_reset_during_shutdown() {
 	worker.wait()
 	assert state.closed == 1
 	assert pool.stats().open_connections == 0
+}
+
+// age_pool_slot backdates one idle connection instead of sleeping in the test.
+fn age_pool_slot(mut pool Pool, index int, age time.Duration) {
+	slot := pool.idle[index]
+	pool.idle[index] = PoolSlot{
+		driver:       slot.driver
+		created_at:   slot.created_at
+		last_used_at: time.now().add(-age)
+		id:           slot.id
+		state:        slot.state
+	}
+}
+
+fn test_pool_idle_time_expires_idle_connection_on_acquire() {
+	state := &TestPoolState{}
+	mut pool := new_pool(TestPoolFactory{state}, max_open_conns: 1, conn_max_idle_time: time.minute)
+	mut first := pool.acquire()!
+	first.close()!
+	assert pool.stats().idle == 1
+	age_pool_slot(mut pool, 0, 2 * time.minute)
+	mut second := pool.acquire()!
+	assert second.exec_one('id')!.val(0) == '2'
+	assert state.closed == 1
+	assert pool.stats().open_connections == 1
+	second.close()!
+	pool.close()
+	assert state.closed == 2
+}
+
+fn test_pool_idle_time_reuses_connection_within_limit() {
+	state := &TestPoolState{}
+	mut pool := new_pool(TestPoolFactory{state}, max_open_conns: 1, conn_max_idle_time: time.hour)
+	mut first := pool.acquire()!
+	first.close()!
+	mut second := pool.acquire()!
+	assert second.exec_one('id')!.val(0) == '1'
+	assert state.closed == 0
+	second.close()!
+	pool.close()
+	assert state.closed == 1
+}
+
+fn test_pool_set_max_idle_time_closes_expired_idle_connections() {
+	state := &TestPoolState{}
+	mut pool := new_pool(TestPoolFactory{state}, max_open_conns: 2)
+	mut first := pool.acquire()!
+	mut second := pool.acquire()!
+	first.close()!
+	second.close()!
+	assert pool.stats().idle == 2
+	age_pool_slot(mut pool, 0, 2 * time.minute)
+	age_pool_slot(mut pool, 1, 2 * time.minute)
+	pool.set_max_idle_time(time.minute)
+	assert pool.stats().idle == 0
+	assert pool.stats().open_connections == 0
+	assert state.closed == 2
+	pool.close()
+}
+
+fn test_db_set_conn_max_idle_time_closes_expired_idle_connection() {
+	state := &TestPoolState{}
+	mut database := new_db(TestPoolFactory{state}, max_open_conns: 1)
+	database.exec('id')!
+	assert database.stats().idle == 1
+	slot := database.pool.idle[0]
+	database.pool.idle[0] = PoolSlot{
+		driver:       slot.driver
+		created_at:   slot.created_at
+		last_used_at: time.now().add(-2 * time.minute)
+		id:           slot.id
+		state:        slot.state
+	}
+	database.set_conn_max_idle_time(time.minute)
+	assert database.stats().idle == 0
+	assert state.closed == 1
+	database.close()!
+}
+
+// age_pool_slot_created backdates one idle connection's creation time.
+fn age_pool_slot_created(mut pool Pool, index int, age time.Duration) {
+	slot := pool.idle[index]
+	pool.idle[index] = PoolSlot{
+		driver:       slot.driver
+		created_at:   time.now().add(-age)
+		last_used_at: slot.last_used_at
+		id:           slot.id
+		state:        slot.state
+	}
+}
+
+fn test_pool_idle_time_expires_connections_below_the_idle_top_under_traffic() {
+	state := &TestPoolState{}
+	mut pool := new_pool(TestPoolFactory{state}, max_open_conns: 2, conn_max_idle_time: time.minute)
+	mut first := pool.acquire()!
+	mut second := pool.acquire()!
+	first.close()!
+	second.close()!
+	assert pool.stats().idle == 2
+	age_pool_slot(mut pool, 0, 10 * time.minute)
+	for _ in 0 .. 100 {
+		mut conn := pool.acquire()!
+		conn.close()!
+	}
+	assert state.closed == 1
+	assert pool.stats().idle == 1
+	assert pool.stats().open_connections == 1
+	pool.close()
+	assert state.closed == 2
+}
+
+fn test_pool_release_closes_expired_idle_connections() {
+	state := &TestPoolState{}
+	mut pool := new_pool(TestPoolFactory{state}, max_open_conns: 2, conn_max_idle_time: time.minute)
+	mut first := pool.acquire()!
+	mut second := pool.acquire()!
+	first.close()!
+	age_pool_slot(mut pool, 0, 10 * time.minute)
+	second.close()!
+	assert state.closed == 1
+	assert pool.stats().idle == 1
+	assert pool.stats().open_connections == 1
+	pool.close()
+	assert state.closed == 2
+}
+
+fn test_pool_set_max_lifetime_closes_expired_idle_connections() {
+	state := &TestPoolState{}
+	mut pool := new_pool(TestPoolFactory{state}, max_open_conns: 2)
+	mut first := pool.acquire()!
+	mut second := pool.acquire()!
+	first.close()!
+	second.close()!
+	assert pool.stats().idle == 2
+	age_pool_slot_created(mut pool, 0, 2 * time.hour)
+	pool.set_max_lifetime(time.hour)
+	assert state.closed == 1
+	assert pool.stats().idle == 1
+	assert pool.stats().open_connections == 1
+	pool.close()
+	assert state.closed == 2
 }

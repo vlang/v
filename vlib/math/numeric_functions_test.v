@@ -107,8 +107,10 @@ fn test_sqrt_rounding_and_finite_extremes() {
 	}
 }
 
+const sqrt_special_bits = [u64(0), sign_mask, uvinf]!
+
 fn test_sqrt_preserves_special_values() {
-	for value in [u64(0), sign_mask, uvinf]! {
+	for value in sqrt_special_bits {
 		assert f64_bits(sqrt(f64_from_bits(value))) == value
 	}
 	assert is_nan(sqrt(-1.0))
@@ -116,10 +118,12 @@ fn test_sqrt_preserves_special_values() {
 	assert is_nan(sqrt(nan()))
 }
 
+const inverse_sqrt_inputs = [f64(1.0), 2.0, 4.0, 0.25, 100.0, 0.5, 3.0, 1024.0, 1e10, 1e-10]!
+
 // q_rsqrt is the Quake fast inverse square root, an approximation with a bounded
 // relative error, so the check is |q_rsqrt(x) - 1/sqrt(x)| / (1/sqrt(x)) being small.
 fn test_q_rsqrt_approximates_the_inverse_square_root() {
-	for x in [f64(1.0), 2.0, 4.0, 0.25, 100.0, 0.5, 3.0, 1024.0, 1e10, 1e-10]! {
+	for x in inverse_sqrt_inputs {
 		got := q_rsqrt(x)
 		want := 1.0 / sqrt(x)
 		relative_error := abs(got - want) / want
@@ -217,19 +221,23 @@ fn test_factorial_gamma_extension() {
 	assert is_nan(factorial(nan()))
 }
 
+const log_gamma_sign_inputs = [f64(0.5), 1.0, 2.0, 5.0, 10.0, 0.25, 3.5, 100.0, 1e-5, 1e-30, -0.5,
+	-1.5, -2.5, -3.5, -100.5]!
+
 // log_gamma is the wrapper around log_gamma_sign that drops the sign, so the first
 // return value must be returned unchanged for every input.
 fn test_log_gamma_drops_the_sign_of_log_gamma_sign() {
-	for x in [f64(0.5), 1.0, 2.0, 5.0, 10.0, 0.25, 3.5, 100.0, 1e-5, 1e-30, -0.5, -1.5, -2.5, -3.5,
-		-100.5]! {
+	for x in log_gamma_sign_inputs {
 		lg, _ := log_gamma_sign(x)
 		assert log_gamma(x) == lg
 	}
 }
 
+const positive_log_gamma_inputs = [f64(0.5), 1.0, 2.0, 5.0, 0.25, 3.5, 1e-5, 1e-30]!
+
 // For positive arguments where Gamma(x) > 0, log(Gamma(x)) is exactly the log-gamma.
 fn test_log_gamma_equals_log_of_gamma() {
-	for x in [f64(0.5), 1.0, 2.0, 5.0, 0.25, 3.5, 1e-5, 1e-30]! {
+	for x in positive_log_gamma_inputs {
 		assert tolerance(log_gamma(x), log(gamma(x)), 1e-15)
 	}
 	assert log_gamma(1.0) == 0.0
@@ -240,9 +248,11 @@ fn test_log_gamma_equals_log_of_gamma() {
 	assert tolerance(log_gamma(0.5), log(sqrt(pi)), 1e-15)
 }
 
+const gamma_recovery_inputs = [f64(0.5), 1.5, 2.5, 5.0, 10.0, 100.0]!
+
 // exp(log_gamma(x)) recovers |Gamma(x)|, and the sign is what log_gamma_sign carries.
 fn test_exp_of_log_gamma_is_the_absolute_gamma() {
-	for x in [f64(0.5), 1.5, 2.5, 5.0, 10.0, 100.0]! {
+	for x in gamma_recovery_inputs {
 		_, sgn := log_gamma_sign(x)
 		recovered := exp(log_gamma(x))
 		assert tolerance(recovered, abs(gamma(x)), 1e-13)
@@ -375,11 +385,14 @@ fn test_is_finite_is_the_negation_of_nan_or_inf() {
 	}
 }
 
+const normalization_min_normal = 2.2250738585072014e-308 // 2**-1022
+const normalization_inputs = [f64(1.0), -1.0, 0.5, -12.75, normalization_min_normal,
+	-normalization_min_normal, max_f64]!
+
 // math.normalize is the copy of math/bits.normalize that lives in the top-level math
 // module; bits.normalize is covered by vlib/math/bits/bits_test.v, this one is not.
 fn test_normalize_keeps_the_value_and_reports_an_exponent() {
-	smallest_normal := 2.2250738585072014e-308 // 2**-1022
-	for x in [f64(1.0), -1.0, 0.5, -12.75, smallest_normal, -smallest_normal, max_f64]! {
+	for x in normalization_inputs {
 		y, exp := normalize(x)
 		assert y == x
 		assert exp == 0
@@ -409,6 +422,9 @@ fn test_normalize_zero_is_outside_the_documented_domain() {
 	assert exp == -52
 }
 
+const finite_f32_bits = [u32(0), 0x80000000, 1, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc00000,
+	0x7f800001]!
+
 // is_finite tests the exponent bits; it must agree with the NaN and infinity
 // predicates for every class of value, including signed zeros, subnormals and
 // NaN payloads, whether the input is f64 or a widened f32.
@@ -421,8 +437,7 @@ fn test_is_finite_agrees_with_nan_and_inf() {
 		f := f64_from_bits(bits_value)
 		assert is_finite(f) == (!is_nan(f) && !is_inf(f, 0)), '${bits_value:016x}'
 	}
-	for bits_value in [u32(0), 0x80000000, 1, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc00000,
-		0x7f800001]! {
+	for bits_value in finite_f32_bits {
 		f := f32_from_bits(bits_value)
 		assert is_finite(f) == (!is_nan(f) && !is_inf(f, 0)), '${bits_value:08x}'
 	}
@@ -455,17 +470,22 @@ fn test_erfc() {
 	assert tolerance(erfc(0.2), 0.7772974103342554, 1e-9)
 }
 
+const atan2_negative_denominators = [-2.0, -22.0, -max_f64]!
+const atan2_positive_denominators = [2.0, 22.0, max_f64]!
+
 fn test_atan2_underflowed_quotient_retains_quadrant() {
 	tiny := f64_from_bits(1)
-	for x in [-2.0, -22.0, -max_f64]! {
+	for x in atan2_negative_denominators {
 		assert atan2(tiny, x) == pi
 		assert atan2(-tiny, x) == -pi
 	}
-	for x in [2.0, 22.0, max_f64]! {
-		assert atan2(tiny, x) == 0
-		assert !signbit(atan2(tiny, x))
-		assert atan2(-tiny, x) == 0
-		assert signbit(atan2(-tiny, x))
+	for x in atan2_positive_denominators {
+		positive := atan2(tiny, x)
+		assert positive == 0
+		assert !signbit(positive)
+		negative := atan2(-tiny, x)
+		assert negative == 0
+		assert signbit(negative)
 	}
 }
 
@@ -660,6 +680,11 @@ fn test_fma_and_floor_mod() {
 	assert floor_mod(1.0, 0.0) != floor_mod(1.0, 0.0)
 }
 
+const floor_div_dividends = [-10.0, -5.5, -1.0, 0.0, 1.0, 5.5, 10.0]!
+const floor_div_divisors = [-7.0, -3.0, -1.5, 1.5, 3.0, 7.0]!
+const floor_div_rounding_dividends = [-10.0, -1.0, 1.0, 10.0]!
+const floor_div_rounding_divisors = [0.3, pi, e]!
+
 fn test_floor_div() {
 	// Floored quotient, the counterpart of floor_mod (issue #31082).
 	assert floor_div(-10.0, 7.0) == -2.0
@@ -671,8 +696,8 @@ fn test_floor_div() {
 	assert floor_div(5.5, 2.0) == 2.0
 	assert floor_div(-5.5, 2.0) == -3.0
 	// Quotient/remainder invariant: q * y + r == x.
-	for x in [-10.0, -5.5, -1.0, 0.0, 1.0, 5.5, 10.0]! {
-		for y in [-7.0, -3.0, -1.5, 1.5, 3.0, 7.0]! {
+	for x in floor_div_dividends {
+		for y in floor_div_divisors {
 			q := floor_div(x, y)
 			r := floor_mod(x, y)
 			assert q * y + r == x
@@ -718,8 +743,8 @@ fn test_floor_div() {
 	assert floor_div(-10.0, e) == -4.0 // -3.68 floored toward -inf
 	assert approx(floor_mod(-10.0, e), 4.0 * e - 10.0)
 	// The invariant still holds for these divisors, allowing for f64 rounding.
-	for x in [-10.0, -1.0, 1.0, 10.0]! {
-		for y in [y3, pi, e]! {
+	for x in floor_div_rounding_dividends {
+		for y in floor_div_rounding_divisors {
 			q := floor_div(x, y)
 			r := floor_mod(x, y)
 			assert approx(q * y + r, x)
@@ -838,9 +863,32 @@ fn test_expm1_signed_zero() {
 	assert is_nan(expm1(nan()))
 }
 
+fn test_log1p_signed_zero_and_tiny() {
+	for value in [f64(0), f64_from_bits(u64(0x8000000000000000))]! {
+		got := log1p(value)
+		assert got == 0.0
+		assert f64_bits(got) == f64_bits(value)
+	}
+	for value in [1e-20, -1e-20, 1e-300, -1e-300, f64_from_bits(u64(1)),
+		f64_from_bits(u64(0x8000000000000001))]! {
+		assert f64_bits(log1p(value)) == f64_bits(value)
+	}
+}
+
+fn test_exp2_subnormal_underflow_boundary() {
+	min_subnormal := f64_from_bits(u64(1))
+	for x in [-1074.0, -1074.4, -1074.5, -1074.6, -1074.9]! {
+		assert exp2(x) == min_subnormal
+	}
+	assert exp2(-1075.0) == 0.0
+	assert exp2(-1075.5) == 0.0
+}
+
+const floorf_inputs = [f32(0.0), 1.5, -1.5, 3.0, -3.0, 0.25, 100.75, -100.75, 1e10, -1e10]!
+
 // Check the f32 variants against f64 references at representative inputs.
 fn test_floorf_matches_floor() {
-	for x in [f32(0.0), 1.5, -1.5, 3.0, -3.0, 0.25, 100.75, -100.75, 1e10, -1e10]! {
+	for x in floorf_inputs {
 		assert floorf(x) == f32(floor(f64(x)))
 	}
 	assert floorf(1.5) == f32(1.0)
@@ -848,25 +896,46 @@ fn test_floorf_matches_floor() {
 	assert floorf(3.0) == f32(3.0)
 }
 
+fn test_floorf_special_cases() {
+	assert floorf(f32(inf(1))) == f32(inf(1))
+	assert floorf(f32(-inf(1))) == f32(-inf(1))
+	assert is_nan(f64(floorf(f32(nan()))))
+	assert f32_bits(floorf(f32(0.0))) == f32_bits(f32(0.0))
+	assert f32_bits(floorf(f32(-0.0))) == f32_bits(f32(-0.0))
+	assert floorf(f32(0.5)) == f32(0.0)
+	assert floorf(f32(-0.5)) == f32(-1.0)
+	// above 2^23 every f32 is already integral
+	assert floorf(f32(1e30)) == f32(1e30)
+	assert floorf(f32(-1e30)) == f32(-1e30)
+}
+
+const sqrtf_inputs = [f32(1.0), 9.0, 0.25, 100.0, 12345.0]!
+
 fn test_sqrtf_matches_sqrt() {
 	assert sqrtf(4.0) == f32(2.0)
 	assert sqrtf(2.0) == f32(sqrt(2.0))
 	assert sqrtf(0.0) == f32(0.0)
-	for x in [f32(1.0), 9.0, 0.25, 100.0, 12345.0]! {
+	for x in sqrtf_inputs {
 		assert sqrtf(x) == f32(sqrt(f64(x)))
 	}
 }
+
+const powf_bases = [f32(2.0), 3.5, 10.0, 0.5]!
+const powf_exponents = [f32(0.0), 1.0, 2.0, 3.0, -2.0, 0.5]!
 
 fn test_powf_matches_pow() {
 	assert powf(2.0, 10.0) == f32(1024.0)
 	assert powf(2.0, 0.5) == f32(sqrt(2.0))
 	assert powf(2.0, -1.0) == f32(0.5)
-	for a in [f32(2.0), 3.5, 10.0, 0.5]! {
-		for b in [f32(0.0), 1.0, 2.0, 3.0, -2.0, 0.5]! {
+	for a in powf_bases {
+		for b in powf_exponents {
 			assert powf(a, b) == f32(pow(f64(a), f64(b)))
 		}
 	}
 }
+
+const positive_pow10_exponents = [33, 63, 64, 65, 100, 200, 300, 308]!
+const negative_pow10_exponents = [-1, -20, -32, -33, -100, -300, -323]!
 
 // pow10 is a table lookup, so it must be exact for the whole documented range and
 // saturate outside it.
@@ -880,12 +949,12 @@ fn test_pow10_is_exact_over_the_documented_range() {
 	// The tables split the exponent into a high 32-power part and a low 32-entry part.
 	assert pow10(31) == 1e31
 	assert pow10(32) == 1e32
-	for n in [33, 63, 64, 65, 100, 200, 300, 308]! {
+	for n in positive_pow10_exponents {
 		// The two table factors are multiplied, which is a rounding step on its own, so
 		// above 32 the result can be one ulp away from pow(10.0, n).
 		assert tolerance(pow10(n), pow(10.0, f64(n)), 1e-15)
 	}
-	for n in [-1, -20, -32, -33, -100, -300, -323]! {
+	for n in negative_pow10_exponents {
 		// The negative table divides rather than multiplies, which can also be a ulp off.
 		assert tolerance(pow10(n), pow(10.0, f64(n)), 1e-15)
 	}
@@ -901,10 +970,12 @@ fn f32_within_one_ulp(actual f32, expected f32) bool {
 		&& actual <= nextafter32(expected, f32(inf(1)))
 }
 
+const trig_f32_angles = [f32(0.0), 0.5, 1.0, 2.0, 3.0, 100.0, 0.25, -1.0]!
+
 // The C overrides use independent f32 libm routines. Their results can differ from
 // the cast f64 reference by one representable f32 step, as with OpenBSD's sinf(1).
 fn test_sinf_cosf_and_tanf_match_their_f64_versions() {
-	for x in [f32(0.0), 0.5, 1.0, 2.0, 3.0, 100.0, 0.25, -1.0]! {
+	for x in trig_f32_angles {
 		assert f32_within_one_ulp(sinf(x), f32(sin(f64(x))))
 		assert f32_within_one_ulp(cosf(x), f32(cos(f64(x))))
 		assert f32_within_one_ulp(tanf(x), f32(tan(f64(x))))
@@ -917,10 +988,12 @@ fn test_sinf_cosf_and_tanf_match_their_f64_versions() {
 	assert tanf(0.0) == f32(0.0)
 }
 
+const approximation_angles = [f64(0.0), 0.25, 0.5, 0.75, 1.0, 1.25, 1.5707963267948966]!
+
 // The lolremez approximations are documented as approximations, so the check is a loose
 // absolute tolerance rather than an exact match.
 fn test_aprox_sin_and_cos_track_sin_and_cos_near_zero() {
-	for a in [f64(0.0), 0.25, 0.5, 0.75, 1.0, 1.25, 1.5707963267948966]! {
+	for a in approximation_angles {
 		assert abs(aprox_sin(a) - sin(a)) < 1e-3
 		// cos near pi/2 is near zero, so the absolute difference is the meaningful check.
 		assert abs(aprox_cos(a) - cos(a)) < 1e-3
@@ -948,6 +1021,8 @@ fn test_aprox_sin_and_cos_are_only_fitted_away_from_zero() {
 	assert abs(aprox_cos(-1.0) - cos(-1.0)) < 0.1
 }
 
+const radian_inputs = [f64(0.5), 1.0, 3.0, -2.0, 100.0]!
+
 // degrees converts radians to degrees, and is exactly the inverse of radians.
 fn test_degrees_converts_radians() {
 	assert degrees(0.0) == 0.0
@@ -955,11 +1030,12 @@ fn test_degrees_converts_radians() {
 	assert degrees(pi / 2.0) == 90.0
 	assert degrees(pi / 4.0) == 45.0
 	assert degrees(-pi) == -180.0
-	for a in [f64(0.5), 1.0, 3.0, -2.0, 100.0]! {
-		assert degrees(a) == a * 180.0 / pi
+	for a in radian_inputs {
+		deg := degrees(a)
+		assert deg == a * 180.0 / pi
 		// The two constants 180/pi and pi/180 are not exact reciprocals, so the round
 		// trip is close rather than exact.
-		assert close(radians(degrees(a)), a)
+		assert close(radians(deg), a)
 		assert close(degrees(radians(a)), a)
 	}
 }
@@ -1076,9 +1152,12 @@ fn test_fmod_follows_the_sign_of_the_dividend() {
 	assert fmod(-7.5, -2.5) == -0.0
 }
 
+const fmod_dividends = [f64(5.0), -5.0, 7.5, -7.5, 100.25, -100.25, 0.5, -0.5, 1e10]!
+const fmod_divisors = [f64(1.0), 2.0, 3.5, -2.5, 10.0]!
+
 fn test_fmod_result_is_smaller_in_magnitude_than_the_divisor() {
-	for x in [f64(5.0), -5.0, 7.5, -7.5, 100.25, -100.25, 0.5, -0.5, 1e10]! {
-		for y in [f64(1.0), 2.0, 3.5, -2.5, 10.0]! {
+	for x in fmod_dividends {
+		for y in fmod_divisors {
 			r := fmod(x, y)
 			assert abs(r) < abs(y)
 			// sign(fmod) is the sign of x only when x is not a multiple of y.
@@ -1168,9 +1247,11 @@ fn test_modf_parts_share_the_sign_of_the_input() {
 	assert !signbit(pi)
 }
 
+const modf_reconstruction_inputs = [f64(0.0), 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 123.456, -123.456,
+	1e10, -1e10, 0.1, -0.1, 3.141592653589793]!
+
 fn test_modf_integer_plus_fraction_reconstructs_the_input() {
-	for x in [f64(0.0), 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 123.456, -123.456, 1e10, -1e10, 0.1, -0.1,
-		3.141592653589793]! {
+	for x in modf_reconstruction_inputs {
 		i, f := modf(x)
 		assert i == trunc(x)
 		assert i + f == x
@@ -1209,6 +1290,8 @@ fn test_modf_special_cases() {
 	assert signbit(tiny_f)
 }
 
+const modf_large_integers = [f64(1.0e16), 1.0e17, 1.0e100, max_f64, -1.0e17]!
+
 // Every value at or above 2**52 is already an integer, so the fraction must be zero and
 // the returned integer part must be the input itself.
 fn test_modf_large_values_are_already_integers() {
@@ -1223,7 +1306,7 @@ fn test_modf_large_values_are_already_integers() {
 	assert pi == maxpowtwo - 1.0
 	assert pf == 0.0
 	// Above the threshold the input is passed through untouched.
-	for x in [f64(1.0e16), 1.0e17, 1.0e100, max_f64, -1.0e17]! {
+	for x in modf_large_integers {
 		i, f := modf(x)
 		assert i == x
 		assert f == 0.0
@@ -1245,15 +1328,18 @@ fn test_modf_boundary_at_maxpowtwo() {
 	assert bf == 0.0
 }
 
+const modf_signed_integers = [0.0, -0.0, 2.0, -2.0]!
+const modf_signed_fractions = [0.25, -0.25]!
+
 fn test_modf_preserves_zero_signs() {
-	for value in [0.0, -0.0, 2.0, -2.0]! {
+	for value in modf_signed_integers {
 		integer, fraction := modf(value)
 		assert integer == value
 		assert fraction == 0.0
 		assert signbit(integer) == signbit(value)
 		assert signbit(fraction) == signbit(value)
 	}
-	for value in [0.25, -0.25]! {
+	for value in modf_signed_fractions {
 		integer, fraction := modf(value)
 		assert integer == 0.0
 		assert fraction == value
@@ -1292,10 +1378,12 @@ fn test_nextafter_steps_one_ulp_downwards() {
 	assert 0.5 - nextafter(0.5, 0.0) == pow(2.0, -54.0)
 }
 
+const nextafter_inputs = [f64(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0, 1e-300]!
+
 // A step towards y and a step straight back must be exact inverses, so a round trip
 // through the neighbouring value returns the starting value.
 fn test_nextafter_round_trips() {
-	for x in [f64(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0, 1e-300]! {
+	for x in nextafter_inputs {
 		assert nextafter(nextafter(x, inf(1)), x) == x
 		assert nextafter(nextafter(x, inf(-1)), x) == x
 	}
@@ -1393,8 +1481,10 @@ fn test_nextafter32_leaves_zero_into_the_subnormals() {
 	assert !signbit(f64(back))
 }
 
+const nextafter32_inputs = [f32(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0]!
+
 fn test_nextafter32_round_trips() {
-	for x in [f32(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0]! {
+	for x in nextafter32_inputs {
 		assert nextafter32(nextafter32(x, f32(inf(1))), x) == x
 		assert nextafter32(nextafter32(x, f32(inf(-1))), x) == x
 	}
@@ -1410,15 +1500,23 @@ fn test_nextafter_and_nextafter32_agree() {
 	assert u32(f32_bits(nextafter32(f32(0.0), f32(1.0)))) == u32(1)
 }
 
+const ldexp_comparison_exponents = [-1074, -1000, -1022, -1023, -100, -52, -1, 0, 1, 52, 100, 1000,
+	1022, 1023]!
+const ldexp_comparison_values = [f64(1.0), -1.0, 1.5, -2.75, 0.5, 3.0]!
+
 // scalbn(x, n) is x * 2**n, and ldexp is documented as exactly that, so the two must
 // agree bit for bit for every exponent in the normal range.
 fn test_scalbn_matches_ldexp() {
-	for n in [-1074, -1000, -1022, -1023, -100, -52, -1, 0, 1, 52, 100, 1000, 1022, 1023]! {
-		for x in [f64(1.0), -1.0, 1.5, -2.75, 0.5, 3.0]! {
+	for n in ldexp_comparison_exponents {
+		for x in ldexp_comparison_values {
 			assert scalbn(x, n) == ldexp(x, n)
 		}
 	}
 }
+
+const scalbn_round_trip_exponents = [-60, -20, -1, 0, 1, 20, 60]!
+const scalbn_product_exponents = [-40, -3, 0, 5, 40]!
+const scalbn_product_values = [f64(1.25), 3.5, -7.75, 0.1]!
 
 // Powers of two must be exact: 1.0 scaled by n is exactly 2**n, and scaling by n and
 // then by -n returns the original value.
@@ -1429,7 +1527,7 @@ fn test_scalbn_scales_by_exact_powers_of_two() {
 	assert scalbn(1.0, -10) == 0.0009765625
 	assert scalbn(1.0, 52) == 4.503599627370496e+15
 	assert scalbn(1.0, -52) == pow(2.0, -52.0)
-	for n in [-60, -20, -1, 0, 1, 20, 60]! {
+	for n in scalbn_round_trip_exponents {
 		assert scalbn(1.0, n) == pow(2.0, f64(n))
 		assert scalbn(scalbn(1.0, n), -n) == 1.0
 	}
@@ -1438,9 +1536,10 @@ fn test_scalbn_scales_by_exact_powers_of_two() {
 	assert scalbn(-2.5, -4) == -0.15625
 	assert scalbn(-1.0, 3) == -8.0
 	assert scalbn(3.0, -1) == 1.5
-	for n in [-40, -3, 0, 5, 40]! {
-		for x in [f64(1.25), 3.5, -7.75, 0.1]! {
-			assert scalbn(x, n) == x * pow(2.0, f64(n))
+	for n in scalbn_product_exponents {
+		factor := pow(2.0, f64(n))
+		for x in scalbn_product_values {
+			assert scalbn(x, n) == x * factor
 		}
 	}
 }
@@ -1485,10 +1584,12 @@ fn test_scalbn_zero_and_infinity_pass_through() {
 	assert is_nan(scalbn(nan(), 5))
 }
 
+const scalbn_roundtrip_inputs = [f64(1.0), -1.0, 0.5, 1.5, -12.75, 1024.0, 1e-300, 1e300, max_f64]!
+
 // frexp and scalbn are inverse operations: f == frac * 2**exp, so scalbn of the
 // decomposition must rebuild f exactly for normals and subnormals alike.
 fn test_scalbn_inverts_frexp() {
-	for x in [f64(1.0), -1.0, 0.5, 1.5, -12.75, 1024.0, 1e-300, 1e300, max_f64]! {
+	for x in scalbn_roundtrip_inputs {
 		frac, exp := frexp(x)
 		assert abs(frac) >= 0.5
 		assert abs(frac) < 1.0

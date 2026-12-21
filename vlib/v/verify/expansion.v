@@ -23,6 +23,46 @@ mut:
 // so the expansion covers every execution. This is a bounded termination
 // argument, not induction; loops needing more iterations require invariants.
 fn (mut g Generator) expanded_loop(node &flat.Node, condition_id flat.NodeId, body []flat.NodeId, mut state State) ! {
+	g.expanded_loop_with_post(node, condition_id, flat.empty_node, body, mut state)!
+}
+
+// c_style_loop translates `for init; condition; post { body }` and `for { body }`:
+// `init` runs once in the loop's scope, a missing condition is `true`, and
+// `post` runs after the body and after every `continue`.
+fn (mut g Generator) c_style_loop(node &flat.Node, parts []flat.NodeId, mut state State) ! {
+	for clause in parts[3..] {
+		statement := g.a.node(clause)
+		if statement.kind == .assert_stmt && statement.children_count == 2
+			&& g.a.child_node(statement, 1).value == 'invariant' {
+			return g.failure(node, 'invariants of C-style loops are unsupported')
+		}
+	}
+	// A loop without a condition must leave through `break` or `return`.
+	if g.a.node(parts[1]).kind == .empty && !parts[3..].any(g.can_leave_loop(it, 0)) {
+		return g.failure(node, 'unsupported loop, expected a condition and a leading invariant')
+	}
+	outer_names := state.bindings.keys()
+	if g.a.node(parts[0]).kind != .empty { g.statement(parts[0], mut state)! }
+	g.expanded_loop_with_post(node, parts[1], parts[2], parts[3..], mut state)!
+	// The loop variable of `init` is local to the loop.
+	for name in state.bindings.keys() {
+		if name !in outer_names { state.bindings.delete(name) }
+	}
+}
+
+fn (mut g Generator) loop_guard(node &flat.Node, condition_id flat.NodeId, mut state State) !Value {
+	if g.a.node(condition_id).kind == .empty {
+		return Value{
+			typ:  .boolean
+			term: 'true'
+		}
+	}
+	guard := g.expression(condition_id, mut state)!
+	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }
+	return guard
+}
+
+fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.NodeId, post_id flat.NodeId, body []flat.NodeId, mut state State) ! {
 	if g.contains_value_branch(condition_id) {
 		return g.failure(node, 'value branches in loop conditions are unsupported')
 	}
@@ -40,8 +80,7 @@ fn (mut g Generator) expanded_loop(node &flat.Node, condition_id flat.NodeId, bo
 		path:     state.path
 	}
 	for _ in 0 .. steps {
-		guard := g.expression(condition_id, mut current)!
-		if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }
+		guard := g.loop_guard(node, condition_id, mut current)!
 		exits << State{
 			bindings: current.bindings.clone()
 			path:     g.path_and(current.path, negate(guard.term))
@@ -61,6 +100,13 @@ fn (mut g Generator) expanded_loop(node &flat.Node, condition_id flat.NodeId, bo
 		for jumped in frame.continues {
 			next = g.join_states(node, outer_names, jumped, next)!
 		}
+		if post_id != flat.empty_node && g.a.node(post_id).kind != .empty {
+			// Names declared in the body are gone before `post` runs.
+			for name in next.bindings.keys() {
+				if name !in outer_names { next.bindings.delete(name) }
+			}
+			g.statement(post_id, mut next)!
+		}
 		current = State{
 			bindings: map[string]Binding{}
 			path:     next.path
@@ -71,8 +117,7 @@ fn (mut g Generator) expanded_loop(node &flat.Node, condition_id flat.NodeId, bo
 			}
 		}
 	}
-	guard := g.expression(condition_id, mut current)!
-	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }
+	guard := g.loop_guard(node, condition_id, mut current)!
 	g.obligation(node, 'loop exits within ${steps} iterations: ${g.source_text(g.a.node(condition_id))}',
 		negate(guard.term), current.path)
 	// The goal above excludes further iterations on this path.
@@ -132,6 +177,9 @@ fn (mut g Generator) loop_jump(node &flat.Node, mut state State) ! {
 // its overflow obligation.
 fn (mut g Generator) increment(node &flat.Node, mut state State) ! {
 	target := g.a.child_node(node, 0)
+	if node.children_count == 1 && target.kind == .selector {
+		return g.increment_field(node, target, mut state)
+	}
 	if node.children_count != 1 || target.kind != .ident {
 		return g.failure(node, 'increment requires a local variable')
 	}
@@ -151,4 +199,15 @@ fn (mut g Generator) increment(node &flat.Node, mut state State) ! {
 		value:  g.stored_value(Value{ ...result, typ: previous.value.typ })
 		is_mut: true
 	}
+}
+
+// can_leave_loop reports whether a statement can end the loop it is in: a
+// `break` of that loop, not of a nested one, or a `return`.
+fn (g &Generator) can_leave_loop(id flat.NodeId, depth int) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind == .return_stmt { return true }
+	if node.kind == .break_stmt && depth == 0 && node.value == '' { return true }
+	nested := if node.kind in [.for_stmt, .for_in_stmt] { depth + 1 } else { depth }
+	return g.a.children_of(node).any(g.can_leave_loop(it, nested))
 }

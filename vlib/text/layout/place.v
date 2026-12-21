@@ -405,6 +405,7 @@ pub fn place_glyphs(placed []shape.Glyph, bidi shape.BidiResult, origin []int) [
 // maps. Every key was checked in range by the caller, so an index here cannot
 // miss or go out of bounds. Merged clusters still hold a list of indices, and
 // a repeated origin is still drawn once, exactly as in the map version.
+@[manualfree]
 fn place_glyphs_dense(placed []shape.Glyph, bidi shape.BidiResult, origin []int, slots int) []shape.Glyph {
 	mut out := []shape.Glyph{cap: placed.len}
 	mut by_cluster := [][]int{len: slots}
@@ -428,6 +429,13 @@ fn place_glyphs_dense(placed []shape.Glyph, bidi shape.BidiResult, origin []int,
 			out << g
 			x += g.advance
 		}
+	}
+	for mut indices in by_cluster {
+		unsafe { indices.free() }
+	}
+	unsafe {
+		by_cluster.free()
+		drawn.free()
 	}
 	return out
 }
@@ -698,6 +706,7 @@ struct MeasuredBox {
 // refuses the pair outright: "cannot use `harfara.Line` as `&&harfara.Line`". A value
 // receiver is what the rest of this file already uses (`fn (mut lx Lexer) next`) and it
 // does propagate the mutation to the caller's `mut` local.
+@[manualfree]
 pub fn measure_line(mut line Line, em_px f64, options &LayoutOptions) {
 	mut natural := f64(0)
 	// One line is measured at one size, and a font's metrics cannot change during
@@ -765,6 +774,13 @@ pub fn measure_line(mut line Line, em_px f64, options &LayoutOptions) {
 		}
 	}
 	line.line_height = if options.line_height > 0.0 { options.line_height } else { natural }
+	unsafe {
+		fonts.free()
+		ascents.free()
+		descents.free()
+		line_heights.free()
+		boxes.free()
+	}
 }
 
 // larger is the larger of two pixel measurements.

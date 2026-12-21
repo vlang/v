@@ -68,6 +68,11 @@ pub fn (tc &TypeChecker) records_scope_drops() bool {
 	return false
 }
 
+// ownership_or_body_scope_slots reports no scope-drop slots when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_or_body_scope_slots(_ flat.NodeId) int {
+	return -1
+}
+
 pub fn (tc &TypeChecker) ownership_drop_entries_at_scope_exit(_ string, _ string, _ int) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
@@ -102,8 +107,8 @@ pub fn (tc &TypeChecker) ownership_type_requires_drop(_ Type) bool {
 	return false
 }
 
-// ownership_ierror_string_fields returns no field clones without ownership checking.
-pub fn (tc &TypeChecker) ownership_ierror_string_fields(_ Type) ?[]string {
+// ownership_ierror_clone_fields returns no field clones without ownership checking.
+pub fn (tc &TypeChecker) ownership_ierror_clone_fields(_ Type) ?[]string {
 	return none
 }
 
@@ -144,6 +149,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(_ string) bool {
 
 // ownership_fn_returns_fresh_string reports no fresh string returns without ownership checking.
 pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
+	return false
+}
+
+// ownership_unwrapped_fresh_string requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(_ flat.NodeId) bool {
 	return false
 }
 
@@ -248,6 +258,11 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(_ flat.NodeId, _ bool) boo
 	return false
 }
 
+// ownership_append_moved_source requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_append_moved_source(_ flat.NodeId) ?string {
+	return none
+}
+
 // ownership_parameter_borrows_temporary requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(_ string, _ int, _ Type, _ flat.NodeId) bool {
 	return false
@@ -261,6 +276,16 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(_ flat.NodeId, _ O
 // ownership_fresh_argument requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_fresh_argument(_ flat.NodeId, _ OwnershipTemporaryCallSpec) bool {
 	return false
+}
+
+// ownership_struct_literal_fresh_fields requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(_ flat.NodeId) []string {
+	return []string{}
+}
+
+// ownership_struct_literal_shallow_fields requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_struct_literal_shallow_fields(_ flat.NodeId) []string {
+	return []string{}
 }
 
 // ownership_independent_literal requires ownership analysis.
@@ -295,5 +320,10 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(_ flat.NodeId, _
 
 // ownership_independent_call_result requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_independent_call_result(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_expr_is_owned_string_range requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_expr_is_owned_string_range(_ flat.NodeId) bool {
 	return false
 }

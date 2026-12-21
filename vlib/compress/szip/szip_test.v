@@ -141,6 +141,26 @@ fn test_zip_folder_omit_empty_directories() {
 	check_zip_folder(true)!
 }
 
+fn test_zip_folder_omit_empty_keeps_nonempty_directories() ! {
+	source := os.join_path(zip_root, 'omit mixed')
+	os.mkdir_all(os.join_path(source, 'nonempty'))!
+	os.mkdir_all(os.join_path(source, 'empty'))!
+	os.write_file(os.join_path(source, 'nonempty', 'a.txt'), 'a')!
+	archive := os.join_path(zip_root, 'omit mixed.zip')
+	szip.zip_folder(source, archive, omit_empty_folders: true)!
+	mut z := szip.open(archive, .no_compression, .read_only)!
+	defer { z.close() }
+	mut names := []string{}
+	for i in 0 .. z.total()! {
+		z.open_entry_by_index(i)!
+		names << z.name()
+		z.close_entry()
+	}
+	assert 'nonempty/' in names
+	assert 'nonempty/a.txt' in names
+	assert 'empty/' !in names
+}
+
 fn test_zip_folder_empty_file() {
 	dir := os.join_path(zip_root, 'empty file')
 	archive := os.join_path(zip_root, 'empty.zip')

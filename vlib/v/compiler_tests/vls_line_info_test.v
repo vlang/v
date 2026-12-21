@@ -8,8 +8,8 @@ import time
 import x.json2
 import v.compiler_tests.method_form
 
-const line_info_v3_bin = @VEXE
-const work_dir = os.join_path(os.vtmp_dir(), 'v3_line_info_test_${os.getpid()}')
+const line_info_v_bin = @VEXE
+const work_dir = os.join_path(os.vtmp_dir(), 'v_line_info_test_${os.getpid()}')
 
 const program = "module main
 
@@ -553,7 +553,7 @@ fn ask_at_only(dir string, spec string) string {
 }
 
 fn run_line_info_compiler(args []string, dir string) os.Result {
-	return cmdexec.run_in_merged_with_env(line_info_v3_bin, args, dir, {
+	return cmdexec.run_in_merged_with_env(line_info_v_bin, args, dir, {
 		'VFLAGS': ''
 	})
 }
@@ -1066,7 +1066,7 @@ fn test_the_diagnostics_server_answers_queries_between_checks() {
 	$if !linux && !macos {
 		return
 	}
-	mut p := os.new_process(line_info_v3_bin)
+	mut p := os.new_process(line_info_v_bin)
 	p.set_args(['-no-memory-limit', '-w', '-check', '-nocolor', '.'])
 	p.set_work_folder(work_dir)
 	mut env := os.environ()
@@ -1106,7 +1106,7 @@ fn start_server(dir string, vars map[string]string) &os.Process {
 
 // start_server_with is start_server with the options `options` besides.
 fn start_server_with(dir string, options []string, vars map[string]string) &os.Process {
-	mut p := os.new_process(line_info_v3_bin)
+	mut p := os.new_process(line_info_v_bin)
 	mut args := ['-no-memory-limit', '-w', '-check', '-nocolor']
 	args << options
 	args << '.'
@@ -2011,7 +2011,7 @@ fn check_as_prepared_server(dir string, change fn (string)) (string, string) {
 
 // one_shot_check checks `dir` as a one-shot check of the same command line.
 fn one_shot_check(dir string) string {
-	res := cmdexec.run_in_merged_with_env(line_info_v3_bin, ['-no-memory-limit', '-w', '-check',
+	res := cmdexec.run_in_merged_with_env(line_info_v_bin, ['-no-memory-limit', '-w', '-check',
 		'-nocolor', '.'], dir, {
 		'VFLAGS':                      ''
 		'V_CHECK_SELECTED_FILES_ONLY': '1'

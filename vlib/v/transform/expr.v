@@ -234,7 +234,13 @@ fn (mut t Transformer) transform_infix_array_ops(_id NodeId, node Node) ?NodeId 
 	}
 	lhs_is_array_ptr := t.equality_type_is_array_pointer(effective_lhs_raw_type)
 	rhs_is_array_ptr := t.equality_type_is_array_pointer(effective_rhs_raw_type)
-	if lhs_is_array_ptr && rhs_is_array_ptr { return none }
+	// A mutable array parameter can carry an ABI pointer even though its
+	// checked type is the array value. Only source pointers compare addresses.
+	if lhs_is_array_ptr && rhs_is_array_ptr
+		&& !is_array_type(t.normalize_type_alias(checker_lhs_type))
+		&& !is_array_type(t.normalize_type_alias(checker_rhs_type)) {
+		return none
+	}
 	if _ := t.operator_alias_type_for_operand(lhs_id, node.op) { return none }
 	mut lhs_type := t.membership_container_type(effective_lhs_raw_type)
 	mut rhs_type := t.membership_container_type(effective_rhs_raw_type)
@@ -346,12 +352,12 @@ fn (mut t Transformer) transform_infix_array_ops(_id NodeId, node Node) ?NodeId 
 	eq_call := if t.array_elem_needs_element_eq(elem_type) {
 		t.make_array_elementwise_eq_call(new_lhs, new_rhs, elem_type, lhs_type, rhs_type, node)
 	} else if is_array_type(elem_type) {
-		t.make_call_typed('__v3_array_eq_array', [new_lhs, new_rhs,
+		t.make_call_typed('__v_array_eq_array', [new_lhs, new_rhs,
 			t.make_int_literal(array_nested_eq_depth(lhs_type))], flat.source_type_bool)
 	} else if elem_type == flat.source_type_string {
-		t.make_call_typed('__v3_array_eq_string', [new_lhs, new_rhs], flat.source_type_bool)
+		t.make_call_typed('__v_array_eq_string', [new_lhs, new_rhs], flat.source_type_bool)
 	} else {
-		t.make_call_typed('__v3_array_eq_raw', [new_lhs, new_rhs, t.make_sizeof_type(elem_type)], flat.source_type_bool)
+		t.make_call_typed('__v_array_eq_raw', [new_lhs, new_rhs, t.make_sizeof_type(elem_type)], flat.source_type_bool)
 	}
 	if node.op == .ne { return t.make_prefix(.not, eq_call) }
 	return eq_call
@@ -916,10 +922,31 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 				t.pending_stmts << t.make_decl_assign_typed(lhs_tmp, lhs, lhs_type)
 				lhs = t.make_ident(lhs_tmp)
 			}
-			rhs := if ordered {
+			mut rhs := if ordered {
 				t.stable_expr_for_reuse(rhs_id)
 			} else {
 				t.transform_expr(t.a.children[node.children_start + 1])
+			}
+			// A by-value operator parameter is owned and dropped by the callee.
+			// When the operand reads storage that stays alive, give the callee an
+			// independent clone (the checker recorded the decision) instead of a
+			// shallow copy that would be freed twice.
+			params := t.call_param_types(call_info.name)
+			if params.len > 0 {
+				op_lhs_param := if call_info.reverse && params.len > 1 {
+					t.semantic_type_name(params[1])
+				} else {
+					t.semantic_type_name(params[0])
+				}
+				op_rhs_param := if call_info.reverse {
+					t.semantic_type_name(params[0])
+				} else if params.len > 1 {
+					t.semantic_type_name(params[1])
+				} else {
+					u32(0)
+				}
+				lhs = t.clone_borrowed_projection(lhs_id, lhs, op_lhs_param)
+				rhs = t.clone_borrowed_projection(rhs_id, rhs, op_rhs_param)
 			}
 			mut call_lhs := lhs
 			mut call_rhs := rhs
@@ -1170,7 +1197,9 @@ fn (mut t Transformer) transform_struct_pointer_eq(node Node, lhs_id NodeId, rhs
 	t.reuse_deref_operands = old_reuse_deref_operands
 	mut body_stmts := t.take_pending_since(pending_start)
 	body_stmts << t.make_named_assign(result_name, value_eq)
-	t.pending_stmts << t.make_if(compare_values, t.make_block(body_stmts), t.make_empty())
+	// The comparison block is synthetic: the checker never recorded a scope for
+	// it, so cgen must not consume a scope-drop slot here.
+	t.pending_stmts << t.make_if(compare_values, t.make_block_skip_scope_drops(body_stmts), t.make_empty())
 	result := t.make_ident(result_name)
 	t.annotate(result, flat.source_type_bool)
 	if node.op == .ne {
@@ -2490,7 +2519,7 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 		} else {
 			elem_type := t.array_literal_membership_elem_type(lhs_id, rhs_id, rhs)
 
-			new_lhs := t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem_type), elem_type, 'in_lhs')
+			new_lhs := t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem_type), elem_type, in_lhs_temp_prefix)
 			mut or_chain := flat.empty_node
 			for i in 0 .. rhs.children_count {
 				elem_id := t.a.children[rhs.children_start + i]
@@ -2516,7 +2545,7 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 			} else if lowered := t.lower_array_search(rhs_id, lhs_id, rhs_type, 'in', node) {
 				result = lowered
 			} else {
-				// dynamic array membership -> __v3_array_contains_int/string(arr, val)
+				// dynamic array membership -> __v_array_contains_int/string(arr, val)
 				// (value-aware so a `match`/`if` container is materialized as a value)
 				mut elem := if clean_rhs_shape.has(.array_type) {
 					raw_base(clean_rhs_type)
@@ -2529,7 +2558,7 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 				// Evaluate the needle before materializing a value-branch container so a
 				// side-effecting needle precedes the container's hoisted prelude.
 				new_lhs := if t.is_value_match_or_if_operand(rhs_id) {
-					t.snapshot_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem), elem, 'in_lhs')
+					t.snapshot_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem), elem, in_lhs_temp_prefix)
 				} else {
 					t.transform_expr_for_type(lhs_id, elem)
 				}
@@ -2559,7 +2588,7 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 			if lowered := t.lower_array_search(rhs_id, lhs_id, rhs_type, 'in', node) {
 				result = lowered
 			} else {
-				// fixed array membership -> __v3_fixed_array_contains_int/string(arr, len, val)
+				// fixed array membership -> __v_fixed_array_contains_int/string(arr, len, val)
 				// stabilize a side-effecting needle before a value-branch container hoists
 				new_lhs := if t.is_value_match_or_if_operand(rhs_id) {
 					t.snapshot_expr_for_reuse(lhs_id)
@@ -2683,7 +2712,7 @@ fn (mut t Transformer) lower_const_string_array_membership_expr(base_id NodeId, 
 	base_value := t.transform_expr(base_id)
 	base_data := t.cast_to(expr_string_pointer_type_id, t.make_selector(base_value, 'data', flat.source_type_voidptr))
 	len_expr := t.make_int_literal(expr.children_count)
-	return t.make_call_typed('__v3_fixed_array_contains_string', [base_data, len_expr, needle], flat.source_type_bool)
+	return t.make_call_typed('__v_fixed_array_contains_string', [base_data, len_expr, needle], flat.source_type_bool)
 }
 
 // lower_type_pattern_membership builds lower type pattern membership data for transform.
@@ -2723,7 +2752,7 @@ fn (mut t Transformer) lower_type_pattern_membership(lhs_id NodeId, rhs Node, is
 	// plain `stable_expr_for_reuse` would lower it with `transform_expr` in a value-less
 	// statement context and emit an empty expression.
 	base := if t.is_value_match_or_if_operand(lhs_id) {
-		t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, sum_name_id), sum_name_id, 'in_lhs')
+		t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, sum_name_id), sum_name_id, in_lhs_temp_prefix)
 	} else {
 		t.stable_expr_for_reuse(lhs_id)
 	}
@@ -2821,8 +2850,8 @@ fn (mut t Transformer) lower_array_search(base_id NodeId, needle_id NodeId, base
 	needle := t.stable_membership_needle(needle_id, elem_type, '${name}_needle', snapshot)
 	t.drain_pending(mut prefix)
 	prefix << base_pending
-	result_name := t.new_temp(name)
-	idx_name := t.new_temp('${name}_idx')
+	result_name := t.new_temp(if contains { 'Ct' } else { name })
+	idx_name := t.new_temp(if contains { 'Ci' } else { '${name}_idx' })
 	if contains {
 		prefix << t.make_decl_assign_typed(result_name, t.make_bool_literal(false), flat.source_type_bool)
 	} else {
@@ -2881,7 +2910,13 @@ fn (mut t Transformer) stable_array_expr_for_membership(id NodeId, raw_type_id u
 	// `transform_value_operand` is a no-op for the common non-branch containers.
 	mut expr := t.transform_value_operand(id)
 	if t.membership_container_is_pointer_array(raw_type_id) {
-		expr = t.make_prefix(.mul, expr)
+		// A `mut` map/array loop binding is stored as a pointer, but reading it
+		// as a value already dereferences that storage. Only add the read when
+		// the transformed operand still is the pointer itself.
+		expr_type := t.node_type(expr)
+		if expr_type == 0 || is_pointer_type(expr_type) {
+			expr = t.make_prefix(.mul, expr)
+		}
 	}
 	mut storage_type := clean_type_id
 	transformed_type := t.membership_container_type(t.node_type(expr))
@@ -2983,7 +3018,7 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
 	if is_array_type(clean) {
 		inner := raw_base(clean)
 		if inner == flat.source_type_string {
-			return t.make_call_typed('__v3_array_eq_string', [lhs, rhs], flat.source_type_bool)
+			return t.make_call_typed('__v_array_eq_string', [lhs, rhs], flat.source_type_bool)
 		}
 		if t.array_elem_needs_element_eq(inner) {
 			src := if t.valid_node_id(lhs) {
@@ -2994,10 +3029,10 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
 			return t.make_array_elementwise_eq_call_with_seen(lhs, rhs, inner, clean, clean, src, seen)
 		}
 		if is_array_type(inner) {
-			return t.make_call_typed('__v3_array_eq_array', [lhs, rhs,
+			return t.make_call_typed('__v_array_eq_array', [lhs, rhs,
 				t.make_int_literal(array_nested_eq_depth(clean))], flat.source_type_bool)
 		}
-		return t.make_call_typed('__v3_array_eq_raw', [lhs, rhs, t.make_sizeof_type(inner)], flat.source_type_bool)
+		return t.make_call_typed('__v_array_eq_raw', [lhs, rhs, t.make_sizeof_type(inner)], flat.source_type_bool)
 	}
 	if t.is_fixed_array_type(clean) {
 		clean = t.resolved_fixed_array_canonical_type(clean)
@@ -3054,8 +3089,8 @@ fn (mut t Transformer) make_recursive_struct_eq_expr(lhs NodeId, rhs NodeId, str
 	} else {
 		'main'
 	}
-	base := '__v3_struct_eq_${c_name(struct_type)}'
-	helper := if helper_module == 'main' { '${base}__v3_program' } else { base }
+	base := '__v_struct_eq_${c_name(struct_type)}'
+	helper := if helper_module == 'main' { '${base}__v_program' } else { base }
 	if helper !in t.sum_eq_types {
 		t.sum_eq_types[helper] = SumEqRequest{
 			struct_name:   locked_type_id
@@ -3279,7 +3314,7 @@ fn (t &Transformer) sum_eq_variants(sum_name_id u32) ?[]u32 {
 // sum_eq_helper_name is the global C-level name of the synthesized deep-equality
 // helper for a sum type.
 pub fn sum_eq_helper_name(sum_name string) string {
-	return '__v3_sum_eq_${c_name(sum_name)}'
+	return '__v_sum_eq_${c_name(sum_name)}'
 }
 
 // sum_eq_helper_name_in_module keeps program-specific helpers distinct from the
@@ -3287,7 +3322,7 @@ pub fn sum_eq_helper_name(sum_name string) string {
 fn sum_eq_helper_name_in_module(sum_name string, helper_module string) string {
 	base := sum_eq_helper_name(sum_name)
 	if helper_module == 'main' {
-		return '${base}__v3_program'
+		return '${base}__v_program'
 	}
 	return base
 }
@@ -3363,7 +3398,7 @@ pub fn (mut t Transformer) synthesize_sum_eq_helpers() []string {
 	return new_names
 }
 
-// build_struct_eq_helper_fn appends `fn __v3_struct_eq_<T>(a &T, b &T) bool`, which
+// build_struct_eq_helper_fn appends `fn __v_struct_eq_<T>(a &T, b &T) bool`, which
 // compares the fields of `*a` and `*b` through the references, without copying.
 fn (mut t Transformer) build_struct_eq_helper_fn(struct_type_id u32, helper string) {
 	saved_pending := t.pending_stmts
@@ -3398,7 +3433,7 @@ fn (mut t Transformer) build_struct_eq_helper_fn(struct_type_id u32, helper stri
 	t.register_sum_eq_helper_signature(helper, ref_type_id)
 }
 
-// build_sum_eq_helper_fn appends `fn __v3_sum_eq_<Sum>(a Sum, b Sum) bool` to the
+// build_sum_eq_helper_fn appends `fn __v_sum_eq_<Sum>(a Sum, b Sum) bool` to the
 // AST: tags must match, then the active variant's inline payload is selected and compared
 // by value (recursing through the usual membership-eq machinery, which routes
 // nested sum types back through their own helpers).
@@ -3695,7 +3730,7 @@ fn (mut t Transformer) make_map_elementwise_eq_call_with_seen(lhs NodeId, rhs No
 		raw_value_type
 	})
 	if key_type_source_id == 0 || value_type == 0 {
-		return t.make_call_typed('v3_map_map_eq', [lhs, rhs], flat.source_type_bool)
+		return t.make_call_typed('v_map_map_eq', [lhs, rhs], flat.source_type_bool)
 	}
 	t.refine_contextual_map_ident_type(lhs, map_type_id)
 	t.refine_contextual_map_ident_type(rhs, map_type_id)
@@ -3999,18 +4034,18 @@ fn (t &Transformer) membership_container_is_pointer_array(typ_id u32) bool {
 // array_contains_fn_name reports whether array contains fn name applies in transform.
 fn array_contains_fn_name(elem u32) string {
 	return match elem {
-		flat.source_type_string { '__v3_array_contains_string' }
-		flat.source_type_u8 { '__v3_array_contains_u8' }
-		else { '__v3_array_contains_int' }
+		flat.source_type_string { '__v_array_contains_string' }
+		flat.source_type_u8 { '__v_array_contains_u8' }
+		else { '__v_array_contains_int' }
 	}
 }
 
 // fixed_array_contains_fn_name reports whether fixed array contains fn name applies in transform.
 fn fixed_array_contains_fn_name(elem u32) string {
 	return match elem {
-		flat.source_type_string { '__v3_fixed_array_contains_string' }
-		flat.source_type_u8 { '__v3_fixed_array_contains_u8' }
-		else { '__v3_fixed_array_contains_int' }
+		flat.source_type_string { '__v_fixed_array_contains_string' }
+		flat.source_type_u8 { '__v_fixed_array_contains_u8' }
+		else { '__v_fixed_array_contains_int' }
 	}
 }
 
@@ -4022,7 +4057,7 @@ fn (mut t Transformer) stable_expr_for_reuse(id NodeId) NodeId {
 		t.transform_expr(id)
 	}
 	if t.is_stable_expr_for_reuse(expr) { return expr }
-	tmp_name := t.new_temp('in_lhs')
+	tmp_name := t.new_temp(in_lhs_temp_prefix)
 	mut tmp_typ := t.node_type(expr)
 	if tmp_typ == 0 {
 		tmp_typ = t.node_type(id)
@@ -4050,8 +4085,17 @@ fn (mut t Transformer) stable_transformed_expr_for_reuse(expr NodeId, typ_id u32
 fn (mut t Transformer) materialize_comparison_literal(op Op, id NodeId, peer NodeId) ?NodeId {
 	if op !in [.eq, .ne] { return none }
 	node := t.node_value(id)
-	target := t.membership_container_type(t.node_type(peer))
+	mut target := t.membership_container_type(t.node_type(peer))
 	shape := source_type_shape(target)
+	if node.kind == .array_literal && shape.has(.array_type)
+		&& t.generic_arg_is_unresolved(raw_base(target)) {
+		// A propagated generic method result can still carry []T here.
+		// Keep the concrete type already inferred for the comparison literal.
+		literal_type := t.membership_container_type(t.node_type(id))
+		if is_array_type(literal_type) && !t.generic_arg_is_unresolved(raw_base(literal_type)) {
+			target = literal_type
+		}
+	}
 	if (node.kind == .array_literal && shape.has(.array_type))
 		|| (node.kind == .map_init && shape.has(.map_type)) {
 		expr := t.transform_expr_for_type(id, target)
@@ -4431,27 +4475,27 @@ pub fn (mut t Transformer) make_call(fn_name string, args []NodeId) NodeId {
 // make_call_typed builds make call typed data for transform.
 pub fn (mut t Transformer) make_call_typed(fn_name string, args []NodeId, typ_id u32) NodeId {
 	call_id := t.make_call_expr_typed(t.make_ident(fn_name), args, typ_id)
-	// `__v3_` calls are C-generator intrinsics, not declarations in the
+	// `__v_` calls are C-generator intrinsics, not declarations in the
 	// semantic function table. Keep them unresolved so Cgen recognizes them.
-	if !fn_name.starts_with('__v3_') {
+	if !fn_name.starts_with('__v_') {
 		t.set_generated_resolved_call(call_id, fn_name)
 	}
-	if fn_name.starts_with('v3_') {
+	if fn_name.starts_with('v_') {
 		t.mark_prelude_helper_callees(fn_name)
 	}
 	return call_id
 }
 
 // mark_prelude_helper_callees keeps the V functions that a C helper of the cgen
-// prelude (`v3_*`, written by `vlib/v/gen/c/cleanc.v`) calls. Markused keeps them
+// prelude (`v_*`, written by `vlib/v/gen/c/cleanc.v`) calls. Markused keeps them
 // for the expressions that it can type, but a generic specialization is lowered
 // after markused, so a helper call created there has to keep them itself.
 fn (mut t Transformer) mark_prelude_helper_callees(helper string) {
 	match helper {
-		'v3_f64_fixed', 'v3_f64_trimmed' {
+		'v_f64_fixed', 'v_f64_trimmed' {
 			t.mark_fn_used('f64.str')
 		}
-		'v3_map_str', 'v3_map_str_piece' {
+		'v_map_str', 'v_map_str_piece' {
 			// The map formatter has a branch for every scalar kind, whatever the
 			// map's own key and value types are, except floats in -nofloat builds.
 			t.mark_fn_used('i64.str')
@@ -4461,16 +4505,16 @@ fn (mut t Transformer) mark_prelude_helper_callees(helper string) {
 			}
 			t.mark_fn_used('rune.str')
 		}
-		'v3_char_string' {
+		'v_char_string' {
 			t.mark_fn_used('rune.str')
 		}
-		'v3_int_zpad' {
+		'v_int_zpad' {
 			t.mark_fn_used('int.str')
 		}
-		'v3_i64_zpad' {
+		'v_i64_zpad' {
 			t.mark_fn_used('i64.str')
 		}
-		'v3_u64_zpad' {
+		'v_u64_zpad' {
 			t.mark_fn_used('u64.str')
 		}
 		else {}

@@ -5,6 +5,10 @@ Add `-prod` before `run` to enable SSA optimization and register allocation.
 The backend is experimental and currently uses no garbage collector.
 Debug builds include native backtrace helpers.
 
+For macOS and Windows x86-64 the backend writes relocatable objects only (Mach-O and PE/COFF):
+`./v -b amd64 -os macos -o program.o program.v`. Link the object with the target toolchain.
+Without an explicit `-o file.o` output, these targets are rejected.
+
 Single-file programs that only print string literals use the shared native SSA reduced runtime.
 Debug, profiling, and object builds retain the ordinary runtime.
 

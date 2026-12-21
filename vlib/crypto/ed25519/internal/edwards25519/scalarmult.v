@@ -10,23 +10,19 @@ mut:
 
 // basepoint_table is a set of 32 affineLookupTables, where table i is generated
 // from 256i * basepoint. It is precomputed the first time it's used.
-fn basepoint_table() []AffineLookupTable {
-	mut bpt := &BasepointTablePrecomp{
-		table:    []AffineLookupTable{len: 32}
-		initonce: sync.new_once()
-	}
+// The precomputed tables are module level singletons, so that they are computed
+// only once, instead of on every call to basepoint_table/basepoint_naf_table.
+const basepoint_table_precomp = &BasepointTablePrecomp{
+	table:    []AffineLookupTable{len: 32}
+	initonce: sync.new_once()
+}
 
-	// replaced to use do_with_param on newest sync lib
-	/*
-	bpt.initonce.do(fn [mut bpt] () {
-		mut p := new_generator_point()
-		for i := 0; i < 32; i++ {
-			bpt.table[i].from_p3(p)
-			for j := 0; j < 8; j++ {
-				p.add(p, p)
-			}
-		}
-	})*/
+const basepoint_naf_table_precomp = &BasepointNaftablePrecomp{
+	initonce: sync.new_once()
+}
+
+fn basepoint_table() []AffineLookupTable {
+	mut bpt := unsafe { &BasepointTablePrecomp(basepoint_table_precomp) }
 	bpt.initonce.do_with_param(fn (mut o BasepointTablePrecomp) {
 		mut p := new_generator_point()
 		for i := 0; i < 32; i++ {
@@ -142,7 +138,7 @@ mut:
 }
 
 fn basepoint_naf_table() NafLookupTable8 {
-	mut bnft := &BasepointNaftablePrecomp{}
+	mut bnft := unsafe { &BasepointNaftablePrecomp(basepoint_naf_table_precomp) }
 	bnft.initonce.do_with_param(fn (mut o BasepointNaftablePrecomp) {
 		o.table.from_p3(new_generator_point())
 	}, bnft)

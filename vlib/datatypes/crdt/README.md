@@ -9,6 +9,23 @@ and always converge to the same state when merged.
 
 ## Available Types
 
+### Dots
+
+#### Dot
+A dot uniquely identifies one event as `(actor, counter)`. `new_dot(actor, counter)`
+creates a dot, `next()` returns the next counter for the same actor (or an error
+when the counter is exhausted), and `==` compares actor and counter. Dots are the
+building blocks for causal contexts and dotted version vectors.
+
+```v nofmt
+import datatypes.crdt
+
+first := crdt.new_dot('node_a', 1)
+second := first.next() or { panic(err) }
+println(first == crdt.new_dot('node_a', 1)) // true
+println(second.counter) // 2
+```
+
 ### Clocks
 
 #### VClock (Vector Clock)
@@ -32,6 +49,54 @@ b.increment('node_b')
 println(a.happens_before(&b)) // true
 println(b.get('node_a')) // 2
 println(a.get('node_b')) // 0
+```
+
+#### DottedVersionVector
+A causal context stored as a set of dots. Each actor's contiguous observed
+prefix is kept compactly in a version vector, while non-contiguous dots above the
+prefix are stored explicitly. `add(dot)` records a dot (counter `0` and covered
+dots are ignored), `contains(dot)` checks membership, and `version(actor)`
+returns the contiguous prefix. `merge(other)` takes the union of both contexts
+and compacts contiguous dots; it is commutative, associative, and idempotent.
+`happens_before`, `happens_after`, and `concurrent_with` compare contexts, and
+`==` checks causal-set equality. `len()`, `is_empty()`, `actors()`, and
+`dot_count()` inspect the context.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_dotted_version_vector()
+a.add(crdt.new_dot('node_a', 1))
+a.add(crdt.new_dot('node_a', 3))
+println(a.contains(crdt.new_dot('node_a', 2))) // false
+
+other := crdt.from_dots([crdt.new_dot('node_a', 2)])
+a.merge(&other)
+println(a.version('node_a')) // 3
+println(a.dot_count()) // 3
+```
+
+#### HLC (Hybrid Logical Clock)
+A per-replica logical clock combining physical UTC milliseconds with a logical
+counter. `tick()` advances the clock for a local event at the current wall time;
+`receive(remote)` incorporates a remote `HLCTimestamp` and returns the new local
+timestamp. The clock stays monotonic when wall time moves backwards, remote
+timestamps are ahead, or the wall time jumps forward. `tick_at(wall_millis)` and
+`receive_at(remote, wall_millis)` accept an explicit wall time for deterministic
+clocks and tests; `new_hlc_with_state` restores a persisted state, `current()`
+reads the timestamp without advancing, and `id()` returns the replica identity.
+`HLCTimestamp.compare(other)` orders by physical time, logical counter, and then
+replica id; `==` checks exact equality and `<` sorts in that total order.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_hlc_with_id('node_a')
+mut b := crdt.new_hlc_with_id('node_b')
+sent := a.tick_at(1000)
+received := b.receive_at(&sent, 1000)
+println(sent < received) // true
+println(received.physical) // 1000
 ```
 
 ### Registers
@@ -96,6 +161,25 @@ c1.merge(&c2)
 println(c1.value()) // 9
 ```
 
+#### DeltaGCounter (Delta-state Grow-only Counter)
+A delta-state grow-only counter. `take_delta` returns the absolute per-replica
+counters changed since the previous call, so replicas can synchronize only changes.
+`merge_delta` applies such a delta idempotently, and full `merge` combines states.
+Remote changes absorbed through either merge method are also buffered for forwarding.
+
+```v nofmt
+import datatypes.crdt
+
+mut c1 := crdt.new_delta_gcounter_with_id('node_a')
+mut c2 := crdt.new_delta_gcounter_with_id('node_b')
+
+c1.increment_value(5)
+c2.merge_delta(c1.take_delta())
+c2.increment_value(3)
+println(c2.value()) // 8
+// take_delta() returns {'node_a': 5, 'node_b': 3}
+```
+
 #### PNCounter (Positive-Negative Counter)
 A counter that supports both increments and decrements by pairing two G-Counters:
 one for positive increments and one for negative decrements.
@@ -107,6 +191,28 @@ mut pn := crdt.new_pncounter()
 pn.increment_value(10)
 pn.decrement_value(4)
 println(pn.value()) // 6
+```
+
+#### DeltaPNCounter (Delta-state Positive-Negative Counter)
+A delta-state counter that supports both increments and decrements by pairing
+positive and negative grow-only maps. `take_delta` returns pending
+`(positive, negative)` maps of absolute per-replica counters, so replicas can
+synchronize only changes. `merge_delta` applies such deltas idempotently, and
+full `merge` combines states. Remote changes absorbed through either merge method
+are also buffered for forwarding.
+
+```v nofmt
+import datatypes.crdt
+
+mut pn1 := crdt.new_delta_pncounter_with_id('node_a')
+mut pn2 := crdt.new_delta_pncounter_with_id('node_b')
+
+pn1.increment_value(5)
+pn1.decrement_value(2)
+positive, negative := pn1.take_delta()
+pn2.merge_delta(positive, negative)
+
+println(pn2.value()) // 3
 ```
 
 ### Sets
@@ -165,6 +271,62 @@ orset.add('doc') // Re-added with a fresh unique tag
 println(orset.lookup('doc')) // true
 ```
 
+#### ORSWOT[T] (Observed-Remove Set Without Tombstones)
+An add-wins observed-remove set backed by a `DottedVersionVector` causal
+context and active dots per element. `add(elem)` creates a fresh dot for this
+replica and returns it; `add_with_dot(elem, dot)` applies an explicit fresh dot
+and ignores zero or already-observed dots; `remove(elem)` deletes active dots
+while the context remembers that they were observed, so stale replicas cannot
+resurrect removed elements. `lookup(elem)` / `contains(elem)` report membership,
+`elements()`, `len()`, `is_empty()`, and `dots(elem)` inspect the active state.
+`merge(other)` keeps dots active on both replicas plus unobserved concurrent
+additions and is commutative, associative, and idempotent.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_orswot_with_id[string]('node_a')
+mut b := crdt.new_orswot_with_id[string]('node_b')
+
+a.add('doc')
+b.add('doc') // concurrent add on another replica
+a.merge(&b)
+println(a.lookup('doc')) // true
+println(a.dots('doc').len) // 2
+
+a.remove('doc')
+b.merge(&a)
+println(b.lookup('doc')) // false
+```
+
+#### DeltaORSet[T] (Delta-state Observed-Remove Set)
+A delta-state ORSWOT: the full state is an `ORSWOT[T]` and operations also
+accumulate a compact pending delta. `add(elem)` and `add_with_dot(elem, dot)`
+update the state and pending additions; `remove(elem)` records observed active
+dots as removals in the delta context. `take_delta()` returns an independent
+`ORSWOT[T]` delta and resets the pending buffer; `merge_delta(delta)` applies a
+delta and buffers it for forwarding, while full `merge(other)` combines states
+and forwards remote state. `lookup`/`contains`, `elements`, `len`, `is_empty`,
+and `dots` inspect the full state; `==` compares full states and ignores local
+pending buffers.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_delta_or_set_with_id[string]('node_a')
+mut b := crdt.new_delta_or_set_with_id[string]('node_b')
+
+a.add('doc')
+delta := a.take_delta()
+b.merge_delta(&delta)
+println(b.lookup('doc')) // true
+
+b.remove('doc')
+removal := b.take_delta()
+a.merge_delta(&removal)
+println(a.lookup('doc')) // false
+```
+
 ### Maps
 
 #### LWWMap[K, V] (Last-Write-Wins Map)
@@ -209,4 +371,60 @@ m1.merge(&m2)
 println(m1.values('doc')) // ['from_a', 'from_b']
 m1.remove('doc')
 println(m1.contains('doc')) // false
+```
+
+#### DeltaORMap[K, V] (Delta-state Observed-Removed Map)
+A delta-state ORMap: the full state is an `ORMap[K, V]` and `set`,
+`set_with_tag`, and `remove` also record changes in a pending ORMap delta.
+`take_delta()` returns an independent delta of added tags and removal markers
+and resets the pending buffer. `merge_delta(delta)` applies a delta and buffers
+it for forwarding, while full `merge(other)` combines states and forwards remote
+state. `values`, `contains`, `len`, `is_empty`, and `keys` inspect the full
+state; `==` compares full states and ignores local pending buffers.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_delta_or_map[string, string]()
+mut b := crdt.new_delta_or_map[string, string]()
+
+a.set('doc', 'from_a')
+delta := a.take_delta()
+b.merge_delta(&delta)
+println(b.values('doc')) // ['from_a']
+
+b.remove('doc')
+removal := b.take_delta()
+a.merge_delta(&removal)
+println(a.contains('doc')) // false
+```
+
+### Sequences
+
+#### RGA[T] (Replicated Growable Array)
+A sequence CRDT where every inserted element gets a unique `Dot` id and remembers
+the predecessor it was inserted after. The sequence is the pre-order traversal of
+the insertion tree, with sibling insertions ordered deterministically by descending
+dot `(counter, actor)`. `insert(index, value)` inserts at a live position and
+returns the new dot; `delete_at(index)` marks an element as a tombstone and returns
+its value, so concurrent insertions anchored on deleted elements remain valid.
+`values()`, `ids()`, `value_at(index)`, `len()`, and `is_empty()` inspect the live
+sequence; `merge(other)` is commutative, associative, and idempotent, and `==`
+compares ordered nodes, tombstones, and live values.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_rga_with_id[string]('node_a')
+mut b := crdt.new_rga_with_id[string]('node_b')
+
+a.insert(0, 'base') or { panic(err) }
+b.merge(&a)
+a.insert(1, 'from_a') or { panic(err) }
+b.insert(1, 'from_b') or { panic(err) }
+
+a.merge(&b)
+println(a.values()) // ['base', 'from_b', 'from_a']
+a.delete_at(0) or { panic(err) }
+println(a.values()) // ['from_b', 'from_a']
 ```

@@ -53,7 +53,13 @@ fn (g &FlatGen) enum_backing_info(enum_name u32) ?EnumBackingInfo {
 	}
 	short := flat.source_type_syntax(enum_name).unqualified()
 	if info := g.enum_backing_infos[short] {
-		return info
+		// The short entry is a fallback for spellings that lost their module
+		// qualifier. It must not answer for a same-named enum of another
+		// module: `a.Kind` is not `b.Kind`, and adopting b's backing changes
+		// the C type and the layout of a's structs.
+		if info.c_name == g.enum_typedef_c_name(flat.source_type_name(enum_name)) {
+			return info
+		}
 	}
 	return none
 }
@@ -222,7 +228,7 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 	// decides it (the module, the file and the declarations) is fixed there,
 	// and its payload's C type registrations were made by the first query. A
 	// repeated query only records the name and pointer tag again.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	mut slot := -1
 	mut hash := u64(0)
 	if !isnil(memo) && memo.optional_names.len > 0 {
@@ -310,7 +316,7 @@ fn optional_result_unalias_type(t types.Type) types.Type {
 // registrations it makes (thread usage, function pointer and array typedefs)
 // were made by the body's first query: the body memo keeps it.
 fn (mut g FlatGen) value_c_type(t &types.Type) string {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.value_c_types.len == 0 {
 		return g.value_c_type_uncached(t)
 	}
@@ -1131,11 +1137,8 @@ fn (g &FlatGen) current_file_import_alias_module(alias string) ?string {
 }
 
 fn optional_payload_is_bare_struct(t &types.Type) bool {
-	mut clean := t
-	for clean is types.Pointer {
-		clean = clean.base_type
-	}
-	return clean is types.Struct && !flat.source_type_shape(clean.source_type_id()).has(.dotted)
+	name := optional_payload_struct_name(t) or { return false }
+	return !flat.source_type_shape(name).has(.dotted)
 }
 
 // is_generic_struct_instance_c_type reports whether `c_type` names an instance of
@@ -2389,7 +2392,7 @@ fn (mut g FlatGen) enum_decls() {
 						field_values[f.value] = i64(val)
 						cfield := g.cname(f.value)
 						comma := if i + 1 < node.children_count { ',' } else { '' }
-						g.writeln('\t${cn}__${cfield} = ${1 << val}${comma}')
+						g.writeln('\t${cn}__${cfield} = ${enum_int_c_text(flag_enum_bit_value(val))}${comma}')
 						val++
 					}
 				} else {
@@ -2536,7 +2539,9 @@ fn (mut g FlatGen) enum_str_defs() {
 						// to duplicate values, and the first declared name is their auto-str.
 						g.writeln('\tif (it == ${enum_cn}__${cfield}) return (string){.str = (u8*)"${fname}", .len = ${fname.len}, .is_lit = 1};')
 					}
-					g.writeln('\treturn strconv__format_int((i64)it, 10);')
+					// C may use unsigned storage for an enum with only nonnegative members.
+					// Read narrow values as signed while allowing wider C enums.
+					g.writeln('\treturn strconv__format_int(sizeof(it) <= sizeof(i32) ? (i64)(i32)it : (i64)it, 10);')
 					g.writeln('}')
 					g.writeln('')
 				}
@@ -2870,6 +2875,21 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 			}
 			mut left := g.enum_field_expr_value_with_enum(g.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
 			mut right := g.enum_field_expr_value_with_enum(g.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
+			// Same-typed sized integer operands wrap in their own type, like the
+			// run-time arithmetic, before any widening cast or wider outer operand.
+			if node.op in [.plus, .minus, .mul] && !isnil(g.tc) {
+				left_typ := types.unalias_type(g.usable_expr_type(g.a.child(&node, 0))).source_type_id()
+				right_typ := types.unalias_type(g.usable_expr_type(g.a.child(&node, 1))).source_type_id()
+				if left_typ == right_typ && types.comptime_enum_arith_wraps_in_type(left_typ) {
+					if node.op == .plus {
+						return g.enum_comptime_integer_cast(left + right, left_typ)
+					}
+					if node.op == .minus {
+						return g.enum_comptime_integer_cast(left - right, left_typ)
+					}
+					return g.enum_comptime_integer_cast(left * right, left_typ)
+				}
+			}
 			if node.op in [.div, .mod] && !isnil(g.tc) {
 				typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
 				left = g.enum_comptime_integer_cast(left, typ)
@@ -3156,19 +3176,10 @@ fn (g &FlatGen) enum_comptime_expr_value(id flat.NodeId, locals map[string]i64, 
 			if isnil(g.tc) {
 				return result
 			}
-			// C promotes narrow integer operands for unary arithmetic.
+			// A negation or complement keeps its operand type, so narrow results wrap,
+			// like the cast that wraps the runtime operation in its own C type.
 			typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
-			return types.comptime_enum_integer_cast(result, if typ in [
-				flat.source_type_i8,
-				flat.source_type_u8,
-				flat.source_type_id('byte'),
-				flat.source_type_i16,
-				flat.source_type_u16,
-			] {
-				flat.source_type_int
-			} else {
-				typ
-			})
+			return types.comptime_enum_integer_cast(result, typ)
 		}
 		.infix {
 			if node.children_count < 2 {
@@ -3598,7 +3609,7 @@ fn (mut g FlatGen) type_alias_decls_at_phase(emit_fn_ptr_aliases bool, after_arr
 		}
 		// A pointer still needs its fixed-array typedef, whose elements may be
 		// inline sums that become complete only after the sum declaration.
-		late_slot_alias := is_fn_ptr_alias && ct.contains('__v3_sum_fixed_pointer_')
+		late_slot_alias := is_fn_ptr_alias && ct.contains('__v_sum_fixed_pointer_')
 		late_alias := late_slot_alias || sum_pointer_needs_erased_storage(parsed_target)
 		if late_alias != after_arrays { continue }
 		if is_fn_ptr_alias {

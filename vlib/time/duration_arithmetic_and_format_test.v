@@ -576,6 +576,16 @@ fn test_get_fmt_time_str() {
 	assert '9:23 p.m.' == time_to_test.get_fmt_time_str(.hhmm12)
 }
 
+fn test_get_fmt_time_str_nano_keeps_nine_digits() {
+	assert time.Time{ nanosecond: 123 }.get_fmt_time_str(.hhmmss24_nano) == '00:00:00.000000123'
+	assert time.Time{
+		hour:       1
+		minute:     2
+		second:     3
+		nanosecond: 456789
+	}.get_fmt_time_str(.hhmmss24_nano) == '01:02:03.000456789'
+}
+
 fn test_get_fmt_date_str() {
 	assert '11.07.1980' == time_to_test.get_fmt_date_str(.dot, .ddmmyyyy)
 	assert '11/07/1980' == time_to_test.get_fmt_date_str(.slash, .ddmmyyyy)
@@ -683,8 +693,10 @@ fn test_parse_format_consumes_literals_and_complete_input() {
 	assert false, 'an empty format cannot consume nonempty input'
 }
 
+const day_of_month_formats = ['D', 'DD']!
+
 fn test_parse_format_day_31_defaults_to_january() {
-	for format in ['D', 'DD'] {
+	for format in day_of_month_formats {
 		parsed := time.parse_format('31', format)!
 		assert parsed.month == 1 && parsed.day == 31
 	}
@@ -692,12 +704,15 @@ fn test_parse_format_day_31_defaults_to_january() {
 	assert parsed.year == 2024 && parsed.month == 1 && parsed.day == 31
 }
 
+const months_without_day_31 = [2, 4, 6, 9, 11]!
+const months_with_day_31 = [1, 3, 5, 7, 8, 10, 12]!
+
 fn test_parse_format_day_31_rejects_explicit_short_months() {
-	for month in [2, 4, 6, 9, 11] {
+	for month in months_without_day_31 {
 		time.parse_format('2024-${month:02}-31', 'YYYY-MM-DD') or { continue }
 		assert false, 'month ${month} does not have 31 days'
 	}
-	for month in [1, 3, 5, 7, 8, 10, 12] {
+	for month in months_with_day_31 {
 		assert time.parse_format('2024-${month:02}-31', 'YYYY-MM-DD')!.day == 31
 	}
 }
@@ -731,8 +746,10 @@ fn test_parse_format_terminal_weekday_names() {
 	}
 }
 
+const invalid_month_names = ['Ju', 'Jux', 'Januar']!
+
 fn test_parse_format_rejects_incomplete_terminal_names() {
-	for name in ['Ju', 'Jux', 'Januar'] {
+	for name in invalid_month_names {
 		time.parse_format(name, 'MMMM') or { continue }
 		assert false, 'invalid month name ${name} must be rejected'
 	}
@@ -746,12 +763,15 @@ fn test_parse_format_rejects_incomplete_terminal_names() {
 	}
 }
 
+const meridiem_markers = ['AM', 'PM', 'am', 'pm']!
+const meridiem_hour_tokens = ['h', 'hh']!
+
 fn test_parse_format_meridiem_hours() {
 	for hour in 1 .. 13 {
-		for marker in ['AM', 'PM', 'am', 'pm'] {
+		for marker in meridiem_markers {
 			token := if marker in ['AM', 'PM'] { 'A' } else { 'a' }
 			expected := hour % 12 + if marker in ['PM', 'pm'] { 12 } else { 0 }
-			for hour_token in ['h', 'hh'] {
+			for hour_token in meridiem_hour_tokens {
 				input_hour := if hour_token == 'hh' { '${hour:02}' } else { hour.str() }
 				parsed := time.parse_format('${input_hour}:30:45${marker}', '${hour_token}:mm:ss${token}')!
 				assert parsed.hour == expected && parsed.minute == 30 && parsed.second == 45
@@ -765,8 +785,10 @@ fn test_parse_format_meridiem_before_hour() {
 	assert time.parse_format('am 12:00', 'a hh:mm')!.hour == 0
 }
 
+const invalid_meridiem_times = ['12:00:00A', '12:00:00XM', '00:00:00AM', '13:00:00PM', '12:00:00am']!
+
 fn test_parse_format_rejects_invalid_meridiem() {
-	for input in ['12:00:00A', '12:00:00XM', '00:00:00AM', '13:00:00PM', '12:00:00am'] {
+	for input in invalid_meridiem_times {
 		time.parse_format(input, 'hh:mm:ssA') or { continue }
 		assert false, 'invalid meridiem time ${input} must be rejected'
 	}
@@ -777,7 +799,28 @@ fn test_parse_format_rejects_invalid_meridiem() {
 fn test_parse_format_preserves_unmarked_hours() {
 	assert time.parse_format('00:00', 'hh:mm')!.hour == 0
 	assert time.parse_format('23:30', 'hh:mm')!.hour == 23
+	assert time.parse_format('0:00', 'h:mm')!.hour == 0
+	assert time.parse_format('23:30', 'h:mm')!.hour == 23
 }
+
+fn test_parse_format_marked_hours_require_12_hour_clock() {
+	assert time.parse_format('12:30AM', 'hh:mmA')!.hour == 0
+	assert time.parse_format('11:30PM', 'h:mmA')!.hour == 23
+	if _ := time.parse_format('13:30PM', 'hh:mmA') {
+		assert false, 'hh with a marker is a 12-hour clock'
+	}
+	if _ := time.parse_format('0:30am', 'h:mma') {
+		assert false, 'h with a marker is a 12-hour clock'
+	}
+}
+
+fn test_absolute_zero_year_is_public() {
+	assert time.absolute_zero_year == i64(-292277022399)
+}
+
+const clock_round_trip_layouts = ['YYYY-MM-DD k:m:s', 'YYYY-MM-DD H:m:s', 'YYYY-MM-DD h:m:sA',
+	'YYYY-MM-DD k:mm:ss', 'YYYY-MM-DD HH:m:ss', 'YYYY-MM-DD HH:mm:s', 'YYYY-MM-DD hh:mm:ssA',
+	'YYYY-MM-DD kk:mm:ss']!
 
 fn test_parse_unpadded_clock_round_trip() {
 	for clock in [[0, 0, 0], [3, 4, 5], [9, 9, 9], [10, 10, 10], [23, 40, 50], [23, 59, 59]] {
@@ -789,12 +832,7 @@ fn test_parse_unpadded_clock_round_trip() {
 			minute: clock[1]
 			second: clock[2]
 		)
-		for layout in ['YYYY-MM-DD k:m:s', 'YYYY-MM-DD H:m:s', 'YYYY-MM-DD h:m:sA', 'YYYY-MM-DD k:mm:ss',
-			'YYYY-MM-DD HH:m:ss', 'YYYY-MM-DD HH:mm:s'] {
-			// custom_format uses 24 at midnight for k, while parse_format documents 0..23.
-			if clock[0] == 0 && layout.contains('k') {
-				continue
-			}
+		for layout in clock_round_trip_layouts {
 			encoded := value.custom_format(layout)
 			decoded := time.parse_format(encoded, layout)!
 			assert decoded == value, '${layout}: ${encoded}'
@@ -809,14 +847,17 @@ fn test_unpadded_clock_accepts_leading_zero() {
 	assert zero.hour == 0 && zero.minute == 0 && zero.second == 0
 }
 
+const invalid_unpadded_clocks = ['25:0:0', '0:60:0', '0:0:60', '123:0:0', '0:123:0', '0:0:123',
+	':0:0', '0::0', '0:0:', 'x:0:0', '0:x:0', '0:0:x']!
+const padded_clock_layouts = ['kk:m:s', 'k:mm:s', 'k:m:ss']!
+
 fn test_unpadded_clock_rejects_invalid_values() {
-	for input in ['24:0:0', '0:60:0', '0:0:60', '123:0:0', '0:123:0', '0:0:123', ':0:0', '0::0',
-		'0:0:', 'x:0:0', '0:x:0', '0:0:x'] {
+	for input in invalid_unpadded_clocks {
 		if value := time.parse_format(input, 'k:m:s') {
 			assert false, '${input}: ${value}'
 		}
 	}
-	for layout in ['kk:m:s', 'k:mm:s', 'k:m:ss'] {
+	for layout in padded_clock_layouts {
 		if value := time.parse_format('3:4:5', layout) {
 			assert false, '${layout}: ${value}'
 		}

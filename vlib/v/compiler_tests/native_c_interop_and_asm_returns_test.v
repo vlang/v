@@ -315,7 +315,7 @@ fn main() {
 }
 
 fn test_header_owned_c_structs_and_repeated_includes() {
-	root := os.join_path(os.vtmp_dir(), 'v3_header_owned_and_repeated_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_header_owned_and_repeated_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 
@@ -335,11 +335,11 @@ typedef struct V3HeaderOwnedTag {
 	os.write_file(os.join_path(root, 'wrapper.h'), '#include "types.h"\n')!
 	os.write_file(os.join_path(root, 'library.h'), '#ifndef V3_SINGLE_HEADER_DECLARATION
 #define V3_SINGLE_HEADER_DECLARATION
-int v3_single_header_value(void);
+int v_single_header_value(void);
 #endif
 
 #ifdef V3_SINGLE_HEADER_IMPLEMENTATION
-int v3_single_header_value(void) {
+int v_single_header_value(void) {
 	return 42;
 }
 #endif
@@ -366,7 +366,7 @@ struct C.V3HeaderOwnedTag {
 	value int
 }
 
-fn C.v3_single_header_value() int
+fn C.v_single_header_value() int
 
 fn main() {
 	alias := C.V3HeaderOwnedAlias{
@@ -379,7 +379,7 @@ fn main() {
 		value: 2
 	}
 	println(alias.value + private_alias.value + tag.value)
-	println(C.v3_single_header_value())
+	println(C.v_single_header_value())
 }
 ')!
 	out := os.join_path(root, 'out')
@@ -409,7 +409,7 @@ fn main() {
 
 fn test_macos_header_only_objective_c_uses_objective_c_translation_unit() {
 	$if macos {
-		root := os.join_path(os.vtmp_dir(), 'v3_header_only_objective_c_${tempname.unique_token()}')
+		root := os.join_path(os.vtmp_dir(), 'v_header_only_objective_c_${tempname.unique_token()}')
 		os.mkdir(root)!
 		defer { os.rmdir_all(root) or {} }
 		os.write_file(os.join_path(root, 'objective_c_api.h'), '#ifndef __OBJC__
@@ -484,7 +484,7 @@ fn main() { println(work()) }
 }
 
 fn test_c_extern_called_from_imported_const_has_prototype() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_extern_const_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_extern_const_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'hidden')) or { panic(err) }
 	defer {

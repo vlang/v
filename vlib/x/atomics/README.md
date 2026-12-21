@@ -2,23 +2,43 @@
 
 Low-level atomic operations for V implemented with native inline assembly where V supports it, and
 a documented C `stdatomic` fallback elsewhere. The module remains experimental (`x.` namespace).
-This PR only extends the module; it does not migrate `sync` or `builtin` to use it, remove the C
-atomic path, or change any existing un-suffixed function.
+The `sync` and `builtin` modules continue to use their existing C atomics.
 
 ## Architecture matrix
 
 | Architecture | Implementation | Orderings |
 |--------------|----------------|-----------|
-| amd64 | native inline assembly (existing) | seq_cst instructions for all orderings |
-| i386 | native inline assembly (existing, MMX for 64-bit) | seq_cst instructions for all orderings |
-| arm64 | native LL/SC (`ldaxr`/`stlxr`) | acquire/release; `dmb ish` for seq_cst |
+| amd64 | native inline assembly (existing) | plain movs for relaxed/acquire/release, locked form for seq_cst |
+| i386 | native inline assembly (existing; `cmpxchg8b` for 64-bit, no MMX needed) | plain movs for relaxed/acquire/release, locked form for seq_cst |
+| arm64 | native LL/SC (`ldaxr`/`stlxr`) | relaxed uses `ldr`/`str`/`ldxr`/`stxr`; `dmb ish` for seq_cst |
 | rv64 | native `lr`/`sc` with `.aqrl` | fences per ordering |
 | ppc (32-bit) | native `lwarx`/`stwcx.` for 32-bit; C fallback for 64-bit | full barrier when non-relaxed |
-| arm32, rv32, ppc64, ppc64le, s390x, loongarch64, sparc64 | documented C `stdatomic` fallback (`atomics.fallback.c.v`) | C seq_cst for every ordering |
-| wasm32 | unsupported: neither inline asm nor the fallback is available; using the module fails at compile time | — |
+| arm32 | native `ldrex`/`strex` for 32-bit; C fallback for 64-bit | `dmb ish` when non-relaxed |
+| ppc64, ppc64le | native `lwarx`/`ldarx` with `stwcx.`/`stdcx.` | `sync` when non-relaxed |
+| s390x | native `cs`/`csg` | `bcr 15,0` when non-relaxed |
+| loongarch64 | native `ll`/`sc` | `dbar 0` when non-relaxed |
+| sparc64 | native `cas`/`casx` | `membar #Sync` when non-relaxed |
+| rv32 | native `lr`/`sc` for 32-bit; C fallback for 64-bit | fences per ordering |
+| wasm32 | plain accesses: wasm without shared memory is single-threaded | orderings have no effect |
 
-The fallback reuses the existing bundled C atomic headers and `libatomic` linkage; it does not
-remove or alter any existing C atomic path.
+The C fallback (the 64-bit operations on rv32, arm32 and ppc) reuses
+the existing bundled C atomic headers and `libatomic` linkage; it does not remove or alter any
+existing C atomic path.
+
+## Platforms and backends
+
+- C backend: supported on every architecture in the matrix above with GCC or Clang, which accept
+  GNU inline assembly. Windows amd64 and Linux amd64 were run natively; the other architectures
+  were run under QEMU. macOS is only expected to work through the arm64 implementation, since
+  the amd64/i386 assembly calls `panicUnaligned`, whose Mach-O symbol is `_panicUnaligned`; it
+  has not been validated on macOS hardware.
+- C backend with MSVC (`-cc msvc`): unsupported. MSVC has no GNU inline assembly, so building the
+  module fails with `inline assembly is not supported when the C compiler is MSVC`.
+- C backend with tcc: not validated for this module.
+- Native backend (amd64/arm64): not usable yet; the native backend currently fails when compiling
+  the module.
+- JS and WASM backends: unsupported. V has no inline-assembly lowering for them, so importing the
+  module fails at compile time.
 
 ## Types and operations
 
@@ -29,8 +49,21 @@ always use sequential consistency.
 
 Narrow types (`i8`, `i16`, `u8`, `u16`) use sequentially consistent byte and halfword
 operations from the bundled C atomic helpers. These operations access only the addressed
-value, including on big-endian targets. Use `i64`/`u64` on 64-bit targets or `i32`/`u32`
-on 32-bit targets for pointer-sized values.
+value, including on big-endian targets. The platform-width `int` and `uint` are also accepted
+and use the pointer-sized word operations. The deprecated `isize` and `usize` are accepted too.
+
+`Atomic[T]` provides the same operations as methods:
+
+```v ignore
+import x.atomics
+
+a := atomics.new_atomic(u64(0))
+a.add(u64(1), .seq_cst)
+assert a.load(.seq_cst) == 1
+```
+
+The wrapped value must keep a stable address: do not copy or move an `Atomic` while another
+thread can access it.
 
 ## Memory ordering
 
@@ -51,10 +84,11 @@ _ = atomics.or_(&value, 0x10, .relaxed) // `or` is a V keyword
 ```
 
 The values are `.relaxed`, `.acquire`, `.release`, `.acq_rel` and `.seq_cst`. Providing a stronger
-ordering than requested is permitted by the memory model: x86 and the C fallback use seq_cst
-instructions for every ordering, and the native non-x86 paths add full barriers for seq_cst while
-relaxed omits them. On RV64, every non-relaxed store includes a release fence or a stronger
-barrier, including stores using `.acq_rel`.
+ordering than requested is permitted by the memory model. On x86 a plain load is acquire and a plain
+store is release, so only seq_cst uses the locked instructions; the C fallback always uses seq_cst,
+and the native non-x86 paths add full barriers for seq_cst while relaxed omits them. On RV64,
+every non-relaxed store includes a release fence or a stronger barrier, including stores using
+`.acq_rel`.
 
 All pointers must be naturally aligned. The legacy amd64/i386 functions still panic on
 misalignment; the generic API documents the requirement.

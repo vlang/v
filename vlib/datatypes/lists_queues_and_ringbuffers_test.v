@@ -881,6 +881,31 @@ fn test_a_zero_sized_buffer_is_both_empty_and_full() ! {
 	}
 }
 
+fn test_linked_list_insert_in_the_middle() {
+	mut list := LinkedList[int]{}
+	list.push_many([1, 2, 3, 4])
+	list.insert(2, 99)!
+	assert list.len() == 5
+	assert list.array() == [1, 2, 99, 3, 4]
+}
+
+fn test_doubly_linked_list_delete_out_of_bounds_is_a_noop() {
+	mut list := DoublyLinkedList[int]{}
+	list.push_back(1)
+	list.push_back(2)
+	list.delete(-1)
+	list.delete(2)
+	assert list.array() == [1, 2]
+	assert list.len() == 2
+}
+
+fn test_doubly_linked_list_string_array_str() {
+	mut list := DoublyLinkedList[[]string]{}
+	list.push_back(['a'])
+	list.push_back(['b'])
+	assert list.str() == "[['a'], ['b']]"
+}
+
 // A linear congruential generator rather than rand, so the sequence is the same
 // on every run and a failure can be reproduced from the step number alone.
 fn test_an_interleaved_sequence_matches_a_naive_reference() {
@@ -913,5 +938,56 @@ fn test_an_interleaved_sequence_matches_a_naive_reference() {
 		// otherwise the loop proved nothing about wraparound
 		assert deepest == size, 'size ${size} never filled up'
 		assert reference.len == rb.occupied()
+	}
+}
+
+fn test_linked_list_reuse_after_emptying() {
+	mut list := LinkedList[int]{}
+	list.push(1)
+	list.push(2)
+	assert list.pop()! == 2
+	assert list.pop()! == 1
+	assert list.is_empty()
+	list.push(3)
+	assert list.first()! == 3
+	assert list.last()! == 3
+	assert list.shift()! == 3
+	assert list.is_empty()
+	list.push(4)
+	list.push(5)
+	assert list.array() == [4, 5]
+	// a finished iteration resets the iterator, so a second one starts over
+	for _ in 0 .. 2 {
+		mut seen := []int{}
+		for v in list {
+			seen << v
+		}
+		assert seen == [4, 5]
+	}
+}
+
+fn test_doubly_linked_list_reuse_after_emptying() {
+	mut list := DoublyLinkedList[int]{}
+	list.push_back(1)
+	list.push_back(2)
+	assert list.pop_back()! == 2
+	assert list.pop_back()! == 1
+	assert list.is_empty()
+	list.push_back(3)
+	list.push_back(4)
+	assert list.pop_front()! == 3
+	assert list.pop_front()! == 4
+	assert list.is_empty()
+	list.push_front(5)
+	list.push_back(6)
+	assert list.first()! == 5
+	assert list.last()! == 6
+	assert list.array() == [5, 6]
+	for _ in 0 .. 2 {
+		mut seen := []int{}
+		for v in list {
+			seen << v
+		}
+		assert seen == [5, 6]
 	}
 }

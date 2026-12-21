@@ -125,7 +125,7 @@ fn test_vtest_accepts_windows_path_separators() {
 	}
 }
 
-fn test_strict_v3_flags_apply_only_to_top_level_test_compilation() {
+fn test_strict_v_flags_apply_only_to_top_level_test_compilation() {
 	$if !bsd && !linux {
 		// The embedded V3 compiler is currently available only on macOS, Linux, and BSD.
 		return
@@ -444,11 +444,16 @@ fn test_with_stats_and_partial_failure() {
 	assert res.output.contains('To reproduce just failure'), res.output
 }
 
+// Each distinct flag set builds a separate vtest tool for just a few invocations.
+fn run_test_launcher(args []string) os.Result {
+	return os.exec([vexe, '-no-prod-options', ...args])
+}
+
 fn test_launcher_forwards_compiler_options_to_test_files() {
 	passing_dir := os.join_path(tpath, 'prefix_flags', 'passing')
 	// Exercise the compiler launcher, not the already-built vtest executable.
 	for target in [os.join_path(passing_dir, 'bug_test.v'), passing_dir] {
-		res := os.exec([vexe, '-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
+		res := run_test_launcher(['-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
 			'test_global', '${target}'])
 		assert res.exit_code == 0, res.output
 		assert res.output.contains('1 passed, 1 total'), res.output
@@ -457,7 +462,7 @@ fn test_launcher_forwards_compiler_options_to_test_files() {
 
 fn test_launcher_keeps_compiler_options_in_failure_reproduction() {
 	path := os.join_path(tpath, 'prefix_flags', 'failing', 'bug_test.v')
-	res := os.exec([vexe, '-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
+	res := run_test_launcher(['-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
 		'test_global', path])
 	assert res.exit_code == 1, res.output
 	assert res.output.contains('assert g_counter == 2'), res.output
@@ -522,8 +527,8 @@ fn test_compilation_completed() {
 	cflags := '-I"${include_dir}"'
 	os.setenv('VFLAGS', '-gc none -cc clang -g -cflags ${os.quoted_path(cflags)}', true)
 	for stats in [false, true] {
-		args := if stats { [vexe, '-stats', 'test', path] } else { [vexe, 'test', path] }
-		result := os.exec(args)
+		args := if stats { ['-stats', 'test', path] } else { ['test', path] }
+		result := run_test_launcher(args)
 		assert result.exit_code == 1, result.output
 		assert result.output.contains('VTEST_QUOTED_FLAGS_EXECUTED'), result.output
 		assert !result.output.contains('compilation failed'), result.output
@@ -563,8 +568,12 @@ fn test_a() {
 	assert true
 }
 ')!
+	// VTEST_TIMEOUT takes precedence over VTEST_RUN_TIMEOUT, and CI jobs export it,
+	// so set both. The timer starts after the batch has compiled.
+	timeout := '4'
 	environment := {
-		'VTEST_RUN_TIMEOUT': '8'
+		'VTEST_TIMEOUT':     timeout
+		'VTEST_RUN_TIMEOUT': timeout
 		'VTEST_STUCK_ONCE':  os.join_path(root, 'marker')
 		'VTEST_NO_BATCH':    '0'
 		'VTEST_BATCH_SIZE':  '16'
@@ -583,13 +592,13 @@ fn test_a() {
 			}
 		}
 	}
-	result := os.exec([vexe, 'test', root])
+	result := os.exec([vtest_fixture_executable(), 'test', root])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('2 passed, 2 total'), result.output
 	lines := result.output.split_into_lines()
 	named := lines.filter(it.contains('the batch of 2 test files failed'))
 	assert named.len == 1, result.output
 	assert named[0].contains('a_test.v') && named[0].contains('b_test.v'), result.output
-	assert result.output.contains('did not finish within 8'), result.output
+	assert result.output.contains('did not finish within ${timeout} seconds'), result.output
 	assert result.output.contains('waiting for something'), result.output
 }

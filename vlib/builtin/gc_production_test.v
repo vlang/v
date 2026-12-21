@@ -3,6 +3,10 @@ import os
 
 const production_gc_dir = os.join_path(os.vtmp_dir(), 'gc_production_${os.getpid()}')
 const production_gc_probe = os.join_path(production_gc_dir, 'gc_probe')
+// CI runs s390x and riscv64 under QEMU, where each `-prod` build with GCC takes many minutes.
+// There, only the shared probe is built, and each fork probe runs once.
+const production_gc_emulated = $if s390x || rv64 { true } $else { false }
+const production_gc_fork_runs = if production_gc_emulated { 1 } else { 5 }
 
 fn build_production_gc_probe(program string, extra_flags []string) {
 	fixture := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'gc_production')
@@ -22,11 +26,16 @@ fn testsuite_end() {
 	os.rmdir_all(production_gc_dir) or {}
 }
 
+fn test_deferred_initial_collection() {
+	result := os.exec([production_gc_probe, 'first-collection'])
+	assert result.exit_code == 0, result.output
+}
+
 // The bundled `gc.c` amalgamation only has `HANDLE_FORK` through the `-DHANDLE_FORK=1` flag in
 // builtin_d_gcboehm.c.v. Without it, a child forked from a program with other threads aborts in
 // its first collection (`pthread_kill failed at suspend`).
 fn test_forked_child_of_a_multi_threaded_program_can_collect() {
-	for run in 0 .. 5 {
+	for run in 0 .. production_gc_fork_runs {
 		result := os.exec([production_gc_probe, 'fork'])
 		assert result.exit_code == 0, 'run ${run}: exit code ${result.exit_code}\n${result.output}'
 		assert result.output.contains('child ok'), result.output
@@ -49,6 +58,9 @@ fn test_production_bundled_gc_scans_misaligned_stack_slots() {
 fn test_production_bundled_gc_parallel_mark_opt_in() {
 	result := os.exec([production_gc_probe, 'parallel-mark'])
 	assert result.exit_code == 0, result.output
+	if production_gc_emulated {
+		return
+	}
 
 	parallel_probe := os.join_path(production_gc_dir, 'gc_parallel_probe')
 	build_production_gc_probe(parallel_probe, ['-d', 'gc_parallel_mark'])
@@ -60,6 +72,9 @@ fn test_production_bundled_gc_parallel_mark_opt_in() {
 // (libdbus autolaunching the session bus on a libmpv thread). The fork handler then has no
 // thread table entry for the forking thread; the child must still reach its exec or _exit.
 fn test_fork_from_a_thread_the_collector_does_not_know() {
+	if production_gc_emulated {
+		return
+	}
 	test_dir := os.join_path(os.vtmp_dir(), 'gc_fork_unregistered_${os.getpid()}')
 	os.mkdir_all(test_dir)!
 	defer {

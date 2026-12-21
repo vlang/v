@@ -34,6 +34,7 @@
 - Performance: as fast as C (V's main backend compiles to human-readable C)
 - Safety: no null, no globals, immutability by default, and
   [defined integer overflow behavior](doc/docs.md#checked-integer-arithmetic)
+  ([safety details](doc/safety.md))
 - C to V translation ([Translating DOOM demo video](https://www.youtube.com/watch?v=6oXrz3oRoEg))
 - Hot code reloading
 - [Flexible memory management](https://vlang.io/#memory). GC by default, manual via `v -gc none`,

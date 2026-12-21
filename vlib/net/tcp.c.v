@@ -61,6 +61,13 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 	addrs := resolve_addrs_fuzzy(address, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${address} in dial_tcp')
 	}
+	// The resolved addresses are only needed to open the connection; the
+	// connection itself keeps no reference to them.
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
+	}
 
 	// Keep track of dialing errors that take place
 	mut errs := []IError{}
@@ -92,7 +99,8 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 
 	// Once we've failed now try and explain why we failed to connect
 	// to any of these addresses
-	return dial_error(addrs, errs, 'dial_tcp failed for address ${address}')
+	derr := dial_error(addrs, errs, 'dial_tcp failed for address ${address}')
+	return derr
 }
 
 // dial_tcp_with_bind will bind the given local address `laddr` and dial.
@@ -101,6 +109,13 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
 	addrs := resolve_addrs_fuzzy(saddr, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${saddr} in dial_tcp_with_bind')
+	}
+	// The resolved addresses are only needed to open the connection; the
+	// connection itself keeps no reference to them.
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
 	}
 
 	// Keep track of dialing errors that take place
@@ -136,7 +151,8 @@ pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
 		return conn
 	}
 	// failed
-	return dial_error(addrs, errs, 'dial_tcp_with_bind failed for address ${saddr}')
+	derr := dial_error(addrs, errs, 'dial_tcp_with_bind failed for address ${saddr}')
+	return derr
 }
 
 // dial_error produces the error that a dial returns, when every candidate
@@ -226,29 +242,40 @@ pub fn (c &TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 		return error_with_code(err_timed_out.msg(), err_timed_out.code())
 	}
 	if ecode in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
-		c.wait_for_read()!
-		res = if c.is_blocking {
-			C.recv(c.sock.handle, voidptr(buf_ptr), len, 0)
-		} else {
-			C.recv(c.sock.handle, voidptr(buf_ptr), len, msg_dontwait)
-		}
-		if res == 0 {
-			return io.Eof{}
-		}
-		if res > 0 && deadline_set(c.read_deadline) && time.now() >= c.read_deadline {
-			return error_with_code(err_timed_out.msg(), err_timed_out.code())
-		}
-		$if trace_tcp ? {
-			eprintln('<<< TcpConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} | len: ${len} | res: ${res} | code: ${ecode} |\n' +
-				unsafe { buf_ptr.vstring_with_len(len) })
-		}
-		$if trace_tcp_data_read ? {
-			if res > 0 {
-				eprintln('<<< TcpConn.read_ptr  | 2 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
-					unsafe { buf_ptr.vstring_with_len(res) })
+		for {
+			c.wait_for_read()!
+			res = if c.is_blocking {
+				C.recv(c.sock.handle, voidptr(buf_ptr), len, 0)
+			} else {
+				C.recv(c.sock.handle, voidptr(buf_ptr), len, msg_dontwait)
 			}
+			ecode = error_code()
+			if res == 0 {
+				return io.Eof{}
+			}
+			if res > 0 && deadline_set(c.read_deadline) && time.now() >= c.read_deadline {
+				return error_with_code(err_timed_out.msg(), err_timed_out.code())
+			}
+			if res < 0 {
+				if socket_read_timeout && ecode in [int(error_ewouldblock), int(error_eagain)] {
+					return error_with_code(err_timed_out.msg(), err_timed_out.code())
+				}
+				if ecode in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
+					continue
+				}
+			}
+			$if trace_tcp ? {
+				eprintln('<<< TcpConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} | len: ${len} | res: ${res} | code: ${ecode} |\n' +
+					unsafe { buf_ptr.vstring_with_len(len) })
+			}
+			$if trace_tcp_data_read ? {
+				if res > 0 {
+					eprintln('<<< TcpConn.read_ptr  | 2 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
+						unsafe { buf_ptr.vstring_with_len(res) })
+				}
+			}
+			return socket_error(res)
 		}
-		return socket_error(res)
 	} else {
 		wrap_error(ecode)!
 	}
@@ -487,7 +514,14 @@ fn listen_tcp_with_family(family AddrFamily, saddr string, options ListenOptions
 	addrs := resolve_addrs(saddr, family, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${saddr}')
 	}
-	return listen_tcp_with_addresses(addrs, saddr, options)
+	// The listener keeps no reference to the resolved addresses.
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
+	}
+	res := listen_tcp_with_addresses(addrs, saddr, options)!
+	return res
 }
 
 fn listen_tcp_with_addresses(addrs []Addr, saddr string, options ListenOptions) !&TcpListener {
@@ -515,11 +549,17 @@ fn listen_tcp_addr(addr Addr, saddr string, options ListenOptions) !&TcpListener
 			s.close() or {}
 		}
 	}
-	s.set_dualstack(options.dualstack) or {}
+	if addr.family() == .ip6 {
+		s.set_dualstack(options.dualstack) or {}
+	}
 
 	// cast to the correct type
 	alen := addr.len()
-	socket_error_message(C.bind(s.handle, voidptr(&addr), alen), 'binding to ${saddr} failed')!
+	bind_res := C.bind(s.handle, voidptr(&addr), alen)
+	if bind_res < 0 {
+		// Format the message only on the error path; it is unused otherwise.
+		socket_error_message(bind_res, 'binding to ${saddr} failed')!
+	}
 	mut res := C.listen(s.handle, options.backlog)
 	if res == 0 {
 		keep_socket = true
@@ -538,7 +578,7 @@ fn listen_tcp_addr(addr Addr, saddr string, options ListenOptions) !&TcpListener
 	$if !net_nonblocking_sockets ? {
 		socket_error_message(res,
 			'listening on ${saddr} with maximum backlog pending queue of ${options.backlog}, failed')!
-		return &TcpListener(unsafe { nil }) // for compiler passed
+		return &TcpListener(nil) // for compiler passed
 	} $else {
 		// non-blocking sockets may also not succeed immediately when they listen() and need to check the status and take action accordingly.
 		for {
@@ -601,11 +641,13 @@ pub fn (mut l TcpListener) accept_only() !&TcpConn {
 	}
 
 	mut new_handle := C.accept(l.sock.handle, 0, 0)
-	code := error_code()
+	mut code := error_code()
 	if !l.is_blocking && new_handle <= 0 {
-		if code in [int(error_einprogress), int(error_ewouldblock), int(error_eagain), C.EINTR] {
+		for new_handle <= 0 && code in [int(error_einprogress), int(error_ewouldblock),
+			int(error_eagain), C.EINTR] {
 			l.wait_for_accept()!
 			new_handle = C.accept(l.sock.handle, 0, 0)
+			code = error_code()
 		}
 	}
 	if new_handle <= 0 {
@@ -691,11 +733,17 @@ fn tcp_socket_from_handle(sockfd int) !TcpSocket {
 		eprintln('    tcp_socket_from_handle | s.handle: ${s.handle:6}')
 	}
 
-	s.set_dualstack(true) or {
-		// Not ipv6, we dont care
+	addr := addr_from_socket_handle(sockfd)!
+	if addr.family() == .ip6 {
+		// IPV6_V6ONLY is only valid on an IPv6 socket; calling it on an IPv4
+		// one just allocates an error that nobody can use.
+		s.set_dualstack(true) or {}
 	}
-	addr := addr_from_socket_handle(sockfd)
 	s.set_default_options(addr.family())!
+	$if net_nonblocking_sockets ? {
+		// Accepted sockets do not inherit O_NONBLOCK on Linux.
+		set_blocking(sockfd, false)!
+	}
 
 	return s
 }
@@ -764,6 +812,11 @@ pub fn (mut s TcpSocket) bind(addr string) ! {
 	addrs := resolve_addrs(addr, AddrFamily.ip, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${addr}')
 	}
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
+	}
 
 	// TODO(logic to pick here)
 	a := addrs[0]
@@ -795,7 +848,7 @@ fn tcp_connect_ready(handle int) !bool {
 		timeout := C.timeval{
 			tv_sec: u64(connect_timeout / time.second)
 		}
-		count := socket_error(C.select(0, unsafe { nil }, &writable, &failed, &timeout))!
+		count := socket_error(C.select(0, nil, &writable, &failed, &timeout))!
 		return count > 0
 	} $else {
 		return select(handle, .write, connect_timeout)

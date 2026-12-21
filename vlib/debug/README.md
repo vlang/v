@@ -6,6 +6,32 @@ submodules.
 
 ## Submodules
 
+### dwarf
+
+`dwarf.parse_info(info, abbrev)` decodes the `.debug_info` compilation units
+(DWARF 2-5, DWARF32 only) into DIE trees, using the `.debug_abbrev` bytes.
+`dwarf.parse_line_tables(line, addr_size, str, line_str)` decodes every
+`.debug_line` unit (versions 2-5) into its directories, files and line rows.
+`parse_ranges` and `parse_loc_expr` decode `.debug_ranges` lists and location
+expressions. The functions take raw section bytes, for example the sections
+found with `debug.macho`. Unsupported forms, such as the DWARF 5 indexed
+`strx`/`addrx` forms, return an error.
+
+```v
+import debug.dwarf
+import os
+
+fn main() {
+	line := os.read_bytes('debug_line.bin') or { return }
+	tables := dwarf.parse_line_tables(line, 8, []u8{}, []u8{}) or { panic(err) }
+	for table in tables {
+		for row in table.rows {
+			println('0x${row.address:x} ${row.file}:${row.line}')
+		}
+	}
+}
+```
+
 ### macho
 
 `macho.new_file(data)` parses a 64-bit Mach-O file in either byte order and

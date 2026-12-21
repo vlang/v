@@ -126,6 +126,11 @@ An interpreted `exit(code)` stops the current run without terminating an embeddi
 Read `runner.exit_code()` afterward; the CLI forwards that status to its caller. Each new run
 resets the exit code to zero.
 
+An interpreted `panic(message)` stops the run even through `or` blocks, and `run_text` or
+`run_files` returns an error. `runner.panic_message()` then returns the message (or `none` when the
+program did not panic); the CLI prints it as `V panic: message` and exits with status 1, like a
+compiled program.
+
 ## Runtime control flow
 
 Array, map, and string loops observe changes to live container variables during iteration.

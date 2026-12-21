@@ -1,17 +1,10 @@
 import os
+import v.cmdexec
 import v.tempname
 
 fn test_external_dependency_imports_stdlib_despite_project_shadow() {
-	root := os.join_path(os.vtmp_dir(), 'v3_external_import_scope_${tempname.unique_token()}')
-	previous_modules := os.getenv_opt('VMODULES')
-	defer {
-		if value := previous_modules {
-			os.setenv('VMODULES', value, true)
-		} else {
-			os.unsetenv('VMODULES')
-		}
-		os.rmdir_all(root) or {}
-	}
+	root := os.join_path(os.vtmp_dir(), 'v_external_import_scope_${tempname.unique_token()}')
+	defer { os.rmdir_all(root) or {} }
 	project := os.join_path(root, 'project')
 	local := os.join_path(project, 'math')
 	sub := os.join_path(project, 'sub')
@@ -35,14 +28,16 @@ fn test_external_dependency_imports_stdlib_despite_project_shadow() {
 		'import project_scope_dep\nfn main() { println(project_scope_dep.finite()) }\n')!
 	os.write_file(local_main, 'import math\nfn main() { println(math.custom_only()) }\n')!
 
-	os.setenv('VMODULES', installed, true)
-	for file, expected in {
-		dep_main:   'true'
-		local_main: '42'
-	} {
-		program := os.join_path(root, 'app')
-		result := os.exec([@VEXE, '-nocache', '-o', program, 'run', file])
-		assert result.exit_code == 0, result.output
-		assert result.output.trim_space() == expected
+	env := {
+		'VMODULES': installed
 	}
+	dep_job := spawn cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-o',
+		os.join_path(root, 'dep_app'), 'run', dep_main], '', env)
+	project_run := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-o',
+		os.join_path(root, 'local_app'), 'run', local_main], '', env)
+	dep_run := dep_job.wait()
+	assert dep_run.exit_code == 0, dep_run.output
+	assert dep_run.output.trim_space() == 'true'
+	assert project_run.exit_code == 0, project_run.output
+	assert project_run.output.trim_space() == '42'
 }

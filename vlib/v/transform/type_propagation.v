@@ -1712,7 +1712,7 @@ fn (t &Transformer) node_type(id NodeId) u32 {
 		.int_literal { return flat.source_type_int }
 		.string_literal {
 			if t.a.nodes[idx].children_count != 1
-				|| t.a.nodes[idx].value_text() !in ['__v3_comptime_zero', '__v3_comptime_new'] {
+				|| t.a.nodes[idx].value_text() !in ['__v_comptime_zero', '__v_comptime_new'] {
 				return flat.source_type_string
 			}
 		}
@@ -2042,11 +2042,20 @@ fn (t &Transformer) array_call_type_name(id NodeId, node Node) ?u32 {
 	} else {
 		base_type0_id
 	})
-	if !is_array_type(base_type) { return none }
+	if !is_array_type(base_type) {
+		// Copying builtins on a fixed array return a dynamic array of its elements.
+		fixed_type := t.normalize_type_alias(base_type)
+		if fn_node.value in ['filter', 'clone', 'sorted', 'sorted_with_compare']
+			&& t.is_fixed_array_type(fixed_type) {
+			fixed_elem_type := fixed_array_elem_type(fixed_type)
+			if fixed_elem_type != 0 { return array_of(fixed_elem_type) }
+		}
+		return none
+	}
 	elem_type := raw_base(base_type)
 	if elem_type == 0 { return none }
 	match fn_node.value {
-		'filter', 'clone', 'reverse', 'sorted', 'repeat', 'repeat_to_depth' {
+		'filter', 'clone', 'reverse', 'sorted', 'sorted_with_compare', 'repeat', 'repeat_to_depth' {
 			return base_type
 		}
 		'first', 'last', 'pop', 'pop_left' {

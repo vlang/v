@@ -3,6 +3,11 @@ module json2
 import encoding.utf8
 import strings
 
+const json5_line_terminators = ['\n', '\r', '\r\n', '\u2028', '\u2029']!
+const json5_string_quotes = ['"', "'"]!
+const json5_ascii_newlines = ['\n', '\r', '\r\n']!
+const json5_unicode_separators = ['\u2028', '\u2029']!
+
 fn test_parse_scalars() {
 	assert parse_json5_test('null')! is Null
 	assert parse_json5_test('true')!.bool()
@@ -19,10 +24,13 @@ fn test_parse_uppercase_hexadecimal_digits() {
 	assert parse_json5_test('"\\xAB"')!.str() == '\u00AB'
 }
 
+const json5_musical_score_escapes = [r'"\uD83C\uDFBC"', r"'\ud83c\udfbc'", r'"\u{1F3BC}"']!
+
 fn test_parse_utf16_surrogate_pairs_in_strings_and_keys() {
-	for text in [r'"\uD83C\uDFBC"', r"'\ud83c\udfbc'", r'"\u{1F3BC}"'] {
-		assert parse_json5_test(text)!.str() == '🎼'
-		assert parse_json5_test(text)!.str().bytes() == [u8(0xf0), 0x9f, 0x8e, 0xbc]
+	for text in json5_musical_score_escapes {
+		decoded := parse_json5_test(text)!.str()
+		assert decoded == '🎼'
+		assert decoded.bytes() == [u8(0xf0), 0x9f, 0x8e, 0xbc]
 	}
 	assert parse_json5_test(r'"a\uD83C\uDFBC\uD83D\uDE00z"')!.str() == 'a🎼😀z'
 	assert parse_json5_test(r'"\uDBFF\uDFFF"')!.str() == rune(0x10ffff).str()
@@ -30,9 +38,11 @@ fn test_parse_utf16_surrogate_pairs_in_strings_and_keys() {
 	assert (object['🎼'] or { panic('missing decoded key') }).str() == '😀'
 }
 
+const json5_invalid_surrogates = [r'"\uD83C"', r'"\uDFBC"', r'"\uD83C\u0041"', r'"\uD83C\uD83C"',
+	r'"\uD83Cx\uDFBC"', r'"\uD83C\uDFB"', r'"\u{D83C}"']!
+
 fn test_parse_rejects_malformed_surrogate_escapes() {
-	for text in [r'"\uD83C"', r'"\uDFBC"', r'"\uD83C\u0041"', r'"\uD83C\uD83C"', r'"\uD83Cx\uDFBC"',
-		r'"\uD83C\uDFB"', r'"\u{D83C}"'] {
+	for text in json5_invalid_surrogates {
 		parse_json5_test(text) or { continue }
 		assert false, 'expected invalid surrogate escape to fail: ${text}'
 	}
@@ -102,8 +112,8 @@ fn assert_json5_parser_depth_error(text string, character int) {
 	}
 }
 
-const json5_over_limit_array = '['.repeat(max_nesting_depth + 1) + '0' + ']'.repeat(max_nesting_depth + 1)
-const json5_over_limit_object = '{key:'.repeat(max_nesting_depth + 1) + '0' + '}'.repeat(max_nesting_depth + 1)
+const json5_over_limit_array = strings.repeat(`[`, max_nesting_depth + 1) + '0' + strings.repeat(`]`, max_nesting_depth + 1)
+const json5_over_limit_object = '{key:'.repeat(max_nesting_depth + 1) + '0' + strings.repeat(`}`, max_nesting_depth + 1)
 
 fn test_json5_nesting_over_max_depth_returns_error() {
 	assert_json5_parser_depth_error(json5_over_limit_array, max_nesting_depth + 1)
@@ -144,7 +154,7 @@ fn test_json5_typed_decode_selects_json5_syntax_explicitly() {
 }
 
 fn test_json5_nesting_counts_tokens_not_delimiter_text() {
-	brackets := '['.repeat(max_nesting_depth + 1)
+	brackets := strings.repeat(`[`, max_nesting_depth + 1)
 	text := "['${brackets}']"
 	value := decode_json5[Any](text) or { panic('string delimiters are not nesting: ${err.msg()}') }
 	assert value is []Any
@@ -185,8 +195,10 @@ fn test_parse_quoted_numeric_keys_and_bare_keyword_keys() {
 	assert doc.value('NaN').int() == 7
 }
 
+const json5_numeric_keys = ['42', '0x10', '.5', '-42', '+Infinity', '-NaN']!
+
 fn test_parse_numeric_key_errors_keep_original_positions() {
-	for key in ['42', '0x10', '.5', '-42', '+Infinity', '-NaN'] {
+	for key in json5_numeric_keys {
 		parse_json5_doc_test('// heading\r\n{\n  ' + key + ': 1}') or {
 			assert err is JsonScanError
 			perr := err as JsonScanError
@@ -339,7 +351,7 @@ fn test_scan_source_offsets_preserve_invalid_utf8_width() {
 }
 
 fn test_scan_counts_all_json5_line_terminators() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029']! {
+	for separator in json5_line_terminators {
 		mut s := new_json5_scanner('// heading' + separator + separator + '  false')
 		tok := s.next()!
 		assert tok.kind == .bool
@@ -348,9 +360,11 @@ fn test_scan_counts_all_json5_line_terminators() {
 	}
 }
 
+const json5_space_separators = [0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+	0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000]!
+
 fn test_scan_accepts_all_unicode_space_separators() {
-	for code in [0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
-		0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000]! {
+	for code in json5_space_separators {
 		space := rune(code).str()
 		assert decode_json5[int](space + '1' + space)! == 1
 		mut s := new_json5_scanner(space + '1' + space + 'true' + space)
@@ -433,10 +447,13 @@ fn test_scan_unicode_escapes_in_identifiers_keep_source_positions() {
 	}
 }
 
+const json5_invalid_identifier_escapes = [r'\u0030', r'\u0301', r'\u0903', r'\u203f', r'\u0660',
+	r'\u200c', r'\u0020', r'\uD800', r'\uDC00', r'a\u00b2', r'a\u0488', r'a\u0020', r'a\u000a',
+	r'a\u002f', r'a\u005c', r'\x61', r'a\x62', r'\U0061', r'\u12', r'a\u00ZZ', r'\u{61}', r'a\',
+	r'\']!
+
 fn test_scan_rejects_invalid_identifier_escapes() {
-	for source in [r'\u0030', r'\u0301', r'\u0903', r'\u203f', r'\u0660', r'\u200c', r'\u0020',
-		r'\uD800', r'\uDC00', r'a\u00b2', r'a\u0488', r'a\u0020', r'a\u000a', r'a\u002f', r'a\u005c',
-		r'\x61', r'a\x62', r'\U0061', r'\u12', r'a\u00ZZ', r'\u{61}', r'a\', r'\']! {
+	for source in json5_invalid_identifier_escapes {
 		mut s := new_json5_scanner(source)
 		s.next() or {
 			assert err is JsonScanError
@@ -515,7 +532,7 @@ fn test_scan_escape_sequences() {
 }
 
 fn test_scan_rejects_decimal_digit_escapes() {
-	for quote in ['"', "'"]! {
+	for quote in json5_string_quotes {
 		for digit in 0 .. 10 {
 			digit_escape := if digit == 0 {
 				'${quote}\\00${quote}'
@@ -537,20 +554,22 @@ fn test_scan_rejects_decimal_digit_escapes() {
 	}
 }
 
+// LF, CR, CRLF, line separator, and paragraph separator with both quote styles.
+const json5_line_continuations = [
+	'// heading\n  "a\\\nb" true',
+	'// heading\n  "a\\\rb" true',
+	'// heading\n  "a\\\r\nb" true',
+	'// heading\n  "a\\\u2028b" true',
+	'// heading\n  "a\\\u2029b" true',
+	"// heading\n  'a\\\nb' true",
+	"// heading\n  'a\\\rb' true",
+	"// heading\n  'a\\\r\nb' true",
+	"// heading\n  'a\\\u2028b' true",
+	"// heading\n  'a\\\u2029b' true",
+]!
+
 fn test_scan_line_continuation() {
-	// LF, CR, CRLF, line separator, and paragraph separator with both quote styles.
-	for source in [
-		'// heading\n  "a\\\nb" true',
-		'// heading\n  "a\\\rb" true',
-		'// heading\n  "a\\\r\nb" true',
-		'// heading\n  "a\\\u2028b" true',
-		'// heading\n  "a\\\u2029b" true',
-		"// heading\n  'a\\\nb' true",
-		"// heading\n  'a\\\rb' true",
-		"// heading\n  'a\\\r\nb' true",
-		"// heading\n  'a\\\u2028b' true",
-		"// heading\n  'a\\\u2029b' true",
-	]! {
+	for source in json5_line_continuations {
 		mut s := new_json5_scanner(source)
 		assert s.next()!.lit == 'ab'
 		next := s.next()!
@@ -561,8 +580,8 @@ fn test_scan_line_continuation() {
 }
 
 fn test_scan_rejects_unescaped_newlines_in_strings() {
-	for quote in ['"', "'"]! {
-		for separator in ['\n', '\r', '\r\n']! {
+	for quote in json5_string_quotes {
+		for separator in json5_ascii_newlines {
 			mut s := new_json5_scanner('// heading\n  ' + quote + 'a' + separator + 'b' + quote)
 			s.next() or {
 				if err is JsonScanError {
@@ -580,8 +599,8 @@ fn test_scan_rejects_unescaped_newlines_in_strings() {
 }
 
 fn test_scan_accepts_unescaped_unicode_line_separators_in_strings() {
-	for quote in ['"', "'"]! {
-		for separator in ['\u2028', '\u2029']! {
+	for quote in json5_string_quotes {
+		for separator in json5_unicode_separators {
 			mut s := new_json5_scanner(quote + 'a' + separator + 'b' + quote + ' true')
 			assert s.next()!.lit == 'a' + separator + 'b'
 			next := s.next()!
@@ -614,9 +633,12 @@ fn test_scan_numbers() {
 	}
 }
 
+const json5_number_signs = ['', '+', '-']!
+const json5_leading_zero_decimals = ['00', '01', '007', '08', '09', '00.5', '01.5', '00e1', '01e+2']!
+
 fn test_scan_rejects_leading_zero_decimals() {
-	for sign in ['', '+', '-']! {
-		for digits in ['00', '01', '007', '08', '09', '00.5', '01.5', '00e1', '01e+2']! {
+	for sign in json5_number_signs {
+		for digits in json5_leading_zero_decimals {
 			mut s := new_json5_scanner('// heading\n  ' + sign + digits)
 			s.next() or {
 				if err is JsonScanError {
@@ -825,13 +847,10 @@ fn test_float_exp_positive() {
 }
 
 fn test_number_with_space() {
-	mut sc := Scanner{
-		text: ' 4'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(' 4')
 	assert tok.kind == .int
 	assert tok.lit.len == 1
-	assert tok.lit.bytestr() == '4'
+	assert tok.lit == scanner_fixture_bytes('4')
 }
 
 fn check_number_error(input string, skip_tokens int, message string) {
@@ -889,49 +908,35 @@ fn test_number_invalid_double_exp() {
 }
 
 fn test_null() {
-	mut sc := Scanner{
-		text: 'null'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('null')
 	assert tok.kind == .null
 	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == 'null'
+	assert tok.lit == scanner_fixture_bytes('null')
 }
 
 fn test_bool_true() {
-	mut sc := Scanner{
-		text: 'true'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('true')
 	assert tok.kind == .bool
 	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == 'true'
+	assert tok.lit == scanner_fixture_bytes('true')
 }
 
 fn test_bool_false() {
-	mut sc := Scanner{
-		text: 'false'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('false')
 	assert tok.kind == .bool
 	assert tok.lit.len == 5
-	assert tok.lit.bytestr() == 'false'
+	assert tok.lit == scanner_fixture_bytes('false')
 }
 
 fn test_json_with_whitespace_start() {
-	mut sc := Scanner{
-		text: ' \n  \n\t {'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(' \n  \n\t {')
 	eprintln(tok)
 	assert tok.kind == .lcbr
 	assert tok.lit.len == 0
 }
 
 fn test_json_with_whitespace_end() {
-	mut sc := Scanner{
-		text: '}  \n\t'.bytes()
-	}
+	mut sc := new_scanner_from_bytes(scanner_fixture_bytes('}  \n\t'))
 	tok := sc.scan()
 	assert tok.kind == .rcbr
 	tok2 := sc.scan()
@@ -955,13 +960,17 @@ fn check_metadata_tokens(input string, buffer &DecodeBuffer) {
 	}
 }
 
+const metadata_string_sizes = [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 255, 1023, 1024, 4096]!
+const metadata_special_strings = ['', '"', '\\', '\x00\b\f\n\r\t', 'é😀', '/']!
+const metadata_escape_modes = [false, true]!
+
 fn test_string_metadata_roundtrips_boundaries_unicode_and_escape_positions() ! {
 	mut buffer := DecodeBuffer{}
-	for size in [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 255, 1023, 1024, 4096] {
-		plain := 'x'.repeat(size)
-		for special in ['', '"', '\\', '\x00\b\f\n\r\t', 'é😀', '/'] {
+	for size in metadata_string_sizes {
+		plain := strings.repeat(`x`, size)
+		for special in metadata_special_strings {
 			for text in [special + plain, plain + special, plain + special + plain]! {
-				for escape_unicode in [false, true] {
+				for escape_unicode in metadata_escape_modes {
 					wire := ' \t' + encode(text, escape_unicode: escape_unicode)
 					assert decode[string](wire)! == text, 'size ${size}'
 					assert decode_reuse[string](wire, mut buffer)! == text, 'size ${size}'
@@ -972,12 +981,14 @@ fn test_string_metadata_roundtrips_boundaries_unicode_and_escape_positions() ! {
 	}
 }
 
+const metadata_messages = [r'{"te\u0078t":"hello","nonce":"\u0061"}', '{"text":"hello","nonce":"a"}',
+	r'{"ignored":["\n",{"\u006b":"\t"},false,1,null],"text":"hello","nonce":"a"}',
+	'{"text":"hello","nonce":"a","ignored":[{},[],"",0]}']!
+
 fn test_string_metadata_tracks_keys_nested_values_and_reused_slots() ! {
 	mut buffer := DecodeBuffer{}
 	for _ in 0 .. 20 {
-		for wire in [r'{"te\u0078t":"hello","nonce":"\u0061"}', '{"text":"hello","nonce":"a"}',
-			r'{"ignored":["\n",{"\u006b":"\t"},false,1,null],"text":"hello","nonce":"a"}',
-			'{"text":"hello","nonce":"a","ignored":[{},[],"",0]}'] {
+		for wire in metadata_messages {
 			value := decode_reuse[MetadataMessage](wire, mut buffer)!
 			assert value == MetadataMessage{ text: 'hello', nonce: 'a' }
 			check_metadata_tokens(wire, buffer)
@@ -990,10 +1001,13 @@ fn test_string_metadata_tracks_keys_nested_values_and_reused_slots() ! {
 	}
 }
 
+const malformed_metadata_inputs = [r'"\x"', r'"\u12"', r'"\uQQQQ"', r'{"text":"unterminated', r'["\n"',
+	r'{"text":"a\"']!
+
 fn test_string_metadata_recovers_after_malformed_escapes_and_preserves_values() ! {
 	mut buffer := DecodeBuffer{}
 	retained := decode_reuse[MetadataMessage](r'{"text":"\ud83d\ude00","nonce":"old"}', mut buffer)!
-	for input in [r'"\x"', r'"\u12"', r'"\uQQQQ"', r'{"text":"unterminated', r'["\n"', r'{"text":"a\"'] {
+	for input in malformed_metadata_inputs {
 		mut rejected := false
 		decode_reuse[Any](input, mut buffer) or { rejected = true }
 		assert rejected
@@ -1052,11 +1066,14 @@ fn assert_json5_decode_error_context[T](input string, line int, character int, c
 	assert false, 'expected a typed JSON5 decoding error'
 }
 
+const preview_multibyte_chars = ['é', '界', '🎼']!
+
 fn test_json5_typed_error_preview_trims_prefix_by_code_points() {
 	padding := ' '.repeat(53)
-	for ch in ['é', '界', '🎼'] {
-		input := "{'" + ch.repeat(75) + "': false}"
-		context := '...' + ch.repeat(47) + "': \\e[31mfalse\\e[0m}\n" +
+	for ch in preview_multibyte_chars {
+		key := ch.repeat(75)
+		input := "{'" + key + "': false}"
+		context := '...' + key[..47 * ch.len] + "': \\e[31mfalse\\e[0m}\n" +
 			padding + '\\e[31m~~~~~\\e[0m'
 		assert_json5_decode_error_context[map[string]int](input, 1, 81, context)
 	}
@@ -1069,21 +1086,23 @@ fn test_json5_typed_error_preview_trims_prefix_by_code_points() {
 		'\\e[31mfalse\\e[0m\n\\e[31m~~~~~\\e[0m')
 }
 
+const preview_prefix_lengths = [44, 45, 46]!
+
 fn test_json5_typed_error_preview_prefix_cutoff_boundary() {
-	for count in [44, 45, 46] {
+	for count in preview_prefix_lengths {
 		key := 'é'.repeat(count)
 		input := "{'" + key + "': false}"
 		prefix := if count == 46 { "...'" } else { "{'" }
 		columns := if count == 46 { 53 } else { count + 5 }
 		context := prefix + key + "': \\e[31mfalse\\e[0m}\n" +
-			' '.repeat(columns) + '\\e[31m~~~~~\\e[0m'
+			strings.repeat(` `, columns) + '\\e[31m~~~~~\\e[0m'
 		assert_json5_decode_error_context[map[string]int](input, 1, count + 6, context)
 	}
 }
 
 fn test_json5_typed_error_preview_highlight_and_suffix_end_on_rune_boundaries() {
 	underline := '~'.repeat(50)
-	for ch in ['é', '界', '🎼'] {
+	for ch in preview_multibyte_chars {
 		input := "'" + ch.repeat(60) + "'"
 		context := "\\e[31m'" + ch.repeat(49) + '\\e[0m' + ch.repeat(5) + '\n' +
 			'\\e[31m' + underline + '\\e[0m'
@@ -1094,14 +1113,16 @@ fn test_json5_typed_error_preview_highlight_and_suffix_end_on_rune_boundaries() 
 	}
 }
 
+const preview_tab_counts = [1, 6, 7, 64]!
+
 fn test_json5_typed_error_preview_tabs_use_visible_padding() {
-	for count in [1, 6, 7, 64] {
+	for count in preview_tab_counts {
 		cutoff := count > 6
 		padding := if cutoff { 51 } else { count * 8 }
 		prefix := if cutoff { '...' } else { '' }
-		context := prefix + ' '.repeat(if cutoff { 48 } else { count * 8 }) +
-			'\\e[31mfalse\\e[0m\n' + ' '.repeat(padding) + '\\e[31m~~~~~\\e[0m'
-		assert_json5_decode_error_context[int]('\t'.repeat(count) + 'false', 1, count * 8 + 1,
+		context := prefix + strings.repeat(` `, if cutoff { 48 } else { count * 8 }) +
+			'\\e[31mfalse\\e[0m\n' + strings.repeat(` `, padding) + '\\e[31m~~~~~\\e[0m'
+		assert_json5_decode_error_context[int](strings.repeat(`\t`, count) + 'false', 1, count * 8 + 1,
 			context)
 	}
 	input := '\t'.repeat(7) + ' /*é*/ false'
@@ -1116,13 +1137,13 @@ fn test_json5_typed_error_preview_stays_on_source_line() {
 	object := "{'" + 'é'.repeat(75) + "': false}"
 	context := '...' + 'é'.repeat(47) + "': \\e[31mfalse\\e[0m}\n" +
 		' '.repeat(53) + '\\e[31m~~~~~\\e[0m'
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		input := '// previous' + separator + object + separator + '// next'
 		assert_json5_decode_error_context[map[string]int](input, 2, 81, context)
 		assert_json5_decode_error_context[int]('{' + separator + 'name: 1}', 1, 1,
 			'\\e[31m{\\e[0m\n\\e[31m~\\e[0m')
 	}
-	for separator in ['\u2028', '\u2029'] {
+	for separator in json5_unicode_separators {
 		assert_json5_decode_error_context[int]("'é" + separator + "rest'", 1, 1,
 			"\\e[31m'é\\e[0m\n\\e[31m~~\\e[0m")
 	}
@@ -1177,15 +1198,18 @@ fn test_json5_typed_error_columns_count_code_points() {
 	assert_json5_decode_error[int]('/* 🎼 é */ false', 1, 11, 'false')
 	assert_json5_decode_error[map[string]int](r'{\u00e9: false}', 1, 10, 'false')
 	assert_json5_decode_error[map[string]int]('{\té:\tfalse}', 1, 20, 'false')
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		input := '// 🎼 é' + separator + '{é: false}'
 		assert_json5_decode_error[map[string]int](input, 2, 5, 'false')
 	}
 }
 
+const json5_source_mapping_inputs = ['// heading\n{count: false,}',
+	"/* heading */ {name:'\\x41',count:false}"]!
+
 fn test_json5_error_source_mapping_is_independent_of_reused_token_storage() {
 	mut buffer := DecodeBuffer{}
-	for input in ['// heading\n{count: false,}', "/* heading */ {name:'\\x41',count:false}"] {
+	for input in json5_source_mapping_inputs {
 		decode_reuse[Json5ErrorFields](input, mut buffer, json5: true) or {
 			if err is JsonDecodeError {
 				assert err.context.contains('count:')
@@ -1203,7 +1227,7 @@ fn test_json5_error_source_mapping_is_independent_of_reused_token_storage() {
 }
 
 fn test_json5_typed_error_counts_each_line_terminator_and_limits_context() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		input := '// heading' + separator + '/* another line */' + separator +
 			'\tfalse' + separator + '/* following line */'
 		decode_json5[int](input) or {
@@ -1223,6 +1247,8 @@ fn test_json5_typed_error_counts_each_line_terminator_and_limits_context() {
 	}
 	assert_json5_decode_error[int]('// heading\r\n\r\u2028\u2029false', 5, 1, 'false')
 }
+
+const json5_invalid_code_points = [-1, 0x110000]!
 
 // The oracle counts and FNV-1a checksums come directly from Unicode 15.0.0
 // UnicodeData.txt, independently of the generated range lookup. The generator in
@@ -1244,7 +1270,7 @@ fn test_json5_identifier_categories_match_unicode_data() {
 	assert part_count == 139470
 	assert start_hash == u64(8722130277568546833)
 	assert part_hash == u64(2985726584840843653)
-	for code in [-1, 0x110000] {
+	for code in json5_invalid_code_points {
 		assert !json5_is_ident_start(code)
 		assert !json5_is_ident_part(code)
 	}

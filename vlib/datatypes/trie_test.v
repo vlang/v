@@ -202,7 +202,7 @@ fn test_trie_unicode_keys() {
 
 fn test_trie_many_keys() {
 	mut t := new_trie[int]()
-	mut expected := []string{}
+	mut expected := []string{cap: 300}
 	for i in 0 .. 300 {
 		key := 'key_${i}'
 		t.set(key, i)

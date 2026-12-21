@@ -32,90 +32,99 @@ fn test_all_integer_widths_use_signedness_and_range_safety() ! {
 	}
 }
 
-fn test_narrow_integer_promotion_matches_c_backend_boundaries() ! {
+fn test_narrow_integer_operations_wrap_like_the_c_backend() ! {
 	config := width_solver() or { return }
 	results := width_results('fn promotion() {
 		a := u8(255)
 		b := u8(1)
 		assert a + b == 0
 		ordinary := ((a + b) | u8(0)) != 0
-		assert ordinary
+		assert ordinary == false
 		assert ((a + b) | u8(0)) == 0
-		assert (((a + b) | u8(0)) != 0)
-		assert true && ((a + b) | u8(0)) != 0
-		assert ~a < 0
-		assert i64(~a) == i64(-256)
+		assert (((a + b) | u8(0)) == 0)
+		assert true && ((a + b) | u8(0)) == 0
+		assert u32(a + b) == u32(0)
+		assert ~a == 0
+		assert i64(~a) == i64(0)
 		assert ~a < u16(1)
-		assert i64((~a) | u16(1)) == i64(-255)
+		assert i64((~a) | u16(1)) == i64(1)
 		assert (~a) == (u8(0) + u8(0))
 		assert (a + b) >> 1 == 0
 		assert (a + b) / b == 0
+		assert u8(i16(a) + i16(b)) == u8(0)
 		stored := ~u8(0)
 		assert stored == u8(255)
 		x := i8(-128)
-		assert -x > 0
-		assert i64(-x) == i64(128)
+		assert -x < 0
+		assert i64(-x) == i64(-128)
 		assert i8(-x) == i8(-128)
 	}', 64, config)!
 	assert results.filter(it.obligation.description.starts_with('assertion:')).all(it.status == .proved), '${results}'
 	assert results.any(it.status == .disproved && it.obligation.description.contains('addition'))
 	assert results.any(it.status == .disproved && it.obligation.description.contains('negation'))
-	assert results.any(it.status == .disproved && it.obligation.description.contains('cast to i8'))
+	assert results.any(it.status == .disproved && it.obligation.description.contains('cast to u8'))
 }
 
-fn test_native_execution_agrees_with_narrow_promotion_regressions() {
+fn test_native_execution_agrees_with_narrow_wrapping_regressions() {
 	// Exercise the compiler as well as the matching SMT cases above. A codegen
 	// change at these boundaries must update the verifier's expression model.
+	// Since #34768, narrow `+`, `-`, `*`, `<<`, negation and complement wrap.
 	a := u8(255)
 	b := u8(1)
 	assert a + b == 0
 	ordinary := ((a + b) | u8(0)) != 0
-	assert ordinary
+	assert ordinary == false
 	assert ((a + b) | u8(0)) == 0
-	assert true && ((a + b) | u8(0)) != 0
-	assert ~a < 0
-	assert i64(~a) == i64(-256)
+	assert true && ((a + b) | u8(0)) == 0
+	assert u32(a + b) == u32(0)
+	assert ~a == 0
+	assert i64(~a) == i64(0)
 	assert ~a < u16(1)
-	assert i64((~a) | u16(1)) == i64(-255)
+	assert i64((~a) | u16(1)) == i64(1)
 	assert (~a) == (u8(0) + u8(0))
 	assert (a + b) >> 1 == 0
 	assert (a + b) / b == 0
+	assert u8(i16(a) + i16(b)) == u8(0)
 	stored := ~u8(0)
 	assert stored == u8(255)
 	x := i8(-128)
-	assert -x > 0
-	assert i64(-x) == i64(128)
+	assert -x < 0
+	assert i64(-x) == i64(-128)
 	assert i8(-x) == i8(-128)
 	assert i8(-1) >>> 1 == u8(127)
 	large_count := 8
 	negative_count := -1
 	assert i8(-1) >> large_count == 0
 	assert i8(-1) >> negative_count == 0
-	assert native_promotion_contract(a) == a
+	assert native_wrapping_contract(a) == a
 }
 
-fn native_promotion_contract(value u8) u8
+fn native_wrapping_contract(value u8) u8
 	ensures
-		(~value | u8(0)) < 0
+		(~value | u8(0)) == u8(255) - value
 {
 	return value
 }
 
 fn test_assertion_capture_and_contract_expressions_use_their_runtime_boundaries() ! {
 	config := width_solver() or { return }
+	// The wrapped complement is the same in an assertion capture and a contract.
 	ordinary := width_results('fn f(value u8) { assert (~value | u8(0)) < 0 }', 64, config)!
 	assert ordinary.filter(it.obligation.description.starts_with('assertion:')).all(it.status == .disproved)
 	contract := width_results('fn f(value u8) u8
-		ensures (~value | u8(0)) < 0
+		ensures (~value | u8(0)) == u8(255) - value
 		{ return value }', 64, config)!
 	assert contract.all(it.status == .proved), '${contract}'
+	ordinary_valid := width_results('fn f(value u8) { assert (~value | u8(0)) == u8(255) - value }',
+		64, config)!
+	assert ordinary_valid.all(it.status == .proved), '${ordinary_valid}'
 }
 
 fn test_promoted_narrow_values_beside_hoisted_branches_require_storage() {
 	cases := [
-		'fn f(value u8, flag bool) bool { return (~value | u8(0)) < if flag { u8(1) } else { u8(2) } }',
-		'fn helper(a u16, b u8) u16 {return a}\nfn f(value u8, flag bool) u16 {return helper(~value, if flag {u8(1)} else {u8(2)})}',
-		'fn f(value u8, flag bool) {values := [u16(0), ~value, if flag {u8(1)} else {u8(2)}]; assert values.len == 3}',
+		'fn f(value u8, flag bool) bool { return (value | u8(0)) < if flag { u8(1) } else { u8(2) } }',
+		'fn helper(a u16, b u8) u16 {return a}\nfn f(value u8, flag bool) u16 {return helper(value | u8(1), if flag {u8(1)} else {u8(2)})}',
+		'fn f(value u8, flag bool) {values := [u16(0), value | u8(1), if flag {u8(1)} else {u8(2)}]; assert values.len == 3}',
 	]
 	for source in cases {
 		if _ := generate('narrow_branch.v', source, 64) {
@@ -165,13 +174,13 @@ fn test_widening_and_narrowing_casts_keep_values_and_report_lost_bits() ! {
 	assert results.any(it.status == .disproved && it.obligation.function_name == 'narrow')
 }
 
-fn test_sizeof_comparisons_preserve_narrow_promotion() ! {
+fn test_sizeof_comparisons_use_the_wrapped_narrow_value() ! {
 	config := width_solver() or { return }
 	for bits in [32, 64] {
 		valid := width_results('fn f() {
 			value := u8(254)
-			assert ~value != sizeof(u8)
-			assert sizeof(u8) != ~value
+			assert ~value == sizeof(u8)
+			assert sizeof(u8) == ~value
 			stored := ~value
 			assert stored == sizeof(u8)
 		}', bits, config)!
@@ -179,7 +188,7 @@ fn test_sizeof_comparisons_preserve_narrow_promotion() ! {
 		assert valid.all(it.status == .proved), '${valid}'
 		invalid := width_results('fn f() {
 			value := u8(254)
-			assert ~value == sizeof(u8)
+			assert ~value != sizeof(u8)
 		}', bits, config)!
 		failed := invalid.filter(it.obligation.description.starts_with('assertion:'))
 		assert failed.len == 1
@@ -187,11 +196,11 @@ fn test_sizeof_comparisons_preserve_narrow_promotion() ! {
 	}
 }
 
-fn test_native_sizeof_comparisons_preserve_narrow_promotion() {
-	// Unlike the stored u8 result, the C-promoted complement is -255.
+fn test_native_sizeof_comparisons_use_the_wrapped_narrow_value() {
+	// The complement wraps in u8 like the stored result (#34768).
 	value := u8(254)
-	assert ~value != sizeof(u8)
-	assert sizeof(u8) != ~value
+	assert ~value == sizeof(u8)
+	assert sizeof(u8) == ~value
 	stored := ~value
 	assert stored == sizeof(u8)
 }

@@ -339,3 +339,57 @@ Same-sum wrappers preserve conditional cleanup even when their sources are borro
 Loop exits preserve the source loans held at `break` or `continue`, including labeled exits.
 Only paths that continue within the body reach a later replacement; replacements after the loop
 apply to its exited paths too.
+
+## Raw x86 assembly checks
+`checker_asm_raw.v` checks operand widths and `checker_asm_raw_clobbers.v` checks undeclared
+writes. `doc/docs.md` says what they report. They do not model an assembler: a template they
+cannot read as plain AT&T code is not checked. The choices below rest on what GNU as 2.44, GCC 14
+and clang 19.1.7 did on x86-64 Linux; run them again before changing one.
+
+* A `rep` counts for the string instruction after it only where no assembler that takes the
+  spelling puts it elsewhere. `rep` on its own line, and `wait rep` on one line (which clang
+  refuses), reach the next instruction. Both encode `lock` and `rep` on separate lines, in either
+  order, and `lock` before a `rep movsb` line, as one instruction that faults. Other spellings of
+  `rep` with `lock` or `wait` are refused by GNU as, and refused or read in different ways by
+  clang, so none counts.
+* Alignment after a lone `rep` may emit padding that takes the prefix (`.p2align 4`), or nothing
+  (`.p2align 0`).
+* A fill byte is code: `.p2align 1, 0x41` at an odd offset makes the next `movl $1, %eax` write
+  `r8d`.
+* Some prefixes change what is written: `data16 push %rsi` pushes 16 bits, `rex.b movl $1, %esi`
+  writes `r14d`, and `rex.w movl` becomes a `movabs` that takes the next bytes.
+* In an i386 block clang ignores a clobber such as `rbx`, and GCC saves `ebx` for it.
+* GCC prints a narrow `A` operand at its own width; clang prints `eax` on i386 and `rax` on amd64.
+  clang gives two narrow `A` outputs one register, and GCC gives an `A` input the register of an
+  `a` input with the same value.
+* A `#` in a constraint hides the rest of its alternative: `=d#r` is `rdx`. `[name]` matches an
+  output, as a digit does.
+* Letters of a limited class, found by leaving one register free at a time: `Q` is `rax` to `rdx`,
+  `R` those and `rsi`, `rdi` and `rbp`, and `U` (GCC only) the call-clobbered registers.
+* The two-letter names were enumerated with both compilers, each with integer, floating, vector,
+  mask and constant operands. Those in `inline_asm_raw_other_names` never held a general register.
+
+`checker_asm_raw_pressure.v` checks that a raw amd64 block's operands and clobbers fit in the
+registers of `Q`, `R` and all 15 general-purpose registers. Its limits rest on what GCC 16.2,
+clang 24 and tcc 0.9.28rc (x86-64) did, at `-O2` unless named:
+
+* `r`, `q` and `l` fit 15 operands, 14 at `-O0`; `Q` fits 4 and `R` 7. A pinned register or a
+  clobber counts in every class that holds it: `a` with 3 `Q` fits, with 4 it does not.
+* Plain outputs share registers with inputs: 15 `=r` outputs with 15 different literal `r`
+  inputs build, 16 such literals do not. `=&r` outputs do not share.
+* GCC gives equal literals one register, also beside a fixed input with the same value
+  (`"a" (100)` and `"r" (100)`). From `-O1`, it also gives a literal the register of a variable that
+  holds the same value, in a fixed input or an in-out output, when both have one width: V emits a
+  literal as a C `int`, so beside an `i32`, not beside a `u64`. clang does neither.
+* From `-O1`, GCC and clang give a fixed input and an in-out output one register when both hold the
+  same variable: four `+Q` outputs with `"a" (a)`, where `a` is one of them, build. GCC also does it
+  for two variables that hold one constant. With `+&Q`, or with a value that differs, both refuse
+  the block.
+* With `-mapxf -mapx-inline-asm-use-gpr32`, `r`, `q` and `l` fit 30 operands (GCC refuses more
+  than 30 operands), and GCC's `U` 25; `Q` and `R` stay at 4 and 7.
+* tcc fits 14 `r` operands, and 14 `R`, as it lets `R` use any register; it refuses `Q` and `U`.
+* GCC and clang accept 16 `=r` outputs in a block they drop: under `if (0)`, also at `-O0`, or at
+  `-O2` without `volatile` when no output is read. With `volatile` both refuse it.
+* GCC spreads `=abcd` outputs over the four registers and refuses a fifth. clang puts all of them in
+  the first one listed, so it accepts any number, and two of them already overwrite each other. It
+  does the same with literal inputs of `abcd`.

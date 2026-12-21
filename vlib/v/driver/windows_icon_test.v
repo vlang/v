@@ -33,7 +33,7 @@ fn fake_pe(path string, machine u16) ! {
 }
 
 fn test_tcc_resource_arch_follows_the_tcc_executable() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_windows_tcc_arch_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_windows_tcc_arch_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -193,7 +193,7 @@ fn test_clang_linker_is_the_last_command_of_the_dry_run() {
 // test_clang_linker_record_changes_with_what_decides_the_linker: the record's name follows
 // the compiler's file, a `.cfg` file beside it, the flags, a file a flag names, and PATH.
 fn test_clang_linker_record_changes_with_what_decides_the_linker() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_clang_linker_record_key_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_clang_linker_record_key_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -228,7 +228,7 @@ fn test_clang_linker_record_changes_with_what_decides_the_linker() ! {
 }
 
 fn test_only_a_user_manifest_beside_the_output_prevents_embedding() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_windows_manifest_owner_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_windows_manifest_owner_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -288,7 +288,7 @@ fn test_windows_icon_cli_builds_with_all_aliases() {
 		compiler = os.find_abs_path_of_executable('x86_64-w64-mingw32-gcc') or { return }
 		find_windows_windres(compiler) or { return }
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_windows_icon_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_windows_icon_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -297,6 +297,8 @@ fn test_windows_icon_cli_builds_with_all_aliases() {
 	source := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
 	ico := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vdoc', 'theme', 'favicons', 'favicon.ico')
 	png := os.join_path(@VEXEROOT, 'examples', 'assets', 'logo.png')
+	mut builds := []thread os.Result{}
+	mut outputs := []string{}
 	for idx, flag in ['-icon', '--icon', '-seticon', '--seticon'] {
 		output := os.join_path(root, 'icon_${idx}.exe')
 		icon := if idx % 2 == 0 { ico } else { png }
@@ -312,15 +314,18 @@ fn test_windows_icon_cli_builds_with_all_aliases() {
 			args << '${flag}=${icon}'
 		}
 		args << ['-o', output, source]
-		result := cmdexec.run(@VEXE, args)
+		outputs << output
+		builds << spawn cmdexec.run(@VEXE, args)
+	}
+	for idx, result in builds.wait() {
 		assert result.exit_code == 0, result.output
-		assert os.is_file(output)
+		assert os.is_file(outputs[idx])
 	}
 }
 
 fn test_windows_icon_failed_update_does_not_publish_executable() {
 	$if windows {
-		root := os.join_path(os.vtmp_dir(), 'v3_windows_icon_invalid_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_windows_icon_invalid_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -394,7 +399,7 @@ fn msvc_test_sdk(root string, version string, arches []string) {
 
 fn msvc_test_root(name string) string {
 	// The real path of the temp folder, since `cl` paths are made absolute (macOS has /var -> /private/var).
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_msvc_env_${name}_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_msvc_env_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	return root

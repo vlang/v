@@ -225,7 +225,31 @@ enum WiSiCode {
 
 // Syscall numbers. arm64 uses the asm-generic table, which has no open, pipe,
 // fork, vfork or dup2: the wrappers below use openat, pipe2, clone and dup3 there.
-$if arm64 {
+$if i386 {
+	// i386 (int 0x80) numbers, from arch/x86/entry/syscalls/syscall_32.tbl.
+	// mmap is old_mmap (90), the argument-block form linux_syscalls.i386.v uses;
+	// the kernel also offers mmap2 (192), whose offset is in pages.
+	const sys_nr_read = u64(3)
+	const sys_nr_write = u64(4)
+	const sys_nr_open = u64(5)
+	const sys_nr_close = u64(6)
+	const sys_nr_mprotect = u64(125)
+	const sys_nr_mmap = u64(90)
+	const sys_nr_munmap = u64(91)
+	const sys_nr_mremap = u64(163)
+	const sys_nr_pipe = u64(42)
+	const sys_nr_sched_yield = u64(158)
+	const sys_nr_madvise = u64(219)
+	const sys_nr_getpid = u64(20)
+	const sys_nr_futex = u64(240)
+	const sys_nr_fork = u64(2)
+	const sys_nr_vfork = u64(190)
+	const sys_nr_dup2 = u64(63)
+	const sys_nr_execve = u64(11)
+	const sys_nr_exit_group = u64(252)
+	const sys_nr_getuid = u64(199)
+	const sys_nr_waitid = u64(284)
+} $else $if arm64 {
 	const sys_nr_read = u64(63)
 	const sys_nr_write = u64(64)
 	const sys_nr_openat = u64(56)

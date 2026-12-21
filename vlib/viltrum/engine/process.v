@@ -79,7 +79,7 @@ pub mut:
 // Pending is what survives of a request whose response was deferred (Ctx.after).
 struct Pending {
 mut:
-	cb         http1.Resume = unsafe { nil }
+	cb         http1.Resume = nil
 	arg        u64
 	token      u64  // App.wake; 0 when this wait is only a timer
 	parking    bool // Ctx.park: a driver's resume or the timer answers it
@@ -120,9 +120,9 @@ pub fn (mut c Conn) reset(fd int) {
 	c.h2_ok = false
 	c.h2_only = false
 	c.st = unsafe { nil }
-	c.st_data = unsafe { nil }
+	c.st_data = nil
 	c.ws = unsafe { nil }
-	c.ws_data = unsafe { nil }
+	c.ws_data = nil
 	unsafe {
 		c.ws_msg.len = 0
 	}
@@ -154,9 +154,6 @@ pub mut:
 	rpool BufPool
 	wpool BufPool
 	bpool BufPool // grown write buffers, at most big_pool_max (lend_big)
-	// TLS 1.3 record buffers no connection holds (tls13_linux.c.v)
-	tin_pool  BufPool
-	tout_pool BufPool
 	// HTTP/2 scratch (h2.v), sized on the first HTTP/2 connection: decoded fields, the
 	// request as an HTTP/1.1 head and its body, the response the handler wrote, and
 	// its header block, and its trailer fields as lines
@@ -272,10 +269,6 @@ pub fn (mut w Worker) lend(mut c Conn) {
 		} else {
 			w.wpool.take(write_buf_size)
 		}
-	}
-	if !isnil(c.tls) {
-		mut t := c.tls
-		w.tls_lend(mut t)
 	}
 }
 
@@ -547,6 +540,7 @@ fn (mut w Worker) park_names(mut c Conn) {
 	w.ctx.fd = c.fd
 	w.ctx.gen = c.gen
 	w.ctx.stream_id = 0
+	w.ctx.proto = 0
 	w.ctx.park_serial = next_serial(c.pending.serial)
 }
 
@@ -593,7 +587,7 @@ pub fn (mut w Worker) process_waiting(mut c Conn) {
 fn (mut w Worker) inline_file(mut c Conn) {
 	n := c.file_left
 	if c.wbuf.cap - c.wbuf.len < n {
-		unsafe { c.wbuf.grow_cap(int(n)) } // cold: tests only
+		c.wbuf.grow_cap(int(n)) // cold: tests only
 	}
 	got := http1.read_at(c.file_fd, unsafe { &u8(c.wbuf.data) + c.wbuf.len }, n, c.file_off)
 	if got > 0 {
@@ -710,4 +704,19 @@ fn (mut w Worker) refuse(mut c Conn, err IError) {
 	c.wbuf = x.out
 	c.close_after = true
 	c.linger = true // the rest of the request may still be on its way
+}
+
+// gc_headroom grows the GC heap by half when it is three quarters full. Boehm grows it
+// 8 MiB at a time and, with nothing to free, marks the whole heap before each step:
+// pooled connections are all live, so at hundreds of thousands of them every few
+// thousand connects stopped every worker for a mark that grew with the heap, and at
+// ~250K TLS connections (2.6 KB each) it gave up ("Too many retries in GC_allocobj").
+// Grown by half, the collections stay logarithmic in the connection count.
+fn gc_headroom() {
+	$if gcboehm ? {
+		heap := C.GC_get_heap_size()
+		if C.GC_get_free_bytes() < heap / 4 {
+			_ = C.GC_expand_hp(heap / 2)
+		}
+	}
 }

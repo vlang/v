@@ -21,6 +21,9 @@ mut:
 // Array cloning follows nested dynamic arrays, while inline aggregates retain
 // value semantics and their dynamic fields retain shared storage.
 fn (e &Eval) array_clone(receiver ArrayValue) !ArrayValue {
+	if receiver.packed_type != 0 {
+		return ArrayValue{ ...receiver, packed_data: receiver.packed_data.clone() }
+	}
 	mut values := e.array_values(receiver)!.clone()
 	for i, value in values {
 		values[i] = if value is ArrayValue && !value.is_fixed {
@@ -42,6 +45,7 @@ fn (e &Eval) copy_inline_value(value Value) !Value {
 	match value {
 		ArrayValue {
 			if !value.is_fixed { return value }
+			if value.packed_type != 0 { return e.array_clone(value)! }
 			mut values := e.array_values(value)!.clone()
 			for i, item in values { values[i] = e.copy_inline_value(item)! }
 			return ArrayValue{
@@ -62,6 +66,7 @@ fn (e &Eval) copy_inline_value(value Value) !Value {
 fn (e &Eval) clone_storage_value(value Value) !Value {
 	match value {
 		ArrayValue {
+			if value.packed_type != 0 { return e.array_clone(value)! }
 			mut values := []Value{cap: value.array_len()}
 			for item in e.array_values(value)! { values << e.clone_storage_value(item)! }
 			return ArrayValue{
@@ -87,7 +92,7 @@ fn (e &Eval) clone_storage_value(value Value) !Value {
 			return StructValue{ ...value, fields: fields }
 		}
 		SumValue {
-			return SumValue{ ...value, payload: &Value(e.clone_storage_value(value.payload)!) }
+			return SumValue{ ...value, payload: new_value_reference(e.clone_storage_value(value.payload)!) }
 		}
 		else { return value }
 	}
@@ -312,10 +317,15 @@ fn (e &Eval) array_data_reference(receiver ArrayValue) !ReferenceValue {
 }
 
 fn (receiver ArrayValue) array_len() int {
-	return if receiver.has_native_data { receiver.native_len } else { receiver.values.len }
+	return if receiver.has_native_data || receiver.packed_type != 0 {
+		receiver.native_len
+	} else {
+		receiver.values.len
+	}
 }
 
 fn (receiver ArrayValue) array_cap() int {
+	if receiver.packed_type != 0 { return receiver.native_len }
 	return if receiver.has_native_data { receiver.native_cap } else { receiver.values.cap }
 }
 
@@ -326,13 +336,14 @@ fn (e &Eval) array_element_value(receiver ArrayValue, index int) !Value {
 	if receiver.has_native_data {
 		return e.reference_read(e.reference_offset(receiver.native_data, index)!)
 	}
+	if receiver.packed_type != 0 { return receiver.packed_get(index) }
 	return receiver.values[index]
 }
 
 // array_values returns the current elements of managed or native-backed storage.
 // The returned header is a snapshot; use clone() when an independent copy is required.
 pub fn (e &Eval) array_values(receiver ArrayValue) ![]Value {
-	if !receiver.has_native_data { return receiver.values }
+	if !receiver.has_native_data && receiver.packed_type == 0 { return receiver.values }
 	mut values := []Value{cap: receiver.native_len}
 	for index in 0 .. receiver.native_len { values << e.array_element_value(receiver, index)! }
 	return values

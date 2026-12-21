@@ -862,7 +862,8 @@ jobs:
       - name: Clone current Vinix
         run: |
           v retry -- git clone --depth=1 --branch master https://github.com/vlang/vinix.git
-          # Remove once Vinix uses the qualified symbol for dev.serial.panic_out.
+          # Remove once Vinix initializes the fn fields WorkloadLease.retire and
+          # pagecache.Cache.writeback, which -prod rejects as uninitialized fn fields.
           vinix_patch="$GITHUB_WORKSPACE/.github/vinix_current_v.patch"
           if git -C vinix apply --check "$vinix_patch"; then
             git -C vinix apply "$vinix_patch"

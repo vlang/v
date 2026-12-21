@@ -11,24 +11,25 @@ const test_fextra = u8(0b0000_0100)
 const test_fname = u8(0b0000_1000)
 const test_fcomment = u8(0b0001_0000)
 const samples_folder = os.join_path(os.dir(@FILE), 'samples')
-const hello_input = 'Hello world!'.bytes()
+const hello_input = literal_bytes('Hello world!')
 const hello_gzip = compress(hello_input) or { panic(err) }
-const first_member = compress('first'.bytes()) or { panic(err) }
-const second_member = compress('second'.bytes()) or { panic(err) }
+const first_member = compress(literal_bytes('first')) or { panic(err) }
+const second_member = compress(literal_bytes('second')) or { panic(err) }
 const empty_member = compress([]u8{}) or { panic(err) }
 const member_pair = join_gzip_members(first_member, second_member)
-const member_pair_input = 'firstsecond'.bytes()
+const member_pair_input = literal_bytes('firstsecond')
 const block_type_plain = 'abacabad'.repeat(16)
 
+fn literal_bytes(text string) []u8 {
+	// The tests only read these static string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_gzip() {
-	compressed := compress(hello_input)!
-	decompressed := decompress(compressed)!
+	decompressed := decompress(hello_gzip)!
 	assert decompressed == hello_input
-	// The test owns both codec buffers.
-	unsafe {
-		decompressed.free()
-		compressed.free()
-	}
+	// The compressed fixture is shared across tests.
+	unsafe { decompressed.free() }
 }
 
 fn assert_decompress_error(data []u8, reason string) ! {
@@ -465,19 +466,12 @@ fn test_reading_gzip_files_compressed_with_different_options() {
 }
 
 fn test_gzip_multiple_members() {
-	first_input := 'first member'.bytes()
-	first := compress(first_input)!
-	second_input := 'second member'.bytes()
-	second := compress(second_input)!
-	// Compression has finished reading the fixture inputs.
-	unsafe {
-		first_input.free()
-		second_input.free()
-	}
+	first := compress(literal_bytes('first member'))!
+	second := compress(literal_bytes('second member'))!
 
 	joined := join_gzip_members(first, second)
 	decoded := decompress(joined)!
-	expected := 'first membersecond member'.bytes()
+	expected := literal_bytes('first membersecond member')
 	assert decoded == expected
 	// Joining and decoding each return a test-owned buffer.
 	unsafe {
@@ -488,11 +482,10 @@ fn test_gzip_multiple_members() {
 	joined_with_empty := join_gzip_members(empty_member, first, empty_member, second, empty_member)
 	decoded_with_empty := decompress(joined_with_empty)!
 	assert decoded_with_empty == expected
-	// The test owns the remaining output, stream, and expected buffers.
+	// The test owns the remaining decoded and compressed buffers.
 	unsafe {
 		decoded_with_empty.free()
 		joined_with_empty.free()
-		expected.free()
 		first.free()
 		second.free()
 	}

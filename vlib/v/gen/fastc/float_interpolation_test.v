@@ -4,7 +4,7 @@ import os
 import v.cmdexec
 
 // The helpers strip the third exponent digit some CRTs print (`1.23e+006`), as the C
-// backend's v3_float_normalize_exponent does: the actual helper text is compiled with an
+// backend's v_float_normalize_exponent does: the actual helper text is compiled with an
 // `snprintf` that pads every two-digit exponent, on both its stack and allocated buffers.
 fn test_fastc_float_helpers_normalize_padded_crt_exponents() {
 	cc := os.find_abs_path_of_executable('cc') or { return }

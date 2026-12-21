@@ -772,6 +772,10 @@ fn parallel_type_decls_thread(arg voidptr) voidptr {
 	// already-complete const/global metadata is read-only.
 	// The tail worker is private, so its scratch can live in a disposable
 	// arena; only its two output texts are published into this thread's arena.
+	// The offsets live in the declaration arena, alongside the published text.
+	if !w.cache_split {
+		w.parallel_str_lit_offsets = []int{len: w.str_lits.len + 1}
+	}
 	tail_scope := cgen_worker_scope_begin(w.scope_parallel_workers)
 	mut tail := w.new_parallel_tail_worker(max_flat_cgen_jobs + 1)
 	if !w.cache_split {
@@ -783,8 +787,10 @@ fn parallel_type_decls_thread(arg voidptr) voidptr {
 		n_literals := w.str_lits.len
 		tail.sb = strings.new_builder(n_literals * 48 + 4096)
 		for i in 0 .. n_literals {
+			w.parallel_str_lit_offsets[i] = tail.sb.len
 			tail.write_string_literal_def(i, tail.str_lits[i])
 		}
+		w.parallel_str_lit_offsets[n_literals] = tail.sb.len
 		w.parallel_string_literal_defs = cgen_publish_builder_text(mut tail.sb, tail_scope)
 		w.parallel_string_literal_count = n_literals
 		tail.sb = strings.new_builder(4096)
@@ -807,6 +813,8 @@ fn parallel_type_decls_thread(arg voidptr) voidptr {
 		tail.sb = strings.new_builder(0)
 	}
 	cgen_worker_scope_leave(tail_scope)
+	// Tail stubs and initializers can use literals that no function body reaches.
+	_ = w.publish_worker_string_literals(tail)
 	cgen_worker_scope_free(tail_scope)
 	w.timing_profile('  [ttime]       td init defs  ${f64(tdpsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	w.restore_scratch_lookup_caches(saved_lookup_caches)
@@ -1583,10 +1591,12 @@ fn (mut g FlatGen) scan_collect_gen_info(no_parallel bool) CollectGenInfoScanCou
 	g.ast_string_literals = []string{cap: string_count}
 	g.ast_string_literals_parsed = parsed_string_count
 	g.type_metadata_node_ids = []i32{cap: type_metadata_count}
+	g.integer_widths = []int{}
 	g.embed_payload_node_ids = []i32{cap: embed_count}
 	g.sizeof_offsetof_node_ids = []i32{cap: sizeof_count}
 	for i in 0 .. args.len {
 		arg := unsafe { &args[i] }
+		g.integer_widths << arg.type_text_cache.integer_widths
 		// Plain copies of the slices: the literal texts are AST storage.
 		unsafe {
 			g.top_level_node_ids.push_many(arg.top_levels.data, arg.top_levels.len)
@@ -2066,7 +2076,7 @@ fn (mut g FlatGen) preintern_ast_string_literals() {
 	if g.ast_string_literals_ready {
 		parsed := int_min(g.ast_string_literals_parsed, g.ast_string_literals.len)
 		for i in 0 .. parsed {
-			g.intern_string(g.ast_string_literals[i])
+			g.reserve_string(g.ast_string_literals[i])
 		}
 		g.intern_synthesized_string_literals(g.ast_string_literals[parsed..])
 		return
@@ -2077,7 +2087,7 @@ fn (mut g FlatGen) preintern_ast_string_literals() {
 		node := unsafe { &g.a.nodes[i] }
 		if node.kind == .string_literal && !node.is_embed_payload() {
 			if i < parsed_end {
-				g.intern_string(node.value)
+				g.reserve_string(node.value)
 			} else {
 				synthesized << node.value
 			}
@@ -2099,7 +2109,7 @@ fn (mut g FlatGen) intern_synthesized_string_literals(values []string) {
 	}
 	fresh.sort()
 	for value in fresh {
-		g.intern_string(value)
+		g.reserve_string(value)
 	}
 }
 
@@ -2171,6 +2181,7 @@ fn (mut g FlatGen) prepare_pre_dispatch_master() {
 			// into the enclosing cgen arena rather than the retained item arena.
 			g.str_lits = clone_cgen_string_list(g.str_lits)
 			g.str_lit_ids = clone_cgen_string_int_map(g.str_lit_ids)
+			g.str_lit_used = g.str_lit_used.clone()
 			g.specialized_method_c_names = clone_cgen_string_map(g.specialized_method_c_names)
 			g.fn_ptr_types = clone_cgen_string_map(g.fn_ptr_types)
 			g.used_fn_ptr_types = clone_cgen_string_bool_map(g.used_fn_ptr_types)
@@ -2207,7 +2218,7 @@ fn (mut g FlatGen) prepare_pre_dispatch_master() {
 	}
 	// Force the lazily-built const short-name index now: workers share it
 	// read-only, so it must be complete before any fork starts.
-	_ = g.unique_const_ref_name('__v3_prewarm__') or { '' }
+	_ = g.unique_const_ref_name('__v_prewarm__') or { '' }
 }
 
 fn clone_array_method_receiver_cache(values map[u64]map[string]string) map[u64]map[string]string {
@@ -3373,7 +3384,7 @@ fn (mut g FlatGen) fn_item_cost_and_c_extern_prep(node_id flat.NodeId, mut stack
 		}
 		node := unsafe { &g.a.nodes[idx] }
 		cost++
-		if node.kind == .selector {
+		if node.kind == .selector || (node.kind == .ident && node.value.starts_with('C.')) {
 			g.collect_c_extern_ref_from_node(node)
 		}
 		for i := node.children_count - 1; i >= 0; i-- {
@@ -3437,7 +3448,7 @@ fn (mut g FlatGen) prepare_parallel_node(id flat.NodeId, mut stack []flat.NodeId
 		}
 		node := unsafe { &g.a.nodes[idx] }
 		if node.kind == .string_literal && !node.is_embed_payload() {
-			g.intern_string(node.value)
+			g.reserve_string(node.value)
 		}
 		g.collect_c_extern_ref_from_node(node)
 		if node.typ != 0
@@ -3569,6 +3580,13 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 			} else if c_call_needs_prelude_scan(a, node) {
 				prelude_nodes << id
 			}
+		}
+		// Keep address-taken C names when transform represents them as qualified idents.
+		if node.kind == .ident && node.value.starts_with('C.') {
+			raw_cfn := naming.c_name(node.value)
+			c_extern_refs[node.value] = true
+			c_extern_refs[raw_cfn] = true
+			c_extern_refs[g.c_extern_export_name(raw_cfn)] = true
 		}
 		if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
 			base_id := a.children[node.children_start]
@@ -4022,6 +4040,8 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 			g.str_lit_ids.clone()
 		}
 		str_lits_shared:                    g.scope_parallel_workers && (!result_only || g.str_lits_shared)
+		// Demand is local even when the preseeded ID table is shared.
+		str_lit_used:                       []u64{}
 		str_lits_base_len:                  g.str_lits.len
 		global_types:                       g.global_types
 		global_raw_type_texts:              g.global_raw_type_texts
@@ -4084,6 +4104,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 			g.clone_parallel_type_checker()
 		}
 		has_builtins:                       g.has_builtins
+		integer_widths:                     g.integer_widths
 		cache_split:                        g.cache_split
 		cache_stable_symbols:               g.cache_stable_symbols
 		embed_incbin:                       g.embed_incbin
@@ -4445,12 +4466,13 @@ fn (mut g FlatGen) publish_worker_string_literals(w &FlatGen) map[int]int {
 		global_id := if existing_id := g.str_lit_ids[literal] {
 			existing_id
 		} else {
-			g.intern_string(literal.clone())
+			g.reserve_string(literal.clone())
 		}
 		if global_id != local_id {
 			remap[local_id] = global_id
 		}
 	}
+	g.merge_string_literal_usage(w, common_len, remap)
 	return remap
 }
 
@@ -4483,7 +4505,7 @@ fn (mut g FlatGen) publish_dispatch_literals_in_chunk_order(dispatchers []voidpt
 	literals.sort_with_compare(compare_dispatch_literals)
 	for literal in literals {
 		if literal.value !in g.str_lit_ids {
-			g.intern_string(literal.value.clone())
+			g.reserve_string(literal.value.clone())
 		}
 	}
 }
@@ -4549,13 +4571,13 @@ fn remap_scoped_worker_string_symbols(source string, remap map[int]int, user_c_s
 				i++
 			}
 			identifier := source[start..i]
-			if cache_numbered_string_symbol(identifier) && !user_c_symbols[identifier] {
+			if c_name_is_string_literal_symbol(identifier) && !user_c_symbols[identifier] {
 				mut local_id := 0
-				for digit in identifier[5..].bytes() {
+				for digit in identifier[2..].bytes() {
 					local_id = local_id * 10 + int(digit - `0`)
 				}
 				if global_id := remap[local_id] {
-					out.write_string('_str_${global_id}')
+					out.write_string('_s${global_id}')
 					continue
 				}
 			}
@@ -4638,7 +4660,7 @@ fn (mut g FlatGen) merge_parallel_worker_into(w &FlatGen, mut ordered []string, 
 	}
 	if g.cache_split {
 		for literal in w.str_lits {
-			g.intern_string(literal.clone())
+			g.reserve_string(literal.clone())
 		}
 	}
 	for opt_name, val_type_id in w.needed_optional_types.ids {

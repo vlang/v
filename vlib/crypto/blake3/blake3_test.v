@@ -493,3 +493,34 @@ fn test_various_test_cases() {
 		assert chunk.flags == results.flags
 	}
 }
+
+fn test_keyed_hash_rejects_wrong_key_length() {
+	for bad_len in [0, 1, 31, 33] {
+		if _ := Digest.new_keyed_hash([]u8{len: bad_len}) {
+			assert false, 'new_keyed_hash accepted a ${bad_len}-byte key'
+		} else {
+			assert err.msg().contains('must be ${key_length} bytes')
+		}
+	}
+	if _ := Digest.new_keyed_hash([]u8{len: key_length}) {
+		assert true
+	} else {
+		assert false, 'new_keyed_hash rejected a ${key_length}-byte key: ${err}'
+	}
+}
+
+// The one-shot keyed and derive-key wrappers must agree with the same official
+// vectors that the streaming test above uses.
+fn test_one_shot_keyed_and_derive_key() {
+	data := data_segment.repeat(408)
+	key := unsafe { test_object.key.str.vbytes(test_object.key.len) }
+	context := unsafe { test_object.context_string.str.vbytes(test_object.context_string.len) }
+	for case in test_object.cases {
+		input := data[..int(case.input_len)]
+		// The fixture holds the extended output; the one-shot wrappers return 32 bytes.
+		keyed := hex.encode(sum_keyed256(input, key))
+		assert keyed == case.keyed_hash[..size256 * 2], 'keyed hash failed: ${case.input_len}'
+		derived := hex.encode(sum_derive_key256(context, input))
+		assert derived == case.derive_key[..size256 * 2], 'derive key failed: ${case.input_len}'
+	}
+}

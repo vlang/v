@@ -21,10 +21,10 @@ fn has_fixed_array_memmove_source(compact string, name string) bool {
 }
 
 fn test_multi_return_uses_fixed_array_copies_and_dereferences_pointer_values() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_multi_return_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_multi_return_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v3_fixed_array_multi_return')
+	bin := os.join_path(root, 'v_fixed_array_multi_return')
 	src := bin + '.v'
 	os.write_file(src, 'module main
 

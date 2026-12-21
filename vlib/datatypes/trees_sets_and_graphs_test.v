@@ -830,7 +830,7 @@ fn test_get_index() {
 // a 100x100 tree, so every point lands in exactly one quadrant and the stored
 // count has to match the inserted count.
 fn quadtree_grid() []AABB {
-	mut points := []AABB{}
+	mut points := []AABB{cap: 9 * 9}
 	for i in 0 .. 9 {
 		for j in 0 .. 9 {
 			points << AABB{
@@ -1290,4 +1290,115 @@ fn test_array() {
 	stack.push(1)
 	stack.push(2)
 	assert stack.array() == [1, 2]
+}
+
+fn test_bstree_insert_rejects_duplicates() {
+	mut bst := BSTree[int]{}
+	assert bst.insert(10)
+	assert !bst.insert(10), 'a duplicate insert must not add a second node'
+	assert bst.in_order_traversal() == [10]
+}
+
+fn test_bstree_insert_on_deeper_left_branch() {
+	mut bst := BSTree[int]{}
+	assert bst.insert(10)
+	assert bst.insert(5)
+	assert bst.insert(3)
+	assert bst.in_order_traversal() == [3, 5, 10]
+}
+
+fn test_bstree_remove_from_empty_and_absent() {
+	mut bst := BSTree[int]{}
+	assert !bst.remove(1), 'removing from an empty tree must fail'
+	assert bst.insert(20)
+	assert bst.insert(10)
+	assert bst.insert(5)
+	assert bst.remove(5)
+	// The emptied slot is a non-null uninitialised node; searching past it
+	// must fail instead of following a null child.
+	assert !bst.remove(7), 'removing an absent value must fail'
+	assert bst.in_order_traversal() == [10, 20]
+}
+
+fn test_bstree_remove_node_with_only_right_child() {
+	mut bst := BSTree[int]{}
+	assert bst.insert(20)
+	assert bst.insert(30)
+	assert bst.remove(20)
+	assert bst.in_order_traversal() == [30]
+}
+
+fn test_bstree_remove_internal_and_left_leaf() {
+	mut bst := BSTree[int]{}
+	assert bst.insert(20)
+	assert bst.insert(10)
+	assert bst.insert(5)
+	// 10 has a left subtree, so its predecessor is promoted in its place.
+	assert bst.remove(10)
+	assert bst.in_order_traversal() == [5, 20]
+	// 5 is a leaf hanging off the left of 20 after the promotion.
+	assert bst.remove(5)
+	assert bst.in_order_traversal() == [20]
+}
+
+fn test_bstree_to_left_and_right_of_absent_value() {
+	mut bst := BSTree[int]{}
+	assert bst.insert(10)
+	if _ := bst.to_left(99) {
+		assert false, 'to_left of an absent value must fail'
+	} else {
+		assert err.msg() == 'BSTree is not initialized'
+	}
+	if _ := bst.to_right(99) {
+		assert false, 'to_right of an absent value must fail'
+	} else {
+		assert err.msg() == 'BSTree is not initialized'
+	}
+}
+
+fn test_sift_down_chooses_the_smaller_child() {
+	// Both children exist and the right one is smaller, so it must bubble up.
+	mut h := heapify([5, 4, 3])
+	assert h.pop()! == 3
+	assert h.pop()! == 4
+	assert h.pop()! == 5
+}
+
+fn test_nlargest_keeps_equal_elements() {
+	// sort_desc compares equal elements when the heap holds duplicates.
+	assert nlargest(2, [5, 5, 1]) == [5, 5]
+}
+
+fn test_split_twice_keeps_four_children() {
+	mut qt := Quadtree{}
+	mut tree := qt.create(0, 0, 100, 100, 1, 4, 0)
+	tree.split()
+	assert tree.nodes.len == 4
+	tree.split()
+	assert tree.nodes.len == 4, 'split must be idempotent'
+}
+
+fn test_btree_set_existing_key_promoted_by_split() {
+	mut m := new_btree[int, int]()
+	// 31 keys fill the root; the next insert splits it and promotes 15.
+	for i in 0 .. 31 {
+		m.set(i, i)
+	}
+	m.set(31, 31)
+	// Refill the right child (16..31 plus 32..46 is 31 keys) so the path to
+	// 31 meets a full child; updating 31 then hits the promoted median.
+	for i in 32 .. 47 {
+		m.set(i, i)
+	}
+	m.set(31, 999)
+	assert m.get(31) or { -1 } == 999
+	assert m.len() == 47
+	assert is_sorted(m.keys())
+}
+
+fn test_bloom_filter_free() {
+	mut b := new_bloom_filter_fast[string](hash_func)
+	b.add('hello')
+	assert b.exists('hello')
+	b.free()
 }

@@ -102,7 +102,7 @@ fn main() {
 
 // write_program writes `source` as the main.v of a new directory and returns its path.
 fn write_program(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_check_warnings_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_check_warnings_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	path := os.join_path(dir, 'main.v')
 	os.write_file(path, source) or { panic(err) }
@@ -123,10 +123,11 @@ fn check_and_build_notices(name string, source string) ([]string, []string) {
 	defer {
 		os.rmdir_all(os.dir(path)) or {}
 	}
-	check := os.exec([@VEXE, '-check', '-nocolor', path])
-	assert check.exit_code == 0, check.output
+	check_task := spawn os.exec([@VEXE, '-check', '-nocolor', path])
 	exe := path.all_before_last('.v')
 	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-o', exe, path])
+	check := check_task.wait()
+	assert check.exit_code == 0, check.output
 	assert build.exit_code == 0, build.output
 	return notice_lines(check.output), notice_lines(build.output)
 }
@@ -134,7 +135,7 @@ fn check_and_build_notices(name string, source string) ([]string, []string) {
 // check_library_output checks `source` as the only file of a module that no
 // program imports, the way an editor checks it: on its own, as a library.
 fn check_library_output(name string, source string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_check_warnings_${name}_${os.getpid()}', name)
+	dir := os.join_path(os.vtmp_dir(), 'v_check_warnings_${name}_${os.getpid()}', name)
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(os.dir(dir)) or {}
@@ -361,7 +362,7 @@ fn main() {
 			assert !result.output.contains('notice: ${message}'), result.output
 		}
 	}
-	formatted := os.exec([@VEXE, 'fmt', '-w', input])
+	formatted := os.exec([@VEXE, '-no-prod-options', 'fmt', '-w', input])
 	assert formatted.exit_code == 0, formatted.output
 	assert os.read_file(input)!.contains('$compile_notice(')
 }
@@ -391,7 +392,7 @@ fn test_compile_notice_rejects_nonliteral_messages() ! {
 // on its own: the omitted test file names it. A helper no test file names is
 // still reported. See #34193.
 fn test_unused_notice_for_if_test_helper_in_partial_test_build() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_check_warnings_partial_test_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_check_warnings_partial_test_${os.getpid()}')
 	pkg := os.join_path(dir, 'pkg')
 	os.mkdir_all(pkg) or { panic(err) }
 	defer {
@@ -424,16 +425,17 @@ fn test_b() {
 }
 ') or { panic(err) }
 
+	test_cmd := [@VEXE, '-no-prod-options', '-nocolor', 'test']
 	// One test file of the module: `fixture_value` is named only by the
 	// omitted `b_test.v`, so no notice for it; `never_used` is named nowhere.
-	single := os.exec([@VEXE, '-nocolor', 'test', os.join_path(pkg, 'a_test.v')])
+	single := os.exec([...test_cmd, os.join_path(pkg, 'a_test.v')])
 	assert single.exit_code == 0, single.output
 	assert !single.output.contains('unused function: `fixture_value`'), single.output
 	assert single.output.contains('unused function: `never_used`'), single.output
 
 	// Every test file on its own: the same, per file.
 	os.setenv('VTEST_NO_BATCH', '1', true)
-	unbatched := os.exec([@VEXE, '-nocolor', 'test', pkg])
+	unbatched := os.exec([...test_cmd, pkg])
 	os.unsetenv('VTEST_NO_BATCH')
 	assert unbatched.exit_code == 0, unbatched.output
 	assert !unbatched.output.contains('unused function: `fixture_value`'), unbatched.output
@@ -441,7 +443,7 @@ fn test_b() {
 
 	// All test files in one build: both helpers are judged with every caller
 	// present, so `never_used` is still reported and `fixture_value` is used.
-	batched := os.exec([@VEXE, '-nocolor', 'test', pkg])
+	batched := os.exec([...test_cmd, pkg])
 	assert batched.exit_code == 0, batched.output
 	assert !batched.output.contains('unused function: `fixture_value`'), batched.output
 	assert batched.output.contains('unused function: `never_used`'), batched.output

@@ -3,6 +3,7 @@
 // that can be found in the LICENSE file.
 module http
 
+import net
 import net.quic
 import os
 import sync
@@ -102,7 +103,7 @@ fn (mut t Transport) h3_round_trip(req &Request, key string, method Method, host
 		t.mu.lock()
 		mut conn := t.h3_conns[key] or { &H3MuxConn(unsafe { nil }) }
 		t.mu.unlock()
-		if conn != unsafe { nil } && conn.is_idle_expired(t.idle_timeout) {
+		if conn != nil && conn.is_idle_expired(t.idle_timeout) {
 			// Mirrors h2_round_trip's identical idle-expiry retirement: a
 			// pooled h3 connection that has sat idle past idle_timeout must
 			// be retired even though it still has capacity, matching h1's
@@ -127,7 +128,7 @@ fn (mut t Transport) h3_round_trip(req &Request, key string, method Method, host
 			}
 			return t.h3_dial_and_do(req, key, method, host, port, path, data, header)!
 		}
-		if conn != unsafe { nil } && conn.can_take_new_request() {
+		if conn != nil && conn.can_take_new_request() {
 			resp := do_h3(req, mut conn, method, host, port, path, data, header) or {
 				if err.code() == h3_err_retryable_code {
 					// The connection provably never took this request (h3_
@@ -168,7 +169,7 @@ fn (mut t Transport) h3_dial_and_do(req &Request, key string, method Method, hos
 	// h2_dial_and_do's identical recheck was added for).
 	mut pooled := t.h3_conns[key] or { &H3MuxConn(unsafe { nil }) }
 	t.mu.unlock()
-	if pooled != unsafe { nil } && pooled.can_take_new_request() {
+	if pooled != nil && pooled.can_take_new_request() {
 		mut pooled_retryable := false
 		resp := do_h3(req, mut pooled, method, host, port, path, data, header) or {
 			if err.code() != h3_err_retryable_code {
@@ -194,11 +195,20 @@ fn (mut t Transport) h3_dial_and_do(req &Request, key string, method Method, hos
 	ca_pem := if req.in_memory_verification {
 		req.verify
 	} else if req.verify != '' {
-		os.read_file(req.verify) or {
+		ca := os.read_file(req.verify) or {
 			return t.h3_dial_failed(key, mut call,
-				error('http.transport: failed to read CA bundle ${req.verify}: ${err.msg()}'))
+				error_with_code('http.transport: failed to read CA bundle ${req.verify}: ${err.msg()}',
+					net.err_tls_certificate_invalid_code))
 		}
+		if ca.trim_space() == '' {
+			return t.h3_dial_failed(key, mut call,
+				error_with_code('http.transport: CA bundle ${req.verify} is empty; refusing to fall back to the default trust store',
+					net.err_tls_certificate_invalid_code))
+		}
+		ca
 	} else {
+		// An empty bundle asks net.quic to resolve the OS trust store (or an
+		// application-installed fallback when the OS has none).
 		''
 	}
 
@@ -251,7 +261,7 @@ fn (mut t Transport) h3_dial_and_do(req &Request, key string, method Method, hos
 	call.conn = mux
 	call.mu.unlock()
 	call.cv.broadcast()
-	if orphan != unsafe { nil } {
+	if orphan != nil {
 		// shutdown_when_idle() is REQUIRED here, not just release(): unlike
 		// H2MuxConn (where release() draining refs to 0 synchronously
 		// drives teardown), H3MuxConn.release() is a documented no-op for
@@ -263,14 +273,14 @@ fn (mut t Transport) h3_dial_and_do(req &Request, key string, method Method, hos
 		orphan.shutdown_when_idle()
 		orphan.release()
 	}
-	if evicted.h1 != unsafe { nil } {
+	if evicted.h1 != nil {
 		evicted.h1.close_conn()
 	}
-	if evicted.h2 != unsafe { nil } {
+	if evicted.h2 != nil {
 		evicted.h2.shutdown_when_idle()
 		evicted.h2.release()
 	}
-	if evicted.h3 != unsafe { nil } {
+	if evicted.h3 != nil {
 		evicted.h3.shutdown_when_idle()
 		evicted.h3.release()
 	}
@@ -367,7 +377,7 @@ fn h3_do_on_fresh_conn(req &Request, mut conn H3MuxConn, method Method, host str
 fn do_h3(req &Request, mut conn H3MuxConn, method Method, host string, port int, path string, data string, header Header) !Response {
 	h3req := req.to_h3_request(method, h2_authority(host, port), path, data, header)
 	h3resp := conn.do(h3req)!
-	if req.on_finish != unsafe { nil } {
+	if req.on_finish != nil {
 		req.on_finish(req, u64(h3resp.body.len))!
 	}
 	return h3_response_to_http(h3resp,

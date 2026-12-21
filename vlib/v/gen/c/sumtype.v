@@ -68,7 +68,7 @@ fn (mut g FlatGen) sum_pointer_slot_type(typ &types.Type) string {
 }
 
 fn sum_pointer_slot_name(array_name string, depth int) string {
-	return '__v3_sum_fixed_pointer_${naming.type_name_part(array_name)}${'ptr'.repeat(depth)}'
+	return '__v_sum_fixed_pointer_${naming.type_name_part(array_name)}${'ptr'.repeat(depth)}'
 }
 
 // Typed pointer-slot views preserve an addressable projection for mutable borrows.

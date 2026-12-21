@@ -161,6 +161,22 @@ fn test_keyword_enum_selector_inserts_semicolon() {
 	}
 }
 
+// `module` and `type` at the end of a line are identifiers: `owner := module`.
+fn test_contextual_keyword_identifier_inserts_semicolon() {
+	source := 'owner := module\nkind := type\nowner += kind'
+	mut files := token.FileSet.new()
+	mut file := files.add_file('contextual_keyword.v', source.len)
+	file.index_lines(source)
+	preferences := &pref.Preferences{}
+	mut scanner := new_scanner(preferences, .normal)
+	scanner.init(file, source)
+
+	for expected in [token.Token.name, .decl_assign, .key_module, .semicolon, .name, .decl_assign,
+		.key_type, .semicolon, .name, .plus_assign, .name, .semicolon, .eof] {
+		assert scanner.scan() == expected
+	}
+}
+
 fn test_leading_dot_float_inserts_semicolon() {
 	source := '.5\n.25'
 	mut files := token.FileSet.new()

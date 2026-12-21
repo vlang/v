@@ -422,7 +422,7 @@ const sig_structure_empty_aad = []u8{}
 const sig_structure_payload_bytes = borrow_cose_wire('payload bytes')
 
 fn test_sig_structure_canonical() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
+	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true, initial_cap: 31 })
 	p.pack_array_header(4)
 	p.pack_text('Signature1')
 	p.pack_bytes(es256_protected_wire)
@@ -709,6 +709,20 @@ fn test_int_range_overflow_rejected() {
 	}
 }
 
+fn test_int_round_trips_full_width() {
+	// `int` is 64-bit on this build, so its bounds are not i32's.
+	for value in [int(0), 1, -1, max_int, min_int] {
+		bytes := cbor.encode[int](value, cbor.EncodeOpts{ initial_cap: 9 })!
+		got := cbor.decode[int](bytes, cbor.DecodeOpts{})!
+		assert got == value, 'int round trip failed for ${value}'
+	}
+	// A value just past i32's range is still rejected by the i32 target.
+	too_wide := cbor.encode[i64](i64(max_i32) + 1, cbor.EncodeOpts{ initial_cap: 9 })!
+	if _ := cbor.decode[i32](too_wide, cbor.DecodeOpts{}) {
+		assert false, 'expected i32 range error'
+	}
+}
+
 fn test_negative_to_unsigned_rejected() {
 	bytes := cbor.encode[i64](-1, cbor.EncodeOpts{ initial_cap: 1 })!
 	if _ := cbor.decode[u64](bytes, cbor.DecodeOpts{}) {
@@ -891,6 +905,39 @@ fn test_unknown_field_rejected_when_opted_in() {
 	if _ := cbor.decode[Strict](bytes, cbor.DecodeOpts{ deny_unknown_fields: true }) {
 		assert false, 'expected UnknownFieldError'
 	}
+}
+
+fn test_unknown_field_error_names_the_key() {
+	cbor.decode[Strict](unknown_struct_field_wire, cbor.DecodeOpts{ deny_unknown_fields: true }) or {
+		if err is cbor.UnknownFieldError {
+			assert err.name == 'b'
+			return
+		}
+		assert false, 'expected UnknownFieldError, got ${err}'
+		return
+	}
+	assert false, 'expected UnknownFieldError'
+}
+
+fn test_duplicate_struct_key_rejected_when_opted_in() {
+	// {"a": 1, "a": 2}
+	bytes := [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]
+	got := cbor.decode[Strict](bytes, cbor.DecodeOpts{})!
+	assert got.a == 2
+	if _ := cbor.decode[Strict](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
+		assert false, 'expected duplicate key error'
+	} else {
+		assert err.msg().contains('duplicate map key "a"')
+	}
+}
+
+fn test_canonical_map_sorts_encoded_keys() {
+	m := {
+		'bb': 2
+		'a':  1
+	}
+	bytes := cbor.encode[map[string]int](m, cbor.EncodeOpts{ canonical: true, initial_cap: 8 })!
+	assert bytes == [u8(0xa2), 0x61, 0x61, 0x01, 0x62, 0x62, 0x62, 0x02]
 }
 
 // ---------------------------------------------------------------------
@@ -1340,7 +1387,7 @@ const roundtrip_values = [
 
 fn test_value_round_trip_preserves_the_data_item() {
 	for v in roundtrip_values {
-		enc := cbor.encode[cbor.Value](v, cbor.EncodeOpts{}) or { panic('encode') }
+		enc := cbor.encode[cbor.Value](v, cbor.EncodeOpts{ initial_cap: 7 }) or { panic('encode') }
 		back := cbor.decode[cbor.Value](enc, cbor.DecodeOpts{}) or { panic('decode') }
 		// NOTE: `new_float` sets bits=.@none while a decoded float records the
 		// width it arrived at, so floats are compared by value below rather
@@ -1753,7 +1800,7 @@ fn test_pack_float32_and_float16_bits_are_width_faithful() {
 }
 
 fn test_reset_empties_the_buffer() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 2 })
 	p.pack_bool(true)
 	p.pack_uint(7)
 	assert p.bytes().len == 2

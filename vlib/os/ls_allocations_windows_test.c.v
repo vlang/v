@@ -35,6 +35,26 @@ fn wide_size(p string) u64 {
 	return u64((p.len + 1) * 2)
 }
 
+// make_long_folder makes folders below `base` until the path has MAX_PATH or more units, and
+// returns that path. Each is made through the extended-length form, which works whether or not
+// long paths are enabled in the OS.
+fn make_long_folder(base string) string {
+	mut long := base
+	for long.len < 270 {
+		long = os.join_path(long, 'd'.repeat(50))
+		make_extended_folder(long)
+	}
+	return long
+}
+
+// make_extended_folder makes the folder `path` through its extended-length form.
+fn make_extended_folder(path string) {
+	w := '\\\\?\\${path}'.to_wide()
+	made := C.CreateDirectoryW(w, unsafe { nil })
+	unsafe { free(w) }
+	assert made, 'could not create ${path}'
+}
+
 fn test_ls_frees_the_buffer_of_its_pattern() ! {
 	folder := os.join_path(os.vtmp_dir(), 'ls_allocations_${os.getpid()}')
 	os.mkdir_all(folder)!
@@ -85,16 +105,8 @@ fn test_ls_frees_the_buffer_of_its_long_path_retry() ! {
 	base := os.join_path(os.vtmp_dir(), 'ls_retry_${os.getpid()}')
 	os.mkdir_all(base)!
 	defer { os.rmdir_all(base) or {} }
-	// Each level is made, and the folder denied, through the extended-length form, which works
-	// whether or not long paths are enabled in the OS.
-	mut long := base
-	for long.len < 270 {
-		long = os.join_path(long, 'd'.repeat(50))
-		w := '\\\\?\\${long}'.to_wide()
-		made := C.CreateDirectoryW(w, unsafe { nil })
-		unsafe { free(w) }
-		assert made, 'could not create ${long}'
-	}
+	long := make_long_folder(base)
+	// The folder is denied through the extended-length form too.
 	extended := '\\\\?\\${long}'
 	denied := os.exec(['icacls', extended, '/deny', '*S-1-1-0:(RD)'])
 	assert denied.exit_code == 0, denied.output
@@ -136,6 +148,27 @@ fn test_ls_closes_its_search_handle() ! {
 		assert names == ['a_regular_file_name']
 	}
 	// A search left open for each call would add `calls` handles.
+	grown := ls_test_handles() - before
+	assert grown < calls / 2, 'the process holds ${grown} more handles after ${calls} listings'
+}
+
+// A test build is long-path aware, so where long paths are enabled in the OS the first
+// `FindFirstFile` finds a folder of MAX_PATH or more units, and `os.ls` must not search again: the
+// second search would replace the handle of the first, which then nobody closes. Where long paths
+// are off, the first call fails and only the retry opens a search.
+fn test_ls_closes_the_search_handle_of_a_long_path() ! {
+	base := os.join_path(os.vtmp_dir(), 'ls_long_handles_${os.getpid()}')
+	os.mkdir_all(base)!
+	defer { os.rmdir_all(base) or {} }
+	long := make_long_folder(base)
+	make_extended_folder(os.join_path(long, 'an_entry'))
+	// One listing first, as in the test above.
+	os.ls(long)!
+	before := ls_test_handles()
+	for _ in 0 .. calls {
+		names := os.ls(long)!
+		assert names == ['an_entry']
+	}
 	grown := ls_test_handles() - before
 	assert grown < calls / 2, 'the process holds ${grown} more handles after ${calls} listings'
 }

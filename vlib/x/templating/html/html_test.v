@@ -9,6 +9,8 @@ struct Named {
 	name string
 }
 
+type TrustedValue = Html | int | string
+
 fn test_raw_is_verbatim() {
 	assert raw('<b>ok</b>').str() == '<b>ok</b>'
 }
@@ -29,10 +31,24 @@ fn test_filter_escapes_non_string_values() {
 }
 
 fn test_filter_trusts_a_present_optional_html() {
-	// The explicit nominal-type check in `filter` is what keeps a present `?Html` trusted:
-	// without it the recursive call receives a plain string and escapes the value.
 	assert filter(?Html(raw('<b>ok</b>'))) == '<b>ok</b>'
-	assert filter(?Html('')) == ''
+	assert filter(?Html(raw(''))) == ''
+}
+
+fn test_filter_escapes_a_sum_type_containing_html() {
+	// Sum types are not trusted implicitly; an Html variant must be matched explicitly.
+	out := filter(TrustedValue(raw('<b>ok</b>')))
+	assert !out.contains('<b>')
+	assert out.contains('&lt;b&gt;')
+	assert filter(TrustedValue('plain')) == 'TrustedValue(&#39;plain&#39;)'
+	assert filter(TrustedValue(42)) == 'TrustedValue(42)'
+}
+
+fn test_raw_str_round_trip() {
+	h := raw('<b>ok</b>')
+	assert h.str() == '<b>ok</b>'
+	assert filter(h) == '<b>ok</b>'
+	assert filter(h.str()) == '&lt;b&gt;ok&lt;/b&gt;'
 }
 
 fn test_filter_renders_a_none_as_an_empty_string() {

@@ -119,7 +119,7 @@ fn expect_status(status_code int, h http.Header, body []u8, want Code, msg_part 
 }
 
 fn test_client_ok_response() ! {
-	payload := 'response bytes'.bytes()
+	payload := fixture_bytes('response bytes')
 	body := encode_frame(payload, false)
 	got := parse_unary_response(200, grpc_hdr(grpc_ok_hdr), body)!
 	assert got == payload
@@ -164,6 +164,11 @@ fn test_client_http_error_mapping() {
 	expect_status(418, grpc_hdr({}), [], .unknown, 'HTTP 418')
 }
 
+fn fixture_bytes(text string) []u8 {
+	// Borrow only while the string is alive. Frame encoding and decoding copy payloads.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_client_explicit_grpc_status_overrides_http_mapping() {
 	h := grpc_hdr({
 		'content-type': 'application/grpc+proto'
@@ -173,7 +178,8 @@ fn test_client_explicit_grpc_status_overrides_http_mapping() {
 	for http_status in [401, 404, 503] {
 		expect_status(http_status, h, [], .permission_denied, 'permission denied')
 	}
-	assert parse_unary_response(503, grpc_hdr(grpc_ok_hdr), encode_frame('ok'.bytes(), false))! == 'ok'.bytes()
+	ok := fixture_bytes('ok')
+	assert parse_unary_response(503, grpc_hdr(grpc_ok_hdr), encode_frame(ok, false))! == ok
 }
 
 fn test_client_malformed_grpc_status_does_not_use_http_mapping() {
@@ -195,13 +201,13 @@ fn test_client_wrong_content_type() {
 }
 
 fn test_client_multiple_frames_rejected() {
-	mut body := encode_frame('a'.bytes(), false)
-	body << encode_frame('b'.bytes(), false)
+	mut body := encode_frame(fixture_bytes('a'), false)
+	body << encode_frame(fixture_bytes('b'), false)
 	expect_status(200, grpc_hdr(grpc_ok_hdr), body, .internal, 'expected 1')
 }
 
 fn test_client_compressed_frame_rejected() {
-	body := encode_frame('a'.bytes(), true)
+	body := encode_frame(fixture_bytes('a'), true)
 	expect_status(200, grpc_hdr(grpc_ok_hdr), body, .unimplemented, 'compressed')
 }
 
@@ -213,7 +219,7 @@ fn test_client_percent_decodes_grpc_message() {
 }
 
 fn test_roundtrip() {
-	payload := 'hello proto'.bytes()
+	payload := fixture_bytes('hello proto')
 	framed := encode_frame(payload, false)
 	assert framed.len == frame_header_len + payload.len
 	assert framed[0] == 0
@@ -239,7 +245,7 @@ fn test_empty_payload() {
 }
 
 fn test_incomplete_data() {
-	framed := encode_frame('abcdef'.bytes(), false)
+	framed := encode_frame(fixture_bytes('abcdef'), false)
 	// short header, then short payload: both signal incomplete via n == 0
 	for cut in [0, 3, frame_header_len, framed.len - 1] {
 		_, n := decode_frame(framed[..cut])!
@@ -264,20 +270,22 @@ fn test_length_limit() {
 }
 
 fn test_stream_of_frames() {
-	mut stream := []u8{}
-	stream << encode_frame('one'.bytes(), false)
-	stream << encode_frame('two'.bytes(), true)
+	one := fixture_bytes('one')
+	two := fixture_bytes('two')
+	mut stream := []u8{cap: 3 * frame_header_len + one.len + two.len}
+	stream << encode_frame(one, false)
+	stream << encode_frame(two, true)
 	stream << encode_frame([]u8{}, false)
 	frames := decode_frames(stream)!
 	assert frames.len == 3
-	assert frames[0].payload == 'one'.bytes()
+	assert frames[0].payload == one
 	assert frames[1].compressed
 	assert frames[2].payload.len == 0
 }
 
 fn test_truncated_stream() {
-	mut stream := encode_frame('one'.bytes(), false)
-	stream << encode_frame('two'.bytes(), false)[..4]
+	mut stream := encode_frame(fixture_bytes('one'), false)
+	stream << encode_frame(fixture_bytes('two'), false)[..4]
 	if _ := decode_frames(stream) {
 		assert false, 'truncated tail must error'
 	}
@@ -655,23 +663,33 @@ fn (mut e EchoSvc) grpc_call(path string, reqs [][]u8, mut ctx ServerContext) !(
 	}
 }
 
-fn grpc_request_multi(path string, payloads [][]u8) http.Request {
+const grpc_x_body = encode_frame(fixture_bytes('x'), false).bytestr()
+
+fn grpc_framed_request(path string, body string) http.Request {
 	mut h := http.new_header()
 	h.add(.content_type, 'application/grpc+proto')
-	mut body := []u8{}
-	for p in payloads {
-		body << encode_frame(p, false)
-	}
 	return http.Request{
 		method: .post
 		url:    path
 		header: h
-		data:   body.bytestr()
+		data:   body
 	}
 }
 
 fn grpc_request(path string, payload []u8) http.Request {
-	return grpc_request_multi(path, [payload])
+	return grpc_framed_request(path, encode_frame(payload, false).bytestr())
+}
+
+fn grpc_request_multi(path string, payloads [][]u8) http.Request {
+	mut size := frame_header_len * payloads.len
+	for p in payloads {
+		size += p.len
+	}
+	mut body := []u8{cap: size}
+	for p in payloads {
+		body << encode_frame(p, false)
+	}
+	return grpc_framed_request(path, body.bytestr())
 }
 
 fn new_grpc_test_server() GrpcServer {
@@ -682,14 +700,14 @@ fn new_grpc_test_server() GrpcServer {
 
 fn test_grpc_ok_frames_reply_and_sets_status_trailer() {
 	mut s := new_grpc_test_server()
-	msg := 'hello world'.bytes()
+	msg := fixture_bytes('hello world')
 	resp := s.handle(grpc_request('/echo.Echo/Ok', msg))
 
 	assert resp.status_code == 200
 	ct := resp.header.get(.content_type) or { '' }
 	assert ct.starts_with('application/grpc')
 	// body is exactly one uncompressed frame carrying the echoed payload
-	frames := decode_frames(resp.body.bytes()) or { panic(err) }
+	frames := decode_frames(fixture_bytes(resp.body)) or { panic(err) }
 	assert frames.len == 1
 	assert !frames[0].compressed
 	assert frames[0].payload == msg
@@ -699,7 +717,7 @@ fn test_grpc_ok_frames_reply_and_sets_status_trailer() {
 
 fn test_grpc_metadata_leading_vs_trailing() {
 	mut s := new_grpc_test_server()
-	resp := s.handle(grpc_request('/echo.Echo/Ok', 'x'.bytes()))
+	resp := s.handle(grpc_framed_request('/echo.Echo/Ok', grpc_x_body))
 	// set_header -> leading response header; set_trailer -> real h2 trailer
 	assert (resp.header.get_custom('x-lead') or { '' }) == 'L'
 	assert (resp.trailers.get_custom('x-trail') or { '' }) == 'T'
@@ -707,11 +725,11 @@ fn test_grpc_metadata_leading_vs_trailing() {
 
 fn test_grpc_server_streaming_fans_out_frames() {
 	mut s := new_grpc_test_server()
-	msg := 'tick'.bytes()
+	msg := fixture_bytes('tick')
 	resp := s.handle(grpc_request('/echo.Echo/Fan', msg))
 	assert resp.status_code == 200
 	// one request -> three response frames, then grpc-status: 0
-	frames := decode_frames(resp.body.bytes()) or { panic(err) }
+	frames := decode_frames(fixture_bytes(resp.body)) or { panic(err) }
 	assert frames.len == 3
 	for f in frames {
 		assert f.payload == msg
@@ -721,18 +739,18 @@ fn test_grpc_server_streaming_fans_out_frames() {
 
 fn test_grpc_client_streaming_reads_every_request_frame() {
 	mut s := new_grpc_test_server()
-	payloads := ['a'.bytes(), 'bb'.bytes(), 'ccc'.bytes()]
+	payloads := [fixture_bytes('a'), fixture_bytes('bb'), fixture_bytes('ccc')]
 	resp := s.handle(grpc_request_multi('/echo.Echo/Ok', payloads))
 	// server saw all three request messages (Ok echoes them straight back)
-	frames := decode_frames(resp.body.bytes()) or { panic(err) }
+	frames := decode_frames(fixture_bytes(resp.body)) or { panic(err) }
 	assert frames.len == 3
-	assert frames[0].payload == 'a'.bytes()
-	assert frames[2].payload == 'ccc'.bytes()
+	assert frames[0].payload == fixture_bytes('a')
+	assert frames[2].payload == fixture_bytes('ccc')
 }
 
 fn test_grpc_error_is_trailers_only_with_encoded_message() {
 	mut s := new_grpc_test_server()
-	resp := s.handle(grpc_request('/echo.Echo/Boom', 'x'.bytes()))
+	resp := s.handle(grpc_framed_request('/echo.Echo/Boom', grpc_x_body))
 
 	assert resp.status_code == 200 // gRPC failures are still HTTP 200
 	assert resp.body == '' // no body -> Trailers-Only fold
@@ -744,7 +762,7 @@ fn test_grpc_error_is_trailers_only_with_encoded_message() {
 
 fn test_grpc_unknown_procedure_is_unimplemented() {
 	mut s := new_grpc_test_server()
-	resp := s.handle(grpc_request('/echo.Echo/Missing', 'x'.bytes()))
+	resp := s.handle(grpc_framed_request('/echo.Echo/Missing', grpc_x_body))
 	assert resp.status_code == 200
 	assert (resp.trailers.get_custom('grpc-status') or { '' }) == '12' // unimplemented
 }
@@ -757,7 +775,7 @@ fn test_grpc_rejects_non_grpc_content_type() {
 		method: .post
 		url:    '/echo.Echo/Ok'
 		header: h
-		data:   encode_frame('x'.bytes(), false).bytestr()
+		data:   grpc_x_body
 	}
 	resp := s.handle(req)
 	assert (resp.trailers.get_custom('grpc-status') or { '' }) == '13' // internal
@@ -784,7 +802,7 @@ fn test_grpc_rejects_compressed_request() {
 		method: .post
 		url:    '/echo.Echo/Ok'
 		header: h
-		data:   encode_frame('x'.bytes(), true).bytestr()
+		data:   encode_frame(fixture_bytes('x'), true).bytestr()
 	})
 	assert (resp.trailers.get_custom('grpc-status') or { '' }) == '12' // unimplemented
 	assert (resp.trailers.get_custom('grpc-message') or { '' }).contains('compressed')
@@ -819,7 +837,7 @@ fn test_grpc_timeout_header_reaches_the_handler() {
 		method: .post
 		url:    '/echo.Echo/Deadline'
 		header: h
-		data:   encode_frame('x'.bytes(), false).bytestr()
+		data:   grpc_x_body
 	})
 	assert resp.status_code == 200
 	assert (resp.header.get_custom('x-seen-timeout') or { '' }) == '150000000u'

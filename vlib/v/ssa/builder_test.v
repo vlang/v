@@ -369,19 +369,18 @@ fn test_builtin_ownership_drop_names_are_ssa_intrinsics() {
 		tc: tc
 	}
 	for name in ['drop_owned', 'drop_owned_T_string', 'builtin.drop_owned',
-		'builtin__drop_owned_T_array', 'drop_owned_v3_interface',
-		'builtin.drop_owned_v3_interface_T_Foo'] {
+		'builtin__drop_owned_T_array', 'drop_owned_v_interface', 'builtin.drop_owned_v_interface_T_Foo'] {
 		assert b.ownership_drop_intrinsic_name(name)
 	}
 }
 
-// test_v3_pthread_create_uses_the_sync_fallback validates this v3 regression case.
-fn test_v3_pthread_create_uses_the_sync_fallback() {
+// test_v_pthread_create_uses_the_sync_fallback validates this v3 regression case.
+fn test_v_pthread_create_uses_the_sync_fallback() {
 	a := &flat.FlatAst{}
 	m := build(a)
 	mut found := false
 	for f in m.funcs {
-		if f.name != 'v3_pthread_create' {
+		if f.name != 'v_pthread_create_with_stack' {
 			continue
 		}
 		assert f.blocks.len > 0
@@ -483,7 +482,7 @@ fn test_native_modulecache_metadata_helper_uses_hash_fallback() {
 	a := &flat.FlatAst{}
 	m := build(a)
 	for f in m.funcs {
-		if f.name == 'v3_modulecache_file_metadata' {
+		if f.name == 'v_modulecache_file_metadata' {
 			assert !f.is_c_extern
 			assert f.params.len == 9
 			assert f.blocks.len == 1
@@ -930,7 +929,7 @@ fn test_enum_lookup_keeps_exact_keyword_members_before_fallback() {
 }
 
 fn test_native_enum_registration_evaluates_escaped_initializer_references() {
-	path := os.join_path(os.vtmp_dir(), 'v3_ssa_escaped_enum_initializers_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_ssa_escaped_enum_initializers_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, 'module models\nenum Kind { struct = 4 next = int(Kind.@struct) + 6 @none = 11 reverse = int(Kind.none) + 2 type = 17 @type = 23 plain_exact = int(Kind.type) + 3 escaped_exact = int(Kind.@type) + 3 }\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -988,8 +987,66 @@ fn test_wasm32_script_constants_reset_module_scope_after_imported_file() {
 	assert false, 'missing script result global'
 }
 
+fn test_cross_module_default_params_do_not_add_an_interface_receiver() {
+	dir := os.join_path(os.vtmp_dir(), 'ssa_cross_module_default_params_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	defaults_source := os.join_path(dir, 'defaults.v')
+	main_source := os.join_path(dir, 'main.v')
+	os.write_file(defaults_source, 'module defaults
+@[params]
+pub struct Params {
+	mode u32 = 0o777
+}
+pub fn describe(path string, params Params) int {
+	return path.len + int(params.mode)
+}
+')!
+	os.write_file(main_source, 'module main
+import defaults
+fn main() {
+	_ := defaults.describe("/tmp")
+}
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_files([defaults_source, main_source])
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	tc.annotate_types()
+	transform.transform(mut a, tc)
+	m := build_with_used(a, map[string]bool{}, tc)
+	mut found := false
+	for function in m.funcs {
+		if function.name != 'main' {
+			continue
+		}
+		for block_id in function.blocks {
+			for value_id in m.blocks[block_id].instrs {
+				instruction := m.instrs[m.values[value_id].index]
+				if instruction.op != .call {
+					continue
+				}
+				callee_value := m.values[instruction.operands[0]]
+				if callee_value.name != 'defaults.describe' {
+					continue
+				}
+				callee := m.funcs[callee_value.index]
+				assert instruction.operands.len == callee.params.len + 1
+				for i, param in callee.params {
+					assert m.values[instruction.operands[i + 1]].typ == m.values[param].typ
+				}
+				found = true
+			}
+		}
+	}
+	assert found
+}
+
 fn native_thread_test_module(name string, source string, detached bool) &Module {
-	path := os.join_path(os.vtmp_dir(), 'v3_ssa_thread_${name}_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_ssa_thread_${name}_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, source) or { panic(err) }
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -1345,7 +1402,7 @@ return values[1] }
 	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
 		target: TargetData{ ptr_size: 4 }
 	})
-	assert !m.funcs.any(it.name in ['v3_native_map_hash_key', 'v3_native_map_index'])
+	assert !m.funcs.any(it.name in ['v_native_map_hash_key', 'v_native_map_index'])
 	source := m.funcs.filter(it.name == 'map__get')[0]
 	assert source.params.len == 1
 	lookup := m.funcs.filter(it.name == 'lookup')[0]
@@ -1375,4 +1432,36 @@ fn test_used_bare_name_does_not_materialize_unlowered_imported_body() {
 	}, unsafe { nil })
 	assert m.funcs.any(it.name == 'main' && it.blocks.len > 0)
 	assert !m.funcs.any(it.name == 'library.run')
+}
+
+fn test_infix_with_missing_operand_reports_an_error() {
+	path := os.join_path(os.vtmp_dir(), 'v_ssa_infix_missing_operand_${os.getpid()}.v')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, 'module main
+fn main() {
+	x := i64(1) + i64(2)
+	println(x)
+}
+') or { panic(err) }
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	mut patched := false
+	for i, node in a.nodes {
+		if node.kind == .infix && node.op == .plus && node.children_count == 2 {
+			a.nodes[i].children_count = 1
+			patched = true
+			break
+		}
+	}
+	assert patched
+	m := build_with_used(a, map[string]bool{}, tc)
+	assert m.errors.len > 0, 'a one-operand infix must be reported, not lowered silently'
+	assert m.errors[0].contains('malformed infix'), m.errors[0]
 }

@@ -3,7 +3,7 @@ module quic
 const retry_original_dcid = [u8(0xaa), 0xbb, 0xcc]
 const retry_original_scid = [u8(1), 2]
 const retry_new_scid = [u8(3), 4]
-const retry_test_token = 'tok'.bytes()
+const retry_test_token = retry_token_bytes('tok')
 const retry_tag_dcid = [u8(1), 2, 3, 4]
 const retry_tag_payload = [u8(5), 6, 7]
 const retry_parse_header = QuicLongHeader{
@@ -13,6 +13,11 @@ const retry_parse_header = QuicLongHeader{
 }
 const retry_dummy_dcid = [u8(99)]
 const retry_short_packet = [u8(1), 2, 3]
+
+fn retry_token_bytes(text string) []u8 {
+	// The packet builder copies these literals before tests modify the packet.
+	return unsafe { text.str.vbytes(text.len) }
+}
 
 fn build_test_retry_packet(dcid []u8, scid []u8, token []u8, original_dcid []u8) ![]u8 {
 	h := QuicLongHeader{
@@ -44,7 +49,7 @@ fn test_retry_packet_round_trip_verifies() {
 	original_dcid := [u8(0xaa), 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22]
 	original_scid := [u8(0x55), 0x66, 0x77, 0x88]
 	new_scid := [u8(9), 10, 11, 12]
-	token := 'retry-token-bytes'.bytes()
+	token := retry_token_bytes('retry-token-bytes')
 
 	// The Retry's own DCID must echo original_scid (RFC 9000 §17.2.5.1's
 	// echo requirement); its own SCID is the server's genuinely new value.

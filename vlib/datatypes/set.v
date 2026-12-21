@@ -1,26 +1,29 @@
 module datatypes
 
+// Set is a hash set of unique elements backed by V's built-in map. Elements
+// must be valid V map key types. Insertion order is preserved by array().
+// Assigning a Set shares its backing map; use copy() for an independent copy.
 pub struct Set[T] {
 pub mut:
 	elements map[T]u8
 }
 
-// checks the element is exists.
+// exists reports whether element is present in the set.
 pub fn (set &Set[T]) exists(element T) bool {
 	return element in set.elements
 }
 
-// adds the element to set, if it is not present already.
+// add adds element to the set if it is not already present.
 pub fn (mut set Set[T]) add(element T) {
 	set.elements[element] = 1
 }
 
-// removes the element from set.
+// remove removes element from the set if it is present.
 pub fn (mut set Set[T]) remove(element T) {
 	set.elements.delete(element)
 }
 
-// pick returns an arbitrary element of set, if set is not empty.
+// pick returns an arbitrary element of the set, or an error if the set is empty.
 pub fn (set &Set[T]) pick() !T {
 	for k, _ in set.elements {
 		return k
@@ -28,25 +31,26 @@ pub fn (set &Set[T]) pick() !T {
 	return error('Set is empty.')
 }
 
-// rest returns the set consisting of all elements except for the arbitrary element.
-pub fn (mut set Set[T]) rest() ![]T {
+// rest returns an array of all elements except the arbitrary element returned by pick().
+// It returns an error when the set is empty.
+pub fn (set &Set[T]) rest() ![]T {
 	element := set.pick()!
 	return set.elements.keys().filter(it != element)
 }
 
-// pop returns an arbitrary element and deleting it from set.
+// pop removes and returns an arbitrary element, or returns an error if the set is empty.
 pub fn (mut set Set[T]) pop() !T {
 	element := set.pick()!
 	set.elements.delete(element)
 	return element
 }
 
-// delete all elements of set.
+// clear removes all elements from the set.
 pub fn (mut set Set[T]) clear() {
-	set.elements = map[T]u8{}
+	set.elements.clear()
 }
 
-// == checks whether the two given sets are equal (i.e. contain all and only the same elements).
+// == checks whether two sets contain all and only the same elements.
 pub fn (l &Set[T]) == (r &Set[T]) bool {
 	if l.elements.len != r.elements.len {
 		return false
@@ -59,31 +63,36 @@ pub fn (l &Set[T]) == (r &Set[T]) bool {
 	return true
 }
 
-// is_empty checks whether the set is empty or not.
+// is_empty reports whether the set has no elements.
 pub fn (set &Set[T]) is_empty() bool {
-	return set.size() == 0
+	return set.len() == 0
 }
 
-// size returns the number of elements in the set.
-pub fn (set &Set[T]) size() int {
+// len returns the number of elements in the set.
+pub fn (set &Set[T]) len() int {
 	return set.elements.len
 }
 
-// copy returns a copy of all the elements in the set.
+// size returns the number of elements in the set. It is an alias for len().
+pub fn (set &Set[T]) size() int {
+	return set.len()
+}
+
+// copy returns an independent copy of all elements in the set.
 pub fn (set &Set[T]) copy() Set[T] {
 	return Set[T]{
 		elements: set.elements.clone()
 	}
 }
 
-// add_all adds the whole `elements` array to the set
+// add_all adds all elements from the array to the set.
 pub fn (mut set Set[T]) add_all(elements []T) {
 	for element in elements {
 		set.add(element)
 	}
 }
 
-// @union returns the union of the two sets.
+// @union returns a new set containing elements from both sets.
 pub fn (l &Set[T]) @union(r &Set[T]) Set[T] {
 	mut set := l.copy()
 	for e, _ in r.elements {
@@ -92,23 +101,18 @@ pub fn (l &Set[T]) @union(r &Set[T]) Set[T] {
 	return set
 }
 
-// intersection returns the intersection of sets.
+// intersection returns a new set containing elements present in both sets.
 pub fn (l &Set[T]) intersection(r &Set[T]) Set[T] {
-	mut set := l.copy()
+	mut set := Set[T]{}
 	for e, _ in l.elements {
-		if !r.exists(e) {
-			set.remove(e)
-		}
-	}
-	for e, _ in r.elements {
-		if !l.exists(e) {
-			set.remove(e)
+		if e in r.elements {
+			set.add(e)
 		}
 	}
 	return set
 }
 
-// - returns the difference of sets.
+// - returns a new set containing elements in l that are not in r.
 pub fn (l &Set[T]) - (r &Set[T]) Set[T] {
 	mut set := l.copy()
 	for e, _ in l.elements {
@@ -119,17 +123,32 @@ pub fn (l &Set[T]) - (r &Set[T]) Set[T] {
 	return set
 }
 
-// subset returns true if the set `r` is a subset of the set `l`.
-pub fn (l &Set[T]) subset(r &Set[T]) bool {
-	for e, _ in r.elements {
-		if e !in l.elements {
+// is_subset_of reports whether every element of l is present in r.
+// Equal sets are subsets, and the empty set is a subset of any set.
+pub fn (l &Set[T]) is_subset_of(r &Set[T]) bool {
+	if l.elements.len > r.elements.len {
+		return false
+	}
+	for e, _ in l.elements {
+		if e !in r.elements {
 			return false
 		}
 	}
 	return true
 }
 
-// array returns an array representation of the set
+// is_superset_of reports whether every element of r is present in l.
+pub fn (l &Set[T]) is_superset_of(r &Set[T]) bool {
+	return r.is_subset_of(l)
+}
+
+// subset is kept for backwards compatibility: it reports whether r is a subset of l,
+// which is equivalent to l.is_superset_of(r). Use is_subset_of for the standard direction.
+pub fn (l &Set[T]) subset(r &Set[T]) bool {
+	return l.is_superset_of(r)
+}
+
+// array returns the set elements as an array in insertion order.
 pub fn (l &Set[T]) array() []T {
 	return l.elements.keys()
 }

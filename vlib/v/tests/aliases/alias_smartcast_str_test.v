@@ -162,13 +162,13 @@ fn test_alias_str_method_and_compound_operands_are_preserved() {
 // not an assertion that the pointer is actually null.
 fn test_pointer_and_mutable_loop_printing_are_preserved() {
 	assert captured_stdout(fn () {
-		a := &AliasValue(Value(int(0)))
+		a := unsafe { &AliasValue(Value(int(0))) }
 		if a is int {
 			println(a)
 		} else {
 			assert false
 		}
-		mut values := [&AliasValue(Value(int(5)))]
+		mut values := [unsafe { &AliasValue(Value(int(5))) }]
 		for mut item in values {
 			if mut item is int {
 				println(item)

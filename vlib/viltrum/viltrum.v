@@ -9,7 +9,7 @@ import viltrum.driver
 // Viltrum is an HTTP/1.1 framework for V with its own engine: one epoll worker per
 // CPU, and no allocation per request inside the framework.
 
-pub const version = '2.5.5'
+pub const version = '2.15.0'
 
 pub type Ctx = http1.Context
 pub type Handler = fn (mut Ctx)
@@ -64,12 +64,12 @@ pub type WsMessage = http1.WsMessage
 pub struct WsHandler {
 pub:
 	// on_open runs after the 101 is sent; c is the upgrade request (params, headers).
-	on_open fn (mut s Ws, mut c Ctx) = unsafe { nil }
+	on_open fn (mut s Ws, mut c Ctx) = nil
 	// on_message gets each message whole, fragments joined, text checked to be UTF-8.
-	on_message fn (mut s Ws, m WsMessage) = unsafe { nil }
+	on_message fn (mut s Ws, m WsMessage) = nil
 	// on_close runs once however the connection ends, with the Close code (1005 when
 	// the Close had none, 1006 when there was no Close). Sends are dropped by then.
-	on_close fn (mut s Ws, code int) = unsafe { nil }
+	on_close fn (mut s Ws, code int) = nil
 	// max_message caps a message, fragments included; larger ones close with 1009.
 	max_message int = 1024 * 1024
 	// idle_timeout closes a connection that sent nothing for this long; 0 never does.
@@ -78,7 +78,7 @@ pub:
 	protocols []string
 	// check_origin, when set, refuses upgrades whose Origin it rejects with 403.
 	// Browsers send Origin: set this for a browser-facing endpoint.
-	check_origin fn (origin string) bool = unsafe { nil }
+	check_origin fn (origin string) bool = nil
 }
 
 // Stream is one streaming response inside its callbacks: write, write_string, end,
@@ -226,13 +226,18 @@ pub fn (app &App) publish_event(topic string, name string, data string) {
 }
 
 // server_options replaces the engine options (workers, limits, timeouts, Date, Server).
+// Drivers registered with App.driver stay, under the ids it returned.
 pub fn (mut app App) server_options(opts Options) {
+	mut drivers := app.opts.driver_factories.clone()
+	drivers << opts.driver_factories
 	app.opts = opts
+	app.opts.driver_factories = drivers
 }
 
 // upstream declares a server handlers can fetch from (Ctx.fetch), as
-// `http://host[:port]`, before the app serves. The host is resolved now, once; every
-// worker keeps its own pool of keep-alive connections to it.
+// `http://host[:port]`, before the app serves. The host is resolved now, and again off the
+// event loop after a connection to it failed; every worker keeps its own pool of keep-alive
+// connections to it.
 pub fn (mut app App) upstream(url string, opts UpstreamOptions) !Upstream {
 	app.upstreams << engine.new_upstream(url, opts)!
 	return Upstream{
@@ -242,8 +247,9 @@ pub fn (mut app App) upstream(url string, opts UpstreamOptions) !Upstream {
 
 // postgres declares a database handlers can query (Ctx.db_query), as
 // `postgres://user:password@host[:port]/database`, before the app serves. The host is
-// resolved now, once; every worker keeps its own pool of connections to it, opened
-// when the first query needs one. Declare its queries with prepare.
+// resolved now, and again off the event loop whenever a connection is lost; every
+// worker keeps its own pool of connections to it, opened when the first query needs
+// one. Declare its queries with prepare.
 pub fn (mut app App) postgres(url string, opts PgOptions) !Postgres {
 	app.databases << engine.new_postgres(url, opts)!
 	return Postgres{
@@ -253,8 +259,8 @@ pub fn (mut app App) postgres(url string, opts PgOptions) !Postgres {
 
 // redis declares a Redis server handlers can send commands to (Ctx.redis), as
 // `redis://[[user]:password@]host[:port][/db]`, before the app serves. As with
-// postgres, the host is resolved now and every worker keeps its own pool of
-// connections, opened when the first command needs one.
+// postgres, the host is resolved now (and again when a connection is lost) and every
+// worker keeps its own pool of connections, opened when the first command needs one.
 pub fn (mut app App) redis(url string, opts RedisOptions) !Redis {
 	app.databases << engine.new_redis(url, opts)!
 	return Redis{

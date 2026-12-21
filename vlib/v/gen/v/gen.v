@@ -1082,7 +1082,7 @@ fn (mut g Gen) expr(id flat.NodeId) {
 		}
 		.ident {
 			ident_value := n.value_text()
-			if n.typ_text() == '__v3_formatter_raw' {
+			if n.typ_text() == '__v_formatter_raw' {
 				source := g.a.formatter_sources[int(id)] or { ident_value }
 				g.write(source.trim_space())
 			} else {
@@ -1303,7 +1303,7 @@ fn (mut g Gen) expr(id flat.NodeId) {
 			g.write('/* ${n.kind} */')
 		}
 	}
-	if (n.kind == .sql_expr || n.typ_text() == '__v3_formatter_raw') && int(id) in g.a.formatter_sources {
+	if (n.kind == .sql_expr || n.typ_text() == '__v_formatter_raw') && int(id) in g.a.formatter_sources {
 		g.skip_comments_before(n.pos.end + 1)
 	} else if g.suppress_trailing_comments == 0 {
 		g.emit_trailing_comments(n.pos.end)
@@ -1694,8 +1694,8 @@ fn (mut g Gen) call_expr(id flat.NodeId) {
 	if children.len == 0 {
 		return
 	}
-	if n.value.starts_with('__v3_formatter_isreftype:') && children.len == 2 {
-		form := n.value.all_after('__v3_formatter_isreftype:')
+	if n.value.starts_with('__v_formatter_isreftype:') && children.len == 2 {
+		form := n.value.all_after('__v_formatter_isreftype:')
 		arg := g.a.node(children[1])
 		if form == 'bracket' {
 			g.write('isreftype[${g.type_text(arg.value_text())}]()')
@@ -2712,8 +2712,12 @@ fn (mut g Gen) block_expr(id flat.NodeId) {
 		g.comma_exprs(n)
 		return
 	}
-	prefix := if n.value == 'unsafe' { 'unsafe ' } else { '' }
-	is_compact := if n.value == 'unsafe' {
+	prefix := match n.value {
+		'unsafe' { 'unsafe ' }
+		'comptime' { '\$comptime ' }
+		else { '' }
+	}
+	is_compact := if prefix.len > 0 {
 		stmts.len <= 1 && g.source_block_is_compact(n)
 			&& !g.has_comment_between(n.pos.offset, n.pos.end)
 	} else {
@@ -4291,9 +4295,13 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 	// A declaration's position starts at its name, after `pub fn (receiver) `.
 	is_inline := contracts.len == 0 && n.kind == .fn_decl && g.braced_body_is_inline(g.source_line_start(n.pos.offset),
 		body, g.a.formatter_node_ends[int(id)] or { n.pos.end })
-	g.emit_attrs(id)
+	is_comptime := n.kind == .fn_decl && g.decl_has_bare_attr(id, 'comptime')
+	g.emit_attrs_except(id, if is_comptime { 'comptime' } else { '' })
 	if n.op == .arrow {
 		g.write('pub ')
+	}
+	if is_comptime {
+		g.write('comptime ')
 	}
 	mut recv := flat.empty_node
 	if params.len > 0 && g.a.node(params[0]).op == .dot {
@@ -4543,10 +4551,18 @@ fn (mut g Gen) struct_decl(id flat.NodeId) {
 	fields := g.a.children_of(n)
 	compact := fields.len == 0 && g.empty_braced_body_is_compact(n, n.pos.end)
 		&& !g.has_comment_between(n.pos.offset, n.pos.end)
-	g.struct_fields(fields, g.struct_body_start(n), n.pos.end, compact)
+	if fields.len > 0 && g.a.node(fields.last()).kind == .fn_contract {
+		clause := g.a.node(fields.last())
+		g.struct_fields(fields[..fields.len - 1], g.struct_body_start(n), clause.pos.offset, compact, true)
+		g.write(' ${clause.typ_text()} ')
+		g.expr(g.a.child(clause, 0))
+		g.writeln('')
+	} else {
+		g.struct_fields(fields, g.struct_body_start(n), n.pos.end, compact, false)
+	}
 }
 
-fn (mut g Gen) struct_fields(fields []flat.NodeId, body_start int, end int, compact bool) {
+fn (mut g Gen) struct_fields(fields []flat.NodeId, body_start int, end int, compact bool, has_invariant bool) {
 	if fields.len > 0 || !compact {
 		g.writeln(' {')
 	} else {
@@ -4731,7 +4747,7 @@ fn (mut g Gen) struct_fields(fields []flat.NodeId, body_start int, end int, comp
 	}
 	g.emit_comments_before(end)
 	g.indent--
-	g.writeln('}')
+	if has_invariant { g.write('}') } else { g.writeln('}') }
 }
 
 fn (mut g Gen) enum_decl(id flat.NodeId) {
@@ -4939,7 +4955,10 @@ fn (mut g Gen) type_decl(id flat.NodeId) {
 	if variants.len > 0 {
 		g.sum_type_variants(variants)
 	} else if n.typ_text().len > 0 {
-		g.write(' = ${g.type_text(n.typ_text())}')
+		g.write(' = ')
+		if n.flags & flat.node_flag_distinct != 0 { g.write('distinct ') }
+		g.write(g.type_text(n.typ_text()))
+		if n.integer_range() != '' { g.write(' in ${n.integer_range()}') }
 	}
 	if !g.on_newline {
 		g.writeln('')
@@ -5737,10 +5756,23 @@ fn (mut g Gen) directive_stmt(id flat.NodeId) {
 }
 
 fn (mut g Gen) emit_attrs(id flat.NodeId) {
+	g.emit_attrs_except(id, '')
+}
+
+// decl_has_bare_attr reports whether declaration `id` has the argument-free attribute `name`.
+fn (g &Gen) decl_has_bare_attr(id flat.NodeId, name string) bool {
+	attrs := g.attrs[int(id)] or { return false }
+	return name in attrs
+}
+
+// emit_attrs_except writes the attributes of declaration `id`, leaving out the
+// bare attribute `skip`, which the declaration spells as a keyword instead.
+fn (mut g Gen) emit_attrs_except(id flat.NodeId, skip string) {
 	if source := g.attr_sources[int(id)] {
 		groups := formatter_attribute_groups(source)
 		if groups.len > 0 {
-			parts_by_group := groups.map(formatter_attribute_parts(it))
+			parts_by_group := groups.map(formatter_attribute_parts(it).filter(skip == ''
+				|| it.trim_space() != skip))
 			mut schema_names := map[string]bool{}
 			mut has_repeated_schema := false
 			for parts in parts_by_group {
@@ -5777,7 +5809,7 @@ fn (mut g Gen) emit_attrs(id flat.NodeId) {
 			return
 		}
 	}
-	attrs := g.attrs[int(id)] or { []string{} }
+	attrs := (g.attrs[int(id)] or { []string{} }).filter(skip == '' || it != skip)
 	if attrs.len > 0 {
 		g.writeln('@[${attrs.join('; ')}]')
 	}

@@ -55,8 +55,8 @@ fn run_facts_session(prefix_args []string) os.Result {
 	for marker in os.walk_ext(facts_root, '.executed') {
 		os.rm(marker) or { panic(err) }
 	}
-	mut args := prefix_args.clone()
-	args << ['test', facts_root]
+	// Skip optimizing the nested runner for these short fixture sessions.
+	args := ['-no-prod-options', ...prefix_args, 'test', facts_root]
 	return cmdexec.run_with_timeout(@VEXE, args, 300_000)
 }
 

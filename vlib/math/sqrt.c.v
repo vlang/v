@@ -1,6 +1,9 @@
 module math
 
+@[noalloc; nosuspend]
 fn C.sqrt(x f64) f64
+
+@[noalloc; nosuspend]
 fn C.sqrtf(x f32) f32
 
 // sqrt calculates square-root of the provided value. (float64)

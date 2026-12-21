@@ -1,5 +1,6 @@
 module main
 
+import arrays.parallel
 import os
 import v.cmdexec
 import time
@@ -100,11 +101,11 @@ fn test_inline_code_forwards_recognized_commands_and_flags() {
 			'-race', '-json-errors', 'with spaces']]
 	for eval_args in [['-e', 'import os; println(os.args[1..])'],
 		['-e=import os; println(os.args[1..])']] {
-		for program_args in argument_sets {
-			mut args := [@VEXE, '-no-retry-compilation', '-nocache']
-			args << eval_args
-			args << program_args
-			result := os.exec(args)
+		results := parallel.amap(argument_sets, fn [eval_args] (program_args []string) os.Result {
+			return os.exec([@VEXE, '-no-retry-compilation', '-nocache', ...eval_args, ...program_args])
+		}, workers: 3)
+		for i, program_args in argument_sets {
+			result := results[i]
 			assert result.exit_code == 0, result.output
 			assert result.output.trim_space() == program_args.str(), result.output
 		}
@@ -205,7 +206,7 @@ fn test_inline_code_interrupts_remove_temporary_source_and_program() {
 // without a module declaration is in `main` too. This used to exclude the module-less sibling;
 // 946a1aad85 includes it, as V1 did (a module test compiles every .v file of its directory).
 fn test_explicit_main_test_includes_moduleless_sibling() {
-	root := os.join_path(os.vtmp_dir(), 'v3_single_file_test_input_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_single_file_test_input_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -237,7 +238,7 @@ fn helper_value() int {
 	}
 
 	// The outer runner's filters select this test, while the child must run its fixture.
-	result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', 'test', test_file], '', {
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-stats', test_file], '', {
 		'VTEST_ONLY':    ''
 		'VTEST_ONLY_FN': ''
 	})

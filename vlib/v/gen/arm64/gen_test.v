@@ -53,6 +53,21 @@ fn test_constant_logical_ops_emit_immediates() {
 	assert arm64_constant_rhs_words(.and_, 64, true, '0x1234').len == 4
 }
 
+fn test_complement_wraps_to_unsigned_width() {
+	// MVN W8, W8 clears the upper half without a separate extract.
+	words := arm64_constant_rhs_words(.xor, 32, true, '-1')
+	assert words == [u32(0xf85f83a8), 0x2a2803e8, 0xf81f03a8]
+	assert instruction_writes_rd(words[1])
+	assert !instruction_writes_rd(0x2a0803e8) // mov w8, w8
+	// MVN X8, X8 followed by a byte or halfword extract.
+	assert arm64_constant_rhs_words(.xor, 8, true, '-1') == [u32(0xf85f83a8), 0xaa2803e8, 0xd3401d08,
+		0xf81f03a8]
+	assert arm64_constant_rhs_words(.xor, 16, true, '-1') == [u32(0xf85f83a8), 0xaa2803e8, 0xd3403d08,
+		0xf81f03a8]
+	// Inverting a sign-extended value preserves its sign extension.
+	assert arm64_constant_rhs_words(.xor, 32, false, '-1') == [u32(0xf85f83a8), 0xaa2803e8, 0xf81f03a8]
+}
+
 fn test_constant_integer_shifts_emit_immediate_instructions() {
 	// ldur x8, [x29, #-8]; lsl/asr/lsr x8, x8, #17; stur x8, [x29, #-16]
 	for i, op in [ssa.OpCode.shl, .ashr, .lshr] {
@@ -935,4 +950,26 @@ fn test_local_aggregate_forwarding_excludes_c_calls() {
 		g.gen_func(f)
 		assert (g.stack_slot(value)? == g.alloca_slot(local)?) == !external
 	}
+}
+
+fn test_darwin_c_variadic_float32_is_promoted_before_storing() {
+	mut m := ssa.Module.new()
+	m.target = ssa.TargetData{ os: 'macos', arch: 'arm64' }
+	f32_type := m.type_store.get_float(32)
+	external := m.new_function('printf', ssa.TypeID(0))
+	m.funcs[external].is_c_extern = true
+	m.funcs[external].is_variadic = true
+	m.funcs[external].variadic_start = 1
+	callee := m.add_value(.func_ref, ssa.TypeID(0), 'printf', external)
+	caller := m.new_function('caller', ssa.TypeID(0))
+	block := m.add_block(caller, 'entry')
+	format := m.add_value(.constant, m.type_store.get_int(64), '0', 0)
+	value := m.add_value(.constant, f32_type, '1.5', 0)
+	call := m.add_instr(.call, block, ssa.TypeID(0), [callee, format, value])
+	mut g := Gen.new(m)
+	g.reset_value_slots(&m.funcs[caller])
+	g.gen_call(int(call), m.instrs[m.values[call].index])
+	assert asm_fcvt_d_s(16, 16) in g.text_words
+	assert asm_fmov_x_d(Reg(8), 16) in g.text_words
+	assert asm_str(Reg(8), sp) in g.text_words
 }

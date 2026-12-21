@@ -326,13 +326,14 @@ fn test_zigzag_encode_i64() {
 	assert zigzag_encode_i64(i64_min) == u64_max
 }
 
+const test_zigzag_i32_values = [i32(0), 1, -1, 2, -2, 2147483647, -2147483648, 12345, -12345]!
+const test_zigzag_i64_values = [i64(0), 1, -1, 2, -2, i64_max, i64_min, 1234567890123, -1234567890123]!
+
 fn test_zigzag_round_trip() {
-	i32s := [i32(0), 1, -1, 2, -2, 2147483647, -2147483648, 12345, -12345]!
-	for value in i32s {
+	for value in test_zigzag_i32_values {
 		assert zigzag_decode_i32(zigzag_encode_i32(value)) == value, 'i32 ${value}'
 	}
-	i64s := [i64(0), 1, -1, 2, -2, i64_max, i64_min, 1234567890123, -1234567890123]!
-	for value in i64s {
+	for value in test_zigzag_i64_values {
 		assert zigzag_decode_i64(zigzag_encode_i64(value)) == value, 'i64 ${value}'
 	}
 }
@@ -363,9 +364,11 @@ fn test_int64_varint_sign_extends_negative() {
 	assert int64_varint(i64_min) == 0x8000_0000_0000_0000
 }
 
+const test_int32_varint_values = [i32(0), 1, -1, 2147483647, -2147483648]!
+
 fn test_int32_varint_round_trips_through_varint() {
 	mut data := []u8{cap: 10}
-	for value in [i32(0), 1, -1, 2147483647, -2147483648]! {
+	for value in test_int32_varint_values {
 		data.clear()
 		put_varint(mut data, int32_varint(value))
 		got, _ := read_varint(data, 0)!
@@ -395,38 +398,39 @@ fn test_field_key_layout() {
 	assert field_key(2048, .varint) == 0x4000
 }
 
+const test_field_key_cases = [
+	KeyCase{
+		number: 1
+		wire:   .varint
+	},
+	KeyCase{
+		number: 1
+		wire:   .length_delimited
+	},
+	KeyCase{
+		number: 2
+		wire:   .fixed64
+	},
+	KeyCase{
+		number: 15
+		wire:   .fixed32
+	},
+	KeyCase{
+		number: 16
+		wire:   .varint
+	},
+	KeyCase{
+		number: 1234
+		wire:   .length_delimited
+	},
+	KeyCase{
+		number: max_field_number
+		wire:   .fixed32
+	},
+]!
+
 fn test_split_field_key_round_trip() {
-	cases := [
-		KeyCase{
-			number: 1
-			wire:   .varint
-		},
-		KeyCase{
-			number: 1
-			wire:   .length_delimited
-		},
-		KeyCase{
-			number: 2
-			wire:   .fixed64
-		},
-		KeyCase{
-			number: 15
-			wire:   .fixed32
-		},
-		KeyCase{
-			number: 16
-			wire:   .varint
-		},
-		KeyCase{
-			number: 1234
-			wire:   .length_delimited
-		},
-		KeyCase{
-			number: max_field_number
-			wire:   .fixed32
-		},
-	]!
-	for c in cases {
+	for c in test_field_key_cases {
 		field, wire := split_field_key(field_key(c.number, c.wire))
 		assert field == c.number, 'field number survived as ${field}'
 		assert wire == c.wire, 'wire type survived as ${wire}'
@@ -460,12 +464,16 @@ fn test_field_key_valid_range() {
 	assert !field_key_valid(max_field_number + 1)
 }
 
+const test_field_numbers = [1, 15, 16, 1000, 100000, max_field_number]!
+const test_field_wire_types = [WireType.varint, WireType.fixed64, WireType.length_delimited,
+	WireType.fixed32]!
+
 fn test_field_key_is_one_varint() {
 	// Every field number a schema may use has to fit the tag encoding, or the
 	// tag and the value would run together on the wire.
 	mut buf := []u8{cap: 5}
-	for number in [1, 15, 16, 1000, 100000, max_field_number] {
-		for wire in [WireType.varint, WireType.fixed64, WireType.length_delimited, WireType.fixed32]! {
+	for number in test_field_numbers {
+		for wire in test_field_wire_types {
 			buf.clear()
 			put_varint(mut buf, field_key(number, wire))
 			back, pos := read_varint(buf, 0)!
@@ -512,6 +520,8 @@ fn must_scalar(name string) ProtoScalar {
 	return scalar_by_name(name) or { panic('no scalar named ${name}') }
 }
 
+const test_non_scalar_names = ['bytes', 'string', 'nonsense']!
+
 fn test_scalar_by_name_covers_the_schema_vocabulary() {
 	assert must_scalar('bool') == .boolean
 	assert must_scalar('boolean') == .boolean
@@ -528,7 +538,7 @@ fn test_scalar_by_name_covers_the_schema_vocabulary() {
 	assert must_scalar('float') == .float32
 	assert must_scalar('double') == .float64
 	// not scalars: the generator must not confuse these for numbers
-	for name in ['bytes', 'string', 'nonsense'] {
+	for name in test_non_scalar_names {
 		if scalar_by_name(name) != none {
 			assert false, '${name} must not resolve to a scalar'
 		}
@@ -823,11 +833,13 @@ fn test_unpacker_offset_tracks_reads() {
 const unpacker_nonzero_bool_data = [u8(0x08), 0x02]!
 const unpacker_nonzero_bool_bytes = unsafe { (&unpacker_nonzero_bool_data[0]).vbytes(unpacker_nonzero_bool_data.len) }
 
+const test_bool_values = [true, false]!
+
 fn test_unpacker_bool_round_trip() {
 	// proto3 says any non-zero value is true, so a producer that wrote 2
 	// instead of 1 still has to decode as true.
 	mut p := new_packer(EncodeOpts{ initial_cap: 2 })
-	for value in [true, false] {
+	for value in test_bool_values {
 		p.reset()
 		p.write_bool(1, value)
 		mut u := new_unpacker(p.bytes(), DecodeOpts{})
@@ -930,7 +942,7 @@ const unpacker_invalid_utf8_data = [u8(0xff), 0xfe]!
 const unpacker_invalid_utf8_bytes = unsafe { (&unpacker_invalid_utf8_data[0]).vbytes(unpacker_invalid_utf8_data.len) }
 
 fn test_unpacker_read_string_rejects_bad_utf8_when_asked() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 4 })
 	p.write_bytes(1, unpacker_invalid_utf8_bytes)
 	mut strict := new_unpacker(p.bytes(), DecodeOpts{ validate_utf8: true })
 	if number, _ := strict.read_tag() {
@@ -995,7 +1007,7 @@ fn test_unpacker_length_ceiling_is_checked_before_the_int_cast() {
 
 fn test_unpacker_custom_length_ceiling() {
 	// a length just past a tightened ceiling
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 18 })
 	p.write_bytes(1, packer_fixture_bytes('\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa'))
 	// start at the length the packer wrote, which is a full 16
 	mut tight := new_unpacker(p.bytes()[1..], DecodeOpts{ max_length: 8 })
@@ -1013,7 +1025,7 @@ fn test_unpacker_custom_length_ceiling() {
 fn test_unpacker_skip_field_steps_over_unknown_fields() {
 	// The forward-compatibility requirement: a newer producer's extra field
 	// must not break an older consumer.
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 30 })
 	p.write_uint32(1, 42)
 	p.write_string(99, 'a field from the future')!
 	p.write_uint32(2, 7)
@@ -1035,7 +1047,7 @@ fn test_unpacker_skip_field_steps_over_unknown_fields() {
 }
 
 fn test_unpacker_skip_field_rejects_when_unknown_fields_are_not_allowed() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 26 })
 	p.write_string(99, 'a field from the future')!
 	mut u := new_unpacker(p.bytes(), DecodeOpts{ allow_unknown_fields: false })
 	number, wire_type := u.read_tag()!
@@ -1047,7 +1059,7 @@ fn test_unpacker_skip_field_rejects_when_unknown_fields_are_not_allowed() {
 }
 
 fn test_unpacker_skip_covers_every_fixed_width() {
-	mut p := new_packer(EncodeOpts{})
+	mut p := new_packer(EncodeOpts{ initial_cap: 25 })
 	p.write_uint32(10, 1)
 	p.write_sint64(11, -5)
 	p.write_fixed32(12, 9)
@@ -1063,10 +1075,12 @@ fn test_unpacker_skip_covers_every_fixed_width() {
 	assert u.eof(), 'skipping every field must land exactly on the end'
 }
 
+const test_group_wire_types = [3, 4]!
+
 fn test_unpacker_rejects_group_wire_types() {
 	// start_group is tag ...| 3. A group's extent cannot be found without
 	// reading fields the reader does not understand, so it is refused.
-	for n in [3, 4] {
+	for n in test_group_wire_types {
 		data := [u8(0x08 | n), u8(0x01)]!
 		// The reader borrows exactly the two bytes of this case.
 		bytes := unsafe { (&data[0]).vbytes(data.len) }
@@ -1080,10 +1094,12 @@ fn test_unpacker_rejects_group_wire_types() {
 	}
 }
 
+const test_unassigned_wire_types = [6, 7]!
+
 fn test_unpacker_rejects_unassigned_wire_types() {
 	// Six and seven were never assigned, so a tag naming one is malformed
 	// rather than merely unknown.
-	for n in [6, 7] {
+	for n in test_unassigned_wire_types {
 		data := [u8(0x08 | n), u8(0x01)]!
 		// The reader borrows exactly the two bytes of this case.
 		bytes := unsafe { (&data[0]).vbytes(data.len) }
@@ -1147,9 +1163,9 @@ fn test_unpacker_depth_limit() {
 }
 
 fn test_unpacker_sub_reads_a_nested_message() {
-	mut inner := new_packer(EncodeOpts{})
+	mut inner := new_packer(EncodeOpts{ initial_cap: 2 })
 	inner.write_uint32(1, 99)
-	mut outer := new_packer(EncodeOpts{})
+	mut outer := new_packer(EncodeOpts{ initial_cap: 6 })
 	outer.write_message(1, inner.bytes())
 	outer.write_uint32(2, 5)
 

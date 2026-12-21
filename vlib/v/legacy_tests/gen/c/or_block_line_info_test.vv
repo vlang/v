@@ -23,7 +23,7 @@ fn test_option_propagation_panic_has_matching_line_info() {
 	expected_panic := 'builtin__panic_debug(12, builtin__tos3("${fwd_source_path}")'
 	if res.output.contains('int main(int argc, char** argv) {') {
 		main_body := res.output.all_after('int main(int argc, char** argv) {').all_before('\n}')
-		option_guard := main_body.index('if (__or_opt_') or {
+		option_guard := main_body.index('if (__Oo_') or {
 			assert false, res.output
 			return
 		}

@@ -7,7 +7,7 @@ const direct_optional_forward_return_value = '__direct_optional_forward'
 const optional_success_return_value = '__optional_success_return'
 const transformed_return_value_prefix = '__transformed_return:'
 const transformed_direct_optional_forward_value_prefix = '__transformed_direct_optional_forward:'
-const ownership_propagation_sync_expr_value = '__v3_ownership_propagation_sync'
+const ownership_propagation_sync_expr_value = '__v_ownership_propagation_sync'
 
 // branch_tail_expr extracts the tail EXPRESSION id from a branch block,
 // unwrapping a trailing `.expr_stmt` so we get the expression inside it
@@ -935,8 +935,8 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 
 	outer_pending := t.take_pending()
 	map_expr := t.stable_expr_for_reuse(info.base_id)
-	key_name := t.new_temp('map_key')
-	ptr_name := t.new_temp('map_ptr')
+	key_name := t.new_temp(map_key_temp_prefix)
+	ptr_name := t.new_temp(map_ptr_temp_prefix)
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
