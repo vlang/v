@@ -592,6 +592,9 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		}
 		// An enum shorthand such as `.not_found` takes the parameter's enum.
 		enum_name := pair.enum_name
+		// An enum member of an enum the proof does not model is a constant
+		// the callee receives; it has no effects.
+		if argument.kind == .enum_val && enum_name !in g.enums { continue }
 		value := if enum_name in g.enums {
 			g.expecting_enum(argument_id, enum_name, mut state)!
 		} else {
@@ -936,6 +939,11 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 			'(= ${masked} ${flag.term})'
 		}, .boolean)
 	}
+	if method in ['filter', 'any', 'all', 'count', 'map'] && node.children_count == 2
+		&& value.alias_name == '' && (value.typ == .array
+		|| (value.typ == .opaque && container_kind(value.type_name) == 'array')) {
+		return g.element_predicate_call(node, value, method, mut state)
+	}
 	target := g.abstract_method_target(value, method)
 	if method == 'str' && node.children_count == 1 && value.typ == .array
 		&& value.alias_name == '' && builtin_elements(value.type_name) {
@@ -978,6 +986,89 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		parameters:  signature.parameters[1..]
 		result_from: signature.result_from - 1
 	}, argument_ids[1..], mut state)
+}
+
+// element_predicate_call translates `a.filter(e)`, `a.any(e)`, `a.all(e)`,
+// `a.count(e)` and `a.map(e)` for an expression `e` over `it`. The expression
+// is checked once for an arbitrary element of the array's type, which covers
+// every element, and its effects apply. The result is unknown: a Boolean, a
+// count, or a new array.
+fn (mut g Generator) element_predicate_call(node &flat.Node, array Value, method string, mut state State) !Value {
+	body_id := g.a.child(node, 1)
+	body := g.a.node(body_id)
+	// V runs the body once per element, so a body that assigns to a local
+	// is not one expression evaluated once.
+	if g.assigns_locals(body_id) {
+		return g.failure(node, 'a predicate over `it` that assigns is unsupported')
+	}
+	// A function name, as `a.map(encode)`, or a closure is not an `it` body.
+	if body.kind in [.fn_literal, .lambda_expr] || (body.kind == .ident && body.children_count == 0
+		&& (body.value in g.functions || body.value in g.signatures || body.value in state.bindings)) {
+		return g.failure(node, 'unsupported method receiver')
+	}
+	element_name := if array.typ == .array && array.element_type != .opaque {
+		''
+	} else {
+		element_type_name(array.type_name)
+	}
+	element := if array.typ == .array && array.element_type != .opaque {
+		g.fresh_scalar('it', array.element_type)
+	} else if element_name == 'string' {
+		g.fresh_text('it')
+	} else if element_name in builtin_type_names && element_name != 'rune' {
+		g.fresh_scalar('it', g.scalar(node, element_name)!)
+	} else {
+		Value{
+			typ:       .opaque
+			type_name: element_name
+			pointer:   is_pointer_type(element_name)
+		}
+	}
+	saved := state.bindings['it'] or { Binding{} }
+	had_it := 'it' in state.bindings
+	state.bindings['it'] = Binding{
+		value: element
+	}
+	result := g.expression(body_id, mut state) or {
+		if had_it { state.bindings['it'] = saved } else { state.bindings.delete('it') }
+		return err
+	}
+	if had_it { state.bindings['it'] = saved } else { state.bindings.delete('it') }
+	if method != 'map' && result.typ != .boolean {
+		return g.failure(node, 'expected a Boolean condition over `it`')
+	}
+	return match method {
+		'any', 'all' {
+			g.fresh_scalar(g.source_text(node), .boolean)
+		}
+		'count' {
+			g.fresh_scalar(g.source_text(node), .integer)
+		}
+		'filter' {
+			Value{
+				typ:       .opaque
+				type_name: array.type_name
+			}
+		}
+		else {
+			Value{
+				typ: .opaque
+			}
+		}
+	}
+}
+
+fn (g &Generator) assigns_locals(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.assign, .decl_assign, .selector_assign, .index_assign]
+		|| (node.kind == .postfix && node.op in [.inc, .dec]) {
+		return true
+	}
+	for child in g.a.children_of(node) {
+		if g.assigns_locals(child) { return true }
+	}
+	return false
 }
 
 // forwarded_opaque returns the value of a plain local or parameter of an

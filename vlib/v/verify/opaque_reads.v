@@ -292,6 +292,8 @@ fn (mut g Generator) opaque_nil_comparison(node &flat.Node, state State) ?Value 
 // address is taken escapes.
 fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 	if g.is_nil(id) { return }
+	// An enum member, as `.implicit`, is a constant with no effects.
+	if g.a.node(id).kind == .enum_val { return }
 	if _ := g.opaque_operand(id, state) { return }
 	node := g.a.node(id)
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
