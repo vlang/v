@@ -180,6 +180,25 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		}
 		return
 	}
+	// V stores a call result in a temporary once, so its length is fixed. A
+	// body that writes can change a shared buffer, but each element is read
+	// once, at its own iteration, so unknown contents cover every order.
+	if owner.kind == .call {
+		array := g.expression(owner_id, mut state)!
+		if array.typ !in [.array, .text] {
+			return g.failure(owner, 'array iteration requires an array')
+		}
+		g.uses_arrays = true
+		g.iterate_array(node, key, value_id, Value{
+			...array
+			term: if array.element_type == .opaque {
+				array.term
+			} else {
+				g.fresh_array(array.element_type)
+			}
+		}, body, mut state)!
+		return
+	}
 	binding := state.bindings[owner.value] or {
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}

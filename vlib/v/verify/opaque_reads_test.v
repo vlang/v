@@ -1916,3 +1916,24 @@ fn test_unknown_range_receivers_are_not_abstract() ! {
 	program := generate_partial('range_receiver.c.v', range_receiver_source, 64)!
 	assert program.skipped.any(it.function_name == 'check')
 }
+
+const call_loop_source = 'fn make() []int {
+	return [1, 2]
+}
+fn check() {
+	mut seen := []int{}
+	for x in make() {
+		seen << x
+	}
+	assert seen.len < 3 || seen[0] == 1
+}
+'
+
+// A loop over a call result whose body writes reads unknown elements: a
+// shared buffer can change between iterations.
+fn test_loops_over_call_results_that_the_body_writes() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('call_loop.v', call_loop_source, 64)!
+	assert !program.skipped.any(it.function_name == 'check')
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
