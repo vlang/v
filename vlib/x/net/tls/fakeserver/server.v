@@ -700,8 +700,15 @@ fn server_ecdhe(group u16, client_share []u8) !([]u8, []u8) {
 		mut priv := ecdsa.PrivateKey.new(nid: .prime256v1) or {
 			return error('fakeserver: P-256 key generation failed (${err.msg()})')
 		}
+		// The mbedTLS keys own C memory that the GC does not track.
+		defer {
+			priv.free()
+		}
 		peer := ecdsa.PublicKey.from_uncompressed_bytes(client_share, nid: .prime256v1) or {
 			return error('fakeserver: cannot parse client P-256 key_share (${err.msg()})')
+		}
+		defer {
+			peer.free()
 		}
 		shared := priv.derive_shared_secret(peer) or {
 			return error('fakeserver: P-256 ECDHE failed (${err.msg()})')
@@ -711,6 +718,9 @@ fn server_ecdhe(group u16, client_share []u8) !([]u8, []u8) {
 		}
 		server_pub := priv.public_key() or {
 			return error('fakeserver: P-256 public-key derivation failed (${err.msg()})')
+		}
+		defer {
+			server_pub.free()
 		}
 		raw := server_pub.uncompressed_bytes() or {
 			return error('fakeserver: P-256 public-key encoding failed (${err.msg()})')

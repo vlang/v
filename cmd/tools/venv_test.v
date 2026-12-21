@@ -2,6 +2,9 @@ import os
 import json2
 import v.cmdexec
 
+// Keep the launcher environment but skip optimizing the short-lived fixture tool.
+const env_args = ['-no-prod-options', 'env']
+
 // reported_settings is every name `v env` documents. The count matters as much
 // as the names: a name added without a test line here would pass unnoticed.
 const reported_settings = ['VEXE', 'VROOT', 'VOS', 'VARCH', 'VVERSION', 'VMODULES', 'VTMP', 'V3CACHE',
@@ -14,33 +17,17 @@ fn name_and_quoted_value(line string) ![]string {
 	return [line[..at], line[at + 1..]]
 }
 
-fn test_env_reports_the_vroot_of_the_running_compiler() {
-	res := os.exec([@VEXE, 'env', 'VROOT'])
-	assert res.exit_code == 0, res.output
-	vroot := res.output.trim_space()
-	assert vroot != ''
-	assert os.is_dir(os.join_path(vroot, 'vlib', 'v')), vroot
-}
-
-fn test_env_prints_one_setting_without_quotes_or_other_lines() {
-	res := os.exec([@VEXE, 'env', 'VMODULES'])
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space() == os.vmodules_dir()
-	assert res.output.count('\n') == 1, res.output
-	assert !res.output.contains('"')
-}
-
 fn test_env_rejects_an_unknown_setting() {
-	res := os.exec([@VEXE, 'env', 'VNOT_A_REAL_SETTING'])
+	res := os.exec([@VEXE, ...env_args, 'VNOT_A_REAL_SETTING'])
 	assert res.exit_code == 1
 	assert res.output.contains('unknown setting `VNOT_A_REAL_SETTING`.'), res.output
 	assert res.output.contains('Known settings:'), res.output
 }
 
 fn test_env_json_reports_the_same_settings_as_the_text_output() {
-	text := os.exec([@VEXE, 'env'])
+	text := os.exec([@VEXE, ...env_args])
 	assert text.exit_code == 0, text.output
-	json_res := os.exec([@VEXE, 'env', '-json'])
+	json_res := os.exec([@VEXE, ...env_args, '-json'])
 	assert json_res.exit_code == 0, json_res.output
 	reported := json2.decode[map[string]string](json_res.output) or {
 		panic('cannot decode ${json_res.output}: ${err}')
@@ -61,13 +48,22 @@ fn test_env_json_reports_the_same_settings_as_the_text_output() {
 }
 
 fn test_env_json_values_match_the_single_setting_output() {
-	all := os.exec([@VEXE, 'env', '--json'])
+	all := os.exec([@VEXE, ...env_args, '--json'])
 	assert all.exit_code == 0, all.output
 	reported := json2.decode[map[string]string](all.output) or { panic(err) }
 	for name in ['VROOT', 'VMODULES', 'VTMP', 'VOS', 'VARCH'] {
-		one := os.exec([@VEXE, 'env', '${name}'])
+		one := os.exec([@VEXE, ...env_args, '${name}'])
 		assert one.exit_code == 0, one.output
-		assert reported[name] == one.output.trim_space(), name
+		value := one.output.trim_space()
+		assert reported[name] == value, name
+		if name == 'VROOT' {
+			assert value != ''
+			assert os.is_dir(os.join_path(value, 'vlib', 'v')), value
+		} else if name == 'VMODULES' {
+			assert value == os.vmodules_dir()
+			assert one.output.count('\n') == 1, one.output
+			assert !one.output.contains('"')
+		}
 	}
 }
 
@@ -87,7 +83,7 @@ fn cached_venv_executable(output string) ?string {
 }
 
 fn test_env_quoted_values_round_trip_quotes_and_control_characters() {
-	help := cmdexec.run_in_merged_with_env(@VEXE, ['env', '--help'], os.getwd(), {
+	help := cmdexec.run_in_merged_with_env(@VEXE, [...env_args, '--help'], os.getwd(), {
 		'VTOOLS_CACHE_VERBOSE': '1'
 	})
 	assert help.exit_code == 0, help.output

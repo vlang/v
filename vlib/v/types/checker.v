@@ -4200,7 +4200,7 @@ fn (mut tc TypeChecker) collect_module_attributes(node flat.Node, file string) {
 				tc.generated_files[file] = true
 			}
 			'profile' {
-				tc.ravenscar_modules[tc.a.nodes[node.value.all_after(':').int()].value] = true
+				tc.register_ravenscar_module(tc.a.nodes[node.value.all_after(':').int()].value, file)
 			}
 			'has_globals' {
 				tc.has_globals_files[file] = true
@@ -6964,6 +6964,13 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
 	}
 	owner := tc.const_modules[key] or { return true }
 	return owner == 'builtin'
+}
+
+// main_const_key returns the bare key of a const of `main` that a later stage names `main.name`.
+fn (tc &TypeChecker) main_const_key(name string) ?string {
+	if !name.starts_with('main.') || name in tc.const_types { return none }
+	key := name[5..]
+	return if key in tc.const_types { key } else { none }
 }
 
 fn (tc &TypeChecker) const_key_for_name(name string) ?string {
@@ -11332,7 +11339,15 @@ fn (mut tc TypeChecker) annotate_call_expected_exprs(id flat.NodeId, source_node
 	info := tc.builtin_copy_call_info(id, node, tc.specialized_plain_generic_call_info(node,
 		info0), false)
 	if info.name.len > 0 && !is_array_dsl_call_name(info.name) {
-		tc.remember_resolved_call(id, info.name)
+		// Keep the binding recorded by semantic checking (and copied by the
+		// transformer). Annotation also walks lowered bodies that embed nodes from
+		// another module (a generic field default, for example); resolving such a
+		// call in the enclosing function's scope would replace its declaring-module
+		// binding with a same-named function of the caller. Calls whose binding was
+		// invalidated by lowering were cleared, so they still take `info.name`.
+		if previous_call_name == '' || previous_call_name == info.name {
+			tc.remember_resolved_call(id, info.name)
+		}
 	}
 	if tc.is_generic_enum_from_call(node) {
 		tc.check_call_arg_types(id, node, info)
@@ -19142,6 +19157,17 @@ fn (tc &TypeChecker) attribute_field_kind(type_id u32) AttributeFieldKind {
 		return .enum_
 	}
 	return .unsupported
+}
+
+// enum_storage_type returns the type that stores the enum in C: the type after `as`, or int.
+pub fn (tc &TypeChecker) enum_storage_type(typ Enum) Type {
+	if index := tc.first_type_declaration_ids[typ.source_type_id()] {
+		decl := tc.a.nodes[index]
+		if decl.kind == .enum_decl && decl.enum_backing_type_id() != 0 {
+			return *unalias_type(tc.parse_type(decl.enum_backing_type_id()))
+		}
+	}
+	return Type(int_)
 }
 
 // attribute_enum_decl finds the enum declaration for `type_id`, trying the

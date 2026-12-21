@@ -53,10 +53,10 @@ fn (g &FlatGen) enum_backing_info(enum_name u32) ?EnumBackingInfo {
 	}
 	short := flat.source_type_syntax(enum_name).unqualified()
 	if info := g.enum_backing_infos[short] {
-		// The short-name entry is shared by every module that declares an enum with
-		// this name, so it only describes this enum when both resolve to the same C
-		// type. Otherwise `a.Kind` would inherit the backing of a namesake `b.Kind`,
-		// which changes the layout of every struct that stores `a.Kind`.
+		// The short entry is a fallback for spellings that lost their module
+		// qualifier. It must not answer for a same-named enum of another
+		// module: `a.Kind` is not `b.Kind`, and adopting b's backing changes
+		// the C type and the layout of a's structs.
 		if info.c_name == g.enum_typedef_c_name(flat.source_type_name(enum_name)) {
 			return info
 		}
@@ -1137,11 +1137,8 @@ fn (g &FlatGen) current_file_import_alias_module(alias string) ?string {
 }
 
 fn optional_payload_is_bare_struct(t &types.Type) bool {
-	mut clean := t
-	for clean is types.Pointer {
-		clean = clean.base_type
-	}
-	return clean is types.Struct && !flat.source_type_shape(clean.source_type_id()).has(.dotted)
+	name := optional_payload_struct_name(t) or { return false }
+	return !flat.source_type_shape(name).has(.dotted)
 }
 
 // is_generic_struct_instance_c_type reports whether `c_type` names an instance of

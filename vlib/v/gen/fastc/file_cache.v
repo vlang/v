@@ -22,8 +22,8 @@ const fastc_file_cache_format = 'fastc-file-cache-1'
 
 // fastc_file_cache_uncacheable_markers are source spellings whose generated C depends on
 // more than the keys cover.
-const fastc_file_cache_uncacheable_markers = ['#pkgconfig', '$pkgconfig', '$env', '$tmpl',
-	'$veb', '@BUILD_']
+const fastc_file_cache_uncacheable_markers = ['#pkgconfig', '$pkgconfig', '$env', '$tmpl', '$veb',
+	'@BUILD_']
 
 @[heap]
 struct FastcFileCache {
@@ -90,7 +90,13 @@ fn fastc_evict_build_caches(root string, current string) {
 	ordered.sort_with_compare(fn [used] (a &string, b &string) int {
 		ua := used[*a] or { 0 }
 		ub := used[*b] or { 0 }
-		return if ua > ub { -1 } else if ua < ub { 1 } else { compare_strings(a, b) }
+		return if ua > ub {
+			-1
+		} else if ua < ub {
+			1
+		} else {
+			compare_strings(a, b)
+		}
 	})
 	for name in ordered[fastc_kept_build_caches..] {
 		path := os.join_path_single(root, name)

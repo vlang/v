@@ -4,7 +4,7 @@ type DataType = int | string
 
 struct DataBuilder {
 mut:
-	func fn (mut []u8)
+	func fn (mut []u8) @[required]
 	len  int
 }
 

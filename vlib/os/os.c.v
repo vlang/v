@@ -50,7 +50,7 @@ $if !gcboehm ?&& !vgc ?&& !prealloc {
 	}
 }
 
-fn C.readdir(voidptr) &C.dirent
+fn C.readdir(&C.DIR) &C.dirent
 
 fn C.readlink(pathname &char, buf &char, bufsiz uint) i32
 
@@ -1608,6 +1608,11 @@ pub fn real_path(fpath string) string {
 	$if (freestanding || syscalls) && !(macos && arm64) {
 		return fsys_real_path(fpath)
 	} $else {
+		$if vlibc ? {
+			$if !(macos && arm64) {
+				return fsys_real_path(fpath)
+			}
+		}
 		mut fullpath := [max_path_buffer_size]u8{}
 		mut res := ''
 		$if windows {

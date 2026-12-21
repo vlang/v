@@ -15781,6 +15781,7 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	p.lower_imported_features()
 	meta_mode := meta_has_possible_requests(a)
 	if meta_mode {
 		if served.from_server || prepared_imports.ready {
@@ -18720,6 +18721,8 @@ pub fn run(args []string) {
 			if prefs.show_regalloc_stats {
 				g.enable_regalloc_stats(verbose)
 			}
+			g.pool_word_constants = is_prod && prefs.hot_fn.len == 0 && !prefs.is_livemain
+				&& !prefs.is_liveshared
 			g.descriptor_args = is_prod && !is_o && !is_shared && prefs.hot_fn.len == 0
 				&& !prefs.is_livemain && !prefs.is_liveshared && target.os == 'macos'
 				&& 'freestanding' !in prefs.user_defines

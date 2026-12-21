@@ -1,13 +1,16 @@
 import os
 
-fn build_vapi_tool(root string) string {
-	mut tool := os.join_path(root, 'vapi_tool')
-	$if windows {
-		tool += '.exe'
-	}
+const tool_dir = os.join_path(os.vtmp_dir(), 'vapi_tool_${os.getpid()}')
+const tool = os.join_path(tool_dir, 'vapi' + $if windows { '.exe' } $else { '' })
+
+fn testsuite_begin() {
+	os.mkdir_all(tool_dir)!
 	build := os.exec([@VEXE, '-o', tool, os.join_path(@VEXEROOT, 'cmd', 'tools', 'vapi.v')])
 	assert build.exit_code == 0, build.output
-	return tool
+}
+
+fn testsuite_end() {
+	os.rmdir_all(tool_dir) or {}
 }
 
 // test_vapi_iface_field_vs_method_is_breaking covers the field/method
@@ -20,7 +23,6 @@ fn test_vapi_iface_field_vs_method_is_breaking() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	tool := build_vapi_tool(root)
 
 	iface_dir := os.join_path(root, 'box')
 	os.mkdir_all(iface_dir)!
@@ -52,7 +54,6 @@ fn test_vapi_platform_files_are_target_filtered() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	tool := build_vapi_tool(root)
 
 	host_suffix := os.user_os()
 	plat_dir := os.join_path(root, 'plat')
@@ -82,7 +83,6 @@ fn test_vapi_non_exhaustive_addition_is_breaking() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	tool := build_vapi_tool(root)
 
 	enum_dir := os.join_path(root, 'hue')
 	os.mkdir_all(enum_dir)!
@@ -120,7 +120,6 @@ fn test_vapi_module_isolation_and_iface_mutability() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	tool := build_vapi_tool(root)
 
 	// A submodule `child` declares its own `hello`; the parent snapshot must
 	// stay `collision` with a single `hello`, so removing the parent's `hello`
@@ -171,7 +170,6 @@ fn test_vapi_required_field_transitions_are_breaking() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	tool := build_vapi_tool(root)
 
 	mod_dir := os.join_path(root, 'cfg')
 	os.mkdir_all(mod_dir)!

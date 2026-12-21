@@ -123,10 +123,11 @@ fn check_and_build_notices(name string, source string) ([]string, []string) {
 	defer {
 		os.rmdir_all(os.dir(path)) or {}
 	}
-	check := os.exec([@VEXE, '-check', '-nocolor', path])
-	assert check.exit_code == 0, check.output
+	check_task := spawn os.exec([@VEXE, '-check', '-nocolor', path])
 	exe := path.all_before_last('.v')
 	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-o', exe, path])
+	check := check_task.wait()
+	assert check.exit_code == 0, check.output
 	assert build.exit_code == 0, build.output
 	return notice_lines(check.output), notice_lines(build.output)
 }
@@ -361,7 +362,7 @@ fn main() {
 			assert !result.output.contains('notice: ${message}'), result.output
 		}
 	}
-	formatted := os.exec([@VEXE, 'fmt', '-w', input])
+	formatted := os.exec([@VEXE, '-no-prod-options', 'fmt', '-w', input])
 	assert formatted.exit_code == 0, formatted.output
 	assert os.read_file(input)!.contains('$compile_notice(')
 }
@@ -424,16 +425,17 @@ fn test_b() {
 }
 ') or { panic(err) }
 
+	test_cmd := [@VEXE, '-no-prod-options', '-nocolor', 'test']
 	// One test file of the module: `fixture_value` is named only by the
 	// omitted `b_test.v`, so no notice for it; `never_used` is named nowhere.
-	single := os.exec([@VEXE, '-nocolor', 'test', os.join_path(pkg, 'a_test.v')])
+	single := os.exec([...test_cmd, os.join_path(pkg, 'a_test.v')])
 	assert single.exit_code == 0, single.output
 	assert !single.output.contains('unused function: `fixture_value`'), single.output
 	assert single.output.contains('unused function: `never_used`'), single.output
 
 	// Every test file on its own: the same, per file.
 	os.setenv('VTEST_NO_BATCH', '1', true)
-	unbatched := os.exec([@VEXE, '-nocolor', 'test', pkg])
+	unbatched := os.exec([...test_cmd, pkg])
 	os.unsetenv('VTEST_NO_BATCH')
 	assert unbatched.exit_code == 0, unbatched.output
 	assert !unbatched.output.contains('unused function: `fixture_value`'), unbatched.output
@@ -441,7 +443,7 @@ fn test_b() {
 
 	// All test files in one build: both helpers are judged with every caller
 	// present, so `never_used` is still reported and `fixture_value` is used.
-	batched := os.exec([@VEXE, '-nocolor', 'test', pkg])
+	batched := os.exec([...test_cmd, pkg])
 	assert batched.exit_code == 0, batched.output
 	assert !batched.output.contains('unused function: `fixture_value`'), batched.output
 	assert batched.output.contains('unused function: `never_used`'), batched.output

@@ -7383,6 +7383,15 @@ fn (mut tc TypeChecker) register_c_selector(id flat.NodeId, node flat.Node) bool
 }
 
 fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module] && node.children_count == 1 {
+		base := tc.a.child_node(node, 0)
+		if base.kind == .ident && tc.has_active_import(base.value) && !tc.name_has_local_binding(base.value) {
+			if _ := tc.global_type_for_selector(node) {
+				tc.record_value_error(.compile_error, 'ravenscar prohibits access to imported mutable globals', id)
+				return
+			}
+		}
+	}
 	if node.children_count == 0 || tc.reject_nonkeyword_enum_selector_escape(id, node) {
 		return
 	}
@@ -9298,6 +9307,11 @@ fn (t &Type) is_meta_type() bool {
 fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	name := node.value_text()
 	if name.len == 0 {
+		return
+	}
+	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module]
+		&& tc.ident_is_global_binding(name) && !tc.bare_name_is_const_owned_over_global(name) {
+		tc.record_value_error(.compile_error, 'ravenscar prohibits access to mutable globals', id)
 		return
 	}
 	if tc.fn_context.closure_forbidden_captures[name]
@@ -12056,6 +12070,9 @@ fn (tc &TypeChecker) const_uint_value_in_module(name string, module_name string,
 
 // const_int_value_in_module supports const int value handling for a specific module.
 pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name string, seen []string) ?int {
+	if key := tc.main_const_key(name) {
+		return tc.const_int_value_in_module(key, 'main', seen)
+	}
 	if name in seen {
 		return none
 	}
@@ -20566,13 +20583,32 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			if aggregate_type := tc.sql_aggregate_or_expr_type(*node) {
 				return aggregate_type
 			}
-			if value_type := tc.match_trailing_or_value_type(tc.a.child(node, 0)) {
+			source_id := tc.a.child(node, 0)
+			if value_type := tc.match_trailing_or_value_type(source_id) {
 				return value_type
 			}
-			if payload := tc.or_expr_payload_type(tc.a.child(node, 0)) {
+			// For every source kind without a special case below (a call, a
+			// nested or, a conditional, a plain name), the payload is just the
+			// source's unwrapped type. Resolve it once: the generic path used to
+			// resolve the same subtree in or_expr_payload_type and again in the
+			// fallback, which doubles the work at each level of a chain like
+			// `item.next()!.next()!.next()!`.
+			source := tc.a.node(source_id)
+			if source.kind !in [.prefix, .match_stmt, .index, .selector] {
+				source_type := tc.resolve_type(source_id)
+				clean_source := unalias_type(source_type)
+				match clean_source {
+					OptionType, ResultType {
+						return *clean_source.base_type
+					}
+					else {}
+				}
+				return unwrap_option_or_result(source_type)
+			}
+			if payload := tc.or_expr_payload_type(source_id) {
 				return payload
 			}
-			return unwrap_option_or_result(tc.resolve_type(tc.a.child(node, 0)))
+			return unwrap_option_or_result(tc.resolve_type(source_id))
 		}
 		else {}
 	}
@@ -20721,6 +20757,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if tc.bare_const_key_is_visible(name) {
 					return typ
 				}
+			}
+			if key := tc.main_const_key(name) {
+				return tc.const_types[key] or { builtin_void_type }
 			}
 			// A `.vsh` script uses `os` constants such as `args` unqualified.
 			if key := tc.vsh_os_const_key(name) {
@@ -21154,6 +21193,14 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			}
 			if operator_ret := tc.infix_operator_return_type(node.op, lt, rt) {
 				return operator_ret
+			}
+			// An untyped integer literal on the left of an alias's operator method
+			// takes the alias type, matching the right-literal case (`m * 2`).
+			if rt is Alias && tc.int_literal_value(lhs_id) != none
+				&& tc.type_has_infix_operator_method(rt, node.op) {
+				if operator_ret := tc.infix_operator_return_type(node.op, rt, lt) {
+					return operator_ret
+				}
 			}
 			if node.op == .right_shift_unsigned {
 				if tc.node_is_in_translated_file(id) {

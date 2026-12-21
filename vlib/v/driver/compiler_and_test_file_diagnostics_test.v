@@ -65,9 +65,10 @@ fn test_cmd_v_build_reports_errors_from_an_isolated_source_file() {
 	os.write_file(probe, "fn selfhost_diagnostic_probe() {\n\tzz_probe := 'abc'\n\tzz_probe = 5\n\teprintln(zz_probe.nope)\n}\n")!
 	compiler_source := os.join_path(@VEXEROOT, 'cmd', 'v')
 	args := building_v_diagnostic_args()
-	for mode in ['-check', '-o ${os.quoted_path(os.join_path(dir, 'invalid_compiler'))}'] {
-		result := os.exec([@VEXE, ...args, ...(os.split_args(mode) or { panic(err) }), '-file-list',
-			'${probe}', compiler_source])
+	args_with_input := ['-file-list', probe, compiler_source]
+	check := spawn os.exec([@VEXE, ...args, '-check', ...args_with_input])
+	build := os.exec([@VEXE, ...args, '-o', os.join_path(dir, 'invalid_compiler'), ...args_with_input])
+	for result in [check.wait(), build] {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('`zz_probe` is immutable'), result.output
 		assert result.output.contains('cannot assign to `zz_probe`: expected `string`, not `int literal`'), result.output

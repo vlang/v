@@ -22,15 +22,17 @@ fn test_c_standard_skill_flags_reach_the_compiler() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "fn main() { println('dialect') }\n")!
+	mut checks := []thread os.Result{}
 	for args in [
 		['-check', '-std=c11', source],
 		['-check', '-std=gnu11', '-c-extensions=iso', source],
 		['-check', '-cxx-std=c++20', source],
 		['-check', '-strict-c', source],
 	] {
-		result := cmdexec.run(@VEXE, args)
-		assert result.exit_code == 0, result.output
+		checks << spawn cmdexec.run(@VEXE, args)
 	}
+	// Check invalid options while the compiler checks the valid inputs.
+	mut rejected := []os.Result{}
 	for args in [
 		['-std=c45', source],
 		['-cxx-std=c++45', source],
@@ -38,12 +40,17 @@ fn test_c_standard_skill_flags_reach_the_compiler() {
 		['-c-extensions'],
 		['-cxx-std'],
 	] {
-		result := cmdexec.run(@VEXE, args)
-		assert result.exit_code != 0, result.output
+		rejected << cmdexec.run(@VEXE, args)
 	}
 	output := os.join_path(root, 'main.c')
 	downgrade := cmdexec.run(@VEXE, ['-cc', 'tcc', '-std=c23', '-error-c-std-downgrade', '-o',
 		output, source])
+	for result in checks.wait() {
+		assert result.exit_code == 0, result.output
+	}
+	for result in rejected {
+		assert result.exit_code != 0, result.output
+	}
 	assert downgrade.exit_code != 0, downgrade.output
 	assert downgrade.output.contains('TinyCC compatibility policy maps requested C23 to C99'), downgrade.output
 }

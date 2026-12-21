@@ -9,11 +9,12 @@ fn test_distinct_dynamic_map_keys() {
 	}
 	left_key := "left"
 	right_key := "right"
-	alias := &(entries[left_key] as Payload)
+	// These fixtures insert each key before taking the address of its stored payload.
+	alias := unsafe { &(entries[left_key] as Payload) }
 	entries[right_key] = alias
-	mut replacement := &(entries[right_key] as Payload)
+	mut replacement := unsafe { &(entries[right_key] as Payload) }
 	replacement.values[0] = "replacement"
-	assert (entries[left_key] as Payload).values[0] == "left"
+	assert ((entries[left_key] or { panic("missing payload") }) as Payload).values[0] == "left"
 }
 
 fn test_distinct_static_map_keys() {
@@ -25,11 +26,11 @@ fn test_distinct_static_map_keys() {
 			values: ["right"]
 		})
 	}
-	alias := &(entries["left"] as Payload)
+	alias := unsafe { &(entries["left"] as Payload) }
 	entries["right"] = alias
-	mut replacement := &(entries["right"] as Payload)
+	mut replacement := unsafe { &(entries["right"] as Payload) }
 	replacement.values[0] = "replacement"
-	assert (entries["left"] as Payload).values[0] == "left"
+	assert ((entries["left"] or { panic("missing payload") }) as Payload).values[0] == "left"
 }
 
 fn test_function_alias_scope() {
@@ -42,7 +43,7 @@ fn test_function_alias_scope() {
 	replace_after_alias_function(mut entries, "old", Entry(Payload{
 		values: ["new"]
 	}))
-	assert (entries["old"] as Payload).values[0] == "new"
+	assert ((entries["old"] or { panic("missing payload") }) as Payload).values[0] == "new"
 }
 
 fn test_sibling_branch_alias_scope() {
@@ -55,7 +56,7 @@ fn test_sibling_branch_alias_scope() {
 		values: ["new"]
 	})
 	replace_in_sibling_branch(mut entries, "old", mut replacement, false)
-	assert (entries["old"] as Payload).values[0] == "new"
+	assert ((entries["old"] or { panic("missing payload") }) as Payload).values[0] == "new"
 }
 
 fn test_branch_alias_merge_is_conservative() {
@@ -68,7 +69,7 @@ fn test_branch_alias_merge_is_conservative() {
 		values: ["new"]
 	})
 	replace_after_branch_merge(mut entries, "old", mut replacement, false)
-	assert (entries["old"] as Payload).values[0] == "new"
+	assert ((entries["old"] or { panic("missing payload") }) as Payload).values[0] == "new"
 }
 
 fn test_copied_index_alias_is_cloned() {
@@ -78,10 +79,10 @@ fn test_copied_index_alias_is_cloned() {
 		})
 	}
 	key := "item"
-	alias := &(entries[key] as Payload)
+	alias := unsafe { &(entries[key] as Payload) }
 	alias2 := alias
 	entries[key] = alias2
-	assert (entries[key] as Payload).values[0] == "retained"
+	assert ((entries[key] or { panic("missing payload") }) as Payload).values[0] == "retained"
 }
 
 fn test_long_index_alias_chain_is_cloned() {
@@ -91,7 +92,7 @@ fn test_long_index_alias_chain_is_cloned() {
 		})
 	}
 	key := "item"
-	p0 := &(entries[key] as Payload)
+	p0 := unsafe { &(entries[key] as Payload) }
 	p1 := p0
 	p2 := p1
 	p3 := p2
@@ -101,7 +102,7 @@ fn test_long_index_alias_chain_is_cloned() {
 	p7 := p6
 	p8 := p7
 	entries[key] = p8
-	assert (entries[key] as Payload).values[0] == "retained"
+	assert ((entries[key] or { panic("missing payload") }) as Payload).values[0] == "retained"
 }
 
 fn test_shadowed_index_alias_is_restored() {
@@ -111,14 +112,14 @@ fn test_shadowed_index_alias_is_restored() {
 		})
 	}
 	key := "item"
-	alias := &(entries[key] as Payload)
+	alias := unsafe { &(entries[key] as Payload) }
 	// Function parameters may shadow an outer binding; ordinary nested locals may not.
 	callback := fn (alias &Payload) {
 		assert alias.values[0] == "shadow"
 	}
 	callback(&Payload{values: ["shadow"]})
 	entries[key] = alias
-	assert (entries[key] as Payload).values[0] == "retained"
+	assert ((entries[key] or { panic("missing payload") }) as Payload).values[0] == "retained"
 }
 
 fn test_multi_assigned_index_alias_is_cloned() {
@@ -132,10 +133,10 @@ fn test_multi_assigned_index_alias_is_cloned() {
 		values: ["placeholder"]
 	}
 	mut n := 0
-	alias, n = &(entries[key] as Payload), 1
+	alias, n = unsafe { &(entries[key] as Payload) }, 1
 	assert n == 1
 	entries[key] = alias
-	assert (entries[key] as Payload).values[0] == "retained"
+	assert ((entries[key] or { panic("missing payload") }) as Payload).values[0] == "retained"
 }
 
 fn test_fn_literal_captured_index_alias_is_cloned() {
@@ -145,10 +146,10 @@ fn test_fn_literal_captured_index_alias_is_cloned() {
 		})
 	}
 	key := "item"
-	alias := &(entries[key] as Payload)
+	alias := unsafe { &(entries[key] as Payload) }
 	callback := fn [mut entries, alias, key] () {
 		entries[key] = alias
-		assert (entries[key] as Payload).values[0] == "retained"
+		assert ((entries[key] or { panic("missing payload") }) as Payload).values[0] == "retained"
 	}
 	callback()
 }
@@ -160,10 +161,10 @@ fn test_lambda_captured_index_alias_is_cloned() {
 		})
 	}
 	key := "item"
-	alias := &(entries[key] as Payload)
+	alias := unsafe { &(entries[key] as Payload) }
 	apply_entry_map(mut entries, |mut entries| {
 		entries[key] = alias
-		assert (entries[key] as Payload).values[0] == "retained"
+		assert ((entries[key] or { panic("missing payload") }) as Payload).values[0] == "retained"
 	})
 }
 
@@ -184,7 +185,7 @@ fn test_distinct_dynamic_moved_map_slot_is_dropped() {
 	}
 	assert left_drops == 0
 	assert right_drops == 0
-	moved := entries[left_key]
+	moved := entries[left_key] or { panic("missing left entry") }
 	replacement := Tracked{
 		id:    3
 		drops: &replacement_drops

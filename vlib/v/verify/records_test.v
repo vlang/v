@@ -98,12 +98,30 @@ fn bits(b Bits) int { return b.i }
 fn embedded(e Embedding) int { return e.y }
 fn computed() int {
 	c := Computed{}
+	assert c.x == 0
 	return c.x
 }
 ', 64)!
 	// Reading a declared scalar field of an unmodeled struct gives a fresh
-	// value, but union fields, promoted fields and literals stay rejected.
-	for name in ['bits', 'embedded', 'computed'] {
+	// value, but union fields and promoted fields stay rejected.
+	for name in ['bits', 'embedded'] {
 		assert program.skipped.any(it.function_name == name), name
+	}
+	// A literal with a computed default runs it as unseen code; the field it
+	// computes is not assumed to keep its zero value.
+	assert program.skipped.all(it.function_name != 'computed'), program.skipped.str()
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 5000
+	}
+	for goal in program.obligations.filter(it.function_name == 'computed'
+		&& it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status != .proved
 	}
 }

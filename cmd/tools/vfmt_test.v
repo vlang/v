@@ -38,12 +38,12 @@ fn test_fmt_checks_accept_formatted_crlf_files() {
 	os.write_file(path, source)!
 	for options in [['-c'], ['-verify'], ['-verify', '-inprocess'], ['-diff'], ['-l'],
 		['-l', '-inprocess']] {
-		result := os.exec([vexe, 'fmt', ...options, path])
+		result := os.exec([...fmt_driver, 'fmt', ...options, path])
 		assert result.exit_code == 0, '${options}: ${result.output}'
 		assert result.output == '', '${options}: ${result.output}'
 		assert os.read_file(path)! == source
 	}
-	written := os.exec([vexe, 'fmt', '-w', '-backup', path])
+	written := os.exec([...fmt_driver, 'fmt', '-w', '-backup', path])
 	assert written.exit_code == 0, written.output
 	assert os.read_file(path)! == source
 	assert !os.exists('${path}.bak')
@@ -55,13 +55,13 @@ fn test_fmt_write_preserves_line_endings_and_backup() {
 		source := "fn main() {\nprintln('hello')\n}\n".replace('\n', newline)
 		expected := "fn main() {\n\tprintln('hello')\n}\n".replace('\n', newline)
 		os.write_file(path, source)!
-		check := os.exec([vexe, 'fmt', '-c', path])
+		check := os.exec([...fmt_driver, 'fmt', '-c', path])
 		assert check.exit_code != 0, check.output
-		formatted := os.exec([vexe, 'fmt', '-w', '-backup', path])
+		formatted := os.exec([...fmt_driver, 'fmt', '-w', '-backup', path])
 		assert formatted.exit_code == 0, formatted.output
 		assert os.read_file(path)! == expected
 		assert os.read_file('${path}.bak')! == source
-		again := os.exec([vexe, 'fmt', '-w', path])
+		again := os.exec([...fmt_driver, 'fmt', '-w', path])
 		assert again.exit_code == 0, again.output
 		assert os.read_file(path)! == expected
 	}

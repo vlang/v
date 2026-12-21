@@ -2519,7 +2519,7 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 		} else {
 			elem_type := t.array_literal_membership_elem_type(lhs_id, rhs_id, rhs)
 
-			new_lhs := t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem_type), elem_type, 'in_lhs')
+			new_lhs := t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem_type), elem_type, in_lhs_temp_prefix)
 			mut or_chain := flat.empty_node
 			for i in 0 .. rhs.children_count {
 				elem_id := t.a.children[rhs.children_start + i]
@@ -2558,7 +2558,7 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 				// Evaluate the needle before materializing a value-branch container so a
 				// side-effecting needle precedes the container's hoisted prelude.
 				new_lhs := if t.is_value_match_or_if_operand(rhs_id) {
-					t.snapshot_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem), elem, 'in_lhs')
+					t.snapshot_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem), elem, in_lhs_temp_prefix)
 				} else {
 					t.transform_expr_for_type(lhs_id, elem)
 				}
@@ -2752,7 +2752,7 @@ fn (mut t Transformer) lower_type_pattern_membership(lhs_id NodeId, rhs Node, is
 	// plain `stable_expr_for_reuse` would lower it with `transform_expr` in a value-less
 	// statement context and emit an empty expression.
 	base := if t.is_value_match_or_if_operand(lhs_id) {
-		t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, sum_name_id), sum_name_id, 'in_lhs')
+		t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, sum_name_id), sum_name_id, in_lhs_temp_prefix)
 	} else {
 		t.stable_expr_for_reuse(lhs_id)
 	}
@@ -2850,8 +2850,8 @@ fn (mut t Transformer) lower_array_search(base_id NodeId, needle_id NodeId, base
 	needle := t.stable_membership_needle(needle_id, elem_type, '${name}_needle', snapshot)
 	t.drain_pending(mut prefix)
 	prefix << base_pending
-	result_name := t.new_temp(name)
-	idx_name := t.new_temp('${name}_idx')
+	result_name := t.new_temp(if contains { 'Ct' } else { name })
+	idx_name := t.new_temp(if contains { 'Ci' } else { '${name}_idx' })
 	if contains {
 		prefix << t.make_decl_assign_typed(result_name, t.make_bool_literal(false), flat.source_type_bool)
 	} else {
@@ -2910,7 +2910,13 @@ fn (mut t Transformer) stable_array_expr_for_membership(id NodeId, raw_type_id u
 	// `transform_value_operand` is a no-op for the common non-branch containers.
 	mut expr := t.transform_value_operand(id)
 	if t.membership_container_is_pointer_array(raw_type_id) {
-		expr = t.make_prefix(.mul, expr)
+		// A `mut` map/array loop binding is stored as a pointer, but reading it
+		// as a value already dereferences that storage. Only add the read when
+		// the transformed operand still is the pointer itself.
+		expr_type := t.node_type(expr)
+		if expr_type == 0 || is_pointer_type(expr_type) {
+			expr = t.make_prefix(.mul, expr)
+		}
 	}
 	mut storage_type := clean_type_id
 	transformed_type := t.membership_container_type(t.node_type(expr))
@@ -4051,7 +4057,7 @@ fn (mut t Transformer) stable_expr_for_reuse(id NodeId) NodeId {
 		t.transform_expr(id)
 	}
 	if t.is_stable_expr_for_reuse(expr) { return expr }
-	tmp_name := t.new_temp('in_lhs')
+	tmp_name := t.new_temp(in_lhs_temp_prefix)
 	mut tmp_typ := t.node_type(expr)
 	if tmp_typ == 0 {
 		tmp_typ = t.node_type(id)

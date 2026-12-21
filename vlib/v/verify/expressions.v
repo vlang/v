@@ -16,6 +16,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 0 {
 				return g.failure(node, 'unsupported identifier expression')
 			}
+			if node.value in string_pseudo_variables {
+				return g.fresh_text(node.value)
+			}
 			if binding := state.bindings[node.value] {
 				if binding.value.typ == .opaque {
 					return g.failure(node, '`${node.value}` has a type outside the verification model')
@@ -246,6 +249,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.failure(node, 'unsupported verification expression `block`')
 		}
 		.char_literal { return g.rune_literal(node) }
+		.is_expr { return g.type_check(node, state) }
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
 		}
@@ -383,6 +387,7 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 				typ:       .opaque
 				type_name: left.type_name
 				pointer:   left.pointer
+				pointee:   left.pointee
 			}
 		}
 		if op in [.eq, .ne, .lt, .le, .gt, .ge] && right.typ == .opaque {
