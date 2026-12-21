@@ -16148,6 +16148,10 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			tc.ownership_mark_owned(lhs_name, tc.resolve_type(id), pos)
 			return true
 		}
+		if tc.ownership_clone_branch_yielding_target(expr_id, id, name, source_type, pos) {
+			tc.ownership_mark_owned(lhs_name, source_type, pos)
+			return true
+		}
 		if tc.ownership_collect_named_conditional_move_sources(name, mut moved_sources) {
 			return true
 		}
@@ -16253,6 +16257,28 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 	}
 }
 
+// ownership_clone_branch_yielding_target marks the branch value at `expr_id` (`id` once
+// unwrapped) to be cloned when it is a variable that the assignment at `pos` replaces, as
+// in `s = f() or { s }` or `a, b = if c { b } else { x }, y`. Under -autofree the old value
+// is destroyed once the new one is computed, so the branch can't hand over its storage.
+fn (mut tc TypeChecker) ownership_clone_branch_yielding_target(expr_id flat.NodeId, id flat.NodeId, name string, typ Type, pos flat.NodeId) bool {
+	if !tc.autofree_mode || tc.ownership_cur_fn_is_manualfree()
+		|| name !in tc.ownership_state().owned_vars || !tc.valid_node_id(pos) {
+		return false
+	}
+	assign := tc.a.node(pos)
+	if assign.kind != .assign {
+		return false
+	}
+	for target_id in tc.multi_assign_lhs_ids(assign) {
+		target := tc.a.node(target_id)
+		if target.kind == .ident && target.value == name {
+			return tc.ownership_autofree_clone_branch_name(expr_id, id, typ)
+		}
+	}
+	return false
+}
+
 // ownership_autofree_clone_branch_name marks the branch value at `expr_id` (`id` once
 // unwrapped) to be cloned into the conditional's result. Pointer sums, types without a
 // usable clone, and a type with its own `free()` but no `clone()` are left as they are.
@@ -16270,6 +16296,15 @@ fn (mut tc TypeChecker) ownership_autofree_clone_branch_name(expr_id flat.NodeId
 	}
 	mut seen := map[u64]bool{}
 	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) {
+		return false
+	}
+	// The checker may find such a struct cloneable while lowering does not clone it (as for
+	// a `free()` that only releases its own fields), so the copy would be left out and the
+	// old value released while the result still uses it.
+	mut handle_seen := map[u32]bool{}
+	mut drop_seen := map[u32]bool{}
+	if tc.ownership_type_has_handle_drop(typ, mut handle_seen)
+		|| tc.ownership_type_drop_without_clone(typ, mut drop_seen) != none {
 		return false
 	}
 	mut st := tc.ownership_state()
@@ -20208,6 +20243,10 @@ fn (tc &TypeChecker) ownership_expr_moves_named_storage(source_id flat.NodeId, t
 	if node.kind == .prefix && node.op == .amp {
 		return false
 	}
+	mut results := []flat.NodeId{}
+	if tc.ownership_collect_branch_results(source_id, mut results) {
+		return results.any(tc.ownership_branch_result_moves_named_storage(it, target))
+	}
 	source := tc.ownership_expr_ident_name(source_id)
 	if source.len > 0 && ownership_storage_keys_overlap(source, target) {
 		return true
@@ -20242,6 +20281,96 @@ fn (tc &TypeChecker) ownership_expr_moves_named_storage(source_id flat.NodeId, t
 		if param_idx >= 0 && param_idx < params.len && params[param_idx] is Pointer
 			&& !tc.ownership_call_returns_param(call_name, param_idx) {
 			continue
+		}
+		if tc.ownership_expr_moves_named_storage(arg_id, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_collect_branch_results adds to `results` every expression whose value the
+// compound expression `id` can yield, looking through nested ones. It returns false, and adds
+// nothing, when `id` is not such an expression.
+fn (tc &TypeChecker) ownership_collect_branch_results(id flat.NodeId, mut results []flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.nodes[int(id)]
+	mut tails := []flat.NodeId{}
+	match node.kind {
+		.if_expr, .match_stmt {
+			for i in 1 .. node.children_count {
+				tails << tc.branch_tail_expr_id(tc.a.child(&node, i))
+			}
+		}
+		.or_expr {
+			tails << tc.a.child(&node, 0)
+			if node.children_count > 1 && node.value !in ['!', '?'] {
+				body_id := tc.a.child(&node, 1)
+				typ := tc.resolve_type(id)
+				if typ is MultiReturn {
+					// `or { a, b }` yields every value of the list.
+					for group in tc.tuple_tail_value_groups(body_id, typ.types.len, false) or {
+						[][]flat.NodeId{}
+					} {
+						tails << group
+					}
+				}
+				tails << tc.branch_tail_expr_id(body_id)
+			}
+		}
+		.block {
+			tails << tc.branch_tail_expr_id(id)
+		}
+		.lock_expr {
+			tails << tc.branch_tail_expr_id(tc.a.child(&node, node.children_count - 1))
+		}
+		.dump_expr {
+			tails << tc.a.child(&node, 0)
+		}
+		else {
+			return false
+		}
+	}
+
+	for tail in tails {
+		clean_id := tc.ownership_unwrap_expr(tail)
+		if !tc.ownership_collect_branch_results(clean_id, mut results) {
+			results << tail
+		}
+	}
+	return true
+}
+
+// ownership_branch_result_moves_named_storage reports whether the branch value at `id` shares
+// storage with `target`. A value that is cloned does not, and an indexed read is cloned or
+// clears its slot. A call does only if it is known to return an argument that shares it: a
+// branch that keeps the old value also keeps it on the paths that replace it.
+fn (tc &TypeChecker) ownership_branch_result_moves_named_storage(id flat.NodeId, target string) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) || tc.ownership_expr_is_borrowed_projection(id) {
+		return false
+	}
+	node := tc.a.nodes[int(clean_id)]
+	if node.kind == .index {
+		return false
+	}
+	if node.kind != .call || node.children_count == 0 {
+		return tc.ownership_expr_moves_named_storage(clean_id, target)
+	}
+	fn_node := tc.a.child_node(&node, 0)
+	call_name := tc.ownership_call_name(clean_id)
+	has_receiver := tc.ownership_call_has_receiver(node, fn_node, tc.fn_param_types_for_name(call_name))
+	for i in 0 .. node.children_count {
+		param_idx := if has_receiver { i } else { i - 1 }
+		if !tc.ownership_call_returns_param(call_name, param_idx) {
+			continue
+		}
+		arg_id := if i == 0 {
+			tc.a.child(fn_node, 0)
+		} else {
+			tc.call_arg_value(tc.a.child(&node, i))
 		}
 		if tc.ownership_expr_moves_named_storage(arg_id, target) {
 			return true

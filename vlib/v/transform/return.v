@@ -22,6 +22,19 @@ fn (t &Transformer) branch_tail_expr(block_id NodeId) NodeId {
 	return last_id
 }
 
+// clone_branch_tail_projection copies the lowered branch value `value` when ownership analysis
+// marked the expression that the branch `id` ends in, also inside a nested block as in
+// `if c { unsafe { v } }`.
+fn (mut t Transformer) clone_branch_tail_projection(id NodeId, value NodeId, typ_id u32) NodeId {
+	mut tail_id := id
+	for {
+		next_id := t.branch_tail_expr(tail_id)
+		if next_id == tail_id { break }
+		tail_id = next_id
+	}
+	return t.clone_borrowed_projection(tail_id, value, typ_id)
+}
+
 // make_return builds a `return <val>` statement node with the given type.
 fn (mut t Transformer) make_return(val NodeId, ret_typ_id u32) NodeId {
 	return t.make_return_values([val], ret_typ_id)

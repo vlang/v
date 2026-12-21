@@ -2370,7 +2370,7 @@ fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name st
 				t.drain_pending(mut result)
 				result << expanded
 			} else {
-				value := t.transform_expr(inner_id)
+				value := t.clone_branch_tail_projection(inner_id, t.transform_expr(inner_id), target_type_id)
 				t.drain_pending(mut result)
 				result << t.make_named_assign(target_name, value)
 			}

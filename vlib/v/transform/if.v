@@ -2149,7 +2149,8 @@ fn (mut t Transformer) if_value_branch_block(branch_id NodeId, target_name strin
 		return t.make_block(result)
 	}
 	if tail.kind == .block && (t.stmt_value_type(tail_id)) != 0 {
-		value := t.transform_if_branch_value(tail_id, target_type_id)
+		value := t.clone_branch_tail_projection(tail_id, t.transform_if_branch_value(tail_id,
+			target_type_id), target_type_id)
 		t.drain_pending(mut result)
 		result << t.make_named_assign(target_name, value)
 		return t.make_block(result)
