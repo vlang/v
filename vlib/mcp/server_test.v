@@ -1170,8 +1170,7 @@ fn new_stateless_test_server() !&Server {
 	)
 	mut server := &server_value
 	server.add_tool(Tool{ name: 'shout' }, fn (ctx Context, arguments string) !ToolResult {
-		mut handler_server := ctx.server
-		handler_server.notify_log(.debug, 'shout', '{"volume":11}')
+		ctx.log(.debug, 'shout', '{"volume":11}')
 		return tool_text_result('shouting from ${ctx.protocol_version} for ${ctx.client_info.name}')
 	})!
 	server.add_resource(Resource{
@@ -1395,8 +1394,7 @@ fn test_stdio_stateless_logs_need_a_requested_log_level() {
 		enable_logging: true
 	)
 	server.add_tool(Tool{ name: 'shout' }, fn (ctx Context, _ string) !ToolResult {
-		mut handler_server := ctx.server
-		handler_server.notify_log(.debug, 'shout', '{"volume":11}')
+		ctx.log(.debug, 'shout', '{"volume":11}')
 		return tool_text_result('ok')
 	})!
 
@@ -1411,6 +1409,84 @@ fn test_stdio_stateless_logs_need_a_requested_log_level() {
 		stdio_session_id, .stdio)!
 	assert decode_response(logged.response)!.error.code == 0
 	assert !server.session_exists(stdio_session_id)
+}
+
+fn test_notify_log_skips_ephemeral_sessions_and_log_for_targets_one() {
+	mut server := new_server(name: 'logs', version: '1', enable_logging: true)
+	lock server.state {
+		for id in ['req-a', 'req-b'] {
+			server.state.sessions[id] = Session{
+				id:            id
+				initialized:   true
+				ephemeral:     true
+				log_level:     .debug
+				log_level_set: true
+			}
+		}
+	}
+	server.notify_log(.error, 'broadcast', '"leak"')
+	assert server.drain_session_notifications('req-a').len == 0
+	assert server.drain_session_notifications('req-b').len == 0
+
+	server.log_for('req-a', .error, 'scoped', '"mine"')
+	logs := server.drain_session_notifications('req-a')
+	assert logs.len == 1
+	assert logs[0].contains('"mine"')
+	assert server.drain_session_notifications('req-b').len == 0
+
+	// A level below the one the request asked for is filtered.
+	lock server.state {
+		mut session := server.state.sessions['req-b']
+		session.log_level = .emergency
+		server.state.sessions['req-b'] = session
+	}
+	server.log_for('req-b', .debug, 'scoped', '"quiet"')
+	assert server.drain_session_notifications('req-b').len == 0
+}
+
+fn test_dispatch_rejects_invalid_jsonrpc_and_id() {
+	mut server := new_server(name: 'jsonrpc', version: '1')
+	for raw in [
+		'{"jsonrpc":"2.0","id":null,"method":"ping"}',
+		'{"jsonrpc":"2.0","id":true,"method":"ping"}',
+		'{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}',
+		'{"jsonrpc":"2.0","id":1.5,"method":"ping"}',
+		'{"jsonrpc":"1.0","id":5,"method":"ping"}',
+		'{"id":6,"method":"ping"}',
+	] {
+		server.dispatch_message(raw, stdio_session_id, .stdio) or {
+			if err is ProtocolError {
+				assert err.response_error.code == invalid_request.code
+			} else {
+				assert false, '`${raw}` must be rejected with a ProtocolError'
+			}
+			continue
+		}
+		assert false, '`${raw}` must be rejected'
+	}
+}
+
+fn test_http_stateless_rejects_invalid_jsonrpc_and_id() {
+	mut server := new_stateless_test_server()!
+	meta := '{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}","${meta_client_capabilities_key}":{}}'
+	for id in ['null', 'true', '{"a":1}', '1.5'] {
+		response := server.handle_http_request(http.Request{
+			method: .post
+			url:    '/mcp'
+			data:   '{"jsonrpc":"2.0","id":${id},"method":"tools/list","params":{"_meta":${meta}}}'
+			header: stateless_http_header('tools/list', '')
+		})
+		assert response.status_code == 400
+		assert decode_response(response.body)!.error.code == invalid_request.code
+	}
+	response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   '{"jsonrpc":"1.0","id":7,"method":"tools/list","params":{"_meta":${meta}}}'
+		header: stateless_http_header('tools/list', '')
+	})
+	assert response.status_code == 400
+	assert decode_response(response.body)!.error.code == invalid_request.code
 }
 
 fn test_stdio_stateless_tools_list_needs_no_initialize() {

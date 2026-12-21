@@ -273,6 +273,16 @@ pub fn (ctx Context) notify_progress(progress f64, total f64, message string) {
 	ctx.server.notify_progress_for(ctx.session_id, ctx.progress_token, progress, total, message)
 }
 
+// log sends `notifications/message` for this request when the request asked
+// for logs with `_meta.${meta_log_level_key}` and `level` passes it.
+// `data_json` MUST be a valid JSON value. `logger` is optional.
+pub fn (ctx Context) log(level LogLevel, logger string, data_json string) {
+	if isnil(ctx.server) {
+		return
+	}
+	ctx.server.log_for(ctx.session_id, level, logger, data_json)
+}
+
 // list_roots asks the client of this context's session for its roots, as
 // `Server.list_roots` does. It blocks until the answer comes, so on stdio call
 // it from another thread, e.g. `spawn` it from a `NotificationHandler`.
@@ -1003,31 +1013,24 @@ pub fn (mut s Server) notify_prompts_list_changed() {
 }
 
 // notify_log emits a `notifications/message` payload at `level` filtered per
-// session by the most recent `logging/setLevel` call, or - for the 2026-07-28
-// stateless sessions - by the `logLevel` the request asked for in its `_meta`.
-// A stateless request that did not ask for logs gets none. `data_json` MUST be
-// a valid JSON value (object preferred per spec). `logger` is optional.
+// session by the most recent `logging/setLevel` call. It is the 2025-11-25
+// broadcast API: a 2026-07-28 request is served by an ephemeral session and
+// gets its logs from `Context.log` instead. `data_json` MUST be a valid JSON
+// value (object preferred per spec). `logger` is optional.
 pub fn (mut s Server) notify_log(level LogLevel, logger string, data_json string) {
 	if !s.enable_logging {
 		return
 	}
-	mut fields := ['"level":${json.encode(level.str())}']
-	if logger != '' {
-		fields << '"logger":${json.encode(logger)}'
-	}
-	payload := if data_json.trim_space() == '' { 'null' } else { data_json.trim_space() }
-	fields << '"data":${payload}'
-	params := '{${fields.join(',')}}'
-	message := build_notification_message('notifications/message', params)
+	message := build_log_notification(level, logger, data_json)
 	lock s.state {
 		for id in s.state.sessions.keys() {
 			mut session := s.state.sessions[id]
 			if !session.initialized {
 				continue
 			}
-			if session.ephemeral && !session.log_level_set {
-				// 2026-07-28 delivers logs only to the requests that asked for
-				// them, and there is no default level to fall back on.
+			if session.ephemeral {
+				// 2026-07-28 logs are request-scoped; deliver them through
+				// `Context.log` so they cannot leak to another request.
 				continue
 			}
 			if session.log_level_set && int(level) < int(session.log_level) {
@@ -1038,6 +1041,17 @@ pub fn (mut s Server) notify_log(level LogLevel, logger string, data_json string
 		}
 	}
 	s.flush_stdio()
+}
+
+// build_log_notification renders one `notifications/message` payload.
+fn build_log_notification(level LogLevel, logger string, data_json string) string {
+	mut fields := ['"level":${json.encode(level.str())}']
+	if logger != '' {
+		fields << '"logger":${json.encode(logger)}'
+	}
+	payload := if data_json.trim_space() == '' { 'null' } else { data_json.trim_space() }
+	fields << '"data":${payload}'
+	return build_notification_message('notifications/message', '{${fields.join(',')}}')
 }
 
 // list_roots issues `roots/list` to the session and waits for the response.
@@ -1893,7 +1907,63 @@ fn (mut s Server) dispatch_message(raw string, session_id string, transport Sess
 			response_error: parse_error
 		}
 	}
+	if err := validate_message_envelope(envelope) {
+		return ProtocolError{
+			response_error: err
+			request_id:     usable_id(envelope.id)
+		}
+	}
 	return s.dispatch_envelope(envelope, session_id, transport)
+}
+
+// validate_message_envelope enforces the JSON-RPC members MCP tightens: the
+// `jsonrpc` member must be "2.0" and an `id`, when present, must be a string
+// or an integer. A `null` id is not a notification id in MCP.
+fn validate_message_envelope(envelope MessageEnvelope) ?ResponseError {
+	if envelope.jsonrpc != jsonrpc_version {
+		return invalid_request
+	}
+	return validate_envelope_id(envelope.id)
+}
+
+// validate_envelope_id rejects an `id` member that is not a JSON string or
+// integer. An absent id is valid: it marks a notification.
+fn validate_envelope_id(id string) ?ResponseError {
+	if id == '' {
+		return none
+	}
+	trimmed := id.trim_space()
+	if trimmed.len == 0 {
+		return invalid_request
+	}
+	if trimmed[0] == `"` {
+		json.decode_standard[string](trimmed) or { return invalid_request }
+		return none
+	}
+	mut i := 0
+	if trimmed[i] == `-` {
+		i++
+	}
+	if i >= trimmed.len {
+		return invalid_request
+	}
+	for ; i < trimmed.len; i++ {
+		if !trimmed[i].is_digit() {
+			return invalid_request
+		}
+	}
+	return none
+}
+
+// usable_id echoes a request id only when it is a valid JSON-RPC id.
+fn usable_id(id string) string {
+	if id == '' {
+		return ''
+	}
+	if _ := validate_envelope_id(id) {
+		return ''
+	}
+	return id
 }
 
 // resolve_scope decides whether a request runs on the 2025-11-25 stateful path
@@ -2748,6 +2818,27 @@ fn (s &Server) notify_progress_for(session_id string, progress_token string, pro
 		}
 		session.progress_seen[progress_token] = progress
 		session.notification_queue << notification
+		s.state.sessions[session_id] = session
+	}
+	s.flush_stdio()
+}
+
+// log_for queues a log notification on one request's session only, when that
+// request asked for logs and `level` passes the level it asked for.
+fn (s &Server) log_for(session_id string, level LogLevel, logger string, data_json string) {
+	if !s.enable_logging {
+		return
+	}
+	message := build_log_notification(level, logger, data_json)
+	lock s.state {
+		if session_id !in s.state.sessions {
+			return
+		}
+		mut session := s.state.sessions[session_id]
+		if !session.log_level_set || int(level) < int(session.log_level) {
+			return
+		}
+		session.notification_queue << message
 		s.state.sessions[session_id] = session
 	}
 	s.flush_stdio()
@@ -3906,6 +3997,9 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 	envelope := decode_envelope(trimmed) or {
 		return error_http_response(.bad_request, parse_error)
 	}
+	if err := validate_message_envelope(envelope) {
+		return error_http_response(.bad_request, err)
+	}
 	if session_id != '' && !s.session_exists(session_id) {
 		return json_http_response(.not_found, '', '')
 	}
@@ -3987,6 +4081,9 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 		return error_http_response(.bad_request, s.unsupported_version_error(meta.protocol_version))
 	}
 	if err := check_request_meta(meta) {
+		return error_http_response(.bad_request, err)
+	}
+	if err := validate_message_envelope(envelope) {
 		return error_http_response(.bad_request, err)
 	}
 	if mismatch := validate_stateless_headers(req, envelope) {
