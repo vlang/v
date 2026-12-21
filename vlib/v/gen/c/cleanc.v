@@ -1092,6 +1092,7 @@ mut:
 	scope_defer_starts             []int
 	fn_defers                      []flat.NodeId
 	fn_defer_counts                map[int]string
+	defer_err_aliases              map[int]DeferErrAlias // defer body -> the `err` it sees, see note_defer_err
 	defer_capture_names            []string
 	defer_capture_types            map[string]types.Type
 	uses_recover                   bool // the program calls `recover()`, so every `defer` links a panic frame
@@ -2191,6 +2192,7 @@ pub fn FlatGen.new() FlatGen {
 		local_pointer_alias_mut_param:      map[string]bool{}
 		local_raw_type_by_owner:            flat.TypeTextBindings{}
 		local_indirect_value_by_owner:      map[string]types.Type{}
+		defer_err_aliases:                  map[int]DeferErrAlias{}
 		local_implicit_deref_by_owner:      map[string]bool{}
 		local_shared_storage_by_owner:      map[string]bool{}
 		local_fn_value_c_name_by_owner:     map[string]string{}

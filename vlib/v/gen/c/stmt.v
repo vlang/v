@@ -3809,6 +3809,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				if g.cur_fn_panic_owner && node.value != flat.fn_contract_runtime_marker {
 					g.gen_block_defer_panic_frame(body_id)
 				}
+				g.note_defer_err(body_id)
 				g.defers << body_id
 			}
 		}

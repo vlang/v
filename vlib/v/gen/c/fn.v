@@ -6096,6 +6096,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.owned_interp_part_temps.clear()
 	g.local_fn_value_c_name_by_owner.clear()
 	g.defers.clear()
+	g.defer_err_aliases.clear()
 	g.scope_defer_starts.clear()
 	g.push_scope()
 	g.fn_defers.clear()
@@ -7784,12 +7785,61 @@ fn (mut g FlatGen) gen_defer_at(index int) {
 	g.gen_defer_block(body_id, frame)
 }
 
+// DeferErrAlias is the binding of `err` that a defer sees where it is written, and a
+// pointer to its C storage.
+struct DeferErrAlias {
+	owner_key string
+	c_type    string
+	pointer   string
+}
+
+// note_defer_err keeps a pointer to the binding of `err` that a defer body uses. The
+// defer runs where it exits, and an `or` block there declares its own C `err` for the
+// error, which would hide that binding (vlang/v#35469).
+fn (mut g FlatGen) note_defer_err(body_id flat.NodeId) {
+	if !g.node_contains_ident(body_id, 'err') {
+		return
+	}
+	id := flat.source_type_id('err')
+	owner := g.tc.cur_scope.lookup_owner_id(id) or { return }
+	key := owner.storage_key()
+	if g.local_indirect_value_by_owner[key] or { types.Type(types.Void{}) } !is types.Void
+		|| g.local_implicit_deref_by_owner[key] or { false }
+		|| g.local_shared_storage_by_owner[key] or { false } {
+		return
+	}
+	typ := g.tc.cur_scope.lookup_id(id) or { return }
+	c_type := g.value_c_type(&typ)
+	if c_type.len == 0 || c_type == 'void' {
+		return
+	}
+	pointer := g.tmp_name()
+	g.writeln('${c_type}* ${pointer} = &err; (void)${pointer};')
+	g.defer_err_aliases[int(body_id)] = DeferErrAlias{
+		owner_key: key
+		c_type:    c_type
+		pointer:   pointer
+	}
+}
+
+// gen_defer_err_alias declares `err` again at the start of a defer body when another
+// binding of `err` hides the one that the defer uses.
+fn (mut g FlatGen) gen_defer_err_alias(body_id flat.NodeId) {
+	alias := g.defer_err_aliases[int(body_id)] or { return }
+	owner := g.tc.cur_scope.lookup_owner_id(flat.source_type_id('err')) or { return }
+	if owner.storage_key() == alias.owner_key {
+		return
+	}
+	g.writeln('${alias.c_type} err = *${alias.pointer}; (void)err;')
+}
+
 fn (mut g FlatGen) gen_defer_block(body_id flat.NodeId, frame string) {
 	defer_body := g.a.nodes[int(body_id)]
 	old_panic_frame := g.cur_panic_frame
 	g.cur_panic_frame = frame
 	g.writeln('{')
 	g.indent++
+	g.gen_defer_err_alias(body_id)
 	for j in 0 .. defer_body.children_count {
 		g.gen_node(g.a.child(&defer_body, j))
 	}
