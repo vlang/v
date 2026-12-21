@@ -1,10 +1,10 @@
 # Distinct numeric types
 
-Compile with `v -d experimental_distinct file.v`. The experimental `distinct` modifier
+The `distinct` modifier
 gives a numeric alias its own identity in scalar calls, assignments, returns and binary
 operations. Use an explicit conversion when changing units or extracting the base value.
 
-```v ignore
+```v
 type Meters = distinct f64
 type Seconds = distinct f64
 

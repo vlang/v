@@ -76,12 +76,12 @@ fn test_owned_array_mutations_keep_generated_drop_loops_well_formed() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'v_owned_array_mutation_input.v')
 	os.write_file(source,
-		"fn main() {\n\tmut values := ['a', 'b', 'c']\n\tvalues.delete(1)\n\tassert values == ['a', 'c']\n\tvalues.clear()\n\tassert values.len == 0\n\tvalues = ['last']\n\tvalues.free()\n\tassert values.len == 0\n\tmut nested := [['owned']]\n\tnested.pop()\n\tassert nested.len == 0\n\tprintln('ok')\n}\n")!
+		"fn main() {\n\tmut values := ['a', 'b', 'c']\n\tvalues.delete(1)\n\tassert values == ['a', 'c']\n\tvalues.clear()\n\tassert values.len == 0\n\tvalues = ['last']\n\t// The array has no outstanding aliases.\n\tunsafe { values.free() }\n\tassert values.len == 0\n\tmut nested := [['owned']]\n\tnested.pop()\n\tassert nested.len == 0\n\tprintln('ok')\n}\n")!
 	out := cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-no-parallel',
 		'run', source], '', {
 		'VFLAGS':               ''
 		'VTOOLS_CACHE_VERBOSE': ''
 	})
 	assert out.exit_code == 0, out.output
-	assert out.output.contains('\nok\n'), out.output
+	assert out.output.trim_space() == 'ok', out.output
 }

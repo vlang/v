@@ -31,6 +31,8 @@ __asm__(".pushsection .text\n.p2align 4\nnop\n"
         ".size v_signal_return,.-v_signal_return\n.popsection\n");
 uintptr_t v_signal_restorer(void) { return (uintptr_t)v_signal_return; }
 #else
+/* i386 uses the legacy sigaction ABI, whose frame carries the kernel's own
+ * sigreturn stub, so no restorer is installed here. */
 uintptr_t v_signal_restorer(void) { return 0; }
 #endif
 extern int32_t v_native_sigaction(int32_t,uintptr_t,uintptr_t);
@@ -38,7 +40,8 @@ extern uintptr_t v_native_signal(int32_t,uintptr_t);
 int sigaction(int number,const struct sigaction *a,struct sigaction *old) { return v_native_sigaction(number,(uintptr_t)a,(uintptr_t)old); }
 void (*signal(int number,void (*handler)(int)))(int) { return (void (*)(int))v_native_signal(number,(uintptr_t)handler); }
 _Static_assert(sizeof(siginfo_t)==128,"Linux signal-info ABI");
-_Static_assert(sizeof(struct timespec)==16,"Linux time64 ABI");
+/* time_t and long are pointer-sized: 16 bytes on amd64, 8 on i386. */
+_Static_assert(sizeof(struct timespec)==2*sizeof(long),"native timespec ABI");
 void v_signal_mask_set(uintptr_t output,uint64_t mask) {
     memset((void *)output,0,sizeof(sigset_t));
     memcpy((void *)output,&mask,sizeof mask);

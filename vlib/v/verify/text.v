@@ -41,7 +41,11 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		right.fixed_length
 	}
 	if count < 0 || count > max_text_parts {
-		return g.failure(node, 'string comparison needs one known length of at most 256 bytes')
+		// Without a known length the bytes are not compared: equal strings
+		// have equal lengths, and otherwise the result is unknown.
+		bytes := g.fresh_scalar(g.source_text(node), .boolean)
+		equal := '(and (= ${left.length} ${right.length}) ${bytes.term})'
+		return g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
 	}
 	mut equal := '(= ${left.length} ${right.length})'
 	for i in 0 .. count {
@@ -77,7 +81,9 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 		if value.typ in [.channel, .worker, .reference, .dictionary] {
 			return g.failure(child, 'interpolating maps, handles or references is unsupported')
 		}
-		if value.typ in [.record, .opaque] || (value.typ == .array && value.element_type == .opaque) {
+		// An array alias can define `str`, which can write the array's memory.
+		if value.typ in [.record, .opaque] || (value.typ == .array && value.element_type == .opaque)
+			|| (value.alias_name != '' && g.alias_method(value.alias_name, 'str') != '') {
 			runs_code = true
 			if g.carries_pointers(value) { receives_opaque = true }
 		}
@@ -100,6 +106,10 @@ fn (mut g Generator) unsafe_value(node &flat.Node, mut state State) !Value {
 	if children.len == 1 {
 		only := g.a.node(children[0])
 		if only.kind == .expr_stmt && only.children_count == 1 {
+			// `unsafe { p }` of an unmodeled local forwards it, like `p`.
+			if forwarded := g.forwarded_opaque(g.a.child(only, 0), state) {
+				return forwarded
+			}
 			return g.expression(g.a.child(only, 0), mut state)
 		}
 	}

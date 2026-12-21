@@ -477,11 +477,17 @@ mut:
 	borrow_iface_header_mode      bool
 	call_provenance_borrow_params map[int][]bool
 	preserve_call_provenance      bool
-	frame_address_uses            FrameAddressUses
-	borrow_param_mentions         &BorrowParamMentions = unsafe { nil }
-	used_fns                      map[string]bool
-	used_fns_parent               &map[string]bool = unsafe { nil }
-	used_fns_root                 &map[string]bool = unsafe { nil }
+	// narrow_scalar_result_in_frame keeps the frame-wide scan for a zero-argument
+	// narrow Result only when a call in the frame provably retains a pointer.
+	narrow_scalar_result_in_frame bool
+	// definite_retain_cache memoizes call_definitely_retains_param by
+	// (declaration, parameter).
+	definite_retain_cache map[u64]bool
+	frame_address_uses    FrameAddressUses
+	borrow_param_mentions &BorrowParamMentions = unsafe { nil }
+	used_fns              map[string]bool
+	used_fns_parent       &map[string]bool = unsafe { nil }
+	used_fns_root         &map[string]bool = unsafe { nil }
 	// used_names indexes used_fns for the scans over all of it (see
 	// UsedNameIndex); nil until one asks.
 	used_names &UsedNameIndex = unsafe { nil }
@@ -518,10 +524,14 @@ mut:
 	interface_boxed_impl_processed map[u64]bool
 	interface_boxed_types_done     bool
 	interface_boxed_types_frozen   bool
-	interface_impl_indexes         map[u32]&types.InterfaceImplIndex
-	interface_impl_spec_count      int
-	ierror_none_type_id            int
-	interface_var_concrete_types   flat.TypeTextBindings
+	// interface_type_pattern_names holds the type names `is`, `as` and `match`
+	// patterns spell; see collect_interface_type_pattern_names.
+	interface_type_pattern_names       map[u32]bool
+	interface_type_pattern_names_ready bool
+	interface_impl_indexes             map[u32]&types.InterfaceImplIndex
+	interface_impl_spec_count          int
+	ierror_none_type_id                int
+	interface_var_concrete_types       flat.TypeTextBindings
 	// alias_receiver_fns lists, by method name and in signature order, every signature
 	// whose receiver is a type alias, whether or not its parameters are known yet. It
 	// describes the checker tables while they hold alias_receiver_fns_signatures
@@ -2284,6 +2294,7 @@ fn (mut t Transformer) release_finished_scratch() {
 			t.fixed_array_borrow_params.free()
 			t.iface_header_borrow_params.free()
 			t.call_provenance_borrow_params.free()
+			t.definite_retain_cache.free()
 		}
 	}
 }
@@ -2348,7 +2359,9 @@ const scoped_monomorph_spec_child_headroom = 10240
 const monomorph_tail_specs = 16
 
 fn reserve_parallel_transform_ast_with_cache_mode(mut a flat.FlatAst, skip_generics bool, cache_mode bool, monomorph_tail bool) {
-	// The shared-base parallel path partitions this headroom between workers.
+	// Builds of the compiler use the shared-base parallel path, which partitions this
+	// headroom between workers. In other programs the output of the cloned workers is
+	// appended into it.
 	// Generic lowering needs more headroom than self-host transform because worker
 	// regions cannot grow while their disposable arenas are active. The shared path
 	// admits at most half of this pool's estimated growth, leaving the other half for
@@ -5702,10 +5715,8 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 				t.item_range_lo = old_range_lo
 				t.item_range_hi = old_range_hi
 			} else {
-				// Clone-free workers need conservative expansion estimates because they
-				// append into fixed .nogrow regions. Generic transform workers have
-				// private growable ASTs, as do self-host transforms. Avoid rescanning
-				// those functions to estimate capacity they do not use.
+				// A parallel build of the compiler needs no estimates. For other programs they balance the
+				// workers' loads and send a function that expands a lot to the serial pass after them.
 				if est_profile {
 					scsw.restart()
 				}
@@ -5725,8 +5736,8 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 				} else {
 					0
 				}
-				// A region is a share of the pool by cost, and the node count of a
-				// dense `match` is less than what lowering its branches appends.
+				// The node count of a dense `match` is less than what lowering its
+				// branches appends.
 				match_est := if t.skip_generics && !t.building_v {
 					t.fn_span_match_lowering_estimate(range_lo, i)
 				} else {
@@ -5928,9 +5939,9 @@ fn (t &Transformer) item_fits_region(it FnWorkItem) bool {
 }
 
 // transform_deferred_expansion_items lowers the functions held back from the
-// parallel workers: those whose auto-str or const-map expansion cannot fit
-// safely in a bounded worker region, and those a worker handed back because its
-// region had no room left for them. They run serially against the growable
+// parallel workers: those whose auto-str or const-map expansion can be large, and,
+// in a build of the compiler, those a worker handed back because its region had no
+// room left for them. They run serially against the growable
 // master arena after the workers finish.
 fn (mut t Transformer) transform_deferred_expansion_items() {
 	t.deferred_expansion_count = t.deferred_expansion_items.len
@@ -6477,6 +6488,12 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		}
 		interface_boxed_types_done:             t.interface_boxed_types_done
 		interface_boxed_types_frozen:           t.interface_boxed_types_frozen
+		interface_type_pattern_names:           if t.interface_type_pattern_names_ready {
+			t.interface_type_pattern_names
+		} else {
+			map[u32]bool{}
+		}
+		interface_type_pattern_names_ready:     t.interface_type_pattern_names_ready
 		interface_impl_indexes:                 t.interface_impl_indexes
 		interface_impl_spec_count:              t.interface_impl_spec_count
 		ierror_none_type_id:                    t.ierror_none_type_id
@@ -9459,11 +9476,18 @@ fn (mut t Transformer) scan_escaping_amp_ptrs(body_ids []NodeId) bool {
 		}
 	}
 	previous_call_provenance := t.preserve_call_provenance
+	previous_narrow_result := t.narrow_scalar_result_in_frame
 	t.preserve_call_provenance = false
+	t.narrow_scalar_result_in_frame = false
 	for id in body_ids {
-		if t.has_consumable_scalar_result(id) {
+		reach := t.scalar_result_reach(id)
+		if reach == .provenance {
 			t.preserve_call_provenance = true
+			t.narrow_scalar_result_in_frame = true
 			break
+		}
+		if reach == .narrow {
+			t.narrow_scalar_result_in_frame = true
 		}
 	}
 	previous_address_uses := t.frame_address_uses
@@ -9472,6 +9496,7 @@ fn (mut t Transformer) scan_escaping_amp_ptrs(body_ids []NodeId) bool {
 	}
 	defer {
 		t.preserve_call_provenance = previous_call_provenance
+		t.narrow_scalar_result_in_frame = previous_narrow_result
 		t.frame_address_uses = previous_address_uses
 	}
 	mut amp_ptrs := map[string]bool{}
@@ -15310,7 +15335,7 @@ pub fn (mut t Transformer) transform_lvalue(id NodeId) NodeId {
 					// The slot lookup runs when the write is evaluated. Evaluate `k2`
 					// first, since it can grow or delete from the outer map.
 					t.stable_transformed_expr_for_reuse(child, t.node_type(t.child(node, i)),
-						'map_key')
+						map_key_temp_prefix)
 				} else {
 					child
 				}
@@ -23214,6 +23239,22 @@ fn (mut t Transformer) restore_outer_pending(outer_pending []NodeId) {
 }
 
 fn (mut t Transformer) transform_block_expr_in_own_scope(id NodeId, node Node) NodeId {
+	// A propagated result or fallback at the end of a value block supplies
+	// its payload to the enclosing expression. Lowering it as a statement
+	// keeps the error branch but discards the successful value.
+	if node.children_count > 0 {
+		last_id := t.last_child(node)
+		last := t.node_value(last_id)
+		if last.kind == .expr_stmt && last.children_count == 1
+			&& t.node_value(t.first_child(last)).kind == .or_expr {
+			typ := t.checker_expr_type_name(id) or { t.stmt_value_type(last_id) }
+			if decl_type_is_usable(typ) && typ != flat.source_type_void {
+				if lowered := t.transform_block_expr_for_type_in_own_scope(id, node, typ) {
+					return lowered
+				}
+			}
+		}
+	}
 	heaped_state := t.save_heaped_local_state()
 	defer {
 		t.restore_heaped_local_state(heaped_state)
@@ -23339,12 +23380,27 @@ fn (mut t Transformer) transform_if_stmt(id NodeId, node Node) []NodeId {
 		if take_then := t.generic_const_string_cond(t.first_child(node), flat.TypeTextList.from_names([]).ids) {
 			branch_index := if take_then { 1 } else { 2 }
 			if branch_index >= node.children_count {
-				return []NodeId{}
+				// The checker recorded a scope for the then block, but the branch is
+				// dead and emits no C block. Consume the slot without emitting its
+				// unreachable drops, so the later scopes keep their own cleanup.
+				return [t.make_block_consume_scope_drops(1)]
 			}
 			branch_id := t.child(node, branch_index)
 			branch := t.node_value(branch_id)
-			if branch.kind == .block { return [t.transform_block_expr(branch_id, branch)] }
-			return t.transform_stmt(branch_id)
+			mut result := if branch.kind == .block {
+				[t.transform_block_expr(branch_id, branch)]
+			} else {
+				t.transform_stmt(branch_id)
+			}
+			if branch_index == 2 {
+				// The then block was checked before the else branch; consume its
+				// slot before the else block takes the next one.
+				result.prepend(t.make_block_consume_scope_drops(1))
+			} else if node.children_count >= 3 && t.node_value(t.child(node, 2)).kind == .block {
+				// The else block was checked after the kept then block.
+				result << t.make_block_consume_scope_drops(1)
+			}
+			return result
 		}
 	}
 	return t.with_pending_before(t.transform_if_branches_with_smartcast(id, node))
@@ -26836,7 +26892,7 @@ fn (mut t Transformer) transform_map_index_address_or_expr(node Node, expr_id No
 		return none
 	}
 	map_expr := t.stable_expr_for_reuse(info.base_id)
-	key_name := t.new_temp('map_key')
+	key_name := t.new_temp(map_key_temp_prefix)
 	outer_pending := t.take_pending()
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut prelude := []NodeId{}
@@ -26855,7 +26911,7 @@ fn (mut t Transformer) transform_map_index_address_or_expr(node Node, expr_id No
 	}
 	// Keep the map slot's address: lowering the index as a value first would
 	// return a pointer to a copy, and transforming it twice loses its temporaries.
-	ptr_name := t.new_temp('map_ptr')
+	ptr_name := t.new_temp(map_ptr_temp_prefix)
 	value_name := t.new_temp('map_addr')
 	prelude << t.make_decl_assign_typed(ptr_name, ptr, flat.source_type_voidptr)
 	if !isnil(t.tc) && t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
@@ -27236,7 +27292,7 @@ fn (mut t Transformer) transform_prefix_expr(id NodeId, node Node) NodeId {
 			&& t.or_body_is_nil(t.child(child, 1)) {
 			if info := t.map_index_info(t.first_child(child)) {
 				map_expr := t.stable_expr_for_reuse(info.base_id)
-				key_name := t.new_temp('map_key')
+				key_name := t.new_temp(map_key_temp_prefix)
 				t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(info.key_id, info.key_type), info.key_storage_type)
 				ptr := t.make_map_get_check_expr(map_expr, info.base_type, key_name)
 				return t.make_cast(pointer_to(info.value_type), ptr, pointer_to(info.value_type))
@@ -29576,6 +29632,14 @@ pub fn (mut t Transformer) make_block(stmts []NodeId) NodeId {
 fn (mut t Transformer) make_block_skip_scope_drops(stmts []NodeId) NodeId {
 	id := t.make_block(stmts)
 	t.a.nodes[id].value = skip_scope_drops_block_value
+	return id
+}
+
+// make_block_consume_scope_drops consumes the scope-drop slots the checker recorded
+// for scopes that the transform removes, whose drops are unreachable in the output.
+fn (mut t Transformer) make_block_consume_scope_drops(count int) NodeId {
+	id := t.make_block([])
+	t.a.nodes[id].value = '${consume_scope_drops_block_prefix}${count}'
 	return id
 }
 

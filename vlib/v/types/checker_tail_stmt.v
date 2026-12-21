@@ -7383,6 +7383,15 @@ fn (mut tc TypeChecker) register_c_selector(id flat.NodeId, node flat.Node) bool
 }
 
 fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module] && node.children_count == 1 {
+		base := tc.a.child_node(node, 0)
+		if base.kind == .ident && tc.has_active_import(base.value) && !tc.name_has_local_binding(base.value) {
+			if _ := tc.global_type_for_selector(node) {
+				tc.record_value_error(.compile_error, 'ravenscar prohibits access to imported mutable globals', id)
+				return
+			}
+		}
+	}
 	if node.children_count == 0 || tc.reject_nonkeyword_enum_selector_escape(id, node) {
 		return
 	}
@@ -9298,6 +9307,11 @@ fn (t &Type) is_meta_type() bool {
 fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	name := node.value_text()
 	if name.len == 0 {
+		return
+	}
+	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module]
+		&& tc.ident_is_global_binding(name) && !tc.bare_name_is_const_owned_over_global(name) {
+		tc.record_value_error(.compile_error, 'ravenscar prohibits access to mutable globals', id)
 		return
 	}
 	if tc.fn_context.closure_forbidden_captures[name]
@@ -12056,6 +12070,9 @@ fn (tc &TypeChecker) const_uint_value_in_module(name string, module_name string,
 
 // const_int_value_in_module supports const int value handling for a specific module.
 pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name string, seen []string) ?int {
+	if key := tc.main_const_key(name) {
+		return tc.const_int_value_in_module(key, 'main', seen)
+	}
 	if name in seen {
 		return none
 	}
@@ -20741,6 +20758,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					return typ
 				}
 			}
+			if key := tc.main_const_key(name) {
+				return tc.const_types[key] or { builtin_void_type }
+			}
 			// A `.vsh` script uses `os` constants such as `args` unqualified.
 			if key := tc.vsh_os_const_key(name) {
 				if typ := tc.const_types[key] {
@@ -21159,9 +21179,6 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				return builtin_void_type
 			}
 			if node.op in [.plus, .minus] {
-				if node.op == .minus && lt is Pointer && rt is Pointer {
-					return builtin_int_type
-				}
 				if lt is Pointer && (rt_raw.is_integer()
 					|| (tc.node_is_in_translated_file(id) && translated_integer_type(rt_raw))) {
 					return lt_raw
@@ -21173,6 +21190,17 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			}
 			if operator_ret := tc.infix_operator_return_type(node.op, lt, rt) {
 				return operator_ret
+			}
+			// An untyped integer literal on the left of an alias's operator method
+			// takes the alias type, matching the right-literal case (`m * 2`).
+			if rt is Alias && tc.int_literal_value(lhs_id) != none
+				&& tc.type_has_infix_operator_method(rt, node.op) {
+				if operator_ret := tc.infix_operator_return_type(node.op, rt, lt) {
+					return operator_ret
+				}
+			}
+			if node.op == .minus && lt is Pointer && rt is Pointer {
+				return builtin_int_type
 			}
 			if node.op == .right_shift_unsigned {
 				if tc.node_is_in_translated_file(id) {

@@ -473,9 +473,10 @@ pub fn run() int {
 	source.writeln('\tprintln(total)\n}')
 	v_file := os.join_path(test_dir, 'main.v')
 	os.write_file(v_file, source.str()) or { panic(err) }
-	for jobs in ['1', '2', '8'] {
+	worker_counts := ['1', '2', '8']
+	mut builds := []thread os.Result{}
+	for jobs in worker_counts {
 		binary := os.join_path(test_dir, 'main_${jobs}')
-		c_file := '${binary}.c'
 		// The executable build retains C for the eight-worker storage check.
 		mut args := ['-nocache']
 		if jobs == '8' {
@@ -490,11 +491,15 @@ pub fn run() int {
 			}
 			args << ['-b', 'c', '-o', binary, 'run', v_file]
 		} else {
-			args << ['-o', c_file, v_file]
+			args << ['-o', '${binary}.c', v_file]
 		}
-		built := cmdexec.run_in_merged_with_env(@VEXE, args, test_dir, {
+		builds << spawn cmdexec.run_in_merged_with_env(@VEXE, args, test_dir, {
 			'VJOBS': jobs
 		})
+	}
+	for i, built in builds.wait() {
+		jobs := worker_counts[i]
+		c_file := os.join_path(test_dir, 'main_${jobs}.c')
 		assert built.exit_code == 0, 'VJOBS=${jobs}: ${built.output}'
 		if jobs == '8' {
 			assert built.output.trim_space().split_into_lines() == ['2', '3139'], built.output
@@ -542,9 +547,10 @@ fn main() {
 	assert index_only_names.len == 2
 }
 ') or { panic(err) }
-	for jobs in ['1', '8'] {
+	worker_counts := ['1', '8']
+	mut builds := []thread os.Result{}
+	for jobs in worker_counts {
 		binary := os.join_path(test_dir, 'main_${jobs}')
-		c_file := '${binary}.c'
 		mut args := ['-nocache', '-gc', 'none']
 		if jobs == '8' {
 			$if linux && glibc ? {
@@ -555,11 +561,15 @@ fn main() {
 			// Selecting the backend retains the C used by the executable build.
 			args << ['-b', 'c', '-o', binary, 'run', v_file]
 		} else {
-			args << ['-o', c_file, v_file]
+			args << ['-o', '${binary}.c', v_file]
 		}
-		built := cmdexec.run_in_merged_with_env(@VEXE, args, test_dir, {
+		builds << spawn cmdexec.run_in_merged_with_env(@VEXE, args, test_dir, {
 			'VJOBS': jobs
 		})
+	}
+	for i, built in builds.wait() {
+		jobs := worker_counts[i]
+		c_file := os.join_path(test_dir, 'main_${jobs}.c')
 		assert built.exit_code == 0, 'VJOBS=${jobs}: ${built.output}'
 		code := os.read_file(c_file) or { panic(err) }
 		for name in ['append_names', 'prepend_names', 'insert_names'] {
@@ -642,10 +652,10 @@ int main(void) {
 }
 ')!
 	host_object := os.join_path(root, 'host.o')
-	compiled_host := os.exec([cc, '-c', host_source, '-o', host_object])
-	assert compiled_host.exit_code == 0, compiled_host.output
-	mut all_objects := []string{cap: 4}
-	for profile in [false, true] {
+	mut commands := [[cc, '-c', host_source, '-o', host_object]]
+	mut object_pairs := [][]string{}
+	profiles := [false, true]
+	for profile in profiles {
 		dir := os.join_path(root, 'profile_${profile}')
 		os.mkdir_all(dir)!
 		mut objects := []string{}
@@ -702,16 +712,29 @@ fn next() i32 {
 				args << ['-profile', os.join_path(dir, '${name}.profile')]
 			}
 			args << source
-			compiled := os.exec(args)
-			assert compiled.exit_code == 0, compiled.output
+			commands << args
 			objects << object
 		}
+		object_pairs << objects
+	}
+	// Each compilation has its own output. Both links need the shared host object.
+	mut builds := []thread os.Result{}
+	for args in commands {
+		builds << spawn os.exec(args)
+	}
+	for compiled in builds.wait() {
+		assert compiled.exit_code == 0, compiled.output
+	}
+	mut all_objects := []string{cap: 4}
+	for i, profile in profiles {
+		dir := os.join_path(root, 'profile_${profile}')
+		objects := object_pairs[i]
+		all_objects << objects
 		executable := os.join_path(dir, 'host')
 		linked := os.exec([cc, '-o', executable, host_object, objects[0], objects[1], '-lm', '-lpthread'])
 		assert linked.exit_code == 0, 'profile=${profile}: ${linked.output}'
 		run := os.exec([executable])
 		assert run.exit_code == 0, 'profile=${profile}: ${run.output}'
-		all_objects << objects
 	}
 	symbols := os.exec(['nm', '-g', ...all_objects])
 	assert symbols.exit_code == 0, symbols.output
@@ -1297,8 +1320,10 @@ fn main() {
 
 fn race_read_codegen(race bool) !string {
 	root := race_read_codegen_root
-	output := os.join_path(root, if race { 'race.c' } else { 'normal.c' })
-	if os.is_file(output) {
+	normal := os.join_path(root, 'normal.c')
+	instrumented := os.join_path(root, 'race.c')
+	output := if race { instrumented } else { normal }
+	if os.is_file(normal) && os.is_file(instrumented) {
 		return os.read_file(output)!
 	}
 	sources := os.join_path(root, 'sources')
@@ -1318,21 +1343,30 @@ fn main() {
 	race_strings.check()
 }
 ')!
+	// Both tests inspect both variants. Finish writing the shared sources before either build.
+	plain := spawn check_race_read_codegen(sources, normal, false)
+	traced := check_race_read_codegen(sources, instrumented, true)
+	results := [plain.wait(), traced]
+	for result in results {
+		if result.exit_code != 0 {
+			os.rm(normal) or {}
+			os.rm(instrumented) or {}
+			return error(result.output)
+		}
+	}
+	return os.read_file(output)!
+}
+
+fn check_race_read_codegen(sources string, output string, race bool) os.Result {
 	mut flags := ['-nocache', '-cc', 'cc', '-no-retry-compilation', '-o', output]
 	if race { flags << '-race' }
 	generated := cmdexec.run(@VEXE, [...flags, sources])
 	if generated.exit_code != 0 {
-		os.rm(output) or {}
-		return error(generated.output)
+		return generated
 	}
 	// Lowered map lookups can expose actual storage. Overloaded indexes and selectors
 	// on call results produce C rvalues whose addresses must not be taken.
-	checked := cmdexec.run('cc', ['-std=gnu11', '-w', '-fsyntax-only', output])
-	if checked.exit_code != 0 {
-		os.rm(output) or {}
-		return error(checked.output)
-	}
-	return os.read_file(output)!
+	return cmdexec.run('cc', ['-std=gnu11', '-w', '-fsyntax-only', output])
 }
 
 fn test_race_array_value_reads_preserve_arguments() ! {

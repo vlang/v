@@ -571,6 +571,11 @@ fn test_encode_certificate_rejects_entry_with_extensions() {
 // pre-existing and already used elsewhere in this codebase.
 fn test_encode_certificate_verify_round_trips_through_parse_certificate_verify() {
 	pub_key, priv_key := ecdsa.generate_key()!
+	// The mbedTLS keys own C memory that the GC does not track.
+	defer {
+		pub_key.free()
+		priv_key.free()
+	}
 	transcript_hash := []u8{len: 32, init: 0x01}
 
 	msg := encode_certificate_verify(sig_scheme_ecdsa_secp256r1_sha256, priv_key, transcript_hash)!
@@ -610,8 +615,15 @@ fn test_encode_certificate_verify_round_trips_through_parse_certificate_verify()
 // key's public half -- the negative-space complement to the positive
 // verification above, ruling out a verify() that accepts anything.
 fn test_encode_certificate_verify_signature_rejected_by_wrong_public_key() {
-	_, priv_key := ecdsa.generate_key()!
-	other_pub_key, _ := ecdsa.generate_key()!
+	pub_key, priv_key := ecdsa.generate_key()!
+	other_pub_key, other_priv_key := ecdsa.generate_key()!
+	// The mbedTLS keys own C memory that the GC does not track.
+	defer {
+		pub_key.free()
+		priv_key.free()
+		other_pub_key.free()
+		other_priv_key.free()
+	}
 	transcript_hash := []u8{len: 32, init: 0x03}
 
 	msg := encode_certificate_verify(sig_scheme_ecdsa_secp256r1_sha256, priv_key, transcript_hash)!
@@ -625,7 +637,12 @@ fn test_encode_certificate_verify_signature_rejected_by_wrong_public_key() {
 }
 
 fn test_encode_certificate_verify_rejects_unimplemented_algorithm() {
-	_, priv_key := ecdsa.generate_key()!
+	pub_key, priv_key := ecdsa.generate_key()!
+	// The mbedTLS keys own C memory that the GC does not track.
+	defer {
+		pub_key.free()
+		priv_key.free()
+	}
 	encode_certificate_verify(sig_scheme_rsa_pss_rsae_sha256, priv_key, []u8{len: 32}) or {
 		assert err.msg().contains('not implemented yet')
 		return

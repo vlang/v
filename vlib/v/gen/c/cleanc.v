@@ -19740,6 +19740,10 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			}
 			base_id := g.a.child(node, 0)
 			base := g.a.nodes[int(base_id)]
+			// Set by a field-access branch that can be checked: the generated
+			// access is wrapped at the end of the selector arm.
+			mut cu_start := -1
+			mut cu_line_start := false
 			if base.kind == .ident {
 				if node.value == 'name' {
 					if type_name := g.generic_default_param_type_name(base.value) {
@@ -20080,6 +20084,12 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			} else if g.gen_struct_default_global_selector(base, node.value, node.op) {
 				// handled
 			} else if embedded_path := g.embedded_field_path_for_promoted_selector(base_type0, node.value) {
+				if g.cu_field_access_is_checkable(base_id, base_type0, node.op == .arrow
+					|| base_type0 is types.Pointer)
+					&& !embedded_path.any(g.cu_type_is_c_struct(it.typ)) {
+					cu_start = g.sb.len
+					cu_line_start = g.line_start
+				}
 				needs_paren := base.kind !in [.ident, .selector]
 				if needs_paren {
 					g.write('(')
@@ -20107,6 +20117,11 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			} else if g.selector_declared_type(id) != none {
 				// The promoted-field lookup above rejects real fields on the receiver,
 				// so direct fields still shadow same-named fields from embedded structs.
+				if g.cu_field_access_is_checkable(base_id, base_type0, node.op == .arrow
+					|| base_type0 is types.Pointer) {
+					cu_start = g.sb.len
+					cu_line_start = g.line_start
+				}
 				needs_paren := base.kind !in [.ident, .selector]
 				if needs_paren {
 					g.write('(')
@@ -20126,6 +20141,11 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				}
 				g.write(g.field_c_name(base_type0, node.value))
 			} else if embedded := g.direct_embedded_field_for_selector(base_type0, node.value) {
+				if g.cu_field_access_is_checkable(base_id, base_type0, node.op == .arrow
+					|| base_type0 is types.Pointer) {
+					cu_start = g.sb.len
+					cu_line_start = g.line_start
+				}
 				needs_paren := base.kind !in [.ident, .selector]
 				if needs_paren {
 					g.write('(')
@@ -20198,6 +20218,9 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 					g.write('.')
 				}
 				g.write(g.field_c_name(base_type0, node.value))
+			}
+			if cu_start >= 0 {
+				g.cu_wrap_field_access(cu_start, cu_line_start)
 			}
 		}
 		.index {
@@ -26010,7 +26033,10 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('\th *= 0x8ebc6af09c88c6e3ull; h ^= h >> 32; h *= 0x589965cc75374cc3ull; h ^= h >> 29;')
 	g.writeln('\treturn h;')
 	g.writeln('}')
+	// Profiling also needs the signal wrapper in programs that do not import os.
+	g.writeln('#ifndef v_signal_with_handler_cast')
 	g.writeln('#define v_signal_with_handler_cast(sig, handler) signal((sig), ((void (*)(int))(handler)))')
+	g.writeln('#endif')
 	g.writeln('string string__clone(string a);')
 	g.writeln('void string__free(string* s);')
 	g.writeln('string string__plus(string s, string a);')
@@ -28071,10 +28097,6 @@ fn (mut g FlatGen) test_failure_helpers() {
 		g.writeln('\twhile (s[len] != 0) len++;')
 		g.writeln('\tbare_eprint((u8*)s, len);')
 		g.writeln('}')
-		g.writeln('static void v_eprintln_string(string s) {')
-		g.writeln('\tbare_eprint(s.str, (u64)s.len);')
-		g.writeln('\tbare_eprint((u8*)"\\n", 1);')
-		g.writeln('}')
 		g.writeln('')
 		return
 	}
@@ -28089,9 +28111,6 @@ fn (mut g FlatGen) test_failure_helpers() {
 	g.writeln('#define v_eprintf(...) do { fprintf(v_eprint_begin(), __VA_ARGS__); v_eprint_end(); } while (0)')
 	g.writeln('static void v_eprint_lit(const char* s) {')
 	g.writeln('\tv_eprintf("%s", s);')
-	g.writeln('}')
-	g.writeln('static void v_eprintln_string(string s) {')
-	g.writeln('\tv_eprintf("%.*s\\n", s.len, (char*)s.str);')
 	g.writeln('}')
 	g.writeln('')
 }
@@ -30348,6 +30367,11 @@ fn (g &FlatGen) is_runtime_assignable_call(node &flat.Node) bool {
 // evaluation would be integer-promoted (u8/u16/i8/i16). Returns false when the
 // operand does not need truncation (caller emits it normally).
 fn (mut g FlatGen) gen_small_int_arith_operand_truncated(id flat.NodeId, node flat.Node, typ types.Type) bool {
+	if g.expr_is_in_translated_file(id) {
+		// A translated file keeps C's integer promotion: in `b + b > 300` the
+		// sum is an `int` comparison, not a wrapping u8 one.
+		return false
+	}
 	mut inner := node
 	for inner.kind == .paren && inner.children_count > 0 {
 		inner = g.a.nodes[int(g.a.child(&inner, 0))]

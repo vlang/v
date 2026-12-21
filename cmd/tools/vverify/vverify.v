@@ -24,7 +24,7 @@ fn run_verification(args []string) int {
 	resource_limit := fp.int('resource-limit', 0, 1_000_000, 'deterministic solver work budget per query')
 	cache_dir := fp.string('cache-dir', 0, '', 'trusted local directory for caching proved exact queries')
 	check_c_backend := fp.bool('check-c-backend', 0, false, 'compare a single unsigned bitwise function with the emitted C')
-	ranges := fp.bool('experimental-ranges', 0, false, 'enable experimental integer range subtypes')
+	_ = fp.bool('experimental-ranges', 0, false, 'accepted for compatibility, ranges are enabled by default')
 	allow_skips := fp.bool('allow-skips', 0, false, 'allow success for partial coverage when at least one function was checked')
 	emit_smt := fp.string('emit-smt', 0, '', 'also save proof queries to a new SMT-LIB file')
 	files := fp.finalize() or {
@@ -77,7 +77,7 @@ fn run_verification(args []string) int {
 		eprintln('0 functions checked from the selection; ${program.skipped.len} skipped; verification is incomplete')
 		return 3
 	}
-	check_project_sources(VerificationProject{ ...project, experimental_ranges: ranges }) or {
+	check_project_sources(project) or {
 		eprintln('v verify: ${err}')
 		return 2
 	}
@@ -208,12 +208,11 @@ fn write_queries(path string, content string) ! {
 	}
 }
 
-fn compile_snapshot(snapshot string, directory string, search_paths []string, source_paths map[string]string, backend_function string, ranges bool) !string {
+fn compile_snapshot(snapshot string, directory string, search_paths []string, source_paths map[string]string, backend_function string) !string {
 	compiler := os.getenv_opt('VEXE') or { @VEXE }
 	mut process := os.new_process(compiler)
 	mut checker_args := ['-b', 'c', '-shared', '-no-skip-unused']
 	if backend_function == '' {
-		if ranges { checker_args << ['-d', 'experimental_ranges'] }
 		checker_args << '-check'
 	} else {
 		// Request only the function text on stdout. Stop at the C source

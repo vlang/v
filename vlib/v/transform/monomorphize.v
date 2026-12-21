@@ -2114,6 +2114,11 @@ fn (mut t Transformer) collect_interface_boxed_types_after_transform(scanned int
 	for i, key in t.tc.transform_boxed_types {
 		t.interface_boxed_types[key] = t.tc.transform_boxed_values[i]
 	}
+	for i, key in t.tc.transform_boxed_types {
+		if t.tc.transform_boxed_values[i] {
+			t.mark_generic_instance_boxed_for_other_interfaces(key)
+		}
+	}
 	skipped := t.tc.transform_boxed_skipped
 	mut skip := []bool{len: scanned}
 	for idx in 0 .. scanned {
@@ -3083,6 +3088,77 @@ fn (mut t Transformer) mark_interface_boxed_type_key(key u64) {
 	} else {
 		t.interface_boxed_types[key] = true
 	}
+	t.mark_generic_instance_boxed_for_other_interfaces(key)
+}
+
+// mark_generic_instance_boxed_for_other_interfaces treats a generic struct
+// instance boxed into one interface as boxed into the other interfaces it
+// implements that an `is`, `as` or `match` type pattern names. A non-generic
+// implementer is already listed for all of them by the checker; an instance is
+// known only from its boxes, and an `is`/`as` from one interface to another
+// needs it in the target's implementers and methods. Interfaces that no type
+// pattern names are skipped: their methods would be specialized for type
+// arguments the program never uses with them, and those bodies need not compile.
+fn (mut t Transformer) mark_generic_instance_boxed_for_other_interfaces(key u64) {
+	iface := u32(key >> 32)
+	concrete := u32(key)
+	if iface == 0 || concrete == 0 || isnil(t.tc) || !source_type_syntax(concrete).generic_app_valid() {
+		return
+	}
+	t.collect_interface_type_pattern_names()
+	if t.interface_type_pattern_names.len == 0 { return }
+	for other in t.tc.interface_names.keys() {
+		if other == iface || t.is_builtin_ierror_interface_name(other) { continue }
+		if !t.interface_named_by_type_pattern(other) { continue }
+		other_key := interface_boxed_type_key(other, concrete)
+		if t.interface_boxed_type_key_marked(other_key) { continue }
+		if !t.tc.named_type_implements_interface(concrete, other) { continue }
+		if t.interface_boxed_types_frozen {
+			t.interface_boxed_types_late[other_key] = true
+		} else {
+			t.interface_boxed_types[other_key] = true
+		}
+	}
+}
+
+// collect_interface_type_pattern_names records, once, the type names that `is`,
+// `as` and `match` type patterns spell, with their generic bases and short
+// names. It reads only pattern nodes, so it is a cheap pass over the AST.
+@[direct_array_access]
+fn (mut t Transformer) collect_interface_type_pattern_names() {
+	if t.interface_type_pattern_names_ready { return }
+	t.interface_type_pattern_names_ready = true
+	mut names := map[u32]bool{}
+	for idx in 0 .. t.a.nodes.len {
+		kind := t.a.nodes[idx].kind
+		if kind == .is_expr || kind == .as_expr {
+			add_interface_type_pattern_name(mut names, t.trim_all_pointer_type(t.a.nodes[idx].source_value_id()))
+		} else if kind == .match_branch {
+			branch := t.a.nodes[idx]
+			for i in 0 .. t.count_conds(branch) {
+				add_interface_type_pattern_name(mut names, t.type_pattern_name(t.child(branch, i)))
+			}
+		}
+	}
+	t.interface_type_pattern_names = names.move()
+}
+
+fn add_interface_type_pattern_name(mut names map[u32]bool, pattern u32) {
+	if pattern == 0 { return }
+	names[pattern] = true
+	names[unqualified_type(pattern)] = true
+	syntax := source_type_syntax(pattern)
+	if syntax.generic_app_valid() {
+		base := syntax.generic_app_base()
+		names[base] = true
+		names[unqualified_type(base)] = true
+	}
+}
+
+// interface_named_by_type_pattern reports whether a type pattern may name `iface`.
+fn (t &Transformer) interface_named_by_type_pattern(iface u32) bool {
+	return t.interface_type_pattern_names[iface]
+		|| t.interface_type_pattern_names[unqualified_type(iface)]
 }
 
 // interface_boxed_type_key retains both complete source spelling IDs.
@@ -7024,6 +7100,7 @@ fn (mut t Transformer) specialized_method_receiver_arg(receiver NodeId, decl Gen
 // ident-lowered form (receiver already an explicit child).
 fn (mut t Transformer) rewrite_method_level_generic_call(id NodeId, node Node, decl GenericFnDecl, args_ids []u32) {
 	old_params := t.active_generic_params
+	pending_start := t.pending_stmts.len
 	t.clear_node_type_memo()
 	t.active_generic_params = t.generic_fn_param_names(decl.node, decl.module)
 	concrete_args_source_ids := t.canonical_generic_specialization_args(args_ids)
@@ -7126,7 +7203,20 @@ fn (mut t Transformer) rewrite_method_level_generic_call(id NodeId, node Node, d
 		typ:            ret_typ
 	}
 	rewritten.set_call_type_args(concrete_args_source_ids)
-	t.set_node(int(id), rewritten)
+	if t.pending_stmts.len > pending_start {
+		// Packing the trailing `field: value` args transformed their values, so
+		// their statements are pending. This rewrite runs after the caller's body
+		// was transformed, so nothing else will place them: keep them in a block
+		// in front of the call.
+		call_id := t.a.add_node(rewritten)
+		mut block_stmts := t.pending_stmts[pending_start..].clone()
+		t.pending_stmts.trim(pending_start)
+		block_stmts << call_id
+		block_id := t.make_block(block_stmts)
+		t.set_node(int(id), t.a.nodes[int(block_id)])
+	} else {
+		t.set_node(int(id), rewritten)
+	}
 	t.clear_resolved_call(id)
 }
 
@@ -12364,7 +12454,7 @@ fn (mut t Transformer) retarget_cloned_map_key_storage_type(node Node, mut child
 }
 
 fn is_lowered_map_key_temp_name(name string) bool {
-	return name.starts_with('__map_key_') || name.starts_with('__map_eq_key_')
+	return name.starts_with('__Mk_') || name.starts_with('__map_eq_key_')
 }
 
 // hold_receiver_type_args has a check of the instances report the explicit type

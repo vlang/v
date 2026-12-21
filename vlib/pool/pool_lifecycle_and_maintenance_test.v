@@ -17,6 +17,23 @@ fn concurrent_pool_factory() !&ConnectionPoolable {
 	return &ConcurrentPoolConn{}
 }
 
+fn exercise_pools(pools chan &ConnectionPool, mut wg sync.WaitGroup, mut phase sync.Barrier) {
+	for {
+		mut p := <-pools or { return }
+		phase.wait()
+		for i in 0 .. 8 {
+			conn := p.get() or { panic(err) }
+			if i == 0 {
+				// Keep every first lease checked out for the stats and config checks.
+				phase.wait()
+				phase.wait()
+			}
+			p.put(conn) or { panic(err) }
+		}
+		wg.done()
+	}
+}
+
 fn test_repeated_concurrent_pool_use_and_shutdown() {
 	done := chan bool{cap: 1}
 	watchdog := spawn fn (done chan bool) {
@@ -33,6 +50,20 @@ fn test_repeated_concurrent_pool_use_and_shutdown() {
 		watchdog.wait()
 	}
 
+	// The first barrier prevents a worker from taking two jobs for the same pool.
+	worker_count := 20
+	mut wg := sync.new_waitgroup()
+	mut phase := sync.new_barrier(worker_count + 2)
+	pools := chan &ConnectionPool{cap: worker_count}
+	mut clients := []thread{cap: worker_count}
+	for _ in 0 .. worker_count {
+		clients << spawn exercise_pools(pools, mut wg, mut phase)
+	}
+	defer {
+		pools.close()
+		clients.wait()
+	}
+
 	// Repeat in one process to exercise maintenance thread shutdown and later pools.
 	for _ in 0 .. 12 {
 		config := ConnectionPoolConfig{
@@ -42,26 +73,10 @@ fn test_repeated_concurrent_pool_use_and_shutdown() {
 			get_timeout:    2 * time.second
 		}
 		mut p := new_connection_pool(concurrent_pool_factory, config)!
-		mut wg := sync.new_waitgroup()
-		worker_count := 20
-		mut phase := sync.new_barrier(worker_count + 2)
+		wg.add(worker_count + 2)
 		for _ in 0 .. worker_count {
-			wg.add(1)
-			spawn fn (mut p ConnectionPool, mut wg sync.WaitGroup, mut phase sync.Barrier) {
-				defer { wg.done() }
-				phase.wait()
-				for i in 0 .. 8 {
-					conn := p.get() or { panic(err) }
-					if i == 0 {
-						// Keep every first lease checked out for the stats and config checks.
-						phase.wait()
-						phase.wait()
-					}
-					p.put(conn) or { panic(err) }
-				}
-			}(mut p, mut wg, mut phase)
+			pools <- p
 		}
-		wg.add(1)
 		spawn fn [worker_count] (mut p ConnectionPool, mut wg sync.WaitGroup, mut phase sync.Barrier) {
 			defer { wg.done() }
 			phase.wait()
@@ -76,7 +91,6 @@ fn test_repeated_concurrent_pool_use_and_shutdown() {
 				}
 			}
 		}(mut p, mut wg, mut phase)
-		wg.add(1)
 		spawn fn (mut p ConnectionPool, mut wg sync.WaitGroup, mut phase sync.Barrier, config ConnectionPoolConfig) {
 			defer { wg.done() }
 			phase.wait()
@@ -89,8 +103,9 @@ fn test_repeated_concurrent_pool_use_and_shutdown() {
 			}
 		}(mut p, mut wg, mut phase, config)
 		wg.wait()
-		assert p.stats().active_conns == 0
-		assert p.stats().waiting_clients == 0
+		released := p.stats()
+		assert released.active_conns == 0
+		assert released.waiting_clients == 0
 		p.close()
 		stats := p.stats()
 		assert stats.total_conns == 0
@@ -131,8 +146,9 @@ fn test_maintenance_after_lowering_max_connections() {
 	})!
 	// Invoke maintenance directly so that the regression does not depend on thread timing.
 	p.prune_connections()
-	assert p.stats().total_conns == 3
-	assert p.stats().idle_conns == 3
+	pruned := p.stats()
+	assert pruned.total_conns == 3
+	assert pruned.idle_conns == 3
 	conn := p.get()!
 	p.put(conn)!
 	assert p.stats().total_conns == 3
@@ -381,8 +397,9 @@ fn test_update_config_rejects_invalid_values_and_keeps_the_pool_usable() {
 	assert p.stats().active_conns == 2
 	p.put(c1)!
 	p.put(c2)!
-	assert p.stats().total_conns <= 4
-	assert p.stats().total_conns >= 1
+	stats := p.stats()
+	assert stats.total_conns <= 4
+	assert stats.total_conns >= 1
 }
 
 fn test_update_config_grows_the_idle_connection_count() {
@@ -410,8 +427,9 @@ fn test_update_config_grows_the_idle_connection_count() {
 	for p.stats().idle_conns < 3 && timer.elapsed() < 2 * time.second {
 		time.sleep(time.millisecond)
 	}
-	assert p.stats().idle_conns >= 3
-	assert p.stats().total_conns >= 3
+	stats := p.stats()
+	assert stats.idle_conns >= 3
+	assert stats.total_conns >= 3
 }
 
 fn test_update_config_shrinking_max_conns_keeps_the_pool_usable() {
@@ -563,19 +581,21 @@ fn test_close_is_idempotent_and_clears_every_stat() {
 	mut p := small_pool(mut src)!
 	c := p.get()!
 	p.put(c)!
-	assert p.stats().total_conns == 1
-	assert p.stats().idle_conns == 1
+	before := p.stats()
+	assert before.total_conns == 1
+	assert before.idle_conns == 1
 
 	p.close()
 	p.close()
 
-	assert p.stats().total_conns == 0
-	assert p.stats().idle_conns == 0
-	assert p.stats().active_conns == 0
-	assert p.stats().waiting_clients == 0
-	assert p.stats().evicted_count == 0
-	assert p.stats().creation_errors == 0
-	assert p.stats().creating_count == 0
+	after := p.stats()
+	assert after.total_conns == 0
+	assert after.idle_conns == 0
+	assert after.active_conns == 0
+	assert after.waiting_clients == 0
+	assert after.evicted_count == 0
+	assert after.creation_errors == 0
+	assert after.creating_count == 0
 	assert src.conns[0].closed == 1
 
 	if _ := p.get() {
@@ -635,9 +655,10 @@ fn test_reset_failure_returns_the_error_and_evicts_the_connection() {
 	}
 	assert src.conns[0].resets == 0
 	assert src.conns[0].closed == 1
-	assert p.stats().total_conns == 0
-	assert p.stats().active_conns == 0
-	assert p.stats().idle_conns == 0
+	stats := p.stats()
+	assert stats.total_conns == 0
+	assert stats.active_conns == 0
+	assert stats.idle_conns == 0
 
 	c2 := p.get()!
 	assert src.made == 2
@@ -730,8 +751,9 @@ fn test_a_waiting_client_is_woken_when_a_connection_is_returned() {
 	for p.stats().waiting_clients != 1 && timer.elapsed() < 2 * time.second {
 		time.sleep(time.millisecond)
 	}
-	assert p.stats().waiting_clients == 1
-	assert p.stats().active_conns == 2
+	waiting := p.stats()
+	assert waiting.waiting_clients == 1
+	assert waiting.active_conns == 2
 
 	p.put(first)!
 	// put removes the waiter from the queue before returning.
@@ -774,7 +796,7 @@ fn test_creation_failures_are_counted_up_to_the_retry_limit() {
 	mut p := new_connection_pool(life_source(mut src), ConnectionPoolConfig{
 		min_idle_conns:     0
 		max_retry_attempts: 5
-		retry_base_delay:   time.millisecond
+		retry_base_delay:   0
 		idle_timeout:       time.minute
 	})!
 	defer {

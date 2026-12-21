@@ -99,7 +99,7 @@ fn (mut g FlatGen) gen_string_join(node flat.Node) {
 }
 
 fn (mut g FlatGen) gen_string_join_parts(parts []flat.NodeId, interpolation bool) {
-	name := '__internal_symbol_join_${g.tmp_count}'
+	name := '__j${g.tmp_count}'
 	g.tmp_count++
 	g.write('({ string ${name}[${parts.len}]; ')
 	g.gen_interpolation_part_assignments(parts, name, interpolation)

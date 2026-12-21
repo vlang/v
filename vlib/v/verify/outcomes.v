@@ -28,6 +28,17 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		g.check_return(node, g.absent(g.return_type), state)!
 		return
 	}
+	// `return err` in a handler of a `!T` function fails with the callee's
+	// error. A `?T` function whose payload can hold the error returns it.
+	if g.return_mode == '!' && expr.kind == .ident && expr.children_count == 0
+		&& expr.value == 'err' {
+		if binding := state.bindings['err'] {
+			if binding.value.typ == .opaque && binding.value.type_name == 'IError' {
+				g.check_return(node, g.absent(g.return_type), state)!
+				return
+			}
+		}
+	}
 	if g.return_mode == '!' && g.returns_error(expr) {
 		// `return error('... ${x}')` or `return my_error(x)`: the call is
 		// checked, and the function fails.
@@ -46,6 +57,25 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 			g.convert_value(node, Value{ ...outcome, present: '' }, g.return_type, '')!
 		}
 		g.check_return(node, Value{ ...payload, present: outcome.present }, state)!
+		return
+	}
+	if g.return_mode != '' && expr.kind == .call && expr.children_count > 0
+		&& int(g.a.child(expr, 0)) !in g.method_targets
+		&& int(g.a.child(expr, 0)) in g.abstract_methods && !g.in_contract
+		&& g.constant_stack.len == 0 && !expr.is_mut {
+		// `return c.exec(q)` of a method that only the receiver's value
+		// resolves forwards a failure like a known fallible call.
+		mut outputs := []Value{}
+		called := g.call_with_results(expr, mut state, false, false, mut outputs)!
+		present := if called.present != '' { called.present } else { 'true' }
+		payload := if called.present != '' && g.return_type in [.void, .opaque] {
+			Value{
+				typ: g.return_type
+			}
+		} else {
+			g.convert_value(node, Value{ ...called, present: '' }, g.return_type, '')!
+		}
+		g.check_return(node, Value{ ...payload, present: present }, state)!
 		return
 	}
 	value := if g.return_type == .opaque {
@@ -99,6 +129,18 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 	return g.failure(node, 'expected a fallible call or map lookup')
 }
 
+fn restore_err(mut state State, had bool, outer Binding) {
+	if had { state.bindings['err'] = outer } else { state.bindings.delete('err') }
+}
+
+// error_value is the implicit `err` of a failure handler.
+fn error_value() Value {
+	return Value{
+		typ:       .opaque
+		type_name: 'IError'
+	}
+}
+
 // An implicit err binding must never resolve to an outer variable or constant.
 fn (g &Generator) reject_error_access(id flat.NodeId) ! {
 	if id == flat.empty_node { return }
@@ -130,10 +172,17 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 	if handler.kind != .block || (handler.children_count != 1 && payload.typ != .void) {
 		return g.failure(handler, 'expected one fallback expression or return')
 	}
-	g.reject_error_access(g.a.child(node, 1))!
+	// The implicit `err` is the callee's `IError`, an unmodeled value; it
+	// shadows a local `err` only inside the handler.
+	outer_err := failed.bindings['err'] or { Binding{} }
+	had_err := 'err' in failed.bindings
+	failed.bindings['err'] = Binding{
+		value: error_value()
+	}
 	if payload.typ == .void {
 		// A handler of a call without a payload is a statement block.
 		g.statements(g.a.children_of(handler), mut failed)!
+		restore_err(mut failed, had_err, outer_err)
 		g.merge_states(node, value.present, success, failed, mut state)!
 		return Value{ typ: .void }
 	}
@@ -155,11 +204,13 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 			}
 			fallback
 		}
+		restore_err(mut failed, had_err, outer_err)
 		g.merge_states(node, value.present, success, failed, mut state)!
 		return Value{ typ: .opaque }
 	}
 	fallback := g.value_branch(g.a.child(node, 1), mut failed)!
 	other := g.convert_value(node, fallback, payload.typ, '')!
+	restore_err(mut failed, had_err, outer_err)
 	g.merge_states(node, value.present, success, failed, mut state)!
 	if payload.typ in [.text, .array] {
 		if payload.typ == .array && (other.element_type != payload.element_type

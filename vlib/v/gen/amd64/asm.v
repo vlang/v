@@ -281,6 +281,21 @@ fn asm_cmp_rax_rcx(mut g Gen) {
 	g.emit(0xC8)
 }
 
+// cmp rcx, imm8
+fn asm_cmp_rcx_imm8(mut g Gen, imm u8) {
+	g.emit(0x48)
+	g.emit(0x83)
+	g.emit(0xF9)
+	g.emit(imm)
+}
+
+// neg rax
+fn asm_neg_rax(mut g Gen) {
+	g.emit(0x48)
+	g.emit(0xF7)
+	g.emit(0xD8)
+}
+
 // test rax, rax
 fn asm_test_rax_rax(mut g Gen) {
 	g.emit(0x48)
@@ -1225,6 +1240,28 @@ fn asm_movd_eax_xmm0(mut g Gen) {
 	g.emit(0x0F)
 	g.emit(0x7E)
 	g.emit(0xC0)
+}
+
+// movq gp, xmmN (move a 64-bit xmm value to a general register)
+fn asm_movq_gp_xmm(mut g Gen, gp Reg, xmm u8) {
+	gp_hw := g.map_reg(int(gp))
+	g.emit(0x66)
+	g.emit(if gp_hw >= 8 { u8(0x49) } else { u8(0x48) })
+	g.emit(0x0F)
+	g.emit(0x7E)
+	g.emit(0xC0 | ((xmm & 7) << 3) | (gp_hw & 7))
+}
+
+// movd gp, xmmN (move the low 32 bits of an xmm register to a general register)
+fn asm_movd_gp_xmm(mut g Gen, gp Reg, xmm u8) {
+	gp_hw := g.map_reg(int(gp))
+	g.emit(0x66)
+	if gp_hw >= 8 {
+		g.emit(0x41)
+	}
+	g.emit(0x0F)
+	g.emit(0x7E)
+	g.emit(0xC0 | ((xmm & 7) << 3) | (gp_hw & 7))
 }
 
 // addss xmm0, xmm1

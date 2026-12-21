@@ -264,23 +264,24 @@ fn test_cached_skills_launcher_lists_and_safely_removes_custom_skills() {
 	victim := os.join_path(root, 'victim')
 	os.mkdir_all(victim)!
 	os.write_file(os.join_path(victim, 'keep.txt'), 'unrelated')!
-	vexe := os.quoted_path(@VEXE)
-	listed := os.exec([@VEXE, 'skills', 'list'])
+	// This fixture starts with an empty tool cache on every run.
+	skills_cmd := [@VEXE, '-no-prod-options', 'skills']
+	listed := os.exec([...skills_cmd, 'list'])
 	assert listed.exit_code == 0, listed.output
 	assert listed.output.contains('v-mcp'), listed.output
 	assert os.is_dir(cache)
-	preview := os.exec([@VEXE, 'skills', 'remove', 'custom', '--dry-run'])
+	preview := os.exec([...skills_cmd, 'remove', 'custom', '--dry-run'])
 	assert preview.exit_code == 0, preview.output
 	assert preview.output.contains('would remove'), preview.output
 	assert os.read_file(os.join_path(custom, 'SKILL.md'))! == 'custom entry'
 	assert os.read_file(os.join_path(custom, 'references', 'keep.txt'))! == 'keep'
 	for name in ['..', '../../victim'] {
-		bad := os.exec([@VEXE, 'skills', 'remove', '${name}'])
+		bad := os.exec([...skills_cmd, 'remove', '${name}'])
 		assert bad.exit_code == 1, bad.output
 		assert os.read_file(os.join_path(victim, 'keep.txt'))! == 'unrelated'
 		assert os.is_dir(custom)
 	}
-	removed := os.exec([@VEXE, 'skills', 'remove', 'custom'])
+	removed := os.exec([...skills_cmd, 'remove', 'custom'])
 	assert removed.exit_code == 0, removed.output
 	assert !os.exists(custom)
 	assert os.read_file(os.join_path(victim, 'keep.txt'))! == 'unrelated'

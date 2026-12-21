@@ -303,7 +303,7 @@ fn (mut g FlatGen) gen_for_in(node flat.Node) {
 			mut idx_var := ''
 			if has_index {
 				if idx_binding_name == '_' {
-					idx_var = '__for_idx_${g.tmp_count}'
+					idx_var = '__Fi_${g.tmp_count}'
 					g.tmp_count++
 				} else {
 					idx_var = g.c_loop_local_name(idx_binding_name)

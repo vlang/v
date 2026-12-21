@@ -649,6 +649,77 @@ fn check(bs []B) {
 	}
 }
 '
+	'loop over a field that the body grows':   'struct S {
+mut:
+	items []int
+}
+fn grow(mut s S) {
+	s.items << 9
+}
+fn check(mut s S) {
+	if s.items.len != 1 {
+		return
+	}
+	mut n := 0
+	for _ in s.items {
+		grow(mut s)
+		n++
+		if n > 2 {
+			break
+		}
+	}
+	assert n < 2
+}
+'
+	'loop over a field whose element changes': 'struct S {
+mut:
+	items []int
+}
+fn set(mut s S) {
+	s.items[1] = 7
+}
+fn check(mut s S) {
+	if s.items.len != 2 || s.items[1] != 2 {
+		return
+	}
+	for i, x in s.items {
+		if i == 0 {
+			set(mut s)
+		} else {
+			assert x == 2
+		}
+	}
+}
+'
+	'length of a field after a writing loop':  'struct S {
+mut:
+	items []int
+}
+fn grow(mut s S) {
+	s.items << 9
+}
+fn check(mut s S) {
+	n := s.items.len
+	for _ in s.items {
+		grow(mut s)
+		break
+	}
+	assert s.items.len == n
+}
+'
+}
+
+// Loops over fields whose bodies write are checked, not skipped.
+fn test_loops_over_fields_that_the_body_writes() ! {
+	config := opaque_reads_config() or { return }
+	for label in ['loop over a field that the body grows', 'loop over a field whose element changes',
+		'length of a field after a writing loop'] {
+		program := generate_partial('field_loop.c.v', snapshot_audit_cases[label], 64)!
+		assert !program.skipped.any(it.function_name == 'check'), label
+		results := statuses(program, 'check', config)!
+		assert results.len > 0, label
+		assert !results.all(it == .proved), label
+	}
 }
 
 fn test_snapshots_never_outlive_a_write() ! {
@@ -739,9 +810,10 @@ fn longest(t Tree) int {
 fn test_elements_maps_literals_and_loops_of_unmodeled_values() ! {
 	program := generate_partial('elements.v', element_source, 64)!
 	for skipped in program.skipped {
-		assert skipped.function_name in ['lazy', 'compute'], skipped.str()
+		assert skipped.function_name == 'compute', skipped.str()
 	}
-	assert program.skipped.any(it.function_name == 'lazy')
+	// A literal whose defaults run code runs it as unseen code.
+	assert program.skipped.all(it.function_name != 'lazy')
 	config := opaque_reads_config() or { return }
 	assert program.obligations.filter(it.function_name == 'left_of').all(check(it, config)!.status == .proved)
 	assert statuses(program, 'moved_index', config)! == [Status.disproved]
@@ -1766,4 +1838,81 @@ fn chain(s &State) bool {
 	config := opaque_reads_config() or { return }
 	// An enum value read from memory can be outside its members.
 	assert statuses(program, 'kind_code', config)! == [Status.disproved]
+}
+
+const nested_array_source = 'fn total(elems [][]u8) i64 {
+	mut n := i64(0)
+	for e in elems {
+		assert e.len >= 0
+		n += e.len
+	}
+	return n
+}
+fn same(elems [][]u8) {
+	if elems.len < 2 {
+		return
+	}
+	assert elems[0].len == elems[1].len
+}
+fn moved(elems [][]u8, i int, j int) {
+	if i < 0 || j < 0 || i >= elems.len || j >= elems.len {
+		return
+	}
+	mut k := i
+	a := elems[k].len
+	k = j
+	assert elems[k].len == a
+}
+'
+
+// Elements of nested arrays keep their array type, so `e.len` is a fresh
+// length that never relates two elements.
+fn test_elements_of_nested_arrays_have_lengths() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('nested.v', nested_array_source, 64)!
+	for name in ['total', 'same', 'moved'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'same', config)!.any(it != .proved)
+	assert statuses(program, 'moved', config)!.any(it != .proved)
+}
+
+const alias_result_source = 'type Dur = i64
+fn (d Dur) half() i64 {
+	return i64(d) / 2
+}
+fn C.elapsed() Dur
+fn check() i64 {
+	h := C.elapsed().half()
+	assert h == 0
+	return h
+}
+'
+
+// An unknown result of an alias type, such as `time.Duration`, keeps the
+// alias, so its methods resolve.
+fn test_unknown_results_keep_their_alias() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('alias_result.c.v', alias_result_source, 64)!
+	assert !program.skipped.any(it.function_name == 'check')
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const range_receiver_source = 'type Small = int in 0..10
+fn (s Small) pick() int {
+	a := [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+	return a[int(s)]
+}
+fn C.get_big() Small
+fn check() int {
+	x := C.get_big()
+	return x.pick()
+}
+'
+
+// V checks a range-typed receiver when the method is entered, so an unknown
+// value of a range alias cannot call its methods as an abstract call.
+fn test_unknown_range_receivers_are_not_abstract() ! {
+	program := generate_partial('range_receiver.c.v', range_receiver_source, 64)!
+	assert program.skipped.any(it.function_name == 'check')
 }

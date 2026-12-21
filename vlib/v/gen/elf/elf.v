@@ -138,6 +138,17 @@ pub fn (mut e ElfObject) add_undefined(name string) int {
 	return idx
 }
 
+// rename_symbol gives the symbol `old_name` a new name, keeping its index so
+// relocations that reference it keep resolving to the same definition.
+pub fn (mut e ElfObject) rename_symbol(old_name string, new_name string) {
+	idx := e.symbol_by_name[old_name] or { return }
+	name_off := e.add_string(new_name)
+	e.symbol_by_name.delete(old_name)
+	e.symbol_by_name[new_name] = idx
+	e.symbols[idx].name = new_name
+	e.symbols[idx].name_idx = name_off
+}
+
 // add_text_reloc appends a relocation against the object's text section.
 pub fn (mut e ElfObject) add_text_reloc(offset u64, sym_idx int, type_ int, addend i64) {
 	// info = (sym_idx << 32) | type

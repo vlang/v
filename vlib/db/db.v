@@ -142,3 +142,9 @@ pub fn (mut database DB) set_max_idle_conns(n int) {
 pub fn (mut database DB) set_conn_max_lifetime(d time.Duration) {
 	database.pool.set_max_lifetime(d)
 }
+
+// set_conn_max_idle_time changes how long a connection may stay idle before it is
+// closed instead of reused; zero disables expiration.
+pub fn (mut database DB) set_conn_max_idle_time(d time.Duration) {
+	database.pool.set_max_idle_time(d)
+}

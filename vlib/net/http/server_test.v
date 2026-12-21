@@ -242,6 +242,7 @@ fn test_my_counting_handler_on_random_port() {
 	}
 	mut server := &http.Server{
 		worker_num:           1
+		pool_channel_slots:   1
 		show_startup_message: false
 		addr:                 ''
 		accept_timeout:       atimeout
@@ -283,10 +284,11 @@ fn test_host_header_sent_to_server() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
-		worker_num:     1
-		handler:        MyCustomHttpHostHandler{}
-		addr:           '127.0.0.1:0'
-		accept_timeout: atimeout
+		worker_num:         1
+		pool_channel_slots: 1
+		handler:            MyCustomHttpHostHandler{}
+		addr:               '127.0.0.1:0'
+		accept_timeout:     atimeout
 	}
 	t := start_test_server(mut server)!
 	defer {
@@ -353,6 +355,7 @@ fn test_server_normalizes_invalid_handler_response() {
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       atimeout
 		handler:              InvalidResponseHandler{}
 		addr:                 '127.0.0.1:0'
@@ -383,6 +386,7 @@ fn test_server_coerces_invalid_status_code_to_internal_server_error() {
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       atimeout
 		handler:              InvalidStatusCodeHandler{}
 		addr:                 '127.0.0.1:0'
@@ -514,6 +518,7 @@ fn test_server_keep_alive() {
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       atimeout
 		handler:              KeepAliveHandler{}
 		addr:                 '127.0.0.1:0'
@@ -569,6 +574,7 @@ fn test_server_keep_alive_many_requests() {
 	total_requests := 64
 	mut server := &http.Server{
 		worker_num:              1
+		pool_channel_slots:      1
 		accept_timeout:          atimeout
 		handler:                 KeepAliveHandler{}
 		addr:                    '127.0.0.1:0'
@@ -609,13 +615,14 @@ fn test_server_keep_alive_many_requests() {
 	}
 }
 
-const keep_alive_header_timeout = 100 * time.millisecond
+const keep_alive_header_timeout = 60 * time.millisecond
 
 fn test_server_max_keep_alive_requests() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
 		worker_num:              1
+		pool_channel_slots:      1
 		accept_timeout:          atimeout
 		read_header_timeout:     keep_alive_header_timeout
 		handler:                 DelayedRequestHeadDeadlineHandler{}
@@ -695,6 +702,7 @@ fn test_server_rejects_oversized_http1_body_before_handler() {
 		accept_timeout:              atimeout
 		read_timeout:                5 * time.second
 		worker_num:                  1
+		pool_channel_slots:          1
 		max_http1_request_body_size: 4
 		handler:                     RequestBodyEchoHandler{}
 		addr:                        '127.0.0.1:0'
@@ -767,6 +775,7 @@ fn test_server_bounds_http1_request_head_size_and_duration() {
 		read_timeout:         5 * time.second
 		read_header_timeout:  100 * time.millisecond
 		worker_num:           1
+		pool_channel_slots:   1
 		handler:              RequestHeadLimitHandler{}
 		addr:                 '127.0.0.1:0'
 		show_startup_message: false
