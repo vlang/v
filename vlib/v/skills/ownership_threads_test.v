@@ -92,10 +92,14 @@ fn main() {
 	println(items.len)
 }
 ')!
-	read_locked := os.exec([@VEXE, '-ownership', '-check', source])
+	locked_job := spawn os.exec([@VEXE, '-ownership', '-check', source])
+	locked_modes := ordinary_thread_modes(source)
+	read_locked := locked_job.wait()
 	assert read_locked.exit_code != 0
 	assert read_locked.output.count('rlock requires Sync: Exclusive') == 2, read_locked.output
-	check_ordinary_thread_modes(source)
+	for result in locked_modes {
+		assert result.exit_code == 0, result.output
+	}
 
 	os.write_file(source, 'import sync.arc
 @[send; sync]
@@ -144,26 +148,29 @@ struct Contradiction {}
 struct Invalid {}
 fn main() { println(Contradiction{}) println(Invalid{}) }
 ')!
+	local_source := os.join_path(root, 'local.v')
+	os.write_file(local_source, '@[no_send]
+struct Local {}
+fn use_local(x Local) { println(x) }
+fn main() { spawn use_local(Local{}) }
+')!
 	accepted_job := spawn os.exec([@VEXE, '-ownership', '-check', source])
-	attributes := os.exec([@VEXE, '-ownership', '-check', attributes_source])
+	attributes_job := spawn os.exec([@VEXE, '-ownership', '-check', attributes_source])
+	local_modes := ordinary_thread_modes(local_source)
 	accepted := accepted_job.wait()
+	attributes := attributes_job.wait()
 	assert accepted.exit_code == 0, accepted.output
 	assert attributes.exit_code != 0
 	assert attributes.output.contains('conflicting attributes `send` and `no_send`'), attributes.output
 	assert attributes.output.contains('attribute `sync` does not accept arguments'), attributes.output
 
-	os.write_file(source, '@[no_send]
-struct Local {}
-fn use_local(x Local) { println(x) }
-fn main() { spawn use_local(Local{}) }
-')!
-	check_ordinary_thread_modes(source)
+	for result in local_modes {
+		assert result.exit_code == 0, result.output
+	}
 }
 
-fn check_ordinary_thread_modes(source string) {
+fn ordinary_thread_modes(source string) []os.Result {
 	plain_job := spawn os.exec([@VEXE, '-check', source])
 	autofree := os.exec([@VEXE, '-autofree', '-check', source])
-	plain := plain_job.wait()
-	assert plain.exit_code == 0, plain.output
-	assert autofree.exit_code == 0, autofree.output
+	return [plain_job.wait(), autofree]
 }
