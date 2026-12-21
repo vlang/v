@@ -11772,7 +11772,8 @@ The checks are best effort: C libraries stay unchecked and a pointer read back
 from memory has lost its origin.
 
 Inline asm in the program's own code is rejected in this mode, because its
-operands bypass every check; `-d checked_unsafe_allow_asm` allows it.
+operands bypass every check; `-d checked_unsafe_allow_asm` allows it. The mode
+cannot be combined with `-prealloc`, whose arena owns memory in bulk.
 
 > [!NOTE]
 > This is work in progress.

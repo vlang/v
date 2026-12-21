@@ -12921,6 +12921,7 @@ pub fn run(args []string) {
 	mut no_parallel := false
 	mut parallel_cc := false
 	mut no_prealloc := false
+	mut explicit_prealloc := false
 	mut no_cache := false
 	mut tcc_dylib := false
 	mut force_cache_source := os.getenv('V3_CACHE_FORCE_SOURCE') == '1'
@@ -13712,6 +13713,7 @@ pub fn run(args []string) {
 		} else if args[i] == '-prealloc' {
 			// Same effect as `v -prealloc`: activate the `$if prealloc {` arena
 			// allocator branches in vlib/builtin (allocation.c.v, prealloc.c.v).
+			explicit_prealloc = true
 			if 'prealloc' !in user_defines {
 				user_defines << 'prealloc'
 			}
@@ -14322,6 +14324,14 @@ pub fn run(args []string) {
 	}
 	if no_prealloc {
 		user_defines = user_defines.filter(it != 'prealloc')
+	}
+	if 'checked_unsafe' in user_defines {
+		if explicit_prealloc {
+			// The arena owns memory in bulk, so the checked allocator cannot
+			// track individual blocks. The RFC rejects the combination.
+			eprintln('`-checked-unsafe` cannot be used with `-prealloc`')
+			exit(1)
+		}
 	}
 
 	mut bin_file := ''
@@ -18421,7 +18431,7 @@ pub fn run(args []string) {
 	}
 	mut newly_cached_module_count := 0
 	if prefs.checked_unsafe && 'checked_unsafe_allow_asm' !in prefs.user_defines {
-		if msg := checked_unsafe_asm_error(a) {
+		if msg := checked_unsafe_asm_error(a, pre_tc.diagnostic_files) {
 			eprintln(msg)
 			exit(1)
 		}
@@ -26195,9 +26205,13 @@ fn backend_node_location(a &flat.FlatAst, node flat.Node) string {
 // program's own code. -checked-unsafe cannot check asm operands, so the mode
 // rejects it instead of silently trusting it; imported modules keep using it,
 // like the C code they can call.
-fn checked_unsafe_asm_error(a &flat.FlatAst) ?string {
-	for idx, node in a.nodes {
-		if idx < a.user_code_start || node.kind != .asm_stmt {
+fn checked_unsafe_asm_error(a &flat.FlatAst, diagnostic_files map[string]bool) ?string {
+	for _, node in a.nodes {
+		if node.kind != .asm_stmt {
+			continue
+		}
+		file := a.source_files[node.pos.id] or { continue }
+		if diagnostic_files.len > 0 && file.name !in diagnostic_files {
 			continue
 		}
 		return '${backend_node_location(a, node)}error: inline assembly is not allowed with -checked-unsafe (use -d checked_unsafe_allow_asm to allow it)'
