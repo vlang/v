@@ -1,5 +1,6 @@
 module main
 
+import arrays.parallel
 import os
 
 // Exercise the partial-coverage and solver options documented in v-verify.
@@ -35,9 +36,12 @@ fn test_workflow_skill_optimization_and_manifest() {
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, "fn main() { \$if prod { \$compile_error('unexpected production mode') } }\n")!
-	for level in ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'] {
-		checked := os.exec([@VEXE, level, '-check', src])
-		assert checked.exit_code == 0, checked.output
+	levels := ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz']
+	results := parallel.amap(levels, fn [src] (level string) os.Result {
+		return os.exec([@VEXE, level, '-check', src])
+	}, workers: 3)
+	for i, result in results {
+		assert result.exit_code == 0, '${levels[i]}: ${result.output}'
 	}
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'sample' require_vprod: true }\n")!
 	checked := os.exec([@VEXE, '-check', src])
