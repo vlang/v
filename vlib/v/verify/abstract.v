@@ -592,6 +592,9 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		}
 		// An enum shorthand such as `.not_found` takes the parameter's enum.
 		enum_name := pair.enum_name
+		// An enum member of an enum the proof does not model is a constant
+		// the callee receives; it has no effects.
+		if argument.kind == .enum_val && enum_name !in g.enums { continue }
 		value := if enum_name in g.enums {
 			g.expecting_enum(argument_id, enum_name, mut state)!
 		} else {
@@ -746,8 +749,11 @@ fn (mut g Generator) builtin_abstract_value(node &flat.Node, name string, typ st
 	if typ.starts_with('?') || typ.starts_with('!') {
 		present := g.fresh_scalar('result of ${name} succeeded', .boolean)
 		return Value{
-			typ:     .opaque
-			present: present.term
+			typ:       .opaque
+			type_name: g.type_name_in(g.signatures[name].module_name, core)
+			pointer:   is_pointer_type(core)
+			pointee:   scalar_pointee(core)
+			present:   present.term
 		}
 	}
 	return Value{
@@ -772,6 +778,20 @@ fn (g &Generator) alias_method(alias string, method string) string {
 	return ''
 }
 
+// range_alias reports whether an alias, or an alias it names, has an integer
+// range such as `int in 0..10`.
+fn (g &Generator) range_alias(alias string) bool {
+	mut key := alias
+	for _ in 0 .. 8 {
+		node := g.alias_nodes[key] or { return false }
+		if g.a.node(node).integer_range() != '' { return true }
+		next := g.alias_key(g.a.node(node), g.aliases[key])
+		if next == '' { return false }
+		key = next
+	}
+	return true
+}
+
 // builtin_elements reports whether an array type such as `[]int` or `[4]u8`
 // has elements of a builtin scalar type, which has no user `str` method.
 fn builtin_elements(type_name string) bool {
@@ -791,10 +811,17 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 	if typ in ['', 'void'] { return Value{ typ: .void } }
 	if typ.starts_with('?') || typ.starts_with('!') {
 		mut payload := g.abstract_value_in(node, context, name, typ[1..], mut state)!
-		if payload.typ !in [.void, .boolean, .text, .array] && !payload.typ.is_integer()
+		if payload.typ !in [.void, .boolean, .text, .array, .opaque] && !payload.typ.is_integer()
 			&& !payload.typ.is_float() {
-			// Handlers join payloads with a conditional; keep other payloads opaque.
-			payload = Value{ typ: .opaque }
+			// Handlers join payloads with a conditional; keep other payloads
+			// opaque, of their declared type, so their methods resolve.
+			inner := typ[1..]
+			payload = Value{
+				typ:       .opaque
+				type_name: g.type_name_in(g.signatures[name].module_name, inner)
+				pointer:   is_pointer_type(inner)
+				pointee:   scalar_pointee(inner)
+			}
 		}
 		present := g.fresh_scalar('${label} succeeded', .boolean)
 		return Value{ ...payload, present: present.term }
@@ -835,7 +862,11 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 	}
 	scalar := g.scalar(context, typ) or { return opaque }
 	if scalar.is_integer() || scalar == .boolean || scalar.is_float() {
-		return g.fresh_scalar(label, scalar)
+		// An alias such as `time.Duration` keeps its name for its methods.
+		return Value{
+			...g.fresh_scalar(label, scalar)
+			alias_name: g.alias_key(context, typ)
+		}
 	}
 	return opaque
 }
@@ -867,6 +898,17 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 		&& '${receiver.type_name}.${method}' in g.signatures {
 		return '${receiver.type_name}.${method}'
 	}
+	// A local array such as `mut buf := []u8{}` has no declared type name; a
+	// method of `[]u8` or `[]rune` is found by its element type.
+	if receiver.typ == .array && receiver.fixed_length < 0 && receiver.alias_name == '' {
+		mut elements := [receiver.element_type.name()]
+		if receiver.element_type == .unsigned { elements << 'rune' }
+		for element in elements {
+			if receiver.element_type != .opaque && '[]${element}.${method}' in g.signatures {
+				return '[]${element}.${method}'
+			}
+		}
+	}
 	type_name := match receiver.typ {
 		.text { 'string' }
 		.array { 'array' }
@@ -885,7 +927,11 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 			}
 		}
 		else {
-			if receiver.typ.is_integer() || receiver.typ.is_float() || receiver.typ == .boolean {
+			if receiver.typ == .unsigned && '${receiver.typ.name()}.${method}' !in g.signatures
+				&& 'rune.${method}' in g.signatures {
+				// A `rune` is a `u32`; V only accepts the call on a rune.
+				'rune'
+			} else if receiver.typ.is_integer() || receiver.typ.is_float() || receiver.typ == .boolean {
 				receiver.typ.name()
 			} else {
 				''
@@ -936,6 +982,11 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 			'(= ${masked} ${flag.term})'
 		}, .boolean)
 	}
+	if method in ['filter', 'any', 'all', 'count', 'map'] && node.children_count == 2
+		&& value.alias_name == '' && (value.typ == .array
+		|| (value.typ == .opaque && container_kind(value.type_name) == 'array')) {
+		return g.element_predicate_call(node, value, method, mut state)
+	}
 	target := g.abstract_method_target(value, method)
 	if method == 'str' && node.children_count == 1 && value.typ == .array
 		&& value.alias_name == '' && builtin_elements(value.type_name) {
@@ -949,6 +1000,11 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	if target == '' || !g.can_abstract(target) {
 		return g.failure(callee, 'unsupported method receiver')
+	}
+	// V checks a range-typed receiver, as `type Small = int in 0..10`, when
+	// the method is entered; an abstract call would not.
+	if value.alias_name != '' && g.range_alias(value.alias_name) {
+		return g.failure(callee, 'methods of range-typed aliases are unsupported here')
 	}
 	mut argument_ids := [receiver_id]
 	argument_ids << g.a.children_of(node)[1..]
@@ -978,6 +1034,89 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		parameters:  signature.parameters[1..]
 		result_from: signature.result_from - 1
 	}, argument_ids[1..], mut state)
+}
+
+// element_predicate_call translates `a.filter(e)`, `a.any(e)`, `a.all(e)`,
+// `a.count(e)` and `a.map(e)` for an expression `e` over `it`. The expression
+// is checked once for an arbitrary element of the array's type, which covers
+// every element, and its effects apply. The result is unknown: a Boolean, a
+// count, or a new array.
+fn (mut g Generator) element_predicate_call(node &flat.Node, array Value, method string, mut state State) !Value {
+	body_id := g.a.child(node, 1)
+	body := g.a.node(body_id)
+	// V runs the body once per element, so a body that assigns to a local
+	// is not one expression evaluated once.
+	if g.assigns_locals(body_id) {
+		return g.failure(node, 'a predicate over `it` that assigns is unsupported')
+	}
+	// A function name, as `a.map(encode)`, or a closure is not an `it` body.
+	if body.kind in [.fn_literal, .lambda_expr] || (body.kind == .ident && body.children_count == 0
+		&& (body.value in g.functions || body.value in g.signatures || body.value in state.bindings)) {
+		return g.failure(node, 'unsupported method receiver')
+	}
+	element_name := if array.typ == .array && array.element_type != .opaque {
+		''
+	} else {
+		element_type_name(array.type_name)
+	}
+	element := if array.typ == .array && array.element_type != .opaque {
+		g.fresh_scalar('it', array.element_type)
+	} else if element_name == 'string' {
+		g.fresh_text('it')
+	} else if element_name in builtin_type_names && element_name != 'rune' {
+		g.fresh_scalar('it', g.scalar(node, element_name)!)
+	} else {
+		Value{
+			typ:       .opaque
+			type_name: element_name
+			pointer:   is_pointer_type(element_name)
+		}
+	}
+	saved := state.bindings['it'] or { Binding{} }
+	had_it := 'it' in state.bindings
+	state.bindings['it'] = Binding{
+		value: element
+	}
+	result := g.expression(body_id, mut state) or {
+		if had_it { state.bindings['it'] = saved } else { state.bindings.delete('it') }
+		return err
+	}
+	if had_it { state.bindings['it'] = saved } else { state.bindings.delete('it') }
+	if method != 'map' && result.typ != .boolean {
+		return g.failure(node, 'expected a Boolean condition over `it`')
+	}
+	return match method {
+		'any', 'all' {
+			g.fresh_scalar(g.source_text(node), .boolean)
+		}
+		'count' {
+			g.fresh_scalar(g.source_text(node), .integer)
+		}
+		'filter' {
+			Value{
+				typ:       .opaque
+				type_name: array.type_name
+			}
+		}
+		else {
+			Value{
+				typ: .opaque
+			}
+		}
+	}
+}
+
+fn (g &Generator) assigns_locals(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.assign, .decl_assign, .selector_assign, .index_assign]
+		|| (node.kind == .postfix && node.op in [.inc, .dec]) {
+		return true
+	}
+	for child in g.a.children_of(node) {
+		if g.assigns_locals(child) { return true }
+	}
+	return false
 }
 
 // forwarded_opaque returns the value of a plain local or parameter of an
@@ -1063,9 +1202,25 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 		return g.failure(node, 'struct operator `${symbol}` cannot be abstracted')
 	}
 	result := g.abstract_value(node, name, signature.result, mut state)!
+	// An overload with `&` receivers gets the addresses of its operands.
+	if signature.parameters.any(it.typ.starts_with('&')) {
+		g.escape_operand_roots(node, state)
+	}
 	// The overload is user code, like any abstract call.
 	g.unseen_effect(node, g.carries_pointers(left), mut state)!
 	return result
+}
+
+// escape_operand_roots marks the locals that the operands of a binary
+// expression live in as escaped, as when an operator overload receives their
+// addresses.
+fn (mut g Generator) escape_operand_roots(node &flat.Node, state State) {
+	for operand in g.a.children_of(node) {
+		root := g.address_root(operand) or { continue }
+		binding := state.bindings[root] or { continue }
+		target := if binding.value.typ == .reference { binding.value.target } else { root }
+		g.escaped[target] = true
+	}
 }
 
 // escaped_header reports whether the address of a whole array local, which
@@ -1151,6 +1306,27 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 		target := state.bindings[exposed].value
 		if target.typ in [.array, .text] && target.fixed_length < 0 {
 			keep[exposed] = !g.escaped_header(exposed)
+		}
+	}
+	// A string field of a struct local has bytes that unseen code can write
+	// like those of a string local; its length stays.
+	if !g.unseen_builtin {
+		for binding_name, binding in state.bindings {
+			if binding_name in changed || binding.value.typ != .record { continue }
+			leaves := g.record_leaves(binding.value.record_name, '', 0).filter(it.field.typ == .text)
+			if leaves.len == 0 { continue }
+			g.check_local_effect(node)!
+			mut fields := binding.value.fields.clone()
+			for leaf in leaves {
+				fields[leaf.key] = g.fresh_array(.unsigned8)
+			}
+			state.bindings[binding_name] = Binding{
+				...binding
+				value: Value{
+					...binding.value
+					fields: fields
+				}
+			}
 		}
 	}
 	mut done := map[string]bool{}

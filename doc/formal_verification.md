@@ -517,12 +517,19 @@ entries and writes combined, counting both sides of a branch and unrolled iterat
 Aliases, deletion, map parameters, whole-map assignments and updates to outer maps in
 invariant loops are unsupported.
 
-Functions returning `?T` or `!T` can return an integer or Boolean payload. They can also
-return `none` or `error('message')`, respectively. Handle a direct call with an `if` binding,
-an `or` block containing one fallback expression or return, or a matching `?` or `!` inside
-another fallible function. Only the failure path evaluates the fallback. Propagation checks
-deferred assertions on the failure exit. The verifier skips error inspection, fallible
-parameters and contracts on fallible functions.
+Functions returning `?T` or `!T` can return an integer or Boolean payload. They can also return
+`none` or `error('message')`, respectively. Handle a direct call with an `if` binding, an `or`
+block containing one fallback expression or return, or a matching `?` or `!` inside another
+fallible function. Only the failure path evaluates the fallback. Propagation checks deferred
+assertions on the failure exit. In a handler or `else` branch, `err` is the callee's `IError`,
+an opaque value: `return err` in a `!T` function fails, `err.msg()` is an abstract call and
+`'${err}'` runs its `str` method like an abstract call. `f() != none` of an option call is its
+success. The verifier skips fallible parameters and contracts on fallible functions.
+
+`a.filter(e)`, `a.any(e)`, `a.all(e)`, `a.count(e)` and `a.map(e)` with an expression over
+`it` check the expression once for an arbitrary element of the array's type, which covers every
+element; the result is a fresh Boolean, count or opaque array. A body that assigns to a local
+is skipped, since V runs it once per element.
 
 ## Check an emitted C function
 
@@ -631,33 +638,35 @@ return it. Literals leave opaque fields at their defaults.
 
 A few reads of an opaque value give a fresh value of the declared type: `.len` of an array, map
 or string, a comparison with `nil` or `0`, an integer cast such as `u64(p)`, a comparison of
-two opaque values, `x is T` (after which methods of `x` are skipped, since V smart-casts it),
-`p[i]` of a pointer to a builtin scalar such as `s.str[i]` or of a `&u8` parameter, `key in m`
-for a map or array, and an integer, Boolean or float field of its struct type, as in
-`list.count` for a generic `List[T]`. An opaque dynamic array, such as a field `buf []u8`,
-reads as an array, so `b.buf[i]` is checked against `b.buf.len`; elements of other types are
-opaque and keep their type, as in `t.nodes[i].left`. `m[key]` and `m[key] or { ... }` of an
-opaque map give a fresh value, a literal of an opaque struct such as `Box[int]{ v: x }` is
-opaque unless a default can run code, and `for x in s.items` loops over an opaque array while
-the body writes nothing. Reads of one path without an index agree until the next call or write
-that can change memory, such as an element or field assignment, an append or an interpolation
-of a struct, whose `str` method can run any code; each loop iteration starts over. Operator
-overloads, `in` on opaque arrays or maps of struct elements, reads of missing struct values and
-`str` methods run like abstract calls, and so does a comparison of opaque values that are not
-both pointers. `p + i` and `p - i` of an opaque pointer are opaque pointers again; a write
-through them reaches only memory that already escaped. A struct literal whose omitted fields
-have defaults that run code, also inside nested, embedded or generic field types, runs that code
-like an abstract call before and after its explicit initializers; `[]T{len: n}` with such
-defaults is skipped.
-Union fields and promoted fields of embedded structs stay unread; an enum field is a fresh
-value of its backing type, which can lie outside the members, and an opaque field of an opaque
-value is opaque. Methods of opaque values and struct fields, such as `b.timer.stop()` or
-`m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh field values. So are
-methods of interface values and of enums. `has` and `all` of a `@[flag]` enum are exact, and an
-element of `[]string`, such as a part of `s.split(',')`, and a string field of an opaque struct
-value, as in `attr.name`, are strings of unknown bytes. Methods of an array declared with an
-alias, such as `b.write_u8(x)` on a `strings.Builder`, are the alias's methods, and `a.str()`
-of an array of builtin scalars is a string of unknown bytes that runs no V code.
+two opaque values, `f() != none` for an option call, `x is T` (after which methods of `x` are
+skipped, since V smart-casts it), `p[i]` of a pointer to a builtin scalar such as `s.str[i]` or
+of a `&u8` parameter, `key in m` for a map or array, and an integer, Boolean or float field of
+its struct type, as in `list.count` for a generic `List[T]`. An opaque dynamic array, such as a
+field `buf []u8`, reads as an array, so `b.buf[i]` is checked against `b.buf.len`; elements of
+other types are opaque and keep their type, as in `t.nodes[i].left`. An element of a nested
+array such as `[][]u8` is an opaque array whose `len` is unknown on every read. `m[key]` and
+`m[key] or { ... }` of an opaque map give a fresh value, a literal of an opaque struct such as
+`Box[int]{ v: x }` is opaque unless a default can run code, and `for x in s.items` loops over an
+opaque array. When the body can write memory, every iteration reads a new length and element,
+as V reads the field again. Reads of one path without an index agree until the next call or
+write that can change memory, such as an element or field assignment, an append or an
+interpolation of a struct, whose `str` method can run any code; each loop iteration starts
+over. Operator overloads, `in` on opaque arrays or maps of struct elements, reads of missing
+struct values and `str` methods run like abstract calls, and so does a comparison of opaque
+values that are not both pointers. `p + i` and `p - i` of an opaque pointer are opaque pointers
+again; a write through them reaches only memory that already escaped. A struct literal whose
+omitted fields have defaults that run code, also inside nested, embedded or generic field
+types, runs that code like an abstract call before and after its explicit initializers;
+`[]T{len: n}` with such defaults is skipped. Union fields and promoted fields of embedded
+structs stay unread; an enum field is a fresh value of its backing type, which can lie outside
+the members, and an opaque field of an opaque value is opaque. Methods of opaque values and
+struct fields, such as `b.timer.stop()` or `m.keys.clear()`, are abstract calls; a `mut`
+receiver field gets fresh field values. So are methods of interface values and of enums. `has`
+and `all` of a `@[flag]` enum are exact, and an element of `[]string`, such as a part of
+`s.split(',')`, and a string field of an opaque struct value, as in `attr.name`, are strings of
+unknown bytes. Methods of an array declared with an alias, such as `b.write_u8(x)` on a
+`strings.Builder`, are the alias's methods, and `a.str()` of an array of builtin scalars is a
+string of unknown bytes that runs no V code.
 
 A value can also become opaque: a cast to a pointer or another unmodeled type, such as
 `voidptr(&x)`, an initializer of an opaque field and `items << value` on an opaque array.
@@ -721,6 +730,16 @@ or range-typed parameters that names, omits or adds variadic arguments is an abs
 A struct value passed to a `&T` parameter or receiver, as in `c.add()` for
 `fn (c &Counter) add()`, passes its address like `&c`; such a call to a checked function is an
 abstract call too.
+
+The result of an abstract call is a fresh value of its declared type, also the payload of an
+option or result, so `c := acquire()!` keeps `c`'s type for its methods. `return c.exec(q)`
+in a fallible function forwards the failure of a method that only the receiver's type resolves.
+A scalar alias such as `time.Duration` keeps its name, so `sw.elapsed().microseconds()` calls
+the alias's method. A method of a range-typed alias, as `type Small = int in 0..10`, is not
+called on such a value: V checks the receiver's range when the method is entered.
+A `rune` is a `u32` in the model, and its methods, such as `c.to_upper()`, are abstract calls.
+A method of `[]u8` or `[]rune`, such as `buf.bytestr()`, is found for a local array by its
+element type.
 
 An abstract call does not see the callee, so it assumes the callee writes all memory it can
 reach, whatever V's mutability says: V lets a callee store an immutable array in a `mut`
@@ -838,8 +857,21 @@ unambiguous signed 32-bit magnitudes that fit the subject type; ASCII rune liter
 and in expressions. Comma-separated literals are supported. The subject is
 evaluated once and only the chosen arm's effects and obligations are reachable. A match value
 must have `int` or `bool` results of the same type in every arm. The verifier rejects
-nonliteral patterns, aggregate and sum-type patterns, and matches with
-more than 64 arms. Unsupported syntax in any arm still skips the function.
+nonliteral patterns, aggregate patterns, and matches with more than 64 arms. Unsupported
+syntax in any arm still skips the function.
+
+A `match` over a string compares it with string literal patterns, as `==` does, and needs a
+final `else` arm.
+
+A variadic parameter `...T` is an array `[]T` of unknown length and contents in the callee.
+A call to a variadic function is an abstract call: its result is unknown and it may change
+anything the arguments reach.
+
+A `match` over an immutable local of an unmodeled type, such as a sum type, can run any arm;
+V checks that the arms cover every variant. In an arm of one type, the local is that variant,
+as V smart-casts it: a builtin scalar or string of unknown value, or an unmodeled value of the
+variant type, whose fields and methods are its own. Such an arm cannot `break` or `continue`.
+`unsafe { p }` of an unmodeled local is that value.
 
 ### Bounded range loops
 

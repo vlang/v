@@ -7413,6 +7413,59 @@ fn main() {
 	assert run.output.trim_space().split_into_lines() == ['3', '9'], run.output
 }
 
+fn test_autofree_frees_a_clone_projection_temporary() {
+	v_bin := ownership_compiler
+	name := 'autofree_clone_projection_temporary'
+	result := run_autofree_check(v_bin, name, '
+fn dup(key []u8) []u8 {
+	return key.clone()
+}
+
+fn dup_len(k []u8) int {
+	return dup(k).len
+}
+
+fn main() {
+	k := []u8{len: 3}
+	println(dup_len(k))
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	// dup returns a clone, not the parameter, so the array read by .len is freed.
+	body := generated_fn_body(generated, 'main__dup_len(Array k) {')
+	assert body.contains('array__free'), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '3', run.output
+}
+
+fn test_autofree_frees_a_builtin_string_projection_temporary() {
+	v_bin := ownership_compiler
+	name := 'autofree_string_projection_temporary'
+	result := run_autofree_check(v_bin, name, '
+fn lower_len(s string) int {
+	return s.to_lower().len
+}
+
+fn main() {
+	println(lower_len("AB".repeat(2)))
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	// to_lower always allocates, so the string read by .len is freed.
+	body := generated_fn_body(generated, 'main__lower_len(string s) {')
+	assert body.contains('string__free'), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '4', run.output
+}
+
 // Read-only standard library helpers inspect their arguments instead of taking
 // ownership of them. Every case reuses the value after the call.
 fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {

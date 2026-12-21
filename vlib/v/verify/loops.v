@@ -158,6 +158,14 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			return
 		}
 	}
+	// V reads a field such as `s.items` again on every iteration, so a body
+	// that can write sees a new snapshot of its length and elements each time.
+	if owner.kind == .selector {
+		if _ := g.snapshot(owner_id, state) {
+			g.snapshot_iterations(node, key, value_id, owner_id, body, mut state)!
+			return
+		}
+	}
 	// An array literal or a call result is evaluated once. A literal is a new
 	// array; a call result can share a buffer, so the body must not write.
 	if owner.kind == .array_literal || (owner.kind == .call && !body.any(g.may_write(it))) {
@@ -380,6 +388,62 @@ fn (mut g Generator) dynamic_iterations(node &flat.Node, key string, body []flat
 	}
 	high := g.expression(high_id, mut state)!
 	next_guard := g.define('(bvslt ${index} ${high.term})', .boolean).term
+	finished := negate(g.path_and(active, next_guard))
+	g.obligation(node, 'symbolic loop expansion is sufficient: ${g.source_text(node)}', finished, state.path)
+	state.path = g.path_and(state.path, finished)
+	for exited in breaks {
+		g.join_range_exit(node, exited, mut state)!
+	}
+}
+
+// snapshot_iterations expands `for x in s.items` over an unmodeled array
+// field whose loop body can write memory. Like V, every iteration reads the
+// field's length and the current element again.
+fn (mut g Generator) snapshot_iterations(node &flat.Node, key string, value_id flat.NodeId, owner_id flat.NodeId, body []flat.NodeId, mut state State) ! {
+	mut index_name := ''
+	mut element_name := key
+	if value_id != flat.empty_node {
+		index_name = key
+		element_name = g.loop_binding(value_id, state)!
+		if index_name == element_name && index_name != '_' {
+			return g.failure(node, 'array iteration bindings must be distinct')
+		}
+	}
+	owner := g.a.node(owner_id)
+	steps := g.range_steps_left
+	if steps == 0 {
+		return g.failure(node, 'symbolic range loop expansion budget exceeded')
+	}
+	g.range_steps_left = 0
+	mut index := '(_ bv0 ${g.word_bits})'
+	mut active := 'true'
+	mut breaks := []State{}
+	for _ in 0 .. steps {
+		// A new epoch makes every read of the field a new snapshot.
+		g.memory_epoch++
+		current := g.snapshot(owner_id, state) or {
+			return g.failure(owner, 'array iteration requires an immutable array binding')
+		}
+		guard := g.define('(bvslt ${index} ${current.length})', .boolean).term
+		active = g.path_and(active, guard)
+		mut iteration := State{
+			bindings: state.bindings.clone()
+			path:     g.path_and(state.path, active)
+		}
+		skipped := State{
+			bindings: state.bindings.clone()
+			path:     g.path_and(state.path, negate(active))
+		}
+		breaks << g.range_iteration(node, index_name, element_name, current, body, index, mut
+			iteration)!
+		g.merge_states(node, active, iteration, skipped, mut state)!
+		index = g.define('(bvadd ${index} (_ bv1 ${g.word_bits}))', .integer).term
+	}
+	g.memory_epoch++
+	last := g.snapshot(owner_id, state) or {
+		return g.failure(owner, 'array iteration requires an immutable array binding')
+	}
+	next_guard := g.define('(bvslt ${index} ${last.length})', .boolean).term
 	finished := negate(g.path_and(active, next_guard))
 	g.obligation(node, 'symbolic loop expansion is sufficient: ${g.source_text(node)}', finished, state.path)
 	state.path = g.path_and(state.path, finished)

@@ -216,6 +216,9 @@ mut:
 	uses_arrays      bool
 	constants        map[string]flat.NodeId
 	constant_scopes  map[string]map[string]flat.NodeId
+	// Names imported as `import m { Foo }`, per importing module: the module
+	// they come from, or '' when two imports give the same name.
+	selective_imports map[string]map[string]string
 	// Constants of every module, for `mod.NAME` of an imported module.
 	module_constants map[string]map[string]flat.NodeId
 	// `__global` declarations by module and name.
@@ -914,8 +917,15 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 		path:     g.path_and(state.path, negate(condition.term))
 	}
 	if node.children_count == 3 {
-		if name != '' { g.reject_error_access(g.a.child(node, 2))! }
+		outer_err := no.bindings['err'] or { Binding{} }
+		had_err := 'err' in no.bindings
+		if name != '' {
+			no.bindings['err'] = Binding{
+				value: error_value()
+			}
+		}
 		g.statement(g.a.child(node, 2), mut no)!
+		if name != '' { restore_err(mut no, had_err, outer_err) }
 	}
 	g.merge_states(node, condition.term, yes, no, mut state)!
 }

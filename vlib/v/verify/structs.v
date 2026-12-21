@@ -297,7 +297,13 @@ fn (g &Generator) type_key_at(node &flat.Node, name string) string {
 		}
 		return name
 	}
-	return qualified_function(g.modules[file], name)
+	module_name := g.modules[file]
+	// `import m { Foo }` names `m.Foo`; see `selective_type_names`.
+	if module_name in g.selective_imports && name in g.selective_imports[module_name] {
+		resolved := g.selective_type_names(module_name, name)
+		return if resolved == unresolved_type { unresolved_type } else { resolved }
+	}
+	return qualified_function(module_name, name)
 }
 
 fn (mut g Generator) fresh_scalar(name string, typ Scalar) Value {

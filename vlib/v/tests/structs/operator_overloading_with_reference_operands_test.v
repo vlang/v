@@ -98,3 +98,17 @@ fn test_plus_operator_with_reference_operands() {
 	c := a + b
 	assert c.value == 5
 }
+
+struct Distance {
+	value int
+}
+
+fn (a &Distance) - (b &Distance) Distance {
+	return Distance{a.value - b.value}
+}
+
+fn test_reference_subtraction_uses_the_overloaded_operator() {
+	a := &Distance{9}
+	b := &Distance{4}
+	assert (a - b).value == 5
+}
