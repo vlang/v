@@ -645,8 +645,9 @@ its struct type, as in `list.count` for a generic `List[T]`. An opaque dynamic a
 field `buf []u8`, reads as an array, so `b.buf[i]` is checked against `b.buf.len`; elements of
 other types are opaque and keep their type, as in `t.nodes[i].left`. `m[key]` and `m[key] or {
 ... }` of an opaque map give a fresh value, a literal of an opaque struct such as `Box[int]{ v:
-x }` is opaque unless a default can run code, and `for x in s.items` loops over an opaque array
-while the body writes nothing. Reads of one path without an index agree until the next call or
+x }` is opaque unless a default can run code, and `for x in s.items` loops over an opaque array.
+When the body can write memory, every iteration reads a new length and element, as V reads the
+field again. Reads of one path without an index agree until the next call or
 write that can change memory, such as an element or field assignment, an append or an
 interpolation of a struct, whose `str` method can run any code; each loop iteration starts
 over. Operator overloads, `in` on opaque arrays or maps of struct elements, reads of missing

@@ -649,6 +649,77 @@ fn check(bs []B) {
 	}
 }
 '
+	'loop over a field that the body grows':   'struct S {
+mut:
+	items []int
+}
+fn grow(mut s S) {
+	s.items << 9
+}
+fn check(mut s S) {
+	if s.items.len != 1 {
+		return
+	}
+	mut n := 0
+	for _ in s.items {
+		grow(mut s)
+		n++
+		if n > 2 {
+			break
+		}
+	}
+	assert n < 2
+}
+'
+	'loop over a field whose element changes': 'struct S {
+mut:
+	items []int
+}
+fn set(mut s S) {
+	s.items[1] = 7
+}
+fn check(mut s S) {
+	if s.items.len != 2 || s.items[1] != 2 {
+		return
+	}
+	for i, x in s.items {
+		if i == 0 {
+			set(mut s)
+		} else {
+			assert x == 2
+		}
+	}
+}
+'
+	'length of a field after a writing loop':  'struct S {
+mut:
+	items []int
+}
+fn grow(mut s S) {
+	s.items << 9
+}
+fn check(mut s S) {
+	n := s.items.len
+	for _ in s.items {
+		grow(mut s)
+		break
+	}
+	assert s.items.len == n
+}
+'
+}
+
+// Loops over fields whose bodies write are checked, not skipped.
+fn test_loops_over_fields_that_the_body_writes() ! {
+	config := opaque_reads_config() or { return }
+	for label in ['loop over a field that the body grows', 'loop over a field whose element changes',
+		'length of a field after a writing loop'] {
+		program := generate_partial('field_loop.c.v', snapshot_audit_cases[label], 64)!
+		assert !program.skipped.any(it.function_name == 'check'), label
+		results := statuses(program, 'check', config)!
+		assert results.len > 0, label
+		assert !results.all(it == .proved), label
+	}
 }
 
 fn test_snapshots_never_outlive_a_write() ! {
