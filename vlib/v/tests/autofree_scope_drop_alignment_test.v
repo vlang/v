@@ -189,6 +189,35 @@ fn main() {
 }
 "
 
+// The inline stringification of a map whose values have a `str()` method builds
+// its loop after checking. That loop must not consume a scope-drop slot the
+// checker never recorded, or the drops of the later blocks shift into it.
+const inline_map_str_scope_drop_source = r"struct Val {
+	n int
+}
+fn (v Val) str() string {
+	return 'v${v.n}'
+}
+fn f(verbose bool, n int) {
+	m := {
+		'a': Val{n}
+	}
+	if verbose {
+		println('m: ${m}')
+	}
+	if n > 0 {
+		s := 'x'.repeat(n)
+		println(s.len)
+	}
+	t := 'y'.repeat(n)
+	println(t.len)
+}
+fn main() {
+	f(false, 2)
+	f(true, 3)
+}
+"
+
 fn run_autofree_source(name string, source string) ! {
 	run_autofree_source_output(name, source)!
 }
@@ -256,6 +285,10 @@ fn test_decided_if_keeps_later_scope_drops() {
 	drop := body.index('string__free(&(s))') or { panic('the drop of `s` is missing') }
 	tail := body.index('string t = string__repeat') or { panic('the tail is missing') }
 	assert block < drop && drop < tail, 'the drop of `s` left its block'
+}
+
+fn test_inline_map_str_keeps_later_scope_drops() {
+	run_autofree_source('inline_map_str', inline_map_str_scope_drop_source)!
 }
 
 // A local initialized from a call whose return summary proves a fresh string
