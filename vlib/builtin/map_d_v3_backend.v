@@ -951,7 +951,6 @@ fn (mut m VMapData) reserve_metas(old_meta_bytes u32, meta_bytes u32) {
 			m.metas = &u32(x)
 			vmemset(m.metas, 0, int(meta_bytes))
 		}
-		m.metas = &u32(fresh)
 	}
 	for i := 0; i < m.key_values.len; i++ {
 		if !m.key_values.has_index(i) {
