@@ -797,9 +797,12 @@ const default_tool_input_schema = '{"type":"object","additionalProperties":false
 @[heap]
 pub struct Server {
 mut:
-	server_info           Implementation
-	protocol_version      string
-	supported_versions    []string
+	server_info        Implementation
+	protocol_version   string
+	supported_versions []string
+	// legacy_version is the pre-2026-07-28 revision `initialize` falls back to,
+	// empty on a modern-only server, which has no handshake at all.
+	legacy_version        string
 	cache_ttl_ms          int
 	cache_scope           string
 	capabilities_override string
@@ -842,6 +845,7 @@ pub fn new_server(config ServerConfig) Server {
 		server_info:                normalize_server_info(config)
 		protocol_version:           preferred_version
 		supported_versions:         supported_versions
+		legacy_version:             fallback_legacy_version(preferred_version, supported_versions)
 		cache_ttl_ms:               config.cache_ttl_ms
 		cache_scope:                config.cache_scope
 		capabilities_override:      config.capabilities.trim_space()
@@ -1939,6 +1943,13 @@ fn (mut s Server) resolve_scope(envelope MessageEnvelope, session_id string, tra
 	// `NotificationMetaObject`, which has none of its required keys.
 	is_request := envelope.method.len != 0 && !is_notification_id(envelope.id)
 	if requested == '' {
+		if is_request && s.is_modern_only() {
+			// Without a legacy revision there is no session to fall back to:
+			// the request is a malformed 2026-07-28 one, never an
+			// uninitialized legacy one, and `initialize` is no exception.
+			scope.rejected = s.modern_only_error(check_request_meta(meta) or { invalid_params })
+			return scope
+		}
 		scope.session = s.session_for_request(session_id, transport)
 		if scope.session == none && meta.reserved && is_request && transport == .stdio
 			&& envelope.method != 'initialize' {
@@ -2267,6 +2278,14 @@ fn (mut s Server) handle_initialize(req Request, session_id string, transport Se
 			request_id:     req.id
 		}
 	}
+	if s.is_modern_only() {
+		// Reached only through a `_meta` naming a modern revision other than
+		// 2026-07-28: no modern revision has a handshake.
+		return ProtocolError{
+			response_error: method_not_found
+			request_id:     req.id
+		}
+	}
 	mut session := s.ensure_session_for_initialize(session_id, transport)
 	if session.initialize_complete {
 		return ProtocolError{
@@ -2274,10 +2293,10 @@ fn (mut s Server) handle_initialize(req Request, session_id string, transport Se
 			request_id:     req.id
 		}
 	}
-	// Per MCP lifecycle: server replies with the protocol version it supports;
-	// the client decides whether to proceed or disconnect on a mismatch. The
-	// session itself runs on the version the client asked for when the server
-	// supports it, and on the server preference otherwise.
+	// Per MCP lifecycle: the server echoes the requested version when it
+	// supports it, and offers another one otherwise; the client decides
+	// whether to proceed or disconnect on a mismatch. The session runs on the
+	// version the server answered with.
 	session.protocol_version = s.negotiated_protocol_version(params.protocol_version)
 	session.client_info = normalize_client_info(params.client_info)
 	session.client_capabilities = normalize_capabilities(params.capabilities)
@@ -2285,7 +2304,7 @@ fn (mut s Server) handle_initialize(req Request, session_id string, transport Se
 	session.initialized = false
 	s.store_session(session)
 	result := InitializeResult{
-		protocol_version: s.protocol_version
+		protocol_version: session.protocol_version
 		capabilities:     s.capabilities_json(session.protocol_version)
 		server_info:      s.server_info
 		instructions:     s.instructions
@@ -2688,7 +2707,8 @@ fn (mut s Server) handle_prompts_get(req Request, ctx Context) !HandledRequest {
 }
 
 fn (mut s Server) handle_notification(notification Notification, scope RequestScope) ! {
-	if scope.is_2026() && notification.method in stateless_removed_methods {
+	if (scope.is_2026() || s.is_modern_only())
+		&& notification.method in stateless_removed_methods {
 		// 2026-07-28 dropped the handshake, so there is nothing to confirm.
 		return ProtocolError{
 			response_error: method_not_found
@@ -3339,15 +3359,56 @@ fn (mut s Server) terminate_listen_subscriptions() []string {
 	}
 }
 
-// negotiated_protocol_version picks the revision a session runs on: the version
-// the client asked for when the server supports it, the server preference
-// otherwise.
+// negotiated_protocol_version picks the revision an `initialize` handshake
+// settles on: the legacy version the client asked for when the server supports
+// it, the server's fallback legacy version otherwise. 2026-07-28 and later have
+// no handshake, so `initialize` never negotiates them.
 fn (s &Server) negotiated_protocol_version(requested string) string {
 	trimmed := requested.trim_space()
-	if trimmed != '' && trimmed in s.supported_versions {
+	if is_legacy_version(trimmed) && trimmed in s.supported_versions {
 		return trimmed
 	}
-	return s.protocol_version
+	return s.legacy_version
+}
+
+// is_legacy_version reports whether `version` predates 2026-07-28, the first
+// revision without the `initialize` handshake. Revisions are ISO dates, so
+// they compare as strings.
+fn is_legacy_version(version string) bool {
+	return version != '' && version < protocol_version_2026_07_28
+}
+
+// fallback_legacy_version is the legacy revision `initialize` falls back to:
+// the preferred one when it is legacy, the latest supported legacy one
+// otherwise, and none on a modern-only server.
+fn fallback_legacy_version(preferred string, supported []string) string {
+	if is_legacy_version(preferred) {
+		return preferred
+	}
+	mut latest := ''
+	for version in supported {
+		if is_legacy_version(version) && version > latest {
+			latest = version
+		}
+	}
+	return latest
+}
+
+// is_modern_only reports whether the server speaks no revision older than
+// 2026-07-28, and so neither runs the handshake nor keeps sessions.
+fn (s &Server) is_modern_only() bool {
+	return s.legacy_version == ''
+}
+
+// modern_only_error appends the supported revisions to `err`, as a
+// modern-only server should when it turns down a request that names no
+// protocol version: a legacy client has no other way to learn them.
+fn (s &Server) modern_only_error(err ResponseError) ResponseError {
+	return ResponseError{
+		code:    err.code
+		message: '${err.message} This server supports only protocol versions ${s.supported_versions.join(', ')}.'
+		data:    '{"supported":${json.encode(s.supported_versions)}}'
+	}
 }
 
 // negotiated_version_for returns the revision in effect for a request: the
@@ -3987,6 +4048,13 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 			message: 'Origin not allowed.'
 		})
 	}
+	modern_only := s.is_modern_only()
+	if modern_only && req.method != .post {
+		// Sessions and the standalone GET stream are gone in 2026-07-28.
+		mut response := json_http_response(.method_not_allowed, '', '')
+		response.header.set(.allow, 'POST')
+		return response
+	}
 	session_id := req.header.get_custom(mcp_session_id_header) or { '' }
 	match req.method {
 		.delete {
@@ -4024,7 +4092,9 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 	} else {
 		''
 	}
-	if is_stateless_request(protocol_value, declared) {
+	// A modern-only server ignores `MCP-Session-Id`, and lets the stateless
+	// checks reject a request without `MCP-Protocol-Version`.
+	if modern_only || is_stateless_request(protocol_value, declared) {
 		if !decoded {
 			body_error, body_id := undecodable_body_error(req.data)
 			return error_http_response(.bad_request, body_id, body_error)
@@ -4148,7 +4218,11 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 	meta := extract_stateless_meta(envelope.params)
 	header_version := req.header.get_custom(mcp_protocol_version_header) or { '' }
 	if header_version == '' {
-		return error_http_response(.bad_request, id, header_mismatch_error('Missing the `${mcp_protocol_version_header}` header.'))
+		mut err := header_mismatch_error('Missing the `${mcp_protocol_version_header}` header.')
+		if s.is_modern_only() {
+			err = s.modern_only_error(err)
+		}
+		return error_http_response(.bad_request, id, err)
 	}
 	if meta.protocol_version != '' && header_version != meta.protocol_version {
 		return error_http_response(.bad_request, id, header_mismatch_error('`${mcp_protocol_version_header}` contradicts `_meta` ${meta_protocol_version_key}.'))

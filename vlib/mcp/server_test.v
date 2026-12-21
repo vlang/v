@@ -986,13 +986,13 @@ fn test_initialize_negotiates_supported_protocol_version() {
 	init_response := decode_response(init_dispatch.response)!
 	assert init_response.error.code == 0
 	init_result := init_response.decode_result[InitializeResult]()!
-	// The initialize result still announces the version the server prefers.
+	// 2026-07-28 has no handshake, so `initialize` settles on a legacy version.
 	assert init_result.protocol_version == protocol_version
 
-	// The session itself runs on the revision the client asked for.
+	// The session runs on the revision the result announced.
 	rlock server.state {
 		assert server.state.sessions[stdio_session_id].protocol_version ==
-			protocol_version_2026_07_28
+			protocol_version_2025_11_25
 	}
 }
 
@@ -1055,21 +1055,10 @@ fn test_server_discover_on_2026_session_includes_cacheable_fields() {
 		cache_ttl_ms: 60_000
 		cache_scope:  'public'
 	)
-	server.dispatch_message(Request{
-		id:     encode_id(1)
-		method: 'initialize'
-		params: encode_initialize_params(InitializeParams{
-			protocol_version: protocol_version_2026_07_28
-			capabilities:     '{}'
-			client_info:      Implementation{
-				name:    'future-client'
-				version: '2.0.0'
-			}
-		})
-	}.encode(), stdio_session_id, .stdio)!
-
-	discover := server.dispatch_message(new_request(2, 'server/discover', empty).encode(),
-		stdio_session_id, .stdio)!
+	// `initialize` never negotiates 2026-07-28: a 2026-07-28 request names its
+	// revision in `_meta`.
+	discover := server.dispatch_message(stateless_request(2, 'server/discover', '', '',
+		''), stdio_session_id, .stdio)!
 	result := decode_response(discover.response)!.result
 	assert result.contains('"supportedVersions":["2025-11-25","2026-07-28"]')
 	assert result.contains('"instructions":"Be brief."')
@@ -2434,4 +2423,148 @@ fn test_origin_is_allowed_accepts_loopback_and_configured_origins() {
 	assert !restricted.origin_is_allowed('http://localhost:3000')
 	wildcard := new_server(name: 'origin', version: '0', allowed_origins: ['*'])
 	assert wildcard.origin_is_allowed('https://anything.example')
+}
+
+fn initialize_request(id int, version string) string {
+	return Request{
+		id:     encode_id(id)
+		method: 'initialize'
+		params: encode_initialize_params(InitializeParams{
+			protocol_version: version
+			capabilities:     '{}'
+			client_info:      Implementation{
+				name:    'legacy-client'
+				version: '1.0.0'
+			}
+		})
+	}.encode()
+}
+
+fn new_modern_only_server() Server {
+	return new_server(
+		name:               'modern-only'
+		version:            '1.0.0'
+		protocol_version:   protocol_version_2026_07_28
+		supported_versions: [protocol_version_2026_07_28]
+	)
+}
+
+fn assert_names_supported_versions(err ResponseError) {
+	assert err.message.contains(protocol_version_2026_07_28)
+	assert err.data == '{"supported":["${protocol_version_2026_07_28}"]}'
+}
+
+fn test_dual_era_initialize_echoes_the_requested_legacy_version() {
+	mut server := new_server(
+		name:               'dual-era'
+		version:            '1.0.0'
+		protocol_version:   protocol_version_2026_07_28
+		supported_versions: ['2025-06-18', protocol_version_2025_11_25, protocol_version_2026_07_28]
+	)
+	dispatch := server.dispatch_message(initialize_request(1, '2025-06-18'), stdio_session_id,
+		.stdio)!
+	result := decode_response(dispatch.response)!.decode_result[InitializeResult]()!
+	assert result.protocol_version == '2025-06-18'
+	rlock server.state {
+		assert server.state.sessions[stdio_session_id].protocol_version == '2025-06-18'
+	}
+
+	// An unknown version gets the latest legacy one, never 2026-07-28.
+	mut http_server := new_server(
+		name:               'dual-era-http'
+		version:            '1.0.0'
+		protocol_version:   protocol_version_2026_07_28
+		supported_versions: ['2025-06-18', protocol_version_2025_11_25, protocol_version_2026_07_28]
+	)
+	response := http_server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   initialize_request(2, '1999-01-01')
+		header: build_stateless_header('', '', '')
+	})
+	assert response.status_code == 200
+	fallback := decode_response(response.body)!.decode_result[InitializeResult]()!
+	assert fallback.protocol_version == protocol_version_2025_11_25
+}
+
+fn test_fallback_legacy_version_prefers_the_preferred_then_the_latest() {
+	assert fallback_legacy_version('2025-06-18', ['2025-06-18', '2025-11-25']) == '2025-06-18'
+	assert fallback_legacy_version(protocol_version_2026_07_28, ['2025-06-18', '2025-11-25',
+		protocol_version_2026_07_28]) == '2025-11-25'
+	assert fallback_legacy_version(protocol_version_2026_07_28, [protocol_version_2026_07_28]) == ''
+}
+
+fn test_modern_only_http_has_no_legacy_surface() {
+	mut server := new_modern_only_server()
+	for method in [http.Method.get, .delete] {
+		for session in ['', 'abc'] {
+			mut header := http.new_header(key: .accept, value: 'text/event-stream')
+			if session != '' {
+				header.set_custom(mcp_session_id_header, session) or {}
+			}
+			response := server.handle_http_request(http.Request{
+				method: method
+				url:    '/mcp'
+				header: header
+			})
+			assert response.status_code == 405
+			assert response.header.get(.allow) or { '' } == 'POST'
+		}
+	}
+
+	// A header-less POST, `initialize` included, fails the 2026-07-28 header
+	// validation and names the supported versions; no session is minted.
+	for body in [initialize_request(1, protocol_version_2025_11_25),
+		new_request(2, 'tools/list', empty).encode()] {
+		response := server.handle_http_request(http.Request{
+			method: .post
+			url:    '/mcp'
+			data:   body
+			header: build_stateless_header('', '', '')
+		})
+		assert response.status_code == 400
+		assert response.header.get_custom(mcp_session_id_header) or { '' } == ''
+		err := decode_response(response.body)!.error
+		assert err.code == header_mismatch.code
+		assert_names_supported_versions(err)
+	}
+	rlock server.state {
+		assert server.state.sessions.len == 0
+	}
+
+	// A valid 2026-07-28 request is served, and its `MCP-Session-Id` neither
+	// echoed nor looked up.
+	mut header := stateless_http_header('tools/list', '')
+	header.set_custom(mcp_session_id_header, 'stale')!
+	response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   stateless_request(3, 'tools/list', '', '', '')
+		header: header
+	})
+	assert response.status_code == 200
+	assert response.header.get_custom(mcp_session_id_header) or { '' } == ''
+	assert decode_response(response.body)!.error.code == 0
+}
+
+fn test_modern_only_stdio_rejects_requests_without_meta() {
+	mut server := new_modern_only_server()
+	for raw in [new_request(1, 'tools/list', empty).encode(),
+		initialize_request(2, protocol_version_2025_11_25)] {
+		dispatch := server.dispatch_message(raw, stdio_session_id, .stdio)!
+		err := decode_response(dispatch.response)!.error
+		assert err.code == invalid_params.code
+		assert_names_supported_versions(err)
+	}
+	assert !server.session_exists(stdio_session_id)
+
+	// There is no handshake to confirm, so -32002 never comes up.
+	mut code := 0
+	server.dispatch_message('{"jsonrpc":"2.0","method":"notifications/initialized"}',
+		stdio_session_id, .stdio) or { code = normalize_response_error(err).code }
+	assert code == method_not_found.code
+
+	dispatch := server.dispatch_message(stateless_request(3, 'tools/list', '', '', ''),
+		stdio_session_id, .stdio)!
+	assert decode_response(dispatch.response)!.error.code == 0
 }

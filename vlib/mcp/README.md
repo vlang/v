@@ -398,6 +398,14 @@ mut server := mcp.new_server(
 )
 ```
 
+`initialize` only negotiates revisions older than 2026-07-28: the one the client
+asked for when the server supports it, its latest legacy one otherwise. Without
+any legacy revision in `supported_versions`, the server is modern-only: no
+handshake and no session. Over HTTP, GET and DELETE answer 405 and every POST
+goes through the 2026-07-28 header checks; over stdio, a request without the
+`_meta` protocol version is invalid params (-32602). Both errors name the
+supported versions.
+
 `server/discover` tells a client what the server speaks, and is callable before
 anything else:
 
