@@ -733,6 +733,7 @@ abstract call too.
 
 The result of an abstract call is a fresh value of its declared type. A scalar alias such as
 `time.Duration` keeps its name, so `sw.elapsed().microseconds()` calls the alias's method.
+A `rune` is a `u32` in the model, and its methods, such as `c.to_upper()`, are abstract calls.
 
 An abstract call does not see the callee, so it assumes the callee writes all memory it can
 reach, whatever V's mutability says: V lets a callee store an immutable array in a `mut`

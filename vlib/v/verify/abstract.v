@@ -892,7 +892,11 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 			}
 		}
 		else {
-			if receiver.typ.is_integer() || receiver.typ.is_float() || receiver.typ == .boolean {
+			if receiver.typ == .unsigned && '${receiver.typ.name()}.${method}' !in g.signatures
+				&& 'rune.${method}' in g.signatures {
+				// A `rune` is a `u32`; V only accepts the call on a rune.
+				'rune'
+			} else if receiver.typ.is_integer() || receiver.typ.is_float() || receiver.typ == .boolean {
 				receiver.typ.name()
 			} else {
 				''

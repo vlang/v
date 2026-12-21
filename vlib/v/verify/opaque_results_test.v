@@ -11,6 +11,7 @@ const opaque_signatures = SourceFile{
 	signatures_only: true
 	source:          'module builtin
 pub fn (x int) str() string { return "" }
+pub fn (c rune) to_upper() rune { return c }
 pub fn read_text(path string) !string { return "" }
 pub fn open_handle(n int) ?Handle { return none }
 '
@@ -154,4 +155,13 @@ fn after(x int) int {
 		assert goals.len == 1, name
 		assert check(goals[0], config)!.status == .disproved, name
 	}
+}
+
+// A `rune` is a `u32` in the model; its methods still resolve.
+fn test_methods_of_runes() ! {
+	program := opaque_program('fn up(c rune) rune {
+	return c.to_upper()
+}
+')!
+	assert opaque_skip_reason(program, 'up') == ''
 }
