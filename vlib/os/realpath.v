@@ -7,10 +7,10 @@ module os
 // Windows declares the other file-type constants without the symlink one.
 const fsys_s_iflnk = u32(0xa000)
 
-$if macos {
-	// Darwin's realpath bounds the unresolved spelling.
-	const fsys_darwin_path_max = 1024
-}
+// Darwin's realpath bounds the unresolved spelling. Declared on every OS: the
+// `-cross` C snapshot (vc/v.c) is generated on Linux, where a top-level `$if macos`
+// is dropped, while the `$if macos` blocks that read it stay as `#if __APPLE__`.
+const fsys_darwin_path_max = 1024
 
 // fsys_realpath_stat reports the mode of path itself, not a symlink target.
 fn fsys_realpath_stat(path string) (u32, int) {
