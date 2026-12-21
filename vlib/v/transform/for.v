@@ -1510,7 +1510,7 @@ fn (mut t Transformer) fixed_array_map_index_for_in_container(container_id NodeI
 	if !t.is_fixed_array_type(info.value_type) { return none }
 	map_expr := t.stable_expr_for_reuse(info.base_id)
 	t.drain_pending(mut prefix)
-	key_name := t.new_temp('map_key')
+	key_name := t.new_temp(map_key_temp_prefix)
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	t.drain_pending(mut prefix)
 	prefix << t.make_decl_assign_typed(key_name, key_expr, info.key_storage_type)
@@ -1740,9 +1740,10 @@ fn for_iter_type_has_generic_placeholder(iter_type_id u32) bool {
 	return false
 }
 
-// for_iter_type_has_unknown reports whether the iterable type still contains an
-// unresolved element type, as []unknown does in a generic body before the
-// container's concrete type is known.
+// for_iter_type_has_unknown reports whether the iterable type still carries an
+// unresolved element type, as `[]unknown` does in a generic body before the
+// container's concrete type is known. Such a type is a placeholder too: the
+// loop binding must follow the concrete container, not the stale `unknown`.
 fn for_iter_type_has_unknown(iter_type_id u32) bool {
 	clean := transform_trimmed_type_id(iter_type_id)
 	if clean == 0 { return false }

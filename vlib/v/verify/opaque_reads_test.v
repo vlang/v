@@ -739,9 +739,10 @@ fn longest(t Tree) int {
 fn test_elements_maps_literals_and_loops_of_unmodeled_values() ! {
 	program := generate_partial('elements.v', element_source, 64)!
 	for skipped in program.skipped {
-		assert skipped.function_name in ['lazy', 'compute'], skipped.str()
+		assert skipped.function_name == 'compute', skipped.str()
 	}
-	assert program.skipped.any(it.function_name == 'lazy')
+	// A literal whose defaults run code runs it as unseen code.
+	assert program.skipped.all(it.function_name != 'lazy')
 	config := opaque_reads_config() or { return }
 	assert program.obligations.filter(it.function_name == 'left_of').all(check(it, config)!.status == .proved)
 	assert statuses(program, 'moved_index', config)! == [Status.disproved]

@@ -1,5 +1,6 @@
 module c
 
+import arrays.parallel
 import os
 import strings
 import v.cmdexec
@@ -235,13 +236,17 @@ fn test_32_bit_bsd_mmap_uses_the_native_sdk_offset_type() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	c_file := os.join_path(root, 'main.c')
 	os.write_file(source, 'import os\nfn main() {\n mut mapping := os.mmap_create("mapped", 4096) or { panic(err) }\n mapping.sync() or { panic(err) }\n mapping.close()\n}\n')!
-	for target in ['freebsd', 'openbsd', 'dragonfly'] {
-		generated := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-os', target, '-arch', 'x86',
-			'-o', c_file, source])
-		assert generated.exit_code == 0, generated.output
-		code := os.read_file(c_file)!
+	targets := ['freebsd', 'openbsd', 'dragonfly']
+	results := parallel.amap(targets, fn [root, source] (target string) os.Result {
+		c_file := os.join_path(root, '${target}.c')
+		return cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-os', target, '-arch', 'x86', '-o',
+			c_file, source])
+	}, workers: 3)
+	for i, target in targets {
+		generated := results[i]
+		assert generated.exit_code == 0, '${target}: ${generated.output}'
+		code := os.read_file(os.join_path(root, '${target}.c'))!
 		assert code.contains('#include <sys/mman.h>'), '${target}: the SDK must own the 64-bit off_t argument'
 		assert !code.contains('void* mmap('), '${target}: do not emit the pointer-width V fallback beside the SDK'
 	}
@@ -256,13 +261,17 @@ fn test_headerless_32_bit_bootstrap_takes_mmap_from_the_sdk() {
 	os.mkdir_all(os.join_path(root, 'sdk', 'sys'))!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	c_file := os.join_path(root, 'main.c')
 	os.write_file(source, 'import os\nfn main() {\n mut mapping := os.mmap_create(os.args[1], 4096) or { panic(err) }\n mapping.close()\n}\n')!
-	for arch in ['amd64', 'arm32'] {
-		generated := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-os', 'linux', '-arch', arch,
-			'-cross', '-d', 'v3_headerless_bootstrap', '-o', c_file, source])
-		assert generated.exit_code == 0, generated.output
-		code := os.read_file(c_file)!
+	arches := ['amd64', 'arm32']
+	results := parallel.amap(arches, fn [root, source] (arch string) os.Result {
+		c_file := os.join_path(root, '${arch}.c')
+		return cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-os', 'linux', '-arch', arch, '-cross',
+			'-d', 'v3_headerless_bootstrap', '-o', c_file, source])
+	}, workers: 2)
+	for i, arch in arches {
+		generated := results[i]
+		assert generated.exit_code == 0, '${arch}: ${generated.output}'
+		code := os.read_file(os.join_path(root, '${arch}.c'))!
 		if arch == 'amd64' {
 			assert !code.contains('#include <sys/mman.h>'), 'a 64-bit snapshot keeps its own mmap ABI'
 			assert code.contains('void* mmap(')
@@ -287,7 +296,7 @@ typedef ${off_t} off_t;
 #endif
 '
 		probe := os.join_path(root, '${libc}.c')
-		os.write_file(probe, '#define ${define} 1\n#include "main.c"\n')!
+		os.write_file(probe, '#define ${define} 1\n#include "arm32.c"\n')!
 		probes << probe
 	}
 	os.write_file(os.join_path(root, 'sdk', 'sys', 'mman.h'), declarations.join('') + 'void *mmap(void *addr, __SIZE_TYPE__ len, int prot, int flags, int fd, off_t offset);
@@ -702,7 +711,8 @@ fn test_directory_test_runner_declares_hidden_string_comparisons() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'sample_test.v'), 'fn test_sample() { assert 6 * 7 == 42 }\n')!
-	mut args := ['-cc', cc, '-nocache', '-stats']
+	// Skip optimizing the nested test runner for this single sample.
+	mut args := ['-cc', cc, '-no-prod-options', '-nocache', '-stats']
 	$if linux {
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
@@ -1360,13 +1370,18 @@ fn work_${i}(n i64) string {
 	source.writeln('\tprintln(same(Shape(points[0]), Shape(total)))\n\tprintln(total)\n}')
 	v_file := os.join_path(test_dir, 'main.v')
 	os.write_file(v_file, source.str()) or { panic(err) }
-	mut first := ''
-	for jobs in ['1', '2', '8'] {
+	job_counts := ['1', '2', '8']
+	results := parallel.amap(job_counts, fn [test_dir, v_file] (jobs string) os.Result {
 		c_file := os.join_path(test_dir, 'main_${jobs}.c')
-		generated := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-o', c_file, v_file],
+		return cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-o', c_file, v_file],
 			test_dir, {
 				'VJOBS': jobs
 			})
+	}, workers: 3)
+	mut first := ''
+	for i, jobs in job_counts {
+		generated := results[i]
+		c_file := os.join_path(test_dir, 'main_${jobs}.c')
 		assert generated.exit_code == 0, 'VJOBS=${jobs}: ${generated.output}'
 		code := os.read_file(c_file) or { panic(err) }
 		assert code.contains('"Pick${fn_count - 1}"'), 'VJOBS=${jobs}'
