@@ -128,3 +128,46 @@ fn guarded(s string) int {
 	// interpolating the error, unseen code, keeps the length.
 	assert predicate_statuses(program, 'guarded', config)! == [Status.proved]
 }
+
+const predicate_audit_cases = {
+	'assignment in a predicate body': 'fn check() {
+	mut c := 0
+	a := [1, 2, 3]
+	b := a.filter(if it > 0 {
+		c = c + 1
+		true
+	} else {
+		false
+	})
+	_ = b
+	assert c <= 1
+}
+'
+	'error returned as an option':    "fn parse(s string) !int {
+	if s.len == 0 {
+		return error('e')
+	}
+	return 1
+}
+fn h(s string) ?IError {
+	x := parse(s) or { return err }
+	_ = x
+	return none
+}
+fn check(s string) int {
+	_ := h(s) or { return 0 }
+	assert s.len > 0
+	return 1
+}
+"
+}
+
+fn test_predicate_and_error_audit_cases_are_not_proved() ! {
+	config := predicates_config() or { return }
+	for label, source in predicate_audit_cases {
+		program := generate_partial('audit.v', source, 64)!
+		for status in predicate_statuses(program, 'check', config)! {
+			assert status != .proved, label
+		}
+	}
+}

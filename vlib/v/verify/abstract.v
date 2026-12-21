@@ -996,6 +996,11 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 fn (mut g Generator) element_predicate_call(node &flat.Node, array Value, method string, mut state State) !Value {
 	body_id := g.a.child(node, 1)
 	body := g.a.node(body_id)
+	// V runs the body once per element, so a body that assigns to a local
+	// is not one expression evaluated once.
+	if g.assigns_locals(body_id) {
+		return g.failure(node, 'a predicate over `it` that assigns is unsupported')
+	}
 	// A function name, as `a.map(encode)`, or a closure is not an `it` body.
 	if body.kind in [.fn_literal, .lambda_expr] || (body.kind == .ident && body.children_count == 0
 		&& (body.value in g.functions || body.value in g.signatures || body.value in state.bindings)) {
@@ -1051,6 +1056,19 @@ fn (mut g Generator) element_predicate_call(node &flat.Node, array Value, method
 			}
 		}
 	}
+}
+
+fn (g &Generator) assigns_locals(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.assign, .decl_assign, .selector_assign, .index_assign]
+		|| (node.kind == .postfix && node.op in [.inc, .dec]) {
+		return true
+	}
+	for child in g.a.children_of(node) {
+		if g.assigns_locals(child) { return true }
+	}
+	return false
 }
 
 // forwarded_opaque returns the value of a plain local or parameter of an

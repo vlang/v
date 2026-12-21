@@ -28,8 +28,10 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		g.check_return(node, g.absent(g.return_type), state)!
 		return
 	}
-	// `return err` in a handler fails with the callee's error.
-	if expr.kind == .ident && expr.children_count == 0 && expr.value == 'err' {
+	// `return err` in a handler of a `!T` function fails with the callee's
+	// error. A `?T` function whose payload can hold the error returns it.
+	if g.return_mode == '!' && expr.kind == .ident && expr.children_count == 0
+		&& expr.value == 'err' {
 		if binding := state.bindings['err'] {
 			if binding.value.typ == .opaque && binding.value.type_name == 'IError' {
 				g.check_return(node, g.absent(g.return_type), state)!
