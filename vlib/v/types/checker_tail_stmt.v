@@ -21174,6 +21174,14 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			if operator_ret := tc.infix_operator_return_type(node.op, lt, rt) {
 				return operator_ret
 			}
+			// An untyped integer literal on the left of an alias's operator method
+			// takes the alias type, matching the right-literal case (`m * 2`).
+			if rt is Alias && tc.int_literal_value(lhs_id) != none
+				&& tc.type_has_infix_operator_method(rt, node.op) {
+				if operator_ret := tc.infix_operator_return_type(node.op, rt, lt) {
+					return operator_ret
+				}
+			}
 			if node.op == .right_shift_unsigned {
 				if tc.node_is_in_translated_file(id) {
 					return unsigned_shift_result_type(tc.translated_promoted_shift_type(lt))
