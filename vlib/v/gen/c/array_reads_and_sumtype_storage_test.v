@@ -1307,8 +1307,10 @@ fn main() {
 
 fn race_read_codegen(race bool) !string {
 	root := race_read_codegen_root
-	output := os.join_path(root, if race { 'race.c' } else { 'normal.c' })
-	if os.is_file(output) {
+	normal := os.join_path(root, 'normal.c')
+	instrumented := os.join_path(root, 'race.c')
+	output := if race { instrumented } else { normal }
+	if os.is_file(normal) && os.is_file(instrumented) {
 		return os.read_file(output)!
 	}
 	sources := os.join_path(root, 'sources')
@@ -1328,21 +1330,30 @@ fn main() {
 	race_strings.check()
 }
 ')!
+	// Both tests inspect both variants. Finish writing the shared sources before either build.
+	plain := spawn check_race_read_codegen(sources, normal, false)
+	traced := check_race_read_codegen(sources, instrumented, true)
+	results := [plain.wait(), traced]
+	for result in results {
+		if result.exit_code != 0 {
+			os.rm(normal) or {}
+			os.rm(instrumented) or {}
+			return error(result.output)
+		}
+	}
+	return os.read_file(output)!
+}
+
+fn check_race_read_codegen(sources string, output string, race bool) os.Result {
 	mut flags := ['-nocache', '-cc', 'cc', '-no-retry-compilation', '-o', output]
 	if race { flags << '-race' }
 	generated := cmdexec.run(@VEXE, [...flags, sources])
 	if generated.exit_code != 0 {
-		os.rm(output) or {}
-		return error(generated.output)
+		return generated
 	}
 	// Lowered map lookups can expose actual storage. Overloaded indexes and selectors
 	// on call results produce C rvalues whose addresses must not be taken.
-	checked := cmdexec.run('cc', ['-std=gnu11', '-w', '-fsyntax-only', output])
-	if checked.exit_code != 0 {
-		os.rm(output) or {}
-		return error(checked.output)
-	}
-	return os.read_file(output)!
+	return cmdexec.run('cc', ['-std=gnu11', '-w', '-fsyntax-only', output])
 }
 
 fn test_race_array_value_reads_preserve_arguments() ! {
