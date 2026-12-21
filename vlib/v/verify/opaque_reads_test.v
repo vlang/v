@@ -1973,3 +1973,33 @@ fn test_loops_over_slices() ! {
 	assert statuses(program, 'count', config)!.all(it == .proved)
 	assert statuses(program, 'check', config)!.any(it != .proved)
 }
+
+const map_loop_source = 'struct Set {
+	elements map[string]bool
+	counts   map[int]int
+}
+fn total(s Set) int {
+	mut n := 0
+	for k, _ in s.elements {
+		if k.len > 0 && n < 1000 {
+			n++
+		}
+	}
+	return n
+}
+fn check(s Set) {
+	for k, v in s.counts {
+		assert v == k
+	}
+}
+'
+
+// `for k, v in m` over an unmodeled map binds unknown keys and values.
+fn test_loops_over_unmodeled_maps() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('map_loop.v', map_loop_source, 64)!
+	for name in ['total', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
