@@ -4,7 +4,19 @@
 command line arguments, reading/writing files, listing folders,
 handling processes etc.
 
+`os.vtmp_dir()` honors `VTMP` first. Unix builds prefer an absolute `XDG_CACHE_HOME`
+with `v/tmp` appended. Otherwise they try `~/.cache/v/tmp` for an existing home or
+`/var/cache/v/tmp` for root. Windows and systems without a usable cache use
+`v_<uid>` under `os.temp_dir()`.
+
+`VMODULES` overrides the global module directory. The default is `~/.vmodules` for an
+existing home or `.vmodules` under `os.vtmp_dir()` otherwise. Unix root uses
+`/var/lib/v/vmodules`.
+
 See [Named pipes](fifo.md) for client/server FIFO endpoints.
+
+On Windows, when `Process.is_alive()` detects that the child has exited, it records the
+exit code in `Process.code`. Still call `wait()` to release process resources.
 
 On Windows, `os.data_dir()` uses `%LocalAppData%` for user-specific
 application data.
@@ -18,6 +30,9 @@ with `os.signal_opt` and values passed back to a handler. The unsupported `.stkf
 On Windows, `os.environ()` walks UTF-16 environment entries without losing non-ASCII names or
 values. If the operating system cannot provide an environment block, it returns an empty map.
 
+Windows process output preserves NUL delimiters in UTF-8 even when the output includes CRLF.
+Output that looks like UTF-16 is still decoded automatically.
+
 With the C backend, freestanding Linux AMD64/ARM64 and macOS AMD64 support live
 `setenv`, `unsetenv`, `clearenv`, `getenv_opt` and `environ` operations without libc.
 Empty inherited values remain distinct from absent variables. Updates use process-owned
@@ -25,6 +40,12 @@ storage, even inside a scoped arena; getter results and environment maps belong 
 caller's allocator and survive later updates. These syscall-only environment operations are
 serialized across V threads. Ignored or unchanged updates do not allocate, and a failed
 allocation leaves the old value intact. macOS ARM64 uses libSystem's environment services.
+
+### Temporary files
+
+`os.create_temp_file(dir)!` creates a new file exclusively and returns its path and open
+read/write handle. Pass an empty string to use `os.temp_dir()`. The requested Unix mode
+is `0600`. Close the handle and remove the file when you finish using it.
 
 ### Console input
 
@@ -45,6 +66,11 @@ Extending a file preserves its contents and fills the added bytes with zeros.
 Passing its current size leaves its contents unchanged; a missing file returns an error.
 
 ### Path helpers
+
+On Unix, `os.cp_all(src, dst, overwrite)` preserves symbolic links inside a directory tree.
+It copies each link's original target text, including relative paths and dangling targets.
+A symbolic link passed as `src` itself is resolved before copying. Windows keeps its existing
+behavior of following links during the copy.
 
 Windows short-path expansion counts output capacity in UTF-16 characters and reports an
 insufficient output buffer as an error.
@@ -160,9 +186,12 @@ paths and reports Win32 error codes. Timestamps must use positive `FILETIME` tic
 
 On Windows, `os.stat()` reports pre-1970 file and directory timestamps as negative Unix
 timestamps, including when the path reaches the target through a symbolic link.
+For regular files, Windows `os.lstat()` reads the hard link count from the file handle.
 
 On Windows, `os.rm()` clears a file's read-only attribute for deletion while preserving
-its other attributes. If removal fails, it attempts to restore the original attributes
+its other attributes. It rejects long paths ending in reserved device names such as
+`NUL.txt` unless the caller explicitly uses a device or extended path prefix.
+If removal fails, it attempts to restore the original attributes
 and reports the removal error. `os.rmdir()` and `os.rmdir_all()` also remove read-only
 directories on Windows, and leave the attributes as they were when the removal fails.
 `os.rmdir_all()` continues after deletion errors and
@@ -313,13 +342,22 @@ if st := os.stat(path) {
 platform may use for that condition. Checking the error is also what avoids the extra
 `os.exists()` call that would otherwise be a time-of-check/time-of-use race.
 
+`os.rename(src, dst)` uses the exact destination path and replaces an existing file,
+including on Windows. It supersedes `os.replace_file`. Renaming a file onto a directory
+fails. On POSIX a directory can replace an empty directory. Use `os.mv(src, dst)` to move
+a file into a directory or across volumes. On Windows a cross-volume rename returns
+`ERROR_NOT_SAME_DEVICE` (17), which `os.is_exist` also recognizes as `EEXIST`.
+
+In default builds, `os.rename` and `os.rename_dir` include the system error description in
+`err.msg()`. Use `err.code()` or the predicates above to classify the failure across locales.
+
 On POSIX systems, the `os.*` functions report a C `errno` value. On Windows, the functions
 built on the C runtime (for example `os.stat`, `os.rm`, `os.read_file`, `os.open`,
-`os.create`, `os.write_file`, `os.chdir`, `os.truncate` and `os.rename`) report a C `errno`
+`os.create`, `os.write_file`, `os.chdir` and `os.truncate`) report a C `errno`
 value too, while the ones built on the Win32 API (`os.mkdir`, `os.rmdir`, `os.ls`,
-`os.symlink` and `os.link`) report a Win32 error code. The `os.error_code_*` constants
-hold one of these codes for a condition, so prefer the predicates over comparing
-`err.code()` with them.
+`os.symlink`, `os.link` and `os.rename`) report a Win32 error code. The
+`os.error_code_*` constants hold one of these codes for a condition, so prefer the
+predicates over comparing `err.code()` with them.
 
 `os.utime`, `os.symlink` and `os.link` preserve the Windows API's error code when they fail,
 so duplicate targets and missing paths can be classified with these predicates.
@@ -391,6 +429,19 @@ defer {
 }
 ```
 
+To open a path without following a link as its final component, use `os.open_file_opts`
+with `no_follow: true`. It closes the check-then-open race of readers that verify a path
+is inside a root before opening it: a link swapped in after the check makes the open fail
+instead of escaping the root. On Windows a symbolic link or junction as the final
+component is rejected the same way. Other paths open as they do without `no_follow`;
+on Windows that means a plain directory fails to open. `no_follow` is not available in
+`-freestanding` builds.
+
+`File.stat()` returns the metadata of the open descriptor (`fstat`), so it describes the
+file that was opened even if its path is renamed or replaced afterwards. On POSIX, its
+`dev` and `inode` match `os.lstat()` of the path when nothing was swapped between the
+open and the stat.
+
 **Proven affected functions** <br>
 The following functions should be used with care and only when used correctly.
 
@@ -447,8 +498,12 @@ fall back to `~/.cache` and `~/.config`. Variables from the other platform are i
 With `-d vlibc`, Unix C builds use the experimental raw syscall runtime for `read_file`,
 `read_bytes`, `write_file`, `write_bytes`, and `exists`. This applies to hosted builds and
 `-freestanding` builds. Hosted builds retain the normal C runtime startup.
+Hosted `-d vlibc` also uses the syscall runtime for `ls`, `mkdir`, `rmdir`, `rm`, and `rename`.
+The destination passed to `rename` is an exact path. `rm` removes empty directories
+and removes symlinks without following them.
 New files use mode `0666` filtered by the process umask. Read and write errors retain their
 POSIX error codes; interrupted operations retry. `exists` follows symbolic links.
+Hosted builds also use the syscall runtime for `chdir` and `getwd` with `-d vlibc`.
 See [the vlibc runtime notes](../builtin/README.vlibc.md) for supported platforms and limitations.
 
 ### `-freestanding` backend
@@ -462,13 +517,13 @@ raw `syscall0..syscall6` entries, and kernel errnos normalized to the Linux numb
 `-syscalls` uses the same layer in a libc-linked build. This covers the file and environment
 core: `open_file`, `open`, `create`, the standard files in `stdin`/`stdout`/`stderr`,
 `File.read/2` and the write/read/seek surface of `os.File`, `write_file`, `read_file`,
-`read_bytes`, `write_bytes`, `rename`, `truncate`, `mkdir`, `ls`, `rm`, `rmdir`, `chmod`,
-`stat`, `lstat`, `exists`, `is_file`, `is_dir`, `is_executable`, `is_writable`, `getwd`,
-`chdir`, `executable`, `getpid`, `getppid`, `uname`, `getenv`, and `environ`, plus the
-process calls `fork`, `execve` and `wait4`. Error strings come from an in-module errno table
-instead of `strerror(3)`, `last_error` reads the runtime's errno, and `sleep_ms` and the
-`os.fd_*` calls go through syscalls as well. On illumos, `wait4` follows its libc: it is
-emulated with `waitid` and fills only the approximate times in `rusage`.
+`read_bytes`, `write_bytes`, `rename`, `truncate`, `mkdir`, `ls`, `rm`,
+`rmdir`, `chmod`, `stat`, `lstat`, `exists`, `is_file`, `is_dir`, `is_executable`,
+`is_writable`, `getwd`, `chdir`, `executable`, `getpid`, `getppid`, `uname`, `getenv`, and
+`environ`, plus the process calls `fork`, `execve` and `wait4`. Error strings come from an
+in-module errno table instead of `strerror(3)`, `last_error` reads the runtime's errno, and
+`sleep_ms` and the `os.fd_*` calls go through syscalls as well. On illumos, `wait4` follows its
+libc: it is emulated with `waitid` and fills only the approximate times in `rusage`.
 New files created by `create`, `write_file`, or `write_bytes` use mode `0666`, filtered by the
 process umask. Writing an existing file preserves its permission bits.
 

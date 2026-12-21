@@ -1,0 +1,287 @@
+// Raw amd64 blocks that the register-pressure check must not report: each is at a limit, or a
+// C compiler build gives some of its operands a shared register, unless its comment says otherwise.
+fn outputs_15_general() u64 {
+	mut o := [15]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+		  [o4] "=r" (o[4]) [o5] "=r" (o[5]) [o6] "=r" (o[6]) [o7] "=r" (o[7])
+		  [o8] "=r" (o[8]) [o9] "=r" (o[9]) [o10] "=r" (o[10]) [o11] "=r" (o[11])
+		  [o12] "=r" (o[12]) [o13] "=r" (o[13]) [o14] "=q" (o[14])
+	}
+	return o[0]
+}
+
+fn outputs_13_and_two_clobbers() u64 {
+	mut o := [13]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+		  [o4] "=r" (o[4]) [o5] "=r" (o[5]) [o6] "=r" (o[6]) [o7] "=r" (o[7])
+		  [o8] "=r" (o[8]) [o9] "=r" (o[9]) [o10] "=r" (o[10]) [o11] "=r" (o[11])
+		  [o12] "=r" (o[12])
+		;
+		; rbx
+		  ebx
+		  r12
+		  cc
+		  memory
+	}
+	return o[0]
+}
+
+fn outputs_4_in_q_and_clobbers_outside() u64 {
+	mut o := [4]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=a" (o[2]) [o3] "=Q" (o[3])
+		;
+		; rsi
+		  r8
+	}
+	return o[0]
+}
+
+fn outputs_7_in_r() u64 {
+	mut o := [7]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3])
+		  [o4] "=S" (o[4]) [o5] "=D" (o[5]) [o6] "=R" (o[6])
+	}
+	return o[0]
+}
+
+// Plain outputs may share registers with inputs: 15 outputs and 15 distinct literals fit.
+fn outputs_and_literals_share() u64 {
+	mut o := [15]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+		  [o4] "=r" (o[4]) [o5] "=r" (o[5]) [o6] "=r" (o[6]) [o7] "=r" (o[7])
+		  [o8] "=r" (o[8]) [o9] "=r" (o[9]) [o10] "=r" (o[10]) [o11] "=r" (o[11])
+		  [o12] "=r" (o[12]) [o13] "=r" (o[13]) [o14] "=r" (o[14])
+		; [i0] "r" (100) [i1] "r" (101) [i2] "r" (102) [i3] "r" (103)
+		  [i4] "r" (104) [i5] "r" (105) [i6] "r" (106) [i7] "r" (107)
+		  [i8] "r" (108) [i9] "r" (109) [i10] "r" (110) [i11] "r" (111)
+		  [i12] "r" (112) [i13] "r" (113) [i14] "r" (114)
+	}
+	return o[0]
+}
+
+// Equal literals may share one register; GCC gives them one, clang does not.
+fn equal_literals_in_q() {
+	asm amd64 raw {
+		""
+		;
+		; [i0] "Q" (5) [i1] "Q" (5) [i2] "Q" (0x5) [i3] "Q" (5) [i4] "Q" (5)
+	}
+}
+
+// Not reported, although GCC and clang both refuse it: a variable in a fixed register may hold the
+// value of one literal, so the check counts the literals one short. GCC does share a fixed input
+// with an equal literal when both have one width, as an `i32` variable and a literal do.
+fn fixed_input_may_equal_a_literal() {
+	x := u64(100)
+	asm amd64 raw {
+		""
+		;
+		; [x] "a" (x) [i0] "r" (100) [i1] "r" (101) [i2] "r" (102) [i3] "r" (103)
+		  [i4] "r" (104) [i5] "r" (105) [i6] "r" (106) [i7] "r" (107)
+		  [i8] "r" (108) [i9] "r" (109) [i10] "r" (110) [i11] "r" (111)
+		  [i12] "r" (112) [i13] "r" (113) [i14] "r" (114)
+	}
+}
+
+// Not reported either, for the same reason: an in-out operand may hold the value of one literal.
+fn in_out_may_equal_a_literal() u64 {
+	mut y := u64(100)
+	asm amd64 raw {
+		""
+		; [y] "+r" (y)
+		; [i0] "r" (100) [i1] "r" (101) [i2] "r" (102) [i3] "r" (103)
+		  [i4] "r" (104) [i5] "r" (105) [i6] "r" (106) [i7] "r" (107)
+		  [i8] "r" (108) [i9] "r" (109) [i10] "r" (110) [i11] "r" (111)
+		  [i12] "r" (112) [i13] "r" (113) [i14] "r" (114)
+	}
+	return y
+}
+
+// Variable inputs not fixed to one register are not counted: they may all hold one value.
+fn variable_inputs_may_share(x u64) {
+	asm amd64 raw {
+		""
+		;
+		; [i0] "r" (x) [i1] "r" (x) [i2] "r" (x) [i3] "r" (x) [i4] "r" (x) [i5] "r" (x)
+		  [i6] "r" (x) [i7] "r" (x) [i8] "r" (x) [i9] "r" (x) [i10] "r" (x) [i11] "r" (x)
+		  [i12] "r" (x) [i13] "r" (x) [i14] "r" (x) [i15] "r" (x)
+	}
+}
+
+// Constraints that allow memory or another alternative are not counted.
+fn outputs_that_may_be_memory() u64 {
+	mut o := [16]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=rm" (o[0]) [o1] "=rm" (o[1]) [o2] "=rm" (o[2]) [o3] "=rm" (o[3])
+		  [o4] "=rm" (o[4]) [o5] "=rm" (o[5]) [o6] "=rm" (o[6]) [o7] "=rm" (o[7])
+		  [o8] "=rm" (o[8]) [o9] "=rm" (o[9]) [o10] "=g" (o[10]) [o11] "=g" (o[11])
+		  [o12] "=m" (o[12]) [o13] "=m" (o[13]) [o14] "=m" (o[14]) [o15] "=m" (o[15])
+	}
+	return o[0]
+}
+
+// A matched input sits in its output's register.
+fn matched_inputs_share() u64 {
+	mut o := [4]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3])
+		; [i0] "0" (1) [i1] "1" (2) [i2] "2" (3) [i3] "[o3]" (4)
+	}
+	return o[0]
+}
+
+// Plain outputs take no register when the template starts, so the input in `rax` fits.
+fn plain_outputs_beside_a_fixed_input(x u64) u64 {
+	mut o := [15]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+		  [o4] "=r" (o[4]) [o5] "=r" (o[5]) [o6] "=r" (o[6]) [o7] "=r" (o[7])
+		  [o8] "=r" (o[8]) [o9] "=r" (o[9]) [o10] "=r" (o[10]) [o11] "=r" (o[11])
+		  [o12] "=r" (o[12]) [o13] "=r" (o[13]) [o14] "=r" (o[14])
+		; [x] "a" (x)
+	}
+	return o[0]
+}
+
+// An empty constraint is not V's default `+r`, and is not counted.
+fn empty_constraint_is_not_counted() u64 {
+	mut o := [16]u64{}
+	asm amd64 raw {
+		""
+		; [o0] "=r" (o[0]) [o1] "=r" (o[1]) [o2] "=r" (o[2]) [o3] "=r" (o[3])
+		  [o4] "=r" (o[4]) [o5] "=r" (o[5]) [o6] "=r" (o[6]) [o7] "=r" (o[7])
+		  [o8] "=r" (o[8]) [o9] "=r" (o[9]) [o10] "=r" (o[10]) [o11] "=r" (o[11])
+		  [o12] "=r" (o[12]) [o13] "=r" (o[13]) [o14] "=r" (o[14]) [o15] "" (o[15])
+	}
+	return o[0]
+}
+
+// Only an integer literal is read as a value; a rune is not counted.
+fn rune_input_is_not_counted() {
+	asm amd64 raw {
+		""
+		;
+		; [i0] "Q" (1) [i1] "Q" (2) [i2] "Q" (3) [i3] "Q" (4) [i4] "Q" (`5`)
+	}
+}
+
+// Only raw amd64 blocks are checked, not structured ones.
+fn structured_block_is_not_checked() u64 {
+	mut o := [5]u64{}
+	asm amd64 {
+		nop
+		; =Q (o[0])
+		  =Q (o[1])
+		  =Q (o[2])
+		  =Q (o[3])
+		  =Q (o[4])
+	}
+	return o[0]
+}
+
+// Only raw amd64 blocks are checked, not i386 ones.
+fn i386_block_is_not_checked() u32 {
+	mut o := [5]u32{}
+	asm i386 raw {
+		""
+		; [o0] "=Q" (o[0]) [o1] "=Q" (o[1]) [o2] "=Q" (o[2]) [o3] "=Q" (o[3]) [o4] "=Q" (o[4])
+	}
+	return o[0]
+}
+
+// GCC and clang give the input in `rax` the register of `a`, which holds the same value.
+fn in_outs_may_hold_a_fixed_input(x u64) u64 {
+	mut a, mut b, mut c, mut d := x, x + 1, x + 2, x + 3
+	asm volatile amd64 raw {
+		""
+		; [a] "+Q" (a) [b] "+Q" (b) [c] "+Q" (c) [d] "+Q" (d)
+		; [x] "a" (a)
+	}
+	return a + b + c + d
+}
+
+// Not reported, for the same reason as `in_out_may_equal_a_literal`.
+fn fixed_in_out_may_equal_a_literal() u64 {
+	mut y := u64(100)
+	asm amd64 raw {
+		""
+		; [y] "+a" (y)
+		; [i0] "r" (100) [i1] "r" (101) [i2] "r" (102) [i3] "r" (103)
+		  [i4] "r" (104) [i5] "r" (105) [i6] "r" (106) [i7] "r" (107)
+		  [i8] "r" (108) [i9] "r" (109) [i10] "r" (110) [i11] "r" (111)
+		  [i12] "r" (112) [i13] "r" (113) [i14] "r" (114)
+	}
+	return y
+}
+
+// The constants before the variables take no register, and the variables are not their values.
+fn constants_before_variable_inputs(x u64) {
+	asm amd64 raw {
+		""
+		;
+		; [n0] "i" (100) [n1] "i" (101) [n2] "i" (102) [n3] "i" (103) [n4] "i" (104)
+		  [i0] "Q" (x) [i1] "Q" (x) [i2] "Q" (x) [i3] "Q" (x) [i4] "Q" (x)
+	}
+}
+
+// The in-out output takes the register of the input in `rbx`, which holds the same value.
+fn in_out_beside_early_clobbers_and_fixed_inputs(x u64, z u64) u64 {
+	mut a := x
+	mut o := [2]u64{}
+	asm volatile amd64 raw {
+		""
+		; [a] "+Q" (a) [o0] "=&Q" (o[0]) [o1] "=&Q" (o[1])
+		; [b] "b" (a) [c] "c" (z)
+	}
+	return a + o[0] + o[1]
+}
+
+// Not reported, although GCC and clang both refuse it: the early-clobber outputs can use neither
+// `rax` nor the registers of the inputs, but a plain output counts only at the end.
+fn plain_fixed_output_beside_early_clobbers(x u64, z u64) u64 {
+	mut o := [3]u64{}
+	asm volatile amd64 raw {
+		""
+		; [a] "=a" (o[0]) [o0] "=&Q" (o[1]) [o1] "=&Q" (o[2])
+		; [b] "b" (x) [c] "c" (z)
+	}
+	return o[0] + o[1] + o[2]
+}
+
+fn main() {
+	println(outputs_15_general())
+	println(outputs_13_and_two_clobbers())
+	println(outputs_4_in_q_and_clobbers_outside())
+	println(outputs_7_in_r())
+	println(outputs_and_literals_share())
+	equal_literals_in_q()
+	fixed_input_may_equal_a_literal()
+	println(in_out_may_equal_a_literal())
+	variable_inputs_may_share(1)
+	println(outputs_that_may_be_memory())
+	println(matched_inputs_share())
+	println(plain_outputs_beside_a_fixed_input(1))
+	println(empty_constraint_is_not_counted())
+	rune_input_is_not_counted()
+	println(structured_block_is_not_checked())
+	println(i386_block_is_not_checked())
+	println(in_outs_may_hold_a_fixed_input(1))
+	println(fixed_in_out_may_equal_a_literal())
+	constants_before_variable_inputs(1)
+	println(in_out_beside_early_clobbers_and_fixed_inputs(1, 2))
+	println(plain_fixed_output_beside_early_clobbers(1, 2))
+	println(undefined_total)
+}

@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn export_attr_fixture_dir(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_export_attr_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_export_attr_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }

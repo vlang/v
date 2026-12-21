@@ -49,7 +49,7 @@ fn test_program_specialization_preserves_generated_functions_without_generic_nam
 	assert g.is_program_specialization_fn_node_with_qfn(node, 0, 'Box__read', 'program.v')
 	a.specialized_fn_nodes.clear()
 	g.cache_program_files['program.v'] = true
-	for name in ['__v3_sum_eq_Box', '__v3_default_clone_Box'] {
+	for name in ['__v_sum_eq_Box', '__v_default_clone_Box'] {
 		generated := flat.Node{
 			kind:  .fn_decl
 			value: name
@@ -60,7 +60,7 @@ fn test_program_specialization_preserves_generated_functions_without_generic_nam
 	// The program unit defines every auto-str helper, see cache_program_module_test.v.
 	auto_str := flat.Node{
 		kind:  .fn_decl
-		value: '__v3_autostr_Box'
+		value: '__v_autostr_Box'
 	}
 	assert g.is_program_specialization_fn_node_with_qfn(auto_str, 1, auto_str.value, 'program.v')
 	assert g.is_program_specialization_fn_node_with_qfn(auto_str, 1, auto_str.value, 'library.v')
@@ -70,13 +70,13 @@ fn test_program_specialization_preserves_generated_functions_without_generic_nam
 
 // test_c_name_sanitize_operator_overloads validates this v3 regression case.
 fn test_c_name_sanitize_operator_overloads() {
-	assert c_name('Point.<') == '__v3_internal_symbol_op_Point__lt'
-	assert c_name('Point.<=') == '__v3_internal_symbol_op_Point__le'
-	assert c_name('Point.>') == '__v3_internal_symbol_op_Point__gt'
-	assert c_name('Point.>=') == '__v3_internal_symbol_op_Point__ge'
-	assert c_name('Point.[]') == '__v3_internal_symbol_op_Point__op_index'
-	assert c_name('Point.[]=') == '__v3_internal_symbol_op_Point__op_index_set'
-	assert c_name('Point.**') == '__v3_internal_symbol_op_Point__pow'
+	assert c_name('Point.<') == '__internal_symbol_op_Point__lt'
+	assert c_name('Point.<=') == '__internal_symbol_op_Point__le'
+	assert c_name('Point.>') == '__internal_symbol_op_Point__gt'
+	assert c_name('Point.>=') == '__internal_symbol_op_Point__ge'
+	assert c_name('Point.[]') == '__internal_symbol_op_Point__op_index'
+	assert c_name('Point.[]=') == '__internal_symbol_op_Point__op_index_set'
+	assert c_name('Point.**') == '__internal_symbol_op_Point__pow'
 }
 
 // An operator's C name never equals the C name of an ordinary method, whether or
@@ -119,6 +119,21 @@ fn test_operator_c_names_differ_from_method_c_names() {
 		name := 'Box.${method}'
 		assert g.direct_call_name(name) == g.cname(name)
 	}
+}
+
+fn test_autofree_main_operators_keep_distinct_call_symbols() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	tc.autofree_mode = true
+	mut g := FlatGen.new()
+	g.a = &a
+	g.tc = &tc
+	for op in ['+', '-', '<', '==', '[]', '[]='] {
+		name := 'Value.${op}'
+		assert g.qualified_fn_name_in_module_c('main', name) == g.cname(name)
+		assert g.qualified_fn_name_in_module_c('', 'main.${name}') == g.cname(name)
+	}
+	assert g.qualified_fn_name_in_module_c('main', 'Value.plus') == 'main__Value_plus'
 }
 
 // The builtin `string` operators keep the C names the runtime calls them by.
@@ -185,25 +200,34 @@ fn test_c_name_pre_sanitized_classifier() {
 	assert !c_name_is_pre_sanitized('send')
 	assert !c_name_is_pre_sanitized('C.printf')
 	assert !c_name_is_pre_sanitized('foo__bar-baz')
-	assert !c_name_is_pre_sanitized('_str_1')
+	assert !c_name_is_pre_sanitized('_s1')
 }
 
 fn test_cached_cname_fast_paths_match_canonical_naming() {
 	mut g := FlatGen.new()
-	for name in ['run', 'int', 'bool', 'C.bool', 'send', 'malloc', 'int_str', 'exit', '_str_42',
+	for name in ['run', 'int', 'bool', 'C.bool', 'send', 'malloc', 'int_str', 'exit', '_s42',
 		'_str_value', 'main.run', 'foo.Bar.method', 'C.printf', 'C.SSL_CTX.str', 'Point.<=',
-		'pkg.Box[int].value', 'int@static@tag', '__v3_internal_symbol_source'] {
+		'pkg.Box[int].value', 'int@static@tag', '__internal_symbol_source'] {
 		assert g.cname(name) == c_name(name)
 	}
 }
 
+fn test_join_temporaries_are_reserved_in_cached_and_uncached_names() {
+	mut g := FlatGen.new()
+	for name in ['__j0', '__j10_number_2', '__j1_result'] {
+		assert c_name(name) != name
+		assert g.cname(name) == c_name(name)
+		assert g.cname('C.' + name) == name
+	}
+	assert g.cname('__join') == '__join'
+}
+
 fn test_cached_cname_classifier_preserves_special_names_and_bytes() {
 	mut g := FlatGen.new()
-	for name in ['', '.', '9name', 'a..b', 'a__b.c', '__v3_internal_symbol_x',
-		'__v3_internal_symbol_x.y', 'x@static@y', 'x.[]=', 'x.+', '_str_123', 'C.name', 'C.SSL_CTX.str',
-		'complex', 'near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr',
-		's6_addr', 'alloca', 'v_alloca', '__v3_internal_symbol_libc_alloca', 'C.alloca', 'int_str',
-		'malloc'] {
+	for name in ['', '.', '9name', 'a..b', 'a__b.c', '__internal_symbol_x', '__internal_symbol_x.y',
+		'x@static@y', 'x.[]=', 'x.+', '_s123', 'C.name', 'C.SSL_CTX.str', 'complex', 'near', 'far',
+		'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr', 'alloca', 'v_alloca',
+		'__internal_symbol_libc_alloca', 'C.alloca', 'int_str', 'malloc'] {
 		for _ in 0 .. 2 {
 			assert g.cname(name) == c_name(name), name
 		}
@@ -212,6 +236,21 @@ fn test_cached_cname_classifier_preserves_special_names_and_bytes() {
 		name := 'prefix' + u8(byte).ascii_str() + 'suffix'
 		assert g.cname(name) == c_name(name), byte.str()
 		assert g.cname(name.clone()) == c_name(name), byte.str()
+	}
+}
+
+fn test_cached_cname_reserves_static_method_names_in_private_overlays() {
+	mut base := &CNameCache{}
+	mut g := FlatGen{ c_name_cache: base }
+	for name in ['main.AppContainer@static@on_init', 'pkg__static__method', 'pkg.static.method',
+		'pkg__static.method', 'pkg.static__method', 'pkg._static_.method'] {
+		g.c_name_cache = base
+		expected := c_name(name)
+		assert g.cname(name) == expected, name
+		g.c_name_cache = &CNameCache{ base: &CNameCache{} }
+		assert g.cname(name.clone()) == expected, name
+		g.c_name_cache = &CNameCache{ base: base }
+		assert g.cname(name.clone()) == expected, name
 	}
 }
 
@@ -292,10 +331,19 @@ fn test_struct_init_main_alias_target_keeps_declaration_scope() {
 }
 
 fn test_c_name_generated_string_symbol_collision() {
-	assert c_name('_str_1') == 'v__str_1'
-	assert c_name('_str_002') == 'v__str_002'
+	assert c_name('_s1') == 'v__s1'
+	assert c_name('_s002') == 'v__s002'
+	assert c_name('_s') == '_s'
+	assert c_name('_s1x') == '_s1x'
 	assert c_name('_str_value') == '_str_value'
-	assert c_name('C._str_3') == '_str_3'
+	assert c_name('C._s3') == '_s3'
+}
+
+fn test_numbered_string_literals_in_constant_expressions() {
+	assert contains_numbered_string_literal('(_s0)')
+	assert contains_numbered_string_literal('f(x, _s123)')
+	assert !contains_numbered_string_literal('some_struct{.a_s1 = _s2x}')
+	assert !contains_numbered_string_literal('_s')
 }
 
 fn test_direct_call_uses_custom_enum_method_symbol() {
@@ -319,19 +367,19 @@ fn test_direct_call_does_not_prefix_synthetic_helper_with_owner_module() {
 	mut g := FlatGen.new()
 	g.a = &a
 	g.tc = &tc
-	g.non_generic_fn_names_by_module['ast\x01__v3_autostr_ast__Comment'] = true
-	g.non_generic_fn_names_by_module['ast\x01__v3_default_clone_json2__Any'] = true
-	g.non_generic_fn_names_by_module['ast\x01__v3_struct_eq_ast__Comment'] = true
+	g.non_generic_fn_names_by_module['ast\x01__v_autostr_ast__Comment'] = true
+	g.non_generic_fn_names_by_module['ast\x01__v_default_clone_json2__Any'] = true
+	g.non_generic_fn_names_by_module['ast\x01__v_struct_eq_ast__Comment'] = true
 
-	assert g.direct_call_name_for_call(flat.empty_node, '__v3_autostr_ast__Comment') == '__v3_autostr_ast__Comment'
-	assert g.direct_call_name_for_call(flat.empty_node, 'ast.__v3_autostr_ast__Comment') == '__v3_autostr_ast__Comment'
-	assert g.direct_call_name_for_call(flat.empty_node, '__v3_default_clone_json2__Any') == '__v3_default_clone_json2__Any'
-	assert g.direct_call_name_for_call(flat.empty_node, 'ast.__v3_default_clone_json2__Any') == '__v3_default_clone_json2__Any'
-	assert g.fn_c_name_in_module('main', '__v3_default_clone_json2__Any') == '__v3_default_clone_json2__Any'
-	assert g.direct_call_name_for_call(flat.empty_node, '__v3_struct_eq_ast__Comment') == '__v3_struct_eq_ast__Comment'
-	assert g.direct_call_name_for_call(flat.empty_node, 'ast.__v3_struct_eq_ast__Comment') == '__v3_struct_eq_ast__Comment'
-	assert g.fn_c_name_in_module('ast', '__v3_struct_eq_ast__Comment') == '__v3_struct_eq_ast__Comment'
-	assert qualified_fn_name_in_module('ast', '__v3_struct_eq_ast__Comment') == '__v3_struct_eq_ast__Comment'
+	assert g.direct_call_name_for_call(flat.empty_node, '__v_autostr_ast__Comment') == '__v_autostr_ast__Comment'
+	assert g.direct_call_name_for_call(flat.empty_node, 'ast.__v_autostr_ast__Comment') == '__v_autostr_ast__Comment'
+	assert g.direct_call_name_for_call(flat.empty_node, '__v_default_clone_json2__Any') == '__v_default_clone_json2__Any'
+	assert g.direct_call_name_for_call(flat.empty_node, 'ast.__v_default_clone_json2__Any') == '__v_default_clone_json2__Any'
+	assert g.fn_c_name_in_module('main', '__v_default_clone_json2__Any') == '__v_default_clone_json2__Any'
+	assert g.direct_call_name_for_call(flat.empty_node, '__v_struct_eq_ast__Comment') == '__v_struct_eq_ast__Comment'
+	assert g.direct_call_name_for_call(flat.empty_node, 'ast.__v_struct_eq_ast__Comment') == '__v_struct_eq_ast__Comment'
+	assert g.fn_c_name_in_module('ast', '__v_struct_eq_ast__Comment') == '__v_struct_eq_ast__Comment'
+	assert qualified_fn_name_in_module('ast', '__v_struct_eq_ast__Comment') == '__v_struct_eq_ast__Comment'
 }
 
 fn test_main_function_is_prefixed_when_preserved_c_header_owns_typedef_name() {
@@ -393,7 +441,7 @@ fn test_main_sync_function_names_use_the_reserved_namespace() {
 	g.a = &a
 	g.tc = &tc
 	for name in ['sync', 'syncfs'] {
-		internal := '__v3_internal_symbol_libc_${name}'
+		internal := '__internal_symbol_libc_${name}'
 		assert g.fn_c_name_in_module('main', name) == internal
 		assert g.fn_c_name_in_module('', name) == internal
 		assert g.direct_call_name(name) == internal
@@ -401,14 +449,14 @@ fn test_main_sync_function_names_use_the_reserved_namespace() {
 		assert g.callback_c_fn_name(name) == internal
 		assert g.callback_c_fn_name('main.${name}') == internal
 		assert g.fn_c_name_in_module('main', 'main__${name}') == 'main__${name}'
-		assert g.fn_c_name_in_module('main', internal) == '__v3_internal_symbol_source_${internal}'
+		assert g.fn_c_name_in_module('main', internal) == '__internal_symbol_source_${internal}'
 		assert g.fn_c_name_in_module('worker', name) == 'worker__${name}'
 		assert g.direct_call_name('C.${name}') == name
 		assert g.callback_c_fn_name('C.${name}') == name
 	}
 	tc.cur_module = 'worker'
-	assert g.direct_call_name('main.sync') == '__v3_internal_symbol_libc_sync'
-	assert g.direct_call_name('main.syncfs') == '__v3_internal_symbol_libc_syncfs'
+	assert g.direct_call_name('main.sync') == '__internal_symbol_libc_sync'
+	assert g.direct_call_name('main.syncfs') == '__internal_symbol_libc_syncfs'
 }
 
 fn test_main_function_names_avoid_windows_header_macros() {
@@ -418,7 +466,7 @@ fn test_main_function_names_avoid_windows_header_macros() {
 	g.a = &a
 	g.tc = &tc
 	for name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper'] {
-		internal := '__v3_internal_symbol_macro_${name}'
+		internal := '__internal_symbol_macro_${name}'
 		assert g.fn_c_name_in_module('main', name) == internal
 		assert g.fn_c_name_in_module('', name) == internal
 		assert g.direct_call_name(name) == internal
@@ -426,15 +474,15 @@ fn test_main_function_names_avoid_windows_header_macros() {
 		assert g.callback_c_fn_name(name) == internal
 		assert g.callback_c_fn_name('main.${name}') == internal
 		assert g.fn_c_name_in_module('main', 'main__${name}') == 'main__${name}'
-		assert g.fn_c_name_in_module('main', internal) == '__v3_internal_symbol_source_${internal}'
+		assert g.fn_c_name_in_module('main', internal) == '__internal_symbol_source_${internal}'
 		assert g.fn_c_name_in_module('worker', name) == 'worker__${name}'
 		assert g.direct_call_name('C.${name}') == name
 		assert g.callback_c_fn_name('C.${name}') == name
 	}
 	tc.cur_module = 'worker'
 	for name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper'] {
-		assert g.direct_call_name('main.${name}') == '__v3_internal_symbol_macro_${name}'
-		assert g.callback_c_fn_name('main.${name}') == '__v3_internal_symbol_macro_${name}'
+		assert g.direct_call_name('main.${name}') == '__internal_symbol_macro_${name}'
+		assert g.callback_c_fn_name('main.${name}') == '__internal_symbol_macro_${name}'
 	}
 }
 
@@ -445,7 +493,7 @@ fn test_main_function_names_avoid_socket_header_macros() {
 	g.a = &a
 	g.tc = &tc
 	for name in ['h_addr', 's6_addr'] {
-		internal := '__v3_internal_symbol_macro_${name}'
+		internal := '__internal_symbol_macro_${name}'
 		assert g.fn_c_name_in_module('main', name) == internal
 		assert g.fn_c_name_in_module('', name) == internal
 		assert g.global_c_name(name) == internal
@@ -454,15 +502,15 @@ fn test_main_function_names_avoid_socket_header_macros() {
 		assert g.callback_c_fn_name(name) == internal
 		assert g.callback_c_fn_name('main.${name}') == internal
 		assert g.fn_c_name_in_module('main', 'main__${name}') == 'main__${name}'
-		assert g.fn_c_name_in_module('main', internal) == '__v3_internal_symbol_source_${internal}'
+		assert g.fn_c_name_in_module('main', internal) == '__internal_symbol_source_${internal}'
 		assert g.fn_c_name_in_module('worker', name) == 'worker__${name}'
 		assert g.direct_call_name('C.${name}') == name
 		assert g.callback_c_fn_name('C.${name}') == name
 	}
 	tc.cur_module = 'worker'
 	for name in ['h_addr', 's6_addr'] {
-		assert g.direct_call_name('main.${name}') == '__v3_internal_symbol_macro_${name}'
-		assert g.callback_c_fn_name('main.${name}') == '__v3_internal_symbol_macro_${name}'
+		assert g.direct_call_name('main.${name}') == '__internal_symbol_macro_${name}'
+		assert g.callback_c_fn_name('main.${name}') == '__internal_symbol_macro_${name}'
 	}
 }
 
@@ -696,7 +744,7 @@ fn test_fixed_array_typedef_allows_opaque_pointer_elements() {
 	})
 	assert g.fixed_array_type_has_unknown_struct(opaque)
 	assert !g.fixed_array_type_has_unknown_struct(types.Type(types.Pointer{
-		base_type: &types.Type(opaque)
+		base_type: types.new_type_reference(opaque)
 	}))
 }
 
@@ -1629,7 +1677,7 @@ fn ordinary_local_ident_output(name string, mode string, fast bool) string {
 }
 
 fn test_ordinary_local_ident_keeps_storage_rename_and_placeholder_output() {
-	for name in ['value', 'abs', 'array', 'argv', 'int_str', 'pkg.value', '__v3_internal_symbol_local'] {
+	for name in ['value', 'abs', 'array', 'argv', 'int_str', 'pkg.value', '__internal_symbol_local'] {
 		for mode in ['', 'shared', 'deref', 'shadow', 'cfn', 'other_shared', 'other_deref',
 			'other_shadow', 'other_cfn', 'suffix', 'typedef', 'global', 'void'] {
 			legacy := ordinary_local_ident_output(name, mode, false)
@@ -1955,4 +2003,11 @@ fn test_sum_type_index_preserves_import_context_and_builtin_variants() {
 		assert g.sum_type_index(sum_id, variant_id) == 2
 		assert g.sum_type_index(sum_id, flat.source_type_int) == 1
 	}
+}
+
+fn test_scalar_array_push_macro_name_is_reserved() {
+	mut g := FlatGen{}
+	assert c_name('_v_ap') == '__internal_symbol_macro__v_ap'
+	assert g.cname('_v_ap') == c_name('_v_ap')
+	assert g.cname('C._v_ap') == '_v_ap'
 }

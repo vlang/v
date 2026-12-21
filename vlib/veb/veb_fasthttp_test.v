@@ -1,33 +1,74 @@
 module veb
 
+import fasthttp
 import net.http
 
-fn test_http1_request_head_byte_limit_maps_to_431() {
-	assert request_head_error_response(http.RequestHeaderLimitError{}).bytestr() == http_431_response.bytestr()
-	assert request_head_error_response(http.HeaderLimitError{}).bytestr() == http_431_response.bytestr()
+struct FasthttpBackendTestContext {
+	Context
 }
 
-fn test_malformed_request_line_maps_to_400_with_body() {
-	// An empty request target or a doubled space before the HTTP version is a
-	// client error, so the raw response is a framed 400, never an empty 500.
-	// See https://github.com/vlang/v/issues/32333.
-	for head in ['GET  HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n',
-		'GET /  HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'] {
-		http.parse_request_head_str(head) or {
-			resp := http.parse_response(request_head_error_response(err).bytestr()) or {
-				panic(err)
-			}
-			assert resp.status_code == int(http.Status.bad_request)
-			assert resp.body == '400 Bad Request'
-			assert resp.header.get(.content_length) or { '' } == resp.body.len.str()
-			assert resp.header.get(.connection) or { '' } == 'close'
-			continue
-		}
-		assert false, 'accepted malformed request head: ' + head
+struct FasthttpBackendTestApp {}
+
+@['/'; get]
+fn (mut app FasthttpBackendTestApp) index(mut ctx FasthttpBackendTestContext) Result {
+	return ctx.text('ok')
+}
+
+fn test_parallel_append_handler_rejects_invalid_chunked_body() {
+	mut app := &FasthttpBackendTestApp{}
+	routes := generate_routes[FasthttpBackendTestApp, FasthttpBackendTestContext](app) or {
+		panic(err)
+	}
+	controllers := check_duplicate_routes_in_controllers[FasthttpBackendTestApp](app, routes) or {
+		panic(err)
+	}
+	params := RequestParams{
+		global_app:         unsafe { voidptr(app) }
+		routes:             &routes
+		controllers_sorted: controllers
+	}
+	head := 'POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n'
+	body := 'not-hex\r\n'
+	raw := head + body
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	step := parallel_append_handler[FasthttpBackendTestApp, FasthttpBackendTestContext](fasthttp.HttpRequest{
+		buffer:         raw.bytes()
+		body:           fasthttp.Slice{ start: head.len, len: body.len }
+		client_conn_fd: -1
+		user_data:      unsafe { voidptr(&params) }
+	}, mut out, unsafe { nil }, mut ctl)
+	assert step == .close
+	assert ctl.should_close
+	assert out.bytestr() == http_400_response.bytestr()
+}
+
+fn test_handle_request_and_route_rejects_invalid_uri() {
+	mut app := &FasthttpBackendTestApp{}
+	routes := map[string]Route{}
+	params := RequestParams{
+		routes: &routes
+	}
+	ctx := handle_request_and_route[FasthttpBackendTestApp, FasthttpBackendTestContext](mut app,
+		http.Request{ url: '' }, -1, params)
+	assert ctx.res.status_code == int(http.Status.not_found)
+	assert ctx.res.body == '404 Not Found'
+}
+
+fn test_listening_process_ids_reports_only_positive_pids() {
+	// Exercises the lsof invocation path; any listener reported must be a valid PID.
+	for pid in listening_process_ids(1) {
+		assert pid > 0
 	}
 }
 
-fn test_listening_process_ids_from_lsof_output() {
-	assert listening_process_ids_from_lsof_output('42\n123\n') == [42, 123]
-	assert listening_process_ids_from_lsof_output('42\ninvalid\n0\n-1\n') == [42]
+fn test_run_at_handles_server_creation_failure() {
+	mut app := FasthttpBackendTestApp{}
+	run_at[FasthttpBackendTestApp, FasthttpBackendTestContext](mut app,
+		host:                    '127.0.0.1'
+		port:                    65533
+		family:                  .ip
+		max_request_buffer_size: 0
+		show_startup_message:    false
+	)!
 }

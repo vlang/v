@@ -247,22 +247,18 @@ fn prealloc_block_pool_release(keep i64) {
 			mut size := 0
 			prealloc_block_pool_lock()
 			if g_prealloc_block_pool.bytes > keep {
-				// Release one block from the lowest populated size class first.
 				for bin := 0; bin < prealloc_pool_bins; bin++ {
-					base := bin * prealloc_pool_bin_slots
 					count := g_prealloc_block_pool.counts[bin]
 					if count == 0 {
 						continue
 					}
+					base := bin * prealloc_pool_bin_slots
+					last := count - 1
 					unsafe {
-						start = g_prealloc_block_pool.starts[base]
-						size = g_prealloc_block_pool.sizes[base]
-						if count > 1 {
-							g_prealloc_block_pool.starts[base] = g_prealloc_block_pool.starts[base + count - 1]
-							g_prealloc_block_pool.sizes[base] = g_prealloc_block_pool.sizes[base + count - 1]
-						}
+						start = g_prealloc_block_pool.starts[base + last]
+						size = g_prealloc_block_pool.sizes[base + last]
+						g_prealloc_block_pool.counts[bin] = last
 					}
-					g_prealloc_block_pool.counts[bin] = count - 1
 					g_prealloc_block_pool.bytes -= i64(size)
 					break
 				}
@@ -275,6 +271,9 @@ fn prealloc_block_pool_release(keep i64) {
 			// The block leaves mapped storage, so the mapped-bytes counter
 			// (checked by -d prealloc_limits) must drop with the pool bytes.
 			unsafe { C.munmap(start, uint(size)) }
+			// The block stayed counted as mapped while pooled, so returning it
+			// to the OS must drop it from the live mapped total, like every
+			// other unmap path (see vmemory_block_free).
 			prealloc_stats_add_mapped(-i64(size))
 		}
 	}
@@ -349,6 +348,17 @@ fn prealloc_stats_add_mapped(delta i64) {
 @[if prealloc_stats ?]
 fn prealloc_stats_add_used(delta i64) {
 	C.v_prealloc_atomic_add_i64(&g_prealloc_used_bytes, delta)
+}
+
+// prealloc_stats_after_bump adds the bytes a bump allocation really moved,
+// including the alignment padding before it. That padding is part of
+// vmemory_block_used(), so leaving it out lets a scope rewind subtract more
+// than was ever added and wrap the live counter.
+@[inline]
+fn prealloc_stats_after_bump(prev &u8, mb &VMemoryBlock) {
+	$if prealloc_stats ? {
+		prealloc_stats_add_used(i64(mb.current) - i64(prev))
+	}
 }
 
 // prealloc_stats_add_block adds `delta` to the live block counter. It is
@@ -435,7 +445,11 @@ mut:
 	start   &u8 = 0 // 8
 	// zero_until is the end of the region known to be zero (fresh mmap pages).
 	// Calloc-sized bumps inside it need no memset.
-	zero_until     &u8             = 0 // 8
+	zero_until &u8 = 0 // 8
+	// floor is the lowest address that a realloc may resize in place. An arena
+	// temporary mark raises it, so memory from before the mark never grows into
+	// or shrinks out of the memory that ending the mark rewinds.
+	floor          &u8             = 0 // 8
 	previous       &VMemoryBlock   = 0 // 8
 	next           &VMemoryBlock   = 0 // 8
 	scope          &VPreallocScope = 0
@@ -732,11 +746,10 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 						v.start = &u8(mmap_ptr)
 						v.mmap_allocated = true
 						fresh_mmap = true
-						$if linux && !android {
-							// MADV_HUGEPAGE cuts TLB misses on large arenas.
+						$if linux {
+							// MADV_HUGEPAGE (14) cuts TLB misses on large arenas.
 							// The hint is advisory; failure is harmless.
 							if block_size >= 2 * 1024 * 1024 {
-								// Linux MADV_HUGEPAGE is 14, even with minimal libc headers.
 								C.madvise(v.start, uint(block_size), 14)
 							}
 						}
@@ -908,6 +921,7 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 		$if prealloc_trace_malloc ? {
 			C.fprintf(C.stderr, c'vmemory_block_malloc g_memory_block.id: %d, n: %lld align: %d\n', mb.id, n, align)
 		}
+		mut prev := mb.current
 		mut current := vmemory_align_up(mb.current, align)
 		remaining := i64(mb.stop) - i64(current)
 		if _unlikely_(remaining < n) {
@@ -915,11 +929,13 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 				panic('prealloc allocation limit exceeded')
 				return unsafe { nil }
 			}
+			prev = mb.current
 			current = vmemory_align_up(mb.current, align)
 		}
 		res := &u8(current)
 		mb.current = current
 		mb.current += n
+		prealloc_stats_after_bump(prev, mb)
 		$if prealloc_stats ? {
 			mb.mallocs++
 			C.v_prealloc_atomic_add_i64(&g_prealloc_allocation_count, 1)
@@ -1483,6 +1499,7 @@ pub fn prealloc_scope_reenter(scope_ptr voidptr, keep_bytes int) bool {
 				mb.current = mb.start
 				// Rewound storage may be dirty, so calloc must zero it again.
 				mb.zero_until = mb.start
+				mb.floor = mb.start
 				kept += size
 				last_kept = mb
 				mb = mb.next
@@ -1506,6 +1523,93 @@ pub fn prealloc_scope_reenter(scope_ptr voidptr, keep_bytes int) bool {
 		}
 	}
 	return false
+}
+
+// prealloc_scope_rejoin makes a scope that was left (see `prealloc_scope_leave`)
+// current again without rewinding it, so its earlier allocations stay valid.
+// Allocation continues in the last block of the scope that holds data. It
+// returns false, leaving the scope untouched, when the scope is still current
+// or is being freed.
+@[unsafe]
+fn prealloc_scope_rejoin(scope_ptr voidptr) bool {
+	$if prealloc {
+		if scope_ptr == unsafe { nil } {
+			return false
+		}
+		unsafe {
+			mut scope := &VPreallocScope(scope_ptr)
+			if scope.previous != 0 || scope.first == 0
+				|| C.v_prealloc_atomic_load_i32(&scope.free_requested) != 0
+				|| C.v_prealloc_atomic_load_i32(&scope.abandoned) != 0
+				|| C.v_prealloc_atomic_load_i32(&scope.finalized) != 0 {
+				return false
+			}
+			parent := vmemory_block_current_or_new()
+			scope.previous = parent
+			scope.saved_next = parent.next
+			parent.next = scope.first
+			scope.first.previous = parent
+			g_memory_block = prealloc_scope_tail(scope)
+			prealloc_trace_scope(c'rejoin', scope)
+			return true
+		}
+	}
+	return false
+}
+
+// prealloc_scope_tail returns the last block of `scope` that holds data, or
+// its first block. The blocks after it are empty, so this is where the scope
+// continues to allocate when it is not the current one.
+@[unsafe]
+fn prealloc_scope_tail(scope &VPreallocScope) &VMemoryBlock {
+	unsafe {
+		mut tail := scope.first
+		mut mb := scope.first
+		for mb != 0 && mb.is_scope && mb.scope == scope {
+			if mb.current != mb.start {
+				tail = mb
+			}
+			mb = mb.next
+		}
+		return tail
+	}
+}
+
+// prealloc_scope_rewind_to releases the memory that `scope` allocated after
+// `cursor` in `block`, keeping its blocks for reuse. A nil `block` rewinds the
+// whole scope. When the scope is current, allocation continues at the mark.
+@[unsafe]
+fn prealloc_scope_rewind_to(scope &VPreallocScope, block &VMemoryBlock, cursor &u8) {
+	unsafe {
+		mut mb := scope.first
+		if block != 0 {
+			if !block.is_scope || block.scope != scope || i64(cursor) < i64(block.start)
+				|| i64(cursor) > i64(block.current) {
+				panic('arena: temporary scope mark does not belong to this arena')
+			}
+			prealloc_stats_add_used(i64(cursor) - i64(block.current))
+			block.current = cursor
+			if i64(block.zero_until) > i64(cursor) {
+				block.zero_until = cursor
+			}
+			// Marks still open start at or below `cursor`.
+			if i64(block.floor) > i64(cursor) {
+				block.floor = cursor
+			}
+			mb = block.next
+		}
+		for mb != 0 && mb.is_scope && mb.scope == scope {
+			prealloc_stats_add_used(-i64(vmemory_block_used(mb)))
+			mb.current = mb.start
+			mb.zero_until = mb.start
+			mb.floor = mb.start
+			mb = mb.next
+		}
+		cur := g_memory_block
+		if cur != 0 && cur.is_scope && cur.scope == scope {
+			g_memory_block = if block != 0 { block } else { scope.first }
+		}
+	}
 }
 
 // prealloc_scope_suspend temporarily makes the parent of the active nested
@@ -1684,6 +1788,23 @@ pub fn prealloc_scope_free_after(scope_ptr voidptr) {
 	}
 }
 
+// prealloc_block_available returns the bytes from `ptr` to the end of the
+// block of this thread's current block chain that holds it, or -1 when no such
+// block holds it. It bounds copies when the caller does not know the old size.
+@[unsafe]
+fn prealloc_block_available(ptr &u8) int {
+	unsafe {
+		mut mb := g_memory_block
+		for mb != nil {
+			if uint(ptr) >= uint(mb.start) && uint(ptr) < uint(mb.stop) {
+				return int(i64(mb.stop) - i64(ptr))
+			}
+			mb = mb.previous
+		}
+	}
+	return -1
+}
+
 @[inline; unsafe]
 fn prealloc_malloc(n int) &u8 {
 	return unsafe { vmemory_block_malloc(n, 0) }
@@ -1694,7 +1815,7 @@ fn prealloc_realloc(old_data &u8, old_size int, new_size int) &u8 {
 	unsafe {
 		mut mb := g_memory_block
 		if mb != nil && old_data != nil && old_size >= 0 && new_size >= 0
-			&& old_data + old_size == mb.current {
+			&& old_data + old_size == mb.current && old_data >= mb.floor {
 			new_end := old_data + new_size
 			if new_end <= mb.stop {
 				// Shrinking rewinds the bump pointer over bytes that were
@@ -1707,6 +1828,13 @@ fn prealloc_realloc(old_data &u8, old_size int, new_size int) &u8 {
 					mb.zero_until = new_end
 				}
 				mb.current = new_end
+				// Rewinding into storage the bumped region had already passed
+				// invalidates the known-zero boundary: bytes past the new end
+				// may hold old data, so calloc must zero them again even when
+				// the block came from fresh mmap pages.
+				if i64(mb.zero_until) > i64(new_end) {
+					mb.zero_until = new_end
+				}
 				$if prealloc_stats ? {
 					mb.mallocs++
 					C.v_prealloc_atomic_add_i64(&g_prealloc_allocation_count, 1)
@@ -1776,20 +1904,22 @@ fn vmemory_block_try_malloc_aligned(n int, align int) ?&u8 {
 		$if prealloc_trace_malloc ? {
 			C.fprintf(C.stderr, c'vmemory_block_try_malloc g_memory_block.id: %d, n: %lld align: %d\n', mb.id, n, align)
 		}
+		mut prev := mb.current
 		mut current := vmemory_align_up(mb.current, align)
 		remaining := i64(mb.stop) - i64(current)
 		if remaining < n {
 			mb = vmemory_block_grow(mb, n, align) or { return none }
+			prev = mb.current
 			current = vmemory_align_up(mb.current, align)
 		}
 		res := &u8(current)
 		mb.current = current
 		mb.current += n
+		prealloc_stats_after_bump(prev, mb)
 		$if prealloc_stats ? {
 			mb.mallocs++
 			C.v_prealloc_atomic_add_i64(&g_prealloc_allocation_count, 1)
 			C.v_prealloc_atomic_add_i64(&g_prealloc_allocated_bytes, i64(n))
-			prealloc_stats_add_used(i64(n))
 		} $else {
 			$if trace_prealloc ? {
 				mb.mallocs++

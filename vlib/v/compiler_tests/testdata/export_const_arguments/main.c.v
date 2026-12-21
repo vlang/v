@@ -10,6 +10,7 @@ struct C.SDKRequest {
 fn C.sdk_read(const_request &C.SDKRequest) u64
 fn C.sdk_bytes(const_data voidptr, count uint) u64
 fn C.sdk_text(const_text &char) uint
+fn C.sdk_raw_text(const_text &char) uint
 fn C.sdk_store(target &u32, const_source &u32)
 fn C.sdk_scalar(u64) u64
 fn C.sdk_verify() i32
@@ -32,6 +33,13 @@ fn read_text(text &char) uint {
 	mut count := uint(0)
 	for unsafe { text[count] } != 0 { count++ }
 	return count
+}
+
+// Like the freestanding strlen export, this wrapper receives const char*
+// at the C boundary and forwards it to a V voidptr parameter.
+@[export: 'sdk_raw_text']
+fn read_raw_text(data voidptr) uint {
+	return read_text(unsafe { &char(data) })
 }
 
 @[export: 'sdk_store']

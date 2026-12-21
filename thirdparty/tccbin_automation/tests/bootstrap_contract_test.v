@@ -114,7 +114,7 @@ fn test_bootstrap_script_is_syntax_valid_network_free_and_ordered() {
 	assert source.count('-no-parallel -nocache -cc "$cc_command"') == 2
 	assert source.count(r'sh "$vc_compat" "$vc_source" "$cc_command" -std=c99') == 1
 	assert source.contains(r'vc_compat="$private_contract_root/cmd/tools/vc_compat.sh"')
-	assert source.contains('powershell -NoProfile -ExecutionPolicy Bypass')
+	assert source.contains(r'"$powershell" -NoProfile -ExecutionPolicy Bypass')
 	assert source.contains(r'-File "$private_contract_root/cmd/tools/vc_compat_uint.ps1"')
 	assert source.contains(r'-Source "$vc_source" -Destination "$vc_windows_compat"')
 	assert source.contains(r'-o "$private_contract_root/v1.exe" "$vc_windows_compat"')
@@ -176,6 +176,50 @@ build_v_program record_compiler "output path" -gc none -d "contract value" "pack
 		'<output path>',
 		'<package path>',
 	]
+}
+
+// The script's own lines run here, with stand-ins that report their name and arguments.
+fn test_bootstrap_filters_the_windows_snapshot_with_powershell_or_pwsh() ! {
+	source := os.read_file(os.join_path(automation_root(), 'bootstrap', 'bootstrap.sh'))!
+	first := r'vc_windows_compat="$work_root/v_win_compat.c"' + '\n'
+	last := r'-Destination "$vc_windows_compat"' + '\n'
+	start := source.index(first) or { panic('snapshot filter missing') }
+	end := source[start..].index(last) or { panic('snapshot filter end missing') }
+	filter := source[start..start + end + last.len]
+	root := os.join_path(os.vtmp_dir(), 'tccbin_powershell_${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	for folder, names in {
+		'both pwsh': ['powershell', 'pwsh']
+		'only pwsh': ['pwsh']
+		'neither':   []string{}
+	} {
+		os.mkdir_all(os.join_path(root, folder))!
+		for name in names {
+			program := os.join_path(root, folder, name)
+			os.write_file(program, '#!/bin/sh\nprintf "<%s>" ${name} "\$@"\n')!
+			os.chmod(program, 0o755)!
+		}
+	}
+	script_path := os.join_path(root, 'filter.sh')
+	os.write_file(script_path, r'set -euo pipefail
+cd "$1"
+PATH="./$2"
+die() { echo "died: $*"; exit 1; }
+work_root="work root"
+private_contract_root="private root"
+vc_source="v win.c"
+' + filter)!
+	arguments := '<-NoProfile><-ExecutionPolicy><Bypass><-File><private root/cmd/tools/vc_compat_uint.ps1>' +
+		'<-Source><v win.c><-Destination><work root/v_win_compat.c>'
+	for folder, expected in {
+		'both pwsh': '<powershell>${arguments}'
+		'only pwsh': '<pwsh>${arguments}'
+		'neither':   'died: neither powershell nor pwsh was found on PATH'
+	} {
+		result := os.exec(['bash', script_path, root, folder])
+		assert result.output.trim_space() == expected, folder
+		assert result.exit_code == if folder == 'neither' { 1 } else { 0 }, folder
+	}
 }
 
 fn test_bootstrap_contract_rejects_republished_cli_path_expressions() {

@@ -21,7 +21,7 @@ fn write_c_infix_cases(root string, imports string, prepare string) ! {
 }
 
 fn test_imported_c_infix_visibility_and_import_usage() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_infix_methods_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_infix_methods_${os.getpid()}')
 	for name in ['provider', 'left', 'right'] { os.mkdir_all(os.join_path(root, name))! }
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_infix_methods' }\n")!

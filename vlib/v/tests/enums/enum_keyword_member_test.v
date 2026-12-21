@@ -76,7 +76,7 @@ fn test_escaped_enum_members_in_constant_array_sizes() {
 	assert escaped.len == 4
 }
 
-const native_test_compiler = os.join_path(os.vtmp_dir(), 'v3_native_escaped_enum_compiler_${os.getpid()}')
+const native_test_compiler = os.join_path(os.vtmp_dir(), 'v_native_escaped_enum_compiler_${os.getpid()}')
 
 fn testsuite_end() {
 	os.rm(native_test_compiler) or {}
@@ -89,7 +89,7 @@ fn exec_native(args []string) os.Result {
 fn test_native_backend_preserves_escaped_enum_declaration() {
 	// The native backend writes Mach-O executables.
 	$if macos && arm64 {
-		path := os.join_path(os.vtmp_dir(), 'v3_native_escaped_enum_${os.getpid()}.v')
+		path := os.join_path(os.vtmp_dir(), 'v_native_escaped_enum_${os.getpid()}.v')
 		defer { os.rm(path) or {} }
 		os.write_file(path, 'enum Kind { @none = -10 struct }\nenum Distinct { none = 2 @none = 4 }\nfn main() { assert int(Kind.@none) == -10; assert int(Kind.none) == -10; assert int(Kind.@struct) == -9; value := Kind.none; assert value == .none; assert int(Distinct.none) == 2; assert int(Distinct.@none) == 4 }\n')!
 		result := exec_native([@VEXE, '-b', 'arm64', '-gc', 'none', 'run', path])
@@ -152,7 +152,7 @@ fn test_enum_initializers_keep_keyword_reference_identity_in_constant_sizes() {
 
 fn test_native_backend_evaluates_escaped_enum_initializer_references() {
 	$if macos && arm64 {
-		path := os.join_path(os.vtmp_dir(), 'v3_native_escaped_enum_initializer_${os.getpid()}.v')
+		path := os.join_path(os.vtmp_dir(), 'v_native_escaped_enum_initializer_${os.getpid()}.v')
 		defer { os.rm(path) or {} }
 		os.write_file(path, 'enum Kind { struct = 4 next = int(Kind.@struct) + 6 @none = 11 reverse = int(Kind.none) + 2 type = 17 @type = 23 plain_exact = int(Kind.type) + 3 escaped_exact = int(Kind.@type) + 3 }\nfn main() { assert int(Kind.next) == 10; assert int(Kind.reverse) == 13; assert int(Kind.plain_exact) == 20; assert int(Kind.escaped_exact) == 26; value := Kind.next; assert value.str() == "next" }\n')!
 		result := exec_native([@VEXE, '-b', 'arm64', '-gc', 'none', 'run', path])

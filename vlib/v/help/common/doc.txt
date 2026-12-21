@@ -21,6 +21,14 @@ Examples:
   Use File.read to select one receiver or read to match methods across receivers.
   An unknown symbol produces an error and a nonzero exit status.
 
+  In HTML output, highlight a block in a doc comment with `::: note`, `::: tip`,
+  `::: warning`, `::: info` or `::: danger`. An optional title follows the kind.
+  Close the block with `:::` on its own line.
+
+  // ::: tip Example
+  // Use `v doc os` to browse the os module.
+  // :::
+
 Options:
   -all            Includes private and public functions/methods/structs/consts/enums.
   -color          Forces the use of ANSI escape sequences to make the output colorful.

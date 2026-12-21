@@ -10,7 +10,6 @@ import net.ssl
 import net.urllib
 import time
 import log
-import rand
 
 const empty_bytearr = []u8{}
 
@@ -125,7 +124,7 @@ pub fn new_client(address string, opt ClientOpt) !&Client {
 		conn:              unsafe { nil }
 		is_server:         false
 		max_message_bytes: opt.max_message_bytes
-		ssl_conn:          if is_ssl { ssl.new_ssl_conn()! } else { unsafe { nil } }
+		ssl_conn:          if is_ssl { ssl.new_ssl_conn()! } else { nil }
 		is_ssl:            is_ssl
 		logger:            opt.logger
 		uri:               uri
@@ -133,7 +132,7 @@ pub fn new_client(address string, opt ClientOpt) !&Client {
 		client_state:      ClientState{
 			state: .closed
 		}
-		id:                rand.uuid_v4()
+		id:                new_uuid_v4()!
 		header:            http.new_header()
 		read_timeout:      opt.read_timeout
 		write_timeout:     opt.write_timeout
@@ -217,7 +216,7 @@ pub fn (mut ws Client) listen() ! {
 			}
 		}
 		if ws.get_state() in [.closed, .closing] {
-			unsafe { msg.free() }
+			msg.free()
 			return
 		}
 		ws.debug_log('got message: ${msg.opcode}')
@@ -225,12 +224,12 @@ pub fn (mut ws Client) listen() ! {
 			.text_frame {
 				ws.debug_log('read: text')
 				ws.send_message_event(msg)
-				unsafe { msg.free() }
+				msg.free()
 			}
 			.binary_frame {
 				ws.debug_log('read: binary')
 				ws.send_message_event(msg)
-				unsafe { msg.free() }
+				msg.free()
 			}
 			.ping {
 				ws.debug_log('read: ping, sending pong')
@@ -243,7 +242,7 @@ pub fn (mut ws Client) listen() ! {
 					continue
 				}
 				if msg.payload.len > 0 {
-					unsafe { msg.free() }
+					msg.free()
 				}
 			}
 			.pong {
@@ -251,7 +250,7 @@ pub fn (mut ws Client) listen() ! {
 				ws.last_pong_ut = time.now().unix()
 				ws.send_message_event(msg)
 				if msg.payload.len > 0 {
-					unsafe { msg.free() }
+					msg.free()
 				}
 			}
 			.close {
@@ -276,14 +275,14 @@ pub fn (mut ws Client) listen() ! {
 						r := reason.bytestr()
 						ws.close(code, r)!
 					}
-					unsafe { msg.free() }
+					msg.free()
 				} else {
 					if ws.get_state() !in [.closing, .closed] {
 						ws.debug_log('close with reason, no code')
 						// sending close back according to spec
 						ws.close(1000, 'normal')!
 					}
-					unsafe { msg.free() }
+					msg.free()
 				}
 				return
 			}
@@ -325,7 +324,7 @@ pub fn (mut ws Client) write_ptr(bytes &u8, payload_len int, code OPCode) !int {
 	}
 	mut header := [14]u8{}
 	header[0] = u8(int(code)) | 0x80
-	masking_key := if ws.is_server { []u8{} } else { create_masking_key() }
+	masking_key := if ws.is_server { []u8{} } else { create_masking_key()! }
 	if ws.is_server {
 		if payload_len <= 125 {
 			header[1] = u8(payload_len)
@@ -512,7 +511,7 @@ fn (mut ws Client) send_control_frame(code OPCode, frame_typ string, payload []u
 	header_len := if ws.is_server { 2 } else { 6 }
 	frame_len := header_len + payload.len
 	mut control_frame := []u8{len: frame_len}
-	mut masking_key := if !ws.is_server { create_masking_key() } else { empty_bytearr }
+	mut masking_key := if !ws.is_server { create_masking_key()! } else { empty_bytearr }
 	defer {
 		unsafe {
 			control_frame.free()

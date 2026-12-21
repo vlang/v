@@ -267,15 +267,30 @@ endif
 BOOTSTRAP_VC_VFLAGS := $(BOOTSTRAP_VC_CCOMPILER_VFLAG) $(if $(strip $(BOOTSTRAP_VC_CFLAGS)),-cflags "$(BOOTSTRAP_VC_CFLAGS)") $(if $(strip $(BOOTSTRAP_LDFLAGS)),-ldflags "$(BOOTSTRAP_LDFLAGS)")
 BOOTSTRAP_VFLAGS := $(BOOTSTRAP_CCOMPILER_VFLAG) $(if $(strip $(BOOTSTRAP_CFLAGS)),-cflags "$(BOOTSTRAP_CFLAGS)") $(if $(strip $(BOOTSTRAP_LDFLAGS)),-ldflags "$(BOOTSTRAP_LDFLAGS)")
 
+# Only rebuild cmd/v when bootstrap workarounds changed the requested compiler or flags.
+ifeq ($(BOOTSTRAP_VC_VFLAGS),$(BOOTSTRAP_VFLAGS))
+BOOTSTRAP_STAGES ?= 2
+else
+BOOTSTRAP_STAGES ?= 3
+endif
+
+# Let the Windows linker and compiler place any external manifest beside the final executable.
+BOOTSTRAP_OUTPUT := v2$(EXE_EXT)
+ifdef WIN32
+ifeq ($(BOOTSTRAP_STAGES),2)
+BOOTSTRAP_OUTPUT := $(VEXE)$(EXE_EXT)
+endif
+endif
+
 all: latest_vc latest_tcc latest_legacy
 ifdef WIN32
-	powershell -NoProfile -ExecutionPolicy Bypass -File "$(VROOT)/cmd/tools/vc_compat_uint.ps1" -Source "$(VC)/$(VCFILE)" -Destination "$(VC)/v_win_compat.c"
+# Like makev.bat, use pwsh only when powershell is not on PATH.
+	if command -v powershell > /dev/null 2>&1; then ps=powershell; \
+	elif command -v pwsh > /dev/null 2>&1; then ps=pwsh; \
+	else echo "Neither powershell nor pwsh was found on PATH; one is needed to prepare the vc snapshot"; exit 1; fi; \
+	$$ps -NoProfile -ExecutionPolicy Bypass -File "$(VROOT)/cmd/tools/vc_compat_uint.ps1" -Source "$(VC)/$(VCFILE)" -Destination "$(VC)/v_win_compat.c"
 	$(CC) $(CPPFLAGS) $(BOOTSTRAP_VC_CC_CFLAGS) $(VC_BOOTSTRAP_DEFINE) -std=c99 -municode -w -o v1$(EXE_EXT) "$(VC)/v_win_compat.c" $(LDFLAGS) -lws2_32 -lbcrypt || cmd/tools/cc_compilation_failed_windows.sh
 	$(RM) "$(VC)/v_win_compat.c"
-	./v1$(EXE_EXT) -no-parallel -o v2$(EXE_EXT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VC_VFLAGS) cmd/v
-	./v2$(EXE_EXT) -o $(VEXE)$(EXE_EXT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VFLAGS) cmd/v
-	$(RM) v1$(EXE_EXT)
-	$(RM) v2$(EXE_EXT)
 else
 ifdef LEGACY
 	'$(MAKE)' -C $(TMPLEGACY) CPPFLAGS='$(CPPFLAGS)' CFLAGS='$(CFLAGS)' LDFLAGS='$(LDFLAGS)'
@@ -288,22 +303,27 @@ endif
 ifdef NETBSD
 	paxctl +m v1$(EXE_EXT)
 endif
-	./v1$(EXE_EXT) -no-parallel -o v2$(EXE_EXT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VC_VFLAGS) cmd/v
+endif
+	./v1$(EXE_EXT) -no-parallel -o $(BOOTSTRAP_OUTPUT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VC_VFLAGS) cmd/v
+ifeq ($(BOOTSTRAP_STAGES),2)
+ifndef WIN32
+	mv v2$(EXE_EXT) $(VEXE)$(EXE_EXT)
+endif
+else
 ifdef NETBSD
 	paxctl +m v2$(EXE_EXT)
 endif
-# The emulated CI jobs build an optimized compiler with this one right away, and leave out the
-# build of the compiler with itself (`make BOOTSTRAP_STAGES=2`), which takes ten minutes there.
-ifeq ($(BOOTSTRAP_STAGES),2)
-	mv v2$(EXE_EXT) $(VEXE)$(EXE_EXT)
+ifdef WIN32
+	./v2$(EXE_EXT) -o $(VEXE)$(EXE_EXT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VFLAGS) cmd/v
 else
 	./v2$(EXE_EXT) -nocache -o $(VEXE)$(EXE_EXT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VFLAGS) cmd/v
+endif
+	$(RM) v2$(EXE_EXT)
 endif
 ifdef NETBSD
 	paxctl +m $(VEXE)$(EXE_EXT)
 endif
-	rm -rf v1$(EXE_EXT) v2$(EXE_EXT)
-endif
+	$(RM) v1$(EXE_EXT)
 ifneq ($(V_CI_REPORT_TCC),0)
 	@$(VEXE)$(EXE_EXT) $(POST_BOOTSTRAP_CCOMPILER_VFLAG) -gc none run cmd/tools/detect_tcc.v
 endif

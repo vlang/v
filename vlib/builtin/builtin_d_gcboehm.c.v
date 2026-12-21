@@ -1,5 +1,11 @@
 module builtin
 
+$if windows && !msvc {
+	// On Windows GCC/TCC, Boehm's WRAP_MARK_SOME path calls signal() while the
+	// world is stopped, which can deadlock with the C heap (#31518).
+	#flag -DNO_WRAP_MARK_SOME=1
+}
+
 $if musl ?|| (linux && no_system_libc ?) {
 	// Save registers through the collector's portable backend on these runtimes.
 	#flag -DNO_GETCONTEXT=1
@@ -375,6 +381,15 @@ pub fn gc_check_leaks() {
 fn C.GC_get_heap_usage_safe(pheap_size &uint, pfree_bytes &uint, punmapped_bytes &uint, pbytes_since_gc &uint,
 	ptotal_bytes &uint)
 fn C.GC_get_memory_use() uint
+
+// Heap statistics and growth, used by servers that tune the collector (viltrum).
+// Declared here, next to the linked collector, so that they get prototypes also
+// where the program uses system headers (always on Windows).
+fn C.GC_get_heap_size() uint
+fn C.GC_get_free_bytes() uint
+fn C.GC_get_unmapped_bytes() uint
+fn C.GC_get_gc_no() uint
+fn C.GC_expand_hp(n uint) int
 
 pub struct C.GC_stack_base {
 	mem_base voidptr

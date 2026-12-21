@@ -786,7 +786,7 @@ fn test_generated_files_survive_formatting() {
 	for path in paths {
 		originals << os.read_file(path)!
 	}
-	formatted := os.exec([vexe, 'fmt', '-w', ...paths])
+	formatted := os.exec([vexe, '-no-prod-options', 'fmt', '-w', ...paths])
 	assert formatted.exit_code == 0, formatted.output
 	for i, path in paths {
 		assert os.read_file(path)! == originals[i], '${path} changed after formatting'

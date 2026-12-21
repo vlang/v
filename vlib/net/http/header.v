@@ -355,10 +355,8 @@ const common_header_map = {
 }
 
 pub fn (mut h Header) free() {
-	unsafe {
-		// h.data.free()
-		// h.keys.free()
-	}
+	// h.data.free()
+	// h.keys.free()
 }
 
 pub struct HeaderConfig {

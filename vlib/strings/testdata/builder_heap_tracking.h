@@ -1,6 +1,8 @@
 #ifndef BUILDER_HEAP_TRACKING_H
 #define BUILDER_HEAP_TRACKING_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "Builder allocation tests require -d track_heap"
 #endif

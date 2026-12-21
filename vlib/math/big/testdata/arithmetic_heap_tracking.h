@@ -1,6 +1,8 @@
 #ifndef BIG_ARITHMETIC_HEAP_TRACKING_H
 #define BIG_ARITHMETIC_HEAP_TRACKING_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "big arithmetic allocation tests require -d track_heap"
 #endif

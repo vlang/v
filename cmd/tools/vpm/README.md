@@ -3,8 +3,14 @@
 Install a package from VPM with:
 
 ```sh
-v install ui2
+v install ui
 ```
+
+When `v install` encounters a malformed project manifest, it prints the
+manifest path and the parser error without requiring `-v`.
+If a registered package has a `v.mod` that V cannot parse, VPM reports the error
+and skips that release. Check that your V version supports the fields in the manifest.
+Registered packages without a `v.mod` still install with a warning.
 
 `v install -v` reports each candidate module's dependency count and list when it has
 dependencies. The resolver can report a module more than once while backtracking.
@@ -159,6 +165,31 @@ checkouts nor the lockfile. Outside constrained projects, `v outdated` reports a
 packages using the same columns;
 `Resolvable` there considers direct root requirements when available. Commit-based upgrade checks
 retain their previous behavior.
+
+## Auditing installed modules
+
+`v audit` matches installed module versions against a JSON advisory feed. It skips
+modules whose versions it cannot determine and prints one line per advisory match.
+It exits with status 1 if any advisory matches, the feed cannot be loaded or parsed,
+or a requested module is missing. Otherwise it exits with status 0.
+
+```sh
+v audit                      # installed modules with known versions
+v audit vsl markdown         # only these modules
+v audit --advisories advisories.json
+```
+
+Each entry names a module and a semantic-version range:
+
+```json
+[{"id": "V-2026-0001", "module": "vsl", "affected": ">=0.1.0 <0.1.50",
+  "severity": "high", "summary": "...", "url": "..."}]
+```
+
+`--advisories` takes a local path or an HTTP(S) URL; without it the configured
+registry's `/advisories.json` is used. The in-tree registry serves that route
+from `.vpm-registry/advisories.json`, answering with an empty array when the
+file is absent.
 
 ## Root metadata, release policy and vendoring
 

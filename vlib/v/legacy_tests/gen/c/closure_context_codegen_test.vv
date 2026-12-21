@@ -59,7 +59,7 @@ fn braced_function_window(text string, marker string) string {
 	panic('unterminated function body for: ${marker}')
 }
 
-fn assert_v3_closure_context_codegen(generated string) {
+fn assert_v_closure_context_codegen(generated string) {
 	assert generated.contains('sizeof(closure__ClosureLiveInfo)')
 	assert !generated.contains('new_map_noscan_value(sizeof(void*), sizeof(closure__ClosureLiveInfo)')
 	assert !generated.contains('new_map_noscan_key_value(sizeof(void*), sizeof(closure__ClosureLiveInfo)')
@@ -642,7 +642,7 @@ fn main() {
 	generated := c_res.output.replace('\r\n', '\n')
 	assert !generated.contains('builtin__memdup_uncollectable')
 	if generated.contains('sizeof(closure__ClosureLiveInfo)') {
-		assert_v3_closure_context_codegen(generated)
+		assert_v_closure_context_codegen(generated)
 		compile_cmd := '${test_vexe} -old-compiler -enable-globals -gc none -skip-unused -o ${os.quoted_path(exe_path)} ${os.quoted_path(source_path)}'
 		compile_res := os.exec([@VEXE, '-old-compiler', '-enable-globals', '-gc', 'none', '-skip-unused', '-o', exe_path, source_path])
 		assert compile_res.exit_code == 0, '${compile_cmd}\n${compile_res.output}'

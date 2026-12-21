@@ -81,7 +81,7 @@ fn main() {
 	}
 }
 
-fn test_generic_unsafe_call_warning_is_retained_once_per_source_call() {
+fn test_generic_unsafe_call_error_is_retained_once_per_source_call() {
 	source := 'fn count_pointers[T](values []T) int {
 	return values.pointers().len
 }
@@ -93,8 +93,8 @@ fn main() {
 	for mode in ['', 'process'] {
 		for flags in [['-check'], []string{}] {
 			result := pointer_callback_program_in_mode('unsafe_notice', source, flags, mode)
-			assert result.exit_code == 0, result.output
-			assert result.output.count('method `array.pointers` must be called from an `unsafe` block') == 1, result.output
+			assert result.exit_code == 1, result.output
+			assert result.output.count('error: method `array.pointers` must be called from an `unsafe` block') == 1, result.output
 		}
 	}
 }

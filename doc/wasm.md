@@ -111,10 +111,14 @@ order. Modules without `main` run their initialization functions when instantiat
 
 The backend supports scalar integer, boolean, and floating-point functions, calls, recursion,
 branches, loops, and numeric globals. `print` and `println` support integers, booleans, and string
-literals. WASI output uses
-`wasi_snapshot_preview1.fd_write`. Main-module scalar functions are exported using their V names;
-imported functions use their qualified module name with dots replaced by double underscores.
-An explicit `@[export: 'name']` attribute supplies the export name.
+literals. Pointer-to-string helpers (`tos2`, `vstring`, `vstring_with_len`, `tos_clone`) lower
+through a WebAssembly `strlen` byte loop, so NUL-terminated buffers convert without a C runtime.
+WASI output uses `wasi_snapshot_preview1.fd_write`; `os.get_raw_line` and `os.get_raw_stdin` read
+stdin through `wasi_snapshot_preview1.fd_read`; `crypto.rand` reads entropy through
+`wasi_snapshot_preview1.random_get`, and `os.args` reads the command line through
+`wasi_snapshot_preview1.args_sizes_get` and `args_get`. Main-module scalar functions are exported
+using their V names; imported functions use their qualified module name with dots replaced by
+double underscores. An explicit `@[export: 'name']` attribute supplies the export name.
 
 Rune literals retain their full Unicode code points in expressions and global initializers.
 Integer literals retain their width until an operation or comparison selects its operand types,
@@ -135,7 +139,8 @@ structs whose fields all have a lowering, options and results are supported; map
 nested arrays, aggregate array elements, and structs holding an unlifted field type are not, and
 still produce a compiler error rather than a wrong answer.
 Result values such as `!int` support both a returned value and an `error(...)`
-branch, and can be unwrapped with `or { ... }`.
+branch, and can be unwrapped with `or { ... }`. A valueless result `!` is supported too: it
+carries only success or an error, and unwraps the same way.
 Reading `err` inside an `or` block produces a compile-time diagnostic. A Result's `!` can
 propagate to a Result-returning caller. When `!` would panic and print the error, compilation
 reports that the error value is unsupported. Use `or { ... }` to handle the failure.

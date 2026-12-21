@@ -15,8 +15,9 @@ compiler. Evaluation is enabled when the program contains compile-time requests.
 
 ## Explicit expressions
 
-Use `$comptime(expression)` to require compile-time evaluation. Functions called from the
-expression need no special attribute.
+Prefix a function call with `$` to require its compile-time evaluation: `$fibonacci(12)` is the
+same as `$comptime(fibonacci(12))`. Use `$comptime(expression)` for any other expression.
+Functions called this way need no `comptime` keyword.
 
 ```v
 fn fibonacci(n int) int {
@@ -26,11 +27,24 @@ fn fibonacci(n int) int {
 	return fibonacci(n - 1) + fibonacci(n - 2)
 }
 
-const answer = $comptime(fibonacci(12))
+const answer = $fibonacci(12)
 
 fn main() {
 	assert answer == 144
-	assert $comptime(fibonacci(10)) == 55
+	assert $fibonacci(10) == 55
+}
+```
+
+Use `$comptime { ... }` to split a computation into steps. The last expression supplies the
+value of the block. Local bindings are scoped to the block.
+
+```v
+fn main() {
+	text := $comptime {
+		n := 6 * 7
+		n.str()
+	}
+	assert text == '42'
 }
 ```
 
@@ -57,19 +71,19 @@ To validate data while compiling, call a function returning no value with a `$co
 statement at module scope or inside a function. Its loops and assertions execute during
 compilation without adding a runtime call.
 
-## Functions marked `@[comptime]`
+## Functions declared with `comptime fn`
 
-A constant or enum initializer containing an `@[comptime]` call or an explicit
-`$comptime(...)` expression is evaluated as a whole during compilation. This preserves normal
-conditional and short-circuit evaluation: an attributed call in an untaken branch is not executed.
+A constant or enum initializer containing a call to a `comptime fn` or an explicit
+`$name(...)` or `$comptime(...)` expression is evaluated as a whole during compilation. This
+preserves normal conditional and short-circuit evaluation: a `comptime fn` call in an untaken
+branch is not executed.
 All inputs to such an initializer must be available at compile time.
 Initializers without either marker retain their normal runtime behavior.
 
-An attribute is useful for functions whose main purpose is preparing constant data:
+The keyword is useful for functions whose main purpose is preparing constant data:
 
 ```v
-@[comptime]
-fn triangular(n int) int {
+comptime fn triangular(n int) int {
 	mut total := 0
 	for i in 1 .. n + 1 {
 		total += i
@@ -84,18 +98,21 @@ fn main() {
 }
 ```
 
-Ordinary calls outside constant and enum initializers still execute at runtime. Use `$comptime(...)`
-at an individual call site when evaluation is required there.
+Ordinary calls outside constant and enum initializers still execute at runtime. Write
+`$triangular(10)` at an individual call site when evaluation is required there.
+
+An enum initializer can read a member of an enum declared later, including an implicitly
+numbered member. Compile-time evaluation follows these dependencies by member. A reference
+back to a different member is valid if the initializers do not form a cycle.
 
 C values are known only to the C compiler. In an initializer that reads a `C.` name, the parts
-reading it are left to the C compiler, and each other part containing an `@[comptime]` call is
+reading it are left to the C compiler, and each other part containing a `comptime fn` call is
 evaluated separately. This includes both branches of a condition that reads a C value:
 
 ```v
 #include <stdio.h>
 
-@[comptime]
-fn triangular(n int) int {
+comptime fn triangular(n int) int {
 	mut total := 0
 	for i in 1 .. n + 1 {
 		total += i
@@ -115,15 +132,85 @@ fn main() {
 ```
 
 An initializer that reads a constant or enum member computed from a C value is not evaluated as a
-whole; only the `$comptime(...)` expressions inside it are. Functions called during evaluation
-cannot read C values.
+whole; only the `$name(...)` and `$comptime(...)` expressions inside it are. Functions called
+during evaluation cannot read C values.
+
+## Returning a type
+
+A `comptime fn` can declare `type` as its return type. Return a type from each
+branch. Call it with `$name(...)` where a declaration needs a type, including an alias, a struct
+field, a parameter, or a function result. All arguments must be known at compile time.
+
+```v
+comptime fn word(bits int) type {
+	if bits <= 32 {
+		return u32
+	}
+	return u64
+}
+
+type Word = $word(32)
+
+struct Packet {
+	data $word(64)
+}
+
+fn widen(x $word(32)) $word(64) {
+	return u64(x)
+}
+
+fn main() {
+	p := Packet{ data: widen(u32(42)) }
+	assert typeof(p.data).name == 'u64'
+	assert sizeof(Word) == 4
+}
+```
+
+The compiler resolves each call separately. `Word` follows the usual rules for a V type alias.
+A function returning `type` cannot be called at runtime.
+
+For a fixed layout, return an anonymous struct directly. When exporting a type from a public
+function, place the fields that callers can access under `pub:`. A generic function can use
+its type parameters in the fields. Each call substitutes the supplied types into the layout.
+
+For a computed layout, start with `mut s := $struct()` and call `s.add_field(name, type)`
+in an ordinary `for` loop. Names must be unique V field identifiers. Fields keep their
+insertion order.
+
+```v
+pub comptime fn point_type[T]() type {
+	return struct {
+	pub:
+		x T
+	}
+}
+
+comptime fn columns(n int) type {
+	mut s := $struct()
+	for i in 0 .. n {
+		s.add_field('col_${i}', int)
+	}
+	return s
+}
+
+type Point = $point_type[int]()
+type SmallPoint = $point_type[u16]()
+type Row = $columns(2)
+
+fn main() {
+	assert sizeof(SmallPoint) == 2
+	p := Point{ x: 20 }
+	row := Row{ col_0: p.x, col_1: 22 }
+	assert row.col_0 + row.col_1 == 42
+}
+```
 
 ## Constructing data
 
 Compile-time functions can build arrays, maps, and structs using normal V statements. The result
 must be a value the compiler can represent in the generated program.
-Numeric evaluation follows V's runtime operator and conversion rules, including intermediate
-promotion and narrowing at typed boundaries.
+Numeric evaluation follows V's runtime operator and conversion rules: arithmetic on `i8`, `u8`,
+`i16` and `u16` values wraps in that type.
 
 This example computes a CRC32 table using fixed-width integer operations and nested loops:
 
@@ -140,7 +227,7 @@ fn crc32_table(poly u32) [256]u32 {
 	return table
 }
 
-const ieee_table = $comptime(crc32_table(0xedb88320))
+const ieee_table = $crc32_table(0xedb88320)
 
 fn main() {
 	assert ieee_table[0] == 0
@@ -165,10 +252,10 @@ fn power_of_two(n int) int {
 	return value
 }
 
-const capacity = $comptime(power_of_two(3))
+const capacity = $power_of_two(3)
 
 enum Capacity {
-	large = $comptime(power_of_two(4))
+	large = $power_of_two(4)
 }
 
 fn main() {
@@ -200,7 +287,7 @@ fn double_and_grow() []int {
 
 fn main() {
 	assert double_and_grow() == [2, 4, 6, 2, 2]
-	assert $comptime(double_and_grow()) == double_and_grow()
+	assert $double_and_grow() == double_and_grow()
 }
 ```
 
@@ -240,7 +327,7 @@ fn make_report() string {
 	return '${code:04x}\n${values}\n${counts}\n${entry}'
 }
 
-const report = $comptime(make_report())
+const report = $make_report()
 
 fn main() {
 	assert report == make_report()
@@ -296,8 +383,8 @@ Conversions of type aliases implementing `IError` to interfaces produce a compil
 during evaluation. This applies to aliases of scalar and aggregate types.
 A native pointer cannot be transferred from the compiler process to the generated program.
 
-Compile-time execution evaluates values. Type-valued functions and an AST macro API are outside
-this interface.
+A function [returning a type](#returning-a-type) can supply the type for a declaration.
+The evaluator cannot generate syntax trees.
 
 ## Testing meta code
 
@@ -316,5 +403,5 @@ The integration suites cover execution, diagnostics, and comparisons with runtim
 
 ```sh
 v vlib/v/compiler_tests/meta_test.v
-v vlib/v/tests/meta_review_test.v
+v vlib/v/tests/android_eval_failing_tests_and_meta_review_test.v
 ```

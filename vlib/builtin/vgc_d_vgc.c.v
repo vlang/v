@@ -293,8 +293,8 @@ mut:
 	// Sweep state
 	sweep_done u32 // atomic
 	// GreenTea baseline metrics (P0): object-queue density proxy.
-	// Counted with vgc_counter_add (cheap volatile add on 64-bit, atomic
-	// on 32-bit), read with vgc_counter_load. No behavior change.
+	// Counted with vgc_counter_add_atomic, read with vgc_counter_load. The
+	// default object-queue marker only counts with -d vgc_mark_stats.
 	gc_work_puts     u64 // objects enqueued for scanning
 	gc_work_gets     u64 // objects dequeued for scanning
 	gc_spans_visited u64 // dequeued objects whose span was scanable

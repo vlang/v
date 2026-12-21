@@ -409,6 +409,153 @@ assert.equal(e.aggregate_swap(100), 110);
 ')
 }
 
+fn ssa_wasm_float_remainder() &ssa.Module {
+	mut m := ssa.Module.new()
+	m.target = ssa.TargetData{ ptr_size: 4 }
+	f32_type := m.type_store.get_float(32)
+	f64_type := m.type_store.get_float(64)
+	for typ in [f32_type, f64_type] {
+		name := if typ == f32_type { 'frem32' } else { 'frem64' }
+		func := m.new_function(name, typ)
+		lhs := m.add_value(.argument, typ, 'lhs', 0)
+		rhs := m.add_value(.argument, typ, 'rhs', 1)
+		m.func_add_param(func, lhs)
+		m.func_add_param(func, rhs)
+		entry := m.add_block(func, 'entry')
+		rem := m.add_instr(.frem, entry, typ, [lhs, rhs])
+		m.add_instr(.ret, entry, 0, [rem])
+	}
+	return m
+}
+
+fn test_ssa_wasm_float_remainder() {
+	dir := ssa_wasm_test_dir('frem')
+	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
+	for production in [false, true] {
+		mut m := ssa_wasm_float_remainder()
+		if production {
+			optimize.optimize(mut m)
+		}
+		mut g := SSAGen.new(m)
+		g.gen() or { panic(err) }
+		path := os.join_path(dir, 'frem_${production}.wasm')
+		g.write(path) or { panic(err) }
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
+assert.equal(e.frem32(7.5, 2), 1.5);
+assert.equal(e.frem32(-7.5, 2), -1.5);
+assert.equal(e.frem64(7.75, 2), 1.75);
+assert.equal(e.frem64(-10.25, 3), -1.25);
+assert.ok(Number.isNaN(e.frem64(1, 0)));
+')
+}
+
+fn test_ssa_wasm_const_array_element_width() {
+	dir := ssa_wasm_test_dir('const_array')
+	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
+	for production in [false, true] {
+		m, config := ssa_wasm_emit('const_array_${production}', '
+const table = [u64(0xdc9f96fd1e7ec180), u64(0x0103e29f5c2b18be)]
+
+pub fn first() u64 {
+	return table[0]
+}
+
+pub fn second() u64 {
+	return table[1]
+}
+', production)
+		mut g := SSAGen.new(m)
+		g.configure({
+			'first':  'first'
+			'second': 'second'
+		}, config.init_fns, '')
+		g.gen() or { panic(err) }
+		path := os.join_path(dir, 'const_array_${production}.wasm')
+		g.write(path) or { panic(err) }
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
+assert.equal(BigInt.asUintN(64, e.first()), 15897591223523656064n);
+assert.equal(BigInt.asUintN(64, e.second()), 73151193042065598n);
+')
+}
+
+fn test_ssa_wasm_interface_dispatch() {
+	dir := ssa_wasm_test_dir('interface')
+	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
+	for production in [false, true] {
+		m, config := ssa_wasm_emit('interface_${production}', '
+interface Adder {
+	add(x int) int
+}
+
+struct Base {
+	n int
+}
+
+fn (b Base) add(x int) int {
+	return b.n + x
+}
+
+fn apply(a Adder, x int) int {
+	return a.add(x)
+}
+
+pub fn probe() int {
+	b := Base{
+		n: 40
+	}
+	return apply(b, 2)
+}
+', production)
+		mut g := SSAGen.new(m)
+		g.configure({
+			'probe': 'probe'
+		}, config.init_fns, '')
+		g.gen() or { panic(err) }
+		path := os.join_path(dir, 'interface_${production}.wasm')
+		g.write(path) or { panic(err) }
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
+assert.equal(e.probe(), 42);
+')
+}
+
+fn test_ssa_wasm_strlen_intrinsic() {
+	dir := ssa_wasm_test_dir('strlen')
+	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
+	for production in [false, true] {
+		m, config := ssa_wasm_emit('strlen_${production}', '
+pub fn c_str_len(s &u8) int {
+	return unsafe { tos2(s).len }
+}
+', production)
+		mut g := SSAGen.new(m)
+		g.configure({
+			'c_str_len': 'c_str_len'
+		}, config.init_fns, '')
+		g.gen() or { panic(err) }
+		path := os.join_path(dir, 'strlen_${production}.wasm')
+		g.write(path) or { panic(err) }
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
+const ptr = e.__v_alloc(6) >>> 0;
+new Uint8Array(e.memory.buffer, ptr, 6).set([104, 101, 108, 108, 111, 0]);
+assert.equal(e.c_str_len(ptr), 5);
+const empty = e.__v_alloc(1) >>> 0;
+new Uint8Array(e.memory.buffer, empty, 1).set([0]);
+assert.equal(e.c_str_len(empty), 0);
+')
+}
+
 fn test_ssa_wasm_function_references_and_indirect_calls() {
 	dir := ssa_wasm_test_dir('indirect')
 	defer { os.rmdir_all(dir) or {} }
@@ -1020,6 +1167,22 @@ pub fn result_err() int {
 	return parse("") or { -9 }
 }
 
+fn require_value(ok bool) ! {
+	if !ok {
+		return error("missing")
+	}
+}
+
+pub fn result_void_ok() int {
+	require_value(true) or { return -1 }
+	return 10
+}
+
+pub fn result_void_err() int {
+	require_value(false) or { return -2 }
+	return 20
+}
+
 pub fn option_in_and_guard() int {
 	mut total := 0
 	for i in 0 .. 3 {
@@ -1051,6 +1214,8 @@ pub fn option_in_and_guard() int {
 		'result_ok':                'result_ok'
 		'result_i64_ok':            'result_i64_ok'
 		'result_err':               'result_err'
+		'result_void_ok':           'result_void_ok'
+		'result_void_err':          'result_void_err'
 		'option_in_and_guard':      'option_in_and_guard'
 	}
 	checks := '
@@ -1064,6 +1229,8 @@ assert.equal(e.option_struct(), 42);
 assert.equal(e.result_ok(), 4);
 assert.equal(e.result_i64_ok(), 9n);
 assert.equal(e.result_err(), -9);
+assert.equal(e.result_void_ok(), 10);
+assert.equal(e.result_void_err(), -2);
 assert.equal(e.option_in_and_guard(), 84);
 '
 	mut modules := []string{cap: 2}
@@ -1414,6 +1581,49 @@ pub fn report() int {
 		return
 	}
 	assert false, 'an import parameter with no wasm value type must be refused'
+}
+
+// wasm_load_op_at_offset returns the opcode of a memory load whose static byte
+// offset is `offset`, or 0 when the code has no such load. Load encodings are
+// `opcode align offset`, and the array header's offsets are all single-byte LEBs.
+fn wasm_load_op_at_offset(code []u8, offset u8) u8 {
+	for i in 0 .. code.len - 2 {
+		if code[i + 2] != offset { continue }
+		match code[i] {
+			0x28, 0x29, 0x2c, 0x2d, 0x2e, 0x2f { return code[i] }
+			else {}
+		}
+	}
+	return 0
+}
+
+// The inlined array_get header load must use the declared type of field 5. On
+// wasm32 `int` is i32, so an i64.load here reads past the 24-byte array header.
+fn test_ssa_wasm_array_get_loads_element_size_at_declared_width() {
+	m, config := ssa_wasm_emit('array_get_load_width', '
+pub fn sum_i32(n int) i32 {
+	mut a := []i32{len: n}
+	for i in 0 .. n {
+		a[i] = i
+	}
+	mut s := i32(0)
+	for i in 0 .. n {
+		s += a[i]
+	}
+	return s
+}
+', false)
+	mut g := SSAGen.new(m)
+	g.configure(config.exports, config.init_fns, config.main_fn)
+	g.gen() or { panic(err) }
+	mut found := false
+	for f in g.mod.funcs {
+		op := wasm_load_op_at_offset(f.code, 20)
+		if op == 0 { continue }
+		found = true
+		assert op == 0x28, 'element_size at byte offset 20 must be an i32.load (0x28), got opcode ${op}'
+	}
+	assert found, 'no load at the element_size offset 20 was emitted'
 }
 
 // fd_write and proc_exit have no V declaration at all: the backend synthesises

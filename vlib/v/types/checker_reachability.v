@@ -69,7 +69,7 @@ fn selected_fn_frontier_scan_thread(arg voidptr) voidptr {
 }
 
 fn (tc &TypeChecker) selected_file_reachability_parallel_available() bool {
-	pool := checker_worker_pool(tc.a)
+	pool := unsafe { checker_worker_pool(tc.a) }
 	return tc.building_v_fast && tc.scope_parallel_check_workers && !isnil(pool)
 		&& pool.size() > 0
 }
@@ -79,7 +79,7 @@ fn (mut tc TypeChecker) collect_selected_file_frontier_parallel(frontier []Selec
 		|| frontier.len < min_parallel_selected_fn_bodies {
 		return false
 	}
-	pool := checker_worker_pool(tc.a)
+	pool := unsafe { checker_worker_pool(tc.a) }
 	mut total_cost := i64(0)
 	for decl in frontier {
 		total_cost += decl.cost

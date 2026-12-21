@@ -5,11 +5,20 @@ module time
 
 import strings
 
-// C.timeval represents a C time value.
-pub struct C.timeval {
-pub:
-	tv_sec  u64
-	tv_usec u64
+$if macos || ios {
+	// C.timeval uses Darwin's signed time_t and suseconds_t field types.
+	pub struct C.timeval {
+	pub:
+		tv_sec  i64
+		tv_usec i32
+	}
+} $else {
+	// C.timeval represents a C time value.
+	pub struct C.timeval {
+	pub:
+		tv_sec  u64
+		tv_usec u64
+	}
 }
 
 type C.time_t = i64
@@ -94,8 +103,11 @@ fn time_fields_to_unix(t Time) i64 {
 // calendar conversion, no allocation). It is the cheapest wall-clock read
 // available — a plain `time()` call, served from the vDSO on Linux — and is
 // the natural choice for second-resolution caches, timeouts and TTL checks.
-// Linux freestanding uses the realtime clock syscall.
+// Linux freestanding and vlibc builds use the realtime clock.
 pub fn unix_now() i64 {
+	$if vlibc ?&& !i386 {
+		return vlibc_now_realtime_ns() / 1_000_000_000
+	}
 	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
 		sec, _ := bare_realtime_parts()
 		return sec
@@ -108,6 +120,9 @@ pub fn unix_now() i64 {
 // On Windows ticks returns the number of milliseconds elapsed since system start.
 // Its 64-bit uptime counter does not wrap after 49.7 days.
 pub fn ticks() i64 {
+	$if vlibc ?&& !i386 {
+		return vlibc_now_realtime_ns() / 1_000_000
+	}
 	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
 		sec, nanos := bare_realtime_parts()
 		return sec * 1000 + i64(nanos / 1_000_000)
@@ -116,7 +131,7 @@ pub fn ticks() i64 {
 	} $else {
 		ts := C.timeval{}
 		C.gettimeofday(&ts, 0)
-		return i64(ts.tv_sec * u64(1000) + (ts.tv_usec / u64(1_000)))
+		return i64(ts.tv_sec) * 1_000 + i64(ts.tv_usec) / 1_000
 	}
 	// t := i64(C.mach_absolute_time())
 	// # Nanoseconds elapsedNano = AbsoluteToNanoseconds( *(AbsoluteTime *) &t );
@@ -152,11 +167,11 @@ fn convert_ctime(t C.tm, nanosecond int) Time {
 // On Windows, calendar conversion does not depend on the date range of `gmtime`.
 pub fn (t Time) strftime(fmt string) string {
 	mut strftime_fmt := fmt
-	mut strftime_unix := t.unix
+	mut strftime_unix := t.unix()
 	if loc := t.location() {
-		zone := loc.zone_at(t.unix) or { Zone{} }
+		zone := loc.zone_at(t.unix()) or { Zone{} }
 		strftime_fmt = strftime_location_format(fmt, zone.name, strftime_zone_offset(zone.offset),
-			t.unix.str())
+			t.unix().str())
 		strftime_unix = t.local_unix()
 	}
 	mut tm := C.tm{}
@@ -166,7 +181,7 @@ pub fn (t Time) strftime(fmt string) string {
 		C.gmtime_r(voidptr(&strftime_unix), &tm)
 	}
 	mut buf := [1024]char{}
-	fmt_c := unsafe { &char(strftime_fmt.str) }
+	fmt_c := &char(strftime_fmt.str)
 	C.strftime(&buf[0], uint(sizeof(buf)), fmt_c, &tm)
 	return unsafe { cstring_to_vstring(&buf[0]) }
 }

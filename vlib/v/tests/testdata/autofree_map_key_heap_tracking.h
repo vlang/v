@@ -1,6 +1,8 @@
 #ifndef AUTOFREE_MAP_KEY_HEAP_TRACKING_H
 #define AUTOFREE_MAP_KEY_HEAP_TRACKING_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "autofree map key tests require -d track_heap"
 #endif
@@ -9,7 +11,7 @@
 static int map_key_heap_tracking;
 static int map_key_heap_live;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, uint64_t size) {
     (void)size;
     if (map_key_heap_tracking && pointer) map_key_heap_live++;
 }

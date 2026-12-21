@@ -1,0 +1,28 @@
+vlib/v/checker/tests/prealloc_scope_epoch_warn.vv:11:19: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+    9 |     a.pop()
+   10 |     a.reset()
+   11 |     unsafe { println(p[0]) }
+      |                      ^
+   12 | }
+   13 |
+vlib/v/checker/tests/prealloc_scope_epoch_warn.vv:22:19: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.free` invalidated; clone/copy it before resetting or freeing the scope
+   20 |     a.pop()
+   21 |     a.free()
+   22 |     unsafe { println(p[0]) }
+      |                      ^
+   23 | }
+   24 |
+vlib/v/checker/tests/prealloc_scope_epoch_warn.vv:31:19: warning: `p` was allocated in a prealloc/arena scope that `prealloc_scope_end` invalidated; clone/copy it before resetting or freeing the scope
+   29 |     p := malloc(16)
+   30 |     prealloc_scope_end(scope)
+   31 |     unsafe { println(p[0]) }
+      |                      ^
+   32 | }
+   33 |
+vlib/v/checker/tests/prealloc_scope_epoch_warn.vv:43:19: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.temp_end` invalidated; clone/copy it before resetting or freeing the scope
+   41 |     unsafe { println(p[0]) }
+   42 |     a.temp_end(t)
+   43 |     unsafe { println(p[0]) }
+      |                      ^
+   44 |     a.pop()
+   45 |     a.reset()

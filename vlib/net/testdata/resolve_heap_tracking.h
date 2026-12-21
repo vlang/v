@@ -1,6 +1,8 @@
 #ifndef NET_RESOLVE_HEAP_TRACKING_H
 #define NET_RESOLVE_HEAP_TRACKING_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "net resolve allocation tests require -d track_heap"
 #endif

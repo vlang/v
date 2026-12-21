@@ -1,6 +1,7 @@
-// vtest vflags: -gc vgc
-// GreenTea P0 baseline: object-queue density proxy counters move on a
-// pointer-heavy heap and stay consistent (puts >= gets, scanned > 0).
+// vtest vflags: -gc vgc -d vgc_mark_stats
+// GreenTea P0 baseline (opt-in with -d vgc_mark_stats): object-queue density
+// proxy counters move on a pointer-heavy heap and stay consistent
+// (puts >= gets, scanned > 0).
 
 struct GTree {
 mut:

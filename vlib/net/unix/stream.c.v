@@ -29,7 +29,7 @@ mut:
 	read_deadline  time.Time
 	read_timeout   time.Duration
 	write_timeout  time.Duration
-	is_blocking    bool
+	is_blocking    bool = true
 }
 
 // connect_stream returns a SOCK_STREAM connection for an unix domain socket on `socket_path`
@@ -43,11 +43,16 @@ pub fn connect_stream(socket_path string) !&StreamConn {
 
 	s.connect(socket_path)!
 
-	return &StreamConn{
+	mut c := &StreamConn{
 		sock:          s
 		read_timeout:  unix_default_read_timeout
 		write_timeout: unix_default_write_timeout
 	}
+	// The blocking / non-blocking mode is determined before the connection is established.
+	$if net_nonblocking_sockets ? {
+		c.is_blocking = false
+	}
+	return c
 }
 
 // addr returns the local address of the stream
@@ -93,7 +98,7 @@ pub fn (mut c StreamConn) write_ptr(b &u8, len int) !int {
 			}
 			if sent < 0 {
 				code := net.error_code()
-				if code == int(net.error_ewouldblock) {
+				if code in [int(net.error_ewouldblock), int(net.error_eagain), C.EINTR] {
 					c.wait_for_write()!
 					continue
 				} else {
@@ -124,33 +129,25 @@ pub fn (mut c StreamConn) read_ptr(buf_ptr &u8, len int) !int {
 	if deadline_set(c.read_deadline) || (c.read_timeout > 0 && c.read_timeout != infinite_timeout) {
 		c.wait_for_read()!
 	}
-	mut res := wrap_read_result(C.recv(c.sock.handle, voidptr(buf_ptr), len, 0))!
-	$if trace_unix ? {
-		eprintln('<<< StreamConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} len: ${len} | res: ${res}')
-	}
-	if res > 0 {
-		$if trace_unix_data_read ? {
-			eprintln('<<< StreamConn.read_ptr  | 1 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
-				unsafe { buf_ptr.vstring_with_len(res) })
-		}
-		return res
-	}
-	code := net.error_code()
-	if code == int(net.error_ewouldblock) {
-		c.wait_for_read()!
-		res = wrap_read_result(C.recv(c.sock.handle, voidptr(buf_ptr), len, 0))!
+	for {
+		mut res := wrap_read_result(C.recv(c.sock.handle, voidptr(buf_ptr), len, 0))!
 		$if trace_unix ? {
 			eprintln('<<< StreamConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} len: ${len} | res: ${res}')
 		}
-		$if trace_unix_data_read ? {
-			if res > 0 {
-				eprintln('<<< StreamConn.read_ptr  | 2 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
+		if res > 0 {
+			$if trace_unix_data_read ? {
+				eprintln('<<< StreamConn.read_ptr  | data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
 					unsafe { buf_ptr.vstring_with_len(res) })
 			}
+			return res
 		}
-		return net.socket_error(res)
-	} else {
+		code := net.error_code()
+		if code in [int(net.error_ewouldblock), int(net.error_eagain), C.EINTR] {
+			c.wait_for_read()!
+			continue
+		}
 		net.wrap_error(code)!
+		break
 	}
 	return error('none')
 }
@@ -168,7 +165,7 @@ pub fn (mut c StreamConn) read_deadline() !time.Time {
 	return error('none')
 }
 
-// set_read_deadlien sets the read deadline
+// set_read_deadline sets the read deadline
 pub fn (mut c StreamConn) set_read_deadline(deadline time.Time) {
 	c.read_deadline = deadline
 }
@@ -212,7 +209,7 @@ pub fn (mut c StreamConn) wait_for_read() ! {
 	return wait_for_read(c.sock.handle, c.read_deadline, c.read_timeout)
 }
 
-// wait_for_read blocks until the socket is ready to write
+// wait_for_write blocks until the socket is ready to write
 @[inline]
 pub fn (mut c StreamConn) wait_for_write() ! {
 	return wait_for_write(c.sock.handle, c.write_deadline, c.write_timeout)
@@ -230,6 +227,7 @@ pub mut:
 mut:
 	accept_timeout  time.Duration
 	accept_deadline time.Time
+	is_blocking     bool = true
 }
 
 @[params]
@@ -268,11 +266,16 @@ pub fn listen_stream(socket_path string, options ListenOptions) !&StreamListener
 		'binding to ${socket_path} failed')!
 	net.socket_error_message(C.listen(s.handle, options.backlog),
 		'listening on ${socket_path} with maximum backlog pending queue of ${options.backlog}, failed')!
-	return &StreamListener{
+	mut l := &StreamListener{
 		sock:            s
 		accept_deadline: no_deadline
 		accept_timeout:  infinite_timeout
 	}
+	// The blocking / non-blocking mode is determined before the connection is established.
+	$if net_nonblocking_sockets ? {
+		l.is_blocking = false
+	}
+	return l
 }
 
 // accept accepts blocks until a new connection occurs
@@ -286,19 +289,26 @@ pub fn (mut l StreamListener) accept() !&StreamConn {
 	if deadline_set(l.accept_deadline) || (l.accept_timeout > 0 && l.accept_timeout != infinite_timeout) {
 		l.wait_for_accept()!
 	}
-	mut new_handle := C.accept(l.sock.handle, 0, 0)
-	if new_handle <= 0 {
-		l.wait_for_accept()!
+	mut new_handle := 0
+	for {
 		new_handle = C.accept(l.sock.handle, 0, 0)
-		if new_handle == -1 || new_handle == 0 {
-			return error('accept failed')
+		if new_handle > 0 {
+			break
 		}
+		code := net.error_code()
+		if code in [int(net.error_einprogress), int(net.error_ewouldblock), int(net.error_eagain),
+			C.EINTR] {
+			l.wait_for_accept()!
+			continue
+		}
+		return error('accept failed')
 	}
 
 	mut c := &StreamConn{
 		handle:        new_handle
 		read_timeout:  unix_default_read_timeout
 		write_timeout: unix_default_write_timeout
+		is_blocking:   l.is_blocking
 	}
 	c.sock = stream_socket_from_handle(c.handle)!
 	return c
@@ -439,7 +449,6 @@ fn (mut s StreamSocket) connect(socket_path string) ! {
 		}
 		ecode := net.error_code()
 
-		// no need to check for einprogress on nix
 		// On windows we expect res == -1 && net.error_code() == ewouldblock
 		$if windows {
 			if ecode == int(net.error_ewouldblock) {
@@ -461,6 +470,21 @@ fn (mut s StreamSocket) connect(socket_path string) ! {
 					return
 				}
 				return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())
+			}
+		} $else {
+			// On nix we expect einprogress (unix domain sockets may give eagain instead).
+			// Wait for writability, then SO_ERROR carries the final connect result.
+			if ecode in [int(net.error_einprogress), int(net.error_eagain), C.EINTR] {
+				write_result := s.select(.write, connect_timeout)!
+				if !write_result {
+					return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())
+				}
+				err := i32(0) // SO_ERROR is a C `int`; i32 storage keeps &err int* and sizeof 4
+				len := sizeof(err)
+				xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &err, &len)
+				net.socket_error(xyz)!
+				net.wrap_error(err)!
+				return
 			}
 		}
 		net.wrap_error(ecode)!

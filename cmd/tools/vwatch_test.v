@@ -31,11 +31,7 @@ fn test_watch_keeps_backend_flag_intact() {
 	output_path := os.join_path(toutput_dir, 'hello.js')
 	os.write_file(source_path, "fn main() {\n\tprintln('Hello world')\n}\n")!
 
-	mut process := os.new_process(vexe)
-	process.set_work_folder(vroot)
-	process.set_redirect_stdio()
-	process.use_pgroup = true
-	process.set_args(['watch', '-backend', 'js_browser', '-output', output_path, source_path])
+	mut process := new_watch_process(['-backend', 'js_browser', '-output', output_path, source_path])
 	process.run()
 
 	mut wait_error := wait_for_output(output_path, mut process)
@@ -66,12 +62,8 @@ fn test_watch_run_reloads_on_source_change() {
 	os.rm(marker_path) or {}
 	write_versioned_source(source_path, 'V1')!
 
-	mut process := os.new_process(vexe)
-	process.set_work_folder(vroot)
-	process.set_redirect_stdio()
-	process.use_pgroup = true
 	// the marker_path argument is passed through to the compiled and run program (see write_versioned_source):
-	process.set_args(['watch', 'run', source_path, marker_path])
+	mut process := new_watch_process(['run', source_path, marker_path])
 	process.run()
 
 	// wait for the first compile+run to write the marker file:
@@ -101,11 +93,7 @@ fn test_watch_run_keeps_the_windows_manifest_after_reload() ! {
 	}
 	source := os.join_path(tsource_dir, 'manifest.v')
 	marker := os.join_path(toutput_dir, 'manifest_marker.txt')
-	mut process := os.new_process(vexe)
-	process.set_work_folder(vroot)
-	process.set_redirect_stdio()
-	process.use_pgroup = true
-	process.set_args(['watch', '-cc', 'tcc', 'run', source, marker, 'longPathAware'])
+	mut process := new_watch_process(['-cc', 'tcc', 'run', source, marker, 'longPathAware'])
 	mut errors := []string{}
 	for version in ['V1', 'V2'] {
 		write_watched_source(source, "module main
@@ -146,11 +134,7 @@ fn test_watch_builds_veb_app_first_and_stops_it_on_sigterm() {
 	write_veb_app(app_dir, port, 'V1', true)!
 	base := 'http://127.0.0.1:${port}'
 
-	mut process := os.new_process(vexe)
-	process.set_work_folder(vroot)
-	process.set_redirect_stdio()
-	process.use_pgroup = true
-	process.set_args(['watch', '-d', 'veb_livereload', 'run', app_dir])
+	mut process := new_watch_process(['-d', 'veb_livereload', 'run', app_dir])
 	process.run()
 	mut log := []string{}
 
@@ -229,7 +213,8 @@ fn main() {
 	os.write_file(page_path, 'V1\n@include "partial.txt"\n')!
 	os.write_file(partial_path, 'P1\n')!
 
-	mut process := new_watch_process(['watch', 'run', app_dir, marker_path])
+	mut process := new_watch_process(['run', app_dir, marker_path])
+	process.run()
 	mut failure := wait_for_marker(marker_path, 'V1\nP1', 'the first build', mut process)
 	if failure == '' {
 		failure = edit_and_wait(page_path, 'V2\n@include "partial.txt"\n', marker_path, 'V2\nP1', mut
@@ -253,7 +238,8 @@ fn test_watch_run_reloads_on_reported_input_without_extension() {
 	write_template_program(source_path, 'page')!
 	os.write_file(page_path, 'V1\n')!
 
-	mut process := new_watch_process(['watch', 'run', source_path, marker_path])
+	mut process := new_watch_process(['run', source_path, marker_path])
+	process.run()
 	mut failure := wait_for_marker(marker_path, 'V1', 'the first run', mut process)
 	if failure == '' {
 		failure = edit_and_wait(page_path, 'V2\n', marker_path, 'V2', mut process)
@@ -272,12 +258,12 @@ fn test_watch_keeps_explicit_only_watch_for_reported_inputs() {
 	write_template_program(source_path, 'page.txt')!
 	os.write_file(page_path, 'V1\n')!
 
-	mut process := new_watch_process(['watch', '--only-watch=*.v', 'run', source_path, marker_path])
+	mut process := new_watch_process(['--only-watch=*.v', 'run', source_path, marker_path])
+	process.run()
 	mut failure := wait_for_marker(marker_path, 'V1', 'the first run', mut process)
 	mut log := []string{}
 	if failure == '' {
-		time.sleep(1500 * time.millisecond)
-		os.write_file(page_path, 'V2\n')!
+		write_in_a_later_second(page_path, 'V2\n')!
 		// A wrong reload is logged when it starts, which takes a few scan periods at most.
 		time.sleep(2 * time.second)
 		drain_process_output(mut process, mut log)
@@ -312,8 +298,7 @@ fn new_watch_process(args []string) &os.Process {
 	process.set_work_folder(vroot)
 	process.set_redirect_stdio()
 	process.use_pgroup = true
-	process.set_args(args)
-	process.run()
+	process.set_args(['-no-prod-options', 'watch', ...args])
 	return process
 }
 
@@ -327,12 +312,23 @@ fn stop_watch_process(mut process os.Process) string {
 	return output
 }
 
+// write_in_a_later_second writes `content` to `path` so that its modification time,
+// which os.file_last_mod_unix reports in whole seconds, differs from the previous one.
+// When the write lands in the same second, the time is moved one second on instead of
+// waiting for the clock.
+fn write_in_a_later_second(path string, content string) ! {
+	before := os.file_last_mod_unix(path)
+	os.write_file(path, content)!
+	if os.file_last_mod_unix(path) <= before {
+		later := before + 1
+		os.utime(path, later, later)!
+	}
+}
+
 // edit_and_wait changes a watched file, and returns what went wrong if the program
 // does not write `expected` to its marker after that.
 fn edit_and_wait(path string, content string, marker_path string, expected string, mut process os.Process) string {
-	// os.file_last_mod_unix has a 1 second resolution, so the edit has to land in a later second.
-	time.sleep(1500 * time.millisecond)
-	os.write_file(path, content) or { return err.msg() }
+	write_in_a_later_second(path, content) or { return err.msg() }
 	return wait_for_marker(marker_path, expected, 'the edit of `${os.file_name(path)}`', mut
 		process)
 }

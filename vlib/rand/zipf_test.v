@@ -78,8 +78,10 @@ fn test_zipf_monotone_mass() {
 	seed([u32(0x1234ABCD), u32(0x9E3779B9)])
 	n := 100
 	mut per_rank := []i64{len: n, init: 0}
+	mut rng := get_current_rng()
+	mut sampler := rng.new_zipf(s: 1.5, v: 1.0, n: n)!
 	for _ in 0 .. 20000 {
-		k := zipf(s: 1.5, v: 1.0, n: n)!
+		k := sampler.next()
 		per_rank[k] += 1
 	}
 	mut bins := []i64{len: 4, init: 0}
@@ -104,12 +106,12 @@ fn test_zipf_monotone_mass() {
 
 fn test_zipf_deterministic_under_seed() {
 	seed([u32(0x1234ABCD), u32(0x9E3779B9)])
-	mut first := []int{}
+	mut first := []int{cap: 50}
 	for _ in 0 .. 50 {
 		first << zipf(s: 1.2, v: 1.0, n: 30)!
 	}
 	seed([u32(0x1234ABCD), u32(0x9E3779B9)])
-	mut second := []int{}
+	mut second := []int{cap: 50}
 	for _ in 0 .. 50 {
 		second << zipf(s: 1.2, v: 1.0, n: 30)!
 	}

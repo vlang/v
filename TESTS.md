@@ -96,7 +96,9 @@ compiler builds with copies of it, as `vlib/v/test_all.vsh` does. It does the sa
 `-gc none -d ownership` compiler of the ownership tests. Builds with other options still build
 their own. Set `VTEST_NO_SHARED_V3=1` to let every test build its own compiler.
 Each session also shares the cached C objects of thirdparty code (`v3_thirdparty_objs`) with
-the module cache root, unless `V3_TEST_ISOLATE_CACHE=1`.
+the module cache root, unless `V3_TEST_ISOLATE_CACHE=1`. The session links its folder to the
+shared one; where links cannot be made (Windows without the symbolic link privilege), a
+`v3_thirdparty_objs.shared` file in the session names the shared folder instead.
 
 A module's internal tests (`_test.v` files that declare the module of their directory) spend most
 of their time compiling that module, and small `main` tests the fixed cost of a whole program.
@@ -290,6 +292,10 @@ need formatting. It runs `v fmt -inprocess -l` over up to 64 files per command, 
 
 Ensure that all .md files in the project are formatted properly,
 and that the V code block examples in them can be compiled/formatted too.
+An example that contains an `assert` is also run, and has to exit with code 0,
+so a statement that the documentation makes with an `assert` stays true.
+Mark an example that cannot be run by the check with `v norun`;
+`v check-md -compile-only` runs none of them.
 
 Note: if that command finds formatting errors, they can be fixed with:
 `VAUTOFIX=1 ./v check-md file.md` or with `v check-md -fix file.md`.

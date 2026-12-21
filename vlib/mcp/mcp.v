@@ -371,6 +371,12 @@ pub mut:
 	// every 2026-07-28 request, which is what opts that request into log
 	// notifications.
 	log_level string
+	// traceparent, tracestate and baggage are the W3C trace context members a
+	// 2026-07-28 request carries in `_meta` for OpenTelemetry propagation
+	// (SEP-414). Empty values are omitted.
+	traceparent string
+	tracestate  string
+	baggage     string
 	// roots_handler answers a `roots/list` request embedded in a 2026-07-28
 	// MRTR result. It returns the raw JSON of a ListRootsResult.
 	roots_handler ?fn () string
@@ -621,6 +627,17 @@ fn (mut c Client) inject_stateless_meta(request Request) Request {
 	]
 	if c.config.log_level.trim_space() != '' {
 		fields << '"io.modelcontextprotocol/logLevel":${json.encode(c.config.log_level.trim_space())}'
+	}
+	// The trace context keys are the plain W3C names, not prefixed with
+	// `io.modelcontextprotocol/`.
+	if c.config.traceparent.trim_space() != '' {
+		fields << '"traceparent":${json.encode(c.config.traceparent.trim_space())}'
+	}
+	if c.config.tracestate.trim_space() != '' {
+		fields << '"tracestate":${json.encode(c.config.tracestate.trim_space())}'
+	}
+	if c.config.baggage.trim_space() != '' {
+		fields << '"baggage":${json.encode(c.config.baggage.trim_space())}'
 	}
 	return Request{
 		jsonrpc: request.jsonrpc
@@ -1333,15 +1350,8 @@ fn (mut f StdioFramer) next() !string {
 			f.pending << f.chunk[start..end]
 		}
 		if complete {
-			f.frame_bytes = 0
-			mut trimmed_end := f.pending.len
-			for trimmed_end > 0 && is_stdio_space(f.pending[trimmed_end - 1]) {
-				trimmed_end--
-			}
-			if trimmed_end > 0 {
-				f.pending.trim(trimmed_end)
-				message := f.pending.bytestr()
-				f.pending.clear()
+			message := f.take_pending()
+			if message != '' {
 				return message
 			}
 		}
@@ -1349,6 +1359,35 @@ fn (mut f StdioFramer) next() !string {
 	f.chunk = []
 	f.offset = 0
 	return ''
+}
+
+// take_pending returns the frame collected so far without its trailing stdio
+// whitespace, and resets the frame state. An all-whitespace frame is dropped:
+// it is not a message.
+fn (mut f StdioFramer) take_pending() string {
+	f.frame_bytes = 0
+	mut trimmed_end := f.pending.len
+	for trimmed_end > 0 && is_stdio_space(f.pending[trimmed_end - 1]) {
+		trimmed_end--
+	}
+	if trimmed_end == 0 {
+		f.pending.clear()
+		return ''
+	}
+	f.pending.trim(trimmed_end)
+	message := f.pending.bytestr()
+	f.pending.clear()
+	return message
+}
+
+// flush returns the frame still pending when the stream ends without its
+// newline delimiter, and resets the frame state. A client may write its last
+// message and close the pipe, so the read loop calls this once at EOF.
+fn (mut f StdioFramer) flush() string {
+	if f.discarding {
+		return ''
+	}
+	return f.take_pending()
 }
 
 fn is_stdio_space(b u8) bool {

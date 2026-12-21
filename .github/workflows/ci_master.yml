@@ -860,7 +860,16 @@ jobs:
           v retry -- sudo apt install build-essential libarchive-dev -y
 
       - name: Clone current Vinix
-        run: v retry -- git clone --depth=1 --branch master https://github.com/vlang/vinix.git
+        run: |
+          v retry -- git clone --depth=1 --branch master https://github.com/vlang/vinix.git
+          # Remove once Vinix initializes the fn fields WorkloadLease.retire and
+          # pagecache.Cache.writeback, which -prod rejects as uninitialized fn fields.
+          vinix_patch="$GITHUB_WORKSPACE/.github/vinix_current_v.patch"
+          if git -C vinix apply --check "$vinix_patch"; then
+            git -C vinix apply "$vinix_patch"
+          else
+            git -C vinix apply --reverse --check "$vinix_patch"
+          fi
 
       - name: Download Vinix kernel dependencies
         run: cd vinix/kernel && v retry -- ./get-deps

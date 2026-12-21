@@ -19,25 +19,25 @@ __global C.environ &&char
 __global C._wyp &u64
 
 // <string.h>
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.memcpy(dest voidptr, const_src voidptr, n uint) voidptr
 
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.memcmp(const_s1 voidptr, const_s2 voidptr, n uint) i32
 
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.memmove(dest voidptr, const_src voidptr, n uint) voidptr
 
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.memset(str voidptr, c i32, n uint) voidptr
 
-@[noalloc]
+@[noalloc; nosuspend]
 fn C.memchr(str voidptr, c i32, n uint) voidptr
 
-@[noalloc]
+@[noalloc; nosuspend]
 fn C.memmem(haystack voidptr, haystacklen uint, needle voidptr, needlelen uint) voidptr
 
-@[noalloc]
+@[noalloc; nosuspend]
 fn C.mempcpy(dest voidptr, src voidptr, n uint) voidptr
 
 @[markused; trusted]
@@ -51,7 +51,7 @@ fn C.malloc(uint) voidptr
 @[markused]
 fn C.realloc(a voidptr, b uint) voidptr
 
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.free(ptr voidptr)
 
 @[markused]
@@ -86,7 +86,7 @@ fn C.exit(code i32)
 @[markused]
 fn C.qsort(base voidptr, items uint, item_size uint, cb C.qsort_callback_func)
 
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.strlen(const_s &char) uint
 
 @[trusted]
@@ -144,7 +144,7 @@ $if windows {
 
 // Coverage and profiling writers call these without a V AST reference.
 @[markused]
-fn C.fopen(filename &char, mode &char) &C.FILE
+fn C.fopen(const_filename &char, const_mode &char) &C.FILE
 
 fn C.fileno(&C.FILE) i32
 
@@ -202,7 +202,7 @@ fn C._execve(cmd_path &char, args voidptr, envs voidptr) i32
 fn C._execvp(cmd_path &char, args voidptr) i32
 
 // The generated test runner compares environment values without V AST calls.
-@[markused; noalloc]
+@[markused; noalloc; nosuspend]
 fn C.strcmp(const_s1 &char, const_s2 &char) i32
 
 @[trusted]
@@ -216,7 +216,7 @@ fn C.waitpid(pid i32, status &int, options i32) i32
 fn C.kill(pid i32, sig i32) i32
 
 @[markused]
-fn C.setenv(&char, &char, i32) i32
+fn C.setenv(const_name &char, const_value &char, overwrite i32) i32
 
 fn C.unsetenv(&char) i32
 
@@ -329,7 +329,13 @@ fn C.WTERMSIG(status i32) i32
 @[trusted]
 fn C.isatty(fd i32) i32
 
-fn C.syscall(number i32, va ...voidptr) i32
+// Linux libc uses long for both the syscall number and its return value.
+// x32 covers every 32-bit target, including RV32 and PowerPC.
+$if linux && !x32 {
+	fn C.syscall(number i64, va ...voidptr) i64
+} $else {
+	fn C.syscall(number i32, va ...voidptr) i32
+}
 
 fn C.sysctl(name &i32, namelen u32, oldp voidptr, oldlenp voidptr, newp voidptr, newlen uint) i32
 
@@ -464,7 +470,7 @@ fn C.LocalFree(voidptr)
 
 fn C.FindFirstFileW(lpFileName &u16, lpFindFileData voidptr) voidptr
 
-fn C.FindFirstFile(lpFileName &u8, lpFindFileData voidptr) voidptr
+fn C.FindFirstFile(lpFileName &u16, lpFindFileData voidptr) voidptr
 
 fn C.FindNextFile(hFindFile voidptr, lpFindFileData voidptr) i32
 
@@ -701,16 +707,16 @@ fn C.abort()
 @[markused]
 fn C.getenv(const_name &char) &char
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.pow(x f64, y f64) f64
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.fabs(x f64) f64
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.floor(x f64) f64
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.ceil(x f64) f64
 
 @[markused]

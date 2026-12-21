@@ -161,6 +161,22 @@ fn test_keyword_enum_selector_inserts_semicolon() {
 	}
 }
 
+// `module` and `type` at the end of a line are identifiers: `owner := module`.
+fn test_contextual_keyword_identifier_inserts_semicolon() {
+	source := 'owner := module\nkind := type\nowner += kind'
+	mut files := token.FileSet.new()
+	mut file := files.add_file('contextual_keyword.v', source.len)
+	file.index_lines(source)
+	preferences := &pref.Preferences{}
+	mut scanner := new_scanner(preferences, .normal)
+	scanner.init(file, source)
+
+	for expected in [token.Token.name, .decl_assign, .key_module, .semicolon, .name, .decl_assign,
+		.key_type, .semicolon, .name, .plus_assign, .name, .semicolon, .eof] {
+		assert scanner.scan() == expected
+	}
+}
+
 fn test_leading_dot_float_inserts_semicolon() {
 	source := '.5\n.25'
 	mut files := token.FileSet.new()
@@ -316,6 +332,47 @@ fn test_line_directives_are_recorded_only_when_enabled() {
 	}
 }
 
+fn test_lifetimes_are_not_scanned_without_ownership() {
+	source := "fn borrow['a](value &'a int) &'a int { return value }"
+	for defines in [[]string{}, ['unrelated_define']] {
+		for mode in [Mode.normal, .scan_comments, .skip_interpolation] {
+			mut files := token.FileSet.new()
+			mut file := files.add_file('lifetimes_without_ownership.v', source.len)
+			file.index_lines(source)
+			mut lexer := new_scanner(&pref.Preferences{ user_defines: defines }, mode)
+			lexer.init(file, source)
+			for {
+				tok := lexer.scan()
+				assert tok != .lifetime, lexer.lit
+				if tok == .eof {
+					break
+				}
+			}
+		}
+	}
+}
+
+fn test_formatter_scans_named_lifetimes() {
+	source := "fn borrow['a](value &'a int) &'a int { return value }"
+	mut files := token.FileSet.new()
+	mut file := files.add_file('lifetimes_for_formatter.v', source.len)
+	file.index_lines(source)
+	mut lexer := new_scanner(&pref.Preferences{ is_fmt: true }, .scan_comments)
+	lexer.init(file, source)
+	mut lifetimes := []string{}
+	for {
+		tok := lexer.scan()
+		if tok == .lifetime {
+			lifetimes << lexer.lit
+		}
+		if tok == .eof {
+			break
+		}
+	}
+	assert lexer.diagnostics.len == 0, lexer.diagnostics.str()
+	assert lifetimes == ["'a", "'a", "'a"]
+}
+
 fn test_named_lifetimes_and_quoted_strings() {
 	source := "fn (buffer &'a Buffer) read['a, 'b, T]() &'a T { return &buffer.value }\n" +
 		"fn (mut buffer 'long Buffer) write['long]() {}\n" +
@@ -323,7 +380,7 @@ fn test_named_lifetimes_and_quoted_strings() {
 	mut files := token.FileSet.new()
 	mut file := files.add_file('lifetime.v', source.len)
 	file.index_lines(source)
-	mut scanner := new_scanner(&pref.Preferences{}, .normal)
+	mut scanner := new_scanner(&pref.Preferences{ user_defines: ['ownership'] }, .normal)
 	scanner.init(file, source)
 	mut lifetimes := []string{}
 	mut literals := []string{}
@@ -346,7 +403,7 @@ fn test_named_lifetimes_and_quoted_strings() {
 
 fn test_named_lifetimes_before_same_line_literals() {
 	mut files := token.FileSet.new()
-	mut lexer := new_scanner(&pref.Preferences{}, .normal)
+	mut lexer := new_scanner(&pref.Preferences{ user_defines: ['ownership'] }, .normal)
 	expected := ["'a", "'a", "'a"]
 	mut lifetimes := []string{cap: expected.len}
 	for literal in ["'!'", "']'", "')'", "'.x'", "'[]'", "'] + x'", "''", "'$'", "'\\\\'", "'\${1}'"] {
@@ -383,7 +440,7 @@ fn test_named_lifetimes_allow_comments() {
 			mut files := token.FileSet.new()
 			mut file := files.add_file('lifetime_comments.v', source.len)
 			file.index_lines(source)
-			mut lexer := new_scanner(&pref.Preferences{}, mode)
+			mut lexer := new_scanner(&pref.Preferences{ user_defines: ['ownership'] }, mode)
 			lexer.init(file, source)
 			mut lifetimes := []string{}
 			for {
@@ -402,7 +459,7 @@ fn test_named_lifetimes_allow_comments() {
 }
 
 fn test_lifetime_like_string_expressions_remain_strings() {
-	for source in ["m['a]\n b']", "Foo['a]\n b']", "m['a,\n b']", "m['a](x)']",
+	sources := ["m['a]\n b']", "Foo['a]\n b']", "m['a,\n b']", "m['a](x)']",
 		"m['a]() string { return ']", "m['a] /* comment */\n b']", "m['a, b'.to_upper()]",
 		"m['a, b'[..]]", "m['a, b'[0..2]]", "m['a, b' + if cond { 'x' } else { 'y' }]",
 		"m['a] \${other['x']}']", "p := &'hello\nworld'", "p := &'a int { code }'[0..]",
@@ -419,20 +476,150 @@ fn test_lifetime_like_string_expressions_remain_strings() {
 		"if m['a, b'] {\n defer {\n println('x')\n }\n println(1)\n}",
 		"for x in m['x]'] {\n for y in x {\n println(y)\n }\n}",
 		"if m['a] b'] {\n for y in x {\n println(y)\n }\n}",
-		"match m['a, b'] {\n 1 { println('one') }\n else {}\n}", "foo(m['a, b'], fn () {\n for {}\n})"] {
-		mut files := token.FileSet.new()
-		mut file := files.add_file('lifetime_like_strings.v', source.len)
-		file.index_lines(source)
-		mut lexer := new_scanner(&pref.Preferences{}, .normal)
-		lexer.init(file, source)
-		for {
-			tok := lexer.scan()
-			assert tok != .lifetime, '${source}: ${lexer.lit}'
-			if tok == .eof {
-				break
+		"match m['a, b'] {\n 1 { println('one') }\n else {}\n}", "foo(m['a, b'], fn () {\n for {}\n})"]
+	for defines in [[]string{}, ['ownership']] {
+		for source in sources {
+			mut files := token.FileSet.new()
+			mut file := files.add_file('lifetime_like_strings.v', source.len)
+			file.index_lines(source)
+			mut lexer := new_scanner(&pref.Preferences{ user_defines: defines }, .normal)
+			lexer.init(file, source)
+			for {
+				tok := lexer.scan()
+				assert tok != .lifetime, '${source}: ${lexer.lit}'
+				if tok == .eof {
+					break
+				}
+			}
+			assert lexer.diagnostics.len == 0, '${source}: ${lexer.diagnostics}'
+		}
+	}
+}
+
+fn test_lifetime_member_boundaries_ignore_grouped_initializer_newlines() {
+	source := "struct Holder['a] {
+	active bool = (yes()
+		&& 'a b'.contains('b'))
+	flags []bool = [yes()
+		&& 'c d'.contains('d')]
+	nested []bool = [(yes()
+		&& 'e f'.contains('f'))]
+	value &&'a int
+	label string = '+'
+}
+
+interface Reader {
+	first() int
+	second['a](p &&'a int) &'a int
+}
+"
+	for is_fmt in [false, true] {
+		defines := if is_fmt { []string{} } else { ['ownership'] }
+		for mode in [Mode.normal, .scan_comments, .skip_interpolation] {
+			mut files := token.FileSet.new()
+			mut file := files.add_file('grouped_member_defaults.v', source.len)
+			file.index_lines(source)
+			mut lexer := new_scanner(&pref.Preferences{
+				is_fmt:       is_fmt
+				user_defines: defines
+			}, mode)
+			lexer.init(file, source)
+			mut lifetimes := []string{}
+			mut strings := []string{}
+			for {
+				tok := lexer.scan()
+				match tok {
+					.lifetime { lifetimes << lexer.lit }
+					.string { strings << lexer.lit }
+					.eof { break }
+					else {}
+				}
+			}
+			assert lexer.diagnostics.len == 0, lexer.diagnostics.str()
+			assert lifetimes == ["'a", "'a", "'a", "'a", "'a"], lifetimes.str()
+			assert strings == ["'a b'", "'b'", "'c d'", "'d'", "'e f'", "'f'", "'+'"], strings.str()
+		}
+	}
+}
+
+fn test_double_reference_lifetimes_on_modified_and_grouped_fields() {
+	fields := [
+		'pub value',
+		'mut value',
+		'pub mut value',
+		'pub module_mut value',
+		'pub volatile value',
+		"pub @[tag: 'a] b'] value",
+		'x, y',
+		'x, /* field */ y',
+		'x,\n y',
+		'pub mut x, y',
+		'pub: x, y',
+		'mut, y',
+	]
+	for is_fmt in [false, true] {
+		defines := if is_fmt { []string{} } else { ['ownership'] }
+		for mode in [Mode.normal, .scan_comments, .skip_interpolation] {
+			for field in fields {
+				// Keep the operator literal immediately after each tested field.
+				source := "struct Holder['a] {\n\t${field} &&'a int\n\tlabel string = '+'\n}\n"
+				mut files := token.FileSet.new()
+				mut file := files.add_file('modified_member_lifetimes.v', source.len)
+				file.index_lines(source)
+				mut lexer := new_scanner(&pref.Preferences{
+					is_fmt:       is_fmt
+					user_defines: defines
+				}, mode)
+				lexer.init(file, source)
+				mut lifetimes := []string{}
+				mut strings := []string{}
+				for {
+					tok := lexer.scan()
+					match tok {
+						.lifetime { lifetimes << lexer.lit }
+						.string { strings << lexer.lit }
+						.eof { break }
+						else {}
+					}
+				}
+				assert lexer.diagnostics.len == 0, '${field}: ${lexer.diagnostics}'
+				assert lifetimes == ["'a", "'a"], '${field}: ${lifetimes}'
+				assert strings.last() == "'+'", '${field}: ${strings}'
 			}
 		}
-		assert lexer.diagnostics.len == 0, '${source}: ${lexer.diagnostics}'
+	}
+}
+
+fn test_field_prefixes_do_not_give_initializer_operands_lifetime_priority() {
+	fields := [
+		"pub active bool = enabled && 'a b'.contains('b')",
+		"active bool = accepts(flag: yes() && 'a b'.contains('b'))",
+		"active bool = accepts(flag: check(enabled && 'a b'.contains('b')))",
+		"pub mut active bool = accepts(first, second && 'a b'.contains('b'))",
+		"active bool = (yes()\n && 'a b'.contains('b'))",
+	]
+	for is_fmt in [false, true] {
+		defines := if is_fmt { []string{} } else { ['ownership'] }
+		for field in fields {
+			source := "struct Holder {\n\t${field}\n\tlabel string = '+'\n}\n"
+			mut files := token.FileSet.new()
+			mut file := files.add_file('modified_member_defaults.v', source.len)
+			file.index_lines(source)
+			mut lexer := new_scanner(&pref.Preferences{
+				is_fmt:       is_fmt
+				user_defines: defines
+			}, .normal)
+			lexer.init(file, source)
+			mut strings := []string{}
+			for {
+				tok := lexer.scan()
+				assert tok != .lifetime, '${field}: ${lexer.lit}'
+				if tok == .string { strings << lexer.lit }
+				if tok == .eof { break }
+			}
+			assert lexer.diagnostics.len == 0, '${field}: ${lexer.diagnostics}'
+			assert strings == ["'a b'", "'b'", "'+'"], '${field}: ${strings}'
+		}
 	}
 }
 
@@ -454,7 +641,7 @@ fn test_named_lifetimes_in_expressions() {
 		mut files := token.FileSet.new()
 		mut file := files.add_file('lifetime_in_expression.v', source.len)
 		file.index_lines(source)
-		mut lexer := new_scanner(&pref.Preferences{}, .normal)
+		mut lexer := new_scanner(&pref.Preferences{ user_defines: ['ownership'] }, .normal)
 		lexer.init(file, source)
 		mut lifetimes := []string{}
 		for {
@@ -475,7 +662,7 @@ fn test_quoted_key_can_contain_a_lifetime_expression() {
 	mut files := token.FileSet.new()
 	mut file := files.add_file('string_and_lifetime.v', source.len)
 	file.index_lines(source)
-	mut lexer := new_scanner(&pref.Preferences{}, .normal)
+	mut lexer := new_scanner(&pref.Preferences{ user_defines: ['ownership'] }, .normal)
 	lexer.init(file, source)
 	mut lifetimes := []string{}
 	mut literals := []string{}

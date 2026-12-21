@@ -1,0 +1,5 @@
+import x.templating.html
+
+fn main() {
+	println($html('tmpl_untyped_extra_arg_err.html', 'x'))
+}

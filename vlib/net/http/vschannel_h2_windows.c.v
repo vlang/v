@@ -19,7 +19,7 @@ fn C.vschannel_h2_close(tls_ctx &C.TlsContext)
 // must outlive the transport.
 struct VSchannelH2Transport {
 mut:
-	ctx &C.TlsContext = unsafe { nil }
+	ctx &C.TlsContext = nil
 }
 
 // read fills `buf` with up to buf.len decrypted application bytes, returning the
@@ -76,6 +76,7 @@ fn vschannel_h2_do(req &Request, port int, method Method, host_name string, path
 	mut abuf := []u8{len: 16}
 	an := C.vschannel_get_alpn(&ctx, &char(abuf.data), abuf.len)
 	if an > 0 && abuf[..an].bytestr() == 'h2' {
+		vschannel_set_timeouts(&ctx, req.read_timeout, req.write_timeout)
 		defer {
 			C.vschannel_h2_close(&ctx)
 		}

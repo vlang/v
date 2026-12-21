@@ -6,7 +6,7 @@ import v.tempname
 // `const unsigned char *` buffer. A `fn C.` line cannot spell that `const`, so
 // casting the argument to the V-declared signature is what breaks the call.
 fn extern_cb_write_source(root string) string {
-	src := os.join_path(root, 'v3_extern_callback_arg.v')
+	src := os.join_path(root, 'v_extern_callback_arg.v')
 	header := src + '.h'
 	os.write_file(header, '#include <stddef.h>
 #include <stdint.h>
@@ -73,7 +73,7 @@ fn main() {
 }
 
 fn test_c_extern_fn_callback_arg_is_not_cast() {
-	root := os.join_path(os.vtmp_dir(), 'v3_extern_callback_arg_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_extern_callback_arg_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := extern_cb_write_source(root)
@@ -103,7 +103,7 @@ fn test_c_extern_fn_callback_arg_is_not_cast() {
 	// through a V adapter; its header declaration remains the source of truth.
 	assert compact.contains('native_register_int(native_send_int)'), c_code
 	assert compact.contains('native_register_int((native_send_int))'), c_code
-	assert !compact.contains('__v3_callback_wrap_native_send_int'), c_code
+	assert !compact.contains('__v_callback_wrap_native_send_int'), c_code
 	// Retained `const_` pointer qualifiers must be merged into the C-extern ABI,
 	// without replacing its C `int` parameter and return widths with V i64.
 	assert c_code.contains('const u8* arg0, int arg1'), c_code

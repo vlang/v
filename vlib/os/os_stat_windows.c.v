@@ -24,6 +24,8 @@ mut:
 
 fn C.GetFileInformationByHandle(handle voidptr, information voidptr) i32
 
+fn C._fstat64(fd int, buffer voidptr) int
+
 // stat returns metadata for the given file/folder.
 // It will return a POSIX error message, if it can not do so.
 // Pre-1970 timestamps are read from the target's Win32 file information.
@@ -53,19 +55,7 @@ pub fn stat(path string) !Stat {
 				return original_error
 			}
 		}
-		mut st := Stat{
-			dev:   s.st_dev
-			inode: s.st_ino
-			nlink: s.st_nlink
-			mode:  s.st_mode
-			uid:   s.st_uid
-			gid:   s.st_gid
-			rdev:  s.st_rdev
-			size:  s.st_size
-			atime: s.st_atime
-			mtime: s.st_mtime
-			ctime: s.st_ctime
-		}
+		mut st := stat_from_c_stat64(&s)
 		// The CRT clamps timestamps before its local epoch to -1. Legacy CRTs
 		// also report a reparse point's own timestamps, which can be positive.
 		// Legacy CRT directory timestamps can remain stale after removing a child.
@@ -87,6 +77,48 @@ pub fn stat(path string) !Stat {
 		}
 		return st
 	}
+}
+
+// stat_from_c_stat64 converts a C __stat64 result into the platform agnostic Stat.
+fn stat_from_c_stat64(s &C.__stat64) Stat {
+	return Stat{
+		dev:   s.st_dev
+		inode: s.st_ino
+		nlink: s.st_nlink
+		mode:  s.st_mode
+		uid:   s.st_uid
+		gid:   s.st_gid
+		rdev:  s.st_rdev
+		size:  s.st_size
+		atime: s.st_atime
+		mtime: s.st_mtime
+		ctime: s.st_ctime
+	}
+}
+
+// file_stat_fd returns the Stat of the open descriptor `fd` (fstat).
+fn file_stat_fd(fd int) !Stat {
+	mut s := C.__stat64{}
+	if C._fstat64(fd, &s) != 0 {
+		return error_posix()
+	}
+	st := stat_from_c_stat64(&s)
+	// The CRT clamps pre-1970 timestamps, so read them, and the link count,
+	// from the descriptor's handle when it has one (a pipe has not).
+	handle := voidptr(C._get_osfhandle(fd))
+	if handle != invalid_handle_value {
+		mut information := WindowsFileInformation{}
+		if C.GetFileInformationByHandle(handle, voidptr(&information)) != 0 {
+			return Stat{
+				...st
+				atime: windows_filetime_to_unix_seconds(information.access_time)
+				mtime: windows_filetime_to_unix_seconds(information.write_time)
+				ctime: windows_filetime_to_unix_seconds(information.creation_time)
+				nlink: information.number_of_links
+			}
+		}
+	}
+	return st
 }
 
 fn windows_stat_file_information(path string) ?WindowsFileInformation {
@@ -123,11 +155,11 @@ fn windows_stat_path_end(path string) int {
 	return path_end
 }
 
-// lstat is the same as stat() for Windows, including reporting symbolic links as regular files.
-// Unlike stat(), it can also report a dangling symbolic link.
+// lstat reports the hard link count for regular files and can also report a dangling symlink.
+// Like stat(), it follows symbolic links when the target exists.
 @[inline]
 pub fn lstat(path string) !Stat {
-	return stat(path) or {
+	st := stat(path) or {
 		if !windows_should_try_dangling_symlink_stat(err.code()) {
 			return err
 		}
@@ -136,6 +168,16 @@ pub fn lstat(path string) !Stat {
 		}
 		return err
 	}
+	// The Windows CRT reports one link even when a file has multiple names.
+	if st.get_filetype() == .regular {
+		if info := windows_stat_file_information(path) {
+			return Stat{
+				...st
+				nlink: info.number_of_links
+			}
+		}
+	}
+	return st
 }
 
 fn windows_should_try_dangling_symlink_stat(error_code int) bool {

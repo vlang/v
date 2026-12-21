@@ -7,26 +7,13 @@ module builtin
 
 #include "@VEXEROOT/vlib/builtin/vgc_scan.h"
 
-fn C.v3_vgc_mark_global_arrays()
+fn C.v_vgc_mark_global_arrays()
 fn C.vgc_data_ranges(lo &uint, hi &uint, max int) int
 fn C.vgc_read_candidate(address voidptr) uint
 fn C.vgc_ctz64(mask u64) u8
 fn C.vgc_current_fake_stack() voidptr
 fn C.vgc_real_stack_address(fake_stack voidptr, address uint) uint
 fn C.vgc_fake_frame_range(fake_stack voidptr, address uint, begin &uint, end &uint) uint
-
-// GC statistics are diagnostic only: no collection decision reads them. The
-// default marker has a single writer, so a plain owner counter is enough and
-// avoids a locked read-modify-write per grey object. Parallel mark keeps the
-// atomic add for its multiple workers.
-@[inline]
-fn vgc_gc_stat_add(ptr &u64) {
-	$if vgc_parallel_mark ? {
-		C.vgc_counter_add_atomic(ptr, u64(1))
-	} $else {
-		C.vgc_counter_add(ptr, u64(1))
-	}
-}
 
 // ============================================================
 // GC Orchestration (translated from Go's runtime.gcStart, gcMarkDone, gcMarkTermination)
@@ -225,7 +212,7 @@ fn vgc_clear_mark_bits() {
 // since V compiles to C and we don't have precise type info at runtime.
 fn vgc_mark_roots() {
 	vgc_mark_data_segments()
-	C.v3_vgc_mark_global_arrays()
+	C.v_vgc_mark_global_arrays()
 	// Scan each registered thread's stack
 	for i in 0 .. vgc_heap.ncaches {
 		cache := unsafe { &vgc_heap.caches[i] }
@@ -410,7 +397,9 @@ fn vgc_mark_worker() {
 			continue
 		}
 		round = 0
-		vgc_gc_stat_add(&vgc_heap.gc_work_gets)
+		$if vgc_mark_stats ? {
+			C.vgc_counter_add_atomic(&vgc_heap.gc_work_gets, u64(1))
+		}
 		vgc_scan_work_obj(obj_addr)
 	}
 	C.vgc_atomic_add_u32(&vgc_heap.gc_workers_done, 1)
@@ -458,8 +447,10 @@ fn vgc_scan_work_obj(obj_addr uint) {
 	if span == unsafe { nil } || span.noscan {
 		return
 	}
-	vgc_gc_stat_add(&vgc_heap.gc_spans_visited)
-	vgc_gc_stat_add(&vgc_heap.gc_objs_scanned)
+	$if vgc_mark_stats ? {
+		C.vgc_counter_add_atomic(&vgc_heap.gc_spans_visited, u64(1))
+		C.vgc_counter_add_atomic(&vgc_heap.gc_objs_scanned, u64(1))
+	}
 	if span.has_ptrmap {
 		vgc_scan_precise(obj_addr, span.ptrmap, span.ptr_words)
 	} else {
@@ -480,7 +471,9 @@ fn vgc_drain_mark_work() {
 		if obj_addr == 0 {
 			break
 		}
-		vgc_gc_stat_add(&vgc_heap.gc_work_gets)
+		$if vgc_mark_stats ? {
+			C.vgc_counter_add_atomic(&vgc_heap.gc_work_gets, u64(1))
+		}
 		vgc_scan_work_obj(obj_addr)
 	}
 }
@@ -529,7 +522,7 @@ fn vgc_spanq_add(span &VGC_Span, obj_addr uint) {
 	if obj_idx >= span.nelems {
 		return
 	}
-	vgc_gc_stat_add(&vgc_heap.gc_work_puts)
+	C.vgc_counter_add_atomic(&vgc_heap.gc_work_puts, u64(1))
 	mut mspan := unsafe { &VGC_Span(span) }
 	if span.queued {
 		// A second object was seen while the span waited. Go's `hit` flag:
@@ -550,7 +543,7 @@ fn vgc_spanq_add(span &VGC_Span, obj_addr uint) {
 		span.next = unsafe { nil }
 	}
 	vgc_heap.spanq_len++
-	vgc_gc_stat_add(&vgc_heap.gc_span_enqueues)
+	C.vgc_counter_add_atomic(&vgc_heap.gc_span_enqueues, u64(1))
 }
 
 // vgc_spanq_take dequeues the oldest span (FIFO).
@@ -568,7 +561,7 @@ fn vgc_spanq_take() &VGC_Span {
 		span.next = unsafe { nil }
 	}
 	vgc_heap.spanq_len--
-	vgc_gc_stat_add(&vgc_heap.gc_span_dequeues)
+	C.vgc_counter_add_atomic(&vgc_heap.gc_span_dequeues, u64(1))
 	return span
 }
 
@@ -577,8 +570,8 @@ fn vgc_scan_obj(span &VGC_Span, obj_addr uint) {
 	if span.noscan {
 		return
 	}
-	vgc_gc_stat_add(&vgc_heap.gc_spans_visited)
-	vgc_gc_stat_add(&vgc_heap.gc_objs_scanned)
+	C.vgc_counter_add_atomic(&vgc_heap.gc_spans_visited, u64(1))
+	C.vgc_counter_add_atomic(&vgc_heap.gc_objs_scanned, u64(1))
 	if span.has_ptrmap {
 		vgc_scan_precise(obj_addr, span.ptrmap, span.ptr_words)
 	} else {
@@ -595,7 +588,7 @@ fn vgc_drain_spanq() {
 		if span == unsafe { nil } {
 			break
 		}
-		vgc_gc_stat_add(&vgc_heap.gc_work_gets)
+		C.vgc_counter_add_atomic(&vgc_heap.gc_work_gets, u64(1))
 		scanned := unsafe { span.scanned_bits }
 		if scanned == unsafe { nil } {
 			continue
@@ -612,7 +605,7 @@ fn vgc_drain_spanq() {
 				C.vgc_bitmap_set(scanned, orig_idx)
 			}
 			vgc_scan_obj(span, orig)
-			vgc_gc_stat_add(&vgc_heap.gc_single_obj_spans)
+			C.vgc_counter_add_atomic(&vgc_heap.gc_single_obj_spans, u64(1))
 			continue
 		}
 		seen := unsafe { span.mark_bits }
@@ -628,9 +621,9 @@ fn vgc_drain_spanq() {
 			vgc_scan_obj(span, span.base + uint(idx) * uint(span.elem_size))
 		}
 		if nobjs_scanned > 1 {
-			vgc_gc_stat_add(&vgc_heap.gc_multi_obj_spans)
+			C.vgc_counter_add_atomic(&vgc_heap.gc_multi_obj_spans, u64(1))
 		} else if nobjs_scanned == 1 {
-			vgc_gc_stat_add(&vgc_heap.gc_single_obj_spans)
+			C.vgc_counter_add_atomic(&vgc_heap.gc_single_obj_spans, u64(1))
 		}
 	}
 }
@@ -669,7 +662,9 @@ fn vgc_work_put_locked(addr uint) {
 		buf.obj[buf.nobj] = addr
 		buf.nobj++
 	}
-	vgc_gc_stat_add(&vgc_heap.gc_work_puts)
+	$if vgc_mark_stats ? {
+		C.vgc_counter_add_atomic(&vgc_heap.gc_work_puts, u64(1))
+	}
 }
 
 // Add a pointer to the mark work queue
@@ -699,7 +694,9 @@ fn vgc_work_put(addr uint) {
 			buf.obj[buf.nobj] = addr
 			buf.nobj++
 		}
-		vgc_gc_stat_add(&vgc_heap.gc_work_puts)
+		$if vgc_mark_stats ? {
+			C.vgc_counter_add_atomic(&vgc_heap.gc_work_puts, u64(1))
+		}
 		return
 	}
 
@@ -972,7 +969,9 @@ fn vgc_memory_use() uint {
 // It is the P0 density proxy: with the current object queue, spans_visited
 // counts span visits (one per dequeued scanable object), so objs_scanned /
 // spans_visited is ~1. A span queue (P1) should push it above 1 on
-// high-fanout heaps.
+// high-fanout heaps. The default object-queue marker only counts with
+// -d vgc_mark_stats, so the default collector pays nothing for them; the
+// GreenTea span queue (-d vgc_greentea) always counts.
 pub struct VGCMarkStats {
 pub:
 	work_puts     u64 // objects enqueued for scanning
@@ -986,7 +985,8 @@ pub:
 	single_spans  u64 // spans scanned via the representative fast path
 }
 
-// vgc_mark_stats returns the current GreenTea baseline counters.
+// vgc_mark_stats returns the current GreenTea baseline counters. Without
+// -d vgc_mark_stats or -d vgc_greentea, the mark counters stay zero.
 pub fn vgc_mark_stats() VGCMarkStats {
 	return VGCMarkStats{
 		work_puts:     C.vgc_counter_load(&vgc_heap.gc_work_puts)

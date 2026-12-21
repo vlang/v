@@ -5,7 +5,7 @@ import v.parser
 import v.pref
 
 fn test_eager_discovery_preserves_initial_module_identity() {
-	root := os.join_path(os.vtmp_dir(), 'v3_eager_initial_identity_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_eager_initial_identity_${os.getpid()}')
 	app_file := os.join_path(root, 'app', 'html', 'html.v')
 	net_file := os.join_path(root, 'net', 'html', 'html.v')
 	os.mkdir_all(os.dir(app_file))!
@@ -60,7 +60,7 @@ fn eager_discovered_paths(root string, app_file string, user_defines []string) [
 }
 
 fn test_eager_discovery_leaves_skipped_backend_modules_to_the_resolver() {
-	root := os.join_path(os.vtmp_dir(), 'v3_eager_skipped_backend_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_eager_skipped_backend_${os.getpid()}')
 	app_file := os.join_path(root, 'app.v')
 	gate_file := os.join_path(root, 'gate', 'gate.v')
 	eval_file := os.join_path(root, 'v', 'eval', 'eval.v')
@@ -78,7 +78,7 @@ fn test_eager_discovery_leaves_skipped_backend_modules_to_the_resolver() {
 }
 
 fn test_source_imports_fast_tracks_nested_interpolation_strings() {
-	path := os.join_path(os.temp_dir(), 'v3_eager_import_scan_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_eager_import_scan_${os.getpid()}.v')
 	defer {
 		os.rm(path) or {}
 	}
@@ -103,7 +103,7 @@ after\'
 }
 
 fn test_source_imports_fast_skips_ordinary_runs_between_context_delimiters() {
-	path := os.join_path(os.temp_dir(), 'v3_eager_import_runs_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_eager_import_runs_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	dollar := '$'
 	source := 'module fixture\nimport first\n' +

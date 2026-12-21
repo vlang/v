@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn run_if_guard_selector_case(root string, name string, source string) string {
-	bin := os.join_path(root, 'v3_${name}')
+	bin := os.join_path(root, 'v_${name}')
 	src := bin + '.v'
 	os.write_file(src, source) or { panic(err) }
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
@@ -16,7 +16,7 @@ fn run_if_guard_selector_case(root string, name string, source string) string {
 
 // test_if_guard_selector_keeps_payload_type validates this v3 regression case.
 fn test_if_guard_selector_keeps_payload_type() {
-	root := os.join_path(os.vtmp_dir(), 'v3_if_guard_selector_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_if_guard_selector_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	if_guard_out := run_if_guard_selector_case(root, 'if_guard_selector_input',

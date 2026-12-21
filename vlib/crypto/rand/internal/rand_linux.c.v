@@ -5,8 +5,13 @@ module internal
 
 // A portable `-os cross` compiler snapshot is generated on Linux, so it bakes
 // in this file even when its C source is later compiled on an Apple host.
-$if macos || ios || openbsd {
+// OpenBSD has no <sys/random.h>; it declares getentropy in <unistd.h>.
+$if macos || ios {
 	#include <sys/random.h>
+} $else $if openbsd {
+	#include <unistd.h>
+} $else $if linux && amd64 && native ? {
+	#flag @DIR/getrandom_native_linux.c
 } $else {
 	#include <sys/syscall.h>
 	#insert "@VEXEROOT/vlib/crypto/rand/internal/getrandom_linux.h"
@@ -15,6 +20,8 @@ $if macos || ios || openbsd {
 pub const C.SYS_getrandom int
 
 fn C.getentropy(buf voidptr, buflen uint) i32
+
+fn C.arc4random_buf(buf voidptr, n uint)
 
 fn C.v_crypto_getrandom(buf voidptr, n uint) i64
 
@@ -48,6 +55,11 @@ fn getrandom(bytes_needed int, buffer voidptr) int {
 		if C.getentropy(buffer, uint(bytes_needed)) != 0 {
 			return -1
 		}
+		return bytes_needed
+	} $else $if freebsd || netbsd || dragonfly {
+		// A portable Linux compiler snapshot also builds on these BSDs.
+		// Their libc fills the entire buffer, with no Linux syscall helper.
+		C.arc4random_buf(buffer, uint(bytes_needed))
 		return bytes_needed
 	} $else {
 		return int(C.v_crypto_getrandom(buffer, uint(bytes_needed)))

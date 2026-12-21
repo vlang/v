@@ -176,7 +176,7 @@ fn test_direct_member32_rejects_synthetic_metadata_and_contexts() {
 	base := direct_member32_tokens('value', 'count')
 	for index in 0 .. 3 {
 		for changed in [
-			FastcExpressionToken{ ...base[index], source: fastc_token_source('__rendered') },
+			FastcExpressionToken{ ...base[index], source: unsafe { fastc_token_source('__rendered') } },
 			FastcExpressionToken{ ...base[index], is_mut_argument: true },
 			FastcExpressionToken{ ...base[index], is_statement: true },
 			FastcExpressionToken{ ...base[index], is_capturing_closure: true },

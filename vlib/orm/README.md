@@ -3,8 +3,9 @@
 V has a powerful, concise ORM baked in! Create tables, insert records, manage relationships, all
 regardless of the DB driver you decide to use.
 
-Driver authors using the shared SQL generators can target SQLite, PostgreSQL, MySQL, H2 and
-[vsql](https://github.com/elliotchance/vsql) connections with the built-in ORM dialect helpers.
+Driver authors using the shared SQL generators can target SQLite, PostgreSQL, MySQL, SQL Server
+(T-SQL), H2 and [vsql](https://github.com/elliotchance/vsql) connections with the built-in ORM
+dialect helpers.
 For `.vsql`, use `orm.orm_select_gen_with_dialect`, which spells a limit and an offset as
 `OFFSET n ROWS FETCH FIRST n ROWS ONLY`, and number the placeholders (`num: true`).
 `orm.orm_table_gen` then leaves out `IF NOT EXISTS` and indexes, which vsql does not have,
@@ -14,6 +15,37 @@ accepts as a column default, such as a literal or `CURRENT_TIMESTAMP`.
 A ready-made `orm.Connection` driver for vsql ships with the
 [`elliotchance.vsql`](https://vpm.vlang.io/packages/elliotchance.vsql) VPM package as
 `vorm` (`import elliotchance.vsql.vorm`).
+
+For `.mssql`, a limit uses `OFFSET n ROWS FETCH NEXT n ROWS ONLY`; pass `qm: '?'` with
+`num: false` and bind the offset value before the limit value, since the offset marker appears
+first in the statement. Pagination without an explicit order uses the first selected column
+for `DISTINCT` queries. Use `alternative: true` with `orm_table_gen` for the SQL Server
+`IF NOT EXISTS (... sysobjects ...)` table-creation guard.
+
+## Full SQL queries
+
+`sql db { ... }` supports nested SQL constructs in addition to the flat CRUD forms.
+The compiler lowers these to an `orm.SqlQuery` plan, rendered by dialect-aware
+generators that keep bind parameters in SQL order:
+
+```v ignore
+rows := sql db {
+    select title from Item where id in (select from Item order by random() limit 1)
+}!
+```
+
+Supported: `IN`/`NOT IN` and `EXISTS` subqueries, scalar subqueries, no-arg functions
+in `ORDER BY` (e.g. `random()`), nested `LIMIT`/`OFFSET`, `GROUP BY`, `HAVING`,
+`UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT`, and derived tables in `JOIN`. Subqueries can
+nest to any depth. Drivers opt in by implementing the optional `orm.PlanConnection`
+interface; `db.sqlite`, `db.pg` and `db.mysql` do so. For MySQL and MariaDB, `random()`
+is written as `RAND()`, and an `IN`/`NOT IN` subquery with `LIMIT` or `OFFSET` is wrapped
+in a derived table, since they reject `LIMIT` there. The plan types live in
+`vlib/orm/sqlplan.v`, the renderer in `vlib/orm/sqlrender.v`.
+
+With a current tenant and global tenant filtering enabled, these drivers apply the filter
+to a copy of each single-table plan. They reject joins, set operations, CTEs and subqueries
+because nested sources lack independent tenant metadata.
 
 ## Deprecation notice: orm_fn
 
@@ -815,11 +847,18 @@ queries retain their existing implicit loading, including selects without an
 explicit field list. `where` continues to filter the root entity; includes do not
 add joins or related-entity predicates.
 
+When a SQL-like query loads an optional struct relationship, a null lookup key or
+a missing related row leaves the field as `none`. If the lookup fails, for example
+because a column was dropped from the related table, the parent query returns the
+database error.
+
 When an explicit selection omits a lookup key, the query fetches it for hydration
 without populating that unselected scalar field in the result. With `distinct`,
 the lookup key must be selected explicitly to avoid changing distinctness. Errors
 from explicitly requested relationship queries are returned to the caller.
 
-Loading is currently per parent row: one included collection across N parents
-can execute N additional queries. This API controls which relationships load;
-future batching can reduce the number of database round trips.
+Relationships load in batches: one query per relationship and level, no matter
+how many parent rows there are. Key sets larger than 500 are split into chunks,
+so a collection across N parents runs ceil(N/500) queries instead of N. This
+API still only controls which relationships load; it never adds joins or
+related-entity predicates.

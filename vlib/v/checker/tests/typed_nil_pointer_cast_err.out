@@ -1,0 +1,28 @@
+vlib/v/checker/tests/typed_nil_pointer_cast_err.vv:9:11: error: `nil` is only allowed in `unsafe` code
+    7 | }
+    8 |
+    9 | x := &Box(nil)
+      |           ~~~
+   10 | println(isnil(x))
+   11 | _ := &u8((nil))
+vlib/v/checker/tests/typed_nil_pointer_cast_err.vv:11:10: error: `nil` is only allowed in `unsafe` code
+    9 | x := &Box(nil)
+   10 | println(isnil(x))
+   11 | _ := &u8((nil))
+      |          ~~~~~
+   12 | _ := BoxRef(nil)
+   13 | _ := &Sink(nil)
+vlib/v/checker/tests/typed_nil_pointer_cast_err.vv:12:13: error: `nil` is only allowed in `unsafe` code
+   10 | println(isnil(x))
+   11 | _ := &u8((nil))
+   12 | _ := BoxRef(nil)
+      |             ~~~
+   13 | _ := &Sink(nil)
+   14 | _ := &Box(unsafe { nil })
+vlib/v/checker/tests/typed_nil_pointer_cast_err.vv:13:12: error: `nil` is only allowed in `unsafe` code
+   11 | _ := &u8((nil))
+   12 | _ := BoxRef(nil)
+   13 | _ := &Sink(nil)
+      |            ~~~
+   14 | _ := &Box(unsafe { nil })
+   15 | _ := unsafe { &Box(nil) }

@@ -68,11 +68,21 @@ fn test_inline_sum_member_copy_uses_the_selected_union_member_size() {
 		g.gen_instr(int(store))
 		if words == 1 {
 			assert asm_str_b(Reg(8), Reg(9)) in g.text_words
+		} else if words == 2 {
+			// Pair includes its pointer but leaves the third word untouched.
+			assert g.text_words == [
+				asm_ldr_imm(Reg(9), sp, 6),
+				asm_ldp_offset(Reg(10), Reg(11), fp, -8),
+				asm_stp_offset(Reg(10), Reg(11), Reg(9), 0),
+			]
 		} else {
-			// The pointer word in Pair and every word in Triple must reach the payload.
-			for word in 0 .. words {
-				assert asm_str_imm(Reg(8), Reg(9), u32(word)) in g.text_words
-			}
+			// Triple transfers exactly 24 bytes using three 8-byte registers.
+			assert g.text_words == [
+				asm_ldr_imm(Reg(9), sp, 6),
+				asm_sub_imm(Reg(12), fp, 64),
+				u32(0x0c406190), // ld1 {v16.8b-v18.8b}, [x12]
+				u32(0x0c006130), // st1 {v16.8b-v18.8b}, [x9]
+			]
 		}
 	}
 }

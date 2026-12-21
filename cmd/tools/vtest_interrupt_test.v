@@ -1,10 +1,13 @@
 import os
 import time
+import v.cmdexec
 
 // What interrupting `v test` itself does to the tests it runs, and to its exit status. A test
 // under a limit is in a process group of its own, which the runner's signal does not reach
 // (the limit itself is in vtest_timeout_test.v).
 const vexe = @VEXE
+// A cold vtest build counts against the wait for the child PID.
+const runner_args = ['-no-prod-options', '-silent', 'test']
 const interrupt_root = os.join_path(os.vtmp_dir(), 'vtest_interrupt_${os.getpid()}')
 
 fn testsuite_end() {
@@ -26,24 +29,6 @@ fn interrupt_process_group(pid int) os.Result {
 	} $else {
 		return os.exec(['/bin/kill', '-INT', '--', '-${pid}'])
 	}
-}
-
-fn run_v_test(args []string, env map[string]string) (os.Result, time.Duration) {
-	mut cmd_args := [vexe, '-silent', 'test']
-	cmd_args << args
-	os.setenv('VCOLORS', 'never', true)
-	os.setenv('VJOBS', '1', true)
-	os.unsetenv('VTEST_TIMEOUT')
-	os.unsetenv('VTEST_RETRY_TIMEOUT')
-	for key, value in env {
-		os.setenv(key, value, true)
-	}
-	defer {
-		os.unsetenv('VTEST_TIMEOUT')
-	}
-	sw := time.new_stopwatch()
-	result := os.exec(cmd_args)
-	return result, sw.elapsed()
 }
 
 // A test that writes its own pid and the pid of a child that outlives it, and then hangs.
@@ -90,7 +75,7 @@ fn test_interrupting_the_runner_ends_the_tests_it_started() {
 	os.unsetenv('VTEST_TIMEOUT')
 	os.unsetenv('VTEST_RETRY_TIMEOUT')
 	mut runner := os.new_process(vexe)
-	runner.set_args(['-silent', 'test', file])
+	runner.set_args([...runner_args, file])
 	runner.use_pgroup = true
 	runner.set_redirect_stdio()
 	runner.run()
@@ -131,13 +116,14 @@ fn test_interrupting_the_runner_ends_the_tests_it_started() {
 	assert left.len == 0, 'still running after the runner was interrupted: ${left} (the test is ${test_pid}, its child ${child_pid})'
 }
 
-// A fork() that holds the runner right after it has started the test: once the child of the
-// fork has become the test program and the test has started its own child, it says so and
+// Hold the runner after either process creation path starts the test. Once the test
+// has started its own child, the shim signals that it is ready and
 // waits to be released. The runner is then interrupted when it has a test running that it has
-// not yet noted anywhere. Other forks (the compiler's) pass through. It changes no result.
+// not yet noted anywhere. Other processes pass through. It changes no result.
 const holding_fork_source = '#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -167,33 +153,30 @@ static int program_of(pid_t pid, char *program, size_t size) {
 	return 1;
 }
 
-pid_t fork(void) {
-	pid_t (*real_fork)(void) = dlsym(RTLD_NEXT, "fork");
-	pid_t pid = real_fork();
+/* Only fork needs to wait for exec. The command line can be empty during exec. */
+static int fork_started_test(pid_t pid, const char *name) {
+	char own[4096], other[4096];
+	if (!program_of(getpid(), own, sizeof(own))) {
+		return 0;
+	}
+	for (int i = 0; i < 500; i++) {
+		if (program_of(pid, other, sizeof(other)) && strcmp(own, other) != 0) {
+			return strstr(other, name) != 0;
+		}
+		short_pause();
+	}
+	return 0;
+}
+
+static void hold_test(pid_t pid, const char *program) {
 	const char *hold = getenv("VTEST_SPAWN_HOLD");
 	const char *name = getenv("VTEST_SPAWN_HOLD_NAME");
 	const char *ready = getenv("VTEST_SPAWN_HOLD_READY");
 	if (pid <= 0 || !hold || !name || !ready) {
-		return pid;
+		return;
 	}
-	char own[4096], other[4096];
-	if (!program_of(getpid(), own, sizeof(own))) {
-		return pid;
-	}
-	/* until the child has become another program, it has the command line of this one */
-	int is_the_test = 0;
-	for (int i = 0; i < 500; i++) {
-		if (!program_of(pid, other, sizeof(other))) {
-			return pid;
-		}
-		if (strcmp(own, other) != 0) {
-			is_the_test = strstr(other, name) != 0;
-			break;
-		}
-		short_pause();
-	}
-	if (!is_the_test) {
-		return pid;
+	if (program ? !strstr(program, name) : !fork_started_test(pid, name)) {
+		return;
 	}
 	for (int i = 0; i < 6000 && access(ready, F_OK) != 0; i++) {
 		short_pause();
@@ -209,7 +192,21 @@ pid_t fork(void) {
 	for (int i = 0; i < 60000 && access(path, F_OK) != 0; i++) {
 		short_pause();
 	}
+}
+
+pid_t fork(void) {
+	pid_t (*real_fork)(void) = dlsym(RTLD_NEXT, "fork");
+	pid_t pid = real_fork();
+	if (pid > 0) hold_test(pid, NULL);
 	return pid;
+}
+
+int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
+		const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+	__typeof__(&posix_spawn) real_spawn = dlsym(RTLD_NEXT, "posix_spawn");
+	int rc = real_spawn(pid, path, actions, attr, argv, envp);
+	if (rc == 0 && pid) hold_test(*pid, path);
+	return rc;
 }
 '
 
@@ -230,7 +227,9 @@ fn test_interrupting_the_runner_while_it_starts_a_test_ends_that_test_too() {
 	shim_source := os.join_path(dir, 'holding_fork.c')
 	shim := os.join_path(dir, 'holding_fork.so')
 	os.write_file(shim_source, holding_fork_source)!
-	shim_build := os.exec([gcc, '-shared', '-fPIC', '-o', shim, shim_source, '-ldl'])
+	// Both the musl runner and its glibc tools inherit LD_PRELOAD. Resolve symbols
+	// from each process so the shim does not require GCC's libc or dynamic loader.
+	shim_build := os.exec([gcc, '-shared', '-fPIC', '-nostdlib', '-o', shim, shim_source])
 	assert shim_build.exit_code == 0, shim_build.output
 	hold := os.join_path(dir, 'hold')
 	os.setenv('VCOLORS', 'never', true)
@@ -243,7 +242,7 @@ fn test_interrupting_the_runner_while_it_starts_a_test_ends_that_test_too() {
 	os.setenv('VTEST_SPAWN_HOLD_READY', os.join_path(dir, 'child.pid'), true)
 	os.setenv('LD_PRELOAD', shim, true)
 	mut runner := os.new_process(vexe)
-	runner.set_args(['-silent', 'test', file])
+	runner.set_args([...runner_args, file])
 	runner.use_pgroup = true
 	runner.set_redirect_stdio()
 	runner.run()
@@ -264,7 +263,8 @@ fn test_interrupting_the_runner_while_it_starts_a_test_ends_that_test_too() {
 		runner.signal_pgkill()
 		runner.close()
 	}
-	assert held, 'the runner was not held after starting the test: ${runner.stdout_slurp()}'
+	// Reading the live runner's output to EOF here would block the cleanup above.
+	assert held, 'runner ${runner.pid} was not held (test ${test_pid}, child ${child_pid})'
 	assert child_pid > 0 && test_pid > 0
 	assert process_is_alive(test_pid) && process_is_alive(child_pid)
 	interrupt := interrupt_process_group(runner.pid)
@@ -308,12 +308,29 @@ fn test_an_interrupt_as_the_last_test_ends_decides_the_exit_status() {
 	$if windows {
 		return
 	}
-	dir := os.join_path(interrupt_root, 'interrupt_at_the_end')
-	os.mkdir_all(dir)!
-	file := os.join_path(dir, 'interrupts_its_runner_test.v')
-	os.write_file(file, interrupts_its_runner_source)!
-	for attempt in 0 .. 6 {
-		result, _ := run_v_test([file], {})
-		assert result.exit_code == 128 + int(os.Signal.int), 'attempt ${attempt}: the interrupted runner exited ${result.exit_code}:\n${result.output}'
+	// Run two independent runners at a time, each with its own test binary and parent PID.
+	mut files := []string{}
+	for i in 0 .. 2 {
+		dir := os.join_path(interrupt_root, 'interrupt_at_the_end_${i}')
+		os.mkdir_all(dir)!
+		file := os.join_path(dir, 'interrupts_its_runner_test.v')
+		os.write_file(file, interrupts_its_runner_source)!
+		files << file
+	}
+	for round in 0 .. 3 {
+		mut workers := []thread os.Result{}
+		for file in files {
+			workers << spawn cmdexec.run_in_merged_with_env(vexe, [...runner_args, file], '', {
+				'VCOLORS':             'never'
+				'VJOBS':               '1'
+				'VTEST_ONLY_FN':       ''
+				'VTEST_TIMEOUT':       ''
+				'VTEST_RETRY_TIMEOUT': ''
+			})
+		}
+		for i, result in workers.wait() {
+			attempt := round * files.len + i
+			assert result.exit_code == 128 + int(os.Signal.int), 'attempt ${attempt}: the interrupted runner exited ${result.exit_code}:\n${result.output}'
+		}
 	}
 }

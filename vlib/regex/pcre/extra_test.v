@@ -1,0 +1,153 @@
+import regex.pcre
+
+// Extra tests for the pcre style engine, kept apart from the main driven
+// `regex_test.v` so the existing tests stay untouched.
+
+// The non whitespace metachar builds the inverted whitespace class.
+fn test_non_whitespace_metachar() {
+	re := pcre.compile(r'\S+') or { panic(err) }
+	m := re.find('  ab ') or { panic('no match') }
+	assert m.text == 'ab'
+}
+
+// Case insensitive bracket ranges expand both ways: an uppercase range also
+// matches the lowercase spelling.
+fn test_case_insensitive_uppercase_range() {
+	re := pcre.compile(r'(?i)[A-Z]+') or { panic(err) }
+	m := re.find('abcXYZ') or { panic('no match') }
+	assert m.text == 'abcXYZ'
+}
+
+// In multiline mode a failing `$` assertion backtracks instead of failing the
+// whole search, so `a$` can still match at the very end of the text.
+fn test_multiline_end_anchor_backtracks() {
+	re := pcre.compile(r'(?m)a$') or { panic(err) }
+	if _ := re.find('ab') {
+		assert false, 'a$ matched ab'
+	}
+	if _ := re.fullmatch('a') {
+	} else {
+		assert false, 'a$ did not match a'
+	}
+}
+
+// Case folding also applies on the UTF-8 path of a single character.
+fn test_ignore_case_with_a_utf8_literal() {
+	re := pcre.compile(r'(?i)é') or { panic(err) }
+	m := re.find('café') or { panic('no match') }
+	assert m.text == 'é'
+}
+
+// A multibyte literal cannot match an invalid UTF-8 byte: decoding fails and
+// the VM backtracks instead of comparing a zero length rune.
+fn test_multibyte_literal_does_not_match_invalid_utf8() {
+	bad := [u8(0x80), u8(0x41)].bytestr()
+	re := pcre.compile(r'é') or { panic(err) }
+	if _ := re.find(bad) {
+		assert false, 'é matched invalid utf-8'
+	}
+}
+
+// find_all advances byte by byte between matches and never starts a match on
+// a UTF-8 continuation byte.
+fn test_find_all_skips_utf8_continuation_bytes() {
+	re := pcre.compile(r'a') or { panic(err) }
+	matches := re.find_all('aé')
+	assert matches.len == 1
+	assert matches[0].text == 'a'
+}
+
+// Unbalanced parentheses are compile errors, like an unclosed `[` or `{`.
+fn test_unbalanced_parentheses_are_rejected() {
+	for pattern in ['(', '(a', '(?:a', '(?P<n>a', '(a|b', '((a)'] {
+		if _ := pcre.compile(pattern) {
+			assert false, '${pattern} was accepted'
+		} else {
+			assert err.msg() == 'Missing closing parenthesis', pattern
+		}
+	}
+	for pattern in [')', 'a)', 'a)b', '(a))', 'a|b)'] {
+		if _ := pcre.compile(pattern) {
+			assert false, '${pattern} was accepted'
+		} else {
+			assert err.msg() == 'Unmatched closing parenthesis', pattern
+		}
+	}
+	for pattern in ['(a)', '(?:a)', '(?P<n>a)', '\\(\\)', '[()]', '(?i)a'] {
+		pcre.compile(pattern) or { assert false, '${pattern}: ${err}' }
+	}
+}
+
+// Exhausting max_stack_depth returns StackOverflowError on checked APIs rather
+// than silently backtracking into a false negative or an incomplete branch.
+fn test_stack_exhaustion_reports_error_on_checked_apis() ! {
+	mut re := pcre.compile('^(a)*b$')!
+	re.max_stack_depth = 16
+
+	// Genuine non-match that fits in the stack returns (Match{}, false) with no error.
+	_, no_match := re.find_checked('aac')!
+	assert !no_match
+
+	// Input that exceeds max_stack_depth fails closed with StackOverflowError.
+	if _, _ := re.find_checked('aaaaab') {
+		assert false, 'expected StackOverflowError from find_checked'
+	} else {
+		assert err is pcre.StackOverflowError
+		if err is pcre.StackOverflowError {
+			assert err.max_stack_depth == 16
+		}
+		assert err.msg().contains('max_stack_depth=16')
+	}
+
+	if _, _ := re.find_from_checked('aaaaab', 0) {
+		assert false, 'expected StackOverflowError from find_from_checked'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+
+	if _, _ := re.fullmatch_checked('aaaaab') {
+		assert false, 'expected StackOverflowError from fullmatch_checked'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+
+	if _ := re.find_all_checked('aaaaab') {
+		assert false, 'expected StackOverflowError from find_all_checked'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+
+	// Raising max_stack_depth allows the same input to match cleanly.
+	re.max_stack_depth = 64
+	m, matched := re.find_checked('aaaaab')!
+	assert matched
+	assert m.text == 'aaaaab'
+	fm, fmatched := re.fullmatch_checked('aaaaab')!
+	assert fmatched
+	assert fm.text == 'aaaaab'
+	all := re.find_all_checked('aaaaab')!
+	assert all.len == 1 && all[0].text == 'aaaaab'
+
+	// Overflow inside a branch must fail closed on checked APIs rather than falling back to an alternate branch.
+	mut alt := pcre.compile('^(a)*b|a')!
+	alt.max_stack_depth = 16
+	if _, _ := alt.find_checked('aaaaab') {
+		assert false, 'expected StackOverflowError instead of silent fallback to alternate branch'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+
+	// Unchecked legacy APIs keep existing backtracking behavior for backward compatibility.
+	legacy := pcre.compile('k(a)*b')!
+	legacy_text := 'k' + 'a'.repeat(600) + 'c kab'
+	legacy_match := legacy.find(legacy_text) or {
+		assert false, 'expected legacy find to keep matching later occurrence'
+		return
+	}
+	assert legacy_match.text == 'kab'
+	if _, _ := legacy.find_checked(legacy_text) {
+		assert false, 'expected find_checked to report StackOverflowError on the first attempt'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+}

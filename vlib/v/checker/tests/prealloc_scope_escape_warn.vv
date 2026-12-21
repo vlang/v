@@ -1,3 +1,5 @@
+import arena
+
 @[unsafe]
 fn leaky() &u8 {
 	scope := prealloc_scope_begin()
@@ -6,7 +8,46 @@ fn leaky() &u8 {
 	return p
 }
 
+@[unsafe]
+fn pushed_arena_leak() &u8 {
+	a := arena.new()
+	a.push()
+	p := malloc(16)
+	a.pop()
+	return p
+}
+
+// Returning the arena handle itself is the constructor pattern: no warning.
+fn make_arena() &arena.Arena {
+	a := arena.new()
+	return a
+}
+
+// An arena that is never pushed does not route malloc: no warning.
+@[unsafe]
+fn unpushed_arena_heap() &u8 {
+	a := arena.new()
+	_ = a
+	p := malloc(16)
+	return p
+}
+
+// Allocations after pop go to the heap again: no warning.
+@[unsafe]
+fn popped_arena_heap() &u8 {
+	a := arena.new()
+	a.push()
+	a.pop()
+	p := malloc(16)
+	return p
+}
+
 fn main() {
 	_ = unsafe { leaky() }
+	_ = unsafe { pushed_arena_leak() }
+	_ = unsafe { unpushed_arena_heap() }
+	_ = unsafe { popped_arena_heap() }
+	a := make_arena()
+	println(a.used())
 	println('ok')
 }

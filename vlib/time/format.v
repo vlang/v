@@ -657,7 +657,7 @@ pub fn (t Time) get_fmt_time_str(fmt_time FormatTime) string {
 		.hhmmss24_micro {
 			'${t.hour:02d}:${t.minute:02d}:${t.second:02d}.${(t.nanosecond / 1_000):06d}'
 		}
-		.hhmmss24_nano { '${t.hour:02d}:${t.minute:02d}:${t.second:02d}.${t.nanosecond:06d}' }
+		.hhmmss24_nano { '${t.hour:02d}:${t.minute:02d}:${t.second:02d}.${t.nanosecond:09d}' }
 		else { 'unknown enumeration ${fmt_time}' }
 	}
 }
@@ -753,7 +753,7 @@ pub fn (t Time) write_http_header(dst &u8, dst_len int) ! {
 		return error('time.write_http_header: dst_len must be >= 29')
 	}
 	if t.location() != none {
-		unsafe { t.local_to_utc().write_http_header(dst, dst_len)! }
+		t.local_to_utc().write_http_header(dst, dst_len)!
 		return
 	}
 	t_ := t
@@ -798,7 +798,7 @@ pub fn update_http_header(dst &u8, dst_len int, last_unix i64, now_unix i64) ! {
 		return
 	}
 	if last_unix <= 0 || now_unix <= 0 || now_unix / 86400 != last_unix / 86400 {
-		unsafe { unix(now_unix).write_http_header(dst, dst_len)! }
+		unix(now_unix).write_http_header(dst, dst_len)!
 		return
 	}
 	tod := int(now_unix % 86400)
@@ -829,15 +829,4 @@ pub fn (t Time) push_to_http_header(mut buffer []u8) {
 		t.write_http_header(&buf[0], 29) or {} // 29 >= http_date_len: cannot fail
 		buffer.push_many(&buf[0], 29)
 	}
-}
-
-// mceil returns the least integer value greater than or equal to x.
-fn mceil(x f64) f64 {
-	if x > 0 {
-		return 1 + int(x)
-	}
-	if x < 0 {
-		return -int(-x)
-	}
-	return 0
 }
