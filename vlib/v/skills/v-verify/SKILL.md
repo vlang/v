@@ -26,6 +26,7 @@ allow. A contract that compiles is not a contract that is proved.
 | You want | Command |
 | --- | --- |
 | Prove one file | `v verify file.v` |
+| Prove module range subtypes | `v verify .` |
 | Prove a module directory | `v verify path/to/module` |
 | Accept partial coverage | `v verify --allow-skips file.v` |
 | Use cvc5 | `v verify --solver-kind cvc5 --solver cvc5 file.v` |

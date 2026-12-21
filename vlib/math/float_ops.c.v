@@ -6,7 +6,10 @@ $if windows && tinyc {
 	#flag windows @VEXEROOT/vlib/math/fma_windows_tcc.def
 }
 
+@[noalloc; nosuspend]
 fn C.remainder(x f64, y f64) f64
+
+@[noalloc; nosuspend]
 fn C.fma(x f64, y f64, z f64) f64
 
 // remainder returns the IEEE 754 remainder x - n*y, with n the nearest

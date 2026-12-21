@@ -60,7 +60,7 @@ fn review_cgen_run_batch(name string, cases []ReviewCgenCase, files map[string]s
 		module_name := case.name
 		imports << 'import ${module_name}'
 		calls << "\t\t'${case.name}' { ${module_name}.exercise() }"
-		source := if case.source.starts_with('module main\n') {
+		source := if case.source.starts_with('module main\n') || case.source.starts_with('@[translated]\nmodule main\n') {
 			case.source.replace_once('module main\n', 'module ${module_name}\n')
 		} else {
 			'module ${module_name}\n\n' + case.source
@@ -247,9 +247,9 @@ fn check_c_output_arguments_and_power_assignments_c(c_code string) {
 
 fn check_numbered_identifiers_and_free_calls_c(c_code string) {
 	body := review_cgen_body(c_code, 'void numbered_string_identifier_collision__exercise(')
-	assert body.contains('string v__str_1 = '), body
-	assert body.contains('.v__str_2 = '), body
-	assert body.contains('value.v__str_2'), body
+	assert body.contains('string v__s1 = '), body
+	assert body.contains('.v__s2 = '), body
+	assert body.contains('value.v__s2'), body
 }
 
 fn constant_storage_enum_powers_and_nested_arrays_fixtures() []ReviewCgenCase {
@@ -459,7 +459,7 @@ fn c_output_arguments_and_power_assignments_fixtures() []ReviewCgenCase {
 fn main() {
 	mut first := []int{len: 1}
 	mut second := []int{len: 1}
-	C.sscanf(c'4 2', c'%d %d', first.data, second.data)
+	unsafe { C.sscanf(c'4 2', c'%d %d', first.data, second.data) }
 	println(int_str(first[0] + second[0]))
 }
 ", '6'},
@@ -575,16 +575,20 @@ fn main() {
 
 fn numbered_identifiers_and_free_calls_fixtures() []ReviewCgenCase {
 	return [
-		ReviewCgenCase{'numbered_string_identifier_collision', 'struct Named {
-	_str_2 string
+		// Translated modules can use names reserved for generated C temporaries.
+		ReviewCgenCase{'numbered_string_identifier_collision', '@[translated]
+module main
+
+struct Named {
+	_s2 string
 }
 
 fn main() {
-	_str_1 := "local"
+	_s1 := "local"
 	value := Named{
-		_str_2: "field"
+		_s2: "field"
 	}
-	println(_str_1 + ":" + value._str_2)
+	println(_s1 + ":" + value._s2)
 }
 ', 'local:field'},
 		ReviewCgenCase{'user_defined_free_method', 'struct Handle {

@@ -5,6 +5,12 @@ const validation_fixture_root = os.join_path(os.vtmp_dir(), 'szip_validation_${o
 
 const validation_payload = 'archive contents'.repeat(20).bytes()
 
+fn write_text(mut z szip.Zip, text string) ! {
+	// write_entry copies the bytes before returning.
+	data := unsafe { text.str.vbytes(text.len) }
+	z.write_entry(data)!
+}
+
 fn testsuite_begin() {
 	if os.exists(validation_fixture_root) {
 		os.rmdir_all(validation_fixture_root) or { panic(err) }
@@ -111,15 +117,15 @@ fn test_chunked_writes_duplicates_names_and_append_preserve_entries() {
 	mut z := szip.open(path, .best_compression, .write)!
 	z.open_entry('sub\\Entry.txt')!
 	first := 'first'.repeat(50)
-	z.write_entry(first.bytes())!
+	write_text(mut z, first)!
 	z.write_entry([]u8{})!
-	z.write_entry('second'.bytes())!
+	write_text(mut z, 'second')!
 	z.open_entry('empty.txt')!
 	z.write_entry([]u8{})!
 	z.close()
 	mut appended := szip.open(path, .no_compression, .append)!
 	appended.open_entry('sub/Entry.txt')!
-	appended.write_entry('duplicate'.bytes())!
+	write_text(mut appended, 'duplicate')!
 	appended.close()
 	mut r := szip.open(path, .no_compression, .read_only)!
 	assert r.total()! == 3
@@ -178,7 +184,7 @@ fn test_entries_with_data_descriptors_roundtrip() {
 		z.close()
 		mut appended := szip.open(path, .no_compression, .append)!
 		appended.open_entry('added.txt')!
-		appended.write_entry('added'.bytes())!
+		write_text(mut appended, 'added')!
 		appended.close()
 		flushed := os.read_bytes(path)!
 		flushed_central := validation_u32(flushed, flushed.len - 6)
@@ -223,7 +229,7 @@ fn test_append_preserves_existing_name_encoding() {
 		os.write_file_array(path, original)!
 		mut appended := szip.open(path, .no_compression, .append)!
 		appended.open_entry('new.txt')!
-		appended.write_entry('new payload'.bytes())!
+		write_text(mut appended, 'new payload')!
 		appended.close()
 		bytes := os.read_bytes(path)!
 		new_central := validation_u32(bytes, bytes.len - 6)

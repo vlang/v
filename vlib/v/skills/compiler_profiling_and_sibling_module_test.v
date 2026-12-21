@@ -9,11 +9,16 @@ fn test_compiler_stage_profiling_options() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'fn main() { println("profile") }')!
-	for flag in ['-v', '-show-timings', '-show-instructions'] {
+	flags := ['-v', '-show-timings', '-show-instructions']
+	mut workers := []thread os.Result{}
+	for flag in flags {
 		output := os.join_path(root, '${flag}.c')
-		result := os.exec([@VEXE, flag, '-gc', 'none', '-nocache', '-o', output, source])
+		workers << spawn os.exec([@VEXE, flag, '-gc', 'none', '-nocache', '-o', output, source])
+	}
+	for i, result in workers.wait() {
+		flag := flags[i]
 		assert result.exit_code == 0, result.output
-		assert os.is_file(output)
+		assert os.is_file(os.join_path(root, '${flag}.c'))
 		for stage in ['parse .v', 'check', 'cgen', 'total'] {
 			assert result.output.contains(stage), result.output
 		}
@@ -31,7 +36,7 @@ fn test_compiler_stage_profiling_options() {
 }
 
 fn test_tracev_skill_note_reports_retirement() {
-	result := os.exec([@VEXE, 'tracev'])
+	result := os.exec([@VEXE, '-no-prod-options', 'tracev'])
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('`v tracev` is retired'), result.output
 }
@@ -52,11 +57,21 @@ fn test_sibling_programs_do_not_shadow_a_standard_module() {
 	assert result.exit_code == 0, result.output
 }
 
+fn run_sibling_commands(commands [][]string) []os.Result {
+	mut workers := []thread os.Result{}
+	for command in commands {
+		workers << spawn os.exec(command)
+	}
+	return workers.wait()
+}
+
 fn test_project_sibling_module_is_the_same_in_full_builds_and_submodule_tests() {
 	root := os.join_path(os.vtmp_dir(), 'skill_project_sibling_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, '.v.mod.stop'), '')!
+	mut builds := [][]string{}
+	mut test_files := []string{}
 	for has_manifest in [false, true] {
 		project := os.join_path(root, has_manifest.str())
 		sources := os.join_path(project, 'src')
@@ -76,18 +91,27 @@ fn test_project_sibling_module_is_the_same_in_full_builds_and_submodule_tests() 
 		os.write_file(os.join_path(sources, 'main.v'),
 			'module main\nimport api\nfn main() { assert api.value() == 42 }\n')!
 		program := os.join_path(project, 'program')
-		full := os.exec([@VEXE, '-nocache', '-o', program, 'run', sources])
-		assert full.exit_code == 0, full.output
-		individual := os.exec([@VEXE, '-nocache', '-o', program, test_file])
-		assert individual.exit_code == 0, individual.output
-		for marker in ['v.mod', '.git', '.v.mod.stop'] {
-			boundary_file := os.join_path(api, marker)
+		test_binary := os.join_path(project, 'api_test')
+		builds << [@VEXE, '-nocache', '-o', program, 'run', sources]
+		builds << [@VEXE, '-nocache', '-o', test_binary, test_file]
+		test_files << test_file
+	}
+	for i, result in run_sibling_commands(builds) {
+		assert result.exit_code == 0, '${builds[i]}: ${result.output}'
+	}
+	// Both projects can check the same boundary concurrently. Remove it before testing the next.
+	for marker in ['v.mod', '.git', '.v.mod.stop'] {
+		mut checks := [][]string{}
+		for test_file in test_files {
+			boundary_file := os.join_path(os.dir(test_file), marker)
 			os.write_file(boundary_file,
 				if marker == 'v.mod' { "Module { name: 'api' }\n" } else { '' })!
-			boundary := os.exec([@VEXE, '-check', test_file])
+			checks << [@VEXE, '-check', test_file]
+		}
+		for i, boundary in run_sibling_commands(checks) {
 			assert boundary.exit_code != 0, '${marker}: ${boundary.output}'
 			assert boundary.output.contains('unknown function: config.defaults'), boundary.output
-			os.rm(boundary_file)!
+			os.rm(os.join_path(os.dir(test_files[i]), marker))!
 		}
 	}
 }

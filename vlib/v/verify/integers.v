@@ -1,5 +1,7 @@
 module verify
 
+import v.flat
+
 fn (typ Scalar) is_integer() bool {
 	return typ in [.integer, .unsigned, .signed8, .signed16, .signed32, .signed64, .unsigned8,
 		.unsigned16, .unsigned64, .native_unsigned, .size_integer]
@@ -37,6 +39,7 @@ fn (typ Scalar) name() string {
 		.channel { 'channel' }
 		.worker { 'thread' }
 		.dictionary { 'map' }
+		.opaque { 'unmodeled value' }
 		.void { 'void' }
 	}
 }
@@ -90,4 +93,55 @@ fn (g &Generator) widen_operand(value Value, target Scalar) Value {
 fn (mut g Generator) define_promoted(term string, typ Scalar) Value {
 	value := g.define(term, .signed32)
 	return Value{ ...value, typ: typ, promoted: true }
+}
+
+// range_condition uses signed comparisons at the target int width.
+fn (g &Generator) range_condition(site &flat.Node, name string, value Value) ?string {
+	_, decl := g.alias_resolution(site, name) or { return none }
+	bounds := g.a.node(decl).integer_range()
+	if bounds == '' || value.typ != .integer { return none }
+	return g.integer_bounds_condition(bounds, value.term)
+}
+
+fn (g &Generator) integer_bounds_condition(bounds string, term string) string {
+	width := g.width(.integer)
+	mut limits := []string{}
+	for part in bounds.split('..') {
+		number := part.i64()
+		limits << if number < 0 {
+			'(bvneg (_ bv${-number} ${width}))'
+		} else {
+			'(_ bv${number} ${width})'
+		}
+	}
+	return '(and (bvsle ${limits[0]} ${term}) (bvsle ${term} ${limits[1]}))'
+}
+
+fn (g &Generator) array_range(site &flat.Node) string {
+	typ := site.typ_text().trim_left('&')
+	if !typ.starts_with('[]') { return '' }
+	decl := g.alias_nodes[g.alias_key(site, typ[2..])] or { return '' }
+	return g.a.node(decl).integer_range()
+}
+
+fn (mut g Generator) register_array_range(site &flat.Node, value Value) {
+	bounds := g.array_range(site)
+	if bounds != '' && value.element_type == .integer {
+		g.array_ranges[value.term] = ArrayRange{ bounds: bounds, length: value.length }
+	}
+}
+
+// A counterexample can choose any in-bounds index, including one beyond
+// the first element. Empty arrays satisfy the implication vacuously.
+fn (mut g Generator) check_array_range(node &flat.Node, site &flat.Node, value Value, kind string, mut state State) {
+	if value.typ != .array || value.element_type != .integer { return }
+	g.check_range_elements(node, g.array_range(site), value, kind, site.typ_text(), mut state)
+}
+
+fn (mut g Generator) check_range_elements(node &flat.Node, bounds string, value Value, kind string, name string, mut state State) {
+	if bounds == '' { return }
+	index := g.fresh_scalar('${kind} element index', .integer)
+	element := g.read_element(node, value, index.term)
+	condition := g.integer_bounds_condition(bounds, element.term)
+	g.safety(node, '${kind} elements in ${name} range', '(=> (bvult ${index.term} ${value.length}) ${condition})', mut state)
 }

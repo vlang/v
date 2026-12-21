@@ -76,13 +76,19 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	}
 	mut primary := os.real_path(@VEXE)
 	if staged {
-		// Keep the on-demand ownership compiler build in non-production mode.
 		primary = os.join_path(os.real_path(root), 'v' + $if windows { '.exe' } $else { '' })
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-d', 'skip_fastc', '-o',
-			primary, os.join_path(vroot, 'cmd', 'v')], vroot, {
-			'VFLAGS': ''
-		})
-		assert build.exit_code == 0, build.output
+		// CI launchers already build the ownership helper without -prod.
+		// Copy the launcher so its identity and tool cache stay private.
+		job := os.getenv('GITHUB_JOB')
+		if job != '' && !job.starts_with('sanitize-') {
+			os.cp(@VEXE, primary)!
+		} else {
+			build := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-prealloc', '-d',
+				'skip_fastc', '-o', primary, os.join_path(vroot, 'cmd', 'v')], vroot, {
+				'VFLAGS': ''
+			})
+			assert build.exit_code == 0, build.output
+		}
 	}
 	cache_vroot := if staged { os.real_path(root) } else { vroot }
 	os.unsetenv('V3CACHE')
@@ -109,7 +115,7 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	} $else {
 		false
 	}
-	program := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
+	mut programs := []string{}
 	mut builds := [][]string{}
 	for mode in ['-ownership', '-autofree'] {
 		for prod in [false, true] {
@@ -122,39 +128,52 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 				// Exercise production cache records without optimizing the fixture.
 				args << ['-prod', '-no-prod-options', '-cflags', '-O0']
 			}
-			args << ['-o', program, 'run', entry]
-			cold := os.exec([primary, ...args])
-			assert cold.exit_code == 0, cold.output
-			lines := cold.output.trim_space().split_into_lines()
-			assert lines.len >= 3 && lines.last() == primary, cold.output
-			helper := lines[lines.len - 2]
-			assert helper != primary && helper.contains('v3_ownership') && os.is_file(helper), cold.output
-			matching := cache_refresh.collect(cache_vroot, primary)!.filter(it.module == name
-				&& mode in it.args && ('-prod' in it.args) == prod)
-			if mode == '-autofree' || prod || $if windows { true } $else { false } {
-				// Autofree builds are monolithic. Production builds bypass the module
-				// cache so that the C optimizer can inline imported bodies. Windows
-				// builds cache no module objects: the bundled TinyCC caches them only
-				// on Linux and macOS, and MinGW gcc is outside the native cache contract.
-				assert matching.len == 0
-			} else {
-				assert matching.len > 0, 'missing cache records from ${mode} (prod=${prod}): ${cold.output}'
-			}
-			assert cache_refresh.collect(cache_vroot, helper)!.len == 0
-			builds << args
+			program := os.join_path(root, 'p${builds.len}' + $if windows { '.exe' } $else { '' })
+			programs << program
+			builds << [primary, ...args, '-o', program]
 		}
 	}
+	// Let the first invocation build the ownership compiler before sharing it.
+	first := os.exec([...builds[0], 'run', entry])
+	mut cold_jobs := []thread os.Result{}
+	for args in builds[1..] {
+		cold_jobs << spawn os.exec([...args, 'run', entry])
+	}
+	cold_results := [first, ...cold_jobs.wait()]
 	requests := cache_refresh.collect(cache_vroot, primary)!.filter(it.module == name)
+	for i, cold in cold_results {
+		mode := if '-ownership' in builds[i] { '-ownership' } else { '-autofree' }
+		prod := '-prod' in builds[i]
+		assert cold.exit_code == 0, cold.output
+		lines := cold.output.trim_space().split_into_lines()
+		assert lines.len >= 3 && lines.last() == primary, cold.output
+		helper := lines[lines.len - 2]
+		assert helper != primary && helper.contains('v3_ownership') && os.is_file(helper), cold.output
+		matching := requests.filter(mode in it.args && ('-prod' in it.args) == prod)
+		if mode == '-autofree' || prod || $if windows { true } $else { false } {
+			// Autofree builds are monolithic. Production builds bypass the module
+			// cache so that the C optimizer can inline imported bodies. Windows
+			// builds cache no module objects: the bundled TinyCC caches them only
+			// on Linux and macOS, and MinGW gcc is outside the native cache contract.
+			assert matching.len == 0
+		} else {
+			assert matching.len > 0, 'missing cache records from ${mode} (prod=${prod}): ${cold.output}'
+		}
+		assert cache_refresh.collect(cache_vroot, helper)!.len == 0
+	}
 	// Only the development -ownership build caches the module.
 	expected_requests := $if windows { 0 } $else { 1 }
 	assert requests.len == expected_requests, requests.str()
 	os.write_file(source, 'module ${name}\npub fn value() int { return 2 }\n')!
 	cache_refresh.refresh(primary, requests)!
+	mut warm_jobs := []thread os.Result{}
 	for args in builds {
-		warm := os.exec([primary, ...args[..args.len - 2], '-show-timings', entry])
+		warm_jobs << spawn os.exec([...args, '-show-timings', entry])
+	}
+	for i, warm in warm_jobs.wait() {
 		assert warm.exit_code == 0, warm.output
 		assert !warm.output.contains('Caching module '), warm.output
-		run := os.exec([program])
+		run := os.exec([programs[i]])
 		assert run.exit_code == 0, run.output
 		lines := run.output.trim_space().split_into_lines()
 		assert lines.len == 3 && lines[0] == '2' && lines.last() == primary, run.output
@@ -240,6 +259,41 @@ fn test_object_stamp_stays_valid_in_a_copy_of_the_cache() {
 	}, 'generation')
 	os.write_file(os.join_path(copy, 'dep.vh'), 'pub fn f(x int)\n')!
 	assert !object_stamp_valid(copy, stamp, expected)
+}
+
+fn test_object_stamp_notices_an_entry_added_to_an_embedded_dir() {
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_embedded_dir_${os.getpid()}')
+	data := os.join_path(root, 'data')
+	os.mkdir_all(data)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(data, 'a.txt'), 'a')!
+	inputs := {
+		data: embedded_dir_signature(data)
+	}
+	assert inputs[data] != ''
+	expected := entry_stamp('salt', 'source')
+	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags')
+	// A directory records no metadata: on ext4 an added entry can leave its size and,
+	// within one timestamp tick, its times unchanged.
+	assert stamp.split_into_lines().filter(it.starts_with('dependency=')).all(it.ends_with('\t'))
+	// Without metadata, the stamp is checked against the entries of the directory.
+	unknown := stamp.split_into_lines().map(if it.starts_with('dependency=') {
+		it.all_before_last('\t') + '\t'
+	} else {
+		it
+	}).join('\n')
+	assert object_stamp_valid(root, unknown, expected)
+	// Editing a file leaves the entries alone; the file is a dependency of its own.
+	os.write_file(os.join_path(data, 'a.txt'), 'changed')!
+	assert object_stamp_valid(root, unknown, expected)
+	os.write_file(os.join_path(data, 'b.txt'), 'b')!
+	assert embedded_dir_signature(data) != inputs[data]
+	assert !object_stamp_valid(root, unknown, expected)
+	assert !object_stamp_valid(root, stamp, expected)
+	os.rm(os.join_path(data, 'b.txt'))!
+	assert object_stamp_valid(root, unknown, expected)
 }
 
 fn test_object_stamp_lines_are_all_checked() {

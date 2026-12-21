@@ -819,7 +819,6 @@ fn main() {
 	assert (dynamic as []string) == ["second"]
 	assert (unknown(Choice("text")) as string) == "text"
 }')!
-	binary := os.join_path(dir, 'program')
 	// Older gcc has no `-fsanitize-trap=`, and without trap mode gcc links
 	// libubsan, which MinGW does not ship.
 	sanitize := $if windows {
@@ -835,24 +834,36 @@ fn main() {
 	} $else $if linux && musl ? {
 		build_args << '-musl'
 	}
-	executable := binary + $if windows { '.exe' } $else { '' }
-	c_file := '${binary}.c'
-	for mode in ['-ownership', '-autofree'] {
-		mut checked_c := ''
-		for jobs in ['1', '2'] {
-			environment := {
-				'VJOBS': jobs
+	modes := ['-ownership', '-autofree']
+	mut checked_c := map[string]string{}
+	for jobs in ['1', '2'] {
+		environment := {
+			'VJOBS': jobs
+		}
+		// Build the two modes independently, keeping each executable for its second run.
+		mut builds := []thread os.Result{}
+		for mode in modes {
+			binary := os.join_path(dir, 'program${mode}')
+			mut args := [...build_args, mode, '-o']
+			if jobs == '1' {
+				args << [binary, 'run', source]
+			} else {
+				args << ['${binary}.c', source]
 			}
+			builds << spawn cmdexec.run_in_merged_with_env(compiler, args, dir, environment)
+		}
+		for i, build in builds.wait() {
+			mode := modes[i]
 			label := 'VJOBS=${jobs} ${mode}'
-			mut csrc := ''
-			if checked_c != '' {
-				generated := cmdexec.run_in_merged_with_env(compiler, [...build_args, mode, '-o',
-					c_file, source], dir, environment)
-				assert generated.exit_code == 0, '${label}: ${generated.output}'
-				csrc = os.read_file(c_file)!
-			}
-			if csrc != '' && csrc == checked_c {
+			assert build.exit_code == 0, '${label}: ${build.output}'
+			binary := os.join_path(dir, 'program${mode}')
+			c_file := '${binary}.c'
+			mut csrc := os.read_file(c_file)!
+			if jobs == '1' {
+				checked_c[mode] = csrc
+			} else if csrc != '' && csrc == checked_c[mode] {
 				// Keep a fresh alignment-sanitized execution for each worker setting.
+				executable := binary + $if windows { '.exe' } $else { '' }
 				run := cmdexec.run_in_merged_with_env(executable, [], dir, environment)
 				assert run.exit_code == 0, '${label}: ${run.output}'
 			} else {
@@ -860,7 +871,6 @@ fn main() {
 					'run', source], dir, environment)
 				assert run.exit_code == 0, '${label}: ${run.output}'
 				csrc = os.read_file(c_file)!
-				checked_c = csrc
 			}
 			// The known scalar payload must bypass unrelated array variants entirely.
 			assert csrc.contains('scalar(void) {')
@@ -1145,10 +1155,16 @@ fn test_program_owned_winapi_names_keep_their_meaning_off_windows() {
 	root := winapi_names_project('generated')!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	for target_os in ['linux', 'macos'] {
+	targets := ['linux', 'macos']
+	mut builds := []thread os.Result{}
+	for target_os in targets {
 		c_source := os.join_path(root, '${target_os}.c')
-		result := winapi_names_compile(['-nocache', '-os', target_os, '-gc', 'none', '-o', c_source,
-			source])
+		builds << spawn winapi_names_compile(['-nocache', '-os', target_os, '-gc', 'none', '-o',
+			c_source, source])
+	}
+	for i, result in builds.wait() {
+		target_os := targets[i]
+		c_source := os.join_path(root, '${target_os}.c')
 		assert result.exit_code == 0, result.output
 		generated := os.read_lines(c_source)!
 		// These program-owned names have no Win32 calling convention or suffix.
@@ -1165,7 +1181,7 @@ fn test_windows_winapi_names_respect_sdk_ownership_and_headerless_prototypes() {
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.c.v')
+
 	// Windows owns these API names. Unlike the Unix custom-symbol fixture above,
 	// these declarations and calls match the SDK ABI and can be syntax checked.
 	program := 'module main
@@ -1186,7 +1202,10 @@ fn main() {
 	println(file_proc != unsafe { nil })
 }
 '
-	for with_headers in [false, true] {
+	variants := [false, true]
+	mut commands := [][]string{}
+	for with_headers in variants {
+		source := os.join_path(root, 'main_${with_headers}.c.v')
 		os.write_file(source, if with_headers {
 			'#include <windows.h>\n' + program
 		} else {
@@ -1200,7 +1219,15 @@ fn main() {
 			args << ['-d', 'no_segfault_handler']
 		}
 		args << ['-o', c_source, source]
-		result := winapi_names_compile(args)
+		commands << args
+	}
+	mut builds := []thread os.Result{}
+	for args in commands {
+		builds << spawn winapi_names_compile(args)
+	}
+	for i, result in builds.wait() {
+		with_headers := variants[i]
+		c_source := os.join_path(root, 'windows_${with_headers}.c')
 		assert result.exit_code == 0, result.output
 		generated := os.read_lines(c_source)!
 		for declaration in ['void WINAPI Sleep(u32 ms);', 'i32 WINAPI CloseHandle(void* handle);',
@@ -1224,18 +1251,29 @@ fn test_program_links_its_own_c_functions_named_like_win32_apis() {
 		// <windows.h> is part of every Windows translation unit and owns these names.
 		return
 	}
-	root := winapi_names_project('linked')!
-	defer { os.rmdir_all(root) or {} }
+	// Each build writes its own winapi_names.o.
+	native_root := winapi_names_project('linked_native')!
+	defer { os.rmdir_all(native_root) or {} }
+	cross_root := winapi_names_project('linked_cross')!
+	defer { os.rmdir_all(cross_root) or {} }
+	roots := [native_root, cross_root]
+	modes := ['native', 'cross']
+	mut builds := []thread os.Result{}
 	// Portable output must also keep these program-owned declarations outside
 	// Windows guards, or compiling the generated C loses their prototypes.
-	for mode in ['native', 'cross'] {
+	for i, mode in modes {
+		root := roots[i]
 		executable := os.join_path(root, 'program_${mode}')
 		mut args := ['-nocache', '-gc', 'none']
 		if mode == 'cross' {
 			args << '-cross'
 		}
 		args << ['-o', executable, os.join_path(root, 'main.v')]
-		build := winapi_names_compile(args)
+		builds << spawn winapi_names_compile(args)
+	}
+	for i, build in builds.wait() {
+		mode := modes[i]
+		executable := os.join_path(roots[i], 'program_${mode}')
 		assert build.exit_code == 0, '${mode}: ${build.output}'
 		run := os.exec([executable])
 		assert run.exit_code == 0, '${mode}: ${run.output}'
@@ -1477,17 +1515,23 @@ fn test_windows_stack_overflow_header_and_spawned_program_compile() ! {
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'main.v')
-	c_source := os.join_path(dir, 'main.c')
 	os.write_file(source, 'fn recurse(n int) int { if n == 0 { return 0 }; return 1 + recurse(n - 1) }
 fn main() { worker := spawn recurse(10000000); println(worker.wait()) }
 ')!
-	for enabled in [true, false] {
+	variants := [true, false]
+	mut builds := []thread os.Result{}
+	for enabled in variants {
+		c_source := os.join_path(dir, 'main_${enabled}.c')
 		mut flags := ['-nocache', '-os', 'windows', '-gc', 'none']
 		if !enabled {
 			flags << ['-d', 'no_segfault_handler']
 		}
 		flags << ['-o', c_source, source]
-		generated_result := run_windows_stack_probe(flags)
+		builds << spawn run_windows_stack_probe(flags)
+	}
+	for i, generated_result in builds.wait() {
+		enabled := variants[i]
+		c_source := os.join_path(dir, 'main_${enabled}.c')
 		assert generated_result.exit_code == 0, generated_result.output
 		generated := os.read_file(c_source)!
 		assert generated.contains('v_windows_set_stack_guarantee();') == enabled

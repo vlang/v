@@ -1591,10 +1591,12 @@ fn (mut g FlatGen) scan_collect_gen_info(no_parallel bool) CollectGenInfoScanCou
 	g.ast_string_literals = []string{cap: string_count}
 	g.ast_string_literals_parsed = parsed_string_count
 	g.type_metadata_node_ids = []i32{cap: type_metadata_count}
+	g.integer_widths = []int{}
 	g.embed_payload_node_ids = []i32{cap: embed_count}
 	g.sizeof_offsetof_node_ids = []i32{cap: sizeof_count}
 	for i in 0 .. args.len {
 		arg := unsafe { &args[i] }
+		g.integer_widths << arg.type_text_cache.integer_widths
 		// Plain copies of the slices: the literal texts are AST storage.
 		unsafe {
 			g.top_level_node_ids.push_many(arg.top_levels.data, arg.top_levels.len)
@@ -4102,6 +4104,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 			g.clone_parallel_type_checker()
 		}
 		has_builtins:                       g.has_builtins
+		integer_widths:                     g.integer_widths
 		cache_split:                        g.cache_split
 		cache_stable_symbols:               g.cache_stable_symbols
 		embed_incbin:                       g.embed_incbin
@@ -4568,13 +4571,13 @@ fn remap_scoped_worker_string_symbols(source string, remap map[int]int, user_c_s
 				i++
 			}
 			identifier := source[start..i]
-			if cache_numbered_string_symbol(identifier) && !user_c_symbols[identifier] {
+			if c_name_is_string_literal_symbol(identifier) && !user_c_symbols[identifier] {
 				mut local_id := 0
-				for digit in identifier[5..].bytes() {
+				for digit in identifier[2..].bytes() {
 					local_id = local_id * 10 + int(digit - `0`)
 				}
 				if global_id := remap[local_id] {
-					out.write_string('_str_${global_id}')
+					out.write_string('_s${global_id}')
 					continue
 				}
 			}

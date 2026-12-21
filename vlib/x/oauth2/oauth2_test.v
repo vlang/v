@@ -15,7 +15,7 @@ struct CapturedRequest {
 
 struct TokenEndpointHandler {
 mut:
-	requests chan CapturedRequest
+	requests chan CapturedRequest = chan CapturedRequest{cap: 4}
 	status   int
 	body     string
 	redirect string
@@ -141,24 +141,40 @@ fn test_http_allowed_for_localhost() {
 	assert got.starts_with('http://localhost:8085/authorize?')
 }
 
-fn test_exchange_and_refresh() {
-	requests := chan CapturedRequest{cap: 8}
+// The tests send at most two sequential requests. Allow a second worker
+// in case the first connection stays open between requests.
+fn start_token_server(handler TokenEndpointHandler) (&http.Server, thread) {
+	ready := chan bool{cap: 1}
 	mut server := &http.Server{
-		addr:                 '127.0.0.1:0'
-		handler:              TokenEndpointHandler{
-			requests: requests
-			status:   200
-			body:     '{"access_token":"at-1","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-1","scope":"openid email","id_token":"opaque.id.token"}'
+		on_running:           fn [ready] (mut _ http.Server) {
+			ready <- true
 		}
+		addr:                 '127.0.0.1:0'
+		handler:              handler
+		worker_num:           2
+		pool_channel_slots:   2
 		accept_timeout:       250 * time.millisecond
 		show_startup_message: false
 	}
 	server_thread := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		server.stop()
-		server_thread.wait()
-		panic(err)
+	select {
+		_ := <-ready {
+		}
+		time.second {
+			server.stop()
+			server_thread.wait()
+			panic('token server did not start')
+		}
 	}
+	return server, server_thread
+}
+
+fn test_exchange_and_refresh() {
+	handler := TokenEndpointHandler{
+		status: 200
+		body:   '{"access_token":"at-1","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-1","scope":"openid email","id_token":"opaque.id.token"}'
+	}
+	mut server, server_thread := start_token_server(handler)
 	defer {
 		server.close()
 		server_thread.wait()
@@ -181,7 +197,7 @@ fn test_exchange_and_refresh() {
 	assert token.scope? == 'openid email'
 	assert token.id_token? == 'opaque.id.token'
 
-	exchange_request := <-requests
+	exchange_request := <-handler.requests
 	assert exchange_request.content_type == 'application/x-www-form-urlencoded'
 	exchange_fields := urllib.parse_query(exchange_request.body)!
 	assert exchange_fields.get('grant_type') or { '' } == 'authorization_code'
@@ -194,7 +210,7 @@ fn test_exchange_and_refresh() {
 	refreshed := config.refresh('refresh token')!
 	assert refreshed.access_token == 'at-1'
 
-	refresh_request := <-requests
+	refresh_request := <-handler.requests
 	assert refresh_request.content_type == 'application/x-www-form-urlencoded'
 	refresh_fields := urllib.parse_query(refresh_request.body)!
 	assert refresh_fields.get('grant_type') or { '' } == 'refresh_token'
@@ -204,23 +220,10 @@ fn test_exchange_and_refresh() {
 }
 
 fn test_exchange_error_response() {
-	requests := chan CapturedRequest{cap: 8}
-	mut server := &http.Server{
-		addr:                 '127.0.0.1:0'
-		handler:              TokenEndpointHandler{
-			requests: requests
-			status:   400
-			body:     '{"error":"invalid_grant","error_description":"authorization code is invalid or expired"}'
-		}
-		accept_timeout:       250 * time.millisecond
-		show_startup_message: false
-	}
-	server_thread := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		server.stop()
-		server_thread.wait()
-		panic(err)
-	}
+	mut server, server_thread := start_token_server(TokenEndpointHandler{
+		status: 400
+		body:   '{"error":"invalid_grant","error_description":"authorization code is invalid or expired"}'
+	})
 	defer {
 		server.close()
 		server_thread.wait()
@@ -242,24 +245,11 @@ fn test_exchange_error_response() {
 }
 
 fn test_token_request_does_not_follow_redirects() {
-	requests := chan CapturedRequest{cap: 8}
-	mut server := &http.Server{
-		addr:                 '127.0.0.1:0'
-		handler:              TokenEndpointHandler{
-			requests: requests
-			status:   200
-			body:     '{"access_token":"leaked"}'
-			redirect: '/leak'
-		}
-		accept_timeout:       250 * time.millisecond
-		show_startup_message: false
-	}
-	server_thread := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		server.stop()
-		server_thread.wait()
-		panic(err)
-	}
+	mut server, server_thread := start_token_server(TokenEndpointHandler{
+		status:   200
+		body:     '{"access_token":"leaked"}'
+		redirect: '/leak'
+	})
 	defer {
 		server.close()
 		server_thread.wait()

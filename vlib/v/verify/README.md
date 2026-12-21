@@ -43,12 +43,38 @@ absolute value model. The caller must ensure the linked symbol implements that m
 Each call emits a safety check excluding the most negative 32-bit integer. Unique exact
 declarations of the GCC/Clang `__builtin_clz`, `__builtin_ctz` and `__builtin_popcount`
 builtins (and their `ll` variants) are modeled too; `clz` and `ctz` calls require a nonzero
-argument. Other C prototypes are not counted as functions; calls to them skip the caller.
+argument. Other C prototypes are not counted as functions; calls to them are abstract calls.
 
 Statement `$if` chains are evaluated for the host C target. Flags the target does not decide,
 such as the C compiler or `-d` defines, become free Boolean atoms, so every allowed branch is
 checked. Declarations of one function in a file family such as `bits.v`, `bits.c.v` and
 `bits.arm64.v` are each checked and reported as `name@file`; calls depend on all of them.
+Functions declared in the branches of a top-level `$if` chain are checked the same way, and
+a repeated name is reported as `name@file:line`.
+
+Struct fields can be scalars, strings, fixed scalar arrays and nested structs, with literal
+scalar defaults. Parameters, struct fields, results, option and result payloads, and array
+elements of other types are opaque: a function that only produces, stores or forwards them is
+still checked. Their `.len`, `nil` comparisons, map and array membership and scalar struct
+fields are fresh values of the declared type, opaque arrays read as arrays whose elements
+keep their type, and opaque maps give fresh lookups; reads of one path agree until the next
+call or write. Other reads skip the function.
+Values cast to pointers or stored in opaque fields escape. Arrays of opaque elements keep
+their length.
+`mut` struct and scalar array parameters are mutable locals of the callee's proof; the
+caller's variable gets a fresh value after the call. Strings and scalar arrays can be
+returned; callers receive a fresh sequence. `for c in s` visits a string's bytes. String
+slices are checked and read the same bytes; array slices are skipped.
+C headers, inserted C, link flags, raw C conditionals and macros that cannot
+rename V-emitted identifiers are trusted toolchain inputs; other macros, `#pragma` and
+unknown directives block the module.
+
+Calls to skipped functions, `fn C.name` prototypes and builtin methods are abstract calls when
+the callee has one unambiguous signature: arguments are checked, the result is a fresh value
+of the declared type, and `mut` arguments and receivers get fresh values. Named `@[params]`
+fields, omitted trailing arguments, variadic tails and explicit non-scalar generic calls such as
+`decode[Config](s)` are matched to the declared signature. `SourceFile` inputs
+with `signatures_only: true`, such as the builtin module, only supply these signatures.
 
 `prepare_c_translation(file, source)` models one unsigned bitwise function. Type-check
 the same snapshot and pass the complete function printed by the standard C backend

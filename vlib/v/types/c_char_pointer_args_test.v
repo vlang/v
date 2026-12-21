@@ -21,9 +21,11 @@ fn main() {
 	signed := unsafe { &buf[0] }
 	unsigned := &u8(signed)
 	mut end := &i8(unsafe { nil })
-	_ = C.strlen(signed)
-	_ = C.strlen(unsigned)
-	_ = C.strtol(signed, &end, 10)
+	unsafe {
+		_ = C.strlen(signed)
+		_ = C.strlen(unsigned)
+		_ = C.strtol(signed, &end, 10)
+	}
 }
 '
 	})

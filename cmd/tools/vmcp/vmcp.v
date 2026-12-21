@@ -51,6 +51,7 @@ const usage = 'Usage: v mcp serve [options]\n' +
 	'  --public-url <url>\n' +
 	"                   publish this server's Server Card at <url>/mcp/server-card\n" +
 	'  --read-only      register no tool that writes a file\n' +
+	'  --compact        expose only v_check and v_stdlib_doc\n' +
 	'  --instructions   print the model instructions and exit\n' +
 	'  -h, --help       show this help and exit\n' +
 	'\n' +
@@ -116,6 +117,7 @@ fn serve(args []string) {
 	mut http_addr := ''
 	mut root := os.getwd()
 	mut read_only := false
+	mut compact := false
 	mut show_instructions := false
 	mut protocol_version := ''
 	mut public_url := ''
@@ -157,6 +159,9 @@ fn serve(args []string) {
 			'--read-only' {
 				read_only = true
 			}
+			'--compact' {
+				compact = true
+			}
 			'--instructions' {
 				show_instructions = true
 			}
@@ -166,7 +171,11 @@ fn serve(args []string) {
 		}
 		i++
 	}
-	ws := new_workspace(find_vroot(os.executable()) or { @VEXEROOT }, root, read_only)
+	workspace := new_workspace(find_vroot(os.executable()) or { @VEXEROOT }, root, read_only)
+	ws := Workspace{
+		...workspace
+		compact: compact
+	}
 	if show_instructions {
 		print(instructions(ws))
 		return

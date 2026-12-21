@@ -836,6 +836,13 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 	}
 	mut missing_defaults := map[string]NodeId{}
 	resolved_node_type := t.normalize_type_alias(node.source_value_id())
+	// A union's members share their storage. Defaults of the other members
+	// would be emitted after the provided one and overwrite it in C.
+	if provided.len > 0
+		&& (t.type_is_union(node.source_value_id()) || t.type_is_union(resolved_node_type)) {
+		t.pending_stmts << prelude
+		return id
+	}
 	syntax := source_type_syntax(resolved_node_type)
 	mut lower_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
 	for field in info.fields {
@@ -1795,6 +1802,7 @@ fn (mut t Transformer) fixed_array_data_to_array(data_id NodeId, fixed_type_id u
 // transform_array_init_expr transforms .array_init nodes (e.g. `[]int{len: n}`).
 // Recursively transforms any child expressions (len, cap, init values).
 fn (mut t Transformer) transform_array_init_expr(id NodeId, node Node) NodeId {
+	if flat.packed_element(node.value_text()) != '' { return id }
 	if fixed := t.transform_fixed_array_init_expr(node) { return fixed }
 	lowered := t.lower_array_init_to_runtime(id, node)
 	if lowered != id { return lowered }

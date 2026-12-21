@@ -164,27 +164,39 @@ fn test_utf32_decode_to_buffer_writes_the_replacement_character_for_an_invalid_c
 	}
 }
 
+fn has_utf8_bytes(s string, expected []u8) bool {
+	if s.len != expected.len {
+		return false
+	}
+	for i, byte in expected {
+		if s[i] != byte {
+			return false
+		}
+	}
+	return true
+}
+
 fn test_utf32_to_str_no_malloc_terminates_the_buffer() {
 	for v in valid_code_points {
 		mut buf := [u8(0xaa), 0xaa, 0xaa, 0xaa, 0xaa]!
 		s := unsafe { utf32_to_str_no_malloc(v.code, mut &buf[0]) }
-		assert s.bytes() == v.bytes, 'code 0x${v.code:x}'
+		assert has_utf8_bytes(s, v.bytes), 'code 0x${v.code:x}'
 		assert buf[v.bytes.len] == 0, 'code 0x${v.code:x}'
 	}
 	for code in invalid_code_points {
 		mut buf := [u8(0xaa), 0xaa, 0xaa, 0xaa, 0xaa]!
 		s := unsafe { utf32_to_str_no_malloc(code, mut &buf[0]) }
-		assert s.bytes() == replacement_bytes, 'code 0x${code:x}'
+		assert has_utf8_bytes(s, replacement_bytes), 'code 0x${code:x}'
 		assert buf[3] == 0, 'code 0x${code:x}'
 	}
 }
 
 fn test_utf32_to_str() {
 	for v in valid_code_points {
-		assert utf32_to_str(v.code).bytes() == v.bytes, 'code 0x${v.code:x}'
+		assert has_utf8_bytes(utf32_to_str(v.code), v.bytes), 'code 0x${v.code:x}'
 	}
 	for code in invalid_code_points {
-		assert utf32_to_str(code).bytes() == replacement_bytes, 'code 0x${code:x}'
+		assert has_utf8_bytes(utf32_to_str(code), replacement_bytes), 'code 0x${code:x}'
 	}
 }
 
@@ -202,14 +214,14 @@ fn test_rune_to_string_conversions_agree() {
 	for i, code in codes {
 		r := rune(code)
 		want := expected[i]
-		assert r.str().bytes() == want, 'code 0x${code:x}'
-		assert '${r}'.bytes() == want, 'code 0x${code:x}'
+		assert has_utf8_bytes(r.str(), want), 'code 0x${code:x}'
+		assert has_utf8_bytes('${r}', want), 'code 0x${code:x}'
 		assert r.bytes() == want, 'code 0x${code:x}'
-		assert [r].string().bytes() == want, 'code 0x${code:x}'
-		assert r.repeat(1).bytes() == want, 'code 0x${code:x}'
+		assert has_utf8_bytes([r].string(), want), 'code 0x${code:x}'
+		assert has_utf8_bytes(r.repeat(1), want), 'code 0x${code:x}'
 		mut twice := want.clone()
 		twice << want
-		assert r.repeat(2).bytes() == twice, 'code 0x${code:x}'
+		assert has_utf8_bytes(r.repeat(2), twice), 'code 0x${code:x}'
 	}
 }
 
@@ -220,7 +232,7 @@ fn test_an_invalid_rune_does_not_disturb_its_neighbours() {
 	want << '€'.bytes()
 	want << replacement_bytes
 	want << '😀'.bytes()
-	assert s.bytes() == want
+	assert has_utf8_bytes(s, want)
 	// The result is valid UTF-8: decoding it gives U+FFFD for each invalid rune.
 	assert s.runes() == [rune(`a`), 0xfffd, `€`, 0xfffd, `😀`]
 }

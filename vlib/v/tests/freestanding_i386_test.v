@@ -1,0 +1,101 @@
+import os
+
+const vexe = @VEXE
+
+// i386 freestanding brings its own process entry, ELF32 TLS image and
+// single-threaded sync shim. Generate C only, so the check runs on every host.
+fn test_i386_freestanding_generates_its_own_runtime() {
+	dir := os.join_path(os.vtmp_dir(), 'i386_freestanding_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	source := os.join_path(dir, 'main.v')
+	os.write_file(source, 'fn main() {\n\tprintln(1)\n}\n')!
+	out := os.join_path(dir, 'main.c')
+	res := os.exec([vexe, '-nocache', '-os', 'linux', '-arch', 'i386', '-freestanding', '-o', out,
+		source])
+	assert res.exit_code == 0, res.output
+	code := os.read_file(out)!
+	assert code.contains('globl _start'), code
+	assert code.contains('call v_bare_tls_init'), code
+}
+
+// A custom bare implementation owns its entry point: the C backend must not
+// emit a second `_start` beside it.
+fn test_i386_custom_bare_startup_is_not_duplicated() {
+	dir := os.join_path(os.vtmp_dir(), 'i386_custom_startup_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	source := os.join_path(dir, 'main.v')
+	os.write_file(source, 'fn main() {}\n')!
+	out := os.join_path(dir, 'main.c')
+	res := os.exec([vexe, '-nocache', '-os', 'linux', '-arch', 'i386', '-freestanding', '-d',
+		'v_bare_no_startup', '-o', out, source])
+	assert res.exit_code == 0, res.output
+	code := os.read_file(out)!
+	assert !code.contains('globl _start'), code
+}
+
+// The single-threaded shim and -fno-builtin must reach the C compiler of an
+// i386 freestanding build. `-dump-c-flags` writes the flags before any C
+// object is built, so the check works without an i386 toolchain.
+fn test_i386_freestanding_passes_the_shim_and_no_builtin_to_cc() {
+	dir := os.join_path(os.vtmp_dir(), 'i386_freestanding_flags_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	source := os.join_path(dir, 'main.v')
+	os.write_file(source, 'fn main() {\n\tprintln(1)\n}\n')!
+	flags_file := os.join_path(dir, 'flags.txt')
+	os.exec([vexe, '-nocache', '-dump-c-flags', flags_file, '-os', 'linux', '-arch', 'i386',
+		'-freestanding', '-o', os.join_path(dir, 'main.c'), source])
+	flags := os.read_file(flags_file)!
+	assert flags.contains('pthread_i386_abi.c'), flags
+	assert flags.split_into_lines().contains('-fno-builtin'), flags
+}
+
+// The time shims must convert between glibc's 8-byte i386 `struct timespec`
+// and the kernel's 16-byte time64 timespec. Running needs an i386 Linux
+// toolchain, so the check is skipped on hosts without one.
+fn test_i386_freestanding_time_shims_sleep_and_tick() {
+	$if !linux || !(amd64 || i386) {
+		eprintln('skipping: needs an x86 Linux host')
+		return
+	}
+	dir := os.join_path(os.vtmp_dir(), 'i386_freestanding_time_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	probe := os.join_path(dir, 'probe.c')
+	os.write_file(probe, '#include <time.h>\nint main(void) { struct timespec ts; return clock_gettime(CLOCK_MONOTONIC, &ts); }\n')!
+	if os.exec(['cc', '-m32', '-o', os.join_path(dir, 'probe'), probe]).exit_code != 0 {
+		eprintln('skipping: no i386 C toolchain (cc -m32)')
+		return
+	}
+	source := os.join_path(dir, 'main.v')
+	os.write_file(source, 'import time
+
+fn main() {
+	sw := time.new_stopwatch()
+	time.sleep(30 * time.millisecond)
+	elapsed := sw.elapsed()
+	println(elapsed >= 30 * time.millisecond && elapsed < 5 * time.second)
+	a := time.sys_mono_now()
+	time.sleep(2 * time.millisecond)
+	b := time.sys_mono_now()
+	println(b > a && b - a < 5_000_000_000)
+}
+')!
+	exe := os.join_path(dir, 'main')
+	build := os.exec([vexe, '-nocache', '-cc', 'cc', '-os', 'linux', '-arch', 'i386', '-freestanding',
+		'-o', exe, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'true\ntrue', run.output
+}

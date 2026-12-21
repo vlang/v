@@ -587,6 +587,9 @@ fn (g &Parser) validate_expression_name(name string, previous token.Token) ! {
 	] {
 		return
 	}
+	if flat.is_custom_integer_name(name) {
+		return g.unsupported('custom integer type `${name}`')
+	}
 	return g.unsupported('unresolved name `${name}` (locals: ${g.locals.keys().join(', ')})')
 }
 

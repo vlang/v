@@ -4,6 +4,11 @@
 editing tools; `v mcp tools` prints the available catalog. `v mcp fs` serves any
 directory over MCP instead.
 
+For clients that load every schema into context, use `v mcp serve --compact`.
+It registers only `v_check` and `v_stdlib_doc` and shortens the startup instructions.
+Set the client command to `v` and its arguments to `["mcp", "serve", "--compact"]`.
+Omit `--compact` to restore the full catalog.
+
 Configure the solver for `v_verify` with `Z3_EXE`, `CVC5_EXE` or the server PATH.
 Clients can select `z3` or `cvc5` through `solver_kind`. Exit 1 gives `unproved`.
 Check the `disproved` and `unknown` counts to distinguish the outcomes.

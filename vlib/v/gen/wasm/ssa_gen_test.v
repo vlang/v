@@ -1167,6 +1167,22 @@ pub fn result_err() int {
 	return parse("") or { -9 }
 }
 
+fn require_value(ok bool) ! {
+	if !ok {
+		return error("missing")
+	}
+}
+
+pub fn result_void_ok() int {
+	require_value(true) or { return -1 }
+	return 10
+}
+
+pub fn result_void_err() int {
+	require_value(false) or { return -2 }
+	return 20
+}
+
 pub fn option_in_and_guard() int {
 	mut total := 0
 	for i in 0 .. 3 {
@@ -1198,6 +1214,8 @@ pub fn option_in_and_guard() int {
 		'result_ok':                'result_ok'
 		'result_i64_ok':            'result_i64_ok'
 		'result_err':               'result_err'
+		'result_void_ok':           'result_void_ok'
+		'result_void_err':          'result_void_err'
 		'option_in_and_guard':      'option_in_and_guard'
 	}
 	checks := '
@@ -1211,6 +1229,8 @@ assert.equal(e.option_struct(), 42);
 assert.equal(e.result_ok(), 4);
 assert.equal(e.result_i64_ok(), 9n);
 assert.equal(e.result_err(), -9);
+assert.equal(e.result_void_ok(), 10);
+assert.equal(e.result_void_err(), -2);
 assert.equal(e.option_in_and_guard(), 84);
 '
 	mut modules := []string{cap: 2}
