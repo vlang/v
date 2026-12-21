@@ -15000,6 +15000,9 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 		// `x := values[i]`, and copies a clone of it.
 		tc.ownership_mark_owned(lhs_name, init_type, pos)
 		marked = true
+	} else if base_name != lhs_name && tc.ownership_assoc_copies_reference(base_id) {
+		tc.ownership_mark_owned(lhs_name, init_type, pos)
+		marked = true
 	} else if base_name.len > 0 {
 		tc.ownership_reject_global_move(base_name, pos, lhs_name, false)
 		mut st := tc.ownership_state()
@@ -15011,7 +15014,8 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 		// so each update gets its own copy of the inherited fields too.
 		copied := tc.autofree_mode && tc.cur_module != 'builtin'
 			&& tc.ownership_mark_autofree_field_copy(lhs_name, base_id, tc.ownership_unwrap_expr(base_id), pos,
-				tc.ownership_owned_outside_loop(base_name))
+				tc.ownership_owned_outside_loop(base_name)
+					|| tc.ownership_assoc_stores_base_part(node, base_name))
 		if copied {
 			marked = true
 		} else if base_name in st.owned_vars {
@@ -15484,6 +15488,15 @@ fn (mut tc TypeChecker) ownership_copy_sum_descendant_loans(lhs_name string, rhs
 // share its storage. An owned local moves as usual, unless `copy_owned` is set, and a
 // global keeps its own storage.
 fn (mut tc TypeChecker) ownership_mark_autofree_field_copy(target_name string, expr_id flat.NodeId, clean_id flat.NodeId, pos flat.NodeId, copy_owned bool) bool {
+	if !tc.ownership_request_autofree_field_copy(expr_id, clean_id, copy_owned) {
+		return false
+	}
+	tc.ownership_mark_owned(target_name, tc.resolve_type(clean_id), pos)
+	return true
+}
+
+// ownership_request_autofree_field_copy makes a read of the local `clean_id` copy its value.
+fn (mut tc TypeChecker) ownership_request_autofree_field_copy(expr_id flat.NodeId, clean_id flat.NodeId, copy_owned bool) bool {
 	if !tc.valid_node_id(clean_id) || tc.a.nodes[int(clean_id)].kind != .ident
 		|| tc.ownership_cur_fn_is_manualfree() {
 		return false
@@ -15520,7 +15533,6 @@ fn (mut tc TypeChecker) ownership_mark_autofree_field_copy(target_name string, e
 	mut st := tc.ownership_state()
 	st.borrowed_projection_actions[int(expr_id)] = .clone_value
 	st.borrowed_projection_actions[int(clean_id)] = .clone_value
-	tc.ownership_mark_owned(target_name, typ, pos)
 	return true
 }
 
@@ -16780,7 +16792,20 @@ fn (mut tc TypeChecker) ownership_mark_return_aggregate_literal_descendants(fn_n
 				}
 			}
 			base_id := tc.a.child(&node, 0)
-			if tc.ownership_mark_return_assoc_base_descendants(fn_name, slot_idx, base_suffix, base_id, explicit_fields, pos) {
+			base_name := tc.ownership_expr_ident_name(base_id)
+			if base_name in tc.ownership_state().owned_vars
+				&& tc.ownership_assoc_stores_base_part(node, base_name)
+				&& tc.ownership_request_autofree_field_copy(base_id, tc.ownership_unwrap_expr(base_id), true) {
+				// The result owns a copy of the base, which the function still frees.
+				if base_suffix == '' {
+					tc.ownership_state().mark_fn_return_owned(fn_name)
+					tc.ownership_add_fn_return_slot(fn_name, slot_idx)
+				} else {
+					tc.ownership_add_fn_return_descendant(fn_name, slot_idx, base_suffix,
+						tc.resolve_type(base_id).source_type_id())
+				}
+				marked = true
+			} else if tc.ownership_mark_return_assoc_base_descendants(fn_name, slot_idx, base_suffix, base_id, explicit_fields, pos) {
 				marked = true
 			}
 			for i in 1 .. node.children_count {
@@ -16809,6 +16834,75 @@ fn (mut tc TypeChecker) ownership_mark_return_aggregate_literal_descendants(fn_n
 		else {}
 	}
 
+	return false
+}
+
+// ownership_assoc_copies_reference makes a struct update copy its base when another value
+// still owns it: a reference (`T{...r}`, where `r` is a `&T`), a `mut` parameter, or a field
+// of another struct.
+fn (mut tc TypeChecker) ownership_assoc_copies_reference(base_id flat.NodeId) bool {
+	if !tc.autofree_mode || tc.cur_module == 'builtin' || tc.ownership_cur_fn_is_manualfree() {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(base_id)
+	if !tc.valid_node_id(clean_id) { return false }
+	node := tc.a.node(clean_id)
+	base_type := unalias_type(tc.resolve_type(clean_id))
+	is_place := (node.kind == .ident && tc.visible_mut_param_binding_owns_name(node.value))
+		|| (node.kind == .selector && tc.ownership_expr_ident_name(clean_id).len > 0)
+	typ := if base_type is Pointer {
+		base_type.base_type
+	} else if is_place {
+		base_type
+	} else {
+		return false
+	}
+	if unalias_type(typ) !is Struct || !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(base_id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	return true
+}
+
+// ownership_assoc_stores_base_part reports a struct update that also stores a part of its base
+// in a field that it sets, such as `T{...c, id: Id{name: c.kind}}`. If the update moved the
+// base, both `kind` and `id.name` of the result would own the same string.
+fn (mut tc TypeChecker) ownership_assoc_stores_base_part(node flat.Node, base string) bool {
+	if !tc.autofree_mode { return false }
+	for i in 1 .. node.children_count {
+		if tc.ownership_expr_stores_part_of(tc.a.child(&node, i), base, 0) { return true }
+	}
+	return false
+}
+
+fn (mut tc TypeChecker) ownership_expr_stores_part_of(id flat.NodeId, base string, depth int) bool {
+	if depth > 48 || !tc.valid_node_id(id) || !tc.ownership_expr_mentions_name(id, base) {
+		return false
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.ident {
+			return true
+		}
+		.selector, .index {
+			return tc.ownership_type_requires_destruction(tc.resolve_type(id))
+		}
+		// These read their operands and give a new value.
+		.infix, .string_interp, .is_expr, .in_expr {
+			return false
+		}
+		.call {
+			// The receiver and the arguments of a call that returns new storage are read.
+			if tc.ownership_call_result_source_args(id).len == 0 { return false }
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		if tc.ownership_expr_stores_part_of(tc.a.child(node, i), base, depth + 1) { return true }
+	}
 	return false
 }
 
@@ -22175,6 +22269,9 @@ fn (mut tc TypeChecker) ownership_mark_returned_assoc_param_base(id flat.NodeId)
 		return false
 	}
 	raw_base_id := tc.a.child(node, 0)
+	if tc.ownership_assoc_copies_reference(raw_base_id) {
+		return true
+	}
 	base_id := tc.ownership_unwrap_expr(raw_base_id)
 	if !tc.valid_node_id(base_id) || tc.a.node(base_id).kind != .ident
 		|| !tc.ownership_reads_visible_value_parameter(base_id) {
