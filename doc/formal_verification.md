@@ -115,8 +115,10 @@ binding names instead of the implicit `result` in these functions.
 
 The verifier supports explicit return expressions for each slot, forwarding a call with
 the same slots (`return minmax(a, b)`), and direct destructuring declarations such as
-`lo, hi := minmax(a, b)` or `_, hi := minmax(a, b)`. Returning a multi-value branch
-expression is not yet modeled.
+`lo, hi := minmax(a, b)` or `_, hi := minmax(a, b)`, and assignments to existing locals such
+as `lo, hi = minmax(a, b)`. Returning a multi-value branch expression is not yet modeled.
+`a, b := x, y` and `a, b = b, a` evaluate every value before storing any, as V does, for
+scalar, string and struct locals.
 
 Unnamed multiple returns such as `(u64, u64)` are verified too, and their slots may also
 be `f32` or `f64`. Contracts cannot name these slots, so a caller learns nothing about
@@ -704,7 +706,8 @@ trailing argument only runs its defaults, and extra arguments go to a variadic t
 is handled like a separate argument. A call to a checked function without `requires` clauses
 or range-typed parameters that names, omits or adds variadic arguments is an abstract call too.
 A struct value passed to a `&T` parameter or receiver, as in `c.add()` for
-`fn (c &Counter) add()`, passes its address like `&c`.
+`fn (c &Counter) add()`, passes its address like `&c`; such a call to a checked function is an
+abstract call too.
 
 An abstract call does not see the callee, so it assumes the callee writes all memory it can
 reach, whatever V's mutability says: V lets a callee store an immutable array in a `mut`
