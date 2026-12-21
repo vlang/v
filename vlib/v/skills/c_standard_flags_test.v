@@ -22,13 +22,16 @@ fn test_c_standard_skill_flags_reach_the_compiler() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "fn main() { println('dialect') }\n")!
+	mut checks := []thread os.Result{}
 	for args in [
 		['-check', '-std=c11', source],
 		['-check', '-std=gnu11', '-c-extensions=iso', source],
 		['-check', '-cxx-std=c++20', source],
 		['-check', '-strict-c', source],
 	] {
-		result := cmdexec.run(@VEXE, args)
+		checks << spawn cmdexec.run(@VEXE, args)
+	}
+	for result in checks.wait() {
 		assert result.exit_code == 0, result.output
 	}
 	for args in [
