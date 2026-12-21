@@ -778,6 +778,20 @@ fn (g &Generator) alias_method(alias string, method string) string {
 	return ''
 }
 
+// range_alias reports whether an alias, or an alias it names, has an integer
+// range such as `int in 0..10`.
+fn (g &Generator) range_alias(alias string) bool {
+	mut key := alias
+	for _ in 0 .. 8 {
+		node := g.alias_nodes[key] or { return false }
+		if g.a.node(node).integer_range() != '' { return true }
+		next := g.alias_key(g.a.node(node), g.aliases[key])
+		if next == '' { return false }
+		key = next
+	}
+	return true
+}
+
 // builtin_elements reports whether an array type such as `[]int` or `[4]u8`
 // has elements of a builtin scalar type, which has no user `str` method.
 fn builtin_elements(type_name string) bool {
@@ -986,6 +1000,11 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	if target == '' || !g.can_abstract(target) {
 		return g.failure(callee, 'unsupported method receiver')
+	}
+	// V checks a range-typed receiver, as `type Small = int in 0..10`, when
+	// the method is entered; an abstract call would not.
+	if value.alias_name != '' && g.range_alias(value.alias_name) {
+		return g.failure(callee, 'methods of range-typed aliases are unsupported here')
 	}
 	mut argument_ids := [receiver_id]
 	argument_ids << g.a.children_of(node)[1..]

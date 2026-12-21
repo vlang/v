@@ -735,7 +735,8 @@ The result of an abstract call is a fresh value of its declared type, also the p
 option or result, so `c := acquire()!` keeps `c`'s type for its methods. `return c.exec(q)`
 in a fallible function forwards the failure of a method that only the receiver's type resolves.
 A scalar alias such as `time.Duration` keeps its name, so `sw.elapsed().microseconds()` calls
-the alias's method.
+the alias's method. A method of a range-typed alias, as `type Small = int in 0..10`, is not
+called on such a value: V checks the receiver's range when the method is entered.
 A `rune` is a `u32` in the model, and its methods, such as `c.to_upper()`, are abstract calls.
 A method of `[]u8` or `[]rune`, such as `buf.bytestr()`, is found for a local array by its
 element type.

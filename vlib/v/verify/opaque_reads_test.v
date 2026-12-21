@@ -1897,3 +1897,22 @@ fn test_unknown_results_keep_their_alias() ! {
 	assert !program.skipped.any(it.function_name == 'check')
 	assert statuses(program, 'check', config)!.any(it != .proved)
 }
+
+const range_receiver_source = 'type Small = int in 0..10
+fn (s Small) pick() int {
+	a := [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+	return a[int(s)]
+}
+fn C.get_big() Small
+fn check() int {
+	x := C.get_big()
+	return x.pick()
+}
+'
+
+// V checks a range-typed receiver when the method is entered, so an unknown
+// value of a range alias cannot call its methods as an abstract call.
+fn test_unknown_range_receivers_are_not_abstract() ! {
+	program := generate_partial('range_receiver.c.v', range_receiver_source, 64)!
+	assert program.skipped.any(it.function_name == 'check')
+}
