@@ -570,7 +570,12 @@ fn test_new_does_not_change_the_array_that_the_hash_returns() {
 	for n in [4, 100] {
 		key := []u8{len: n, init: u8(index)}
 		for _ in 0 .. 2 {
-			assert new(key, [u8(1)], cached, 64) == []u8{len: 20, init: u8(index + 1)}
+			mac := new(key, [u8(1)], cached, 64)
+			assert mac == []u8{len: 20, init: u8(index + 1)}
+			$if !autofree {
+				// `new` does not copy a result that is not in memory that it wipes
+				assert mac.data == kept.data
+			}
 			assert kept == []u8{len: 20, init: u8(index + 1)}
 		}
 	}

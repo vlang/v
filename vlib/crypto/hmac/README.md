@@ -23,8 +23,8 @@ What the hash functions leave in memory is not wiped:
 - Values that they keep on the stack.
 - With `hmac.new`, the hash of a key that is longer than `blocksize`, and the copies of the padded
   key that some hash functions make. `crypto.ripemd160` and `crypto.blake3` make them, and so do the
-  SHA functions when `blocksize` is not their own block size. `hmac.new_hmac` has neither limit.
-- In programs built with `-autofree` or `-ownership`, copies of the padded key, with both APIs.
+  SHA functions when `blocksize` is not their own block size. `crypto.md5` makes them in programs
+  built with `-autofree` or `-ownership`. `hmac.new_hmac` leaves neither in heap memory.
 
 ```v
 import crypto.hmac
