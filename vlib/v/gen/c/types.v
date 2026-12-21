@@ -53,7 +53,13 @@ fn (g &FlatGen) enum_backing_info(enum_name u32) ?EnumBackingInfo {
 	}
 	short := flat.source_type_syntax(enum_name).unqualified()
 	if info := g.enum_backing_infos[short] {
-		return info
+		// The short entry is a fallback for spellings that lost their module
+		// qualifier. It must not answer for a same-named enum of another
+		// module: `a.Kind` is not `b.Kind`, and adopting b's backing changes
+		// the C type and the layout of a's structs.
+		if info.c_name == g.enum_typedef_c_name(flat.source_type_name(enum_name)) {
+			return info
+		}
 	}
 	return none
 }

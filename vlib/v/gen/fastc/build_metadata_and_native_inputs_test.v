@@ -158,7 +158,9 @@ fn main() {
 		mut args := ['-b', 'fastc']
 		args << flags
 		args << ['-o', program, root]
+		// A serial test runner still needs a split build to exercise the payload cache.
 		build := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+			'VJOBS':   '2'
 			'VFLAGS':  ''
 			'VOSARGS': ''
 		})

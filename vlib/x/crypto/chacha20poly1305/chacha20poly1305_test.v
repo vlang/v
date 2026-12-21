@@ -607,4 +607,7 @@ fn test_aead_decrypt_rejects_bad_tag_and_wipes_otkey() ! {
 	generic_crypt_c := res.output[def_idx..body_end]
 	assert generic_crypt_c.contains('subtle__secure_zero(&otkey);')
 	assert generic_crypt_c.contains('subtle__secure_zero(&dst);')
+	// The scratch cipher and Poly1305 state must be released on every exit path.
+	assert generic_crypt_c.contains('chacha20__Cipher__free(')
+	assert generic_crypt_c.contains('poly1305__Poly1305__free(')
 }

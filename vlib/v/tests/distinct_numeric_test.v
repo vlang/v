@@ -19,12 +19,12 @@ fn main() {
 }
 '
 	os.write_file(path, source)!
-	ok := os.exec([@VEXE, '-d', 'experimental_distinct', 'run', path])
+	ok := os.exec([@VEXE, 'run', path])
 	assert ok.exit_code == 0, ok.output
 	for bad in ['take(b)', 'take(u64(1))', 'take(1)', 'a = b', 'a = u64(1)',
 		'println(Meters(2.0) + Seconds(1.0))', 'println(a == b)', 'println(a + b)'] {
 		os.write_file(path, source.replace('assert take(a)', bad + '\n assert take(a)'))!
-		rejected := os.exec([@VEXE, '-d', 'experimental_distinct', '-check', path])
+		rejected := os.exec([@VEXE, '-check', path])
 		assert rejected.exit_code != 0, bad
 	}
 }

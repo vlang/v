@@ -1122,6 +1122,7 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 fn (mut g Gen) gen_block_body(blk_id int) {
 	blk := g.m.blocks[blk_id]
 	block_start := g.text_words.len
+	g.current_instr_start = block_start
 	g.last_spill_end = 0
 	g.last_extension = 0
 	mut address := 0
@@ -3419,7 +3420,27 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 	off := g.descriptor_slot(arr) or { return false }
 	size_off := off + g.m.struct_field_offset(typ, 5)
 	sp_off := g.stack_size + g.transient_stack_size + size_off
-	idx := g.load_val(instr.operands[2], 8)
+	index := g.m.values[instr.operands[2]]
+	mut shift := -1
+	if index.kind == .constant && g.m.type_store.types[index.typ].kind == .int_t {
+		n := parse_arm64_int(index.name)
+		if n == 0 {
+			// The caller checked bounds. Element zero needs only the data pointer.
+			if g.value_home_reg(arr) == indirect_arg_home {
+				src := g.m.instrs[g.m.values[arr].index].operands[0]
+				base := g.load_val(src, 9)
+				g.emit32(asm_ldr(Reg(8), Reg(base)))
+			} else {
+				g.emit_load_fp(8, off)
+			}
+			g.store_val(8, val_id)
+			return true
+		}
+		if n > 0 && n & (n - 1) == 0 {
+			shift = mathbits.trailing_zeros_64(u64(n))
+		}
+	}
+	idx := if shift < 0 { g.load_val(instr.operands[2], 8) } else { 0 }
 	if g.value_home_reg(arr) == indirect_arg_home {
 		src := g.m.instrs[g.m.values[arr].index].operands[0]
 		base := g.load_val(src, 9)
@@ -3430,20 +3451,22 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 			asm_ldr_imm_w(Reg(10), Reg(base), offset)
 		})
 		g.emit32(asm_ldr(Reg(9), Reg(base)))
-		g.emit32(asm_madd(Reg(8), Reg(idx), Reg(10), Reg(9)))
-		g.store_val(8, val_id)
-		return true
-	}
-	g.emit_load_fp(9, off)
-	if size_width == 8 {
-		g.emit_load_fp(10, size_off)
-	} else if sp_off >= 0 && sp_off < 16384 && sp_off % 4 == 0 {
-		g.emit32(asm_ldr_imm_w(Reg(10), sp, u32(sp_off / 4)))
 	} else {
-		g.emit_lea_fp(10, size_off)
-		g.emit32(asm_ldr_w(Reg(10), Reg(10)))
+		g.emit_load_fp(9, off)
+		if size_width == 8 {
+			g.emit_load_fp(10, size_off)
+		} else if sp_off >= 0 && sp_off < 16384 && sp_off % 4 == 0 {
+			g.emit32(asm_ldr_imm_w(Reg(10), sp, u32(sp_off / 4)))
+		} else {
+			g.emit_lea_fp(10, size_off)
+			g.emit32(asm_ldr_w(Reg(10), Reg(10)))
+		}
 	}
-	g.emit32(asm_madd(Reg(8), Reg(idx), Reg(10), Reg(9)))
+	if shift >= 0 {
+		g.emit32(asm_add_reg_lsl(8, 9, 10, u32(shift)))
+	} else {
+		g.emit32(asm_madd(Reg(8), Reg(idx), Reg(10), Reg(9)))
+	}
 	g.store_val(8, val_id)
 	return true
 }
@@ -5124,6 +5147,22 @@ fn (mut g Gen) emit_store_pair_fp(first int, second int, off int) {
 	}
 }
 
+// emit_frame_page reuses a page address across consecutive scalar accesses
+// in one instruction. Stop at any other operation or a load into the base.
+fn (mut g Gen) emit_frame_page(base Reg, page u32) {
+	add := asm_add_imm_lsl12(base, sp, page)
+	end := g.text_words.len
+	for i := end - 1; i >= g.current_instr_start && i >= end - 8; i-- {
+		word := g.text_words[i]
+		if word == add { return }
+		if word & 0xff8003e0 != (u32(0xf9000000) | (u32(base) << 5))
+			|| (word & (1 << 22) != 0 && word & 31 == u32(base)) {
+			break
+		}
+	}
+	g.emit32(add)
+}
+
 // emit_store_fp emits emit store fp output for arm64.
 fn (mut g Gen) emit_store_fp(reg int, offset int) {
 	// Locals live below fp but above the adjusted sp. Address them from sp when
@@ -5136,7 +5175,7 @@ fn (mut g Gen) emit_store_fp(reg int, offset int) {
 	}
 	if offset < -256 && sp_offset >= 32768 && sp_offset < 0x1000000 && sp_offset % 8 == 0 {
 		scratch := if reg == 11 { Reg(12) } else { Reg(11) }
-		g.emit32(asm_add_imm_lsl12(scratch, sp, u32(sp_offset >> 12)))
+		g.emit_frame_page(scratch, u32(sp_offset >> 12))
 		g.emit32(asm_str_imm(Reg(reg), scratch, u32((sp_offset & 0xFFF) / 8)))
 		return
 	}
@@ -5176,7 +5215,7 @@ fn (mut g Gen) emit_load_fp(reg int, offset int) {
 	}
 	if offset < -256 && sp_offset >= 32768 && sp_offset < 0x1000000 && sp_offset % 8 == 0 {
 		scratch := if reg == 11 { Reg(12) } else { Reg(11) }
-		g.emit32(asm_add_imm_lsl12(scratch, sp, u32(sp_offset >> 12)))
+		g.emit_frame_page(scratch, u32(sp_offset >> 12))
 		g.emit32(asm_ldr_imm(Reg(reg), scratch, u32((sp_offset & 0xFFF) / 8)))
 		return
 	}

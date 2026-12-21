@@ -3,7 +3,9 @@
 // pieces the C ABI still calls: the shared errno cell, strerror and the
 // 32-bit timespec conversion for clock_gettime/nanosleep.
 #include <errno.h>
+#include <signal.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -46,6 +48,41 @@ uintptr_t v_pthread_tls_identity(void) {
 char *strerror(int code) {
     (void)code;
     return (char *)"error";
+}
+
+// The libc signal-set helpers. Only the first 64 signals reach the kernel.
+int sigemptyset(sigset_t *set) {
+    memset(set, 0, sizeof *set);
+    return 0;
+}
+
+int sigaddset(sigset_t *set, int number) {
+    if (number < 1 || number > 64) {
+        errno = EINVAL;
+        return -1;
+    }
+    ((unsigned long long *)set)[0] |= 1ULL << (number - 1);
+    return 0;
+}
+
+int sigprocmask(int how, const sigset_t *set, sigset_t *oldset) {
+    unsigned long long newmask = set ? *(const unsigned long long *)set : 0;
+    unsigned long long oldmask = 0;
+    long result;
+    __asm__ volatile ("int $0x80"
+                      : "=a"(result)
+                      : "a"(175 /* __NR_rt_sigprocmask */), "b"(how), "c"(set ? &newmask : 0),
+                        "d"(oldset ? &oldmask : 0), "S"(8)
+                      : "memory");
+    if (result < 0) {
+        errno = (int)-result;
+        return -1;
+    }
+    if (oldset) {
+        memset(oldset, 0, sizeof *oldset);
+        *(unsigned long long *)oldset = oldmask;
+    }
+    return 0;
 }
 
 // The kernel's time64 timespec. The C header's `struct timespec` is only
