@@ -18,13 +18,15 @@ fn test_verification_skill_exits_and_coverage() {
 	assert invalid.exit_code == 2, invalid.output
 	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
 	queries := os.join_path(root, 'out.smt2')
+	broken := os.join_path(root, 'broken.v')
+	os.write_file(broken, 'module sample\nfn broken(x int) { assert x > 0 }\n')!
+	failed_job := spawn os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, broken])
 	proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver-kind', 'z3', '--solver', solver,
 		'--resource-limit', '2000000', '--emit-smt', queries, src])
+	failed := failed_job.wait()
 	assert proof.exit_code == 0, proof.output
 	assert proof.output.contains('1 functions checked; 0 skipped'), proof.output
 	assert os.file_size(queries) > 0
-	os.write_file(src, 'module sample\nfn broken(x int) { assert x > 0 }\n')!
-	failed := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, src])
 	assert failed.exit_code == 1, failed.output
 	assert failed.output.contains('1 disproved'), failed.output
 }
@@ -65,6 +67,19 @@ fn test_verification_skill_rejected_method_contract() {
 	assert checked.output.contains('function contracts are unsupported on methods'), checked.output
 }
 
+// Keep the two modules independent so both proofs can run against stable inputs.
+fn verify_range_variants(root string, solver string, file string, invalid_source string) !(os.Result, os.Result) {
+	invalid := root + '_invalid'
+	os.mkdir(invalid)!
+	defer { os.rmdir_all(invalid) or {} }
+	os.cp_all(root, invalid, false)!
+	os.write_file(os.join_path(invalid, file), invalid_source)!
+	command := [@VEXE, '-no-prod-options', 'verify', '--solver', solver]
+	valid_job := spawn os.exec([...command, root])
+	failed := os.exec([...command, invalid])
+	return valid_job.wait(), failed
+}
+
 fn test_verification_skill_module_ranges() ! {
 	root := os.join_path(os.vtmp_dir(), 'skill_ranges_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -82,13 +97,10 @@ fn narrow(n int) Percent
 	checked := os.exec([@VEXE, '-shared', '-check', root])
 	assert checked.exit_code == 0, checked.output
 	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
-	command := [@VEXE, '-no-prod-options', 'verify', '--solver', solver, root]
-	proof := os.exec(command)
+	proof, failed := verify_range_variants(root, solver, 'ranges.v', source.replace('requires n >= 0 && n <= 100', ''))!
 	assert proof.exit_code == 0, proof.output
 	assert proof.output.contains('proved assertion'), proof.output
 	assert proof.output.contains('proved value in Percent range'), proof.output
-	os.write_file(src, source.replace('requires n >= 0 && n <= 100', ''))!
-	failed := os.exec(command)
 	assert failed.exit_code == 1 && failed.output.contains('value in Percent range'), failed.output
 }
 
@@ -112,11 +124,8 @@ fn units_value(n int) int requires n >= 0 && n <= 100 ensures result == n {
 '
 	path := os.join_path(root, 'check.v')
 	os.write_file(path, source)!
-	command := [@VEXE, '-no-prod-options', 'verify', '--solver', solver, root]
-	ok := os.exec(command)
+	ok, bad := verify_range_variants(root, solver, 'check.v', source.replace('n <= 100', 'n <= 101'))!
 	assert ok.exit_code == 0 && ok.output.contains('proved argument in Percent range'), ok.output
-	os.write_file(path, source.replace('n <= 100', 'n <= 101'))!
-	bad := os.exec(command)
 	assert bad.exit_code == 1 && bad.output.contains('value in u.Percent range'), bad.output
 }
 
