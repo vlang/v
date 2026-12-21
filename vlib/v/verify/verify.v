@@ -79,7 +79,14 @@ enum Scalar {
 	void
 }
 
+struct ArrayRange {
+	bounds string
+	length string
+}
+
 struct Value {
+	// Declared element constraint, independent of facts about current contents.
+	element_bounds string
 	target         string
 	head           string
 	capacity       string
@@ -172,6 +179,7 @@ mut:
 	escapes              map[string]bool
 	// Terms of call results that can share memory with escaped locals.
 	escaped_terms map[string]bool
+	array_ranges  map[string]ArrayRange
 	// Every statement and call starts a new epoch: memory that the proof does
 	// not model can only change between epochs. Snapshots of unmodeled arrays
 	// are shared by all reads in one epoch.
@@ -730,7 +738,9 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			return g.failure(node, 'array assignment requires matching element types and shape')
 		}
 		if value.fixed_length < 0 { g.check_array_source(g.a.child(node, 1), true, state)! }
-		state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
+		bounds := previous.value.element_bounds
+		g.check_range_elements(node, bounds, value, 'assigned', bounds, mut state)
+		state.bindings[lhs.value] = Binding{ value: Value{ ...value, element_bounds: bounds }, is_mut: true }
 		return
 	}
 	if previous.value.typ == .record {

@@ -122,13 +122,14 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		state.path = g.path_and(state.path, '(bvsge ${length} (_ bv0 ${g.word_bits}))')
 	}
 	return Value{
-		term:         symbol
-		typ:          parameter.typ
-		element_type: parameter.element_type
-		length:       length
-		fixed_length: parameter.fixed_length
-		type_name:    parameter.type_name
-		alias_name:   parameter.alias_name
+		term:           symbol
+		typ:            parameter.typ
+		element_type:   parameter.element_type
+		length:         length
+		fixed_length:   parameter.fixed_length
+		type_name:      parameter.type_name
+		alias_name:     parameter.alias_name
+		element_bounds: g.array_range(g.a.node(parameter.node))
 	}
 }
 
@@ -256,6 +257,12 @@ fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits strin
 	}
 	result := g.define(value.element_at(index_bits), value.element_type)
 	if value.element_type.is_float() { return result }
+	// Only the original, guarded SMT array has this fact. Stores and havoc
+	// produce different terms. Array cells outside the logical length are free.
+	if fact := g.array_ranges[value.term] {
+		condition := g.integer_bounds_condition(fact.bounds, result.term)
+		g.definitions << '(assert (=> (bvult ${index_bits} ${fact.length}) ${condition}))'
+	}
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
 	return result
 }
@@ -304,12 +311,22 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 		term = '(store ${term} (_ bv${index} ${g.word_bits}) ${converted.term})'
 	}
 	g.definitions << '(define-fun ${symbol} () ${g.array_sort(element)} ${term})'
+	mut bounds := ''
+	if !fixed && element == .integer {
+		first := g.a.node(children[0])
+		if first.kind == .cast_expr {
+			if decl := g.alias_nodes[g.alias_key(first, first.value_text())] {
+				bounds = g.a.node(decl).integer_range()
+			}
+		}
+	}
 	return Value{
-		term:         symbol
-		typ:          .array
-		element_type: element
-		length:       '(_ bv${values.len} ${g.word_bits})'
-		fixed_length: if fixed { values.len } else { -1 }
+		element_bounds: bounds
+		term:           symbol
+		typ:            .array
+		element_type:   element
+		length:         '(_ bv${values.len} ${g.word_bits})'
+		fixed_length:   if fixed { values.len } else { -1 }
 	}
 }
 

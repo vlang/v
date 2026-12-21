@@ -11,8 +11,12 @@ ones, and never turns a skipped function into a proof.
 
 Use `v verify .` to check a module including declarations in sibling files.
 Use qualified public ranges such as `u.Percent(n)` with imported functions.
-Limit range proofs to `int` aliases and direct scalar uses. Avoid
-indirect calls, aggregate storage and writes through references.
+For dynamic arrays of range aliases, such as `xs []Slot`, the verifier uses
+element bounds on in-bounds reads at entry. It checks direct arguments,
+including mutable ones, and returns for every index. It also checks
+reassignment and appends to modeled range arrays. Look for the failing
+element index in a counterexample. Avoid relying on indirect calls,
+writes through references or arbitrary aggregate storage.
 The compiler checks direct indexed writes such as `slots[0] = n` for `mut slots := []Slot{}`
 with a range element type. Appending an array also checks its elements at runtime.
 Check the verifier report separately for proof coverage.
