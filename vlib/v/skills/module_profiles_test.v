@@ -1,5 +1,6 @@
 module main
 
+import arrays
 import os
 
 fn test_module_profiles() ! {
@@ -61,33 +62,43 @@ fn test_module_proof_levels() ! {
 	root := os.join_path(os.vtmp_dir(), 'levels_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'sample.v')
+	mut expected := map[string]int{}
 	for level, code in {
 		'stone':  0
 		'bronze': 3
 		'silver': 3
 	} {
+		path := os.join_path(root, '${level}.v')
 		os.write_file(path, "@[verify: '${level}']
 module sample
 fn checked(n int) { assert n == n }
 pub fn unsupported() { for {} }")!
-		proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, '--allow-skips',
-			path])
-		assert proof.exit_code == code, proof.output
+		expected[path] = code
 	}
 	for level, visibility in {
 		'gold':     'pub '
 		'platinum': ''
 	} {
 		for clause in ['', ' ensures result == n'] {
+			variant := if clause == '' { 'plain' } else { 'ensures' }
+			path := os.join_path(root, '${level}_${variant}.v')
 			os.write_file(path, "@[verify: '${level}']
 module sample
 fn checked(n int) { assert n == n }
 ${visibility}fn identity(n int) int${clause} { return n }")!
-			proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, '--allow-skips',
-				path])
-			expected := if clause == '' { 3 } else { 0 }
-			assert proof.exit_code == expected, proof.output
+			expected[path] = if clause == '' { 3 } else { 0 }
+		}
+	}
+	// Bound the number of simultaneous verifier and solver processes.
+	for paths in arrays.chunk(expected.keys(), 3) {
+		mut workers := []thread os.Result{}
+		for path in paths {
+			workers << spawn os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver,
+				'--allow-skips', path])
+		}
+		for i, proof in workers.wait() {
+			path := paths[i]
+			assert proof.exit_code == expected[path], '${path}: ${proof.output}'
 		}
 	}
 }
