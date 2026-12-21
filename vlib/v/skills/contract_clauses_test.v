@@ -2,6 +2,12 @@ module main
 
 import os
 
+fn run_contract_pair(args []string, first string, second string) (os.Result, os.Result) {
+	worker := spawn os.exec([@VEXE, ...args, first])
+	result := os.exec([@VEXE, ...args, second])
+	return worker.wait(), result
+}
+
 fn test_contract_clauses() ! {
 	dir := os.join_path(os.vtmp_dir(), 'clause_${os.getpid()}')
 	os.mkdir_all(dir)!
@@ -30,16 +36,16 @@ ${frame_check}
 ${contract_check}
 }
 ')!
-	ok := os.exec([@VEXE, 'run', src])
-	assert ok.exit_code == 0, ok.output
-
 	frame_program := '${frame}fn main() { ${frame_check} }\n'
+	local_path := os.join_path(dir, 'local.v')
+	os.write_file(local_path, frame_program.replace('b.len++', 'mut n := b.len n++ b.len = n'))!
+	ok, local := run_contract_pair(['run'], src, local_path)
+	assert ok.exit_code == 0, ok.output
+	assert local.exit_code == 0, local.output
+
 	os.write_file(src, frame_program.replace('b.len++', 'b.cap++'))!
 	bad := os.exec([@VEXE, '-check', src])
 	assert bad.exit_code != 0 && bad.output.contains('outside modifies clause'), bad.output
-	os.write_file(src, frame_program.replace('b.len++', 'mut n := b.len n++ b.len = n'))!
-	local := os.exec([@VEXE, 'run', src])
-	assert local.exit_code == 0, local.output
 	for write in ['other[0] = 3', 'other << 3', 'allowed[0], other[0] = 1, 2'] {
 		os.write_file(src, 'fn change(mut allowed []int, mut other []int) modifies allowed { ${write} }\nfn main() {}')!
 		blocked := os.exec([@VEXE, '-check', src])
@@ -47,10 +53,10 @@ ${contract_check}
 	}
 	solver := os.find_abs_path_of_executable('z3') or { return }
 	os.write_file(src, frame_program.replace('assert b.len == 1', ''))!
-	snapshot := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, src])
+	recursive := os.join_path(dir, 'recursive.v')
+	os.write_file(recursive, '${contract}fn main() { ${contract_check} }\n')!
+	snapshot, result := run_contract_pair(['-no-prod-options', 'verify', '--solver', solver], src, recursive)
 	assert snapshot.exit_code == 0 && snapshot.output.contains('old(b.len)'), snapshot.output
-	os.write_file(src, '${contract}fn main() { ${contract_check} }\n')!
-	result := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, src])
 	assert result.exit_code == 0 && result.output.contains('recursive call decreases `n`'), result.output
 }
 
@@ -78,18 +84,18 @@ fn main() {
 	os.write_file(src, free)!
 	checked := os.exec([@VEXE, '-check', src])
 	assert checked.exit_code == 0, checked.output
-	for invalid in [false, true] {
-		os.write_file(src, if invalid { source.replace('value: 9', 'value: 10') } else { source })!
-		run := os.exec([@VEXE, 'run', src])
-		if invalid {
-			assert run.exit_code != 0 && run.output.contains('requires contract failed'), run.output
-		} else {
-			assert run.exit_code == 0, run.output
-		}
-		if solver := os.find_abs_path_of_executable('z3') {
-			proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, src])
-			assert proof.exit_code == int(invalid), proof.output
-			assert proof.output.contains('precondition of'), proof.output
-		}
+	invalid := os.join_path(dir, 'invalid.v')
+	os.write_file(src, source)!
+	os.write_file(invalid, source.replace('value: 9', 'value: 10'))!
+	valid_run, invalid_run := run_contract_pair(['run'], src, invalid)
+	assert valid_run.exit_code == 0, valid_run.output
+	assert invalid_run.exit_code != 0 && invalid_run.output.contains('requires contract failed'), invalid_run.output
+	if solver := os.find_abs_path_of_executable('z3') {
+		valid_proof, invalid_proof := run_contract_pair(['-no-prod-options', 'verify', '--solver',
+			solver], src, invalid)
+		assert valid_proof.exit_code == 0, valid_proof.output
+		assert valid_proof.output.contains('precondition of'), valid_proof.output
+		assert invalid_proof.exit_code == 1, invalid_proof.output
+		assert invalid_proof.output.contains('precondition of'), invalid_proof.output
 	}
 }
