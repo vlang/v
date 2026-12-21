@@ -2,9 +2,21 @@ module mcp
 
 import json2 as json
 import net.http
+import os
 import time
 
 const tasks_caps = '{"elicitation":{},"extensions":{"${tasks_extension}":{}}}'
+
+// tasks_stdio_probe makes the test binary serve `new_tasks_server` on stdio.
+const tasks_stdio_probe = '--vtest-mcp-tasks-stdio'
+
+fn testsuite_begin() {
+	if os.args.len == 2 && os.args[1] == tasks_stdio_probe {
+		mut server := new_tasks_server()
+		server.serve_stdio() or { panic(err) }
+		exit(0)
+	}
+}
 
 // task_line is a 2026-07-28 request whose `_meta` declares `caps`.
 fn task_line(id int, method string, params string, caps string) string {
@@ -987,4 +999,350 @@ fn test_listen_sends_the_status_changes_of_the_tasks_it_names() {
 		}
 	}
 	assert statuses == ['working', 'completed']
+}
+
+fn spawn_tasks_server() !(&Server, string) {
+	mut server := new_tasks_server()
+	spawn server.serve_http('127.0.0.1:0')
+	server.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+	return server, 'http://${server.http_server.addr}/mcp'
+}
+
+fn elicit_answer(params string) string {
+	message := (json.decode[json.Any](params) or { json.Any(json.null) }).as_map()['message'] or {
+		json.Any('')
+	}
+	return '{"action":"accept","content":{"name":"answer-${message.str()}"}}'
+}
+
+fn test_client_declares_the_extension_once() {
+	assert with_tasks_extension('{}', true) == '{"extensions":{"${tasks_extension}":{}}}'
+	assert with_tasks_extension('{}', false) == '{}'
+	merged := with_tasks_extension('{"extensions":{"other":{}}}', true)
+	assert merged.contains('"other":{}')
+	assert merged.contains('"${tasks_extension}":{}')
+	declared := '{"extensions":{"${tasks_extension}":{"x":1}}}'
+	assert with_tasks_extension(declared, true) == declared
+	assert handler_capabilities(ClientConfig{
+		enable_tasks:        true
+		elicitation_handler: elicit_answer
+	}).contains(tasks_extension)
+}
+
+fn test_client_drives_tasks_over_http() {
+	mut server, url := spawn_tasks_server()!
+	defer {
+		server.close()
+	}
+	mut client := connect_2026(url, ClientConfig{
+		enable_tasks:        true
+		elicitation_handler: elicit_answer
+	})!
+	defer {
+		client.close()
+	}
+	done := client.call_tool('slow', '{}')!
+	assert done.content.contains('done in ')
+	assert !done.is_error
+
+	// Both input requests of the task are answered through the handler.
+	asked := client.call_tool('ask_two', '')!
+	assert asked.content.contains('answer-1')
+	assert asked.content.contains('answer-2')
+
+	// MRTR runs before the task, and its answer reaches the task.
+	composed := client.call_tool('mrtr_then_task', '{}')!
+	assert composed.content.contains('answer-Who?')
+	assert composed.content.contains('from true')
+
+	tool_error := client.call_tool('required', '{}')!
+	assert tool_error.is_error
+	if _ := client.call_tool('broken', '{}') {
+		assert false, 'a failed task returned a result'
+	} else {
+		assert err.code() == internal_error.code
+		assert err.msg() == 'the backend is down'
+	}
+
+	// The raw answer exposes the task, which the client then drives itself.
+	response := client.request_message('tools/call', ToolCallParams{
+		name:      'forever'
+		arguments: '{}'
+	})!
+	created := response.task() or { panic('no task in ${response.result}') }
+	assert created.status == .working
+	assert created.poll_interval_ms == 10
+	assert created.ttl_ms or { 0 } == default_task_ttl_ms
+	working := client.get_task(created.task_id)!
+	assert working.task_id == created.task_id
+	client.cancel_task(created.task_id)!
+	cancelled := client.wait_task(created.task_id, timeout: 5 * time.second)!
+	assert cancelled.status == .cancelled
+	client.get_task('missing') or {
+		assert err.code() == invalid_params.code
+		return
+	}
+	assert false, 'an unknown task was found'
+}
+
+fn test_client_without_the_extension_gets_results_and_no_task_methods() {
+	mut server, url := spawn_tasks_server()!
+	defer {
+		server.close()
+	}
+	mut client := connect_2026(url, ClientConfig{})!
+	defer {
+		client.close()
+	}
+	inline := client.call_tool('slow', '{}')!
+	assert inline.content.contains('inline')
+	if _ := client.call_tool('required', '{}') {
+		assert false, 'a required task ran without the extension'
+	} else {
+		assert err.code() == missing_required_client_capability.code
+	}
+	client.get_task('any') or {
+		assert err.msg().contains('enable_tasks')
+		return
+	}
+	assert false, 'tasks/get was sent without the extension'
+}
+
+fn test_client_rejects_a_task_for_another_method() {
+	mut transport := &OneAnswerTransport{
+		result: '{"resultType":"task","taskId":"t","status":"working","createdAt":"x","lastUpdatedAt":"x","ttlMs":null}'
+	}
+	mut client := new_client(transport, ClientConfig{
+		protocol_version: protocol_version_2026_07_28
+		enable_tasks:     true
+	})
+	client.request_message('prompts/get', EmptyObject{}) or {
+		assert err.msg().contains('resultType')
+		return
+	}
+	assert false, 'a task was accepted for prompts/get'
+}
+
+fn test_call_tool_reports_a_malformed_task() {
+	for result in [
+		'{"resultType":"task","taskId":"t1","status":"paused","createdAt":"x","lastUpdatedAt":"x","ttlMs":null}',
+		'{"resultType":"task","status":"working","createdAt":"x","lastUpdatedAt":"x","ttlMs":null}',
+		'{"resultType":"task","taskId":7,"status":"working"}',
+	] {
+		mut transport := &OneAnswerTransport{
+			result: result
+		}
+		mut client := new_client(transport, ClientConfig{
+			protocol_version: protocol_version_2026_07_28
+			enable_tasks:     true
+		})
+		if got := client.call_tool('x', '{}') {
+			assert false, 'a malformed task returned ${got}'
+		} else {
+			assert err.msg().contains('malformed task'), err.msg()
+		}
+		assert 'tasks/get' !in transport.methods
+		assert 'tasks/cancel' !in transport.methods
+	}
+}
+
+// spawn_sleepy_server serves `new_tasks_server` plus `sleepy`, a task that
+// suggests a poll interval of a minute and runs until it is cancelled.
+fn spawn_sleepy_server(config ServerConfig) !(&Server, string) {
+	mut server_value := new_server(ServerConfig{
+		...config
+		name:         'sleepy'
+		version:      '1'
+		enable_tasks: true
+	})
+	mut server := &server_value
+	server.add_tool(Tool{
+		name:      'sleepy'
+		execution: ToolExecution{
+			task_support: 'required'
+		}
+	}, fn (ctx Context, _ string) !ToolResult {
+		if ctx.can_run_as_task() {
+			return RunAsTask{
+				poll_interval_ms: 60_000
+			}
+		}
+		for !ctx.is_cancelled() {
+			time.sleep(2 * time.millisecond)
+		}
+		return tool_text_result('too late')
+	})!
+	spawn server.serve_http('127.0.0.1:0')
+	server.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+	return server, 'http://${server.http_server.addr}/mcp'
+}
+
+fn test_call_tool_timeout_bounds_the_wait_and_cancels_the_task() {
+	// A task kept for ever, which suggests polling once a minute.
+	mut server, url := spawn_sleepy_server(task_ttl_ms: 0)!
+	defer {
+		server.close()
+	}
+	mut client := connect_2026(url, ClientConfig{
+		enable_tasks: true
+	})!
+	defer {
+		client.close()
+	}
+	started := time.now()
+	client.call_tool('sleepy', '{}', timeout: 300 * time.millisecond) or {
+		elapsed := time.since(started)
+		assert elapsed < 5 * time.second, 'the call took ${elapsed}'
+		assert err is TaskTimeoutError, err.msg()
+		timed_out := err as TaskTimeoutError
+		assert timed_out.cancelled
+		assert timed_out.msg().contains(timed_out.task_id)
+		assert client.get_task(timed_out.task_id)!.status == .cancelled
+		return
+	}
+	assert false, 'a task that never ends returned a result'
+}
+
+fn test_wait_task_timeout_caps_the_poll_interval_and_keeps_the_task() {
+	mut server, url := spawn_sleepy_server()!
+	defer {
+		server.close()
+	}
+	mut client := connect_2026(url, ClientConfig{
+		enable_tasks: true
+	})!
+	defer {
+		client.close()
+	}
+	response := client.request_message('tools/call', ToolCallParams{
+		name:      'sleepy'
+		arguments: '{}'
+	})!
+	created := response.task() or { panic('no task in ${response.result}') }
+	assert created.poll_interval_ms == 60_000
+	started := time.now()
+	client.wait_task(created.task_id, timeout: 200 * time.millisecond) or {
+		assert time.since(started) < 5 * time.second
+		assert err is TaskTimeoutError, err.msg()
+		assert !(err as TaskTimeoutError).cancelled
+		assert client.get_task(created.task_id)!.status == .working
+		client.cancel_task(created.task_id)!
+		return
+	}
+	assert false, 'a task that never ends was waited for'
+}
+
+fn test_a_task_is_reachable_over_http_by_its_caller_only() {
+	mut server, url := spawn_sleepy_server(
+		caller_identity: fn (req http.Request) string {
+			return req.header.get(.authorization) or { '' }
+		}
+	)!
+	defer {
+		server.close()
+	}
+	mut alice := connect_2026(url, ClientConfig{
+		enable_tasks: true
+		headers:      {
+			'Authorization': 'Bearer alice'
+		}
+	})!
+	defer {
+		alice.close()
+	}
+	mut bob := connect_2026(url, ClientConfig{
+		enable_tasks: true
+		headers:      {
+			'Authorization': 'Bearer bob'
+		}
+	})!
+	defer {
+		bob.close()
+	}
+	response := alice.request_message('tools/call', ToolCallParams{
+		name:      'sleepy'
+		arguments: '{}'
+	})!
+	created := response.task() or { panic('no task in ${response.result}') }
+	bob.get_task(created.task_id) or {
+		assert err.code() == invalid_params.code
+		mut refused := false
+		bob.cancel_task(created.task_id) or {
+			assert err.code() == invalid_params.code
+			refused = true
+		}
+		assert refused
+		assert alice.get_task(created.task_id)!.status == .working
+		alice.cancel_task(created.task_id)!
+		return
+	}
+	assert false, 'bob reached the task of alice'
+}
+
+fn test_decode_task_reads_every_status_shape() {
+	task := decode_task('{"taskId":"a","status":"input_required","createdAt":"c","lastUpdatedAt":"u","ttlMs":null,"inputRequests":{"k":{"method":"roots/list","params":{}}}}')!
+	assert task.status == .input_required
+	assert task.ttl_ms == none
+	assert task.poll_interval_ms == 0
+	assert task.input_requests['k'] == '{"method":"roots/list","params":{}}'
+	failed := decode_task('{"taskId":"a","status":"failed","createdAt":"c","lastUpdatedAt":"u","ttlMs":5,"error":{"code":-32603,"message":"boom"}}')!
+	assert failed.error.code == -32603
+	assert failed.ttl_ms or { 0 } == 5
+	decode_task('{"taskId":"a","status":"sleeping"}') or { return }
+	assert false, 'an unknown status was accepted'
+}
+
+// OneAnswerTransport answers `server/discover`, then every request with
+// `result`.
+struct OneAnswerTransport {
+mut:
+	result string
+	queue  []string
+	// methods are the methods of the requests sent, in order.
+	methods []string
+}
+
+fn (mut t OneAnswerTransport) send(message string) ! {
+	envelope := decode_envelope(message)!
+	if envelope.method == '' || is_notification_id(envelope.id) {
+		return
+	}
+	t.methods << envelope.method
+	result := if envelope.method == 'server/discover' {
+		'{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{}}'
+	} else {
+		t.result
+	}
+	t.queue << '{"jsonrpc":"2.0","id":${envelope.id},"result":${result}}'
+}
+
+fn (mut t OneAnswerTransport) receive() !string {
+	if t.queue.len == 0 {
+		return error('nothing queued')
+	}
+	return t.queue.pop_left()
+}
+
+fn (mut t OneAnswerTransport) close() {}
+
+fn test_client_drives_tasks_over_stdio() {
+	mut client := connect_stdio(os.executable(), [tasks_stdio_probe], ClientConfig{
+		protocol_version:    protocol_version_2026_07_28
+		enable_tasks:        true
+		elicitation_handler: elicit_answer
+		request_timeout:     10 * time.second
+	})!
+	defer {
+		client.close()
+	}
+	asked := client.call_tool('ask_two', '{}')!
+	assert asked.content.contains('answer-1')
+	assert asked.content.contains('answer-2')
+	response := client.request_message('tools/call', ToolCallParams{
+		name:      'forever'
+		arguments: '{}'
+	})!
+	created := response.task() or { panic('no task in ${response.result}') }
+	client.cancel_task(created.task_id)!
+	assert client.get_task(created.task_id)!.status == .cancelled
 }

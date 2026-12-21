@@ -612,8 +612,8 @@ request id and the exact `requestState` echoed; a result with only
 `requestState` is retried with just that state.
 The client reads the top-level `resultType` regardless of JSON member order or
 formatting; a result without that member is treated as complete. Any other
-value than `complete` and `input_required` fails the call, except `task` when
-the client declares the `io.modelcontextprotocol/tasks` extension. The reserved
+value than `complete` and `input_required` fails the call, except `task` on a
+`tools/call` when the client declares the Tasks extension (see below). The reserved
 `_meta` keys are merged into a `_meta` object the caller's params already have,
 and replace a `_meta` that is not an object, such as `null`.
 
@@ -721,6 +721,38 @@ already got: a notification that a newer change of its task overtook is
 dropped, so the last one shows the task as it is. The acknowledgement keeps the
 ids of the tasks the server knows and the caller can reach, and a request that
 does not declare the extension gets -32021.
+
+### Tasks on the client
+
+`ClientConfig.enable_tasks` declares the extension in every 2026-07-28 request.
+`call_tool` then hides the task: it polls `tasks/get` at the interval the task
+suggests, answers its input requests with `elicitation_handler`,
+`sampling_handler` and `roots_handler`, each key once, and returns the result
+the task completed with, or the JSON-RPC error it failed with. A malformed
+task is an error too. A positive `RequestOptions.timeout` bounds the whole
+call, the wait for the task included, and fails it with a `TaskTimeoutError`
+that names the task. When the wait fails, `call_tool` cancels the task, whose
+id the caller never saw.
+
+```v oksyntax
+import mcp
+
+mut client := mcp.connect_2026('http://localhost:8000/mcp', mcp.ClientConfig{
+	enable_tasks: true
+})!
+result := client.call_tool('build', '{}')!
+println(result.content)
+client.close()
+```
+
+To drive a task yourself, `request_message('tools/call', ...)` returns the
+CreateTaskResult as is, which `response.task()` decodes (`mcp.decode_task`
+tells why a malformed one is none). `get_task`, `update_task`, `cancel_task`
+and `wait_task` (which `call_tool` uses) then work on its `task_id`. They fail
+at once on a client that does not declare the extension, and the HTTP transport
+sets `Mcp-Name` to the task id. The `timeout` of `wait_task` bounds the whole
+wait, and leaves the task running when it expires. A task in answer to another
+method than `tools/call` is an error.
 
 [sep-2663]: https://modelcontextprotocol.io/seps/2663-tasks-extension
 
