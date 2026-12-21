@@ -11867,7 +11867,9 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 	// the destination retains the element storage while clear() only resets the
 	// source header. Explicit ownership mode instead destroys removed elements.
 	if method == 'clear' && t.tc.autofree_enabled() { return none }
-	base := t.stable_expr_for_reuse(base_id)
+	// The call changes the array, so a temporary must hold the address of the array,
+	// not a copy of it (a `mut` loop variable is `*v`).
+	base := t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(base_id))
 	clean_base_type := (if base_is_pointer {
 		raw_base(base_type_id)
 	} else {
