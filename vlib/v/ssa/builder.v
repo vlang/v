@@ -13604,7 +13604,12 @@ fn (mut b Builder) build_option_value(opt_typ TypeID, ok bool, raw_value ValueID
 			if b.is_pointer_type(value_typ) && b.is_pointer_type(value_type) {
 				value = b.emit1(.bitcast, value_typ, value)
 			} else {
-				value = b.coerce_value_for_type(value, value_typ)
+				// Integers (including the i128/u128 wide storage) go through
+				// coerce_int_value; floats need the general numeric coercion.
+				value = b.coerce_int_value(value, value_typ)
+				if b.value_type(value) != value_typ {
+					value = b.coerce_value_for_type(value, value_typ)
+				}
 				if b.value_type(value) != value_typ {
 					value = b.default_value_for_type(value_typ)
 				}
