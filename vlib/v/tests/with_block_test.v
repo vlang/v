@@ -96,3 +96,33 @@ fn test_context_is_forwarded_to_helpers() {
 	}
 	assert helper_reads_context() == 0
 }
+
+fn value_reads_context() u64 {
+	return u64(context.allocator.handle)
+}
+
+// Binding rule 4: a function value uses the invocation context, not the
+// context where it was obtained.
+fn test_function_value_uses_invocation_context() {
+	mut a := arena.new(arena.Config{})
+	defer { a.free() }
+	f := value_reads_context
+	assert f() == 0
+	with a.allocator() {
+		assert f() != 0
+	}
+	assert f() == 0
+}
+
+// Binding rule 6: a deferred function registered inside a `with` block
+// observes the block's override while it runs, before the restore.
+fn test_defer_inside_with_observes_override() {
+	mut a := arena.new(arena.Config{})
+	defer { a.free() }
+	mut seen := u64(0)
+	with a.allocator() {
+		defer { seen = u64(context.allocator.handle) }
+	}
+	assert seen != 0
+	assert context.allocator.handle == unsafe { nil }
+}
