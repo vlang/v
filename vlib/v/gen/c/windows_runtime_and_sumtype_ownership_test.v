@@ -819,7 +819,6 @@ fn main() {
 	assert (dynamic as []string) == ["second"]
 	assert (unknown(Choice("text")) as string) == "text"
 }')!
-	binary := os.join_path(dir, 'program')
 	// Older gcc has no `-fsanitize-trap=`, and without trap mode gcc links
 	// libubsan, which MinGW does not ship.
 	sanitize := $if windows {
@@ -835,24 +834,36 @@ fn main() {
 	} $else $if linux && musl ? {
 		build_args << '-musl'
 	}
-	executable := binary + $if windows { '.exe' } $else { '' }
-	c_file := '${binary}.c'
-	for mode in ['-ownership', '-autofree'] {
-		mut checked_c := ''
-		for jobs in ['1', '2'] {
-			environment := {
-				'VJOBS': jobs
+	modes := ['-ownership', '-autofree']
+	mut checked_c := map[string]string{}
+	for jobs in ['1', '2'] {
+		environment := {
+			'VJOBS': jobs
+		}
+		// Build the two modes independently, keeping each executable for its second run.
+		mut builds := []thread os.Result{}
+		for mode in modes {
+			binary := os.join_path(dir, 'program${mode}')
+			mut args := [...build_args, mode, '-o']
+			if jobs == '1' {
+				args << [binary, 'run', source]
+			} else {
+				args << ['${binary}.c', source]
 			}
+			builds << spawn cmdexec.run_in_merged_with_env(compiler, args, dir, environment)
+		}
+		for i, build in builds.wait() {
+			mode := modes[i]
 			label := 'VJOBS=${jobs} ${mode}'
-			mut csrc := ''
-			if checked_c != '' {
-				generated := cmdexec.run_in_merged_with_env(compiler, [...build_args, mode, '-o',
-					c_file, source], dir, environment)
-				assert generated.exit_code == 0, '${label}: ${generated.output}'
-				csrc = os.read_file(c_file)!
-			}
-			if csrc != '' && csrc == checked_c {
+			assert build.exit_code == 0, '${label}: ${build.output}'
+			binary := os.join_path(dir, 'program${mode}')
+			c_file := '${binary}.c'
+			mut csrc := os.read_file(c_file)!
+			if jobs == '1' {
+				checked_c[mode] = csrc
+			} else if csrc != '' && csrc == checked_c[mode] {
 				// Keep a fresh alignment-sanitized execution for each worker setting.
+				executable := binary + $if windows { '.exe' } $else { '' }
 				run := cmdexec.run_in_merged_with_env(executable, [], dir, environment)
 				assert run.exit_code == 0, '${label}: ${run.output}'
 			} else {
@@ -860,7 +871,6 @@ fn main() {
 					'run', source], dir, environment)
 				assert run.exit_code == 0, '${label}: ${run.output}'
 				csrc = os.read_file(c_file)!
-				checked_c = csrc
 			}
 			// The known scalar payload must bypass unrelated array variants entirely.
 			assert csrc.contains('scalar(void) {')
