@@ -14965,6 +14965,9 @@ fn (mut tc TypeChecker) check_block(id flat.NodeId, node flat.Node) {
 	tc.push_scope()
 	is_unsafe := node.value == 'unsafe'
 	if is_unsafe {
+		if tc.ravenscar_modules[tc.cur_module] {
+			tc.record_error_at(.compile_error, 'ravenscar prohibits unsafe blocks', id, node.pos)
+		}
 		tc.unsafe_depth++
 	}
 	$if ownership ? {

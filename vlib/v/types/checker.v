@@ -4200,7 +4200,7 @@ fn (mut tc TypeChecker) collect_module_attributes(node flat.Node, file string) {
 				tc.generated_files[file] = true
 			}
 			'profile' {
-				tc.ravenscar_modules[tc.a.nodes[node.value.all_after(':').int()].value] = true
+				tc.register_ravenscar_module(tc.a.nodes[node.value.all_after(':').int()].value, file)
 			}
 			'has_globals' {
 				tc.has_globals_files[file] = true
