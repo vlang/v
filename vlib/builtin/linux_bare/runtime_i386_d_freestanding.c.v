@@ -66,11 +66,12 @@ $if linux && i386 && freestanding && !v_bare_no_startup ? {
 	}
 
 	// native_calls_d_freestanding.c.v is amd64/arm64-only; the signal layer
-	// needs only its kernel-error normalizer.
+	// needs only its kernel-error normalizer. On i386 the C errno is
+	// bf_last_errno_cell (see pthread_i386_abi.c), so errors also land there.
 	fn bare_native_result(result u64) i64 {
 		value := i64(result)
 		if value < 0 && value >= -4095 {
-			bf_native_errno_cell = i32(-value)
+			bare_signal_errno_set(i32(-value))
 			return -1
 		}
 		return value

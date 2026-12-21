@@ -122,13 +122,13 @@ int sem_destroy(sem_t *sem) {
     return 0;
 }
 
-// The runtime and the C ABI share one errno cell in a standalone build.
-// The C ABI uses the native errno cell, as on the other freestanding targets;
-// bf_* wrappers keep their own normalized cell.
-extern int bf_native_errno_cell;
+// The runtime and the C ABI share one errno cell in a standalone build. The
+// bf_* wrappers report errors there; the signal layer mirrors its errors into
+// it as well (bare_signal_errno_set).
+extern int bf_last_errno_cell;
 
 int *__errno_location(void) {
-    return &bf_native_errno_cell;
+    return &bf_last_errno_cell;
 }
 
 char *strerror(int code) {

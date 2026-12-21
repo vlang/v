@@ -14,6 +14,15 @@ $if linux && (amd64 || arm64 || i386) && !v_bare_no_startup ? {
 		return i32(bare_native_result(sys_call2(u64(C.SYS_sigaltstack), u64(input), u64(output))))
 	}
 
+	// bare_signal_errno_set reports a signal-layer error through the native
+	// errno cell, and on i386 also through the C errno cell.
+	fn bare_signal_errno_set(code i32) {
+		bf_native_errno_cell = code
+		$if i386 {
+			bf_last_errno_cell = code
+		}
+	}
+
 	fn bare_reserved_signal(number i32) bool {
 		return number == 32 || number == 33
 	}
@@ -70,7 +79,7 @@ $if linux && (amd64 || arm64 || i386) && !v_bare_no_startup ? {
 	@[export: 'v_native_sigaction'; markused]
 	fn bare_native_sigaction(number i32, input uint, output uint) i32 {
 		if number < 1 || number > 64 || bare_reserved_signal(number) {
-			bf_native_errno_cell = i32(C.EINVAL)
+			bare_signal_errno_set(i32(C.EINVAL))
 			return -1
 		}
 		$if i386 {
@@ -108,6 +117,14 @@ $if linux && (amd64 || arm64 || i386) && !v_bare_no_startup ? {
 		mut previous := BareNativeSignalAction{}
 		if input != 0 {
 			C.v_signal_action_get(input, uint(&action))
+			$if amd64 {
+				// x86_64 has no kernel sigreturn stub: a handler returns only
+				// through an SA_RESTORER trampoline.
+				if action.flags & 0x04000000 == 0 || action.restorer == 0 {
+					action.flags |= 0x04000000
+					action.restorer = C.v_signal_restorer()
+				}
+			}
 		}
 		result := bare_native_result(sys_call4(u64(C.SYS_rt_sigaction), u64(number), if input != 0 {
 			u64(&action)
@@ -120,7 +137,7 @@ $if linux && (amd64 || arm64 || i386) && !v_bare_no_startup ? {
 	@[export: 'v_native_signal'; markused]
 	fn bare_native_signal(number i32, handler uint) uint {
 		if number < 1 || number > 64 || bare_reserved_signal(number) || number == i32(C.SIGKILL) || number == i32(C.SIGSTOP) || handler == ~uint(0) {
-			bf_native_errno_cell = i32(C.EINVAL)
+			bare_signal_errno_set(i32(C.EINVAL))
 			return ~uint(0)
 		}
 		$if i386 {
@@ -149,7 +166,7 @@ $if linux && (amd64 || arm64 || i386) && !v_bare_no_startup ? {
 	@[export: 'v_native_sigpending'; markused]
 	fn bare_native_sigpending(output uint) i32 {
 		if output == 0 {
-			bf_native_errno_cell = i32(C.EFAULT)
+			bare_signal_errno_set(i32(C.EFAULT))
 			return -1
 		}
 		mut mask := u64(0)
@@ -175,11 +192,14 @@ $if linux && (amd64 || arm64 || i386) && !v_bare_no_startup ? {
 	@[export: 'v_native_sigwait'; markused]
 	fn bare_native_sigwait(set uint, output uint) i32 {
 		saved := bf_native_errno_cell
+		saved_c := bf_last_errno_cell
 		if output == 0 { return i32(C.EINVAL) }
 		for {
 			result := bare_native_sigtimedwait(set, 0, 0)
 			failure := bf_native_errno_cell
 			bf_native_errno_cell = saved
+			// On i386 the C errno is the BF cell, which the failure also set.
+			bf_last_errno_cell = saved_c
 			if result >= 0 {
 				unsafe { *(&i32(output)) = result }
 				return 0
