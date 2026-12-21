@@ -24064,6 +24064,7 @@ fn (mut t Transformer) materialize_value_branch_operand_for_type(id NodeId, targ
 fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 	if !isnil(t.tc) && t.tc.autofree_mode {
 		if value := t.lower_autofree_projection_comparison(id, node) { return value }
+		if value := t.lower_autofree_struct_operator(id, node) { return value }
 	}
 	if node.children_count < 2 { return id }
 	if node.op == .arrow {
