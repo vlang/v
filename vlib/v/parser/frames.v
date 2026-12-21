@@ -130,7 +130,8 @@ fn (mut p Parser) lower_frame_checks(contracts []flat.NodeId) []flat.NodeId {
 	}
 	if checks.len > 0 {
 		pos := p.a.node(checks[0]).pos
-		block := p.add_node(flat.Node{ kind: .block, children_start: p.add_children(checks), children_count: flat.child_count(checks.len), pos: pos })
+		marker := if p.prefs.preserve_fn_contracts { flat.fn_contract_runtime_marker } else { '' }
+		block := p.add_node(flat.Node{ kind: .block, value: marker, children_start: p.add_children(checks), children_count: flat.child_count(checks.len), pos: pos })
 		snapshots << p.add_node(flat.Node{ kind: .defer_stmt, children_start: p.add_child(block), children_count: 1, pos: pos })
 	}
 	return snapshots

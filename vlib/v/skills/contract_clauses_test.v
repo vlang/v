@@ -119,3 +119,45 @@ fn main() {
 		assert invalid_proof.output.contains('precondition of'), invalid_proof.output
 	}
 }
+
+fn test_mutable_call_preserves_unwritten_fields_and_applies_postconditions() ! {
+	solver := os.find_abs_path_of_executable('z3') or { return }
+	dir := os.join_path(os.vtmp_dir(), 'frame_effects_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	source := 'struct Count {
+mut:
+ n int
+ cap int
+}
+fn (mut c Count) step()
+ requires c.n < 10
+ modifies c.n
+ ensures c.n == old(c.n) + 1
+{
+ c.n++
+}
+fn main(){
+ mut c := Count{n: 3, cap: 9}
+ c.step()
+ c.step()
+ assert c.n == 5
+ assert c.cap == 9
+}'
+	free := source.replace('fn (mut c Count) step()', 'fn step(mut c Count)').replace('c.step()', 'step(mut c)')
+	partial := source.replace('ensures c.n == old(c.n) + 1', '').replace('requires c.n < 10', '').replace('c.n++', 'c.n = 5')
+	mut commands := [][]string{}
+	for i, example in [source, free, source.replace('c.n == 5', 'c.n == 4'),
+		partial.replace('c.n == 5', 'c.n == 3'), partial.replace('assert c.n == 5', ''),
+		source.replace('c.n++', 'c.n = 0')] {
+		path := os.join_path(dir, 'case_${i}.v')
+		os.write_file(path, example)!
+		commands << ['-no-prod-options', 'verify', '--solver', solver, path]
+	}
+	for i, result in run_contract_examples(commands) {
+		assert result.exit_code == int(i in [2, 3, 5]), 'case ${i}: ${result.output}'
+		if i in [0, 1, 4] {
+			assert result.output.contains('proved assertion: assert c.cap == 9'), result.output
+		}
+	}
+}

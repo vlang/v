@@ -199,4 +199,6 @@ For a simple mutable method, `modifies self.len` allows a direct write to
 Local reassignments need no frame entry. Indexed writes and appends to other mutable
 parameters are rejected.
 A void method can follow the frame with `ensures self.len >= old(self.len)` to check
-the final scalar field against its entry value.
+the final scalar field against its entry value. Direct callers can use that bound
+after the call. Without an `ensures` clause the written field has an unknown value.
+Integer and Boolean fields outside the frame keep their values.

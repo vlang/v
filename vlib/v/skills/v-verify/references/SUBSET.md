@@ -95,7 +95,8 @@ opaque struct are fresh values; reads of one path agree until the next call or
 write. `size` and `empty` below are checked, and `top` proves its index is in
 bounds. `has` and `all` of `@[flag]` enums are exact. A `mut` struct or scalar
 array parameter is a mutable local of the function's own proof; a caller's
-variable gets a fresh value after the call. Rune literals compare and match as
+variable gets a fresh value by default. A write frame can preserve integer
+and Boolean fields outside the declared write set. Rune literals compare and match as
 character constants. Here all three functions are checked; `fill` proves its
 writes are in bounds because the loop cannot change `buf.len`.
 
