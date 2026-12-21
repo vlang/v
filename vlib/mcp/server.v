@@ -260,22 +260,37 @@ pub fn (ctx Context) is_cancelled() bool {
 	if isnil(ctx.server) {
 		return false
 	}
-	return ctx.server.is_request_cancelled(ctx.session_id, ctx.request_id)
+	return ctx.server.is_context_cancelled(ctx)
 }
 
 // notify_progress sends `notifications/progress` for this request when the
 // client included a `_meta.progressToken`. `total` and `message` are optional
-// (pass 0 / '' to omit).
+// (pass 0 / '' to omit). Nothing is sent once the request is cancelled.
 pub fn (ctx Context) notify_progress(progress f64, total f64, message string) {
-	if isnil(ctx.server) || ctx.progress_token.trim_space() == '' {
+	if isnil(ctx.server) || ctx.progress_token.trim_space() == '' || ctx.is_cancelled() {
 		return
 	}
-	ctx.server.notify_progress_for(ctx.session_id, ctx.progress_token, progress, total, message)
+	ctx.server.notify_progress_for(ctx.session_id, ctx.request_id, ctx.progress_token, progress,
+		total, message)
+}
+
+// log sends `notifications/message` for this request only. A 2026-07-28 request
+// gets it when its `_meta` set `io.modelcontextprotocol/logLevel` and `level`
+// reaches that level; a 2025-11-25 session when `level` reaches the one its
+// `logging/setLevel` chose, if any. Nothing is sent unless
+// `ServerConfig.enable_logging` is set, nor once the request is cancelled.
+// `data_json` MUST be a JSON value; `logger` is optional.
+pub fn (ctx Context) log(level LogLevel, logger string, data_json string) {
+	if isnil(ctx.server) || !ctx.server.enable_logging || ctx.is_cancelled() {
+		return
+	}
+	ctx.server.queue_log(ctx.session_id, ctx.request_id, level, logger, data_json)
 }
 
 // list_roots asks the client of this context's session for its roots, as
 // `Server.list_roots` does. It blocks until the answer comes, so on stdio call
-// it from another thread, e.g. `spawn` it from a `NotificationHandler`.
+// it from another thread, e.g. `spawn` it from a `NotificationHandler`. On a
+// 2026-07-28 request it fails at once: use `require_roots` instead.
 pub fn (ctx Context) list_roots(timeout time.Duration) !ListRootsResult {
 	if isnil(ctx.server) {
 		return error('mcp.Context.list_roots: no server')
@@ -671,6 +686,11 @@ mut:
 	// through it at once (`flush_stdio`). Kept in the shared state so that
 	// every copy of the Server sees it.
 	stdio_output &StdioOutput = unsafe { nil }
+	// stdio_requests maps the raw JSON id of every client request the running
+	// stdio transport has read and not answered yet to whether the client
+	// cancelled it. It is keyed by the connection, not by a session, because a
+	// 2026-07-28 request runs on a session of its own.
+	stdio_requests map[string]bool
 }
 
 fn pending_signal_key(session_id string, request_id string) string {
@@ -1008,35 +1028,20 @@ pub fn (mut s Server) notify_prompts_list_changed() {
 	s.broadcast_notification('notifications/prompts/list_changed', empty_object.str())
 }
 
-// notify_log emits a `notifications/message` payload at `level` filtered per
-// session by the most recent `logging/setLevel` call, or - for the 2026-07-28
-// stateless sessions - by the `logLevel` the request asked for in its `_meta`.
-// A stateless request that did not ask for logs gets none. `data_json` MUST be
-// a valid JSON value (object preferred per spec). `logger` is optional.
+// notify_log broadcasts a `notifications/message` payload at `level` to every
+// 2025-11-25 session, filtered per session by its latest `logging/setLevel`.
+// 2026-07-28 logs are request-scoped, so they never get it: a handler logs for
+// its own request with `Context.log`. `data_json` MUST be a valid JSON value
+// (object preferred per spec). `logger` is optional.
 pub fn (mut s Server) notify_log(level LogLevel, logger string, data_json string) {
 	if !s.enable_logging {
 		return
 	}
-	mut fields := ['"level":${json.encode(level.str())}']
-	if logger != '' {
-		fields << '"logger":${json.encode(logger)}'
-	}
-	payload := if data_json.trim_space() == '' { 'null' } else { data_json.trim_space() }
-	fields << '"data":${payload}'
-	params := '{${fields.join(',')}}'
-	message := build_notification_message('notifications/message', params)
+	message := encode_log_message(level, logger, data_json)
 	lock s.state {
 		for id in s.state.sessions.keys() {
 			mut session := s.state.sessions[id]
-			if !session.initialized {
-				continue
-			}
-			if session.ephemeral && !session.log_level_set {
-				// 2026-07-28 delivers logs only to the requests that asked for
-				// them, and there is no default level to fall back on.
-				continue
-			}
-			if session.log_level_set && int(level) < int(session.log_level) {
+			if session.ephemeral || !session.accepts_log(level) {
 				continue
 			}
 			session.notification_queue << message
@@ -1046,13 +1051,63 @@ pub fn (mut s Server) notify_log(level LogLevel, logger string, data_json string
 	s.flush_stdio()
 }
 
+// queue_log queues a `notifications/message` of request `request_id` on one
+// session when that session accepts `level`. On the running stdio transport it
+// is written at once instead, unless the client cancelled the request.
+fn (s &Server) queue_log(session_id string, request_id string, level LogLevel, logger string, data_json string) {
+	mut output := s.lock_stdio_output()
+	defer {
+		if !isnil(output) {
+			output.mutex.unlock()
+		}
+	}
+	mut messages := []string{}
+	lock s.state {
+		mut session := s.state.sessions[session_id] or { return }
+		if !session.accepts_log(level) {
+			return
+		}
+		message := encode_log_message(level, logger, data_json)
+		if session.transport == .stdio && !isnil(output) {
+			messages = take_stdio_request_messages(mut s.state, session_id, request_id,
+				message)
+		} else {
+			session.notification_queue << message
+			s.state.sessions[session_id] = session
+		}
+	}
+	write_locked(mut output, messages)
+}
+
+// accepts_log reports whether a log at `level` may go to this session. A
+// 2026-07-28 request that set no `logLevel` gets none: there is no default.
+fn (session Session) accepts_log(level LogLevel) bool {
+	if !session.initialized || (session.ephemeral && !session.log_level_set) {
+		return false
+	}
+	return !session.log_level_set || int(level) >= int(session.log_level)
+}
+
+fn encode_log_message(level LogLevel, logger string, data_json string) string {
+	mut fields := ['"level":${json.encode(level.str())}']
+	if logger != '' {
+		fields << '"logger":${json.encode(logger)}'
+	}
+	payload := if data_json.trim_space() == '' { 'null' } else { data_json.trim_space() }
+	fields << '"data":${payload}'
+	return build_notification_message('notifications/message', '{${fields.join(',')}}')
+}
+
 // list_roots issues `roots/list` to the session and waits for the response.
+// It fails at once on the per-request session of a 2026-07-28 request, which
+// asks with `Context.require_roots` instead.
 pub fn (mut s Server) list_roots(session_id string, timeout time.Duration) !ListRootsResult {
 	response := s.send_server_request(session_id, 'roots/list', empty_object.str(), timeout)!
 	return response.decode_result[ListRootsResult]()
 }
 
-// sample issues `sampling/createMessage` and waits for the LLM result.
+// sample issues `sampling/createMessage` and waits for the LLM result. It fails
+// at once on a 2026-07-28 request, which uses `Context.require_sampling`.
 pub fn (mut s Server) sample(session_id string, params CreateMessageParams, timeout time.Duration) !CreateMessageResult {
 	encoded := json.encode(params)
 	response := s.send_server_request(session_id, 'sampling/createMessage', encoded, timeout)!
@@ -1060,6 +1115,7 @@ pub fn (mut s Server) sample(session_id string, params CreateMessageParams, time
 }
 
 // elicit issues `elicitation/create` and waits for the user-supplied content.
+// It fails at once on a 2026-07-28 request, which uses `Context.require_elicit`.
 pub fn (mut s Server) elicit(session_id string, params ElicitParams, timeout time.Duration) !ElicitResult {
 	encoded := encode_elicit_params(params)
 	response := s.send_server_request(session_id, 'elicitation/create', encoded, timeout)!
@@ -1098,9 +1154,7 @@ fn encode_elicit_schema(schema ElicitSchema) string {
 }
 
 fn (mut s Server) send_server_request(session_id string, method string, params_json string, timeout time.Duration) !Response {
-	request_id_quoted := s.allocate_server_request_id(session_id) or {
-		return error('mcp.Server.send_server_request: unknown session `${session_id}`')
-	}
+	request_id_quoted := s.allocate_server_request_id(session_id, method)!
 	encoded := Request{
 		id:     request_id_quoted
 		method: method
@@ -1117,20 +1171,31 @@ fn (mut s Server) send_server_request(session_id string, method string, params_j
 	return s.wait_for_response(session_id, request_id_quoted, timeout)
 }
 
-fn (mut s Server) allocate_server_request_id(session_id string) ?string {
+// allocate_server_request_id reserves the id of a server-initiated request.
+// The per-request session of a 2026-07-28 request has no channel to the client
+// for it, so that fails at once instead of waiting for the timeout.
+fn (mut s Server) allocate_server_request_id(session_id string, method string) !string {
 	mut request_id := ''
+	mut sessionless_version := ''
 	lock s.state {
 		if session_id in s.state.sessions {
 			mut session := s.state.sessions[session_id]
-			request_id = '"server-${session.next_request_seq}"'
-			session.next_request_seq++
-			s.state.sessions[session_id] = session
-			s.state.response_signals[pending_signal_key(session_id, request_id)] =
-				sync.new_semaphore()
+			if session.ephemeral {
+				sessionless_version = session.protocol_version
+			} else {
+				request_id = '"server-${session.next_request_seq}"'
+				session.next_request_seq++
+				s.state.sessions[session_id] = session
+				s.state.response_signals[pending_signal_key(session_id, request_id)] =
+					sync.new_semaphore()
+			}
 		}
 	}
+	if sessionless_version != '' {
+		return error('mcp.Server.send_server_request: a sessionless ${sessionless_version} request cannot send `${method}`; return `Context.require_roots`, `require_elicit` or `require_sampling` instead')
+	}
 	if request_id == '' {
-		return none
+		return error('mcp.Server.send_server_request: unknown session `${session_id}`')
 	}
 	return request_id
 }
@@ -1712,7 +1777,7 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 	// their own, so that this loop goes on reading while a handler runs: a handler
 	// that asks the client (list_roots, sampling, elicitation) waits for an answer
 	// only this loop can read, and it delivers it.
-	work := chan string{cap: 64}
+	work := chan StdioWork{cap: 64}
 	handler := spawn s.handle_stdio_messages(work, mut output, session_id, transport)
 	mut framer := new_stdio_framer(s.max_stdio_frame_bytes)
 	mut chunk := []u8{len: 4096}
@@ -1729,9 +1794,7 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 			continue
 		}
 		if message != '' {
-			if !s.deliver_stdio_response(message, session_id) {
-				work <- message
-			}
+			s.route_stdio_message(message, session_id, work)
 			continue
 		}
 		bytes_read := reader.read(mut chunk) or {
@@ -1758,38 +1821,48 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 // flush_stdio_framer hands the frame the stream ended without a delimiter for
 // to the handler, so a client that writes its last message and closes the pipe
 // still gets an answer. It must run before the work channel is closed.
-fn (mut s Server) flush_stdio_framer(mut framer StdioFramer, work chan string, session_id string) {
+fn (mut s Server) flush_stdio_framer(mut framer StdioFramer, work chan StdioWork, session_id string) {
 	final := framer.flush()
 	if final == '' {
 		return
 	}
-	if !s.deliver_stdio_response(final, session_id) {
-		work <- final
-	}
+	s.route_stdio_message(final, session_id, work)
+}
+
+// StdioWork is a client message for the stdio handler thread, with the raw
+// JSON id it was recorded under when it is a request.
+struct StdioWork {
+	raw        string
+	request_id string
 }
 
 // handle_stdio_messages handles the client's messages that serve_stdio_transport
 // reads, in the order it reads them, and writes the answers, until `work` is closed.
 // A failed write ends the transport: the rest are read and dropped, and the error is
 // returned.
-fn (mut s Server) handle_stdio_messages(work chan string, mut output StdioOutput, session_id string, transport SessionTransport) ! {
+// A request the client cancelled is answered with nothing, and skipped when it
+// was cancelled before it started.
+fn (mut s Server) handle_stdio_messages(work chan StdioWork, mut output StdioOutput, session_id string, transport SessionTransport) ! {
 	for {
-		message := <-work or { return }
-		dispatch_result := s.dispatch_message(message, session_id, transport) or {
-			error_response := Response{
-				error: normalize_response_error(err)
-			}.encode()
-			output.write(mut s, session_id, error_response) or {
-				drain_stdio_messages(work)
-				return err
-			}
+		item := <-work or { return }
+		if item.request_id != '' && s.is_stdio_request_cancelled(item.request_id) {
+			s.finish_stdio_request(item.request_id)
 			continue
 		}
-		output.write(mut s, session_id, if dispatch_result.has_response {
-			dispatch_result.response
+		mut messages := []string{}
+		if dispatch_result := s.dispatch_message(item.raw, session_id, transport) {
+			// What a 2026-07-28 request queued on its own session and was not
+			// written yet goes out before its response.
+			for event in dispatch_result.events {
+				messages << event.body
+			}
+			messages << if dispatch_result.has_response { dispatch_result.response } else { '' }
 		} else {
-			''
-		}) or {
+			messages << Response{
+				error: normalize_response_error(err)
+			}.encode()
+		}
+		output.write_answer(mut s, session_id, item.request_id, messages) or {
 			drain_stdio_messages(work)
 			return err
 		}
@@ -1798,34 +1871,126 @@ fn (mut s Server) handle_stdio_messages(work chan string, mut output StdioOutput
 
 // drain_stdio_messages reads `work` until it is closed, so that the read loop that
 // fills it never waits on a handler that has stopped.
-fn drain_stdio_messages(work chan string) {
+fn drain_stdio_messages(work chan StdioWork) {
 	for {
 		_ := <-work or { return }
 	}
 }
 
-// deliver_stdio_response delivers `raw` to the server request it answers, when it is
-// the client's answer to one, and reports whether it was. The read loop delivers it
-// itself, at once, as a handler may be waiting for it (handle_stdio_messages).
-fn (mut s Server) deliver_stdio_response(raw string, session_id string) bool {
+// route_stdio_message does in the read loop what must not wait behind a running
+// handler (handle_stdio_messages), and hands the rest of `raw` to `work`. The
+// client's answer to a server request is delivered at once, as a handler may be
+// waiting for it. A `notifications/cancelled` cancels its request at once, and
+// still goes on to the notification handler. A request is recorded as in
+// flight, so that it can be cancelled.
+fn (mut s Server) route_stdio_message(raw string, session_id string, work chan StdioWork) {
 	trimmed := raw.trim_space()
 	if trimmed.len == 0 || trimmed[0] != `{` {
-		return false
+		work <- StdioWork{
+			raw: raw
+		}
+		return
 	}
-	envelope := decode_envelope(trimmed) or { return false }
-	if envelope.method.len != 0 || is_notification_id(envelope.id) {
-		return false
+	envelope := decode_envelope(trimmed) or {
+		work <- StdioWork{
+			raw: raw
+		}
+		return
 	}
 	if _ := check_envelope(envelope) {
 		// dispatch_message reports the malformed message.
+		work <- StdioWork{
+			raw: raw
+		}
+		return
+	}
+	if envelope.method.len == 0 {
+		if is_notification_id(envelope.id) {
+			work <- StdioWork{
+				raw: raw
+			}
+			return
+		}
+		s.deliver_response(session_id, Response{
+			id:     envelope.id
+			result: envelope.result
+			error:  envelope.error
+		})
+		return
+	}
+	if is_notification_id(envelope.id) {
+		if envelope.method == 'notifications/cancelled' {
+			if params := decode_value[CancelledParams](envelope.params) {
+				s.cancel_stdio_request(params.request_id)
+			}
+		}
+		work <- StdioWork{
+			raw: raw
+		}
+		return
+	}
+	request_id := envelope.id.trim_space()
+	lock s.state {
+		s.state.stdio_requests[request_id] = false
+	}
+	work <- StdioWork{
+		raw:        raw
+		request_id: request_id
+	}
+}
+
+// cancel_stdio_request applies a `notifications/cancelled` the running stdio
+// transport received: the request it names, if still in flight, is marked
+// cancelled, and a live listen subscription it names ends, so that nothing more
+// is sent for either. It holds the output lock, as every writer of a request's
+// messages does from its cancel check to its write, so none goes out once it
+// returns; a listen request cancelled before it registered never registers.
+fn (mut s Server) cancel_stdio_request(request_id string) {
+	id := request_id.trim_space()
+	mut output := s.lock_stdio_output()
+	if isnil(output) {
+		return
+	}
+	defer {
+		output.mutex.unlock()
+	}
+	lock s.state {
+		if id in s.state.stdio_requests {
+			s.state.stdio_requests[id] = true
+		}
+		s.state.listen_subscriptions.delete(id)
+	}
+}
+
+// is_stdio_running reports whether a stdio transport runs.
+fn (s &Server) is_stdio_running() bool {
+	rlock s.state {
+		return !isnil(s.state.stdio_output)
+	}
+	return false
+}
+
+// is_stdio_request_cancelled reports whether the client cancelled an in-flight
+// stdio request.
+fn (s &Server) is_stdio_request_cancelled(request_id string) bool {
+	rlock s.state {
+		return s.state.stdio_requests[request_id] or { false }
+	}
+	return false
+}
+
+// finish_stdio_request forgets an in-flight stdio request and reports whether
+// the client cancelled it.
+fn (mut s Server) finish_stdio_request(request_id string) bool {
+	if request_id == '' {
 		return false
 	}
-	s.deliver_response(session_id, Response{
-		id:     envelope.id
-		result: envelope.result
-		error:  envelope.error
-	})
-	return true
+	mut cancelled := false
+	lock s.state {
+		cancelled = s.state.stdio_requests[request_id] or { false }
+		s.state.stdio_requests.delete(request_id)
+	}
+	return cancelled
 }
 
 // finish_stdio_stream closes the transport and terminates any listen stream
@@ -1867,9 +2032,79 @@ fn (mut o StdioOutput) write(mut s Server, session_id string, message string) ! 
 	}
 }
 
+// write_answer writes each of `messages` that is not empty, each followed by
+// what is queued for the session, unless the client cancelled stdio request
+// `request_id`, which it forgets. The cancel check and the writes happen under
+// the output lock, which cancel_stdio_request holds to apply a cancel, so that
+// no answer goes out once the read loop has applied one.
+fn (mut o StdioOutput) write_answer(mut s Server, session_id string, request_id string, messages []string) ! {
+	o.mutex.lock()
+	defer {
+		o.mutex.unlock()
+	}
+	if s.finish_stdio_request(request_id) {
+		return
+	}
+	for message in messages {
+		if message != '' {
+			o.writer.write(encode_stdio_message(message).bytes())!
+		}
+		for queued in s.drain_session_notifications(session_id) {
+			o.writer.write(encode_stdio_message(queued).bytes())!
+		}
+	}
+}
+
+// write_locked writes `messages` on `output`, if any; the caller holds its
+// lock (lock_stdio_output). A write error is left to the read loop, whose next
+// write meets it too.
+fn write_locked(mut output StdioOutput, messages []string) {
+	if isnil(output) {
+		return
+	}
+	for message in messages {
+		output.writer.write(encode_stdio_message(message).bytes()) or { return }
+	}
+}
+
+// lock_stdio_output locks the output of the running stdio transport and
+// returns it, or returns nil when none runs. cancel_stdio_request holds it to
+// apply a cancel, so a writer that holds it from its cancel check to its write
+// sends nothing once the read loop has applied the cancel.
+fn (s &Server) lock_stdio_output() &StdioOutput {
+	mut output := unsafe { &StdioOutput(nil) }
+	rlock s.state {
+		output = s.state.stdio_output
+	}
+	if !isnil(output) {
+		output.mutex.lock()
+	}
+	return output
+}
+
+// take_stdio_request_messages empties the queue of `session_id` and returns
+// it followed by `message`, unless the client cancelled stdio request
+// `request_id`. The caller holds the state lock.
+fn take_stdio_request_messages(mut state ServerState, session_id string, request_id string, message string) []string {
+	mut messages := []string{}
+	if session_id in state.sessions {
+		mut session := state.sessions[session_id]
+		if session.notification_queue.len > 0 {
+			messages = session.notification_queue
+			session.notification_queue = []string{}
+			state.sessions[session_id] = session
+		}
+	}
+	if !(state.stdio_requests[request_id] or { false }) {
+		messages << message
+	}
+	return messages
+}
+
 fn (mut s Server) set_stdio_output(output &StdioOutput) {
 	lock s.state {
 		s.state.stdio_output = output
+		s.state.stdio_requests.clear()
 	}
 }
 
@@ -1880,6 +2115,13 @@ fn (mut s Server) set_stdio_output(output &StdioOutput) {
 // answer the client had not been asked for. A write error is left to the read
 // loop, whose next write meets it too.
 fn (s &Server) flush_stdio() {
+	s.flush_stdio_session(stdio_session_id)
+}
+
+// flush_stdio_session writes what is queued for a stdio session, which is the
+// per-request session of a 2026-07-28 stdio request too, so that its progress
+// and log notifications go out while the handler runs.
+fn (s &Server) flush_stdio_session(session_id string) {
 	mut output := unsafe { &StdioOutput(nil) }
 	rlock s.state {
 		output = s.state.stdio_output
@@ -1888,7 +2130,7 @@ fn (s &Server) flush_stdio() {
 		return
 	}
 	mut server := unsafe { s }
-	output.write(mut server, stdio_session_id, '') or {}
+	output.write(mut server, session_id, '') or {}
 }
 
 fn (mut s Server) dispatch_message(raw string, session_id string, transport SessionTransport) !DispatchResult {
@@ -2731,7 +2973,12 @@ fn (mut s Server) handle_notification(notification Notification, scope RequestSc
 		}
 		'notifications/cancelled' {
 			if params := notification.decode_params[CancelledParams]() {
-				s.mark_cancelled(scope.session_id, params.request_id)
+				// The stdio read loop already applied it to the connection when
+				// it read it. Applying it again here, behind the read loop, could
+				// cancel a later request that reuses the id.
+				if scope.transport != .stdio || !s.is_stdio_running() {
+					s.mark_cancelled(scope.session_id, params.request_id)
+				}
 			}
 		}
 		else {}
@@ -2783,6 +3030,22 @@ fn (mut s Server) mark_cancelled(session_id string, request_id string) {
 	}
 }
 
+// is_context_cancelled reports whether the request of `ctx` was cancelled: on
+// the running stdio transport by its connection, else by its session.
+fn (s &Server) is_context_cancelled(ctx Context) bool {
+	rlock s.state {
+		if ctx.transport == .stdio && !isnil(s.state.stdio_output) {
+			if cancelled := s.state.stdio_requests[ctx.request_id] {
+				return cancelled
+			}
+		}
+		if session := s.state.sessions[ctx.session_id] {
+			return ctx.request_id in session.cancelled_requests
+		}
+	}
+	return false
+}
+
 fn (s &Server) is_request_cancelled(session_id string, request_id string) bool {
 	mut cancelled := false
 	rlock s.state {
@@ -2803,7 +3066,10 @@ fn (mut s Server) clear_cancelled(session_id string, request_id string) {
 	}
 }
 
-fn (s &Server) notify_progress_for(session_id string, progress_token string, progress f64, total f64, message string) {
+// notify_progress_for queues a `notifications/progress` of request `request_id`
+// on its session. On the running stdio transport it is written at once
+// instead, unless the client cancelled the request.
+fn (s &Server) notify_progress_for(session_id string, request_id string, progress_token string, progress f64, total f64, message string) {
 	mut fields := [
 		'"progressToken":${progress_token}',
 		'"progress":${format_number(progress)}',
@@ -2816,11 +3082,15 @@ fn (s &Server) notify_progress_for(session_id string, progress_token string, pro
 	}
 	params := '{${fields.join(',')}}'
 	notification := build_notification_message('notifications/progress', params)
-	lock s.state {
-		if session_id !in s.state.sessions {
-			return
+	mut output := s.lock_stdio_output()
+	defer {
+		if !isnil(output) {
+			output.mutex.unlock()
 		}
-		mut session := s.state.sessions[session_id]
+	}
+	mut messages := []string{}
+	lock s.state {
+		mut session := s.state.sessions[session_id] or { return }
 		// MCP 2025-11-25 mandates `progress` strictly increases per token.
 		if last := session.progress_seen[progress_token] {
 			if progress <= last {
@@ -2828,10 +3098,16 @@ fn (s &Server) notify_progress_for(session_id string, progress_token string, pro
 			}
 		}
 		session.progress_seen[progress_token] = progress
-		session.notification_queue << notification
-		s.state.sessions[session_id] = session
+		if session.transport == .stdio && !isnil(output) {
+			s.state.sessions[session_id] = session
+			messages = take_stdio_request_messages(mut s.state, session_id, request_id,
+				notification)
+		} else {
+			session.notification_queue << notification
+			s.state.sessions[session_id] = session
+		}
 	}
-	s.flush_stdio()
+	write_locked(mut output, messages)
 }
 
 fn format_number(value f64) string {
@@ -3271,8 +3547,7 @@ fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !
 		}
 	}
 	s.ensure_session(stdio_session_id, .stdio)
-	s.register_listen_subscription(req.id, filter, honored)
-	s.queue_stdio_notification(encode_listen_acknowledged(honored, req.id))
+	s.open_listen_subscription(req.id, filter, honored)
 	return HandledRequest{
 		no_response: true
 	}
@@ -3292,29 +3567,37 @@ fn (s &Server) honored_subscription_filter(filter SubscriptionFilter) Subscripti
 	}
 }
 
-// register_listen_subscription records a live stdio listen registration.
-fn (mut s Server) register_listen_subscription(id string, filter SubscriptionFilter, honored SubscriptionFilter) {
+// open_listen_subscription records a live stdio listen registration and
+// acknowledges it. On the running stdio transport the acknowledgement is
+// written at once, and a listen request the client already cancelled neither
+// registers nor is acknowledged.
+fn (mut s Server) open_listen_subscription(id string, filter SubscriptionFilter, honored SubscriptionFilter) {
+	ack := encode_listen_acknowledged(honored, id)
+	mut output := s.lock_stdio_output()
+	defer {
+		if !isnil(output) {
+			output.mutex.unlock()
+		}
+	}
+	mut messages := []string{}
 	lock s.state {
+		if s.state.stdio_requests[id] or { false } {
+			return
+		}
 		s.state.listen_subscriptions[id] = ListenSubscription{
 			id:      id
 			filter:  filter
 			honored: honored
 		}
-	}
-}
-
-// queue_stdio_notification appends a notification to the shared stdio outbox,
-// which `serve_stdio_transport` drains after every dispatch.
-fn (mut s Server) queue_stdio_notification(message string) {
-	lock s.state {
-		if stdio_session_id !in s.state.sessions {
-			return
+		if isnil(output) {
+			mut session := s.state.sessions[stdio_session_id] or { return }
+			session.notification_queue << ack
+			s.state.sessions[stdio_session_id] = session
+		} else {
+			messages = take_stdio_request_messages(mut s.state, stdio_session_id, id, ack)
 		}
-		mut session := s.state.sessions[stdio_session_id]
-		session.notification_queue << message
-		s.state.sessions[stdio_session_id] = session
 	}
-	s.flush_stdio()
+	write_locked(mut output, messages)
 }
 
 // fan_out_listen_notification pushes a notification to every live listen
@@ -3322,11 +3605,22 @@ fn (mut s Server) queue_stdio_notification(message string) {
 // reaches subscriptions that opted in, and never carries a request-scoped
 // notification (progress, log message) which belongs to a single request.
 fn (mut s Server) fan_out_listen_notification(method string, params_json string, uri string) {
-	lock s.state {
-		if s.state.listen_subscriptions.len == 0 || stdio_session_id !in s.state.sessions {
+	rlock s.state {
+		if s.state.listen_subscriptions.len == 0 {
 			return
 		}
-		mut messages := []string{}
+	}
+	// On the running transport the tagged messages are written at once, under
+	// the output lock, so a subscription cancelled before gets none.
+	mut output := s.lock_stdio_output()
+	defer {
+		if !isnil(output) {
+			output.mutex.unlock()
+		}
+	}
+	mut messages := []string{}
+	lock s.state {
+		mut session := s.state.sessions[stdio_session_id] or { return }
 		for _, subscription in s.state.listen_subscriptions {
 			if !subscription.honored.wants(method, uri) {
 				continue
@@ -3337,10 +3631,14 @@ fn (mut s Server) fan_out_listen_notification(method string, params_json string,
 		if messages.len == 0 {
 			return
 		}
-		mut session := s.state.sessions[stdio_session_id]
 		session.notification_queue << messages
+		if !isnil(output) {
+			messages = session.notification_queue
+			session.notification_queue = []string{}
+		}
 		s.state.sessions[stdio_session_id] = session
 	}
+	write_locked(mut output, messages)
 }
 
 // terminate_listen_subscriptions drops every live listen registration and

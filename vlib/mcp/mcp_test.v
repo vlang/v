@@ -1104,10 +1104,12 @@ fn (mut w FailingWriter) write(_ []u8) !int {
 
 fn test_stdio_handler_drains_the_queue_when_a_write_fails() {
 	mut server := new_server(name: 'drain', version: '1')
-	work := chan string{cap: 4}
-	work <- new_request(1, 'ping', empty).encode()
-	work <- new_request(2, 'ping', empty).encode()
-	work <- new_request(3, 'ping', empty).encode()
+	work := chan StdioWork{cap: 4}
+	for id in 1 .. 4 {
+		work <- StdioWork{
+			raw: new_request(id, 'ping', empty).encode()
+		}
+	}
 	work.close()
 	mut output := &StdioOutput{
 		writer: &FailingWriter{}

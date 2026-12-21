@@ -1159,8 +1159,7 @@ fn new_stateless_test_server() !&Server {
 	)
 	mut server := &server_value
 	server.add_tool(Tool{ name: 'shout' }, fn (ctx Context, arguments string) !ToolResult {
-		mut handler_server := ctx.server
-		handler_server.notify_log(.debug, 'shout', '{"volume":11}')
+		ctx.log(.debug, 'shout', '{"volume":11}')
 		return tool_text_result('shouting from ${ctx.protocol_version} for ${ctx.client_info.name}')
 	})!
 	server.add_resource(Resource{
@@ -1385,21 +1384,23 @@ fn test_stdio_stateless_logs_need_a_requested_log_level() {
 		enable_logging: true
 	)
 	server.add_tool(Tool{ name: 'shout' }, fn (ctx Context, _ string) !ToolResult {
-		mut handler_server := ctx.server
-		handler_server.notify_log(.debug, 'shout', '{"volume":11}')
+		ctx.log(.debug, 'shout', '{"volume":11}')
 		return tool_text_result('ok')
 	})!
 
 	silent := server.dispatch_message(stateless_request(1, 'tools/call', 'shout', '', ''),
 		stdio_session_id, .stdio)!
 	assert decode_response(silent.response)!.error.code == 0
-	// stdio has no response stream, so the request-scoped notification is
-	// simply dropped, and no session is left behind to buffer it.
+	assert silent.events.len == 0
+	// no session is left behind to buffer the request-scoped notification
 	assert !server.session_exists(stdio_session_id)
 
 	logged := server.dispatch_message(stateless_request(2, 'tools/call', 'shout', 'debug', ''),
 		stdio_session_id, .stdio)!
 	assert decode_response(logged.response)!.error.code == 0
+	// without a running transport, the log is handed back for the response
+	assert logged.events.len == 1
+	assert logged.events[0].body.contains('"volume":11')
 	assert !server.session_exists(stdio_session_id)
 }
 
@@ -2567,4 +2568,364 @@ fn test_modern_only_stdio_rejects_requests_without_meta() {
 	dispatch := server.dispatch_message(stateless_request(3, 'tools/list', '', '', ''),
 		stdio_session_id, .stdio)!
 	assert decode_response(dispatch.response)!.error.code == 0
+}
+
+// stateless_line is a 2026-07-28 stdio request line whose `_meta` also holds
+// `extra_meta`, a list of JSON members.
+fn stateless_line(id string, method string, params string, extra_meta string) string {
+	mut meta := '"${meta_protocol_version_key}":"${protocol_version_2026_07_28}","${meta_client_capabilities_key}":{}'
+	if extra_meta != '' {
+		meta += ',' + extra_meta
+	}
+	sep := if params == '' { '' } else { ',' }
+	return '{"jsonrpc":"2.0","id":${id},"method":"${method}","params":{${params}${sep}"_meta":{${meta}}}}\n'
+}
+
+fn test_context_log_reaches_only_its_own_request() {
+	mut server_value := new_server(name: 'scoped-log', version: '1', enable_logging: true)
+	mut server := &server_value
+	server.add_tool(Tool{ name: 'work' }, fn (ctx Context, _ string) !ToolResult {
+		ctx.log(.debug, 'work', '"below the level"')
+		ctx.log(.error, 'work', '"own"')
+		// the server-wide broadcast has no request: it reaches no 2026-07-28 request
+		mut handler_server := ctx.server
+		handler_server.notify_log(.error, 'work', '"broadcast"')
+		return tool_text_result('ok')
+	})!
+	// a concurrent 2026-07-28 request that asked for every log
+	server.store_session(Session{
+		id:            'stateless-other'
+		ephemeral:     true
+		initialized:   true
+		log_level_set: true
+	})
+
+	logged := server.dispatch_message(stateless_request(1, 'tools/call', 'work', 'warning', ''),
+		stdio_session_id, .stdio)!
+	assert decode_response(logged.response)!.error.code == 0
+	assert logged.events.len == 1
+	assert logged.events[0].body.contains('"data":"own"')
+	assert server.drain_session_notifications('stateless-other').len == 0
+
+	silent := server.dispatch_message(stateless_request(2, 'tools/call', 'work', '', ''),
+		stdio_session_id, .stdio)!
+	assert decode_response(silent.response)!.error.code == 0
+	assert silent.events.len == 0
+	assert server.drain_session_notifications('stateless-other').len == 0
+}
+
+fn test_context_log_follows_the_legacy_session_level() {
+	mut server := new_server(name: 'legacy-log', version: '1', enable_logging: true)
+	server.add_tool(Tool{ name: 'work' }, fn (ctx Context, _ string) !ToolResult {
+		ctx.log(.debug, 'work', '"low"')
+		ctx.log(.error, 'work', '"high"')
+		return tool_text_result('ok')
+	})!
+	initialize_stdio_session(mut server)!
+	server.dispatch_message(new_request(2, 'logging/setLevel', SetLevelParams{
+		level: 'warning'
+	}).encode(), stdio_session_id, .stdio)!
+	server.dispatch_message('{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"work","arguments":{}}}',
+		stdio_session_id, .stdio)!
+	queue := server.drain_session_notifications(stdio_session_id)
+	assert queue.len == 1
+	assert queue[0].contains('"data":"high"')
+}
+
+fn test_stdio_2026_request_notifications_precede_its_response() {
+	mut server_value := new_server(name: 'stdio-notes', version: '1', enable_logging: true)
+	mut server := &server_value
+	server.add_tool(Tool{ name: 'work' }, fn (ctx Context, _ string) !ToolResult {
+		ctx.notify_progress(1, 2, 'half')
+		ctx.log(.info, 'work', '"hello"')
+		return tool_text_result('done')
+	})!
+	lines := chan string{cap: 1}
+	lines <- stateless_line('1', 'tools/call', '"name":"work","arguments":{}',
+		'"progressToken":"p1","${meta_log_level_key}":"debug"')
+	lines.close()
+	mut capture := &StdioCapture{}
+	serve_stdio_lines(mut server, lines, mut capture)
+
+	replies := capture.output.split_into_lines()
+	assert replies.len == 3, capture.output
+	assert replies[0].contains('"method":"notifications/progress"')
+	assert replies[0].contains('"progressToken":"p1"')
+	assert replies[1].contains('"method":"notifications/message"')
+	assert replies[1].contains('"data":"hello"')
+	assert decode_response(replies[2])!.id == '1'
+}
+
+fn test_stdio_cancellation_reaches_the_running_request() {
+	for modern in [true, false] {
+		started := chan bool{cap: 1}
+		saw := chan bool{cap: 1}
+		mut server_value := new_server(name: 'stdio-cancel', version: '1', enable_logging: true)
+		mut server := &server_value
+		server.add_tool(Tool{ name: 'slow' }, fn [started, saw] (ctx Context, _ string) !ToolResult {
+			started <- true
+			watch := time.new_stopwatch()
+			for !ctx.is_cancelled() && watch.elapsed() < 3 * time.second {
+				time.sleep(5 * time.millisecond)
+			}
+			saw <- ctx.is_cancelled()
+			// nothing more may be sent for a cancelled request
+			ctx.notify_progress(2, 0, 'after cancel')
+			ctx.log(.error, 'slow', '"after cancel"')
+			return tool_text_result('done')
+		})!
+		lines := chan string{cap: 4}
+		mut capture := &StdioCapture{}
+		transport := spawn serve_stdio_lines(mut server, lines, mut capture)
+		mut next_line := ''
+		if modern {
+			lines <- stateless_line('1', 'tools/call', '"name":"slow","arguments":{}',
+				'"progressToken":"p1","${meta_log_level_key}":"debug"')
+			next_line = stateless_line('2', 'tools/list', '', '')
+		} else {
+			lines <- initialize_request(9, protocol_version_2025_11_25) + '\n'
+			capture.wait_for('"id":9') or { assert false, 'no answer to initialize' }
+			lines <- '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+			lines <- '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":{},"_meta":{"progressToken":"p1"}}}\n'
+			next_line = '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
+		}
+		select {
+			_ := <-started {
+			}
+			2 * time.second {
+				assert false, 'slow did not start'
+			}
+		}
+		lines <- '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}\n'
+		mut observed := false
+		select {
+			observed = <-saw {
+			}
+			4 * time.second {
+				assert false, 'slow did not return'
+			}
+		}
+		assert observed
+		lines <- next_line
+		capture.wait_for('"id":2') or { assert false, 'no answer to the next request' }
+		lines.close()
+		transport.wait()
+		for line in capture.output.split_into_lines() {
+			assert !line.contains('after cancel'), line
+			if envelope := decode_envelope(line) {
+				assert envelope.id != '1', line
+			}
+		}
+	}
+}
+
+fn test_stdio_late_cancel_spares_a_request_reusing_the_id() {
+	release := chan bool{cap: 1}
+	mut server_value := new_server(name: 'stdio-late-cancel', version: '1')
+	mut server := &server_value
+	server.add_tool(Tool{ name: 'touch' }, fn (_ Context, _ string) !ToolResult {
+		return tool_text_result('touched')
+	})!
+	server.add_tool(Tool{ name: 'slow' }, fn [release] (_ Context, _ string) !ToolResult {
+		_ := <-release
+		return tool_text_result('slow done')
+	})!
+	lines := chan string{cap: 8}
+	mut capture := &StdioCapture{}
+	transport := spawn serve_stdio_lines(mut server, lines, mut capture)
+	lines <- stateless_line('1', 'tools/call', '"name":"touch","arguments":{}', '')
+	capture.wait_for('touched') or { assert false, 'no answer to the first touch' }
+	// The handler thread is busy with `slow` while the read loop reads a late
+	// cancel for 1 and a new request that reuses 1.
+	lines <- stateless_line('7', 'tools/call', '"name":"slow","arguments":{}', '')
+	lines <- '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}\n'
+	lines <- stateless_line('1', 'tools/call', '"name":"touch","arguments":{}', '')
+	watch := time.new_stopwatch()
+	for watch.elapsed() < 2 * time.second {
+		recorded := rlock server.state {
+			'1' in server.state.stdio_requests
+		}
+		if recorded {
+			break
+		}
+		time.sleep(2 * time.millisecond)
+	}
+	release <- true
+	lines.close()
+	// The transport answers what it read before it returns.
+	transport.wait()
+	assert capture.output.contains('slow done'), capture.output
+	assert capture.output.count('touched') == 2, capture.output
+}
+
+fn test_stdio_cancelled_listen_subscription_gets_nothing_more() {
+	mut server_value := new_server(name: 'stdio-listen-cancel', version: '1')
+	mut server := &server_value
+	server.add_tool(Tool{ name: 'touch' }, fn (ctx Context, _ string) !ToolResult {
+		mut handler_server := ctx.server
+		handler_server.notify_tools_list_changed()
+		return tool_text_result('touched')
+	})!
+	lines := chan string{cap: 4}
+	mut capture := &StdioCapture{}
+	transport := spawn serve_stdio_lines(mut server, lines, mut capture)
+	lines <- stateless_line('"sub"', 'subscriptions/listen', '"notifications":{"toolsListChanged":true}',
+		'')
+	capture.wait_for(listen_acknowledged_method) or { assert false, 'no acknowledgement' }
+	lines <- '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"sub"}}\n'
+	lines <- stateless_line('2', 'tools/call', '"name":"touch","arguments":{}', '')
+	capture.wait_for('"id":2') or { assert false, 'no answer to touch' }
+	lines.close()
+	transport.wait()
+	assert !capture.output.contains('notifications/tools/list_changed'), capture.output
+	assert !capture.output.contains('notifications/cancelled'), capture.output
+}
+
+fn test_stdio_listen_cancelled_right_after_it_opens_gets_nothing_more() {
+	// The cancel follows the listen line at once, so the read loop may apply it
+	// while the handler thread is opening the subscription.
+	for _ in 0 .. 20 {
+		mut server_value := new_server(name: 'stdio-listen-race', version: '1')
+		mut server := &server_value
+		server.add_tool(Tool{ name: 'touch' }, fn (ctx Context, _ string) !ToolResult {
+			mut handler_server := ctx.server
+			handler_server.notify_tools_list_changed()
+			return tool_text_result('touched')
+		})!
+		lines := chan string{cap: 4}
+		mut capture := &StdioCapture{}
+		transport := spawn serve_stdio_lines(mut server, lines, mut capture)
+		lines <- stateless_line('"sub"', 'subscriptions/listen',
+			'"notifications":{"toolsListChanged":true}', '')
+		lines <- '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"sub"}}\n'
+		lines <- stateless_line('2', 'tools/call', '"name":"touch","arguments":{}', '')
+		capture.wait_for('"id":2') or { assert false, 'no answer to touch' }
+		lines.close()
+		transport.wait()
+		assert !capture.output.contains('notifications/tools/list_changed'), capture.output
+		assert !capture.output.contains('notifications/cancelled'), capture.output
+		assert rlock server.state {
+			server.state.listen_subscriptions.len == 0
+		}
+	}
+}
+
+fn test_stdio_listen_cancelled_before_it_registers_is_not_opened() {
+	mut server := new_server(name: 'stdio-listen-cancelled', version: '1')
+	server.add_tool(Tool{ name: 'shout' }, noop_tool_handler)!
+	lock server.state {
+		server.state.stdio_requests['"sub"'] = true
+	}
+	dispatch := server.dispatch_message(stateless_line('"sub"', 'subscriptions/listen',
+		'"notifications":{"toolsListChanged":true}', ''), stdio_session_id, .stdio)!
+	assert !dispatch.has_response
+	assert server.drain_session_notifications(stdio_session_id).len == 0
+	server.add_tool(Tool{ name: 'whisper' }, noop_tool_handler)!
+	assert server.drain_session_notifications(stdio_session_id).len == 0
+	assert server.terminate_listen_subscriptions().len == 0
+}
+
+fn test_stdio_request_notifications_stop_once_a_cancel_is_applied() {
+	mut server := new_server(name: 'stdio-cancel-window', version: '1', enable_logging: true)
+	initialize_stdio_session(mut server)!
+	mut capture := &StdioCapture{}
+	server.set_stdio_output(&StdioOutput{
+		writer: capture
+	})
+	defer {
+		server.set_stdio_output(unsafe { nil })
+	}
+	lock server.state {
+		server.state.stdio_requests['1'] = false
+		server.state.stdio_requests['2'] = false
+	}
+	server.cancel_stdio_request('1')
+	// What a handler sends after its cancel check, once the read loop applied
+	// the cancel, is dropped; another request is unaffected.
+	server.notify_progress_for(stdio_session_id, '1', '"p1"', 1, 0, 'late')
+	server.queue_log(stdio_session_id, '1', .error, 'work', '"late"')
+	assert capture.output == ''
+	server.notify_progress_for(stdio_session_id, '2', '"p2"', 1, 0, 'live')
+	server.queue_log(stdio_session_id, '2', .error, 'work', '"live"')
+	lines := capture.output.split_into_lines()
+	assert lines.len == 2, capture.output
+	assert lines[0].contains('"progressToken":"p2"')
+	assert lines[1].contains('"data":"live"')
+	assert server.drain_session_notifications(stdio_session_id).len == 0
+}
+
+fn test_stdio_cancel_applied_before_the_answer_is_written_drops_it() {
+	release := chan bool{cap: 1}
+	mut server_value := new_server(name: 'stdio-cancel-answer', version: '1')
+	mut server := &server_value
+	server.add_tool(Tool{ name: 'gate' }, fn [release] (_ Context, _ string) !ToolResult {
+		_ := <-release
+		return tool_text_result('done')
+	})!
+	lines := chan string{cap: 4}
+	mut capture := &StdioCapture{}
+	transport := spawn serve_stdio_lines(mut server, lines, mut capture)
+	lines <- stateless_line('1', 'tools/call', '"name":"gate","arguments":{}', '')
+	watch := time.new_stopwatch()
+	for !server.is_stdio_running() || !server.is_stdio_request_in_flight('1') {
+		assert watch.elapsed() < 2 * time.second, 'request 1 was not read'
+		time.sleep(time.millisecond)
+	}
+	// The read loop applies a cancel under the output lock: hold it while the
+	// handler returns, and apply the cancel as cancel_stdio_request does once
+	// the handler waits for the lock to write its answer.
+	mut output := server.lock_stdio_output()
+	release <- true
+	time.sleep(100 * time.millisecond)
+	lock server.state {
+		if '1' in server.state.stdio_requests {
+			server.state.stdio_requests['1'] = true
+		}
+	}
+	output.mutex.unlock()
+	lines <- stateless_line('2', 'tools/list', '', '')
+	capture.wait_for('"id":2') or { assert false, 'no answer to the next request' }
+	lines.close()
+	transport.wait()
+	for line in capture.output.split_into_lines() {
+		if envelope := decode_envelope(line) {
+			assert envelope.id != '1', line
+		}
+	}
+}
+
+// is_stdio_request_in_flight reports whether the read loop recorded stdio
+// request `request_id` and its handler has not finished it.
+fn (s &Server) is_stdio_request_in_flight(request_id string) bool {
+	rlock s.state {
+		return request_id in s.state.stdio_requests
+	}
+	return false
+}
+
+fn test_server_requests_fail_at_once_on_a_2026_request() {
+	mut server := new_server(name: 'no-legacy-requests', version: '1')
+	server.add_tool(Tool{ name: 'ask' }, fn (ctx Context, _ string) !ToolResult {
+		mut errors := []string{}
+		ctx.list_roots(5 * time.second) or { errors << err.msg() }
+		mut handler_server := ctx.server
+		handler_server.sample(ctx.session_id, CreateMessageParams{}, 5 * time.second) or {
+			errors << err.msg()
+		}
+		handler_server.elicit(ctx.session_id, ElicitParams{}, 5 * time.second) or {
+			errors << err.msg()
+		}
+		return tool_text_result(errors.join('\n'))
+	})!
+	watch := time.new_stopwatch()
+	dispatch := server.dispatch_message(stateless_request(1, 'tools/call', 'ask', '', ''),
+		stdio_session_id, .stdio)!
+	assert watch.elapsed() < 2 * time.second
+	// nothing was queued for the client
+	assert dispatch.events.len == 0
+	response := decode_response(dispatch.response)!
+	for method in ['roots/list', 'sampling/createMessage', 'elicitation/create'] {
+		assert response.result.contains('cannot send `${method}`'), response.result
+	}
+	assert response.result.contains('require_roots')
 }

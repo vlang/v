@@ -181,13 +181,22 @@ fn main() {
 }
 ```
 
-## Cancellation and progress
+## Cancellation, progress and logs
 
 Tool/resource/prompt handlers receive a `Context`. When the client supplies a
 `_meta.progressToken`, the handler can call `ctx.notify_progress(progress, total, message)`.
 For long-running work, poll `ctx.is_cancelled()` regularly — when the client
 sends `notifications/cancelled`, the flag flips to `true` until the request
-completes.
+completes. On stdio the cancellation is applied as soon as it is read, even
+while the handler runs; after it, nothing more is written for that request, not
+even its response.
+
+`ctx.log(level, logger, data_json)` logs for the request being served. A
+2026-07-28 request gets the log only when its `_meta` set
+`io.modelcontextprotocol/logLevel` and `level` reaches it; a 2025-11-25 session
+filters it by its `logging/setLevel`. `server.notify_log` is a 2025-11-25
+broadcast to every session and never reaches a 2026-07-28 request, whose logs
+are request-scoped.
 
 ## Server-initiated requests
 
@@ -204,7 +213,8 @@ elicited := server.elicit(session_id, mcp.ElicitParams{}, 60 * time.second)!
 
 These block until the client returns the matching JSON-RPC response (or until
 the timeout fires). They are a 2025-11-25 facility; under 2026-07-28 a server
-cannot originate requests at all and uses MRTR instead — see below.
+cannot originate requests at all and uses MRTR instead — see below. Called while
+serving a 2026-07-28 request, they fail at once and send nothing.
 
 On stdio, the request is written as soon as it is sent, and the answer is read
 by a loop that goes on reading while handlers run, so a tool, resource or prompt
