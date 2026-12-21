@@ -31,14 +31,11 @@ fn test_hangs_with_a_child_process() {
 
 // A test that would pass if it were left alone for forty seconds: with a limit shorter than that
 // it is a timeout, however often it is run again.
-const slow_test_source = "import os
-import time
-
-fn test_passes_after_forty_seconds() {
-	mut runs := os.open_append(os.join_path(os.dir(@FILE), 'runs.txt'))!
-	runs.write_string('x')!
-	runs.close()
-	time.sleep(40 * time.second)
+// The non-Windows stats test includes compilation in its timeout. Keep the fixture
+// free of imports and mark each run so a slow compile cannot count as a timed-out test.
+const slow_test_source = "fn test_passes_after_forty_seconds() {
+	eprintln('starting long sleep')
+	C.sleep(40)
 }
 "
 
@@ -137,6 +134,7 @@ fn test_a_stats_retry_is_under_the_limit_too() {
 		return
 	}
 	// Overlap the timeout waits, keeping the two retry settings local to each child.
+	limit := '5'
 	routes := ['flags', 'environment']
 	mut files := []string{}
 	for route in routes {
@@ -151,14 +149,14 @@ fn test_a_stats_retry_is_under_the_limit_too() {
 	for i, route in routes {
 		mut args := ['-no-prod-options', '-stats', '-silent', 'test']
 		if route == 'flags' {
-			args << ['-timeout', '10', '-retry-timeouts']
+			args << ['-timeout', limit, '-retry-timeouts']
 		}
 		args << files[i]
 		env := {
 			'VCOLORS':             'never'
 			'VJOBS':               '1'
 			'VTEST_ONLY_FN':       ''
-			'VTEST_TIMEOUT':       if route == 'environment' { '10' } else { '' }
+			'VTEST_TIMEOUT':       if route == 'environment' { limit } else { '' }
 			'VTEST_RETRY_TIMEOUT': if route == 'environment' { '1' } else { '' }
 		}
 		workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', env)
@@ -167,7 +165,8 @@ fn test_a_stats_retry_is_under_the_limit_too() {
 		route := routes[i]
 		seconds := sw.elapsed().seconds()
 		assert result.exit_code == 1, '${route}, after ${seconds:.0f} s:\n${result.output}'
-		assert result.output.contains('timed out after 10 s'), '${route}:\n${result.output}'
+		assert result.output.contains('timed out after ${limit} s'), '${route}:\n${result.output}'
+		assert result.output.count('starting long sleep') == 2, '${route}:\n${result.output}'
 	}
 }
 
