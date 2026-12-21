@@ -671,8 +671,8 @@ whenever the callee fails, whatever the callee is. A fallback for an opaque payl
 itself be opaque.
 
 A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
-own proof. A call passes a mutable local variable of the same type, which gets a fresh value of
-the same shape after the call; such calls are never expanded. A function is skipped when a
+own proof. By default a call gives the mutable local a fresh value of the same shape.
+A write frame can preserve fields and constrain the new value. A function is skipped when a
 `mut` parameter can share memory with another `mut`, reference, array or interface parameter: a
 struct with a field or nested struct of the other's type, a reference to a scalar of an array
 or field, or arrays of the same element type. Parameters whose types rule out sharing are
@@ -1226,9 +1226,13 @@ Use `decreases n` to select an integer parameter for the recursive descent proof
 Without this clause, the verifier uses the first integer parameter.
 In postconditions, `old(x)` names the entry value of an immutable parameter.
 For a void method, put `modifies self.len` before `ensures self.len >= old(self.len)`
-to capture the scalar field on entry and check it on return. The verifier checks the
-method body but does not propagate this postcondition to callers. Avoid pointer and
-container snapshots, which would retain references to mutable storage.
+to capture the scalar field on entry and check it on return. At a direct call, the verifier
+uses the postcondition with the entry value from that call. A field named by `modifies`
+can change arbitrarily unless a postcondition constrains it. Integer and Boolean fields
+outside the write frame keep their entry values. For example, after a call with
+`modifies c.n` and `ensures c.n == old(c.n) + 1`, a caller can prove that `c.n`
+increased by one and that an integer field `c.cap` stayed unchanged.
+Use scalar snapshots. Pointer and container copies can retain mutable storage.
 
 On a method with a mutable receiver, `modifies self.len` restricts direct writes
 to that field. A frame can also name a mutable parameter or a global in the same module.

@@ -47,6 +47,7 @@ struct Function {
 	result_type_name string
 	requires         []flat.NodeId
 	ensures          []flat.NodeId
+	frame            WriteFrame
 	body             []flat.NodeId
 	calls            []string
 	generic_calls    map[string][]Scalar
@@ -89,6 +90,7 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 	mut return_bindings := []ReturnBinding{}
 	mut requires := []flat.NodeId{}
 	mut ensures := []flat.NodeId{}
+	mut frame := WriteFrame{}
 	mut body := []flat.NodeId{}
 	mut names := map[string]bool{}
 	mut ignored_receiver := ''
@@ -181,7 +183,8 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 					return g.failure(child, 'unsupported function contract')
 				}
 				match child.value {
-					'modifies', 'decreases' {}
+					'decreases' {}
+					'modifies' { frame.paths << g.write_path(g.a.child(child, 0))! }
 					'requires' { requires << child_id }
 					'ensures' { ensures << child_id }
 					else { return g.failure(child, 'unknown function contract `${child.value}`') }
@@ -287,7 +290,9 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 		|| result_type in [.void, .record, .opaque]) {
 		return g.failure(node, 'generic verification requires scalar parameters and a single scalar result without contracts')
 	}
+	if frame.paths.len > 0 { g.collect_frame_checks(body, mut frame) }
 	return Function{
+		frame:            frame
 		generic_names:    if opaque_generics { generics } else { []string{} }
 		template_name:    template_name
 		return_mode:      mode
@@ -469,6 +474,10 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 		if param.is_mut && param.typ == .record {
 			updated := after.bindings[param.name].value
 			g.record_invariant(return_node, updated, mut after, false)!
+			frame := g.functions[g.function_name].frame
+			if frame.paths.len > 0 {
+				g.check_frame_exit(return_node, frame, param, updated, after.path)
+			}
 		}
 	}
 	mut post := State{
@@ -850,10 +859,14 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			value:  g.havoc_value(referenced, previous.value, mut state)
 		}
 	}
-	for name in mut_targets {
-		state.bindings[name] = Binding{
-			is_mut: true
-			value:  g.havoc_value(name, state.bindings[name].value, mut state)
+	if mut_call && !is_group && function.frame.paths.len > 0 {
+		g.apply_write_frame(function, mut_targets, mut contract, mut state)!
+	} else {
+		for name in mut_targets {
+			state.bindings[name] = Binding{
+				is_mut: true
+				value:  g.havoc_value(name, state.bindings[name].value, mut state)
+			}
 		}
 	}
 	if g.callee_writes_shared(target) {

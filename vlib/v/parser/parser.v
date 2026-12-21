@@ -2642,7 +2642,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		body_ids.insert(0, framed)
 		// The verifier needs the entry conditions at call sites. The lowered
 		// defer checks the postconditions against snapshots in the body.
-		contract_ids = contract_ids.filter(p.a.node(it).value == 'requires')
+		contract_ids = contract_ids.filter(p.a.node(it).value in ['requires', 'modifies'])
 	}
 
 	start := p.add_children(param_ids)

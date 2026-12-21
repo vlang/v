@@ -548,7 +548,7 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			// block. V drops bounds checks inside it, so an out-of-bounds index is
 			// undefined behavior there; the in-bounds obligations still apply, and
 			// pointer operations it permits are still rejected by the translation.
-			if node.value !in ['', 'unsafe'] {
+			if node.value !in ['', 'unsafe', flat.fn_contract_runtime_marker] {
 				return g.failure(node, 'unsupported block `${node.value}`')
 			}
 			outer_names := state.bindings.keys()
