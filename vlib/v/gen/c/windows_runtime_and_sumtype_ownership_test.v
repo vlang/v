@@ -1145,10 +1145,16 @@ fn test_program_owned_winapi_names_keep_their_meaning_off_windows() {
 	root := winapi_names_project('generated')!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	for target_os in ['linux', 'macos'] {
+	targets := ['linux', 'macos']
+	mut builds := []thread os.Result{}
+	for target_os in targets {
 		c_source := os.join_path(root, '${target_os}.c')
-		result := winapi_names_compile(['-nocache', '-os', target_os, '-gc', 'none', '-o', c_source,
-			source])
+		builds << spawn winapi_names_compile(['-nocache', '-os', target_os, '-gc', 'none', '-o',
+			c_source, source])
+	}
+	for i, result in builds.wait() {
+		target_os := targets[i]
+		c_source := os.join_path(root, '${target_os}.c')
 		assert result.exit_code == 0, result.output
 		generated := os.read_lines(c_source)!
 		// These program-owned names have no Win32 calling convention or suffix.
@@ -1165,7 +1171,7 @@ fn test_windows_winapi_names_respect_sdk_ownership_and_headerless_prototypes() {
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.c.v')
+
 	// Windows owns these API names. Unlike the Unix custom-symbol fixture above,
 	// these declarations and calls match the SDK ABI and can be syntax checked.
 	program := 'module main
@@ -1186,7 +1192,10 @@ fn main() {
 	println(file_proc != unsafe { nil })
 }
 '
-	for with_headers in [false, true] {
+	variants := [false, true]
+	mut commands := [][]string{}
+	for with_headers in variants {
+		source := os.join_path(root, 'main_${with_headers}.c.v')
 		os.write_file(source, if with_headers {
 			'#include <windows.h>\n' + program
 		} else {
@@ -1200,7 +1209,15 @@ fn main() {
 			args << ['-d', 'no_segfault_handler']
 		}
 		args << ['-o', c_source, source]
-		result := winapi_names_compile(args)
+		commands << args
+	}
+	mut builds := []thread os.Result{}
+	for args in commands {
+		builds << spawn winapi_names_compile(args)
+	}
+	for i, result in builds.wait() {
+		with_headers := variants[i]
+		c_source := os.join_path(root, 'windows_${with_headers}.c')
 		assert result.exit_code == 0, result.output
 		generated := os.read_lines(c_source)!
 		for declaration in ['void WINAPI Sleep(u32 ms);', 'i32 WINAPI CloseHandle(void* handle);',
