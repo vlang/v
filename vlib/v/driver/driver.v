@@ -15781,6 +15781,7 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	p.lower_imported_features()
 	meta_mode := meta_has_possible_requests(a)
 	if meta_mode {
 		if served.from_server || prepared_imports.ready {

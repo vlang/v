@@ -11,6 +11,8 @@ changing the project's `v.mod`. Add dependencies to that manifest explicitly.
 current directory's `v.mod`; it reports an error if that file is absent. That
 project install records the resolved commits in `v.mod.lock`.
 If the manifest is malformed, `v install` shows the parser error by default.
+For a parser error in a registered package, check the named package's `v.mod`
+and verify that the installed V version supports its fields before retrying.
 
 - `--locked` fails rather than resolve a dependency differently from the lock.
 - `--frozen` does the same and never writes `v.mod.lock`.

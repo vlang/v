@@ -1,3 +1,5 @@
+// vtest vflags: -w
+// These compatibility checks intentionally read the deprecated field.attrs view.
 @[attribute]
 struct Tag {
 	value int

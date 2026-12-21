@@ -1,6 +1,8 @@
 module rand
 
 import time
+import rand.seed as seed_generator
+import rand.wyrand
 
 // uuid_v4 generates a random (v4) UUID.
 // See https://en.wikipedia.org/wiki/Universally_unique_identifier#Version_4_(random)
@@ -170,14 +172,27 @@ fn internal_fill_buffer_from_set(mut rng PRNG, charset string, mut buf []u8) {
 
 fn deinit() {
 	unsafe {
-		default_rng.free() // free the implementation
-		free(default_rng) // free the interface wrapper itself
+		// Release exactly what init() allocated. A custom RNG installed with
+		// set_rng() belongs to its caller and must not be freed here.
+		if default_rng_impl != nil {
+			free(default_rng_impl) // free the generator itself
+		}
+		if default_rng_wrapper != nil {
+			free(default_rng_wrapper) // free the interface wrapper
+		}
 	}
 }
 
 // init initializes the default RNG.
 fn init() {
-	default_rng = new_default()
+	mut rng := &wyrand.WyRandRNG{}
+	seed_data := seed_generator.time_seed_array(2)
+	rng.seed(seed_data)
+	unsafe { seed_data.free() }
+	wrapper := &PRNG(rng)
+	default_rng_impl = rng
+	default_rng_wrapper = wrapper
+	default_rng = wrapper
 	at_exit(deinit) or {}
 }
 

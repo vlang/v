@@ -644,9 +644,10 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	for id in g.a.children_of(node) {
 		initialized[g.a.node(id).value] = true
 	}
-	if g.literal_runs_code(decl_id, g.modules[file], node.value_text(), initialized) {
-		return g.failure(node, 'a struct literal with computed defaults is unsupported')
-	}
+	// Defaults that run code are unseen code, which can run before or after
+	// the explicit initializers.
+	runs_code := g.literal_runs_code(decl_id, g.modules[file], node.value_text(), initialized)
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	for id in g.a.children_of(node) {
 		init := g.a.node(id)
 		if init.kind != .field_init || init.children_count != 1 {
@@ -654,6 +655,7 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 		}
 		g.forget_value(g.a.child(init, 0), mut state)!
 	}
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	return Value{
 		typ:       .opaque
 		type_name: type_name
@@ -769,7 +771,12 @@ fn (g &Generator) type_runs_code(module_name string, text string, depth int) boo
 	}
 	key := g.type_name_in(module_name, name)
 	base := key.all_before('[')
-	if base in g.enums || base in g.aliases || base in g.interfaces { return false }
+	if base in g.enums || base in g.interfaces { return false }
+	// An alias, as `type Handle = Inner`, has the defaults of its target.
+	if base in g.aliases {
+		alias_file, _ := g.node_source(g.a.node(g.alias_nodes[base]))
+		return g.type_runs_code(g.modules[alias_file], g.aliases[base], depth + 1)
+	}
 	decl_id := g.struct_nodes[base] or { return true }
 	decl := g.a.node(decl_id)
 	file, _ := g.node_source(decl)

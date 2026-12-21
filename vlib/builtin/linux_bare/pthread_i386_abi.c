@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <signal.h>
 #include <string.h>
 #include <time.h>
 
@@ -121,7 +122,9 @@ int sem_destroy(sem_t *sem) {
     return 0;
 }
 
-// The runtime and the C ABI share one errno cell in a standalone build.
+// The runtime and the C ABI share one errno cell in a standalone build. The
+// bf_* wrappers report errors there; the signal layer mirrors its errors into
+// it as well (bare_signal_errno_set).
 extern int bf_last_errno_cell;
 
 int *__errno_location(void) {
@@ -131,6 +134,41 @@ int *__errno_location(void) {
 char *strerror(int code) {
     (void)code;
     return (char *)"error";
+}
+
+// The libc signal-set helpers. Only the first 64 signals reach the kernel.
+int sigemptyset(sigset_t *set) {
+    memset(set, 0, sizeof *set);
+    return 0;
+}
+
+int sigaddset(sigset_t *set, int number) {
+    if (number < 1 || number > 64) {
+        errno = EINVAL;
+        return -1;
+    }
+    ((unsigned long long *)set)[0] |= 1ULL << (number - 1);
+    return 0;
+}
+
+int sigprocmask(int how, const sigset_t *set, sigset_t *oldset) {
+    unsigned long long newmask = set ? *(const unsigned long long *)set : 0;
+    unsigned long long oldmask = 0;
+    long result;
+    __asm__ volatile ("int $0x80"
+                      : "=a"(result)
+                      : "a"(175 /* __NR_rt_sigprocmask */), "b"(how), "c"(set ? &newmask : 0),
+                        "d"(oldset ? &oldmask : 0), "S"(8)
+                      : "memory");
+    if (result < 0) {
+        errno = (int)-result;
+        return -1;
+    }
+    if (oldset) {
+        memset(oldset, 0, sizeof *oldset);
+        *(unsigned long long *)oldset = oldmask;
+    }
+    return 0;
 }
 
 // The kernel's time64 timespec. The C header's `struct timespec` is only
