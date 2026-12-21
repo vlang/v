@@ -129,12 +129,13 @@ fn (mut st SseStream) take() ([]string, bool) {
 // carries each message as it comes, and keepalive comments while the request
 // is silent, so that a client closing it cancels the request.
 // `reserved` tells that the request holds a listen slot, which the stream
-// gives back when it ends.
-fn (mut s Server) serve_sse_stream(envelope MessageEnvelope, accept AcceptModes, reserved bool) http.Response {
+// gives back when it ends. `caller` is the identity of the request (see
+// `Context.caller`).
+fn (mut s Server) serve_sse_stream(envelope MessageEnvelope, accept AcceptModes, reserved bool, caller string) http.Response {
 	mut stream := &SseStream{
 		reserved: reserved
 	}
-	spawn s.dispatch_to_sse_stream(envelope, mut stream)
+	spawn s.dispatch_to_sse_stream(envelope, mut stream, caller)
 	signalled := stream.signal.timed_wait(sse_keepalive_interval)
 	stream.mutex.lock()
 	if !signalled && !stream.finished {
@@ -168,8 +169,8 @@ fn (mut s Server) serve_sse_stream(envelope MessageEnvelope, accept AcceptModes,
 
 // dispatch_to_sse_stream dispatches `envelope` with its notifications bound to
 // `stream`, and records the outcome there.
-fn (mut s Server) dispatch_to_sse_stream(envelope MessageEnvelope, mut stream SseStream) {
-	result := s.dispatch_envelope_on(envelope, '', .http, stream, '') or {
+fn (mut s Server) dispatch_to_sse_stream(envelope MessageEnvelope, mut stream SseStream, caller string) {
+	result := s.dispatch_envelope_on(envelope, '', .http, stream, '', caller) or {
 		stream.finish(DispatchResult{}, normalize_response_error(err), envelope.id)
 		return
 	}

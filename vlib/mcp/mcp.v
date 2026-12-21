@@ -1191,7 +1191,6 @@ const result_type_input_required = 'input_required'
 // result_type_task marks a CreateTaskResult of the tasks extension, which a
 // client only accepts when it declares `tasks_extension`.
 const result_type_task = 'task'
-const tasks_extension = 'io.modelcontextprotocol/tasks'
 
 // ResultTypeComplete marks a finished 2026-07-28 result. A result without a
 // `resultType` is treated as complete, as the spec requires.
@@ -1809,7 +1808,7 @@ fn request_target(envelope MessageEnvelope) string {
 	target := decode_optional_params[NamedTargetParams](envelope.params) or {
 		NamedTargetParams{}
 	}
-	return if field == 'uri' { target.uri } else { target.name }
+	return target.target(field)
 }
 
 fn read_negotiated_version(body string) string {

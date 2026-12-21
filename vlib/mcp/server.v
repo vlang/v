@@ -115,8 +115,16 @@ pub:
 	// request_state echoes the opaque `params.requestState` of the retry so a
 	// handler can hand it straight back to the client.
 	request_state string
+	// task_id is the id of the task the handler runs in, empty outside a task
+	// (see `RunAsTask`).
+	task_id string @[json: taskId]
+	// caller is the identity `ServerConfig.caller_identity` gave the HTTP
+	// request, empty when it is not set and over stdio.
+	caller string
 mut:
 	server &Server = unsafe { nil } @[skip]
+	// task_capable reports whether this `tools/call` may run as a task.
+	task_capable bool @[skip]
 }
 
 // InputRequired is the sentinel a 2026-07-28 handler returns to ask the client
@@ -486,9 +494,11 @@ pub fn (ctx Context) is_cancelled() bool {
 
 // notify_progress sends `notifications/progress` for this request when the
 // client included a `_meta.progressToken`. `total` and `message` are optional
-// (pass 0 / '' to omit). Nothing is sent once the request is cancelled.
+// (pass 0 / '' to omit). Nothing is sent once the request is cancelled, nor
+// inside a task, which has no progress (see `set_task_message`).
 pub fn (ctx Context) notify_progress(progress f64, total f64, message string) {
-	if isnil(ctx.server) || ctx.progress_token.trim_space() == '' || ctx.is_cancelled() {
+	if isnil(ctx.server) || ctx.task_id != '' || ctx.progress_token.trim_space() == ''
+		|| ctx.is_cancelled() {
 		return
 	}
 	ctx.server.notify_progress_for(ctx.session_id, ctx.request_id, ctx.progress_token, progress,
@@ -499,10 +509,11 @@ pub fn (ctx Context) notify_progress(progress f64, total f64, message string) {
 // gets it when its `_meta` set `io.modelcontextprotocol/logLevel` and `level`
 // reaches that level; a 2025-11-25 session when `level` reaches the one its
 // `logging/setLevel` chose, if any. Nothing is sent unless
-// `ServerConfig.enable_logging` is set, nor once the request is cancelled.
-// `data_json` MUST be a JSON value; `logger` is optional.
+// `ServerConfig.enable_logging` is set, nor once the request is cancelled, nor
+// inside a task, which has no logs. `data_json` MUST be a JSON value; `logger`
+// is optional.
 pub fn (ctx Context) log(level LogLevel, logger string, data_json string) {
-	if isnil(ctx.server) || !ctx.server.enable_logging || ctx.is_cancelled() {
+	if isnil(ctx.server) || ctx.task_id != '' || !ctx.server.enable_logging || ctx.is_cancelled() {
 		return
 	}
 	ctx.server.queue_log(ctx.session_id, ctx.request_id, level, logger, data_json)
@@ -533,7 +544,12 @@ pub:
 
 // ToolExecution carries optional execution metadata for a tool. Set
 // `task_support` to one of `'forbidden'`, `'optional'` or `'required'` to
-// advertise tasks/* support; the default (empty) omits the field on the wire.
+// advertise task support to 2025-11-25 clients; the default (empty) omits the
+// field on the wire. The 2026-07-28 `Tool` has no `execution` member, so it is
+// never sent there. With `ServerConfig.enable_tasks`, `optional` and `required`
+// also let the handler of a 2026-07-28 request run as a task (see
+// `RunAsTask`), and `required` makes a request that does not declare the Tasks
+// extension fail with -32021.
 pub struct ToolExecution {
 pub:
 	task_support string @[json: taskSupport; omitempty]
@@ -697,6 +713,10 @@ pub:
 // (the spec's `context.arguments`).
 pub type CompletionHandler = fn (ctx Context, current_value string, arguments_json string) !CompletionResult
 
+// CallerIdentity names the caller of an HTTP request (see
+// `ServerConfig.caller_identity`). An empty string is the anonymous caller.
+pub type CallerIdentity = fn (req http.Request) string
+
 // ServerConfig configures an MCP server instance.
 @[params]
 pub struct ServerConfig {
@@ -737,6 +757,24 @@ pub:
 	// Skills extension and lets clients call `resources/directory/read`.
 	// Disabled by default.
 	enable_directory_read bool
+	// enable_tasks declares the Tasks extension (`tasks_extension`) on
+	// 2026-07-28, lets tool handlers run as tasks, and serves `tasks/get`,
+	// `tasks/update` and `tasks/cancel`. Disabled by default.
+	enable_tasks bool
+	// task_ttl_ms is the `ttlMs` of a new task: how long after its creation
+	// the server keeps it. 0 keeps it forever (`ttlMs: null`); `new_server`
+	// panics when it is negative.
+	task_ttl_ms int = default_task_ttl_ms
+	// task_poll_interval_ms is the `pollIntervalMs` a new task suggests to
+	// its client; 0 omits it. `new_server` panics when it is negative.
+	task_poll_interval_ms int = default_task_poll_interval_ms
+	// caller_identity names the caller of an HTTP request, e.g. from the
+	// `Authorization` header the host authenticated. Handlers read it as
+	// `Context.caller`, and each task is bound to the caller that created it:
+	// for another caller, `tasks/get`, `tasks/update`, `tasks/cancel` and the
+	// `taskIds` of `subscriptions/listen` find no such task. When it is nil,
+	// and over stdio, every caller is the same anonymous one.
+	caller_identity CallerIdentity = unsafe { nil }
 	// allowed_origins lists the Origin header values accepted on Streamable
 	// HTTP. Use `*` to accept any origin (NOT recommended). When empty the
 	// server only accepts requests without an Origin header or from the
@@ -935,6 +973,9 @@ mut:
 	// cancelled it. It is keyed by the connection, not by a session, because a
 	// 2026-07-28 request runs on a session of its own.
 	stdio_requests map[string]bool
+	// tasks holds the tasks of the Tasks extension, keyed by task id. They
+	// belong to no session: their id is their only handle.
+	tasks map[string]TaskRecord
 }
 
 fn pending_signal_key(session_id string, request_id string) string {
@@ -987,6 +1028,8 @@ mut:
 	transport  SessionTransport
 	session    ?Session
 	stateless  bool
+	// caller is the identity of the HTTP request (see `Context.caller`).
+	caller string
 	// rejected carries an error that must be answered before dispatching, such
 	// as an unsupported `_meta` protocol version. A zero code means "no
 	// rejection".
@@ -1077,6 +1120,10 @@ mut:
 	enable_logging        bool
 	enable_skills         bool
 	enable_directory_read bool
+	enable_tasks          bool
+	task_ttl_ms           int
+	task_poll_interval_ms int
+	caller_identity       CallerIdentity      = unsafe { nil }
 	notification_handler  NotificationHandler = unsafe { nil }
 	skills                map[string]RegisteredSkill
 	skill_uris            []string
@@ -1110,6 +1157,9 @@ pub fn new_server(config ServerConfig) Server {
 		panic('mcp.new_server: protocol_version `${preferred_version}` is not listed in supported_versions (${supported_versions})')
 	}
 	check_cache_hints(config.cache_ttl_ms, config.cache_scope) or { panic(err) }
+	if config.task_ttl_ms < 0 || config.task_poll_interval_ms < 0 {
+		panic('mcp.new_server: task_ttl_ms and task_poll_interval_ms must be >= 0')
+	}
 	return Server{
 		server_info:                normalize_server_info(config)
 		protocol_version:           preferred_version
@@ -1125,6 +1175,10 @@ pub fn new_server(config ServerConfig) Server {
 		enable_logging:             config.enable_logging
 		enable_skills:              config.enable_skills
 		enable_directory_read:      config.enable_directory_read
+		enable_tasks:               config.enable_tasks
+		task_ttl_ms:                config.task_ttl_ms
+		task_poll_interval_ms:      config.task_poll_interval_ms
+		caller_identity:            config.caller_identity
 		notification_handler:       config.notification_handler
 		http_workers:               if config.http_workers > 0 {
 			config.http_workers
@@ -1160,9 +1214,11 @@ fn check_cache_hints(ttl_ms int, scope string) ! {
 
 // add_tool registers a tool and its handler. It fails when the name is not a
 // valid tool name, when `input_schema` is set but is not a JSON object whose
-// `type` is `object`, or when `output_schema` is set but is not a JSON object.
+// `type` is `object`, when `output_schema` is set but is not a JSON object, or
+// when `execution.task_support` is not one of the values the spec defines.
 pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 	validate_tool_name(tool.name)!
+	check_task_support(tool)!
 	if tool.name in s.tools {
 		return error('mcp.Server.add_tool: duplicate tool `${tool.name}`')
 	}
@@ -1776,10 +1832,11 @@ pub fn (mut s Server) http_handler() http.Handler {
 	}
 }
 
-// close ends the open HTTP `subscriptions/listen` streams, each with the
-// result that closes its subscription, and stops the HTTP server if it is
-// running.
+// close cancels the tasks that have not ended, ends the open HTTP
+// `subscriptions/listen` streams, each with the result that closes its
+// subscription, and stops the HTTP server if it is running.
 pub fn (mut s Server) close() {
+	s.cancel_all_tasks()
 	s.end_sse_listeners()
 	if !isnil(s.http_server) {
 		s.http_server.close()
@@ -2628,15 +2685,17 @@ fn (mut s Server) create_ephemeral_session(meta StatelessMeta, transport Session
 }
 
 fn (mut s Server) dispatch_envelope(envelope MessageEnvelope, session_id string, transport SessionTransport) !DispatchResult {
-	return s.dispatch_envelope_on(envelope, session_id, transport, unsafe { nil }, '')
+	return s.dispatch_envelope_on(envelope, session_id, transport, unsafe { nil }, '', '')
 }
 
 // dispatch_envelope_on dispatches `envelope`, and sends the notifications of a
 // stateless request on `stream` as they come, when it is not nil.
 // `header_version` is the `MCP-Protocol-Version` of a stateless HTTP POST,
-// empty elsewhere (see resolve_scope).
-fn (mut s Server) dispatch_envelope_on(envelope MessageEnvelope, session_id string, transport SessionTransport, stream &SseStream, header_version string) !DispatchResult {
-	scope := s.resolve_scope(envelope, session_id, transport, header_version)
+// empty elsewhere (see resolve_scope). `caller` is the identity of an HTTP
+// request (see `Context.caller`).
+fn (mut s Server) dispatch_envelope_on(envelope MessageEnvelope, session_id string, transport SessionTransport, stream &SseStream, header_version string, caller string) !DispatchResult {
+	mut scope := s.resolve_scope(envelope, session_id, transport, header_version)
+	scope.caller = caller
 	bound := !isnil(stream) && scope.stateless
 	if bound {
 		mut sse := unsafe { stream }
@@ -2782,10 +2841,10 @@ fn (mut s Server) handle_request_impl(req Request, scope RequestScope) !HandledR
 	} else {
 		RetryInput{}
 	}
-	ctx := s.context_from_session(req, session, retry)
+	ctx := s.context_from_session(req, session, retry, scope.caller)
 	match req.method {
 		'tools/list' {
-			return s.handle_tools_list(req)
+			return s.handle_tools_list(req, ctx.protocol_version)
 		}
 		'tools/call' {
 			return s.handle_tools_call(req, ctx)
@@ -2844,6 +2903,9 @@ fn (mut s Server) handle_request_impl(req Request, scope RequestScope) !HandledR
 		'prompts/get' {
 			return s.handle_prompts_get(req, ctx)
 		}
+		'tasks/get', 'tasks/update', 'tasks/cancel' {
+			return s.handle_task_request(req, ctx)
+		}
 		else {
 			return ProtocolError{
 				response_error: method_not_found
@@ -2897,7 +2959,9 @@ fn (mut s Server) handle_initialize(req Request, session_id string, transport Se
 	}
 }
 
-fn (mut s Server) handle_tools_list(req Request) !HandledRequest {
+// handle_tools_list answers `tools/list`. The 2026-07-28 `Tool` has no
+// `execution` member, so `task_support` stays a server-side setting there.
+fn (mut s Server) handle_tools_list(req Request, version string) !HandledRequest {
 	params := decode_optional_params[CursorParams](req.params) or {
 		return ProtocolError{
 			response_error: invalid_params
@@ -2907,7 +2971,15 @@ fn (mut s Server) handle_tools_list(req Request) !HandledRequest {
 	start, end, next_cursor := paginate_bounds(s.tool_names.len, params.cursor)!
 	mut tools := []Tool{cap: end - start}
 	for name in s.tool_names[start..end] {
-		tools << s.tools[name].tool
+		tool := s.tools[name].tool
+		tools << if version == protocol_version_2026_07_28 {
+			Tool{
+				...tool
+				execution: ToolExecution{}
+			}
+		} else {
+			tool
+		}
 	}
 	return HandledRequest{
 		response: response_with_json(req.id, encode_tools_list_result(ListToolsResult{
@@ -2935,7 +3007,14 @@ fn (mut s Server) handle_tools_call(req Request, ctx Context) !HandledRequest {
 		return invalid_params_error(req.id, '`arguments` must be an object')
 	}
 	entry := s.tools[params.name]
-	result := entry.handler(ctx, arguments_json) or {
+	mut call_ctx := ctx
+	call_ctx.task_capable = s.task_capable(entry.tool, ctx)
+	if !call_ctx.task_capable && entry.tool.execution.task_support == 'required'
+		&& s.tasks_apply(ctx) {
+		// The tool cannot serve a client that cannot receive a task.
+		return missing_tasks_capability(req.id)
+	}
+	result := entry.handler(call_ctx, arguments_json) or {
 		if err is ProtocolError {
 			return err
 		}
@@ -2947,6 +3026,12 @@ fn (mut s Server) handle_tools_call(req Request, ctx Context) !HandledRequest {
 			// sentinel must reach the dispatcher instead of being reported as a
 			// tool failure.
 			return err
+		}
+		if err is RunAsTask {
+			if !call_ctx.can_run_as_task() {
+				return internal_error_with('`${params.name}` cannot run as a task for this request')
+			}
+			return s.create_tool_task(req, call_ctx, params.name, arguments_json, err as RunAsTask)
 		}
 		return HandledRequest{
 			response: response_with_json(req.id, encode_tool_result(tool_error_result(err.msg())))
@@ -3353,7 +3438,7 @@ fn (mut s Server) call_notification_handler(notification Notification, scope Req
 		params: notification.params
 	}
 	ctx := if session := scope.session {
-		s.context_from_session(request, session, RetryInput{})
+		s.context_from_session(request, session, RetryInput{}, scope.caller)
 	} else {
 		Context{
 			session_id: scope.session_id
@@ -3390,6 +3475,9 @@ fn (mut s Server) mark_cancelled(session_id string, request_id string) {
 // the running stdio transport by its connection, on HTTP by closing its SSE
 // stream, else by its session.
 fn (s &Server) is_context_cancelled(ctx Context) bool {
+	if ctx.task_id != '' {
+		return s.is_task_cancelled(ctx.task_id)
+	}
 	rlock s.state {
 		if ctx.transport == .stdio && !isnil(s.state.stdio_output) {
 			if cancelled := s.state.stdio_requests[ctx.request_id] {
@@ -3505,12 +3593,20 @@ fn (s &Server) capabilities_json(version string) string {
 	if s.completions.len != 0 {
 		parts << '"completions":{}'
 	}
+	// `extensions` only exists in the 2026-07-28 capabilities schema, and the
+	// Skills and Tasks extensions are specified against that revision.
+	mut extensions := []string{}
 	if s.enable_skills && version == protocol_version_2026_07_28 {
-		// `extensions` only exists in the 2026-07-28 capabilities schema, and the
-		// Skills extension is specified against that revision. Directory reads
-		// are a setting of the extension, so they are advertised only with it.
+		// Directory reads are a setting of the extension, so they are
+		// advertised only with it.
 		settings := if s.enable_directory_read { '{"directoryRead":true}' } else { '{}' }
-		parts << '"extensions":{"${skills_extension}":${settings}}'
+		extensions << '"${skills_extension}":${settings}'
+	}
+	if s.enable_tasks && version == protocol_version_2026_07_28 {
+		extensions << '"${tasks_extension}":{}'
+	}
+	if extensions.len != 0 {
+		parts << '"extensions":{${extensions.join(',')}}'
 	}
 	return '{${parts.join(',')}}'
 }
@@ -3565,7 +3661,10 @@ fn (s &Server) apply_stateless_result_fields(req Request, response Response) Res
 			fields << '"ttlMs":${s.cache_ttl_ms.str()}'
 			fields << '"cacheScope":${json.encode(s.cache_scope)}'
 		}
-		result = '{${fields.join(',')},${body}}'
+		// An empty result, such as the acknowledgement of `tasks/cancel`,
+		// takes the fields alone.
+		separator := if body.trim_space() == '' { '' } else { ',' }
+		result = '{${fields.join(',')}${separator}${body}}'
 	}
 	// 2026-07-28 removed the handshake, so the result `_meta` is the only place
 	// a client can learn which server answered it.
@@ -4202,7 +4301,7 @@ fn (mut s Server) delete_session(session_id string) bool {
 	return deleted
 }
 
-fn (s &Server) context_from_session(req Request, session Session, retry RetryInput) Context {
+fn (s &Server) context_from_session(req Request, session Session, retry RetryInput, caller string) Context {
 	traceparent, tracestate, baggage := extract_trace_meta(req.params)
 	return Context{
 		session_id:          session.id
@@ -4218,8 +4317,15 @@ fn (s &Server) context_from_session(req Request, session Session, retry RetryInp
 		baggage:             baggage
 		input_responses:     retry.responses
 		request_state:       retry.state
+		caller:              caller
 		server:              unsafe { s }
 	}
+}
+
+// caller_of returns the identity `ServerConfig.caller_identity` gives an HTTP
+// request, empty when it is not set.
+fn (s &Server) caller_of(req http.Request) string {
+	return if isnil(s.caller_identity) { '' } else { s.caller_identity(req) }
 }
 
 // MetaParams wraps the optional MCP `_meta` request field for JSON decoding.
@@ -4886,7 +4992,8 @@ fn (mut s Server) serve_http_request(req http.Request, streaming bool) http.Resp
 	if envelope.method != 'initialize' && envelope.method.len != 0 && session_id == '' {
 		return error_http_response(.bad_request, id, server_not_initialized)
 	}
-	dispatch_result := s.dispatch_envelope(envelope, session_id, .http) or {
+	dispatch_result := s.dispatch_envelope_on(envelope, session_id, .http, unsafe { nil }, '',
+		s.caller_of(req)) or {
 		return error_http_response(.bad_request, id, normalize_response_error(err))
 	}
 	if !dispatch_result.has_response {
@@ -5029,6 +5136,7 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 	// notifications before its response: they need SSE whenever it is allowed.
 	notifying := listen || (!is_notification_id(id) && (meta.progress_token != ''
 		|| (s.enable_logging && meta.log_level != '')))
+	caller := s.caller_of(req)
 	// A request answered with SSE is streamed when the host writes streams, so
 	// that closing it cancels the request. The HTTP/2 path of net.http cannot
 	// stream a response.
@@ -5042,9 +5150,10 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 				message: 'Too many open subscriptions/listen streams.'
 			})
 		}
-		return s.serve_sse_stream(envelope, accept, reserved)
+		return s.serve_sse_stream(envelope, accept, reserved, caller)
 	}
-	dispatch_result := s.dispatch_envelope_on(envelope, '', .http, unsafe { nil }, header_version) or {
+	dispatch_result := s.dispatch_envelope_on(envelope, '', .http, unsafe { nil }, header_version,
+		caller) or {
 		return error_http_response(.bad_request, id, normalize_response_error(err))
 	}
 	return s.stateless_http_response(dispatch_result, accept, accept.prefers_sse()
@@ -5088,21 +5197,34 @@ fn stateless_error_status(code int) http.Status {
 	return .ok
 }
 
-// NamedTargetParams reads the tool/resource/prompt identifier of a request
-// whose `Mcp-Name` header must agree with the body.
+// NamedTargetParams reads the tool, resource, prompt or task identifier of a
+// request whose `Mcp-Name` header must agree with the body.
 struct NamedTargetParams {
-	name string
-	uri  string
+	name    string
+	uri     string
+	task_id string @[json: taskId]
 }
 
-// method_target_field names the params field holding the tool, resource or
-// prompt a method addresses, or an empty string when the method addresses none.
+// target returns the value of the params field `field`.
+fn (target NamedTargetParams) target(field string) string {
+	return match field {
+		'uri' { target.uri }
+		'taskId' { target.task_id }
+		else { target.name }
+	}
+}
+
+// method_target_field names the params field holding the tool, resource,
+// prompt or task a method addresses, or an empty string when the method
+// addresses none.
 fn method_target_field(method string) string {
 	return match method {
 		'tools/call' { 'name' }
 		'resources/read' { 'uri' }
 		'prompts/get' { 'name' }
-		else { '' }
+		else {
+			if method in task_methods { 'taskId' } else { '' }
+		}
 	}
 }
 
@@ -5119,7 +5241,8 @@ fn validate_stateless_headers(req http.Request, envelope MessageEnvelope) ?Respo
 	name := (req.header.get_custom(mcp_name_header) or { '' }).trim_space()
 	field := method_target_field(envelope.method)
 	if field == '' {
-		if name != '' {
+		// A removed tasks method answers -32601, whatever `Mcp-Name` says.
+		if name != '' && envelope.method !in removed_task_methods {
 			return header_mismatch_error('`${mcp_name_header}` does not apply to `${envelope.method}`.')
 		}
 		return none
@@ -5130,8 +5253,7 @@ fn validate_stateless_headers(req http.Request, envelope MessageEnvelope) ?Respo
 	target := decode_optional_params[NamedTargetParams](envelope.params) or {
 		NamedTargetParams{}
 	}
-	body_name := if field == 'uri' { target.uri } else { target.name }
-	if name != body_name {
+	if name != target.target(field) {
 		return header_mismatch_error('`${mcp_name_header}` contradicts the request body.')
 	}
 	return none
