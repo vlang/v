@@ -472,8 +472,11 @@ fn decode_retry_input(params string) !RetryInput {
 	}
 }
 
-// is_cancelled reports whether the client has sent `notifications/cancelled`
-// for this request. Handlers should poll this for cooperative cancellation.
+// is_cancelled reports whether the client has cancelled this request: sent
+// `notifications/cancelled` for it, or closed the SSE stream of a 2026-07-28
+// HTTP/1.1 request, which the server notices within about two seconds. A
+// request answered with JSON cannot see its client go away. Handlers should
+// poll this for cooperative cancellation.
 pub fn (ctx Context) is_cancelled() bool {
 	if isnil(ctx.server) {
 		return false
@@ -743,6 +746,11 @@ pub:
 	// notification_handler, when set, is called for every notification a
 	// client sends (see `NotificationHandler`).
 	notification_handler NotificationHandler = unsafe { nil }
+	// http_workers is the number of worker threads of the listener
+	// `serve_http` starts. An open SSE response holds one until it ends, so
+	// `subscriptions/listen` streams may take at most half of them.
+	// Nonpositive values use 64.
+	http_workers int
 }
 
 struct RegisteredTool {
@@ -899,11 +907,17 @@ mut:
 struct ServerState {
 mut:
 	sessions map[string]Session
-	// listen_subscriptions holds the live 2026-07-28 `subscriptions/listen`
-	// registrations, keyed by the JSON-RPC id of the listen request. HTTP
-	// registrations are finite and never stored here; only stdio ones, which
-	// live on the shared stdout channel, are.
+	// listen_subscriptions holds the live stdio 2026-07-28
+	// `subscriptions/listen` registrations, keyed by the JSON-RPC id of the
+	// listen request. HTTP ones live on their SSE stream, in `sse_streams`.
 	listen_subscriptions map[string]ListenSubscription
+	// sse_streams maps the per-request session of every 2026-07-28 HTTP
+	// request whose response may be streamed to its SSE stream, for as long as
+	// the request runs, or the subscription of a listen request lasts.
+	sse_streams map[string]&SseStream
+	// sse_listen_slots counts the streamed listens that hold one of the
+	// `Server.max_sse_listeners` slots.
+	sse_listen_slots int
 	// response_signals carries one semaphore per in-flight server-initiated
 	// request, keyed by `pending_signal_key(session_id, request_id)`.
 	// `wait_for_response` blocks on it (with a deadline) and
@@ -1069,6 +1083,7 @@ mut:
 	skill_dirs            map[string]bool
 	skill_file_digests    map[string]string
 	http_server           &http.Server = unsafe { nil }
+	http_workers          int
 	tools                 map[string]RegisteredTool
 	tool_names            []string
 	resources             map[string]RegisteredResource
@@ -1081,7 +1096,10 @@ mut:
 	prompts                    map[string]RegisteredPrompt
 	prompt_names               []string
 	completions                map[string]RegisteredCompletion
-	state                      shared ServerState
+	// max_sse_listeners caps the open HTTP listen streams when `serve_http`
+	// owns the listener, 0 otherwise.
+	max_sse_listeners int
+	state             shared ServerState
 }
 
 // new_server constructs a new MCP server.
@@ -1108,6 +1126,11 @@ pub fn new_server(config ServerConfig) Server {
 		enable_skills:              config.enable_skills
 		enable_directory_read:      config.enable_directory_read
 		notification_handler:       config.notification_handler
+		http_workers:               if config.http_workers > 0 {
+			config.http_workers
+		} else {
+			default_http_workers
+		}
 		tools:                      map[string]RegisteredTool{}
 		resources:                  map[string]RegisteredResource{}
 		resource_templates:         map[string]ResourceTemplate{}
@@ -1303,7 +1326,8 @@ pub fn (mut s Server) notify_log(level LogLevel, logger string, data_json string
 
 // queue_log queues a `notifications/message` of request `request_id` on one
 // session when that session accepts `level`. On the running stdio transport it
-// is written at once instead, unless the client cancelled the request.
+// is written at once instead, unless the client cancelled the request, and on
+// the SSE stream of an HTTP request it is sent at once.
 fn (s &Server) queue_log(session_id string, request_id string, level LogLevel, logger string, data_json string) {
 	mut output := s.lock_stdio_output()
 	defer {
@@ -1321,7 +1345,7 @@ fn (s &Server) queue_log(session_id string, request_id string, level LogLevel, l
 		if session.transport == .stdio && !isnil(output) {
 			messages = take_stdio_request_messages(mut s.state, session_id, request_id,
 				message)
-		} else {
+		} else if !push_to_sse_stream(mut s.state, session_id, message) {
 			session.notification_queue << message
 			s.state.sessions[session_id] = session
 		}
@@ -1612,11 +1636,32 @@ fn (mut s Server) drain_session_notifications(session_id string) []string {
 // drain_to_event_log moves queued notifications into the session's bounded
 // event log and returns the assigned (id, body) pairs ready for SSE framing.
 fn (mut s Server) drain_to_event_log(session_id string) []LoggedEvent {
+	return s.drain_matching_to_event_log(session_id, '')
+}
+
+// progress_message_prefix is how every `notifications/progress` message for
+// the raw token `progress_token` starts, as notify_progress_for encodes it.
+fn progress_message_prefix(progress_token string) string {
+	// Encoded the same way, then cut before the closing brace of the message.
+	message := build_notification_message('notifications/progress',
+		'{"progressToken":${progress_token},"progress":')
+	return message[..message.len - 1]
+}
+
+// drain_matching_to_event_log works as drain_to_event_log, but only takes the
+// queued messages that start with `prefix`, when it is not empty, and leaves
+// the others queued.
+fn (mut s Server) drain_matching_to_event_log(session_id string, prefix string) []LoggedEvent {
 	mut events := []LoggedEvent{}
 	lock s.state {
 		if session_id in s.state.sessions {
 			mut session := s.state.sessions[session_id]
+			mut kept := []string{}
 			for body in session.notification_queue {
+				if prefix != '' && !body.starts_with(prefix) {
+					kept << body
+					continue
+				}
 				event := LoggedEvent{
 					id:   session.next_event_id
 					body: body
@@ -1625,7 +1670,7 @@ fn (mut s Server) drain_to_event_log(session_id string) []LoggedEvent {
 				session.event_log << event
 				events << event
 			}
-			session.notification_queue = []string{}
+			session.notification_queue = kept
 			if session.event_log.len > event_log_capacity {
 				session.event_log =
 					session.event_log[session.event_log.len - event_log_capacity..].clone()
@@ -1711,8 +1756,11 @@ pub fn (mut s Server) serve_http(addr string) ! {
 		addr:                 addr
 		handler:              handler
 		accept_timeout:       100 * time.millisecond
+		worker_num:           s.http_workers
 		show_startup_message: false
 	}
+	// Listen streams stay open, so they must leave workers for the requests.
+	s.max_sse_listeners = if s.http_workers > 1 { s.http_workers / 2 } else { 1 }
 	s.http_server = http_server
 	http_server.listen_and_serve()
 }
@@ -1720,16 +1768,19 @@ pub fn (mut s Server) serve_http(addr string) ! {
 // http_handler returns an `http.Handler` that serves MCP requests, so the
 // endpoint can be mounted on an existing `http.Server` that owns the port.
 // The request URL must match `ServerConfig.http_path`, the same as it must
-// when `serve_http` owns the listener. `close()` only stops a listener started
-// by `serve_http`, so it has no effect on a mounted handler.
+// when `serve_http` owns the listener. `close()` stops only a listener started
+// by `serve_http`, never the host's; it still ends the open listen streams.
 pub fn (mut s Server) http_handler() http.Handler {
 	return HttpHandler{
 		server: s
 	}
 }
 
-// close stops the HTTP server if it is running.
+// close ends the open HTTP `subscriptions/listen` streams, each with the
+// result that closes its subscription, and stops the HTTP server if it is
+// running.
 pub fn (mut s Server) close() {
+	s.end_sse_listeners()
 	if !isnil(s.http_server) {
 		s.http_server.close()
 	}
@@ -2423,13 +2474,21 @@ fn (mut s Server) dispatch_message(raw string, session_id string, transport Sess
 // or the 2026-07-28 stateless one. 2026-07-28 declares the protocol version in
 // `params._meta` on every request, so the `_meta` value alone is authoritative
 // for the stdio transport and is cross-checked against the
-// `MCP-Protocol-Version` header by the HTTP layer.
-fn (mut s Server) resolve_scope(envelope MessageEnvelope, session_id string, transport SessionTransport) RequestScope {
+// `MCP-Protocol-Version` header by the HTTP layer. A 2026-07-28 HTTP
+// notification need not carry `_meta`: `header_version`, the version of its
+// header, then stands for it, so that it runs in a 2026-07-28 scope too.
+fn (mut s Server) resolve_scope(envelope MessageEnvelope, session_id string, transport SessionTransport, header_version string) RequestScope {
 	mut scope := RequestScope{
 		session_id: session_id
 		transport:  transport
 	}
-	meta := extract_stateless_meta(envelope.params)
+	mut meta := extract_stateless_meta(envelope.params)
+	if meta.protocol_version == '' {
+		meta = StatelessMeta{
+			...meta
+			protocol_version: header_version
+		}
+	}
 	requested := meta.protocol_version
 	// `RequestMetaObject` only binds requests: a notification's `_meta` is a
 	// `NotificationMetaObject`, which has none of its required keys.
@@ -2569,8 +2628,24 @@ fn (mut s Server) create_ephemeral_session(meta StatelessMeta, transport Session
 }
 
 fn (mut s Server) dispatch_envelope(envelope MessageEnvelope, session_id string, transport SessionTransport) !DispatchResult {
-	scope := s.resolve_scope(envelope, session_id, transport)
+	return s.dispatch_envelope_on(envelope, session_id, transport, unsafe { nil }, '')
+}
+
+// dispatch_envelope_on dispatches `envelope`, and sends the notifications of a
+// stateless request on `stream` as they come, when it is not nil.
+// `header_version` is the `MCP-Protocol-Version` of a stateless HTTP POST,
+// empty elsewhere (see resolve_scope).
+fn (mut s Server) dispatch_envelope_on(envelope MessageEnvelope, session_id string, transport SessionTransport, stream &SseStream, header_version string) !DispatchResult {
+	scope := s.resolve_scope(envelope, session_id, transport, header_version)
+	bound := !isnil(stream) && scope.stateless
+	if bound {
+		mut sse := unsafe { stream }
+		s.bind_sse_stream(scope.session_id, mut sse)
+	}
 	defer {
+		if bound {
+			s.unbind_sse_stream(stream)
+		}
 		s.release_scope(scope)
 	}
 	if scope.rejected.code != 0 {
@@ -3312,12 +3387,18 @@ fn (mut s Server) mark_cancelled(session_id string, request_id string) {
 }
 
 // is_context_cancelled reports whether the request of `ctx` was cancelled: on
-// the running stdio transport by its connection, else by its session.
+// the running stdio transport by its connection, on HTTP by closing its SSE
+// stream, else by its session.
 fn (s &Server) is_context_cancelled(ctx Context) bool {
 	rlock s.state {
 		if ctx.transport == .stdio && !isnil(s.state.stdio_output) {
 			if cancelled := s.state.stdio_requests[ctx.request_id] {
 				return cancelled
+			}
+		}
+		if stream := s.state.sse_streams[ctx.session_id] {
+			if stream.closed {
+				return true
 			}
 		}
 		if session := s.state.sessions[ctx.session_id] {
@@ -3349,7 +3430,8 @@ fn (mut s Server) clear_cancelled(session_id string, request_id string) {
 
 // notify_progress_for queues a `notifications/progress` of request `request_id`
 // on its session. On the running stdio transport it is written at once
-// instead, unless the client cancelled the request.
+// instead, unless the client cancelled the request, and on the SSE stream of an
+// HTTP request it is sent at once.
 fn (s &Server) notify_progress_for(session_id string, request_id string, progress_token string, progress f64, total f64, message string) {
 	mut fields := [
 		'"progressToken":${progress_token}',
@@ -3383,6 +3465,8 @@ fn (s &Server) notify_progress_for(session_id string, request_id string, progres
 			s.state.sessions[session_id] = session
 			messages = take_stdio_request_messages(mut s.state, session_id, request_id,
 				notification)
+		} else if push_to_sse_stream(mut s.state, session_id, notification) {
+			s.state.sessions[session_id] = session
 		} else {
 			session.notification_queue << notification
 			s.state.sessions[session_id] = session
@@ -3799,9 +3883,9 @@ fn encode_listen_result(subscription_id string) string {
 
 // handle_subscriptions_listen opens a 2026-07-28 subscription stream. stdio
 // keeps the stream open on the shared stdout channel and answers the listen
-// request with nothing; HTTP cannot hold a request open, so its stream is
-// finite: the acknowledgement and the closing SubscriptionsListenResult are
-// the whole response and the subscription does not outlive it.
+// request with nothing, and so does HTTP on the SSE stream of the request.
+// Without one (HTTP/2) the stream is finite: the acknowledgement and the
+// closing SubscriptionsListenResult are the whole response.
 fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !HandledRequest {
 	params := decode_optional_params[SubscriptionListenParams](req.params) or {
 		return ProtocolError{
@@ -3822,6 +3906,16 @@ fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !
 	// specifies. Resource URIs are dynamic, so those are honored as requested.
 	honored := s.honored_subscription_filter(filter)
 	if scope.transport == .http {
+		if s.open_sse_listen(scope.session_id, ListenSubscription{
+			id:      req.id
+			filter:  filter
+			honored: honored
+		})
+		{
+			return HandledRequest{
+				no_response: true
+			}
+		}
 		return HandledRequest{
 			response:    response_with_json(req.id, encode_listen_result(req.id))
 			open_events: [encode_listen_acknowledged(honored, req.id)]
@@ -3886,6 +3980,7 @@ fn (mut s Server) open_listen_subscription(id string, filter SubscriptionFilter,
 // reaches subscriptions that opted in, and never carries a request-scoped
 // notification (progress, log message) which belongs to a single request.
 fn (mut s Server) fan_out_listen_notification(method string, params_json string, uri string) {
+	s.fan_out_sse_listeners(method, params_json, uri)
 	rlock s.state {
 		if s.state.listen_subscriptions.len == 0 {
 			return
@@ -4169,6 +4264,8 @@ struct StatelessMeta {
 	client_info         string
 	client_capabilities string
 	log_level           string
+	// progress_token is the raw `_meta.progressToken`, empty when absent.
+	progress_token string
 	// reserved reports whether `_meta` holds any reserved key at all.
 	reserved bool
 	// mistyped names the first reserved key whose value has the wrong JSON
@@ -4187,6 +4284,7 @@ struct RawStatelessMeta {
 	client_info         string @[json: 'io.modelcontextprotocol/clientInfo'; raw]
 	client_capabilities string @[json: 'io.modelcontextprotocol/clientCapabilities'; raw]
 	log_level           string @[json: 'io.modelcontextprotocol/logLevel'; raw]
+	progress_token      string @[json: progressToken; raw]
 }
 
 // extract_stateless_meta decodes the reserved `_meta` keys of a request. A
@@ -4229,6 +4327,7 @@ fn extract_stateless_meta(params string) StatelessMeta {
 		client_info:         client_info
 		client_capabilities: client_capabilities
 		log_level:           log_level
+		progress_token:      raw.progress_token.trim_space()
 		reserved:            raw.protocol_version != '' || raw.client_info != ''
 			|| raw.client_capabilities != '' || raw.log_level != ''
 		mistyped:            mistyped
@@ -4604,6 +4703,10 @@ fn json_http_response(status http.Status, body string, content_type string) http
 	mut header := http.new_header()
 	if content_type != '' {
 		header.set(.content_type, content_type)
+		if content_type == event_stream_content_type {
+			// Ask reverse proxies not to buffer the stream.
+			header.set_custom('X-Accel-Buffering', 'no') or {}
+		}
 	}
 	mut response := http.Response{
 		body:   body
@@ -4629,7 +4732,8 @@ mut:
 }
 
 fn (mut h HttpHandler) handle(req http.Request) http.Response {
-	return h.server.handle_http_request(req)
+	// net.http writes `Response.stream`, so this handler may stream.
+	return h.server.serve_http_request(req, true)
 }
 
 fn (mut s Server) handle_http_get(req http.Request, session_id string) http.Response {
@@ -4669,8 +4773,19 @@ fn (mut s Server) handle_http_get(req http.Request, session_id string) http.Resp
 }
 
 // handle_http_request serves one MCP request received by a host HTTP server,
-// letting an existing server own the port instead of `serve_http`.
+// letting an existing server own the port instead of `serve_http`. The
+// response always carries its whole body and never sets `stream`, since a
+// host may only copy `body`: a 2026-07-28 request answered with SSE is sent
+// once it ends, and a `subscriptions/listen` is a finite stream that ends
+// with its result. Use `http_handler()` to stream on a `net.http` server.
 pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
+	return s.serve_http_request(req, false)
+}
+
+// serve_http_request serves one MCP request. `streaming` tells whether the
+// host writes `http.Response.stream`, so that a 2026-07-28 SSE answer may be
+// streamed.
+fn (mut s Server) serve_http_request(req http.Request, streaming bool) http.Response {
 	if req.url.all_before('?') != s.http_path {
 		return json_http_response(.not_found, '', '')
 	}
@@ -4732,7 +4847,7 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 			body_error, body_id := undecodable_body_error(req.data)
 			return error_http_response(.bad_request, body_id, body_error)
 		}
-		return s.handle_http_stateless(req, peeked, parse_accept(req.header))
+		return s.handle_http_stateless(req, peeked, parse_accept(req.header), streaming)
 	}
 	if !s.supports_protocol_version(protocol_value, session_id) {
 		if protocol_value != '' && protocol_value !in s.supported_versions {
@@ -4769,12 +4884,26 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 	if !dispatch_result.has_response {
 		return json_http_response(.accepted, '', '')
 	}
-	use_sse := accept.prefers_sse()
+	// A request with a progressToken gets SSE whenever it is allowed, so its
+	// progress notifications reach the client with the response. Only those
+	// go out on it: the rest of the queue waits for the GET stream.
+	// The substring test spares a second decode of params to most requests.
+	progress_token := if !accept.prefers_sse() && accept.sse
+		&& envelope.params.contains('progressToken') {
+		extract_progress_token(envelope.params)
+	} else {
+		''
+	}
+	use_sse := accept.prefers_sse() || progress_token != ''
 	mut body := ''
 	mut content_type := default_content_type
 	if use_sse {
-		notifications := s.drain_to_event_log(session_for_drain(session_id,
-			dispatch_result.session_id))
+		drain_session := session_for_drain(session_id, dispatch_result.session_id)
+		notifications := if progress_token != '' {
+			s.drain_matching_to_event_log(drain_session, progress_message_prefix(progress_token))
+		} else {
+			s.drain_to_event_log(drain_session)
+		}
 		body = build_sse_stream(notifications) + build_sse_response(dispatch_result.response)
 		content_type = event_stream_content_type
 	} else {
@@ -4838,8 +4967,9 @@ fn header_mismatch_error(message string) ResponseError {
 }
 
 // handle_http_stateless serves a 2026-07-28 request. No session is required or
-// created, and no `MCP-Session-Id` is handed back.
-fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelope, accept AcceptModes) http.Response {
+// created, and no `MCP-Session-Id` is handed back. An SSE answer is streamed
+// only when `streaming` tells that the host writes `http.Response.stream`.
+fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelope, accept AcceptModes, streaming bool) http.Response {
 	// handle_http_request validated the envelope, so its id can be echoed.
 	id := envelope.id
 	if envelope.method.len == 0 {
@@ -4873,11 +5003,12 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 	if mismatch := validate_stateless_headers(req, envelope) {
 		return error_http_response(.bad_request, id, mismatch)
 	}
-	if envelope.method == 'subscriptions/listen' && !(accept.prefers_sse()) {
-		// An HTTP listen stream only exists as a finite SSE response.
+	listen := envelope.method == 'subscriptions/listen'
+	if listen && !accept.sse {
+		// A listen stream only exists as an SSE response.
 		return error_http_response(.not_acceptable, id, ResponseError{
 			code:    invalid_request.code
-			message: 'subscriptions/listen requires Accept: text/event-stream.'
+			message: 'subscriptions/listen requires an Accept header that allows text/event-stream.'
 		})
 	}
 	if !accept.json && !accept.sse {
@@ -4886,35 +5017,54 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 			message: 'Accept must include application/json or text/event-stream.'
 		})
 	}
-	dispatch_result := s.dispatch_envelope(envelope, '', .http) or {
+	// A listen, or a request that asked for progress or logs, may send
+	// notifications before its response: they need SSE whenever it is allowed.
+	notifying := listen || (!is_notification_id(id) && (meta.progress_token != ''
+		|| (s.enable_logging && meta.log_level != '')))
+	// A request answered with SSE is streamed when the host writes streams, so
+	// that closing it cancels the request. The HTTP/2 path of net.http cannot
+	// stream a response.
+	if streaming && req.version != .v2_0 && accept.sse
+		&& (notifying || (!is_notification_id(id) && accept.prefers_sse())) {
+		// An open listen stream holds a worker thread, so it needs a slot.
+		reserved := listen && s.max_sse_listeners > 0
+		if reserved && !s.reserve_sse_listen() {
+			return error_http_response(.service_unavailable, id, ResponseError{
+				code:    internal_error.code
+				message: 'Too many open subscriptions/listen streams.'
+			})
+		}
+		return s.serve_sse_stream(envelope, accept, reserved)
+	}
+	dispatch_result := s.dispatch_envelope_on(envelope, '', .http, unsafe { nil }, header_version) or {
 		return error_http_response(.bad_request, id, normalize_response_error(err))
 	}
+	return s.stateless_http_response(dispatch_result, accept, accept.prefers_sse()
+		|| (notifying && accept.sse))
+}
+
+// stateless_http_response answers a dispatched 2026-07-28 request at once: as
+// JSON, or as an SSE body when `use_sse` is set. An error that maps to an HTTP
+// status other than 200 goes out as JSON whenever JSON is accepted.
+fn (s &Server) stateless_http_response(dispatch_result DispatchResult, accept AcceptModes, use_sse bool) http.Response {
 	if !dispatch_result.has_response {
 		return json_http_response(.accepted, '', '')
 	}
 	status := stateless_error_status(dispatch_result.error_code)
-	if status != .ok && accept.json {
-		// The error ends the request, so it goes out as a single JSON body.
+	if !use_sse || (status != .ok && accept.json) {
 		return json_http_response(status, dispatch_result.response, default_content_type)
 	}
-	mut body := dispatch_result.response
-	mut content_type := default_content_type
-	if accept.prefers_sse() {
-		// The notifications of this request ride the same stream as its
-		// response; there is no session left to buffer them for later.
-		mut chunks := []string{cap: dispatch_result.events.len +
-			dispatch_result.open_events.len + 1}
-		for event in dispatch_result.events {
-			chunks << build_sse_event(event)
-		}
-		for event in dispatch_result.open_events {
-			chunks << build_sse_response(event)
-		}
-		chunks << build_sse_response(dispatch_result.response)
-		body = chunks.join('')
-		content_type = event_stream_content_type
+	// The notifications of this request ride the same stream as its
+	// response; there is no session left to buffer them for later.
+	mut chunks := []string{cap: dispatch_result.events.len + dispatch_result.open_events.len + 1}
+	for event in dispatch_result.events {
+		chunks << build_sse_event(event)
 	}
-	return json_http_response(status, body, content_type)
+	for event in dispatch_result.open_events {
+		chunks << build_sse_response(event)
+	}
+	chunks << build_sse_response(dispatch_result.response)
+	return json_http_response(status, chunks.join(''), event_stream_content_type)
 }
 
 // stateless_error_status maps the JSON-RPC error code of a 2026-07-28 response

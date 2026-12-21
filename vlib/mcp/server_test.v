@@ -938,6 +938,10 @@ fn test_http_returns_json_when_accept_lists_both() {
 		version: '0.0.1'
 	)
 	mut server := &server_value
+	server.add_tool(Tool{ name: 'steps' }, fn (ctx Context, _ string) !ToolResult {
+		ctx.notify_progress(1, 1, '')
+		return tool_text_result('done')
+	})!
 	server_thread := spawn server.serve_http('127.0.0.1:0')
 	server.wait_till_running(http_test_startup)!
 	url := 'http://${server.http_server.addr}/mcp'
@@ -960,6 +964,24 @@ fn test_http_returns_json_when_accept_lists_both() {
 	)!
 	assert ping_response.status_code == 200
 	assert ping_response.header.get(.content_type)?.starts_with(default_content_type)
+
+	// A request with a progressToken gets SSE, which carries its progress.
+	progress_response := http.fetch(
+		method: .post
+		url:    url
+		data:   Request{
+			id:     '3'
+			method: 'tools/call'
+			params: '{"name":"steps","_meta":{"progressToken":"p"}}'
+		}.encode()
+		header: header
+	)!
+	assert progress_response.status_code == 200
+	assert progress_response.header.get(.content_type)?.starts_with(event_stream_content_type)
+	messages := parse_sse_messages(progress_response.body)!
+	assert messages.len == 2
+	assert decode_notification(messages[0])!.method == 'notifications/progress'
+	assert decode_response(messages[1])!.id == '3'
 
 	server.close()
 	server_thread.wait() or {}
@@ -1631,39 +1653,59 @@ fn test_stdio_listen_is_not_a_2025_method() {
 	assert decode_response(legacy.response)!.error.code == server_not_initialized.code
 }
 
-fn test_http_listen_returns_a_finite_sse_stream() {
-	mut server, url := spawn_stateless_server()!
+// post_listen posts a listen request and returns its response once the
+// stream ended.
+fn post_listen(url string, data string, header http.Header) !http.Response {
+	return http.fetch(method: .post, url: url, data: data, header: header)
+}
 
-	mut header := stateless_http_header('subscriptions/listen', '')
-	header.set(.accept, 'text/event-stream')
+// wait_for_sse_listeners waits until `count` HTTP listen streams are open.
+fn wait_for_sse_listeners(server &Server, count int) bool {
+	for _ in 0 .. 1000 {
+		if server.sse_listener_count() == count {
+			return true
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	return false
+}
+
+fn test_http_listen_stream_stays_open_until_the_server_ends_it() {
+	mut server, url := spawn_stateless_server()!
+	// Both media types, as the spec requires of the client.
+	header := stateless_http_header('subscriptions/listen', '')
 	request := decode_request(listen_request(11, true, false, false, []))!
 	for raw_id in ['11', '"11"', '9007199254740993', '""', r'"quote\" slash\\ snowman\u2603"'] {
-		response := http.fetch(
-			method: .post
-			url:    url
-			data:   Request{
-				id:     raw_id
-				method: request.method
-				params: request.params
-			}.encode()
-			header: header
-		)!
+		data := Request{
+			id:     raw_id
+			method: request.method
+			params: request.params
+		}.encode()
+		listen := spawn post_listen(url, data, header)
+		assert wait_for_sse_listeners(server, 1)
+		// The stream is still open: a change reaches it, tagged with its id.
+		server.notify_tools_list_changed()
+		server.end_sse_listeners()
+		response := listen.wait()!
 		assert response.status_code == 200
 		assert response.header.get(.content_type)?.starts_with(event_stream_content_type)
-		// The acknowledgement comes first, then the closing result.
+		assert response.header.get_custom('X-Accel-Buffering')? == 'no'
 		messages := parse_sse_messages(response.body)!
-		assert messages.len == 2
+		assert messages.len == 3
 		ack := decode_notification(messages[0])!
 		assert ack.method == listen_acknowledged_method
 		assert ack.params.contains('"toolsListChanged":true')
 		assert subscription_id_json(ack.params)! == raw_id
-		closing := decode_response(messages[1])!
+		changed := decode_notification(messages[1])!
+		assert changed.method == 'notifications/tools/list_changed'
+		assert subscription_id_json(changed.params)! == raw_id
+		closing := decode_response(messages[2])!
 		assert closing.id == raw_id
 		assert closing.error.code == 0
 		assert closing.decode_result[MetaMergeProbe]()!.result_type == 'complete'
 		assert subscription_id_json(closing.result)! == raw_id
-		// A finite subscription is not kept after the response.
 		assert response.header.get_custom(mcp_session_id_header) or { '' } == ''
+		assert wait_for_sse_listeners(server, 0)
 	}
 
 	server.close()
@@ -1671,14 +1713,39 @@ fn test_http_listen_returns_a_finite_sse_stream() {
 
 fn test_http_listen_requires_sse_acceptance() {
 	mut server, url := spawn_stateless_server()!
+	mut header := stateless_http_header('subscriptions/listen', '')
+	header.set(.accept, 'application/json')
 	response := http.fetch(
 		method: .post
 		url:    url
 		data:   listen_request(1, true, false, false, [])
-		header: stateless_http_header('subscriptions/listen', '')
+		header: header
 	)!
 	assert response.status_code == 406
 	server.close()
+}
+
+fn test_http_listen_streams_are_capped_to_half_the_workers() {
+	mut server_value := new_server(name: 'capped', version: '1.0.0', http_workers: 2)
+	mut server := &server_value
+	server.add_tool(Tool{ name: 'shout' }, noop_tool_handler)!
+	spawn server.serve_http('127.0.0.1:0')
+	server.wait_till_running(http_test_startup)!
+	url := 'http://${server.http_server.addr}/mcp'
+	header := stateless_http_header('subscriptions/listen', '')
+	listen := spawn post_listen(url, listen_request(1, true, false, false, []), header)
+	assert wait_for_sse_listeners(server, 1)
+	rejected := http.fetch(
+		method: .post
+		url:    url
+		data:   listen_request(2, true, false, false, [])
+		header: header
+	)!
+	assert rejected.status_code == 503
+	assert decode_response(rejected.body)!.id == '2'
+	server.close()
+	ended := listen.wait()!
+	assert ended.status_code == 200
 }
 
 struct MetaMergeProbe {
@@ -1723,6 +1790,311 @@ fn test_http_listen_client_server_round_trip() {
 	assert !filter.prompts_list_changed
 
 	client.close()
+	server.close()
+}
+
+fn test_http_listen_delivers_later_notifications_without_blocking() {
+	mut server, url := spawn_stateless_server()!
+	mut client := connect_2026(url, ClientConfig{})!
+	filter := client.listen(SubscriptionListenParams{
+		notifications: SubscriptionFilter{
+			tools_list_changed: true
+		}
+	})!
+	assert filter.tools_list_changed
+	acks := client.take_notifications()
+	assert acks.len == 1
+	subscription_id := subscription_id_of(acks[0])?
+	assert server.sse_listener_count() == 1
+	server.notify_tools_list_changed()
+	mut changed := []Notification{}
+	for _ in 0 .. 500 {
+		changed << client.take_notifications().filter(it.method == 'notifications/tools/list_changed')
+		if changed.len != 0 {
+			break
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	assert changed.len == 1
+	assert subscription_id_of(changed[0])? == subscription_id
+	// The client closing its stream ends the subscription on the server.
+	client.close()
+	for _ in 0 .. 1000 {
+		if server.sse_listener_count() == 0 {
+			break
+		}
+		time.sleep(10 * time.millisecond)
+	}
+	assert server.sse_listener_count() == 0
+	server.close()
+}
+
+// HoldingListenHandler answers `subscriptions/listen` with a stream that
+// stays open and sends a change every 20 ms, and lets an MCP server answer
+// the rest. With `wrong_id`, every message names another subscription.
+struct HoldingListenHandler {
+mut:
+	inner    http.Handler
+	accepts  chan string
+	wrong_id bool
+}
+
+fn (mut h HoldingListenHandler) handle(req http.Request) http.Response {
+	if req.header.get_custom(mcp_method_header) or { '' } != 'subscriptions/listen' {
+		return h.inner.handle(req)
+	}
+	h.accepts <- req.header.get(.accept) or { '' }
+	id := if h.wrong_id { '999' } else { (decode_envelope(req.data) or { MessageEnvelope{} }).id }
+	mut response := http.new_response(
+		header: http.new_header(key: .content_type, value: event_stream_content_type)
+	)
+	response.stream = fn [id] (mut writer http.StreamWriter) ! {
+		writer.write_event(
+			data: encode_listen_acknowledged(SubscriptionFilter{
+				tools_list_changed: true
+			}, id)
+		)!
+		for {
+			time.sleep(20 * time.millisecond)
+			writer.write_event(
+				data: build_notification_message('notifications/tools/list_changed',
+					tag_subscription_params('{}', id))
+			)!
+		}
+	}
+	return response
+}
+
+fn test_http_client_listen_returns_while_the_stream_stays_open() {
+	mut server := new_server(
+		name:             'holding'
+		version:          '1.0.0'
+		protocol_version: protocol_version_2026_07_28
+	)
+	accepts := chan string{cap: 1}
+	mut host := &http.Server{
+		addr:                 '127.0.0.1:0'
+		handler:              HoldingListenHandler{
+			inner:   server.http_handler()
+			accepts: accepts
+		}
+		accept_timeout:       100 * time.millisecond
+		show_startup_message: false
+	}
+	spawn host.listen_and_serve()
+	host.wait_till_running(http_test_startup)!
+	mut client := connect_2026('http://${host.addr}/mcp', ClientConfig{})!
+	filter := client.listen(SubscriptionListenParams{
+		notifications: SubscriptionFilter{
+			tools_list_changed: true
+		}
+	})!
+	assert filter.tools_list_changed
+	// The client lists both media types, as the spec requires.
+	accept := <-accepts
+	assert accept == streamable_http_accept
+	mut changed := 0
+	for _ in 0 .. 500 {
+		changed += client.take_notifications().filter(it.method == 'notifications/tools/list_changed').len
+		if changed >= 2 {
+			break
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	assert changed >= 2
+	client.close()
+	host.close()
+}
+
+fn test_http_client_listen_gives_up_without_a_matching_acknowledgement() {
+	mut server := new_server(
+		name:             'holding'
+		version:          '1.0.0'
+		protocol_version: protocol_version_2026_07_28
+	)
+	mut host := &http.Server{
+		addr:                 '127.0.0.1:0'
+		handler:              HoldingListenHandler{
+			inner:    server.http_handler()
+			accepts:  chan string{cap: 1}
+			wrong_id: true
+		}
+		accept_timeout:       100 * time.millisecond
+		show_startup_message: false
+	}
+	spawn host.listen_and_serve()
+	host.wait_till_running(http_test_startup)!
+	mut client := connect_2026('http://${host.addr}/mcp', ClientConfig{})!
+	if mut client.transport is HttpTransport {
+		client.transport.listen_ack_timeout = 300 * time.millisecond
+	}
+	started := time.now()
+	client.listen(SubscriptionListenParams{
+		notifications: SubscriptionFilter{
+			tools_list_changed: true
+		}
+	}) or {
+		assert err.msg().contains('acknowledge')
+		assert time.since(started) < 5 * time.second
+		// The stream given up is forgotten.
+		client.take_notifications()
+		if mut client.transport is HttpTransport {
+			assert client.transport.listen_streams.len == 0
+		}
+		client.close()
+		host.close()
+		return
+	}
+	assert false, 'listen must fail without a matching acknowledgement'
+}
+
+// progress_request builds a 2026-07-28 `tools/call` with a progressToken.
+fn progress_request(tool string) string {
+	return Request{
+		id:     encode_id(1)
+		method: 'tools/call'
+		params: '{"name":"${tool}","_meta":{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}","${meta_client_capabilities_key}":{},"progressToken":"p"}}'
+	}.encode()
+}
+
+fn test_http_progress_is_sent_while_the_tool_runs() {
+	mut server, url := spawn_stateless_server()!
+	seen := chan bool{cap: 1}
+	server.add_tool(Tool{ name: 'waits' }, fn [seen] (ctx Context, _ string) !ToolResult {
+		ctx.notify_progress(1, 2, 'half')
+		// The client signals when the progress reached it, which only
+		// happens if it is not held back until the result.
+		mut got := false
+		select {
+			got = <-seen {
+			}
+			3 * time.second {
+			}
+		}
+		return tool_text_result(if got { 'seen' } else { 'not seen' })
+	})!
+	response := http.fetch(
+		method:           .post
+		url:              url
+		data:             progress_request('waits')
+		header:           stateless_http_header('tools/call', 'waits')
+		on_progress_body: fn [seen] (_ &http.Request, chunk []u8, _ u64, _ u64, _ int) ! {
+			if chunk.bytestr().contains('notifications/progress') {
+				seen <- true
+			}
+		}
+	)!
+	assert response.status_code == 200
+	assert response.header.get(.content_type)?.starts_with(event_stream_content_type)
+	assert response.header.get_custom('X-Accel-Buffering')? == 'no'
+	messages := parse_sse_messages(response.body)!
+	assert messages.len == 2
+	assert decode_notification(messages[0])!.method == 'notifications/progress'
+	assert messages[1].contains('"text":"seen"')
+	server.close()
+}
+
+fn test_http_closed_stream_cancels_its_request() {
+	mut server, url := spawn_stateless_server()!
+	cancelled := chan bool{cap: 1}
+	server.add_tool(Tool{ name: 'endless' }, fn [cancelled] (ctx Context, _ string) !ToolResult {
+		for i in 0 .. 400 {
+			if ctx.is_cancelled() {
+				cancelled <- true
+				return tool_text_result('cancelled')
+			}
+			ctx.notify_progress(i + 1, 0, '')
+			time.sleep(20 * time.millisecond)
+		}
+		cancelled <- false
+		return tool_text_result('done')
+	})!
+	// The client drops the connection as soon as the first event comes.
+	http.fetch(
+		method:                   .post
+		url:                      url
+		data:                     progress_request('endless')
+		header:                   stateless_http_header('tools/call', 'endless')
+		max_retries:              0
+		disable_connection_reuse: true
+		on_progress_body:         fn (_ &http.Request, chunk []u8, _ u64, _ u64, _ int) ! {
+			if chunk.len != 0 {
+				return error('closing the stream')
+			}
+		}
+	) or {}
+	was_cancelled := <-cancelled
+	assert was_cancelled
+	server.close()
+}
+
+// silent_stream_is_cancelled calls a tool that never sends a notification,
+// drops the SSE stream at its first chunk, and reports whether the tool saw the
+// request cancelled.
+fn silent_stream_is_cancelled(data string, header http.Header) !bool {
+	mut server, url := spawn_stateless_server()!
+	defer {
+		server.close()
+	}
+	cancelled := chan bool{cap: 1}
+	server.add_tool(Tool{ name: 'quiet' }, fn [cancelled] (ctx Context, _ string) !ToolResult {
+		for _ in 0 .. 400 {
+			if ctx.is_cancelled() {
+				cancelled <- true
+				return tool_text_result('cancelled')
+			}
+			time.sleep(20 * time.millisecond)
+		}
+		cancelled <- false
+		return tool_text_result('done')
+	})!
+	first_chunks := chan string{cap: 1}
+	http.fetch(
+		method:                   .post
+		url:                      url
+		data:                     data
+		header:                   header
+		max_retries:              0
+		disable_connection_reuse: true
+		on_progress_body:         fn [first_chunks] (_ &http.Request, chunk []u8, _ u64, _ u64, _ int) ! {
+			if chunk.len != 0 {
+				first_chunks <- chunk.bytestr()
+				return error('closing the stream')
+			}
+		}
+	) or {}
+	// A silent request is streamed with keepalive comments.
+	first_chunk := <-first_chunks
+	assert first_chunk.starts_with(':')
+	return <-cancelled
+}
+
+fn test_http_closed_stream_cancels_a_silent_progress_request() {
+	assert silent_stream_is_cancelled(progress_request('quiet'), stateless_http_header('tools/call',
+		'quiet'))!
+}
+
+fn test_http_closed_stream_cancels_a_silent_sse_only_request() {
+	mut header := stateless_http_header('tools/call', 'quiet')
+	header.set(.accept, event_stream_content_type)
+	data := stateless_request(1, 'tools/call', 'quiet', '', '')
+	assert silent_stream_is_cancelled(data, header)!
+}
+
+fn test_http_error_before_any_notification_keeps_its_status() {
+	mut server, url := spawn_stateless_server()!
+	// A request that may stream is only streamed once it sends a
+	// notification, so an error that ends it first keeps its HTTP status.
+	mut header := stateless_http_header('foo/bar', '')
+	header.set(.accept, 'text/event-stream')
+	response := http.fetch(
+		method: .post
+		url:    url
+		data:   progress_request('x').replace('"tools/call"', '"foo/bar"')
+		header: header
+	)!
+	assert response.status_code == 404
+	assert decode_response(parse_sse_messages(response.body)![0])!.error.code == method_not_found.code
 	server.close()
 }
 
@@ -2930,4 +3302,168 @@ fn test_server_requests_fail_at_once_on_a_2026_request() {
 		assert response.result.contains('cannot send `${method}`'), response.result
 	}
 	assert response.result.contains('require_roots')
+}
+
+fn test_handle_http_request_buffers_a_streamed_answer() {
+	mut server := new_stateless_test_server()!
+	server.add_tool(Tool{ name: 'slow' }, fn (ctx Context, _ string) !ToolResult {
+		ctx.notify_progress(1, 2, 'half')
+		time.sleep(200 * time.millisecond)
+		return tool_text_result('done')
+	})!
+	// A host route that only copies `body` must get the whole answer.
+	response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   progress_request('slow')
+		header: stateless_http_header('tools/call', 'slow')
+	})
+	assert isnil(response.stream)
+	assert response.status_code == 200
+	assert response.header.get(.content_type)?.starts_with(event_stream_content_type)
+	messages := parse_sse_messages(response.body)!
+	assert messages.len == 2
+	assert decode_notification(messages[0])!.method == 'notifications/progress'
+	assert messages[1].contains('"text":"done"')
+}
+
+fn test_handle_http_request_answers_a_listen_with_a_finite_stream() {
+	mut server := new_stateless_test_server()!
+	response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   listen_request(4, true, false, false, [])
+		header: stateless_http_header('subscriptions/listen', '')
+	})
+	assert isnil(response.stream)
+	messages := parse_sse_messages(response.body)!
+	assert messages.len == 2
+	assert decode_notification(messages[0])!.method == listen_acknowledged_method
+	assert decode_response(messages[1])!.id == '4'
+	// Nothing is left open, so nothing keeps collecting notifications.
+	assert server.sse_listener_count() == 0
+	rlock server.state {
+		assert server.state.sse_streams.len == 0
+	}
+}
+
+fn test_close_drops_a_listen_stream_whose_writer_never_ran() {
+	mut server := new_stateless_test_server()!
+	mut handler := server.http_handler()
+	response := handler.handle(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   listen_request(5, true, false, false, [])
+		header: stateless_http_header('subscriptions/listen', '')
+	})
+	assert !isnil(response.stream)
+	assert wait_for_sse_listeners(server, 1)
+	// The host never writes the stream; closing the server must still drop it.
+	server.close()
+	mut dropped := false
+	for _ in 0 .. 200 {
+		rlock server.state {
+			dropped = server.state.sse_streams.len == 0
+		}
+		if dropped {
+			break
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	assert dropped
+}
+
+fn test_sse_listen_slots_are_never_overcommitted() {
+	mut server_value := new_server(name: 'slots', version: '1.0.0')
+	mut server := &server_value
+	server.max_sse_listeners = 3
+	mut threads := []thread bool{}
+	for _ in 0 .. 16 {
+		threads << spawn server.reserve_sse_listen()
+	}
+	granted := threads.wait()
+	assert granted.filter(it).len == 3
+	mut stream := &SseStream{
+		reserved: true
+	}
+	server.release_sse_listen(mut stream)
+	assert !stream.reserved
+	assert server.reserve_sse_listen()
+	assert !server.reserve_sse_listen()
+}
+
+fn test_http_listen_slot_is_given_back_when_the_stream_ends() {
+	mut server_value := new_server(name: 'capped', version: '1.0.0', http_workers: 2)
+	mut server := &server_value
+	server.add_tool(Tool{ name: 'shout' }, noop_tool_handler)!
+	spawn server.serve_http('127.0.0.1:0')
+	server.wait_till_running(http_test_startup)!
+	url := 'http://${server.http_server.addr}/mcp'
+	header := stateless_http_header('subscriptions/listen', '')
+	for id in 1 .. 3 {
+		// With one slot, the second listen only opens if the first gave it back.
+		listen := spawn post_listen(url, listen_request(id, true, false, false, []), header)
+		assert wait_for_sse_listeners(server, 1)
+		server.end_sse_listeners()
+		ended := listen.wait()!
+		assert ended.status_code == 200
+		assert wait_for_sse_listeners(server, 0)
+	}
+	mut slots := -1
+	for _ in 0 .. 200 {
+		rlock server.state {
+			slots = server.state.sse_listen_slots
+		}
+		if slots == 0 {
+			break
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	assert slots == 0
+	server.close()
+}
+
+fn test_http_2025_progress_post_carries_only_its_own_notifications() {
+	mut server_value := new_server(name: 'own-progress', version: '0.0.1')
+	mut server := &server_value
+	server.add_tool(Tool{ name: 'steps' }, fn (ctx Context, _ string) !ToolResult {
+		ctx.notify_progress(1, 1, '')
+		return tool_text_result('done')
+	})!
+	server_thread := spawn server.serve_http('127.0.0.1:0')
+	server.wait_till_running(http_test_startup)!
+	url := 'http://${server.http_server.addr}/mcp'
+	session_id, mut header := http_initialize(url)!
+	header.set_custom(mcp_session_id_header, session_id)!
+	http.fetch(
+		method: .post
+		url:    url
+		data:   new_notification('notifications/initialized', empty).encode()
+		header: header
+	)!
+	server.notify_tools_list_changed()
+	response := http.fetch(
+		method: .post
+		url:    url
+		data:   Request{
+			id:     '3'
+			method: 'tools/call'
+			params: '{"name":"steps","_meta":{"progressToken":"p"}}'
+		}.encode()
+		header: header
+	)!
+	assert response.header.get(.content_type)?.starts_with(event_stream_content_type)
+	messages := parse_sse_messages(response.body)!
+	assert messages.len == 2
+	assert decode_notification(messages[0])!.params.contains('"progressToken":"p"')
+	assert decode_response(messages[1])!.id == '3'
+	// The unrelated notification waits for the GET stream.
+	mut get_header := header
+	get_header.set(.accept, event_stream_content_type)
+	polled := http.fetch(method: .get, url: url, header: get_header)!
+	pending := parse_sse_messages(polled.body)!
+	assert pending.len == 1
+	assert decode_notification(pending[0])!.method == 'notifications/tools/list_changed'
+	server.close()
+	server_thread.wait() or {}
 }

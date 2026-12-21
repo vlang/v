@@ -640,14 +640,50 @@ pub fn (mut c Client) notify[P](method string, params P) ! {
 	c.send_notification(new_notification(method, params))!
 }
 
-// take_notifications drains notifications queued while waiting for responses.
+// take_notifications drains notifications queued while waiting for responses,
+// and those the open HTTP listen streams received.
 pub fn (mut c Client) take_notifications() []Notification {
+	c.collect_listen_messages()
 	if c.notifications.len == 0 {
 		return []Notification{}
 	}
 	drained := c.notifications.clone()
 	c.notifications = []Notification{}
 	return drained
+}
+
+// collect_listen_messages queues what the open HTTP listen streams received.
+// The result that ends a subscription is dropped.
+fn (mut c Client) collect_listen_messages() {
+	if mut c.transport is HttpTransport {
+		if c.transport.listen_streams.len == 0 {
+			return
+		}
+		messages, request_ids := c.transport.take_listen_messages()
+		for i, raw in messages {
+			envelope := decode_envelope(raw) or { continue }
+			if envelope.method.len == 0 {
+				if envelope.id != request_ids[i] {
+					c.pending_responses[envelope.id] = Response{
+						id:     envelope.id
+						result: envelope.result
+						error:  envelope.error
+					}
+				}
+			} else if is_notification_id(envelope.id) {
+				c.notifications << Notification{
+					method: envelope.method
+					params: envelope.params
+				}
+			} else {
+				c.server_requests << Request{
+					id:     envelope.id
+					method: envelope.method
+					params: envelope.params
+				}
+			}
+		}
+	}
 }
 
 // take_requests drains server initiated requests queued while waiting for responses.
@@ -965,7 +1001,9 @@ struct UnsupportedVersionEnvelope {
 // listen subscribes to notifications and returns the subset the server
 // acknowledged. A 2026-07-28 client only: the notifications themselves are
 // queued for `take_notifications`, tagged with the subscription id. It returns
-// after the matching acknowledgment without waiting for a live stdio subscription to end.
+// after the matching acknowledgment without waiting for the subscription to
+// end; over HTTP its stream is read on a thread of its own until it ends or
+// `close` is called.
 pub fn (mut c Client) listen[P](filter P) !SubscriptionFilter {
 	if !c.is_stateless_2026() {
 		return error('mcp.Client.listen: subscriptions/listen requires the 2026-07-28 protocol')
@@ -977,36 +1015,31 @@ pub fn (mut c Client) listen[P](filter P) !SubscriptionFilter {
 	request := c.inject_stateless_meta(new_request(c.next_request_id(), 'subscriptions/listen',
 		filter))
 	c.transport.send(request.encode())!
+	defer {
+		if mut c.transport is HttpTransport {
+			c.transport.awaiting = unsafe { nil }
+		}
+	}
 	return c.wait_for_listen_ack(request.id)
 }
 
 // wait_for_listen_ack receives until the server acknowledges a
-// `subscriptions/listen` request. A live stdio subscription stays open and
-// never answers the request itself, so the acknowledgment notification is the
-// success signal there; over HTTP the stream is finite, and the closing
-// SubscriptionsListenResult is consumed before returning.
+// `subscriptions/listen` request. A live subscription stays open and only
+// answers the request when it ends, so the acknowledgment notification is the
+// success signal.
 fn (mut c Client) wait_for_listen_ack(request_id string) !SubscriptionFilter {
-	wait_for_result := c.transport is HttpTransport
 	expected_subscription_id := if request_id.starts_with('"') {
 		json.encode(json.decode_standard[string](request_id)!)
 	} else {
 		request_id
 	}
 	mut acknowledged := SubscriptionFilter{}
-	mut got_ack := false
 	for {
-		raw_message := c.transport.receive() or {
-			if got_ack {
-				// A finite HTTP stream may legitimately end right after the
-				// acknowledgment.
-				return acknowledged
-			}
-			return err
-		}
+		raw_message := c.transport.receive()!
 		envelope := decode_envelope(raw_message)!
 		if envelope.method.len != 0 {
 			just_acknowledged := is_notification_id(envelope.id)
-				&& envelope.method == listen_acknowledged_method && !got_ack
+				&& envelope.method == listen_acknowledged_method
 				&& (subscription_request_id_of(Notification{
 					method: envelope.method
 					params: envelope.params
@@ -1016,7 +1049,6 @@ fn (mut c Client) wait_for_listen_ack(request_id string) !SubscriptionFilter {
 					return error('mcp.Client.listen: malformed subscription acknowledgment')
 				}
 				acknowledged = ack.notifications
-				got_ack = true
 			}
 			if is_notification_id(envelope.id) {
 				c.notifications << Notification{
@@ -1030,7 +1062,7 @@ fn (mut c Client) wait_for_listen_ack(request_id string) !SubscriptionFilter {
 					params: envelope.params
 				}
 			}
-			if just_acknowledged && !wait_for_result {
+			if just_acknowledged {
 				return acknowledged
 			}
 			continue
@@ -1044,14 +1076,11 @@ fn (mut c Client) wait_for_listen_ack(request_id string) !SubscriptionFilter {
 			if response.error.code != 0 {
 				return response.error.err()
 			}
-			if got_ack {
-				return acknowledged
-			}
 			// The closing result arrived before the acknowledgment; keep
 			// waiting for the acknowledgment.
 			continue
 		}
-		if !got_ack && is_notification_id(response.id) && response.error.code != 0 {
+		if is_notification_id(response.id) && response.error.code != 0 {
 			// A transport level rejection, such as an HTTP 406, is reported
 			// under a null id.
 			return response.error.err()
@@ -1174,6 +1203,15 @@ mut:
 	// MCP-Session-Id.
 	stateless_2026 bool
 	pending        []string
+	// listen_streams are the open `subscriptions/listen` streams, read on
+	// threads of their own.
+	listen_streams []&HttpListenStream
+	// awaiting is the listen stream whose acknowledgement `receive` waits for,
+	// until `awaiting_deadline`.
+	awaiting          &HttpListenStream = unsafe { nil }
+	awaiting_deadline time.Time
+	// listen_ack_timeout bounds the wait for a listen acknowledgement.
+	listen_ack_timeout time.Duration = listen_ack_timeout
 }
 
 fn new_http_transport(url string, config ClientConfig) !HttpTransport {
@@ -1202,14 +1240,8 @@ fn new_http_transport(url string, config ClientConfig) !HttpTransport {
 fn (mut transport HttpTransport) send(message string) ! {
 	mut header := transport.header
 	header.set(.content_type, default_content_type)
+	header.set(.accept, streamable_http_accept)
 	method := transport.request_method(message)
-	if method == 'subscriptions/listen' {
-		// An HTTP listen stream is only served as a finite SSE response; the
-		// stateless server gate rejects a JSON capable Accept for it.
-		header.set(.accept, event_stream_content_type)
-	} else {
-		header.set(.accept, streamable_http_accept)
-	}
 	if transport.stateless_2026 {
 		// The 2026-07-28 headers mirror the body, so a mismatch is impossible
 		// by construction. The version comes from the `_meta` the client just
@@ -1219,6 +1251,15 @@ fn (mut transport HttpTransport) send(message string) ! {
 		name := transport.request_target(message)
 		if name != '' {
 			header.set_custom(mcp_name_header, name) or {}
+		}
+		if method == 'subscriptions/listen' {
+			// The stream stays open: read it on a thread of its own, and let
+			// `receive` wait for its acknowledgement.
+			stream := start_listen_stream(transport.url, header, message, decode_envelope(message)!.id)
+			transport.listen_streams << stream
+			transport.awaiting = stream
+			transport.awaiting_deadline = time.now().add(transport.listen_ack_timeout)
+			return
 		}
 	} else {
 		if transport.session_id != '' {
@@ -1287,6 +1328,9 @@ fn read_negotiated_version(body string) string {
 
 fn (mut transport HttpTransport) receive() !string {
 	if transport.pending.len == 0 {
+		if !isnil(transport.awaiting) {
+			return transport.awaiting.next(transport.awaiting_deadline)
+		}
 		return error('mcp.http: no pending messages are available')
 	}
 	message := transport.pending[0]
@@ -1298,7 +1342,33 @@ fn (mut transport HttpTransport) receive() !string {
 	return message
 }
 
+// take_listen_messages returns what the open listen streams received, with
+// the id of the listen request of each message, and forgets the streams that
+// ended.
+fn (mut transport HttpTransport) take_listen_messages() ([]string, []string) {
+	mut messages := []string{}
+	mut request_ids := []string{}
+	mut open := []&HttpListenStream{cap: transport.listen_streams.len}
+	for mut stream in transport.listen_streams {
+		taken, ended := stream.take()
+		for message in taken {
+			messages << message
+			request_ids << stream.request_id
+		}
+		if !ended {
+			open << stream
+		}
+	}
+	transport.listen_streams = open
+	return messages, request_ids
+}
+
 fn (mut transport HttpTransport) close() {
+	for mut stream in transport.listen_streams {
+		stream.stop()
+	}
+	transport.listen_streams.clear()
+	transport.awaiting = unsafe { nil }
 	if transport.session_id == '' {
 		return
 	}
@@ -1428,31 +1498,10 @@ fn split_json_payloads(body string) ![]string {
 }
 
 fn parse_sse_messages(body string) ![]string {
-	normalized := body.replace('\r\n', '\n').replace('\r', '\n')
-	mut data_lines := []string{}
+	mut parser := SseParser{}
 	mut messages := []string{}
-	for line in normalized.split('\n') {
-		if line.len == 0 {
-			if data_lines.len != 0 {
-				append_sse_payload(mut messages, data_lines.join('\n'))!
-				data_lines = []string{}
-			}
-			continue
-		}
-		if line.starts_with(':') {
-			continue
-		}
-		if line.starts_with('data:') {
-			mut payload := line[5..]
-			if payload.len != 0 && payload[0] == ` ` {
-				payload = payload[1..]
-			}
-			data_lines << payload
-		}
-	}
-	if data_lines.len != 0 {
-		append_sse_payload(mut messages, data_lines.join('\n'))!
-	}
+	parser.feed(body, mut messages)!
+	parser.finish(mut messages)!
 	return messages
 }
 

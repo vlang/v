@@ -112,14 +112,18 @@ server already owns the port, dispatch MCP requests to the server in-process
 instead of starting a second listener:
 
 - `server.handle_http_request(req)` returns the `http.Response` for one
-  request. Use it from a host route that already holds the request.
+  request, always with its whole `body` and never with `stream` set, so a host
+  route can copy it. A 2026-07-28 SSE answer is then sent once its request
+  ends, closing it cannot cancel the request, and a `subscriptions/listen` is
+  a finite stream that ends with its result.
 - `server.http_handler()` returns an `http.Handler` for hosts that take one,
-  e.g. another `http.Server`.
+  e.g. another `http.Server`. It streams 2026-07-28 SSE answers through
+  `http.Response.stream`, as `serve_http` does.
 
 Both apply the same routing rule as `serve_http`: the request URL must match
 `ServerConfig.http_path` (default `/mcp`). The host server owns the listener
-and its shutdown. `server.close()` only stops a listener started by
-`serve_http`, so it has no effect on a mounted server.
+and its shutdown. `server.close()` ends the open `subscriptions/listen` streams
+and stops a listener started by `serve_http`, never the host's listener.
 
 ```v
 import mcp
@@ -484,9 +488,12 @@ numeric `7` and string `"7"` identify different streams. Acknowledgment matching
 keeps that distinction. `subscription_id_of` returns decoded string IDs and
 numeric IDs as text for display.
 The call returns when its matching acknowledgment arrives, without waiting for
-the live stdio subscription to close. Notifications read while awaiting later
-responses remain available through `take_notifications`. HTTP listen requests
-use `Accept: text/event-stream` to agree with the server's subscription transport.
+the subscription to close; over HTTP it fails when none comes within 30 s. An
+acknowledged HTTP stream is read on a thread of its own, so later notifications
+reach `take_notifications` while the caller goes on; `client.close()` drops the
+stream. Notifications read while awaiting later responses remain available
+through `take_notifications`. Every HTTP request,
+listen included, sends `Accept: application/json, text/event-stream`.
 
 ```v oksyntax
 import mcp
@@ -506,13 +513,17 @@ if filter.tools_list_changed {
 }
 ```
 
-**Transport caveat.** `net.http` is strictly request→response, so a
-`subscriptions/listen` over HTTP is a *finite* SSE stream: it carries the
-`acknowledged` notification followed by a `SubscriptionsListenResult`, and the
-subscription does not outlive the response — clients re-listen when they need
-live updates. On stdio the subscription is genuinely long-lived: it shares the
-single stdout channel, notifications are pushed as they happen, and the server
-terminates the stream with `notifications/cancelled` when the transport closes.
+**Transports.** Over HTTP, `subscriptions/listen` is answered with an SSE
+stream that stays open: the `acknowledged` notification, then each change the
+client opted into, as it happens. The subscription ends when the client closes
+the stream, or with a `SubscriptionsListenResult` when `server.close()` runs.
+Each open stream holds a worker thread of the HTTP server: `serve_http` starts
+`ServerConfig.http_workers` (64 by default) and answers a listen with HTTP 503
+once half of them hold one. A host that mounts `http_handler` sizes its own
+`worker_num`. HTTP/2 cannot stream, and neither can `handle_http_request`, so
+there a listen is a finite stream that ends with its result. On stdio the
+subscription shares the single stdout channel, and the server terminates it
+with `notifications/cancelled` when the transport closes.
 
 ## Multi Round-Trip Requests (MRTR)
 
@@ -592,7 +603,11 @@ but `mount` returns an error.
 2025-11-25 transport behaviour:
 
 - POST: returns JSON by default. Returns SSE if the client sends
-  `Accept: text/event-stream` only.
+  `Accept: text/event-stream` only, or if the request carries a
+  `progressToken` and SSE is accepted. The response is sent once the request
+  ends. With `Accept: text/event-stream` only, it carries every notification
+  queued for the session; for a `progressToken`, only the progress of that
+  request, the rest waiting for the GET stream.
 - GET: opens an SSE stream of queued notifications. Resume with `Last-Event-ID`.
 - DELETE: terminates the session (`MCP-Session-Id` required).
 - 403 on disallowed `Origin`, 400 on unsupported `MCP-Protocol-Version`,
@@ -600,7 +615,16 @@ but `mount` returns an error.
 
 2026-07-28 stateless requests additionally require `Mcp-Method` (and
 `Mcp-Name` where it applies) on every POST, and never receive an
-`MCP-Session-Id`.
+`MCP-Session-Id`. A `subscriptions/listen`, or a request whose `_meta` carries a
+`progressToken` or a `logLevel`, is answered with SSE whenever `Accept` allows
+it, as is any request whose `Accept` prefers SSE. Over HTTP/1.1, through
+`serve_http` or `http_handler`, these responses are streamed: each notification goes out as the handler sends it, ahead of the
+response. A request that ends within a second without sending any is answered
+at once, with the HTTP status its error calls for. Otherwise the stream starts,
+and the server writes an SSE comment after each second of silence: closing the
+stream cancels the request (`ctx.is_cancelled()` turns true) at the next write
+that fails, within about two seconds. A request answered with JSON cannot see
+its client go away. SSE responses carry `X-Accel-Buffering: no`.
 
 ## Tests
 

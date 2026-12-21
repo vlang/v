@@ -153,6 +153,26 @@ fn test_parse_sse_messages_reads_json_rpc_events() {
 	assert decode_response(messages[1])!.result == 'true'
 }
 
+fn test_sse_parser_reads_events_split_across_chunks() {
+	body := ': keep-alive\r\n\r\nevent: message\r\n' +
+		'data: {"jsonrpc":"2.0","method":"notifications/progress",\r\n' +
+		'data: "params":{"progress":0.5}}\r\n\r\n' + 'data: {"jsonrpc":"2.0","id":1,"result":true}\r' +
+		'\rdata: {"jsonrpc":"2.0","id":2,"result":false}\n'
+	for size in [1, 2, 3, 7, body.len] {
+		mut parser := SseParser{}
+		mut messages := []string{}
+		for start := 0; start < body.len; start += size {
+			end := if start + size < body.len { start + size } else { body.len }
+			parser.feed(body[start..end], mut messages)!
+		}
+		parser.finish(mut messages)!
+		assert messages.len == 3, 'chunk size ${size}'
+		assert decode_notification(messages[0])!.params == '{"progress":0.5}'
+		assert decode_response(messages[1])!.result == 'true'
+		assert decode_response(messages[2])!.result == 'false'
+	}
+}
+
 fn test_stdio_messages_handle_partial_reads() {
 	first := new_notification('first', empty).encode()
 	second := new_notification('second', empty).encode()

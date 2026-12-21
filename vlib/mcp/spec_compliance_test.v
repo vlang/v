@@ -2052,6 +2052,28 @@ fn test_wrongly_typed_envelope_members_are_invalid_requests() {
 	}
 }
 
+fn test_http_2026_notification_without_meta_takes_the_header_version() {
+	seen := chan string{cap: 4}
+	mut server := new_server(
+		name:                 's'
+		version:              '0'
+		notification_handler: fn [seen] (ctx Context, method string, _ string) {
+			seen <- '${method} ${ctx.protocol_version}'
+		}
+	)
+	// 2026-07-28 removed the handshake, and its implementations never emit
+	// -32002: a removed notification without `_meta` is unknown, not early.
+	response := post_2026_raw(mut server, 'notifications/initialized', '{"jsonrpc":"2.0","method":"notifications/initialized"}')
+	code, _ := error_of(response.body)
+	assert code == method_not_found.code, response.body
+	// Any other notification reaches the handler with a 2026-07-28 context.
+	accepted := post_2026_raw(mut server, 'notifications/roots/list_changed', '{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}')
+	assert accepted.status_code == 202, accepted.body
+	mut got := ''
+	assert seen.try_pop(mut got) == .success
+	assert got == 'notifications/roots/list_changed ${protocol_version_2026_07_28}'
+}
+
 fn test_unstructured_params_are_invalid_requests() {
 	mut server := new_server(name: 's', version: '0')
 	for line, want in {
