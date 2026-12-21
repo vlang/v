@@ -472,11 +472,33 @@ declared, so put sub-capabilities there, e.g.
 `capabilities: '{"elicitation":{"form":{},"url":{}}}'` for URL elicitation.
 
 If the server rejects the revision with -32022, the client reads
-`data.supported`, switches to the first `ClientConfig.supported_versions` entry
-the server listed and retries once — the 2025-11-25 handshake runs normally from
-there. A server that does not implement `server/discover` gets the handshake with
-the first entry older than 2026-07-28; without such an entry, the client returns
-the discover error.
+`data.supported`, switches to the first revision of
+`ClientConfig.supported_versions` it lists and retries once with a new request
+id; a 2025-11-25 fallback runs the handshake first, on HTTP with the session id
+and `MCP-Protocol-Version` header that revision needs. With no revision in
+common, the call fails. `initialize` probes with `server/discover`: any other
+error than the modern `-32020` to `-32099` range, no answer within the timeout,
+or an HTTP error status other than 401 and 403 marks a legacy server, and the
+client falls back to the handshake with the first legacy revision it supports.
+An HTTP error whose JSON-RPC error has a null or made-up id, as the 2025 SDK
+servers send before initialize, counts as the error of the request it answers.
+
+`ClientConfig.request_timeout` (60 s by default) bounds the wait for every
+response over stdio and HTTP, from the request to its response, even while the
+server streams notifications; `RequestOptions.timeout` overrides it for one
+call, e.g. `client.request_message('tools/call', params, timeout: 5 * time.minute)`.
+An expired request returns `RequestTimeoutError`. Over HTTP the client drops
+the response stream, which cancels a 2026-07-28 request; on stdio, and on a
+2025-11-25 HTTP session, it also sends `notifications/cancelled`. `initialize`
+is never cancelled.
+An HTTP error status without a JSON-RPC body returns `HttpStatusError`, and so
+does a 401 or 403 whatever its body, `listen` included: the error holds the
+`WWW-Authenticate` challenge, and the JSON-RPC error of the body, if any, in
+`rpc_error`. OAuth is not implemented, so pass credentials through
+`ClientConfig.headers`.
+
+`client.close()` on a stdio client closes the server's input first and waits up
+to 1 s for it to exit, then sends SIGTERM, and SIGKILL after another second.
 
 ### Listening for notifications
 
@@ -489,9 +511,11 @@ keeps that distinction. `subscription_id_of` returns decoded string IDs and
 numeric IDs as text for display.
 The call returns when its matching acknowledgment arrives, without waiting for
 the subscription to close; over HTTP it fails when none comes within 30 s. An
-acknowledged HTTP stream is read on a thread of its own, so later notifications
-reach `take_notifications` while the caller goes on; `client.close()` drops the
-stream. Notifications read while awaiting later responses remain available
+acknowledged HTTP stream is read on a thread of its own, over an HTTP/1.1
+connection of its own that does not follow redirects, so later notifications
+reach `take_notifications` while the caller goes on. `client.close()` closes
+that connection within 250 ms, even when the server sends no keep-alive.
+Notifications read while awaiting later responses remain available
 through `take_notifications`. Every HTTP request,
 listen included, sends `Accept: application/json, text/event-stream`.
 
@@ -577,9 +601,15 @@ kind as missing, so the handler asks again.
 
 On the client, register `roots_handler`, `sampling_handler` and
 `elicitation_handler` in `ClientConfig`; the client answers the embedded
-requests and retries automatically (up to 8 rounds).
+requests and retries automatically (up to 8 rounds), each retry with a new
+request id and the exact `requestState` echoed; a result with only
+`requestState` is retried with just that state.
 The client reads the top-level `resultType` regardless of JSON member order or
-formatting; a result without that member is treated as complete.
+formatting; a result without that member is treated as complete. Any other
+value than `complete` and `input_required` fails the call, except `task` when
+the client declares the `io.modelcontextprotocol/tasks` extension. The reserved
+`_meta` keys are merged into a `_meta` object the caller's params already have,
+and replace a `_meta` that is not an object, such as `null`.
 
 ## FUSE mounts (Linux)
 

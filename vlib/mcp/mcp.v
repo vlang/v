@@ -1,6 +1,7 @@
 module mcp
 
 import json2 as json
+import net
 import net.http
 import os
 import time
@@ -71,6 +72,22 @@ const default_protocol_version = '2025-03-26'
 const process_poll_interval = 5 * time.millisecond
 const default_client_name = 'v.mcp'
 const default_client_version = 'dev'
+// stdio_shutdown_grace is how long `close` waits for a stdio server to exit
+// after its input is closed, and then after SIGTERM, before forcing it.
+const stdio_shutdown_grace = time.second
+
+// http_default_read_timeout is the read timeout of net.http, kept for the
+// requests the client sends without a timeout of their own.
+const http_default_read_timeout = i64(30 * time.second)
+
+// cancel_timeout bounds the delivery of the cancellation of a timed-out request.
+const cancel_timeout = 5 * time.second
+
+// max_timed_out_ids bounds `Client.timed_out`.
+const max_timed_out_ids = 64
+
+// default_request_timeout is the default of `ClientConfig.request_timeout`.
+pub const default_request_timeout = 60 * time.second
 
 // default_max_stdio_frame_bytes is the default inbound stdio frame limit (16 MiB).
 pub const default_max_stdio_frame_bytes = 16 * 1024 * 1024
@@ -463,6 +480,14 @@ pub mut:
 	// max_stdio_frame_bytes limits inbound stdio bytes before the LF delimiter.
 	// Nonpositive values use the default.
 	max_stdio_frame_bytes int = default_max_stdio_frame_bytes
+	// request_timeout bounds the wait for each response on the stdio and HTTP
+	// transports, streamed notifications included; `RequestOptions.timeout`
+	// overrides it per request. When it expires, the call returns a
+	// `RequestTimeoutError` and the request is cancelled: over HTTP the
+	// response stream is dropped, and stdio and 2025-11-25 HTTP sessions also
+	// get `notifications/cancelled`, except for `initialize`. Nonpositive
+	// values wait forever.
+	request_timeout time.Duration = default_request_timeout
 	// stateless_2026 selects the sessionless 2026-07-28 client: no initialize
 	// handshake, every request carries its version in `_meta`, and the HTTP
 	// transport adds the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`
@@ -502,6 +527,74 @@ pub mut:
 // max_mrtr_rounds bounds the automatic MRTR retry loop of a 2026-07-28 client.
 const max_mrtr_rounds = 8
 
+// RequestOptions tunes a single client request.
+@[params]
+pub struct RequestOptions {
+pub:
+	// timeout overrides `ClientConfig.request_timeout` when it is not zero. A
+	// negative value waits forever.
+	timeout time.Duration
+}
+
+// RequestTimeoutError reports a request that got no response in time.
+pub struct RequestTimeoutError {
+	Error
+pub:
+	// request_id is the raw JSON-RPC id of the request that timed out.
+	request_id string
+	timeout    time.Duration
+}
+
+// msg returns the error message.
+pub fn (err RequestTimeoutError) msg() string {
+	return 'mcp.Client: request ${err.request_id} got no response within ${err.timeout}'
+}
+
+// HttpStatusError reports an HTTP error status that carried no JSON-RPC
+// message, or an authorization failure (401 or 403), whatever its body held.
+// For 401 and 403, `www_authenticate` holds the challenge the server sent,
+// which tells what credentials it expects (see `ClientConfig.headers`), and
+// `rpc_error` the JSON-RPC error of the body, if any.
+pub struct HttpStatusError {
+	Error
+pub:
+	status           int
+	www_authenticate string
+	rpc_error        ResponseError
+}
+
+// msg returns the error message.
+pub fn (err HttpStatusError) msg() string {
+	mut message := if err.rpc_error.code != 0 || err.rpc_error.message != '' {
+		'mcp.http: server returned HTTP ${err.status}: ${err.rpc_error.message} (${err.rpc_error.code})'
+	} else {
+		'mcp.http: server returned HTTP ${err.status} without an MCP payload'
+	}
+	if err.www_authenticate != '' {
+		message += ' (WWW-Authenticate: ${err.www_authenticate})'
+	}
+	return message
+}
+
+// code returns the HTTP status.
+pub fn (err HttpStatusError) code() int {
+	return err.status
+}
+
+// TransportTimeoutError is what a built-in transport returns when the deadline
+// the client armed for a request expires.
+struct TransportTimeoutError {
+	Error
+}
+
+fn (err TransportTimeoutError) msg() string {
+	return 'mcp: the request deadline expired before the transport got an answer'
+}
+
+fn (err TransportTimeoutError) code() int {
+	return net.err_timed_out_code
+}
+
 pub struct Client {
 mut:
 	transport         Transport
@@ -515,6 +608,9 @@ mut:
 	// meta_capabilities caches the clientCapabilities sent in the `_meta` of
 	// 2026-07-28 requests; empty means not computed yet.
 	meta_capabilities string
+	// timed_out holds the ids of the last `max_timed_out_ids` stdio requests
+	// that timed out, in insertion order, whose late responses are dropped.
+	timed_out map[string]bool
 }
 
 // new_client constructs an MCP client on top of a custom transport.
@@ -571,59 +667,159 @@ pub fn (mut c Client) initialize_with[X](capabilities X, client_info Implementat
 	return c.initialize_with_raw(encode_value(capabilities), client_info)
 }
 
-// send_request sends a typed request and waits for its response.
-pub fn (mut c Client) send_request(request Request) !Response {
+// send_request sends a typed request and waits for its response. On the
+// 2026-07-28 protocol it answers MRTR input requests and retries, and falls
+// back to a mutually supported revision on UnsupportedProtocolVersionError.
+// Each retry is a new request with an id of its own, which the returned
+// response carries.
+pub fn (mut c Client) send_request(request Request, opts RequestOptions) !Response {
 	if request.method == 'initialize' {
 		return error('mcp.Client.initialize must be used for the MCP handshake')
 	}
 	c.ensure_initialized()!
+	timeout := c.timeout_of(opts)
 	mut current := request
 	mut round := 0
 	mut downgraded := false
 	for {
-		if c.is_stateless_2026() {
-			current = c.inject_stateless_meta(current)
-		}
-		c.transport.send(current.encode())!
-		response := c.wait_for_response(current.id)!
-		if !c.is_stateless_2026() {
+		stateless := c.is_stateless_2026()
+		outgoing := if stateless { c.inject_stateless_meta(current) } else { current }
+		response := c.exchange(outgoing, timeout)!
+		if !stateless {
 			return response
 		}
-		// A server that does not speak the requested revision names the ones it
-		// does; fall back to the first and retry the request exactly once.
-		if response.error.code == -32022 && !downgraded {
-			if c.downgrade_to_supported(response) {
+		if response.error.code != 0 {
+			// A server that does not speak the requested revision names the ones
+			// it does: switch to one the client supports, once, and resend.
+			if response.error.code == unsupported_protocol_version.code && !downgraded
+				&& c.downgrade_to_supported(response) {
 				downgraded = true
 				// The new revision may need the legacy handshake before the
 				// request can be sent again.
 				c.ensure_initialized()!
-				current = request
+				current = c.renew_request(request, request.params)
 				continue
 			}
-		}
-		retry := c.build_input_retry(request, response)!
-		if retry.method.len == 0 {
 			return response
 		}
-		current = retry
-		if round >= max_mrtr_rounds {
-			return error('mcp.Client: gave up after ${max_mrtr_rounds} input rounds')
+		kind := result_type_of(response.result)
+		match kind {
+			result_type_complete {
+				return response
+			}
+			result_type_input_required {
+				if round >= max_mrtr_rounds {
+					return error('mcp.Client: gave up after ${max_mrtr_rounds} input rounds')
+				}
+				round++
+				current = c.build_input_retry(request, response)!
+			}
+			else {
+				if kind == result_type_task && c.declares_extension(tasks_extension) {
+					return response
+				}
+				return error('mcp.Client: unrecognized resultType `${kind}`')
+			}
 		}
-		round++
 	}
+	return error('mcp.Client: request loop exited unexpectedly')
 }
 
 // request_message sends a method call and returns the raw MCP response.
-pub fn (mut c Client) request_message[P](method string, params P) !Response {
+pub fn (mut c Client) request_message[P](method string, params P, opts RequestOptions) !Response {
 	request := new_request(c.next_request_id(), method, params)
-	return c.send_request(request)
+	return c.send_request(request, opts)
 }
 
 // request sends a method call and decodes its result into `Result`.
-pub fn (mut c Client) request[P, R](method string, params P) !R {
-	response := c.request_message(method, params)!
+pub fn (mut c Client) request[P, R](method string, params P, opts RequestOptions) !R {
+	response := c.request_message(method, params, opts)!
 	result := response.decode_result[R]()!
 	return result
+}
+
+// timeout_of returns the response timeout of a request; nonpositive means none.
+fn (c &Client) timeout_of(opts RequestOptions) time.Duration {
+	return if opts.timeout != 0 { opts.timeout } else { c.config.request_timeout }
+}
+
+// renew_request rebuilds `request` with `params` and a fresh id: a retry is an
+// independent request.
+fn (mut c Client) renew_request(request Request, params string) Request {
+	return Request{
+		id:     encode_id(c.next_request_id())
+		method: request.method
+		params: params
+	}
+}
+
+// exchange sends `request` and waits for its response. On the built-in
+// transports the wait is bounded by `timeout`, after which the request is
+// cancelled (see `timeout_error`).
+fn (mut c Client) exchange(request Request, timeout time.Duration) !Response {
+	c.arm_timeout(timeout)
+	defer {
+		c.disarm_timeout()
+	}
+	c.transport.send(request.encode()) or { return c.timeout_error(err, request, timeout) }
+	return c.wait_for_response(request.id) or { return c.timeout_error(err, request, timeout) }
+}
+
+fn (mut c Client) arm_timeout(timeout time.Duration) {
+	if mut c.transport is ProcessTransport {
+		c.transport.deadline = if timeout > 0 { time.sys_mono_now() + u64(timeout) } else { 0 }
+	} else if mut c.transport is HttpTransport {
+		c.transport.timeout = if timeout > 0 { timeout } else { time.infinite }
+	}
+}
+
+fn (mut c Client) disarm_timeout() {
+	if mut c.transport is ProcessTransport {
+		c.transport.deadline = 0
+	} else if mut c.transport is HttpTransport {
+		c.transport.timeout = 0
+	}
+}
+
+// timeout_error turns the timeout of a transport into a RequestTimeoutError
+// and passes any other error through. A timed-out request is cancelled with
+// `notifications/cancelled`, except `initialize`, which clients must never
+// cancel, and a sessionless 2026-07-28 HTTP request, which the dropped
+// connection already cancelled.
+fn (mut c Client) timeout_error(err IError, request Request, timeout time.Duration) IError {
+	if err !is TransportTimeoutError {
+		return err
+	}
+	mut cancel := request.method != 'initialize'
+	if mut c.transport is HttpTransport {
+		cancel = cancel && !c.transport.stateless_2026
+	}
+	if cancel {
+		// The cancellation gets a deadline of its own.
+		c.arm_timeout(cancel_timeout)
+		c.transport.send(Notification{
+			method: 'notifications/cancelled'
+			params: '{"requestId":${request.id},"reason":"Request timed out"}'
+		}.encode()) or {}
+	}
+	if c.transport is ProcessTransport {
+		// Only stdio can still deliver the late answer, which is then dropped.
+		// A server that honours the cancellation never sends it, so only the
+		// most recent ids are kept.
+		if c.timed_out.len >= max_timed_out_ids {
+			mut oldest := ''
+			for id, _ in c.timed_out {
+				oldest = id
+				break
+			}
+			c.timed_out.delete(oldest)
+		}
+		c.timed_out[request.id] = true
+	}
+	return RequestTimeoutError{
+		request_id: request.id
+		timeout:    timeout
+	}
 }
 
 // send_notification sends a typed notification message.
@@ -725,8 +921,7 @@ fn (mut c Client) initialize_with_raw(capabilities string, client_info Implement
 		method: 'initialize'
 		params: encode_initialize_params(params)
 	}
-	c.transport.send(request.encode())!
-	response := c.wait_for_response(request.id)!
+	response := c.exchange(request, c.config.request_timeout)!
 	result := response.decode_result[InitializeResult]()!
 	if mut c.transport is HttpTransport {
 		// Every request after the handshake carries the version the server
@@ -741,30 +936,49 @@ fn (mut c Client) initialize_with_raw(capabilities string, client_info Implement
 
 // discover_as_initialize asks `server/discover` and maps its answer onto an
 // InitializeResult, which is all a 2026-07-28 client can know before its first
-// real request.
+// real request. A server that answers with anything but a DiscoverResult or a
+// modern error, or not at all, is legacy: the client then runs the initialize
+// handshake with a legacy revision it supports.
 fn (mut c Client) discover_as_initialize() !InitializeResult {
-	request := c.inject_stateless_meta(new_request(c.next_request_id(), 'server/discover', empty))
-	c.transport.send(request.encode())!
-	response := c.wait_for_response(request.id)!
-	if response.error.code == unsupported_protocol_version.code && c.downgrade_to_supported(response) {
-		// The server does not speak 2026-07-28. Fall back to the revision it
-		// named, which means going through the real handshake.
-		return c.initialize_with_raw(c.config.capabilities, c.config.client_info)
-	}
-	if is_legacy_discover_error(response.error.code) {
-		// A server that predates 2026-07-28 does not know `server/discover`.
-		// The fallback is not keyed to one error code, so any error outside
-		// the 2026-07-28 range means the legacy handshake, if the client
-		// supports a revision that has one.
-		if version := c.legacy_version() {
-			c.apply_downgrade(version)
+	mut retried := false
+	for {
+		request := c.inject_stateless_meta(new_request(c.next_request_id(), 'server/discover',
+			empty))
+		response := c.exchange(request, c.config.request_timeout) or {
+			if is_legacy_probe_failure(err) && c.fall_back_to_legacy() {
+				return c.initialize_with_raw(c.config.capabilities, c.config.client_info)
+			}
+			return err
+		}
+		code := response.error.code
+		if code == 0 {
+			return c.finish_discover(response)
+		}
+		if code == unsupported_protocol_version.code {
+			// The server is modern but rejected the version: use one it named,
+			// once. A revision with a handshake goes through initialize.
+			if !retried && c.downgrade_to_supported(response) {
+				if !c.is_stateless_2026() {
+					return c.initialize_with_raw(c.config.capabilities, c.config.client_info)
+				}
+				retried = true
+				continue
+			}
+		} else if !is_modern_error_code(code) && c.fall_back_to_legacy() {
 			return c.initialize_with_raw(c.config.capabilities, c.config.client_info)
 		}
+		return response.error.err()
 	}
+	return error('mcp.Client: discover loop exited unexpectedly')
+}
+
+// finish_discover maps a DiscoverResult onto the InitializeResult the client
+// reports.
+fn (mut c Client) finish_discover(response Response) !InitializeResult {
 	discovery := response.decode_result[DiscoverResult]()!
 	c.initialized = true
 	c.init_result = InitializeResult{
-		protocol_version: protocol_version_2026_07_28
+		protocol_version: normalize_protocol_version(c.config.protocol_version)
 		capabilities:     discovery.capabilities
 		server_info:      server_info_from_discover(response.result)
 		instructions:     discovery.instructions
@@ -772,36 +986,66 @@ fn (mut c Client) discover_as_initialize() !InitializeResult {
 	return c.init_result
 }
 
-// legacy_version returns the first supported revision that uses the
-// `initialize` handshake, or none when the client only speaks 2026-07-28.
-fn (c &Client) legacy_version() ?string {
+// server_info_from_discover returns the server identity a discover result
+// carries: the reserved `_meta` key, or else a top-level `serverInfo` some
+// servers send. It returns an empty implementation when there is none.
+fn server_info_from_discover(result_json string) Implementation {
+	// The two are decoded apart, so that a malformed one does not hide the other.
+	reserved := json.decode_standard[DiscoverMetaIdentity](result_json) or {
+		DiscoverMetaIdentity{}
+	}
+	if reserved.meta.server_info.name != '' {
+		return reserved.meta.server_info
+	}
+	top_level := json.decode_standard[DiscoverIdentity](result_json) or { DiscoverIdentity{} }
+	return top_level.server_info
+}
+
+struct DiscoverMetaIdentity {
+	meta DiscoverMeta @[json: '_meta']
+}
+
+struct DiscoverMeta {
+	server_info Implementation @[json: 'io.modelcontextprotocol/serverInfo']
+}
+
+struct DiscoverIdentity {
+	server_info Implementation @[json: serverInfo]
+}
+
+// is_modern_error_code reports whether a JSON-RPC error code is one of the
+// range modern (2026-07-28 and later) servers use for protocol errors, such as
+// UnsupportedProtocolVersionError. Legacy servers answer an unknown
+// pre-initialize request with other codes, commonly -32601 or -32602.
+fn is_modern_error_code(code int) bool {
+	return code <= header_mismatch.code && code >= -32099
+}
+
+// is_legacy_probe_failure reports whether a transport error on the
+// `server/discover` probe marks a legacy server: no answer in time, or an HTTP
+// error status without a JSON-RPC body other than an authorization failure.
+fn is_legacy_probe_failure(err IError) bool {
+	if err is RequestTimeoutError {
+		return true
+	}
+	if err is HttpStatusError {
+		return err.status != 401 && err.status != 403
+	}
+	return false
+}
+
+// fall_back_to_legacy switches the client to the first revision with an
+// initialize handshake in `ClientConfig.supported_versions`. It returns false
+// when the client supports none.
+fn (mut c Client) fall_back_to_legacy() bool {
 	for candidate in c.config.supported_versions {
-		version := normalize_protocol_version(candidate)
-		if version != protocol_version_2026_07_28 {
-			return version
+		version := candidate.trim_space()
+		if version != '' && !is_modern_version(version) {
+			c.use_version(version)
+			return true
 		}
 	}
-	return none
-}
-
-// is_legacy_discover_error reports whether a `server/discover` error comes from
-// a server that does not implement the 2026-07-28 discovery probe: anything
-// outside the JSON-RPC error range reserved for it.
-fn is_legacy_discover_error(code int) bool {
-	return code != 0 && (code > -32020 || code < -32099)
-}
-
-// server_info_from_discover reads the optional serverInfo the discover result
-// carries in its `_meta`, or returns an empty implementation when it has none.
-fn server_info_from_discover(result_json string) Implementation {
-	body := json_object_body(result_json) or { return Implementation{} }
-	meta_span := find_top_level_object_member(body, '_meta') or { return Implementation{} }
-	meta_body := body[meta_span.obj_start + 1..meta_span.obj_end]
-	info_span := find_top_level_object_member(meta_body, meta_server_info_key) or {
-		return Implementation{}
-	}
-	info_json := meta_body[info_span.obj_start..info_span.obj_end + 1]
-	return json.decode_standard[Implementation](info_json) or { Implementation{} }
+	return false
 }
 
 fn (mut c Client) ensure_initialized() ! {
@@ -812,39 +1056,112 @@ fn (mut c Client) ensure_initialized() ! {
 
 // inject_stateless_meta stamps a 2026-07-28 request with the reserved `_meta`
 // keys. Every such request MUST declare its protocol version this way; the
-// client info and the optional log level travel with it.
+// client info and the optional log level travel with it. When the params
+// already carry a `_meta` object, the keys are merged into it, and a key the
+// caller set is kept as is.
 fn (mut c Client) inject_stateless_meta(request Request) Request {
-	version := json.encode(normalize_protocol_version(c.config.protocol_version))
-	info := json.encode(c.config.client_info)
+	mut params := request.params.trim_space()
+	mut body := json_object_body(params) or { '' }
+	span := find_top_level_object_member(body, '_meta') or { JsonSpan{} }
+	if span.obj_end == 0 && find_top_level_key(body, '_meta') >= 0 {
+		// A `_meta` that is not an object, such as null, carries nothing: the
+		// reserved keys replace it rather than follow it as a second `_meta`.
+		body = without_top_level_member(body, '_meta')
+		params = '{${body}}'
+	}
+	caller_meta := if span.obj_end > 0 { body[span.obj_start + 1..span.obj_end] } else { '' }
 	if c.meta_capabilities == '' {
 		c.meta_capabilities = handler_capabilities(c.config)
 	}
-	capabilities := c.meta_capabilities
-	mut fields := [
-		'"io.modelcontextprotocol/protocolVersion":${version}',
-		'"io.modelcontextprotocol/clientInfo":${info}',
-		'"io.modelcontextprotocol/clientCapabilities":${capabilities}',
-	]
-	if c.config.log_level.trim_space() != '' {
-		fields << '"io.modelcontextprotocol/logLevel":${json.encode(c.config.log_level.trim_space())}'
-	}
+	mut fields := []string{cap: 7}
+	add_meta_member(mut fields, caller_meta, meta_protocol_version_key, json.encode(normalize_protocol_version(c.config.protocol_version)))
+	add_meta_member(mut fields, caller_meta, meta_client_info_key, json.encode(c.config.client_info))
+	add_meta_member(mut fields, caller_meta, meta_client_capabilities_key, c.meta_capabilities)
+	add_meta_text(mut fields, caller_meta, meta_log_level_key, c.config.log_level)
 	// The trace context keys are the plain W3C names, not prefixed with
 	// `io.modelcontextprotocol/`.
-	if c.config.traceparent.trim_space() != '' {
-		fields << '"traceparent":${json.encode(c.config.traceparent.trim_space())}'
-	}
-	if c.config.tracestate.trim_space() != '' {
-		fields << '"tracestate":${json.encode(c.config.tracestate.trim_space())}'
-	}
-	if c.config.baggage.trim_space() != '' {
-		fields << '"baggage":${json.encode(c.config.baggage.trim_space())}'
+	add_meta_text(mut fields, caller_meta, 'traceparent', c.config.traceparent)
+	add_meta_text(mut fields, caller_meta, 'tracestate', c.config.tracestate)
+	add_meta_text(mut fields, caller_meta, 'baggage', c.config.baggage)
+	members := fields.join(',')
+	merged := if span.obj_end == 0 {
+		merge_params(params, '"_meta":{${members}}')
+	} else if members == '' {
+		params
+	} else {
+		// Splice the members at the end of the caller's own `_meta` object.
+		separator := if caller_meta.trim_space() == '' { '' } else { ',' }
+		'{${body[..span.obj_end]}${separator}${members}${body[span.obj_end..]}}'
 	}
 	return Request{
 		jsonrpc: request.jsonrpc
 		id:      request.id
 		method:  request.method
-		params:  merge_params(request.params, '"_meta":{${fields.join(',')}}')
+		params:  merged
 	}
+}
+
+// without_top_level_member returns a JSON object body without its top-level
+// member `key`, and as is when it has none.
+fn without_top_level_member(body string, key string) string {
+	key_end := find_top_level_key(body, key)
+	if key_end < 0 {
+		return body
+	}
+	key_start := key_end - json.encode(key).len
+	// The value ends at the first comma outside strings and nested values.
+	mut depth := 0
+	mut in_string := false
+	mut escaped := false
+	mut value_end := body.len
+	for i := key_end; i < body.len; i++ {
+		ch := body[i]
+		if in_string {
+			if escaped {
+				escaped = false
+			} else if ch == json_backslash {
+				escaped = true
+			} else if ch == json_quote {
+				in_string = false
+			}
+			continue
+		}
+		if ch == json_quote {
+			in_string = true
+		} else if ch == json_open_brace || ch == json_open_bracket {
+			depth++
+		} else if ch == json_close_brace || ch == json_close_bracket {
+			depth--
+		} else if ch == json_comma && depth == 0 {
+			value_end = i
+			break
+		}
+	}
+	before := body[..key_start].trim_space()
+	if value_end < body.len {
+		// Drop the member and the comma after it.
+		after := body[value_end + 1..].trim_space()
+		return if before == '' { after } else { '${before}${after}' }
+	}
+	// The last member: drop the comma before it.
+	return before.trim_right(',').trim_space()
+}
+
+// add_meta_text adds a string member to `fields` when `value` is not blank.
+fn add_meta_text(mut fields []string, caller_meta string, key string, value string) {
+	trimmed := value.trim_space()
+	if trimmed != '' {
+		add_meta_member(mut fields, caller_meta, key, json.encode(trimmed))
+	}
+}
+
+// add_meta_member appends a `"key":value` member to `fields` unless the
+// caller's `_meta` members already set that key.
+fn add_meta_member(mut fields []string, caller_meta string, key string, value_json string) {
+	if caller_meta != '' && find_top_level_key(caller_meta, key) >= 0 {
+		return
+	}
+	fields << '${json.encode(key)}:${value_json}'
 }
 
 // merge_params splices a set of `"key":value` members into a request's params
@@ -871,62 +1188,71 @@ fn merge_params(params_json string, extra_members string) string {
 // ResultTypeInputRequired marks a 2026-07-28 result that needs client input.
 const result_type_input_required = 'input_required'
 
+// result_type_task marks a CreateTaskResult of the tasks extension, which a
+// client only accepts when it declares `tasks_extension`.
+const result_type_task = 'task'
+const tasks_extension = 'io.modelcontextprotocol/tasks'
+
 // ResultTypeComplete marks a finished 2026-07-28 result. A result without a
 // `resultType` is treated as complete, as the spec requires.
 const result_type_complete = 'complete'
 
-// result_type_of reads the top-level `resultType` of a result object.
+// result_type_of reads the top-level `resultType` of a result object. Only a
+// missing member means complete: a value that is not a string is returned as
+// its raw JSON, which no known kind matches.
 fn result_type_of(result_json string) string {
 	trimmed := result_json.trim_space()
 	wrapper := json.decode_standard[ResultTypeEnvelope](trimmed) or { return result_type_complete }
-	return wrapper.result_type
+	raw := wrapper.result_type
+	if raw == '' {
+		return result_type_complete
+	}
+	if raw.len >= 2 && raw[0] == `"` && raw[raw.len - 1] == `"` && !raw.contains('\\') {
+		return raw[1..raw.len - 1]
+	}
+	return json.decode[string](raw) or { raw }
 }
 
 struct ResultTypeEnvelope {
-	result_type string = result_type_complete @[json: resultType]
+	// result_type is the raw JSON value, so that a non-string is caught.
+	result_type string @[json: resultType; raw]
 }
 
 // InputRequestsEnvelope is the MRTR part of a 2026-07-28 result. The embedded
 // requests are arbitrary JSON objects, so they are captured dynamically and
-// re-encoded verbatim.
+// re-encoded verbatim. `request_state` is an option so that an empty state is
+// still echoed.
 struct InputRequestsEnvelope {
 	input_requests map[string]json.Any @[json: inputRequests]
-	request_state  string              @[json: requestState]
+	request_state  ?string             @[json: requestState]
 }
 
-// build_input_retry answers a MRTR result by running the registered handlers
-// for every embedded request and rebuilding the original request with
-// `params.inputResponses`. An empty method means the result needs no input, so
-// the caller stops the retry loop.
+// build_input_retry answers an `input_required` result by running the
+// registered handlers for every embedded request, and rebuilds the original
+// request with a new id, `params.inputResponses` and the `requestState` to
+// echo. A result with only `requestState` is retried with just that state.
 fn (mut c Client) build_input_retry(original Request, response Response) !Request {
-	if response.error.code != 0 || response.result.len == 0 {
-		return Request{}
-	}
-	if result_type_of(response.result) != result_type_input_required {
-		return Request{}
-	}
 	wrapper := json.decode_standard[InputRequestsEnvelope](response.result.trim_space()) or {
-		return Request{}
+		return error('mcp.Client: malformed input_required result: ${err.msg()}')
 	}
-	mut responses := []string{}
-	for key, raw in wrapper.input_requests {
-		answer := c.answer_input_request(json.encode(raw)) or {
-			return error('mcp.Client: no handler registered for the embedded request `${key}`')
+	mut extra_fields := []string{cap: 2}
+	if wrapper.input_requests.len != 0 {
+		mut responses := []string{cap: wrapper.input_requests.len}
+		for key, raw in wrapper.input_requests {
+			answer := c.answer_input_request(json.encode(raw)) or {
+				return error('mcp.Client: no handler registered for the embedded request `${key}`')
+			}
+			responses << '${json.encode(key)}:${answer}'
 		}
-		responses << '${json.encode(key)}:${answer}'
+		extra_fields << '"inputResponses":{${responses.join(',')}}'
 	}
-	if responses.len == 0 {
-		return error('mcp.Client: input_required result without inputRequests')
+	if state := wrapper.request_state {
+		extra_fields << '"requestState":${json.encode(state)}'
 	}
-	mut extra_fields := ['"inputResponses":{${responses.join(',')}}']
-	if wrapper.request_state != '' {
-		extra_fields << '"requestState":${json.encode(wrapper.request_state)}'
+	if extra_fields.len == 0 {
+		return error('mcp.Client: input_required result without inputRequests or requestState')
 	}
-	return Request{
-		id:     original.id
-		method: original.method
-		params: merge_params(original.params, extra_fields.join(','))
-	}
+	return c.renew_request(original, merge_params(original.params, extra_fields.join(',')))
 }
 
 // answer_input_request dispatches one embedded MRTR request object to the
@@ -958,37 +1284,69 @@ struct EmbeddedRequest {
 	params string @[raw]
 }
 
-// downgrade_to_supported switches the client to the first revision the server
-// named in an UnsupportedProtocolVersionError payload.
+// downgrade_to_supported switches the client to the first revision of
+// `ClientConfig.supported_versions` that the server named in an
+// UnsupportedProtocolVersionError payload, preferring one other than the
+// rejected revision, which is only retried when the server lists it anyway.
+// It returns false when there is no such revision the client can speak.
 fn (mut c Client) downgrade_to_supported(response Response) bool {
 	payload := json.decode_standard[UnsupportedVersionEnvelope](response.error.data.trim_space()) or {
 		return false
 	}
 	offered := payload.supported.map(it.trim_space())
 	current := normalize_protocol_version(c.config.protocol_version)
+	mut retry_current := false
 	for candidate in c.config.supported_versions {
-		trimmed := normalize_protocol_version(candidate)
-		if trimmed == '' || trimmed == current || trimmed !in offered {
+		version := candidate.trim_space()
+		// The only modern revision this client speaks is 2026-07-28.
+		if version == '' || version !in offered
+			|| (is_modern_version(version) && version != protocol_version_2026_07_28) {
 			continue
 		}
-		c.apply_downgrade(trimmed)
+		if version == current {
+			retry_current = true
+			continue
+		}
+		c.use_version(version)
 		return true
 	}
-	return false
+	return retry_current
 }
 
-// apply_downgrade switches the client - and an HTTP transport - to `version`.
-fn (mut c Client) apply_downgrade(version string) {
+// use_version switches the client, and its HTTP transport, to `version`. A
+// revision with an initialize handshake starts over with that handshake.
+fn (mut c Client) use_version(version string) {
+	if version == normalize_protocol_version(c.config.protocol_version)
+		&& is_modern_version(version) == c.is_stateless_2026() {
+		return
+	}
 	c.config.protocol_version = version
-	c.config.stateless_2026 = version == protocol_version_2026_07_28
-	// Falling back to a revision with a handshake means starting over.
+	c.config.stateless_2026 = is_modern_version(version)
 	c.initialized = false
 	if mut c.transport is HttpTransport {
 		c.transport.stateless_2026 = c.config.stateless_2026
-		// The handshake negotiates the version again, so `initialize` must go
-		// out without the header, as on a new connection.
+		c.transport.session_id = ''
 		c.transport.protocol_version = ''
 	}
+}
+
+// is_modern_version reports whether a revision carries its version in each
+// request (2026-07-28 and later) rather than in an initialize handshake. The
+// revisions are dates, so they compare as strings.
+fn is_modern_version(version string) bool {
+	return version >= protocol_version_2026_07_28
+}
+
+// declares_extension reports whether the client capabilities sent in `_meta`
+// declare the extension `name`.
+fn (mut c Client) declares_extension(name string) bool {
+	if c.meta_capabilities == '' {
+		c.meta_capabilities = handler_capabilities(c.config)
+	}
+	capabilities := json.decode_standard[ExtensionCapabilities](c.meta_capabilities) or {
+		return false
+	}
+	return name in capabilities.extensions
 }
 
 // UnsupportedVersionEnvelope is the data payload of
@@ -1171,6 +1529,11 @@ fn (mut c Client) wait_for_response(expected_id string) !Response {
 		if response.id == expected_id {
 			return response
 		}
+		if response.id in c.timed_out {
+			// The late answer of a request that timed out: nobody waits for it.
+			c.timed_out.delete(response.id)
+			continue
+		}
 		c.pending_responses[response.id] = response
 	}
 	return error('mcp: response loop exited unexpectedly')
@@ -1212,6 +1575,10 @@ mut:
 	awaiting_deadline time.Time
 	// listen_ack_timeout bounds the wait for a listen acknowledgement.
 	listen_ack_timeout time.Duration = listen_ack_timeout
+	// timeout bounds the wait for the response of the next POST, armed by the
+	// client for each request: zero keeps the net.http read timeout, and
+	// `time.infinite` waits forever.
+	timeout time.Duration
 }
 
 fn new_http_transport(url string, config ClientConfig) !HttpTransport {
@@ -1241,21 +1608,22 @@ fn (mut transport HttpTransport) send(message string) ! {
 	mut header := transport.header
 	header.set(.content_type, default_content_type)
 	header.set(.accept, streamable_http_accept)
-	method := transport.request_method(message)
+	envelope := decode_envelope(message) or { MessageEnvelope{} }
+	method := envelope.method
 	if transport.stateless_2026 {
 		// The 2026-07-28 headers mirror the body, so a mismatch is impossible
 		// by construction. The version comes from the `_meta` the client just
 		// injected rather than from a field that could drift.
-		header.set_custom(mcp_protocol_version_header, transport.request_version(message)) or {}
+		header.set_custom(mcp_protocol_version_header, extract_stateless_meta(envelope.params).protocol_version) or {}
 		header.set_custom(mcp_method_header, method) or {}
-		name := transport.request_target(message)
+		name := request_target(envelope)
 		if name != '' {
 			header.set_custom(mcp_name_header, name) or {}
 		}
 		if method == 'subscriptions/listen' {
 			// The stream stays open: read it on a thread of its own, and let
 			// `receive` wait for its acknowledgement.
-			stream := start_listen_stream(transport.url, header, message, decode_envelope(message)!.id)
+			stream := start_listen_stream(transport.url, header, message, envelope.id)
 			transport.listen_streams << stream
 			transport.awaiting = stream
 			transport.awaiting_deadline = time.now().add(transport.listen_ack_timeout)
@@ -1269,12 +1637,7 @@ fn (mut transport HttpTransport) send(message string) ! {
 			header.set_custom(mcp_protocol_version_header, transport.protocol_version)!
 		}
 	}
-	response := http.fetch(
-		method: .post
-		url:    transport.url
-		data:   message
-		header: header
-	)!
+	response := transport.post(message, header)!
 	if session_id := response.header.get_custom(mcp_session_id_header) {
 		transport.session_id = session_id
 	}
@@ -1283,33 +1646,162 @@ fn (mut transport HttpTransport) send(message string) ! {
 		// subsequent requests carry MCP-Protocol-Version per spec §Transports.
 		transport.protocol_version = read_negotiated_version(response.body)
 	}
+	if response.status_code >= 400 {
+		// Servers may answer with a JSON-RPC error under a 4xx status. Any other
+		// body, such as an OAuth error, is not a message.
+		mut messages := parse_http_response_messages(response) or { []string{} }
+		www_authenticate := response.header.get(.www_authenticate) or { '' }
+		if response.status_code == 401 || response.status_code == 403 {
+			// An authorization failure is the transport's: filed as the
+			// answer, a JSON-RPC error would lose the challenge, and a
+			// `server/discover` probe would take it for a legacy server.
+			return HttpStatusError{
+				status:           response.status_code
+				www_authenticate: www_authenticate
+				rpc_error:        first_response_error(messages)
+			}
+		}
+		request_id := if method != '' && !is_notification_id(envelope.id) {
+			envelope.id
+		} else {
+			''
+		}
+		if messages.len != 0 && bind_http_error_answer(mut messages, request_id) {
+			transport.pending << messages
+			return
+		}
+		return HttpStatusError{
+			status:           response.status_code
+			www_authenticate: www_authenticate
+		}
+	}
 	messages := parse_http_response_messages(response)!
-	if messages.len != 0 {
-		transport.pending << messages
+	transport.pending << messages
+}
+
+// first_response_error returns the first JSON-RPC error among `messages`.
+fn first_response_error(messages []string) ResponseError {
+	for raw in messages {
+		envelope := decode_envelope(raw) or { continue }
+		if envelope.method.len == 0 && envelope.error.code != 0 {
+			return envelope.error
+		}
+	}
+	return ResponseError{}
+}
+
+// bind_http_error_answer reports whether the body of an HTTP error status
+// holds only JSON-RPC messages. Many servers answer a POST they reject before
+// reading its id with an error whose id is null (TypeScript SDK) or made up
+// (Python SDK): when no message answers `request_id`, the first such error is
+// filed under it, since the POST it answers is that request.
+fn bind_http_error_answer(mut messages []string, request_id string) bool {
+	mut answered := false
+	mut foreign := -1
+	mut foreign_error := ResponseError{}
+	for i, raw in messages {
+		envelope := decode_envelope(raw) or { return false }
+		if envelope.jsonrpc != jsonrpc_version {
+			return false
+		}
+		if envelope.method.len != 0 {
+			continue
+		}
+		if envelope.id == request_id {
+			answered = true
+		} else if foreign < 0 && envelope.error.code != 0 {
+			foreign = i
+			foreign_error = envelope.error
+		}
+	}
+	if request_id != '' && !answered && foreign >= 0 {
+		messages[foreign] = Response{
+			id:    request_id
+			error: foreign_error
+		}.encode()
+	}
+	return true
+}
+
+// HttpPostOutcome is what the thread of a POST with a deadline hands back.
+struct HttpPostOutcome {
+	response http.Response
+	failure  ?IError
+}
+
+// post sends one POST and returns its response. With a timeout armed, the
+// client stops waiting at the deadline, whatever the server streams until
+// then: the POST runs on a thread of its own, which drops the connection at
+// its next read or when that read times out.
+fn (transport &HttpTransport) post(message string, header http.Header) !http.Response {
+	if transport.timeout <= 0 || transport.timeout == time.infinite {
+		return http.fetch(
+			method:       .post
+			url:          transport.url
+			data:         message
+			header:       header
+			read_timeout: if transport.timeout == 0 {
+				http_default_read_timeout
+			} else {
+				i64(time.infinite)
+			}
+		) or { return transport.post_failure(err) }
+	}
+	outcome := chan HttpPostOutcome{cap: 1}
+	spawn post_until_abandoned(http.FetchConfig{
+		method:       .post
+		url:          transport.url
+		data:         message
+		header:       header
+		read_timeout: i64(transport.timeout)
+		on_progress:  fn [outcome] (_ &http.Request, _ []u8, _ u64) ! {
+			if outcome.closed {
+				return error('mcp.http: the client stopped waiting')
+			}
+		}
+	}, outcome)
+	select {
+		result := <-outcome {
+			if failure := result.failure {
+				return transport.post_failure(failure)
+			}
+			return result.response
+		}
+		transport.timeout {
+		}
+	}
+	// Closing the channel is what tells the thread to drop the connection.
+	outcome.close()
+	return TransportTimeoutError{}
+}
+
+// post_failure maps the failure of a POST. A read timeout is the expiry of the
+// client's deadline only when one is armed: a POST sent without one, such as a
+// notification, fails with the timeout error of net itself.
+fn (transport &HttpTransport) post_failure(err IError) IError {
+	if err.code() == net.err_timed_out_code && transport.timeout != 0 {
+		return TransportTimeoutError{}
+	}
+	return err
+}
+
+// post_until_abandoned runs a POST and hands its outcome over, unless the
+// client stopped waiting for it.
+fn post_until_abandoned(config http.FetchConfig, outcome chan HttpPostOutcome) {
+	response := http.fetch(config) or {
+		outcome.try_push(HttpPostOutcome{
+			failure: err
+		})
 		return
 	}
-	if response.status_code >= 400 {
-		return error('mcp.http: server returned HTTP ${response.status_code} without an MCP payload')
-	}
-}
-
-// request_version reads the 2026-07-28 protocol version a message declares in
-// its `_meta`.
-fn (transport &HttpTransport) request_version(message string) string {
-	envelope := decode_envelope(message) or { return '' }
-	return extract_stateless_meta(envelope.params).protocol_version
-}
-
-// request_method reads the JSON-RPC method a message carries.
-fn (transport &HttpTransport) request_method(message string) string {
-	envelope := decode_envelope(message) or { return '' }
-	return envelope.method
+	outcome.try_push(HttpPostOutcome{
+		response: response
+	})
 }
 
 // request_target reads the tool, resource or prompt a 2026-07-28 message
 // addresses, or an empty string when the method addresses none.
-fn (transport &HttpTransport) request_target(message string) string {
-	envelope := decode_envelope(message) or { return '' }
+fn request_target(envelope MessageEnvelope) string {
 	field := method_target_field(envelope.method)
 	if field == '' {
 		return ''
@@ -1386,6 +1878,9 @@ struct ProcessTransport {
 mut:
 	process &os.Process
 	framer  StdioFramer
+	// deadline is the time.sys_mono_now() value after which `receive` gives up
+	// waiting for the current request; 0 means no deadline.
+	deadline u64
 }
 
 fn new_process_transport(command string, args []string, max_frame_bytes int) !ProcessTransport {
@@ -1408,6 +1903,11 @@ fn (mut transport ProcessTransport) send(message string) ! {
 
 fn (mut transport ProcessTransport) receive() !string {
 	for {
+		// Checked first, so that a server which keeps the pipe full of
+		// notifications cannot hold the request past its deadline.
+		if transport.deadline != 0 && time.sys_mono_now() >= transport.deadline {
+			return TransportTimeoutError{}
+		}
 		message := transport.framer.next()!
 		if message != '' {
 			return message
@@ -1435,33 +1935,36 @@ fn (mut transport ProcessTransport) receive() !string {
 	return error('mcp.stdio: receive loop exited unexpectedly')
 }
 
+// close shuts the server down as the stdio transport specifies: it closes the
+// server's input, waits for it to exit, and only then sends SIGTERM, and
+// SIGKILL as a last resort.
 fn (mut transport ProcessTransport) close() {
 	if transport.process.is_alive() {
-		// The stdio transport's normal shutdown is the EOF on the server's
-		// stdin; a signal is only the fallback for a server that ignores it.
 		transport.process.stdin_close()
-		for _ in 0 .. 20 {
-			if !transport.process.is_alive() {
-				break
-			}
-			time.sleep(10 * time.millisecond)
-		}
-		if transport.process.is_alive() {
+		if !transport.wait_for_exit(stdio_shutdown_grace) {
 			transport.process.signal_term()
-		}
-		for _ in 0 .. 20 {
-			if !transport.process.is_alive() {
-				break
+			if !transport.wait_for_exit(stdio_shutdown_grace) {
+				transport.process.signal_kill()
 			}
-			time.sleep(10 * time.millisecond)
 		}
-		if transport.process.is_alive() {
-			transport.process.signal_kill()
-		} else if transport.process.status in [.running, .stopped] {
+		if !transport.process.is_alive() && transport.process.status in [.running, .stopped] {
 			transport.process.wait()
 		}
 	}
 	transport.process.close()
+}
+
+// wait_for_exit polls the server process for up to `grace` and reports
+// whether it exited.
+fn (mut transport ProcessTransport) wait_for_exit(grace time.Duration) bool {
+	deadline := time.sys_mono_now() + u64(grace)
+	for transport.process.is_alive() {
+		if time.sys_mono_now() >= deadline {
+			return false
+		}
+		time.sleep(10 * time.millisecond)
+	}
+	return true
 }
 
 fn parse_http_response_messages(response http.Response) ![]string {

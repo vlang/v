@@ -3589,6 +3589,7 @@ fn (s &Server) server_info_json() string {
 // JSON byte values, spelled numerically so the scanners below stay readable
 // without escape sequences.
 const json_colon = u8(0x3a)
+const json_comma = u8(0x2c)
 const json_quote = u8(0x22)
 const json_backslash = u8(0x5c)
 const json_open_brace = u8(0x7b)
@@ -3637,14 +3638,16 @@ fn skip_json_space(body string, from int) int {
 }
 
 // find_top_level_key locates a member key at the top level of a JSON object
-// body, ignoring keys nested inside other values or inside strings. It returns
-// the index just past the key, or -1 when the key is absent. It only has to
-// find `_meta` and `resultType`, both of which this module writes itself.
+// body, ignoring keys nested inside other values and every string that is a
+// value: only a string where a member name can appear, at the start of the
+// body or after a top-level comma, is a key. It returns the index just past
+// the key, or -1 when the key is absent.
 fn find_top_level_key(body string, key string) int {
 	quoted := json.encode(key)
 	mut depth := 0
 	mut in_string := false
 	mut escaped := false
+	mut expect_key := true
 	for i := 0; i < body.len; i++ {
 		ch := body[i]
 		if in_string {
@@ -3658,8 +3661,11 @@ fn find_top_level_key(body string, key string) int {
 			continue
 		}
 		if ch == json_quote {
-			if depth == 0 && body[i..].starts_with(quoted) {
-				return i + quoted.len
+			if depth == 0 {
+				if expect_key && body[i..].starts_with(quoted) {
+					return i + quoted.len
+				}
+				expect_key = false
 			}
 			in_string = true
 			continue
@@ -3668,6 +3674,8 @@ fn find_top_level_key(body string, key string) int {
 			depth++
 		} else if ch == json_close_brace || ch == json_close_bracket {
 			depth--
+		} else if ch == json_comma && depth == 0 {
+			expect_key = true
 		}
 	}
 	return -1
