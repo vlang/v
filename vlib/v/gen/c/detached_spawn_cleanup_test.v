@@ -528,12 +528,18 @@ fn main() {
 	}
 	os.mkdir_all(sum_fixed_pointer_compiler_dir)!
 	ownership_compiler := vtest.build_ownership_compiler(@VEXE, sum_fixed_pointer_compiler_dir, cc)!
-	for autofree in [false, true] {
+	mut runs := []thread os.Result{}
+	autofree_modes := [false, true]
+	for autofree in autofree_modes {
 		compiler := if autofree { ownership_compiler } else { @VEXE }
 		mut args := [compiler, '-nocache', '-prod', '-cc', cc]
 		if autofree { args << ['-gc', 'none', '-autofree'] }
-		args << [...native_flags, 'run', path]
-		result := os.exec(args)
+		program := os.join_path(dir, 'mutation_${autofree}' + $if windows { '.exe' } $else { '' })
+		args << [...native_flags, '-o', program, 'run', path]
+		runs << spawn os.exec(args)
+	}
+	for i, result in runs.wait() {
+		autofree := autofree_modes[i]
 		assert result.exit_code == 0, 'autofree=${autofree}: ${result.output}'
 		assert result.output.contains('fixed-array pointer sums ok'), result.output
 	}
@@ -584,7 +590,6 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 	os.mkdir_all(sum_fixed_pointer_compiler_dir)!
 	compiler := vtest.build_ownership_compiler(@VEXE, sum_fixed_pointer_compiler_dir, cc)!
 	source_dir := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'testdata', 'sumtype_fixed_array_pointer')
-	program := os.join_path(dir, 'probes' + $if windows { '.exe' } $else { '' })
 	libc_flags := sum_fixed_pointer_libc_flags()
 	signal_flags := sum_fixed_pointer_signal_flags()
 	for mode in ['autofree', 'ownership'] {
@@ -595,18 +600,32 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 		} else {
 			['borrowed', 'replacement']
 		}
-		for prealloc in [false, true] {
+		mut builds := []thread os.Result{}
+		mut checks := []thread os.Result{}
+		mut programs := []string{}
+		prealloc_modes := [false, true]
+		for prealloc in prealloc_modes {
 			mut args := ['-nocache', '-no-closures', '-gc', 'none', '-${mode}', ...libc_flags]
 			if prealloc { args << '-prealloc' }
-			built := os.exec([compiler, ...args, ...signal_flags, '-cc', cc, '-o', program, source])
+			program := os.join_path(dir, 'probes_${prealloc}' + $if windows { '.exe' } $else { '' })
+			programs << program
+			builds << spawn os.exec([compiler, ...args, ...signal_flags, '-cc', cc, '-o', program,
+				source])
+			checks << spawn os.exec([compiler, ...args, '-check', os.join_path(source_dir,
+				'owning_slot_rebind_err.c.v')])
+		}
+		build_results := builds.wait()
+		check_results := checks.wait()
+		for i, program in programs {
+			prealloc := prealloc_modes[i]
+			built := build_results[i]
 			assert built.exit_code == 0, '${mode}, prealloc=${prealloc}: ${built.output}'
 			// Each probe starts with fresh drop counters even though they share the build.
 			for probe in probes {
 				result := os.exec([program, probe])
 				assert result.exit_code == 0, '${probe}, ${mode}, prealloc=${prealloc}: ${result.output}'
 			}
-			rejected := os.exec([compiler, ...args, '-check', os.join_path(source_dir,
-				'owning_slot_rebind_err.c.v')])
+			rejected := check_results[i]
 			assert rejected.exit_code != 0, 'implicit owning slot rebind was accepted: ${mode}, prealloc=${prealloc}'
 			assert rejected.output.contains('cannot use `SlotOwner`'), rejected.output
 			assert rejected.output.contains('in argument 1 to `replace`'), rejected.output

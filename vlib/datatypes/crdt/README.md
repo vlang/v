@@ -372,3 +372,59 @@ println(m1.values('doc')) // ['from_a', 'from_b']
 m1.remove('doc')
 println(m1.contains('doc')) // false
 ```
+
+#### DeltaORMap[K, V] (Delta-state Observed-Removed Map)
+A delta-state ORMap: the full state is an `ORMap[K, V]` and `set`,
+`set_with_tag`, and `remove` also record changes in a pending ORMap delta.
+`take_delta()` returns an independent delta of added tags and removal markers
+and resets the pending buffer. `merge_delta(delta)` applies a delta and buffers
+it for forwarding, while full `merge(other)` combines states and forwards remote
+state. `values`, `contains`, `len`, `is_empty`, and `keys` inspect the full
+state; `==` compares full states and ignores local pending buffers.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_delta_or_map[string, string]()
+mut b := crdt.new_delta_or_map[string, string]()
+
+a.set('doc', 'from_a')
+delta := a.take_delta()
+b.merge_delta(&delta)
+println(b.values('doc')) // ['from_a']
+
+b.remove('doc')
+removal := b.take_delta()
+a.merge_delta(&removal)
+println(a.contains('doc')) // false
+```
+
+### Sequences
+
+#### RGA[T] (Replicated Growable Array)
+A sequence CRDT where every inserted element gets a unique `Dot` id and remembers
+the predecessor it was inserted after. The sequence is the pre-order traversal of
+the insertion tree, with sibling insertions ordered deterministically by descending
+dot `(counter, actor)`. `insert(index, value)` inserts at a live position and
+returns the new dot; `delete_at(index)` marks an element as a tombstone and returns
+its value, so concurrent insertions anchored on deleted elements remain valid.
+`values()`, `ids()`, `value_at(index)`, `len()`, and `is_empty()` inspect the live
+sequence; `merge(other)` is commutative, associative, and idempotent, and `==`
+compares ordered nodes, tombstones, and live values.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_rga_with_id[string]('node_a')
+mut b := crdt.new_rga_with_id[string]('node_b')
+
+a.insert(0, 'base') or { panic(err) }
+b.merge(&a)
+a.insert(1, 'from_a') or { panic(err) }
+b.insert(1, 'from_b') or { panic(err) }
+
+a.merge(&b)
+println(a.values()) // ['base', 'from_b', 'from_a']
+a.delete_at(0) or { panic(err) }
+println(a.values()) // ['from_b', 'from_a']
+```

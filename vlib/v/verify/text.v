@@ -41,7 +41,11 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		right.fixed_length
 	}
 	if count < 0 || count > max_text_parts {
-		return g.failure(node, 'string comparison needs one known length of at most 256 bytes')
+		// Without a known length the bytes are not compared: equal strings
+		// have equal lengths, and otherwise the result is unknown.
+		bytes := g.fresh_scalar(g.source_text(node), .boolean)
+		equal := '(and (= ${left.length} ${right.length}) ${bytes.term})'
+		return g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
 	}
 	mut equal := '(= ${left.length} ${right.length})'
 	for i in 0 .. count {
@@ -55,6 +59,10 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 // obligations and returns a fresh string. The formatted text, including calls
 // to `str()` methods, is not modeled; a panic in them only removes paths.
 fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Value {
+	// Interpolating a struct, an unmodeled value or an array of them calls its
+	// `str` method, which can be user code, like an abstract call.
+	mut runs_code := false
+	mut receives_opaque := false
 	for child_id in g.a.children_of(node) {
 		child := g.a.node(child_id)
 		if child.kind == .string_literal { continue }
@@ -64,11 +72,24 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 		} else {
 			child_id
 		}
-		if _ := g.forwarded_opaque(expr_id, state) { continue }
+		if _ := g.forwarded_opaque(expr_id, state) {
+			runs_code = true
+			receives_opaque = true
+			continue
+		}
 		value := g.expression(expr_id, mut state)!
 		if value.typ in [.channel, .worker, .reference, .dictionary] {
 			return g.failure(child, 'interpolating maps, handles or references is unsupported')
 		}
+		// An array alias can define `str`, which can write the array's memory.
+		if value.typ in [.record, .opaque] || (value.typ == .array && value.element_type == .opaque)
+			|| (value.alias_name != '' && g.alias_method(value.alias_name, 'str') != '') {
+			runs_code = true
+			if g.carries_pointers(value) { receives_opaque = true }
+		}
+	}
+	if runs_code {
+		g.unseen_effect(node, receives_opaque, mut state)!
 	}
 	line, column := source_position(g.source, node.pos.offset)
 	return g.loop_sequence('interpolation at ${line}:${column}', Value{
@@ -80,6 +101,18 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 // unsafe_value evaluates `unsafe { ...; value }` like a block whose last
 // expression is its value. Locals declared inside go out of scope.
 fn (mut g Generator) unsafe_value(node &flat.Node, mut state State) !Value {
+	// `unsafe { f(x) }` runs on the current path, unlike a branch.
+	children := g.a.children_of(node)
+	if children.len == 1 {
+		only := g.a.node(children[0])
+		if only.kind == .expr_stmt && only.children_count == 1 {
+			// `unsafe { p }` of an unmodeled local forwards it, like `p`.
+			if forwarded := g.forwarded_opaque(g.a.child(only, 0), state) {
+				return forwarded
+			}
+			return g.expression(g.a.child(only, 0), mut state)
+		}
+	}
 	outer_names := state.bindings.keys()
 	value := g.value_statements(node, g.a.children_of(node), mut state)!
 	for name in state.bindings.keys() {

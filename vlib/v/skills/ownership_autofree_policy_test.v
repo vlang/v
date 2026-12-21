@@ -13,11 +13,18 @@ fn test_ownership_and_autofree_policies() {
 	println(a)
 	println(b)
 }")!
+	modes := [['-autofree'], ['-ownership', '-autofree'], ['-autofree', '-gc', 'none']]
+	mut jobs := []thread os.Result{}
+	for i, flags in modes {
+		program := os.join_path(root, 'program_${i}')
+		jobs << spawn os.exec([@VEXE, ...flags, '-o', program, 'run', path])
+	}
 	strict := os.exec([@VEXE, '-ownership', '-check', path])
+	results := jobs.wait()
 	assert strict.exit_code != 0
 	assert strict.output.contains('use of moved value: `a`'), strict.output
-	for flags in [['-autofree'], ['-ownership', '-autofree'], ['-autofree', '-gc', 'none']] {
-		out := os.exec([@VEXE, ...flags, 'run', path])
+	for i, out in results {
+		flags := modes[i]
 		assert out.exit_code == 0, '${flags}: ${out.output}'
 		assert out.output.trim_space().replace('\r\n', '\n') == 'hello\nhello', out.output
 	}
@@ -30,7 +37,6 @@ fn test_autofree_target_define_alone_does_not_enable_cleanup() {
 		os.rmdir_all(root) or {}
 	}
 	path := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main.c')
 	os.write_file(path, r"fn main() {
 	$if autofree ? {
 		println(42)
@@ -38,10 +44,14 @@ fn test_autofree_target_define_alone_does_not_enable_cleanup() {
 		$compile_error('missing target define')
 	}
 }")!
-	for flags in [['-d', 'autofree'], ['-autofree']] {
-		out := os.exec([@VEXE, ...flags, '-o', output, path])
-		assert out.exit_code == 0, out.output
-		generated := os.read_file(output)!
-		assert generated.contains('string__free(&__print_fresh_arg_') == ('-autofree' in flags)
-	}
+	defined := os.join_path(root, 'defined.c')
+	enabled := os.join_path(root, 'enabled.c')
+	define_job := spawn os.exec([@VEXE, '-d', 'autofree', '-o', defined, path])
+	cleanup := os.exec([@VEXE, '-autofree', '-o', enabled, path])
+	define := define_job.wait()
+	assert define.exit_code == 0, define.output
+	assert cleanup.exit_code == 0, cleanup.output
+	free_call := 'string__free(&__print_fresh_arg_'
+	assert !os.read_file(defined)!.contains(free_call)
+	assert os.read_file(enabled)!.contains(free_call)
 }

@@ -449,16 +449,16 @@ fn test_scoped_cgen_batch_remaps_colliding_worker_literals() {
 	mut batch := g.new_parallel_worker(0)
 	assert batch.intern_string('shared') == 1
 	assert batch.intern_string('generated') == 2
-	batch.sb.write_string('use(_str_1, _str_2);')
-	batch.add_spawn_wrapper_def('spawn(_str_2);')
+	batch.sb.write_string('use(_s1, _s2);')
+	batch.add_spawn_wrapper_def('spawn(_s2);')
 
 	assert g.intern_string('shared') == 1
 	assert g.intern_string('master') == 2
 	g.absorb_scoped_cgen_batch(batch, false)
 
 	assert g.str_lits == ['source', 'shared', 'master', 'generated']
-	assert g.fn_segs == ['use(_str_1, _str_3);']
-	assert g.spawn_wrapper_defs == ['spawn(_str_3);']
+	assert g.fn_segs == ['use(_s1, _s3);']
+	assert g.spawn_wrapper_defs == ['spawn(_s3);']
 }
 
 fn test_scoped_cgen_worker_merge_publishes_generated_literals() {
@@ -468,33 +468,33 @@ fn test_scoped_cgen_worker_merge_publishes_generated_literals() {
 	mut helper := g.new_parallel_dispatch_worker(1)
 	mut helper_batch := helper.new_parallel_worker(0)
 	assert helper_batch.intern_string('helper generated') == 1
-	helper_batch.sb.write_string('helper(_str_1); "_str_1"; /* _str_1 */')
-	helper_batch.add_spawn_wrapper_def('spawn_helper(_str_1);')
+	helper_batch.sb.write_string('helper(_s1); "_s1"; /* _s1 */')
+	helper_batch.add_spawn_wrapper_def('spawn_helper(_s1);')
 	helper.absorb_scoped_cgen_batch(helper_batch, false)
 
 	mut master_batch := g.new_parallel_worker(0)
 	assert master_batch.intern_string('master generated') == 1
-	master_batch.sb.write_string('master(_str_1);')
+	master_batch.sb.write_string('master(_s1);')
 	g.absorb_scoped_cgen_batch(master_batch, false)
 	g.merge_parallel_worker(helper)
 
 	assert g.str_lits == ['source', 'master generated', 'helper generated']
 	assert g.str_lit_ids['helper generated'] == 2
-	assert g.fn_segs == ['master(_str_1);', 'helper(_str_2); "_str_1"; /* _str_1 */']
-	assert g.spawn_wrapper_defs == ['spawn_helper(_str_2);']
+	assert g.fn_segs == ['master(_s1);', 'helper(_s2); "_s1"; /* _s1 */']
+	assert g.spawn_wrapper_defs == ['spawn_helper(_s2);']
 }
 
 fn test_scoped_cgen_string_remap_preserves_user_c_identifiers() {
 	mut g, _ := parallel_worker_test_gen(true)
-	g.c_extern_refs['_str_999'] = true
+	g.c_extern_refs['_s999'] = true
 	g.c_extern_refs_ready = true
 	user_c_symbols := g.cache_user_c_string_symbols()
 	remap := {
 		1:   2
 		999: 1000
 	}
-	source := 'helper(_str_1); _str_999(); "_str_1"; /* _str_999 */'
-	assert remap_scoped_worker_string_symbols(source, remap, user_c_symbols) == 'helper(_str_2); _str_999(); "_str_1"; /* _str_999 */'
+	source := 'helper(_s1); _s999(); "_s1"; /* _s999 */'
+	assert remap_scoped_worker_string_symbols(source, remap, user_c_symbols) == 'helper(_s2); _s999(); "_s1"; /* _s999 */'
 }
 
 fn test_fused_parallel_prep_interns_body_string_literals() {
@@ -541,7 +541,7 @@ fn test_dispatch_worker_literals_are_numbered_in_chunk_order() {
 			mut batch := dispatcher.new_parallel_worker(chunk_idx)
 			id := batch.intern_string('chunk ${chunk_idx}')
 			shared_id := batch.intern_string('shared')
-			batch.sb.write_string('use(_str_${id}, _str_${shared_id});')
+			batch.sb.write_string('use(_s${id}, _s${shared_id});')
 			dispatcher.absorb_dispatch_chunk(batch, chunk_idx)
 		}
 	}
@@ -551,8 +551,7 @@ fn test_dispatch_worker_literals_are_numbered_in_chunk_order() {
 	g.merge_parallel_worker_ordered(first, mut ordered, mut ordered_wrapper_defs)
 	g.merge_parallel_worker_ordered(second, mut ordered, mut ordered_wrapper_defs)
 	assert g.str_lits == ['source', 'chunk 0', 'shared', 'chunk 1', 'chunk 2', 'chunk 3']
-	assert ordered == ['use(_str_1, _str_2);', 'use(_str_3, _str_2);', 'use(_str_4, _str_2);',
-		'use(_str_5, _str_2);']
+	assert ordered == ['use(_s1, _s2);', 'use(_s3, _s2);', 'use(_s4, _s2);', 'use(_s5, _s2);']
 }
 
 fn test_synthesized_string_literals_are_numbered_in_sorted_order() {
@@ -1044,4 +1043,17 @@ fn test_parallel_workers_preserve_global_shared_storage_presence() {
 			assert worker.global_raw_type_texts.type_id('app.slot')? == flat.source_type_id('shared int')
 		}
 	}
+}
+
+fn test_cache_rewrites_only_numbered_string_literal_identifiers() {
+	mut g, _ := parallel_worker_test_gen(true)
+	assert g.intern_string('first') == 0
+	assert g.intern_string('second') == 1
+	assert g.intern_string('third') == 2
+	g.c_extern_refs['_s2'] = true
+	g.c_extern_refs_ready = true
+	source := 'use(_s1, _s0, _s2(), _s1x, a_s1, _s); "_s0"; /* _s1 */'
+	first := cache_string_symbol('first')
+	second := cache_string_symbol('second')
+	assert g.rewrite_cache_string_symbols(source) == 'use(${second}, ${first}, _s2(), _s1x, a_s1, _s); "_s0"; /* _s1 */'
 }

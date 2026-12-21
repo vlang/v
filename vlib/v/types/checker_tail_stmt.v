@@ -23,6 +23,8 @@ const checker_source_void_reference = flat.source_type_id('&void')
 const checker_source_option_marker = flat.source_type_id('?')
 const checker_tail_source_struct = flat.source_type_id('struct')
 const checker_tail_source_embed_file_data = flat.source_type_id('embed_file.EmbedFileData')
+const checker_tail_source_embedded_file = flat.source_type_id('embed_file.EmbeddedFile')
+const checker_tail_source_embedded_fs = flat.source_type_id('embed_file.EmbeddedFS')
 const checker_tail_source_chan = flat.source_type_id('chan')
 const checker_tail_source_thread_void = flat.source_type_id('thread void')
 const checker_tail_source_thread_result_marker = flat.source_type_id('thread !')
@@ -4512,7 +4514,9 @@ fn (tc &TypeChecker) extract_else_branch_smartcasts(id flat.NodeId) []LocalBindi
 // same types still follows import rules.
 fn (tc &TypeChecker) struct_init_is_synthetic_embed(id flat.NodeId) bool {
 	node := tc.a.node(id)
-	if node.kind != .struct_init {
+	if node.kind != .struct_init
+		|| node.source_value_id() !in [checker_tail_source_embed_file_data,
+			checker_tail_source_embedded_file, checker_tail_source_embedded_fs] {
 		return false
 	}
 	source := tc.source_text_for_node(id)
@@ -7379,6 +7383,15 @@ fn (mut tc TypeChecker) register_c_selector(id flat.NodeId, node flat.Node) bool
 }
 
 fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module] && node.children_count == 1 {
+		base := tc.a.child_node(node, 0)
+		if base.kind == .ident && tc.has_active_import(base.value) && !tc.name_has_local_binding(base.value) {
+			if _ := tc.global_type_for_selector(node) {
+				tc.record_value_error(.compile_error, 'ravenscar prohibits access to imported mutable globals', id)
+				return
+			}
+		}
+	}
 	if node.children_count == 0 || tc.reject_nonkeyword_enum_selector_escape(id, node) {
 		return
 	}
@@ -9303,6 +9316,11 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
+	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module]
+		&& tc.ident_is_global_binding(name) && !tc.bare_name_is_const_owned_over_global(name) {
+		tc.record_value_error(.compile_error, 'ravenscar prohibits access to mutable globals', id)
+		return
+	}
 	if tc.fn_context.closure_forbidden_captures[name]
 		&& tc.fn_context.closure_scope != unsafe { nil } {
 		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {
@@ -10985,7 +11003,16 @@ fn (tc &TypeChecker) type_compatible(actual &Type, expected &Type) bool {
 	return semantic_types_equal(actual, expected) || tc.type_compatible_unequal(actual, expected)
 }
 
+fn (tc &TypeChecker) distinct_mismatch(a &Type, b &Type) bool {
+	if tc.distinct_types.len == 0 || (a !is Alias && b !is Alias) { return false }
+	if !(a is Alias && tc.distinct_types[a.name_id]) && !(b is Alias && tc.distinct_types[b.name_id]) {
+		return false
+	}
+	return a.source_type_id() != b.source_type_id() && call_arg_numeric_type(a) && call_arg_numeric_type(b)
+}
+
 fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool {
+	if tc.distinct_mismatch(actual, expected) { return false }
 	actual_raw := actual
 	expected_raw := expected
 	// One memoized spelling per side: the former per-comparison name() calls
@@ -12050,6 +12077,9 @@ fn (tc &TypeChecker) const_uint_value_in_module(name string, module_name string,
 
 // const_int_value_in_module supports const int value handling for a specific module.
 pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name string, seen []string) ?int {
+	if key := tc.main_const_key(name) {
+		return tc.const_int_value_in_module(key, 'main', seen)
+	}
 	if name in seen {
 		return none
 	}
@@ -20560,13 +20590,32 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			if aggregate_type := tc.sql_aggregate_or_expr_type(*node) {
 				return aggregate_type
 			}
-			if value_type := tc.match_trailing_or_value_type(tc.a.child(node, 0)) {
+			source_id := tc.a.child(node, 0)
+			if value_type := tc.match_trailing_or_value_type(source_id) {
 				return value_type
 			}
-			if payload := tc.or_expr_payload_type(tc.a.child(node, 0)) {
+			// For every source kind without a special case below (a call, a
+			// nested or, a conditional, a plain name), the payload is just the
+			// source's unwrapped type. Resolve it once: the generic path used to
+			// resolve the same subtree in or_expr_payload_type and again in the
+			// fallback, which doubles the work at each level of a chain like
+			// `item.next()!.next()!.next()!`.
+			source := tc.a.node(source_id)
+			if source.kind !in [.prefix, .match_stmt, .index, .selector] {
+				source_type := tc.resolve_type(source_id)
+				clean_source := unalias_type(source_type)
+				match clean_source {
+					OptionType, ResultType {
+						return *clean_source.base_type
+					}
+					else {}
+				}
+				return unwrap_option_or_result(source_type)
+			}
+			if payload := tc.or_expr_payload_type(source_id) {
 				return payload
 			}
-			return unwrap_option_or_result(tc.resolve_type(tc.a.child(node, 0)))
+			return unwrap_option_or_result(tc.resolve_type(source_id))
 		}
 		else {}
 	}
@@ -20715,6 +20764,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if tc.bare_const_key_is_visible(name) {
 					return typ
 				}
+			}
+			if key := tc.main_const_key(name) {
+				return tc.const_types[key] or { builtin_void_type }
 			}
 			// A `.vsh` script uses `os` constants such as `args` unqualified.
 			if key := tc.vsh_os_const_key(name) {
@@ -21134,9 +21186,6 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				return builtin_void_type
 			}
 			if node.op in [.plus, .minus] {
-				if node.op == .minus && lt is Pointer && rt is Pointer {
-					return builtin_int_type
-				}
 				if lt is Pointer && (rt_raw.is_integer()
 					|| (tc.node_is_in_translated_file(id) && translated_integer_type(rt_raw))) {
 					return lt_raw
@@ -21148,6 +21197,17 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			}
 			if operator_ret := tc.infix_operator_return_type(node.op, lt, rt) {
 				return operator_ret
+			}
+			// An untyped integer literal on the left of an alias's operator method
+			// takes the alias type, matching the right-literal case (`m * 2`).
+			if rt is Alias && tc.int_literal_value(lhs_id) != none
+				&& tc.type_has_infix_operator_method(rt, node.op) {
+				if operator_ret := tc.infix_operator_return_type(node.op, rt, lt) {
+					return operator_ret
+				}
+			}
+			if node.op == .minus && lt is Pointer && rt is Pointer {
+				return builtin_int_type
 			}
 			if node.op == .right_shift_unsigned {
 				if tc.node_is_in_translated_file(id) {

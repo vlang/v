@@ -243,7 +243,8 @@ fn (mut flag Flag) matches(arg string, posix_mode bool) bool {
 
 fn (mut flag Flag) parse_raw(args []string) ![]string {
 	if args[0].contains('=') {
-		value := args[0].split('=')[1]
+		// split at the first '=' only, so that values like `a=b` are kept whole
+		value := args[0].all_after('=')
 		flag.validate_value(value)!
 		flag.value << value
 		return args[1..]

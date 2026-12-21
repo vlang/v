@@ -1,8 +1,10 @@
 // vtest retry: 3
+module main
+
 import os
 import v.vmod
 
-const vexe = @VEXE
+const vcreate_exe = os.executable()
 // Expect has to be installed for the test.
 const expect_exe = os.find_abs_path_of_executable('expect') or {
 	eprintln('skipping test, since expect is missing')
@@ -15,12 +17,16 @@ const test_project_dir_name = 'test_project'
 // The following will result in e.g. `$VTMP/tsession_7fe8e93bd740_1612958707536/test_project/`.
 const test_path = os.join_path(os.vtmp_dir(), test_project_dir_name)
 
-const vroot = @VEXEROOT
 // Running tests appends a tsession path to VTMP, which is automatically cleaned up after the test.
 // The following will result in e.g. `$VTMP/tsession_7fe8e93bd740_1612958707536/test_vcreate_input/`.
 const test_module_path = os.join_path(os.vtmp_dir(), 'test_vcreate_input')
 
 fn testsuite_begin() {
+	// Start the linked CLI in Expect's terminal without building a tool during the prompt timeout.
+	if os.args.len > 1 && os.args[1] in ['init', 'new'] {
+		main()
+		exit(0)
+	}
 	dump(expect_exe)
 	dump(test_module_path)
 	dump(expect_tests_path)
@@ -34,7 +40,7 @@ fn testsuite_end() {
 
 fn init_and_check() ! {
 	// Initialize project.
-	os.exec_or_exit([expect_exe, os.join_path(expect_tests_path, 'init.expect'), @VEXE])
+	os.exec_or_exit([expect_exe, os.join_path(expect_tests_path, 'init.expect'), vcreate_exe])
 
 	// Without `--agents-md`, no `AGENTS.md` is written.
 	assert !os.exists('AGENTS.md')
@@ -117,7 +123,7 @@ fn init_and_check() ! {
 fn test_v_init_creates_agents_md() {
 	prepare_test_path(test_path)!
 	os.exec_or_exit([expect_exe, os.join_path(expect_tests_path, 'init_with_agents_md.expect'),
-		@VEXE])
+		vcreate_exe])
 	assert os.exists('AGENTS.md')
 	content := os.read_file('AGENTS.md') or {
 		assert false, err.str()
@@ -153,7 +159,7 @@ fn test_v_init_in_git_dir() {
 fn test_v_init_no_overwrite_gitignore() {
 	prepare_test_path(test_path)!
 	os.write_file('.gitignore', 'foo')!
-	os.exec_or_exit([expect_exe, os.join_path(expect_tests_path, 'init.expect'), @VEXE])
+	os.exec_or_exit([expect_exe, os.join_path(expect_tests_path, 'init.expect'), vcreate_exe])
 	assert os.read_file('.gitignore')! == 'foo'
 }
 
@@ -172,7 +178,7 @@ indent_style = tab
 	os.write_file('.gitattributes', git_attributes_content)!
 	os.write_file('.editorconfig', editor_config_content)!
 	res :=
-		os.exec_or_exit([expect_exe, os.join_path(expect_tests_path, 'init.expect'), @VEXE])
+		os.exec_or_exit([expect_exe, os.join_path(expect_tests_path, 'init.expect'), vcreate_exe])
 	assert res.output.contains('Created binary (application) project `${test_project_dir_name}`')
 	assert os.read_file('.gitattributes')! == git_attributes_content
 	assert os.read_file('.editorconfig')! == editor_config_content
@@ -190,7 +196,7 @@ fn test_v_init_in_dir_with_invalid_mod_name_input() {
 	}
 	os.chdir(proj_path)!
 	os.exec_or_exit([expect_exe,
-		os.join_path(expect_tests_path, 'init_in_dir_with_invalid_mod_name.expect'), @VEXE,
+		os.join_path(expect_tests_path, 'init_in_dir_with_invalid_mod_name.expect'), vcreate_exe,
 		dir_name_with_invalid_mod_name, '${corrected_mod_name}'])
 	// Assert mod data set in `new_with_model_arg.expect`.
 	mod := vmod.from_file(os.join_path(proj_path, 'v.mod')) or {
@@ -204,7 +210,7 @@ fn test_v_init_with_model_arg_input() {
 	prepare_test_path(test_path)!
 	model := '--lib'
 	res := os.exec_or_exit([expect_exe, os.join_path(expect_tests_path, 'init_with_model_arg.expect'),
-		vexe, '${model}'])
+		vcreate_exe, '${model}'])
 	assert res.output.contains('Created library project `${test_project_dir_name}`'), res.output
 	project_path := os.join_path(test_path)
 	mod := vmod.from_file(os.join_path(project_path, 'v.mod')) or {
@@ -222,8 +228,8 @@ fn test_v_init_with_model_arg_input() {
 fn test_new_with_no_arg_input() {
 	prepare_test_path(test_module_path)!
 	project_name := 'my_project'
-	cmd := '${expect_exe} ${os.join_path(expect_tests_path, 'new_with_no_arg.expect')} ${vroot} ${project_name}'
-	os.exec_opt([expect_exe, os.join_path(expect_tests_path, 'new_with_no_arg.expect'), vroot,
+	cmd := '${expect_exe} ${os.join_path(expect_tests_path, 'new_with_no_arg.expect')} ${vcreate_exe} ${project_name}'
+	os.exec_opt([expect_exe, os.join_path(expect_tests_path, 'new_with_no_arg.expect'), vcreate_exe,
 		'${project_name}']) or {
 		dump(cmd)
 		assert false, err.msg()
@@ -242,8 +248,8 @@ fn test_new_with_no_arg_input() {
 fn test_new_with_name_arg_input() {
 	prepare_test_path(test_module_path)!
 	project_name := 'my_other_project'
-	cmd := '${expect_exe} ${os.join_path(expect_tests_path, 'new_with_name_arg.expect')} ${vroot} ${project_name}'
-	os.exec_opt([expect_exe, os.join_path(expect_tests_path, 'new_with_name_arg.expect'), vroot,
+	cmd := '${expect_exe} ${os.join_path(expect_tests_path, 'new_with_name_arg.expect')} ${vcreate_exe} ${project_name}'
+	os.exec_opt([expect_exe, os.join_path(expect_tests_path, 'new_with_name_arg.expect'), vcreate_exe,
 		'${project_name}']) or {
 		dump(cmd)
 		assert false, err.msg()
@@ -265,8 +271,8 @@ fn test_new_with_model_arg_input() {
 	prepare_test_path(test_module_path)!
 	project_name := 'my_lib'
 	model := '--lib'
-	cmd := '${expect_exe} ${os.join_path(expect_tests_path, 'new_with_model_arg.expect')} ${vroot} ${model} ${project_name}'
-	os.exec_opt([expect_exe, os.join_path(expect_tests_path, 'new_with_model_arg.expect'), vroot,
+	cmd := '${expect_exe} ${os.join_path(expect_tests_path, 'new_with_model_arg.expect')} ${vcreate_exe} ${model} ${project_name}'
+	os.exec_opt([expect_exe, os.join_path(expect_tests_path, 'new_with_model_arg.expect'), vcreate_exe,
 		'${model}', '${project_name}']) or {
 		dump(cmd)
 		assert false, err.msg()
@@ -288,9 +294,9 @@ fn test_new_with_model_arg_input() {
 fn test_new_creates_agents_md() {
 	prepare_test_path(test_module_path)!
 	project_name := 'my_agents_project'
-	cmd := '${expect_exe} ${os.join_path(expect_tests_path, 'new_with_agents_md_arg.expect')} ${vroot} ${project_name}'
+	cmd := '${expect_exe} ${os.join_path(expect_tests_path, 'new_with_agents_md_arg.expect')} ${vcreate_exe} ${project_name}'
 	os.exec_opt([expect_exe, os.join_path(expect_tests_path, 'new_with_agents_md_arg.expect'),
-		vroot, '${project_name}']) or {
+		vcreate_exe, '${project_name}']) or {
 		dump(cmd)
 		assert false, err.msg()
 	}

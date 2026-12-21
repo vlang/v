@@ -206,6 +206,7 @@ fn arm64_gen_worker(arg voidptr) voidptr {
 	mut g := Gen.new(batch.parent.m)
 	g.freestanding = batch.parent.freestanding
 	g.descriptor_args = batch.parent.descriptor_args
+	g.pool_word_constants = batch.parent.pool_word_constants
 	g.gc_runtime = batch.parent.gc_runtime
 	if batch.parent.regalloc_stats_enabled {
 		// The statistics table is indexed by function number, and each

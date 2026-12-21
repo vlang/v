@@ -11,6 +11,8 @@ const opaque_signatures = SourceFile{
 	signatures_only: true
 	source:          'module builtin
 pub fn (x int) str() string { return "" }
+pub fn (c rune) to_upper() rune { return c }
+pub fn (b []u8) bytestr() string { return "" }
 pub fn read_text(path string) !string { return "" }
 pub fn open_handle(n int) ?Handle { return none }
 '
@@ -48,8 +50,8 @@ fn reads(n int) bool {
 	return h == h
 }
 ')!
-	assert opaque_skip_reason(program, 'reads').contains('outside the verification model')
-	for name in ['build', 'wrap', 'use'] {
+	// A comparison of two unmodeled values is an unknown Boolean.
+	for name in ['build', 'wrap', 'use', 'reads'] {
 		assert opaque_skip_reason(program, name) == '', name
 	}
 	assert program.obligations.any(it.function_name == 'build' && it.description.contains('assert'))
@@ -75,8 +77,9 @@ fn collect() []string {
 }
 fn first(xs []string) string { return xs[0] }
 ')!
-	assert program.skipped.len == 1, program.skipped.str()
-	assert opaque_skip_reason(program, 'first') != ''
+	assert program.skipped.len == 0, program.skipped.str()
+	// An element of `[]string` is a fresh string.
+	assert program.obligations.any(it.function_name == 'first' && it.description.contains('in bounds'))
 	assert program.obligations.any(it.function_name == 'at' && it.description.contains('in bounds'))
 	// No element of an opaque array is ever given an SMT value.
 	assert program.obligations.all(!it.inputs.any(it.type_name == 'unmodeled value'))
@@ -153,4 +156,55 @@ fn after(x int) int {
 		assert goals.len == 1, name
 		assert check(goals[0], config)!.status == .disproved, name
 	}
+}
+
+// A `rune` is a `u32` in the model; its methods still resolve.
+fn test_methods_of_runes() ! {
+	program := opaque_program('fn up(c rune) rune {
+	return c.to_upper()
+}
+')!
+	assert opaque_skip_reason(program, 'up') == ''
+}
+
+// A local array has no declared type name; methods of `[]u8` are found by its
+// element type.
+fn test_methods_of_local_byte_arrays() ! {
+	program := opaque_program('fn text() string {
+	buf := [u8(97), 98]
+	return buf.bytestr()
+}
+')!
+	assert opaque_skip_reason(program, 'text') == ''
+}
+
+// The payload of an unknown fallible call keeps its declared type, so its
+// methods resolve, and `return c.read()` forwards their failure.
+fn test_fallible_results_keep_their_type() ! {
+	program := generate_sources([
+		SourceFile{
+			file:            'main/conn_signatures.v'
+			module_name:     'main'
+			signatures_only: true
+			source:          'module main
+pub fn acquire() !&Conn { return error("") }
+'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			source:      'struct Conn {
+	n int
+}
+fn (c &Conn) read() !int {
+	return c.n
+}
+fn run() !int {
+	c := acquire()!
+	return c.read()
+}
+'
+		},
+	], 64)!
+	assert opaque_skip_reason(program, 'run') == ''
 }

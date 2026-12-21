@@ -1413,6 +1413,29 @@ fn collect_interface_method_signatures(source string, path string, header FastcS
 				member_names << scan.lit
 				tok = scan.scan()
 			}
+			if tok == .dot && member_names.len == 1 {
+				// An embedded interface of another module (`io.Reader`): its methods
+				// are promoted like those of a local one.
+				mut lookahead := scan
+				if lookahead.scan() == .name {
+					next := lookahead.scan()
+					if next in [.semicolon, .rcbr] {
+						tok = scan.scan()
+						alias := member_names[0]
+						module_path := header.imports[alias] or { alias }
+						qualified := '${module_path}.${scan.lit}'
+						tok = scan.scan()
+						if embedded_key := fastc_resolve_declared_type_key(header.module_name, qualified, header.imports, declared_types) {
+							embed_embedders << flat.source_type_id(interface_key)
+							embed_embeddeds << embedded_key
+						}
+						if tok == .semicolon {
+							tok = scan.scan()
+						}
+						continue
+					}
+				}
+			}
 			if tok != .lpar {
 				if tok in [.semicolon, .rcbr] {
 					// A member that is a bare type name with no `(` is an embedded

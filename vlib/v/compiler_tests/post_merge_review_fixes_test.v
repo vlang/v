@@ -5839,7 +5839,7 @@ fn free_strings() {
 
 	join_body := c_fn_body(c_source, 'string fixture_6__concat_path(string dir, string name) {')
 	assert !join_body.contains('string__plus(string__plus(dir,'), join_body
-	assert join_body.contains(', __internal_symbol_join_'), join_body
+	assert join_body.contains(', __j'), join_body
 }
 
 const overloaded_index_getter_source = 'struct Dict {

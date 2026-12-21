@@ -1,0 +1,6 @@
+vlib/v/checker/tests/asm_raw_register_pressure_ok.vv:286:10: error: undefined ident: `undefined_total`
+  284 |     println(in_out_beside_early_clobbers_and_fixed_inputs(1, 2))
+  285 |     println(plain_fixed_output_beside_early_clobbers(1, 2))
+  286 |     println(undefined_total)
+      |             ~~~~~~~~~~~~~~~
+  287 | }

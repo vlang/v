@@ -1202,6 +1202,10 @@ pub:
 @[heap]
 pub struct TypeChecker {
 pub mut:
+	// comptime_for_body_depth counts the `$for` bodies being checked. cgen unrolls a body
+	// once per member and gives its iterations no ownership drop records, so the checker
+	// must not record drop sites for it either.
+	comptime_for_body_depth int
 	// Receiver calls that call resolution already checked, so the argument check
 	// does not check them again. A second check records the scopes inside them,
 	// such as an `or` block, twice, which shifts every later scope's cleanup.
@@ -1331,6 +1335,7 @@ pub mut:
 	enum_fields                           map[u32][]string
 	flag_enums                            map[u32]bool
 	non_exhaustive_enums                  map[u32]bool
+	distinct_types                        map[u32]bool
 	non_exhaustive_sums                   map[u32]bool
 	enum_modules                          map[u32]string
 	sum_modules                           map[u32]string
@@ -1384,6 +1389,7 @@ pub mut:
 	file_modules              map[string]string
 	translated_files          map[string]bool
 	generated_files           map[string]bool // files of `@[generated]` modules: relaxed naming rules
+	ravenscar_modules         map[string]bool
 	has_globals_files         map[string]bool
 	deprecated_symbols        map[string]DeprecationInfo
 	deprecated_modules        map[string]DeprecationInfo
@@ -1952,6 +1958,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		enum_fields:                           tc.enum_fields
 		flag_enums:                            tc.flag_enums
 		non_exhaustive_enums:                  tc.non_exhaustive_enums
+		distinct_types:                        tc.distinct_types
 		non_exhaustive_sums:                   tc.non_exhaustive_sums
 		enum_modules:                          tc.enum_modules
 		sum_modules:                           tc.sum_modules
@@ -2007,6 +2014,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		file_modules:                          tc.file_modules
 		translated_files:                      tc.translated_files
 		generated_files:                       tc.generated_files
+		ravenscar_modules:                     tc.ravenscar_modules
 		has_globals_files:                     tc.has_globals_files
 		deprecated_symbols:                    tc.deprecated_symbols
 		deprecated_modules:                    tc.deprecated_modules
@@ -2396,6 +2404,7 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 	tc.enum_fields = clone_owned_source_type_string_list_map(tc.enum_fields)
 	tc.flag_enums = tc.flag_enums.clone()
 	tc.non_exhaustive_enums = tc.non_exhaustive_enums.clone()
+	tc.distinct_types = tc.distinct_types.clone()
 	tc.non_exhaustive_sums = tc.non_exhaustive_sums.clone()
 	tc.enum_modules = clone_owned_source_type_string_map(tc.enum_modules)
 	tc.sum_modules = clone_owned_source_type_string_map(tc.sum_modules)
@@ -2704,6 +2713,7 @@ fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.insert_include_dirs_by_file = map[string][]string{}
 	tc.translated_files = map[string]bool{}
 	tc.generated_files = map[string]bool{}
+	tc.ravenscar_modules = map[string]bool{}
 	tc.has_globals_files = map[string]bool{}
 	tc.strings_builder_candidates = []i32{cap: 1024}
 	tc.synthetic_top_level_type_ids = []i32{cap: 2048}
@@ -4189,6 +4199,9 @@ fn (mut tc TypeChecker) collect_module_attributes(node flat.Node, file string) {
 			'generated' {
 				tc.generated_files[file] = true
 			}
+			'profile' {
+				tc.register_ravenscar_module(tc.a.nodes[node.value.all_after(':').int()].value, file)
+			}
 			'has_globals' {
 				tc.has_globals_files[file] = true
 			}
@@ -5083,6 +5096,9 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 						tc.qualify_type_text_with_generic_params(node.typ, param_ids)
 					} else {
 						tc.qualify_type_text(node.typ)
+					}
+					if node.flags & flat.node_flag_distinct != 0 {
+						tc.distinct_types[qname_id] = true
 					}
 					tc.type_aliases.set_id(qname_id, alias_target)
 					tc.type_alias_modules[qname_id] = tc.cur_module
@@ -6948,6 +6964,13 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
 	}
 	owner := tc.const_modules[key] or { return true }
 	return owner == 'builtin'
+}
+
+// main_const_key returns the bare key of a const of `main` that a later stage names `main.name`.
+fn (tc &TypeChecker) main_const_key(name string) ?string {
+	if !name.starts_with('main.') || name in tc.const_types { return none }
+	key := name[5..]
+	return if key in tc.const_types { key } else { none }
 }
 
 fn (tc &TypeChecker) const_key_for_name(name string) ?string {
@@ -11316,7 +11339,15 @@ fn (mut tc TypeChecker) annotate_call_expected_exprs(id flat.NodeId, source_node
 	info := tc.builtin_copy_call_info(id, node, tc.specialized_plain_generic_call_info(node,
 		info0), false)
 	if info.name.len > 0 && !is_array_dsl_call_name(info.name) {
-		tc.remember_resolved_call(id, info.name)
+		// Keep the binding recorded by semantic checking (and copied by the
+		// transformer). Annotation also walks lowered bodies that embed nodes from
+		// another module (a generic field default, for example); resolving such a
+		// call in the enclosing function's scope would replace its declaring-module
+		// binding with a same-named function of the caller. Calls whose binding was
+		// invalidated by lowering were cleared, so they still take `info.name`.
+		if previous_call_name == '' || previous_call_name == info.name {
+			tc.remember_resolved_call(id, info.name)
+		}
 	}
 	if tc.is_generic_enum_from_call(node) {
 		tc.check_call_arg_types(id, node, info)
@@ -13064,6 +13095,10 @@ fn (mut tc TypeChecker) check_top_level_values(node_id flat.NodeId, node flat.No
 }
 
 fn (mut tc TypeChecker) check_global_permission(node_id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules[tc.cur_module] {
+		tc.record_error_at(.compile_error, 'ravenscar prohibits mutable globals', node_id, node.pos)
+		return
+	}
 	if !tc.enable_globals && !tc.has_globals_files[tc.cur_file]
 		&& !tc.node_is_from_translated_file(node) {
 		tc.record_error_at(.duplicate_decl, 'use `v -enable-globals ...` to enable globals', node_id, tc.source_line_declaration_pos(node_id))
@@ -13495,8 +13530,20 @@ fn (mut tc TypeChecker) check_duplicate_fn_declarations() {
 	}
 }
 
+// fn_group_is_source_override reports whether the declarations at `indexes`
+// are the members of one source family, one per file, so that a build keeps
+// one of them. Two readings of a family are accepted. The files differ only
+// by a backend or architecture suffix: `rand.c.v` beside `rand.wasm.v`. Or
+// they do once the OS qualifier of the one `.c.v` file among them is cut:
+// `rand_windows.c.v` beside `rand.wasm.v`. A C build compiles every selected
+// `.c.v` file, so the second reading takes one of them only: `rand.c.v`
+// beside `rand_nix.c.v` is a redefinition.
 fn (tc &TypeChecker) fn_group_is_source_override(indexes []int) bool {
 	mut family := ''
+	mut os_family := ''
+	mut same_family := true
+	mut same_os_family := true
+	mut c_files := 0
 	mut has_specialized_file := false
 	mut seen_files := map[string]bool{}
 	for index in indexes {
@@ -13504,16 +13551,26 @@ fn (tc &TypeChecker) fn_group_is_source_override(indexes []int) bool {
 		if seen_files[file.name] {
 			return false
 		}
-		seen_files[file.name] = true
 		stem, specialized := source_override_stem(file.name)
-		if family == '' {
-			family = stem
-		} else if stem != family {
-			return false
+		mut os_stem := stem
+		if file.name.ends_with('.c.v') {
+			os_stem = source_override_base_without_os(stem)
+			c_files++
 		}
+		if seen_files.len == 0 {
+			family = stem
+			os_family = os_stem
+		} else {
+			same_family = same_family && stem == family
+			same_os_family = same_os_family && os_stem == os_family
+			if !same_family && !same_os_family {
+				return false
+			}
+		}
+		seen_files[file.name] = true
 		has_specialized_file = has_specialized_file || specialized
 	}
-	return has_specialized_file
+	return has_specialized_file && (same_family || (same_os_family && c_files == 1))
 }
 
 fn source_override_stem(file string) (string, bool) {
@@ -13534,6 +13591,30 @@ fn source_override_stem(file string) (string, bool) {
 		return stem[..dot], true
 	}
 	return stem, false
+}
+
+// source_override_os_qualifiers lists the OS qualifiers a selected `.c.v` file
+// name may end with, the longer of two that share an ending first.
+const source_override_os_qualifiers = ['_android_outside_termux', '_wasm32_emscripten', '_dragonfly',
+	'_serenity', '_freebsd', '_openbsd', '_solaris', '_windows', '_default', '_android', '_termux',
+	'_netbsd', '_darwin', '_linux', '_macos', '_haiku', '_vinix', '_nix', '_bsd', '_ios', '_qnx']
+
+// source_override_base_without_os returns the family of a `.c.v` file whose
+// `.c.v` is already cut off: `rand_windows` and `rand_default` belong to the
+// family `rand`, the one `rand.wasm.v` and `rand.js.v` implement for their
+// backends. Only the C family spells an OS in its file names. Everything after
+// `_d_`/`_notd_` names a define, also when the define is an OS name.
+fn source_override_base_without_os(base string) string {
+	name := base.all_after_last('/').all_after_last('\\')
+	if name.contains('_d_') || name.contains('_notd_') {
+		return base
+	}
+	for qualifier in source_override_os_qualifiers {
+		if name.len > qualifier.len && name.ends_with(qualifier) {
+			return base[..base.len - qualifier.len]
+		}
+	}
+	return base
 }
 
 fn (tc &TypeChecker) fn_group_contains_builtin_declaration(indexes []int) bool {
@@ -16155,6 +16236,10 @@ fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.N
 	decl_generic_mentions_error := tc.check_struct_or_interface_decl_generic_mentions(node_id, node)
 	mut invalid_generic_struct_alias := false
 	if node.kind == .type_decl {
+		bounds := node.integer_range()
+		if bounds != '' && bounds.all_before('..').int() > bounds.all_after('..').int() {
+			tc.record_error_at(.unknown_type, 'empty integer range `${bounds}`', node_id, node.pos)
+		}
 		invalid_generic_struct_alias = tc.check_type_alias_generic_struct_application(node_id, node)
 		if imported_name := tc.selective_imported_builtin_in_type(node.typ) {
 			base := 'unknown type `${imported_name}`'
@@ -18860,6 +18945,8 @@ const builtin_attribute_names = [
 	'generic',
 	'get',
 	'has_default',
+	'profile',
+	'verify',
 	'has_globals',
 	'head',
 	'heap',
@@ -19078,6 +19165,17 @@ fn (tc &TypeChecker) attribute_field_kind(type_id u32) AttributeFieldKind {
 		return .enum_
 	}
 	return .unsupported
+}
+
+// enum_storage_type returns the type that stores the enum in C: the type after `as`, or int.
+pub fn (tc &TypeChecker) enum_storage_type(typ Enum) Type {
+	if index := tc.first_type_declaration_ids[typ.source_type_id()] {
+		decl := tc.a.nodes[index]
+		if decl.kind == .enum_decl && decl.enum_backing_type_id() != 0 {
+			return *unalias_type(tc.parse_type(decl.enum_backing_type_id()))
+		}
+	}
+	return Type(int_)
 }
 
 // attribute_enum_decl finds the enum declaration for `type_id`, trying the
@@ -22603,6 +22701,10 @@ fn (mut tc TypeChecker) check_comptime_for_global_shadowing(id flat.NodeId, node
 }
 
 fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.Node) {
+	tc.comptime_for_body_depth++
+	defer {
+		tc.comptime_for_body_depth--
+	}
 	parts := node.value.split('|')
 	if parts.len != 2 || parts[0].len == 0 || node.children_count == 0 {
 		return
