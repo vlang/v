@@ -68,6 +68,13 @@ The source expression runs once. Reassigning a dynamic range array, returning on
 entering a function with a named range array parameter also check every element.
 These checks take time proportional to the number of elements.
 
+For a named dynamic array parameter such as `xs []Slot`, `v verify` assumes the
+element bounds on in-bounds reads of the original array. At a direct call or return,
+the solver looks for any index below the length whose element violates the bounds.
+An empty array always passes this check. A counterexample reports the index and value.
+The verifier also checks reassignment and appends to modeled dynamic range arrays.
+After a bulk append it tracks the new length but forgets the element values.
+
 Copies through library functions, writes through aliases and implicit values such as
 missing map keys can bypass checks.
 Check the verifier's coverage for indirect calls and aggregate storage.
@@ -1050,6 +1057,12 @@ skipped. Named literals use literal scalar defaults such as `y int = 3` and zero
 other omitted fields; fixed arrays longer than 64 elements start with unknown contents. A
 copy keeps its own values when a mutable field of the original changes.
 Ordinary function contracts can read fields of parameters and `result`.
+
+For scalar structs, the verifier assumes the declared invariant on entry. It checks
+construction, direct arguments, ordinary struct returns and mutable parameters after
+deferred blocks run. Callers can use the invariant on the result and on updated mutable
+records after a verified direct call. This also applies to `static_predicate` and
+`dynamic_predicate` declarations.
 
 The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and `minify`
 struct attributes and field attributes such as `required` or `json` leave field values

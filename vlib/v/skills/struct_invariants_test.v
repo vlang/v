@@ -58,14 +58,32 @@ fn main(){
 	for predicate in ['invariant', 'static_predicate', 'dynamic_predicate'] {
 		predicates << 'module sample
 struct Span {
+mut:
  lo int
  hi int
 } ${predicate} lo <= hi
-fn ordered(s Span) { assert s.lo <= s.hi }
+fn identity(s Span) Span { return s }
+fn reset(mut s Span) { s.lo = 0
+ s.hi = 1 }
+fn ordered(s Span) {
+ assert s.lo <= s.hi
+ mut copy := identity(s)
+ assert copy.lo <= copy.hi
+ reset(mut copy)
+ assert copy.lo <= copy.hi
+}
+fn broken() Span {
+ mut s := Span{lo: 1, hi: 2}
+ s.lo = 3
+ return s
+}
 fn bad(n int) Span { return Span{lo: n,hi: 1} }
 '
 	}
 	for proof in run_span_cases(dir, ['-no-prod-options', 'verify', '--solver', solver], predicates)! {
-		assert proof.exit_code == 1 && proof.output.contains('proved assertion') && proof.output.contains('invariant of Span'), proof.output
+		assert proof.exit_code == 1, proof.output
+		assert proof.output.count('proved assertion') == 3, proof.output
+		assert proof.output.contains('invariant of Span: return s can fail in `broken`'), proof.output
+		assert proof.output.contains('can fail in `bad`'), proof.output
 	}
 }

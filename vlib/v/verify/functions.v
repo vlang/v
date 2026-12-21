@@ -402,6 +402,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.escaped = map[string]bool{}
 	g.escaped_headers = map[string]bool{}
 	g.escaped_terms = map[string]bool{}
+	g.array_ranges = map[string]ArrayRange{}
 	g.snapshots = map[string]Value{}
 	g.snapshot_roots = map[string]bool{}
 	g.memory_epoch++
@@ -414,6 +415,9 @@ fn (mut g Generator) check_body(function Function) ! {
 		value := g.parameter_value(parameter, symbol, mut state)
 		if value.typ == .record { g.record_invariant(node, value, mut state, true)! }
 		param := g.a.node(parameter.node)
+		if value.typ == .array && parameter.name !in ['', '_'] {
+			g.register_array_range(param, value)
+		}
 		if condition := g.range_condition(param, param.typ_text(), value) {
 			state.path = g.path_and(state.path, condition)
 		}
@@ -469,7 +473,14 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 	}
 	// The return value is already captured. User defers run before
 	// the postcondition, with the bindings visible at their declaration.
-	mut after := g.run_defers(state)!
+	mut return_state := state
+	if value.typ == .array {
+		g.check_array_range(return_node, g.a.node(g.functions[g.function_name].node), value, 'return', mut return_state)
+	}
+	mut after := g.run_defers(return_state)!
+	if value.typ == .record && g.return_mode == '' {
+		g.record_invariant(return_node, value, mut after, false)!
+	}
 	for param in g.functions[g.function_name].parameters {
 		if param.is_mut && param.typ == .record {
 			updated := after.bindings[param.name].value
@@ -699,6 +710,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if parameter.is_mut {
 			name, value := g.mut_argument(node, parameter, argument_ids[index], state)!
 			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
+			g.check_array_range(node, g.a.node(parameter.node), value, 'argument', mut state)
 			mut_targets << name
 			argument_bindings[parameter.name] = Binding{ value: value, is_mut: true }
 			continue
@@ -743,6 +755,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			|| (parameter.typ == .array && converted.fixed_length != parameter.fixed_length)) {
 			return g.failure(node, 'array argument shape does not match `${parameter.name}`')
 		}
+		g.check_array_range(node, param, converted, 'argument', mut state)
 		argument_bindings[parameter.name] = Binding{ value: converted }
 	}
 	// The callee's body and contract name its own parameters, which can
@@ -806,6 +819,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 	} else if function.result_type == .record {
 		result = g.symbolic_record(function.result_record, 'result of ${function.name}')
+		if !is_group && function.body.len > 0 {
+			g.record_invariant(node, result, mut contract, true)!
+		}
 		contract.bindings['result'] = Binding{ value: result }
 	} else if function.result_type == .opaque {
 		result = Value{
@@ -824,6 +840,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			fixed_length: function.result_fixed
 			type_name:    function.result_type_name
 		}, true, mut contract)
+		// A defer could change the buffer after the return guard.
+		if result.typ == .array && function.body.len > 0 && !function.body.any(g.a.node(it).kind == .defer_stmt) {
+			g.register_array_range(g.a.node(function.node), result)
+		}
 		contract.bindings['result'] = Binding{ value: result }
 	} else if function.result_type.is_float() {
 		line, column := source_position(g.source, node.pos.offset)
@@ -867,6 +887,14 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 				is_mut: true
 				value:  g.havoc_value(name, state.bindings[name].value, mut state)
 			}
+		}
+	}
+	// The callee checks its mutable records after running defers. Apply the
+	// invariant to the new fields, before any unrelated alias effects.
+	if mut_call && !is_group && function.body.len > 0 {
+		for name in mut_targets {
+			updated := state.bindings[name].value
+			if updated.typ == .record { g.record_invariant(node, updated, mut state, true)! }
 		}
 	}
 	if g.callee_writes_shared(target) {
@@ -1138,6 +1166,7 @@ fn (g &Generator) omits_or_names_arguments(function Function, argument_ids []fla
 fn (g &Generator) has_range_parameter(function Function) bool {
 	for parameter in function.parameters {
 		param := g.a.node(parameter.node)
+		if parameter.typ == .array && g.array_range(param) != '' { return true }
 		_, decl := g.alias_resolution(param, param.typ_text()) or { continue }
 		if g.a.node(decl).integer_range() != '' { return true }
 	}
