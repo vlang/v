@@ -1154,9 +1154,25 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 		return g.failure(node, 'struct operator `${symbol}` cannot be abstracted')
 	}
 	result := g.abstract_value(node, name, signature.result, mut state)!
+	// An overload with `&` receivers gets the addresses of its operands.
+	if signature.parameters.any(it.typ.starts_with('&')) {
+		g.escape_operand_roots(node, state)
+	}
 	// The overload is user code, like any abstract call.
 	g.unseen_effect(node, g.carries_pointers(left), mut state)!
 	return result
+}
+
+// escape_operand_roots marks the locals that the operands of a binary
+// expression live in as escaped, as when an operator overload receives their
+// addresses.
+fn (mut g Generator) escape_operand_roots(node &flat.Node, state State) {
+	for operand in g.a.children_of(node) {
+		root := g.address_root(operand) or { continue }
+		binding := state.bindings[root] or { continue }
+		target := if binding.value.typ == .reference { binding.value.target } else { root }
+		g.escaped[target] = true
+	}
 }
 
 // escaped_header reports whether the address of a whole array local, which
@@ -1242,6 +1258,27 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 		target := state.bindings[exposed].value
 		if target.typ in [.array, .text] && target.fixed_length < 0 {
 			keep[exposed] = !g.escaped_header(exposed)
+		}
+	}
+	// A string field of a struct local has bytes that unseen code can write
+	// like those of a string local; its length stays.
+	if !g.unseen_builtin {
+		for binding_name, binding in state.bindings {
+			if binding_name in changed || binding.value.typ != .record { continue }
+			leaves := g.record_leaves(binding.value.record_name, '', 0).filter(it.field.typ == .text)
+			if leaves.len == 0 { continue }
+			g.check_local_effect(node)!
+			mut fields := binding.value.fields.clone()
+			for leaf in leaves {
+				fields[leaf.key] = g.fresh_array(.unsigned8)
+			}
+			state.bindings[binding_name] = Binding{
+				...binding
+				value: Value{
+					...binding.value
+					fields: fields
+				}
+			}
 		}
 	}
 	mut done := map[string]bool{}

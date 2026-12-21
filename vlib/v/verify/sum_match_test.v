@@ -217,3 +217,52 @@ fn find[T](items []Item[T], value T, k int) {
 		assert status != .proved
 	}
 }
+
+const overload_audit_cases = {
+	'string field after unseen code': 'struct Foo {
+	p &u8
+}
+fn touch(a Foo) {
+	unsafe {
+		*a.p = 122
+	}
+}
+struct S {
+	name string
+}
+fn check(a Foo, s S) {
+	if s.name.len > 0 && s.name[0] == 97 {
+		touch(a)
+		assert s.name[0] == 97
+	}
+}
+'
+	'overload with & receivers':      'struct Inner {
+	p voidptr
+	k int
+}
+fn (x &Inner) == (y &Inner) bool {
+	unsafe {
+		mut m := &Inner(x)
+		m.k = 5
+	}
+	return true
+}
+fn check() {
+	a := Inner{}
+	k0 := a.k
+	_ = a == a
+	assert a.k == k0
+}
+'
+}
+
+fn test_overload_and_string_field_audit_cases_are_not_proved() ! {
+	config := sum_match_config() or { return }
+	for label, source in overload_audit_cases {
+		program := generate_partial('audit.v', source, 64)!
+		for status in sum_match_statuses(program, 'check', config)! {
+			assert status != .proved, label
+		}
+	}
+}

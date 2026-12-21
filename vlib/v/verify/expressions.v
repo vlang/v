@@ -376,6 +376,8 @@ fn (mut g Generator) pointer_infix(node &flat.Node, mut state State) !Value {
 		// unknown result; `binary` runs a possible overload as unseen code.
 		if node.op in [.plus, .minus] { return skip }
 		right := g.opaque_operand(right_id, state) or { return skip }
+		// An overload with `&` receivers would get the operands' addresses.
+		g.escape_operand_roots(node, state)
 		return g.binary(node, node.op, left, right, mut state)
 	}
 	if node.op in [.plus, .minus] {
