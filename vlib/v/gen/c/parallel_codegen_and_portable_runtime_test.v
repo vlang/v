@@ -711,7 +711,8 @@ fn test_directory_test_runner_declares_hidden_string_comparisons() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'sample_test.v'), 'fn test_sample() { assert 6 * 7 == 42 }\n')!
-	mut args := ['-cc', cc, '-nocache', '-stats']
+	// Skip optimizing the nested test runner for this single sample.
+	mut args := ['-cc', cc, '-no-prod-options', '-nocache', '-stats']
 	$if linux {
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
