@@ -1049,6 +1049,16 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			}
 		}
 	}
+	// A byte of a string, such as `s[i]`, is a copy. The string itself is only read.
+	if node.kind == .index && node.children_count == 2 && node.value != 'range'
+		&& node.op != .gated_index {
+		if typ := tc.ownership_param_projection_type(tc.a.child(node, 0), parameter, param_type) {
+			if unalias_type(typ) is String {
+				return tc.ownership_param_does_not_escape(tc.a.child(node, 1), parameter, param_type,
+					depth + 1)
+			}
+		}
+	}
 	// A map lookup `m[key]` only reads its key, so the parameter does not escape
 	// through the key. The map itself must not come from the parameter.
 	if node.kind == .index && node.children_count == 2 {
