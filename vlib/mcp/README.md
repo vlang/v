@@ -90,6 +90,13 @@ fn main() {
 }
 ```
 
+`add_tool` rejects a name outside `A-Z a-z 0-9 _ - .` (or longer than 128
+bytes), an `input_schema` that is not a JSON object with `"type":"object"`,
+and an `output_schema` that is not a JSON object. The server answers `-32602`
+when `tools/call` arguments are not an object, when `prompts/get` arguments
+are not an object of strings or lack a `required` one, and when
+`completion/complete` has no `argument` or names an unknown prompt.
+
 The stdio server and process client each accept frames up to 16 MiB by
 default. Set `ServerConfig.max_stdio_frame_bytes` or
 `ClientConfig.max_stdio_frame_bytes` to override the corresponding inbound
@@ -408,6 +415,9 @@ mut server := mcp.new_server(
 )
 ```
 
+`cache_ttl_ms` must not be negative and `cache_scope` must be `public` or
+`private`: `new_server` panics otherwise.
+
 `initialize` only negotiates revisions older than 2026-07-28: the one the client
 asked for when the server supports it, its latest legacy one otherwise. Without
 any legacy revision in `supported_versions`, the server is modern-only: no
@@ -450,6 +460,12 @@ mut client := mcp.connect_2026('http://localhost:8000/mcp', mcp.ClientConfig{
 tools := client.request[mcp.ListToolsResult, mcp.ListToolsResult]('tools/list', mcp.empty)
 client.close()
 ```
+
+Setting `roots_handler`, `sampling_handler` or `elicitation_handler` declares
+the matching capability as `{}` in the `_meta` clientCapabilities, unless
+`capabilities` already names it. A server only asks for input the client
+declared, so put sub-capabilities there, e.g.
+`capabilities: '{"elicitation":{"form":{},"url":{}}}'` for URL elicitation.
 
 If the server rejects the revision with -32022, the client reads
 `data.supported`, switches to the first `ClientConfig.supported_versions` entry
@@ -536,6 +552,17 @@ The typed readers are `take_elicit_result`, `take_roots_result` and
 `require_roots` and `require_sampling`. `ctx.request_state` carries the opaque
 `requestState` token the server sent, and a `require_*` helper echoes it back
 on the next round.
+
+The server checks every ask before sending it. An embedded request needing a
+capability the client did not declare (`elicitation`, `elicitation.url` for a
+URL-mode request, `sampling`, `sampling.tools` for a request with tools, or
+`roots`) gets a `-32021` error whose `data.requiredCapabilities` lists the
+missing ones. An ask with neither `inputRequests` nor `requestState`, one that
+embeds another method, or one from a method other than `tools/call`,
+`prompts/get` and `resources/read` is an internal error. A retry whose
+`inputResponses` is not an object of elicitation, sampling or roots results is
+invalid params (`-32602`), and a `take_*` helper reads an answer of another
+kind as missing, so the handler asks again.
 
 On the client, register `roots_handler`, `sampling_handler` and
 `elicitation_handler` in `ClientConfig`; the client answers the embedded

@@ -170,48 +170,67 @@ pub fn (ctx Context) take_input_response(key string) ?string {
 }
 
 // take_elicit_result returns the elicitation answer the client supplied for
-// `key`, if this request already carries one.
+// `key`, or none when the client sent none or answered with another kind of
+// result.
 pub fn (ctx Context) take_elicit_result(key string) ?ElicitResult {
-	raw := ctx.take_input_response(key) or { return none }
+	raw := ctx.take_input_response_of(key, .elicit)?
 	return json.decode_standard[ElicitResult](raw) or { none }
 }
 
-// take_roots_result returns the roots answer the client supplied for `key`, if
-// this request already carries one.
+// take_roots_result returns the roots answer the client supplied for `key`, or
+// none when the client sent none or answered with another kind of result.
 pub fn (ctx Context) take_roots_result(key string) ?ListRootsResult {
-	raw := ctx.take_input_response(key) or { return none }
+	raw := ctx.take_input_response_of(key, .roots)?
 	return json.decode_standard[ListRootsResult](raw) or { none }
 }
 
 // take_sampling_result returns the sampling answer the client supplied for
-// `key`, if this request already carries one.
+// `key`, or none when the client sent none or answered with another kind of
+// result.
 pub fn (ctx Context) take_sampling_result(key string) ?CreateMessageResult {
-	raw := ctx.take_input_response(key) or { return none }
+	raw := ctx.take_input_response_of(key, .sampling)?
 	return json.decode_standard[CreateMessageResult](raw) or { none }
+}
+
+// take_input_response_of returns the answer for `key` when it is a result of
+// `kind`. An answer of another kind reads as missing, so the handler asks again.
+fn (ctx Context) take_input_response_of(key string, kind InputResponseKind) ?string {
+	raw := ctx.take_input_response(key)?
+	value := json.decode_standard[json.Any](raw) or { return none }
+	if !is_input_response(value, kind) {
+		return none
+	}
+	return raw
 }
 
 // require_elicit signals that this request cannot finish without an
 // elicitation answer. The dispatcher turns it into an InputRequiredResult and
 // re-invokes the handler when the client retries, so a handler pairs it with
-// `take_elicit_result` for the take-or-require pattern.
+// `take_elicit_result` for the take-or-require pattern. When the client did not
+// declare the `elicitation` capability (or the URL mode a `url` request needs),
+// the client gets a -32021 error instead.
 pub fn (ctx Context) require_elicit(key string, params ElicitParams) InputRequired {
 	return ctx.require_input(key, 'elicitation/create', encode_elicit_params(params))
 }
 
 // require_roots signals that this request cannot finish without the client's
-// roots. Pair it with `take_roots_result`.
+// roots. Pair it with `take_roots_result`. It needs the `roots` capability.
 pub fn (ctx Context) require_roots(key string) InputRequired {
 	return ctx.require_input(key, 'roots/list', '{}')
 }
 
 // require_sampling signals that this request cannot finish without a sampling
-// answer. Pair it with `take_sampling_result`.
+// answer. Pair it with `take_sampling_result`. It needs the `sampling`
+// capability, plus `sampling.tools` when `params.tools` is set.
 pub fn (ctx Context) require_sampling(key string, params CreateMessageParams) InputRequired {
 	return ctx.require_input(key, 'sampling/createMessage', json.encode(params))
 }
 
 // require_input builds the InputRequired sentinel for one embedded request
-// object, echoing any `requestState` the client already sent.
+// object, echoing any `requestState` the client already sent. `method` must be
+// `elicitation/create`, `sampling/createMessage` or `roots/list`, and
+// `params_json` a JSON object: the dispatcher answers anything else with an
+// internal error.
 pub fn (ctx Context) require_input(key string, method string, params_json string) InputRequired {
 	return InputRequired{
 		input_requests: {
@@ -221,37 +240,236 @@ pub fn (ctx Context) require_input(key string, method string, params_json string
 	}
 }
 
-// RawJson captures an arbitrary JSON value verbatim.
+// input_required_methods are the only requests a 2026-07-28 server may answer
+// with an InputRequiredResult.
+const input_required_methods = ['tools/call', 'prompts/get', 'resources/read']
+
+// InputRequestProbe reads what an `inputRequests` entry needs from the client.
+struct InputRequestProbe {
+	method string
+	params InputRequestProbeParams
+}
+
+struct InputRequestProbeParams {
+	mode            string
+	tools           string @[raw]
+	include_context string @[json: includeContext]
+}
+
+// check_input_required enforces the MRTR server rules on the InputRequired a
+// 2026-07-28 handler returned for `method`. A handler mistake (a method that
+// cannot ask for input, an empty result, an entry the client cannot answer) is
+// an internal error. An entry whose capability the client did not declare in
+// `client_capabilities` is a -32021 error listing the missing capabilities.
+fn check_input_required(input InputRequired, method string, client_capabilities string) ! {
+	if method !in input_required_methods {
+		return internal_error_with('`${method}` cannot ask the client for input')
+	}
+	if input.input_requests.len == 0 && input.request_state == '' {
+		return internal_error_with('an input_required result needs `inputRequests` or `requestState`')
+	}
+	if input.input_requests.len == 0 {
+		return
+	}
+	caps := json.decode_standard[map[string]json.Any](client_capabilities) or {
+		map[string]json.Any{}
+	}
+	// required maps each missing capability to its missing sub-capabilities.
+	mut required := map[string][]string{}
+	for key, request in input.input_requests {
+		probe := json.decode_standard[InputRequestProbe](request) or {
+			return internal_error_with('input request `${key}` is not a JSON request object')
+		}
+		match probe.method {
+			'elicitation/create' {
+				mode := if probe.params.mode == '' { 'form' } else { probe.params.mode }
+				if mode !in ['form', 'url'] {
+					return internal_error_with('input request `${key}` has an unknown elicitation mode `${mode}`')
+				}
+				declared := caps['elicitation'] or {
+					// An empty `elicitation` object declares form mode.
+					required_capability(mut required, 'elicitation', if mode == 'url' {
+						'url'
+					} else {
+						''
+					})
+					continue
+				}
+				modes := if declared is map[string]json.Any {
+					declared
+				} else {
+					map[string]json.Any{}
+				}
+				if !(mode in modes || (mode == 'form' && modes.len == 0)) {
+					required_capability(mut required, 'elicitation', mode)
+				}
+			}
+			'sampling/createMessage' {
+				needs_tools := probe.params.tools !in ['', '[]', null.str()]
+				needs_context := probe.params.include_context in ['thisServer', 'allServers']
+				declared := caps['sampling'] or {
+					required_capability(mut required, 'sampling', '')
+					if needs_tools {
+						required_capability(mut required, 'sampling', 'tools')
+					}
+					if needs_context {
+						required_capability(mut required, 'sampling', 'context')
+					}
+					continue
+				}
+				features := if declared is map[string]json.Any {
+					declared
+				} else {
+					map[string]json.Any{}
+				}
+				if needs_tools && 'tools' !in features {
+					required_capability(mut required, 'sampling', 'tools')
+				}
+				if needs_context && 'context' !in features {
+					required_capability(mut required, 'sampling', 'context')
+				}
+			}
+			'roots/list' {
+				if 'roots' !in caps {
+					required_capability(mut required, 'roots', '')
+				}
+			}
+			else {
+				return internal_error_with('input request `${key}` uses `${probe.method}`, which a client cannot answer')
+			}
+		}
+	}
+	if required.len == 0 {
+		return
+	}
+	mut members := []string{cap: required.len}
+	for capability, features in required {
+		members << '${json.encode(capability)}:{${features.map('${json.encode(it)}:{}').join(',')}}'
+	}
+	return ResponseError{
+		code:    missing_required_client_capability.code
+		message: missing_required_client_capability.message
+		data:    '{"requiredCapabilities":{${members.join(',')}}}'
+	}
+}
+
+// required_capability records that `capability` (and its `feature`, when not
+// empty) is missing.
+fn required_capability(mut required map[string][]string, capability string, feature string) {
+	mut features := required[capability] or { []string{} }
+	if feature != '' && feature !in features {
+		features << feature
+	}
+	required[capability] = features
+}
+
+// internal_error_with is an internal error that explains a handler mistake.
+fn internal_error_with(message string) ResponseError {
+	return ResponseError{
+		code:    internal_error.code
+		message: 'mcp: ${message}'
+	}
+}
+
+// InputResponseKind names the variants of the schema's `InputResponse`.
+enum InputResponseKind {
+	elicit
+	sampling
+	roots
+}
+
+// is_input_response reports whether `value` is a valid `InputResponse` of
+// `kind`: an `ElicitResult`, a `CreateMessageResult` or a `ListRootsResult`.
+fn is_input_response(value json.Any, kind InputResponseKind) bool {
+	fields := if value is map[string]json.Any { value } else { return false }
+	match kind {
+		.elicit {
+			action := fields['action'] or { return false }
+			if action !is string || action.str() !in ['accept', 'decline', 'cancel'] {
+				return false
+			}
+			content := fields['content'] or { return true }
+			return content is map[string]json.Any
+		}
+		.sampling {
+			role := fields['role'] or { return false }
+			model := fields['model'] or { return false }
+			content := fields['content'] or { return false }
+			return role is string && role.str() in ['user', 'assistant'] && model is string
+				&& (content is map[string]json.Any || content is []json.Any)
+		}
+		.roots {
+			roots := fields['roots'] or { return false }
+			if roots !is []json.Any {
+				return false
+			}
+			for root in roots.as_array() {
+				if root !is map[string]json.Any {
+					return false
+				}
+				uri := root.as_map()['uri'] or { return false }
+				if uri !is string {
+					return false
+				}
+			}
+			return true
+		}
+	}
+}
+
 // RetryParams are the 2026-07-28 MRTR fields a client adds when it retries the
-// original request. The answers are arbitrary JSON objects, so they are
-// captured dynamically and re-encoded verbatim.
+// original request, read raw so a value of the wrong type is not mistaken for
+// an absent one.
 struct RetryParams {
-	input_responses map[string]json.Any @[json: inputResponses]
-	request_state   string              @[json: requestState]
+	input_responses string @[json: inputResponses; raw]
+	request_state   string @[json: requestState; raw]
 }
 
-// extract_input_responses decodes `params.inputResponses` of an MRTR retry.
-fn extract_input_responses(params string) map[string]string {
+// RetryInput is the decoded MRTR retry data of a request.
+struct RetryInput {
+	responses map[string]string
+	state     string
+}
+
+// decode_retry_input decodes `params.inputResponses` and `params.requestState`
+// of a 2026-07-28 request. A null value reads as absent. A value of the wrong
+// type, or an answer that is not an `InputResponse`, is an error.
+fn decode_retry_input(params string) !RetryInput {
+	trimmed := params.trim_space()
+	if trimmed.len == 0 || trimmed == null.str() {
+		return RetryInput{}
+	}
+	// Params that are not an object are rejected by the method's own decoding.
+	raw := json.decode_standard[RetryParams](trimmed) or { return RetryInput{} }
 	mut responses := map[string]string{}
-	trimmed := params.trim_space()
-	if trimmed.len == 0 || trimmed == null.str() {
-		return responses
+	if raw.input_responses != '' && raw.input_responses != null.str() {
+		answers := json.decode_standard[json.Any](raw.input_responses) or {
+			return error('`inputResponses` is not valid JSON')
+		}
+		if answers !is map[string]json.Any {
+			return error('`inputResponses` must be an object')
+		}
+		for key, answer in answers.as_map() {
+			if !is_input_response(answer, .elicit) && !is_input_response(answer, .sampling)
+				&& !is_input_response(answer, .roots) {
+				return error('`inputResponses.${key}` is not an ElicitResult, a CreateMessageResult or a ListRootsResult')
+			}
+			responses[key] = json.encode(answer)
+		}
 	}
-	wrapper := json.decode_standard[RetryParams](trimmed) or { return responses }
-	for key, value in wrapper.input_responses {
-		responses[key] = json.encode(value)
+	mut state := ''
+	if raw.request_state != '' && raw.request_state != null.str() {
+		if raw.request_state[0] != `"` {
+			return error('`requestState` must be a string')
+		}
+		state = json.decode_standard[string](raw.request_state) or {
+			return error('`requestState` must be a string')
+		}
 	}
-	return responses
-}
-
-// extract_request_state decodes `params.requestState` of an MRTR retry.
-fn extract_request_state(params string) string {
-	trimmed := params.trim_space()
-	if trimmed.len == 0 || trimmed == null.str() {
-		return ''
+	return RetryInput{
+		responses: responses
+		state:     state
 	}
-	wrapper := json.decode_standard[RetryParams](trimmed) or { return '' }
-	return wrapper.request_state
 }
 
 // is_cancelled reports whether the client has sent `notifications/cancelled`
@@ -367,13 +585,24 @@ pub:
 	annotations  Annotations
 }
 
-// ResourceContents contains the result of `resources/read`.
+// ResourceContents contains the result of `resources/read`. It is sent as
+// `BlobResourceContents` when `blob` is set, and as `TextResourceContents`
+// otherwise, so an empty resource still carries `"text":""`.
 pub struct ResourceContents {
 pub:
 	uri       string
 	mime_type string @[json: mimeType; omitempty]
 	text      string @[omitempty]
 	blob      string @[omitempty]
+}
+
+// to_json encodes the contents with `text` or `blob` always present, as the
+// schema requires one of them even for an empty resource.
+pub fn (c ResourceContents) to_json() string {
+	mime_type := if c.mime_type == '' { '' } else { ',"mimeType":${json.encode(c.mime_type)}' }
+	text := if c.text != '' || c.blob == '' { ',"text":${json.encode(c.text)}' } else { '' }
+	blob := if c.blob == '' { '' } else { ',"blob":${json.encode(c.blob)}' }
+	return '{"uri":${json.encode(c.uri)}${mime_type}${text}${blob}}'
 }
 
 // ReadResourceResult is returned by `resources/read`.
@@ -482,10 +711,11 @@ pub:
 	// panics.
 	supported_versions []string
 	// cache_ttl_ms is the `ttlMs` a `server/discover` result advertises on
-	// sessions negotiated to 2026-07-28.
+	// sessions negotiated to 2026-07-28. `new_server` panics when it is negative.
 	cache_ttl_ms int = 300_000
 	// cache_scope is the `cacheScope` a `server/discover` result advertises on
-	// sessions negotiated to 2026-07-28.
+	// sessions negotiated to 2026-07-28: `public` or `private`, otherwise
+	// `new_server` panics.
 	cache_scope  string = 'private'
 	capabilities string
 	instructions string
@@ -861,6 +1091,7 @@ pub fn new_server(config ServerConfig) Server {
 	if preferred_version !in supported_versions {
 		panic('mcp.new_server: protocol_version `${preferred_version}` is not listed in supported_versions (${supported_versions})')
 	}
+	check_cache_hints(config.cache_ttl_ms, config.cache_scope) or { panic(err) }
 	return Server{
 		server_info:                normalize_server_info(config)
 		protocol_version:           preferred_version
@@ -893,18 +1124,37 @@ pub fn new_server(config ServerConfig) Server {
 	}
 }
 
-// add_tool registers a tool and its handler.
+// check_cache_hints validates the `ttlMs` and `cacheScope` every cacheable
+// 2026-07-28 result carries.
+fn check_cache_hints(ttl_ms int, scope string) ! {
+	if ttl_ms < 0 {
+		return error('mcp.new_server: cache_ttl_ms must be >= 0, got ${ttl_ms}')
+	}
+	if scope !in ['public', 'private'] {
+		return error('mcp.new_server: cache_scope must be `public` or `private`, got `${scope}`')
+	}
+}
+
+// add_tool registers a tool and its handler. It fails when the name is not a
+// valid tool name, when `input_schema` is set but is not a JSON object whose
+// `type` is `object`, or when `output_schema` is set but is not a JSON object.
 pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 	validate_tool_name(tool.name)!
 	if tool.name in s.tools {
 		return error('mcp.Server.add_tool: duplicate tool `${tool.name}`')
 	}
+	input_schema := normalize_tool_input_schema(tool.input_schema)
+	validate_tool_schema(tool.name, 'input_schema', input_schema, true)!
+	output_schema := tool.output_schema.trim_space()
+	if output_schema != '' {
+		validate_tool_schema(tool.name, 'output_schema', output_schema, false)!
+	}
 	normalized := Tool{
 		name:          tool.name
 		title:         tool.title
 		description:   tool.description
-		input_schema:  normalize_tool_input_schema(tool.input_schema)
-		output_schema: tool.output_schema.trim_space()
+		input_schema:  input_schema
+		output_schema: output_schema
 		annotations:   tool.annotations
 		icons:         tool.icons
 		execution:     tool.execution
@@ -2389,9 +2639,17 @@ fn (mut s Server) handle_request(req Request, scope RequestScope) HandledRequest
 	return s.handle_request_impl(req, scope) or {
 		if scope.is_2026() && err is InputRequired {
 			// 2026-07-28 replaces server-initiated requests with a result that
-			// asks for input, so this is a success, not a failure.
+			// asks for input, so this is a success, not a failure, once the
+			// MRTR rules hold.
+			input := err as InputRequired
+			session := scope.session or { Session{} }
+			check_input_required(input, req.method, session.client_capabilities) or {
+				return HandledRequest{
+					response: error_response_for(req.id, err)
+				}
+			}
 			return HandledRequest{
-				response: response_with_json(req.id, encode_input_required_result(err))
+				response: response_with_json(req.id, encode_input_required_result(input))
 			}
 		}
 		// On 2025-11-25 a handler cannot ask the client for input through the
@@ -2442,7 +2700,14 @@ fn (mut s Server) handle_request_impl(req Request, scope RequestScope) !HandledR
 			request_id:     req.id
 		}
 	}
-	ctx := s.context_from_session(req, session)
+	// Only 2026-07-28 has MRTR retries, and only the methods that may answer
+	// input_required can be retried, so only those requests carry answers.
+	retry := if scope.is_2026() && req.method in input_required_methods {
+		decode_retry_input(req.params) or { return invalid_params_error(req.id, err.msg()) }
+	} else {
+		RetryInput{}
+	}
+	ctx := s.context_from_session(req, session, retry)
 	match req.method {
 		'tools/list' {
 			return s.handle_tools_list(req)
@@ -2590,8 +2855,12 @@ fn (mut s Server) handle_tools_call(req Request, ctx Context) !HandledRequest {
 			request_id:     req.id
 		}
 	}
+	arguments_json := json_object_or_empty(params.arguments)
+	if arguments_json[0] != json_open_brace {
+		return invalid_params_error(req.id, '`arguments` must be an object')
+	}
 	entry := s.tools[params.name]
-	result := entry.handler(ctx, json_object_or_empty(params.arguments)) or {
+	result := entry.handler(ctx, arguments_json) or {
 		if err is ProtocolError {
 			return err
 		}
@@ -2769,7 +3038,15 @@ fn (mut s Server) handle_completion_complete(req Request, ctx Context) !HandledR
 			request_id:     req.id
 		}
 	}
+	if params.argument.name == '' {
+		return invalid_params_error(req.id, '`argument.name` is required')
+	}
 	entry := s.completions[key] or {
+		// An argument without a completer gets an empty list, but only on a
+		// prompt the server knows.
+		if params.ref.ref_type == 'ref/prompt' && params.ref.name !in s.prompts {
+			return invalid_params_error(req.id, 'unknown prompt `${params.ref.name}`')
+		}
 		return HandledRequest{
 			response: response_with_json(req.id, encode_completion_result(CompletionResult{}))
 		}
@@ -2942,7 +3219,11 @@ fn (mut s Server) handle_prompts_get(req Request, ctx Context) !HandledRequest {
 		}
 	}
 	entry := s.prompts[params.name]
-	result := entry.handler(ctx, json_object_or_empty(params.arguments)) or { return err }
+	arguments_json := json_object_or_empty(params.arguments)
+	check_prompt_arguments(entry.prompt, arguments_json) or {
+		return invalid_params_error(req.id, err.msg())
+	}
+	result := entry.handler(ctx, arguments_json) or { return err }
 	return HandledRequest{
 		response: response_with_json(req.id, encode_prompt_result(result))
 	}
@@ -2997,7 +3278,7 @@ fn (mut s Server) call_notification_handler(notification Notification, scope Req
 		params: notification.params
 	}
 	ctx := if session := scope.session {
-		s.context_from_session(request, session)
+		s.context_from_session(request, session, RetryInput{})
 	} else {
 		Context{
 			session_id: scope.session_id
@@ -3818,7 +4099,7 @@ fn (mut s Server) delete_session(session_id string) bool {
 	return deleted
 }
 
-fn (s &Server) context_from_session(req Request, session Session) Context {
+fn (s &Server) context_from_session(req Request, session Session, retry RetryInput) Context {
 	traceparent, tracestate, baggage := extract_trace_meta(req.params)
 	return Context{
 		session_id:          session.id
@@ -3832,8 +4113,8 @@ fn (s &Server) context_from_session(req Request, session Session) Context {
 		traceparent:         traceparent
 		tracestate:          tracestate
 		baggage:             baggage
-		input_responses:     extract_input_responses(req.params)
-		request_state:       extract_request_state(req.params)
+		input_responses:     retry.responses
+		request_state:       retry.state
 		server:              unsafe { s }
 	}
 }
@@ -4002,6 +4283,41 @@ fn decode_optional_params[T](raw string) !T {
 	return decode_value[T](trimmed)
 }
 
+// invalid_params_error is a -32602 error for `request_id` that says what is wrong.
+fn invalid_params_error(request_id string, reason string) ProtocolError {
+	return ProtocolError{
+		response_error: ResponseError{
+			code:    invalid_params.code
+			message: 'Invalid params: ${reason}.'
+		}
+		request_id:     request_id
+	}
+}
+
+// check_prompt_arguments checks `prompts/get` arguments against the prompt:
+// an object of strings that holds every required argument.
+fn check_prompt_arguments(prompt Prompt, arguments_json string) ! {
+	if arguments_json[0] != json_open_brace {
+		return error('`arguments` must be an object')
+	}
+	if arguments_json == empty_object.str() && prompt.arguments.len == 0 {
+		return
+	}
+	values := json.decode_standard[map[string]json.Any](arguments_json) or {
+		return error('`arguments` must be an object')
+	}
+	for name, value in values {
+		if value !is string {
+			return error('argument `${name}` must be a string')
+		}
+	}
+	for argument in prompt.arguments {
+		if argument.required && argument.name !in values {
+			return error('missing required argument `${argument.name}`')
+		}
+	}
+}
+
 fn json_object_or_empty(raw string) string {
 	trimmed := raw.trim_space()
 	if trimmed.len == 0 || trimmed == null.str() {
@@ -4028,16 +4344,35 @@ fn paginate_bounds(total int, cursor string) !(int, int, string) {
 	return start, end, next_cursor
 }
 
+// validate_tool_name checks the name exactly as it is advertised, so
+// surrounding whitespace is rejected like any other space.
 fn validate_tool_name(name string) ! {
-	trimmed := name.trim_space()
-	if trimmed.len == 0 || trimmed.len > 128 {
+	if name.len == 0 || name.len > 128 {
 		return error('mcp.Server.add_tool: invalid tool name `${name}`')
 	}
-	for ch in trimmed {
+	for ch in name {
 		if ch.is_letter() || ch.is_digit() || ch in [`_`, `-`, `.`] {
 			continue
 		}
 		return error('mcp.Server.add_tool: invalid tool name `${name}`')
+	}
+}
+
+// validate_tool_schema checks that a tool schema is a JSON object, whose root
+// `type` is `object` when `object_type` is set. The schema is spliced verbatim
+// into `tools/list`, so anything else would break or falsify that result.
+fn validate_tool_schema(tool_name string, field string, schema string, object_type bool) ! {
+	value := json.decode_standard[json.Any](schema) or {
+		return error('mcp.Server.add_tool: `${field}` of tool `${tool_name}` is not valid JSON')
+	}
+	if value !is map[string]json.Any {
+		return error('mcp.Server.add_tool: `${field}` of tool `${tool_name}` must be a JSON object')
+	}
+	if object_type {
+		schema_type := value.as_map()['type'] or { json.Any('') }
+		if schema_type !is string || schema_type.str() != 'object' {
+			return error('mcp.Server.add_tool: `${field}` of tool `${tool_name}` must have `"type":"object"`')
+		}
 	}
 }
 

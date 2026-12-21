@@ -484,7 +484,10 @@ pub mut:
 	tracestate  string
 	baggage     string
 	// roots_handler answers a `roots/list` request embedded in a 2026-07-28
-	// MRTR result. It returns the raw JSON of a ListRootsResult.
+	// MRTR result. It returns the raw JSON of a ListRootsResult. Setting this
+	// handler or the two below declares its capability (`roots`, `sampling`,
+	// `elicitation`) as `{}` in 2026-07-28 requests unless `capabilities`
+	// already names it: declare sub-capabilities such as `elicitation.url` there.
 	roots_handler ?fn () string
 	// sampling_handler answers a `sampling/createMessage` request embedded in a
 	// 2026-07-28 MRTR result. It takes the raw params and returns the raw JSON
@@ -509,6 +512,9 @@ mut:
 	pending_responses map[string]Response
 	notifications     []Notification
 	server_requests   []Request
+	// meta_capabilities caches the clientCapabilities sent in the `_meta` of
+	// 2026-07-28 requests; empty means not computed yet.
+	meta_capabilities string
 }
 
 // new_client constructs an MCP client on top of a custom transport.
@@ -664,6 +670,7 @@ fn (mut c Client) initialize_with_raw(capabilities string, client_info Implement
 		return c.init_result
 	}
 	c.config.capabilities = normalize_capabilities(capabilities)
+	c.meta_capabilities = ''
 	c.config.client_info = normalize_client_info(client_info)
 	if c.is_stateless_2026() {
 		// 2026-07-28 has no handshake: `server/discover` is how a client learns
@@ -773,7 +780,10 @@ fn (mut c Client) ensure_initialized() ! {
 fn (mut c Client) inject_stateless_meta(request Request) Request {
 	version := json.encode(normalize_protocol_version(c.config.protocol_version))
 	info := json.encode(c.config.client_info)
-	capabilities := normalize_capabilities(c.config.capabilities)
+	if c.meta_capabilities == '' {
+		c.meta_capabilities = handler_capabilities(c.config)
+	}
+	capabilities := c.meta_capabilities
 	mut fields := [
 		'"io.modelcontextprotocol/protocolVersion":${version}',
 		'"io.modelcontextprotocol/clientInfo":${info}',
@@ -1645,6 +1655,40 @@ fn normalize_client_info(client_info Implementation) Implementation {
 	} else {
 		client_info
 	}
+}
+
+// handler_capabilities returns the declared capabilities of `config` plus
+// `roots`, `sampling` and `elicitation` for each MRTR handler it sets, unless
+// the caller already declared that capability. A 2026-07-28 server only asks
+// for input the client declared, so a handler without its capability would
+// never run.
+fn handler_capabilities(config ClientConfig) string {
+	declared := normalize_capabilities(config.capabilities)
+	mut missing := []string{cap: 3}
+	if _ := config.roots_handler {
+		missing << 'roots'
+	}
+	if _ := config.sampling_handler {
+		missing << 'sampling'
+	}
+	if _ := config.elicitation_handler {
+		missing << 'elicitation'
+	}
+	if missing.len == 0 {
+		return declared
+	}
+	// Capabilities that are not a JSON object are sent as given.
+	existing := json.decode_standard[map[string]json.Any](declared) or { return declared }
+	mut extra := []string{cap: missing.len}
+	for name in missing {
+		if name !in existing {
+			extra << '"${name}":{}'
+		}
+	}
+	if extra.len == 0 {
+		return declared
+	}
+	return merge_params(declared, extra.join(','))
 }
 
 fn normalize_capabilities(capabilities string) string {

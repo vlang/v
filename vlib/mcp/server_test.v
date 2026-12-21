@@ -1742,7 +1742,8 @@ fn mrtr_tool(ctx Context, _ string) !ToolResult {
 }
 
 fn mrtr_params(with_answer bool) string {
-	meta := '{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}","${meta_client_capabilities_key}":{}}'
+	// The client must declare elicitation to be asked for it.
+	meta := '{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}","${meta_client_capabilities_key}":{"elicitation":{}}}'
 	if !with_answer {
 		return '{"name":"confirm","arguments":{},"_meta":${meta}}'
 	}
@@ -2355,8 +2356,9 @@ fn test_stateless_input_required_for_roots_and_sampling() ! {
 	})!
 	// The sentinel is not a wire error: its code is zero by contract.
 	assert InputRequired{}.code() == 0
+	// The client must declare roots and sampling to be asked for them.
 	meta := '"_meta":{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}",' +
-		'"${meta_client_capabilities_key}":{}}'
+		'"${meta_client_capabilities_key}":{"roots":{},"sampling":{}}}'
 	first := server.dispatch_message(Request{
 		id:     encode_id(1)
 		method: 'tools/call'

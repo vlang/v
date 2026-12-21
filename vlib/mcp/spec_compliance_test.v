@@ -630,18 +630,28 @@ fn test_sampling_create_message_carries_tools_and_tool_choice() {
 // `io.modelcontextprotocol/protocolVersion` and
 // `io.modelcontextprotocol/clientCapabilities` on every request.
 fn meta_params() string {
+	return meta_params_with('{}')
+}
+
+// meta_params_with is `meta_params` with the given client capabilities.
+fn meta_params_with(capabilities string) string {
 	return '{"io.modelcontextprotocol/protocolVersion":"${protocol_version_2026_07_28}",' +
-		'"io.modelcontextprotocol/clientCapabilities":{}}'
+		'"io.modelcontextprotocol/clientCapabilities":${capabilities}}'
 }
 
 // request_2026 builds a 2026-07-28 request whose params carry the reserved
 // `_meta` alongside the method's own fields.
 fn request_2026(id int, method string, fields string) string {
+	return request_2026_with(id, method, fields, '{}')
+}
+
+// request_2026_with is `request_2026` with the given client capabilities.
+fn request_2026_with(id int, method string, fields string, capabilities string) string {
 	mut members := []string{}
 	if fields != '' {
 		members << fields
 	}
-	members << '"_meta":${meta_params()}'
+	members << '"_meta":${meta_params_with(capabilities)}'
 	return Request{
 		id:     encode_id(id)
 		method: method
@@ -912,7 +922,10 @@ fn test_2026_input_required_result_shape() {
 		return tool_text_result('said ${answer.action}')
 	})!
 
-	ask := result_2026(mut server, 1, 'tools/call', '"name":"confirm","arguments":{}')
+	// The client must declare elicitation to be asked for it.
+	ask_dispatch := server.dispatch_message(request_2026_with(1, 'tools/call', '"name":"confirm","arguments":{}',
+		'{"elicitation":{}}'), stdio_session_id, .stdio) or { panic(err) }
+	ask := decode_response(ask_dispatch.response) or { panic(err) }.result
 	// The ask is a successful result, not an error.
 	assert ask.contains('"resultType":"input_required"')
 	// Exactly one resultType: it is not also stamped "complete".
