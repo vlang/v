@@ -11735,6 +11735,10 @@ use-after-free accesses panic instead of corrupting memory. The native backends
 (`-b amd64`, `-b arm64`) currently keep the index bounds checks only and print a
 warning about the checks that are not enforced there yet.
 
+Pointer field accesses (`p.field`) are validated against the tracked allocation
+too, so reading or writing a field after `free` panics instead of touching stale
+memory.
+
 > [!NOTE]
 > This is work in progress.
 

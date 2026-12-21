@@ -210,7 +210,7 @@ NB: the build flags are shared with the run command too:
     use-after-free accesses panic instead of corrupting memory. Intended for tests, fuzzing
     and hardening builds. Note: this option overrides -no-bounds-checking . The native
     backends currently keep the bounds checks only and warn about the checks they do not
-    enforce yet.
+    enforce yet. Pointer field accesses are checked against the tracked allocation as well.
 
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.
