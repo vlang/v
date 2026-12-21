@@ -20088,6 +20088,11 @@ fn (t &Transformer) owned_temporary_call_id(id NodeId) ?NodeId {
 // distinguish them.
 fn (mut t Transformer) expr_is_owned_temporary(id NodeId) bool {
 	if id < 0 || t.expr_can_take_address(id) { return false }
+	// `unsafe { m[key] }` is the value of its one expression, which may be storage that
+	// the block does not own.
+	if value_id := t.unsafe_block_value(t.node_value(t.unwrap_parens(id))) {
+		return t.expr_is_owned_temporary(value_id)
+	}
 	if isnil(t.tc) { return true }
 	call_id := t.owned_temporary_call_id(id) or { return true }
 	return t.tc.ownership_temporary_call_is_fresh(call_id, t.autofree_generic_return_spec(id, false))
