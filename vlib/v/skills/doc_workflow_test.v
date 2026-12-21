@@ -1,7 +1,11 @@
 import os
+import v.cmdexec
 
 fn doc_workflow_run(args ...string) string {
-	res := os.exec([@VEXE, ...args])
+	// Pass the flag through VFLAGS so check-md's nested formatter also uses it.
+	res := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+		'VFLAGS': (os.getenv('VFLAGS') + ' -no-prod-options').trim_space()
+	})
 	assert res.exit_code == 0, res.output
 	return res.output
 }

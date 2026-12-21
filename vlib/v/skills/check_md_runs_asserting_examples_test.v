@@ -11,7 +11,10 @@ fn check_md(name string, markdown string) os.Result {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	return cmdexec.run_with_timeout(@VEXE, ['check-md', '-silent', path], 180_000)
+	res, _ := cmdexec.run_merged_timed_with_env(@VEXE, ['check-md', '-silent', path], 180_000, {
+		'VFLAGS': (os.getenv('VFLAGS') + ' -no-prod-options').trim_space()
+	}, true)
+	return res
 }
 
 fn test_check_md_runs_an_example_that_asserts() {
