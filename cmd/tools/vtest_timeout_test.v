@@ -70,28 +70,22 @@ fn process_is_alive(pid int) bool {
 	}
 }
 
-fn run_v_test(args []string, env map[string]string) (os.Result, time.Duration) {
-	// A cold build of the test runner counts against the elapsed time too.
-	mut cmd_args := [vexe, '-no-prod-options', '-silent', 'test']
-	cmd_args << args
-	os.setenv('VCOLORS', 'never', true)
-	os.setenv('VJOBS', '1', true)
-	os.unsetenv('VTEST_TIMEOUT')
-	os.unsetenv('VTEST_RETRY_TIMEOUT')
-	for key, value in env {
-		os.setenv(key, value, true)
-	}
-	defer {
-		os.unsetenv('VTEST_TIMEOUT')
-	}
-	sw := time.new_stopwatch()
-	result := os.exec(cmd_args)
-	return result, sw.elapsed()
+fn run_v_test(args []string, env_timeout string) os.Result {
+	return cmdexec.run_in_merged_with_env(vexe, ['-no-prod-options', '-silent', 'test', ...args], '', {
+		'VCOLORS':             'never'
+		'VJOBS':               '1'
+		'VTEST_ONLY_FN':       ''
+		'VTEST_TIMEOUT':       env_timeout
+		'VTEST_RETRY_TIMEOUT': ''
+	})
 }
 
 fn test_a_hanging_test_fails_by_name_within_the_limit() {
 	file := new_hanging_test('limit_option')
-	result, elapsed := run_v_test(['-timeout', '3', file], {})
+	// A cold build of the test runner counts against the elapsed time too.
+	sw := time.new_stopwatch()
+	result := run_v_test(['-timeout', '3', file], '')
+	elapsed := sw.elapsed()
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('FAIL'), result.output
 	assert result.output.contains('hang_test.v'), result.output
@@ -108,21 +102,23 @@ fn test_a_hanging_test_fails_by_name_within_the_limit() {
 	assert !process_is_alive(child_pid), 'the child ${child_pid} of the test is still running'
 }
 
-fn test_the_limit_can_come_from_the_environment() {
-	file := new_hanging_test('limit_env')
-	result, _ := run_v_test([file], {
-		'VTEST_TIMEOUT': '2'
-	})
-	assert result.exit_code == 1, result.output
-	assert result.output.contains('timed out after 2 s'), result.output
-}
-
 fn test_a_timeout_is_retried_only_when_asked_for() {
-	file := new_hanging_test('retry_timeouts')
-	result, _ := run_v_test(['-timeout', '2', '-retry-timeouts', file], {})
-	assert result.exit_code == 1, result.output
-	assert result.output.contains('timed out after 2 s'), result.output
-	runs := os.read_file(os.join_path(os.dir(file), 'runs.txt'))!
+	// Overlap the two waits. Only the first runner gets its limit from the environment.
+	env_file := new_hanging_test('limit_env')
+	retry_file := new_hanging_test('retry_timeouts')
+	env_worker := spawn run_v_test([env_file], '2')
+	retry_worker := spawn run_v_test(['-timeout', '2', '-retry-timeouts', retry_file], '')
+	env_result := env_worker.wait()
+	retry_result := retry_worker.wait()
+
+	assert env_result.exit_code == 1, env_result.output
+	assert env_result.output.contains('timed out after 2 s'), env_result.output
+	env_runs := os.read_file(os.join_path(os.dir(env_file), 'runs.txt'))!
+	assert env_runs == 'x', env_result.output
+
+	assert retry_result.exit_code == 1, retry_result.output
+	assert retry_result.output.contains('timed out after 2 s'), retry_result.output
+	runs := os.read_file(os.join_path(os.dir(retry_file), 'runs.txt'))!
 	assert runs.len > 1, 'with -retry-timeouts the test ran ${runs.len} time'
 }
 
