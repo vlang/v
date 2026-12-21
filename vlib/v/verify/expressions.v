@@ -139,6 +139,32 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 2 {
 				return g.failure(node, 'unsupported binary expression')
 			}
+			if node.op in [.eq, .ne] {
+				left_node := g.a.child_node(node, 0)
+				right_node := g.a.child_node(node, 1)
+				// `f() != none` tests whether an option call has a value.
+				fallible := if right_node.kind == .none_expr && left_node.kind in [
+					.call,
+					.index,
+				] {
+					g.a.child(node, 0)
+				} else if left_node.kind == .none_expr && right_node.kind in [.call, .index] {
+					g.a.child(node, 1)
+				} else {
+					flat.empty_node
+				}
+				if fallible != flat.empty_node {
+					outcome := g.outcome(fallible, mut state)!
+					if outcome.present == '' {
+						return g.failure(node, 'only an option call compares with `none`')
+					}
+					return g.define(if node.op == .ne {
+						outcome.present
+					} else {
+						negate(outcome.present)
+					}, .boolean)
+				}
+			}
 			if result := g.opaque_nil_comparison(node, state) { return result }
 			if result := g.c_global_comparison(node, mut state) { return result }
 			pointer := g.pointer_infix(node, mut state)!
