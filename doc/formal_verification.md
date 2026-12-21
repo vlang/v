@@ -705,7 +705,9 @@ can check preconditions and postconditions on mutable record parameters. A range
 array's elements reads them again on every iteration, also for a mutable array that the body
 writes or reassigns, as V does. `for x in [a, b]` loops over the literal, and `for x in f()`
 over a call result, which V evaluates once. When the body can write memory, the elements of a
-call result are unknown, since its buffer can be shared. `r == nil` for a reference is unknown.
+call result are unknown, since its buffer can be shared. `for x in a[i..j]` loops over a
+slice, which V also evaluates once; its bounds are checked, its length is exact, and its
+elements are unknown. `r == nil` for a reference is unknown.
 
 Functions can return strings and scalar arrays, including fixed arrays of the declared length.
 Calls to them are never expanded: the caller receives a fresh sequence of the declared type,

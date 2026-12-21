@@ -1937,3 +1937,39 @@ fn test_loops_over_call_results_that_the_body_writes() ! {
 	assert !program.skipped.any(it.function_name == 'check')
 	assert statuses(program, 'check', config)!.any(it != .proved)
 }
+
+const slice_loop_source = 'fn count(a []int) int {
+	if a.len == 0 || a.len > 4 {
+		return 0
+	}
+	mut n := 0
+	for _ in a[1..] {
+		n++
+	}
+	assert n == a.len - 1
+	return n
+}
+fn check(mut a []int) {
+	if a.len != 3 || a[2] != 5 {
+		return
+	}
+	for i, e in a[1..] {
+		a[2] = 9
+		if i == 1 {
+			assert e == 5
+		}
+	}
+}
+'
+
+// A loop over a slice has the slice's length; its elements are unknown, as
+// the body can write the shared buffer.
+fn test_loops_over_slices() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('slice_loop.v', slice_loop_source, 64)!
+	for name in ['count', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'count', config)!.all(it == .proved)
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
