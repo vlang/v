@@ -829,13 +829,16 @@ abstract call to the struct's operator overload; V derives `!=` from `==` and `>
 ### Scalar matches
 
 In function bodies, `match` statements and value expressions can match an integer or `bool`
-subject against literal values, with a final `else` arm. Integer patterns are restricted to
+subject against literal values. Integers also support inclusive literal ranges such as
+`0 ... 49`. For an `int` range subtype, the verifier can prove that every reachable value
+matches an arm without an explicit `else`. It checks the final pattern on the path where
+all earlier patterns failed. Integer patterns are restricted to
 unambiguous signed 32-bit magnitudes that fit the subject type; ASCII rune literals such as
 `` `a` `` and the escapes `\n`, `\t`, `\r`, `\0`, `\\` and quotes are accepted as patterns
 and in expressions. Comma-separated literals are supported. The subject is
 evaluated once and only the chosen arm's effects and obligations are reachable. A match value
-must have `int` or `bool` results of the same type in every arm. The verifier rejects ranges,
-nonliteral patterns, aggregate and sum-type patterns, matches without `else`, and matches with
+must have `int` or `bool` results of the same type in every arm. The verifier rejects
+nonliteral patterns, aggregate and sum-type patterns, and matches with
 more than 64 arms. Unsupported syntax in any arm still skips the function.
 
 ### Bounded range loops
