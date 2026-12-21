@@ -324,6 +324,41 @@ fn test_the_generated_tests_leave_a_comment_where_no_call_can_be_built() {
 	assert dry.output.contains('fn test_takes_plain() {'), dry.output
 }
 
+fn test_fail_under_and_corrupt_metadata_exit_nonzero() {
+	cov := np(os.join_path(tfolder, 'fail_under_cov'))
+	os.mkdir_all(os.join_path(cov, 'meta')) or { panic(err) }
+	os.write_file(os.join_path(cov, 'meta', 'm1.json'),
+		'{"file":"foo.v","fhash":"m1","v_version":"0.5.3","build_options":"","npoints":2,"points":[10,20],"functions":[]}') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(cov, 'vcounters_1.csv'), 'meta,point,hits\nm1,0,1\n') or {
+		panic(err)
+	}
+
+	ok := execute('${os.quoted_path(vexe)} cover ${os.quoted_path(cov)} --fail-under 50')
+	assert ok.exit_code == 0, ok.str()
+
+	below := execute('${os.quoted_path(vexe)} cover ${os.quoted_path(cov)} --fail-under 50.1')
+	assert below.exit_code != 0, below.str()
+	assert below.output.contains('below --fail-under'), below.output
+
+	empty_filter := execute('${os.quoted_path(vexe)} cover ${os.quoted_path(cov)} --filter no_such_file --fail-under 0')
+	assert empty_filter.exit_code != 0, empty_filter.str()
+	assert empty_filter.output.contains('0 instrumented points'), empty_filter.output
+
+	bad_flag := execute('${os.quoted_path(vexe)} cover ${os.quoted_path(cov)} --fail-under 101')
+	assert bad_flag.exit_code != 0, bad_flag.str()
+
+	empty_flag := execute('${os.quoted_path(vexe)} cover ${os.quoted_path(cov)} --fail-under=')
+	assert empty_flag.exit_code != 0, empty_flag.str()
+	assert empty_flag.output.contains('invalid --fail-under'), empty_flag.output
+
+	os.write_file(os.join_path(cov, 'meta', 'bad.json'), '{not valid json') or { panic(err) }
+	corrupt := execute('${os.quoted_path(vexe)} cover ${os.quoted_path(cov)}')
+	assert corrupt.exit_code != 0, corrupt.str()
+	assert corrupt.output.contains('failed to load'), corrupt.output
+}
+
 fn execute(cmd string) os.Result {
 	mut args := os.split_args(cmd) or { panic(err) }
 	eprintln('Executing: ' + cmd)
