@@ -17,6 +17,9 @@ fn (mut t Transformer) autofree_call_cleanup_types(id flat.NodeId, call flat.Nod
 		return []u32{}
 	}
 	name := t.call_name_for_node(id, call)
+	if t.autofree_builtin_error_ctor(name) {
+		return []u32{}
+	}
 	mut params := t.call_param_types_for_node(name, call)
 	mut variadic := t.call_is_variadic_for_node(name, call)
 	if concrete := t.concrete_generic_call_param_types(id, call) {
@@ -94,6 +97,18 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 fn (t &Transformer) autofree_builtin_split(name string) bool {
 	if name != 'string.split' { return false }
 	file := t.tc.fn_type_files[name] or { return false }
+	source := (t.a.cached_header_sources[file] or { file }).replace('\\', '/')
+	return source.starts_with('vlib/builtin/') || source.contains('/vlib/builtin/')
+}
+
+// autofree_builtin_error_ctor is true for the builtin `error` and `error_with_code`. The
+// C backend writes a call to them as a new `MessageError` that holds the message
+// argument itself, not a clone of it, so the call moves its argument.
+fn (t &Transformer) autofree_builtin_error_ctor(name string) bool {
+	if name !in ['error', 'error_with_code', 'builtin.error', 'builtin.error_with_code'] {
+		return false
+	}
+	file := t.tc.fn_type_files[name.all_after('builtin.')] or { return false }
 	source := (t.a.cached_header_sources[file] or { file }).replace('\\', '/')
 	return source.starts_with('vlib/builtin/') || source.contains('/vlib/builtin/')
 }
