@@ -31,13 +31,13 @@ fn test_translated_bool_conversions_with_unsigned_char_storage() {
 	g.a = &a
 	g.tc = &tc
 	bool_type := types.Type(types.bool_)
-	alias_type := types.Type(types.Alias{ name_id: flat.source_type_id('Flag'), base_type: &types.Type(bool_type) })
+	alias_type := types.Type(types.Alias{ name_id: flat.source_type_id('Flag'), base_type: types.new_type_reference(bool_type) })
 	wide := translated_bool_test_node(mut g, .int_literal, '256', types.Type(types.int_))
 	fraction := translated_bool_test_node(mut g, .float_literal, '0.5', types.Type(types.f64_))
 	zero := translated_bool_test_node(mut g, .int_literal, '0', types.Type(types.int_))
 	one := translated_bool_test_node(mut g, .int_literal, '1', types.Type(types.int_))
 	value := translated_bool_test_node(mut g, .ident, 'value', bool_type)
-	g.write('typedef unsigned char bool; typedef int i32; typedef long long i64; typedef unsigned long long u64;\n')
+	g.write('typedef unsigned char bool; typedef int i32; typedef unsigned int u32; typedef long long i64; typedef unsigned long long u64;\n')
 	g.write('static bool initial = ')
 	g.write(g.global_scalar_static_initializer(wide, bool_type) or { panic('expected static initializer') })
 	g.write(';\nint main(void) { bool value; if (initial != 1) return 1;\n')

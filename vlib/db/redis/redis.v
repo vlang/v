@@ -59,6 +59,12 @@ pub struct RedisNull {}
 const cmd_buf_pre_allocate_len = 4096 // Initial buffer size for command building
 const resp_buf_pre_allocate_len = 8192 // Initial buffer size for response reading
 const max_skip = 64 // Max non-prefix bytes to skip when resynchronizing
+// Redis limits neither the element count of a reply nor (with a raised proto-max-bulk-len) the
+// size of a bulk string, so lengths are not capped. Only preallocation is bounded: a header can
+// not make the client allocate memory for data the server has not actually sent.
+const max_payload_prealloc = 64 * 1024 // Max bytes reserved up front for a bulk payload
+const read_ahead_len = 16 * 1024 // Bytes read from the connection at once for the RESP parser
+const max_aggregate_prealloc = 4096 // Max elements reserved up front for an aggregate frame
 
 // DB represents a Redis database connection
 pub struct DB {
@@ -80,6 +86,12 @@ pub mut:
 	pipeline_mode        bool
 	pipeline_buffer      []u8
 	pipeline_cmd_count   int
+mut:
+	// The RESP parser reads a frame a few bytes at a time; it reads them from here, so that
+	// a reply of many small frames does not take one system call per byte.
+	read_ahead     []u8
+	read_ahead_pos int
+	read_ahead_end int
 }
 
 // Config controls connection, authentication, timeouts, and TLS settings.
@@ -206,10 +218,10 @@ pub fn (mut db DB) close() ! {
 	if db.closed { return }
 	db.closed = true
 	mut failure := ''
-	if db.tls && unsafe { db.ssl_conn != nil } {
+	if db.tls && db.ssl_conn != nil {
 		db.ssl_conn.close() or { failure = err.msg() }
 	}
-	if unsafe { db.conn != nil } {
+	if db.conn != nil {
 		db.conn.close() or { if failure == '' { failure = err.msg() } }
 	}
 	if failure != '' { return ConnectionError{ message: failure } }
@@ -226,16 +238,40 @@ fn (mut db DB) write_data(data []u8) ! {
 }
 
 fn (mut db DB) read_data(mut buf []u8) !int {
-	if db.closed { return ConnectionError{ message: 'connection is closed' } }
-	if db.tls {
-		db.ssl_conn.set_read_timeout(db.config.read_timeout)
-		return db.ssl_conn.read(mut buf) or { return ConnectionError{ message: err.msg(), eof: err is io.Eof } }
-	}
-	return db.conn.read(mut buf) or { return ConnectionError{ message: err.msg(), eof: err is io.Eof } }
+	return db.read_ptr_data(buf.data, buf.len)
 }
 
+// read_ptr_data reads up to len bytes into ptr: what the read-ahead buffer holds, or else
+// what one read of the connection returns. A read at least as large as the buffer goes
+// straight into ptr.
 fn (mut db DB) read_ptr_data(ptr &u8, len int) !int {
 	if db.closed { return ConnectionError{ message: 'connection is closed' } }
+	if db.read_ahead_pos == db.read_ahead_end {
+		if len >= read_ahead_len {
+			return db.read_connection(ptr, len)
+		}
+		if db.read_ahead.len == 0 {
+			db.read_ahead = []u8{len: read_ahead_len}
+		}
+		db.read_ahead_pos = 0
+		db.read_ahead_end = db.read_connection(db.read_ahead.data, db.read_ahead.len)!
+		if db.read_ahead_end == 0 {
+			return 0
+		}
+	}
+	n := if len < db.read_ahead_end - db.read_ahead_pos {
+		len
+	} else {
+		db.read_ahead_end - db.read_ahead_pos
+	}
+	// ptr has room for len >= n bytes, and the buffer holds n unread bytes at read_ahead_pos
+	unsafe { vmemcpy(ptr, &db.read_ahead[db.read_ahead_pos], n) }
+	db.read_ahead_pos += n
+	return n
+}
+
+// read_connection reads up to len bytes from the connection into ptr.
+fn (mut db DB) read_connection(ptr &u8, len int) !int {
 	if db.tls {
 		db.ssl_conn.set_read_timeout(db.config.read_timeout)
 		return db.ssl_conn.socket_read_into_ptr(ptr, len) or { return ConnectionError{ message: err.msg(), eof: err is io.Eof } }
@@ -634,9 +670,26 @@ pub fn (mut db DB) expire(key string, seconds int) !bool {
 	}
 }
 
+// resp_length validates a length read from a RESP header. -1 is the null marker; any other
+// negative value is a protocol error, and so is a length that does not fit an `int` (it could not
+// be stored in a V array and would otherwise be truncated).
+fn resp_length(kind string, length i64) !i64 {
+	if length < -1 {
+		return ProtocolError{ message: '`${kind}()`: invalid length ${length}' }
+	}
+	if length > i64(max_int) - 2 {
+		return ProtocolError{ message: '`${kind}()`: length ${length} is too large' }
+	}
+	return length
+}
+
+// aggregate_prealloc returns how many elements to reserve for an aggregate of `count` elements.
+fn aggregate_prealloc(count i64) int {
+	return if count < max_aggregate_prealloc { int(count) } else { max_aggregate_prealloc }
+}
+
 // read_response_bulk_string handles Redis bulk string responses (format: $<length>\r\n<data>\r\n)
 fn (mut db DB) read_response_bulk_string() !RedisValue {
-	mut data_length := i64(-1)
 	mut chunk := []u8{len: 1}
 
 	db.resp_buf.clear()
@@ -661,41 +714,22 @@ fn (mut db DB) read_response_bulk_string() !RedisValue {
 		return ProtocolError{ message: '`read_response_bulk_string()`: bulk string header too short' }
 	}
 
-	data_length = db.resp_buf[0..db.resp_buf.len - 2].bytestr().i64()
+	data_length := resp_length('read_response_bulk_string', db.resp_buf_line(db.resp_buf.len - 2).i64())!
 
 	// -1 -> NULL bulk string
 	if data_length == -1 {
 		return RedisNull{}
 	}
 
-	// Read payload of exactly data_length bytes
-	mut data_buf := []u8{len: int(data_length)}
-	mut total_read := 0
-	for total_read < data_buf.len {
-		mut ptr := unsafe { &data_buf[total_read] }
-		n := db.read_ptr_data(ptr, data_buf.len - total_read)!
-		if n == 0 && total_read < data_buf.len {
-			return ProtocolError{ message: '`read_response_bulk_string()`: incomplete data: read ${total_read} / ${data_buf.len} bytes' }
-		}
-		total_read += n
-	}
+	return db.read_exact_payload(int(data_length))!
+}
 
-	// Now read the trailing CRLF terminator (2 bytes) reliably
-	mut term := []u8{len: 2}
-	mut term_read := 0
-	for term_read < 2 {
-		mut ptr := unsafe { &term[term_read] }
-		n := db.read_ptr_data(ptr, 2 - term_read)!
-		if n == 0 && term_read < 2 {
-			return ProtocolError{ message: '`read_response_bulk_string()`: incomplete terminator after payload' }
-		}
-		term_read += n
-	}
-	if term[0] != `\r` || term[1] != `\n` {
-		return ProtocolError{ message: '`read_response_bulk_string()`: invalid data terminator' }
-	}
-
-	return data_buf
+// resp_buf_line returns the first `end` bytes of resp_buf as a string. It trims the buffer
+// instead of slicing it: after a slice, clear() drops the buffer, and each frame would
+// allocate a new one.
+fn (mut db DB) resp_buf_line(end int) string {
+	db.resp_buf.trim(end)
+	return db.resp_buf.bytestr()
 }
 
 // read_header reads a CRLF-terminated header (returns content without trailing CRLF)
@@ -717,33 +751,41 @@ fn (mut db DB) read_header() !string {
 	if db.resp_buf.len < 2 {
 		return ProtocolError{ message: '`read_header()`: header too short' }
 	}
-	return db.resp_buf[0..db.resp_buf.len - 2].bytestr()
+	return db.resp_buf_line(db.resp_buf.len - 2)
 }
 
-// read_exact_payload reads exactly n bytes + trailing CRLF and return the data bytes (without CRLF)
+// read_exact_payload reads exactly n bytes + trailing CRLF and return the data bytes (without CRLF).
+// The buffer grows with the bytes actually received, so a large announced length alone does not
+// allocate memory.
 fn (mut db DB) read_exact_payload(n int) ![]u8 {
-	if n < 0 {
+	if n < 0 || n > max_int - 2 {
 		return ProtocolError{ message: 'invalid payload length ${n}' }
 	}
-	mut data_buf := []u8{len: n + 2}
+	total := n + 2
+	initial_len := if total < max_payload_prealloc { total } else { max_payload_prealloc }
+	mut data_buf := []u8{len: initial_len}
 	mut total_read := 0
-	for total_read < data_buf.len {
-		remaining := data_buf.len - total_read
-		chunk_size := if remaining > 1 { 1 } else { remaining }
+	for total_read < total {
+		if total_read == data_buf.len {
+			remaining := total - data_buf.len
+			grow := if remaining < data_buf.len { remaining } else { data_buf.len }
+			unsafe { data_buf.grow_len(grow) }
+		}
+		// read straight into the unfilled tail of the buffer
 		mut chunk_ptr := unsafe { &data_buf[total_read] }
-
-		bytes_read := db.read_ptr_data(chunk_ptr, chunk_size)!
+		bytes_read := db.read_ptr_data(chunk_ptr, data_buf.len - total_read)!
 		total_read += bytes_read
 
-		if bytes_read == 0 && total_read < data_buf.len {
-			return ProtocolError{ message: '`read_exact_payload()`: incomplete data: read ${total_read} / ${data_buf.len} bytes' }
+		if bytes_read == 0 && total_read < total {
+			return ProtocolError{ message: '`read_exact_payload()`: incomplete data: read ${total_read} / ${total} bytes' }
 		}
 	}
 	// must ending with CRLF
 	if data_buf[n] != `\r` || data_buf[n + 1] != `\n` {
 		return ProtocolError{ message: '`read_exact_payload()`: invalid data terminator' }
 	}
-	return data_buf[0..n].clone()
+	data_buf.trim(n)
+	return data_buf
 }
 
 // read_resp3_boolean_payload handles RESP3 boolean (#t or #f)
@@ -781,7 +823,7 @@ fn (mut db DB) read_resp3_bignum_payload() !big.Integer {
 // read_resp3_blob_error_payload handles RESP3 blob error (!<len>\r\n<data>\r\n)
 fn (mut db DB) read_resp3_blob_error_payload() !RedisBlobError {
 	header := db.read_header()!
-	length := header.i64()
+	length := resp_length('read_resp3_blob_error_payload', header.i64())!
 	if length == -1 {
 		return RedisBlobError{
 			data: []u8{}
@@ -796,7 +838,7 @@ fn (mut db DB) read_resp3_blob_error_payload() !RedisBlobError {
 // read_resp3_verbatim_payload handles RESP3 verbatim (=<len>\r\n<fmt>:<data>\r\n)
 fn (mut db DB) read_resp3_verbatim_payload() !RedisVerbatim {
 	header := db.read_header()!
-	length := header.i64()
+	length := resp_length('read_resp3_verbatim_payload', header.i64())!
 	if length == -1 {
 		return RedisVerbatim{
 			format: ''
@@ -824,14 +866,14 @@ fn (mut db DB) read_resp3_verbatim_payload() !RedisVerbatim {
 // Try to return map[string]RedisValue when keys are string-like, otherwise return RedisMap
 fn (mut db DB) read_resp3_map_payload() !RedisValue {
 	header := db.read_header()!
-	count := header.i64()
+	count := resp_length('read_resp3_map_payload', header.i64())!
 	if count == -1 {
 		return RedisNull{}
 	}
 	if count == 0 {
 		return map[string]RedisValue{}
 	}
-	mut pairs := []RedisValue{cap: int(count) * 2}
+	mut pairs := []RedisValue{cap: aggregate_prealloc(count) * 2}
 	for _ in 0 .. count {
 		key := db.read_response_value(true)!
 		val := db.read_response_value(true)!
@@ -866,7 +908,7 @@ fn (mut db DB) read_resp3_map_payload() !RedisValue {
 // key is encountered, this treats it as an error (attributes are expected to be string-keyed).
 fn (mut db DB) read_resp3_attr_payload() !RedisValue {
 	header := db.read_header()!
-	count := header.i64()
+	count := resp_length('read_resp3_attr_payload', header.i64())!
 	if count == -1 {
 		return RedisNull{}
 	}
@@ -895,13 +937,13 @@ fn (mut db DB) read_resp3_attr_payload() !RedisValue {
 // read_resp3_set_payload handles RESP3 set (~)
 fn (mut db DB) read_resp3_set_payload() !RedisSet {
 	header := db.read_header()!
-	count := header.i64()
+	count := resp_length('read_resp3_set_payload', header.i64())!
 	if count == -1 {
 		return RedisSet{
 			elements: []RedisValue{}
 		}
 	}
-	mut elems := []RedisValue{cap: int(count)}
+	mut elems := []RedisValue{cap: aggregate_prealloc(count)}
 	for _ in 0 .. count {
 		elems << db.read_response_value(true)!
 	}
@@ -913,13 +955,13 @@ fn (mut db DB) read_resp3_set_payload() !RedisSet {
 // read_resp3_push_payload handles RESP3 push (>) - array-like
 fn (mut db DB) read_resp3_push_payload() !RedisPush {
 	header := db.read_header()!
-	count := header.i64()
+	count := resp_length('read_resp3_push_payload', header.i64())!
 	if count == -1 {
 		return RedisPush{
 			elements: []RedisValue{}
 		}
 	}
-	mut elems := []RedisValue{cap: int(count)}
+	mut elems := []RedisValue{cap: aggregate_prealloc(count)}
 	for _ in 0 .. count {
 		elems << db.read_response_value(true)!
 	}
@@ -937,7 +979,7 @@ fn (mut db DB) read_response_i64() !i64 {
 	for total_read < db.resp_buf.len {
 		remaining := db.resp_buf.len - total_read
 		chunk_size := if remaining > 1 { 1 } else { remaining }
-		mut chunk_ptr := unsafe { &db.resp_buf[total_read] }
+		mut chunk_ptr := &db.resp_buf[total_read]
 
 		bytes_read := db.read_ptr_data(chunk_ptr, chunk_size)!
 		total_read += bytes_read
@@ -951,7 +993,7 @@ fn (mut db DB) read_response_i64() !i64 {
 			return ProtocolError{ message: '`read_response_i64()`: incomplete data: read ${total_read} bytes' }
 		}
 	}
-	ret_val := db.resp_buf[0..total_read - 2].bytestr().i64()
+	ret_val := db.resp_buf_line(total_read - 2).i64()
 	return ret_val
 }
 
@@ -964,7 +1006,7 @@ fn (mut db DB) read_response_simple_string() !string {
 	for total_read < db.resp_buf.len {
 		remaining := db.resp_buf.len - total_read
 		chunk_size := if remaining > 1 { 1 } else { remaining }
-		mut chunk_ptr := unsafe { &db.resp_buf[total_read] }
+		mut chunk_ptr := &db.resp_buf[total_read]
 
 		bytes_read := db.read_ptr_data(chunk_ptr, chunk_size)!
 		total_read += bytes_read
@@ -978,12 +1020,11 @@ fn (mut db DB) read_response_simple_string() !string {
 			return ProtocolError{ message: '`read_response_simple_string()`: incomplete data: read ${total_read} bytes' }
 		}
 	}
-	return db.resp_buf[0..total_read - 2].bytestr()
+	return db.resp_buf_line(total_read - 2)
 }
 
 // read_response_array handles Redis array responses (format: *<length>\r\n<elements>)
 fn (mut db DB) read_response_array() !RedisValue {
-	mut array_len := i64(-1)
 	mut chunk := []u8{len: 1}
 
 	db.resp_buf.clear()
@@ -1008,7 +1049,7 @@ fn (mut db DB) read_response_array() !RedisValue {
 		return ProtocolError{ message: '`read_response_array()`: array header too short' }
 	}
 
-	array_len = db.resp_buf[0..db.resp_buf.len - 2].bytestr().i64() // 排除\r\n
+	array_len := resp_length('read_response_array', db.resp_buf_line(db.resp_buf.len - 2).i64())!
 
 	if array_len == -1 {
 		return RedisNull{}
@@ -1017,7 +1058,7 @@ fn (mut db DB) read_response_array() !RedisValue {
 		return []RedisValue{}
 	}
 
-	mut elements := []RedisValue{cap: int(array_len)}
+	mut elements := []RedisValue{cap: aggregate_prealloc(array_len)}
 	for _ in 0 .. array_len {
 		element := db.read_response_value(true) or {
 			return err
@@ -1175,8 +1216,11 @@ fn (mut db DB) read_response_payload(prefix u8, allow_error bool) !RedisValue {
 			if db.version < 3 {
 				return ProtocolError{ message: '`read_response()`: unknown response prefix: ${db.resp_buf.bytestr()}' }
 			}
-			// Attributes are parsed like maps; reuse map parsing (attrs preserved as map[string]RedisValue)
-			return db.read_resp3_map_payload()!
+			// An attribute annotates the reply that follows it; it is not the reply.
+			// Consume the attribute payload, then parse the real reply (recursively,
+			// so nested attributes are handled too).
+			db.read_resp3_attr_payload()!
+			return db.read_response_value(allow_error)
 		}
 		else {
 			// Fallback: this should be unreachable because we validated prefixes above,

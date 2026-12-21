@@ -1,0 +1,8 @@
+struct Node {
+	val int
+}
+
+fn main() {
+	_ := unsafe { *(unsafe { nil }) }
+	_ := unsafe { *&Node(0) }
+}

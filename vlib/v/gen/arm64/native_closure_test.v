@@ -118,6 +118,10 @@ fn main() {
     assert a.total == 12 && a.label == "first"
     assert b.total == 13 && b.label == "second"
     assert first(1).total == 8
+    difference := fn (offset int) fn (int) int {
+        return fn [offset] (value int) int { return offset - value }
+    }(9)(4)
+    assert difference == 5
     job := spawn first(3)
     c := job.wait()
     assert c.total == 10 && c.label == "first"

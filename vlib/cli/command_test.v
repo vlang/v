@@ -159,6 +159,18 @@ fn test_if_multiple_flags_get_set() {
 	assert assert_flags_called
 }
 
+fn test_flag_value_keeps_equals_signs_after_the_first_one() {
+	mut cmd := cli.Command{
+		name: 'command'
+	}
+	cmd.add_flag(cli.Flag{
+		flag: .string
+		name: 'name'
+	})
+	cmd.parse(['command', '-name=a=b'])
+	assert cmd.flags.get_string('name')! == 'a=b'
+}
+
 fn test_if_required_flags_get_set() {
 	assert_flags_called = false
 	mut cmd := cli.Command{
@@ -306,4 +318,283 @@ subcommand
 
 // helper functions
 fn empty_func(cmd cli.Command) ! {
+}
+
+fn test_if_string_flag_parses() {
+	mut flag := cli.Flag{
+		flag: .string
+		name: 'flag'
+	}
+	flag.parse(['-flag', 'value1'], false) or { panic(err) }
+	mut value := flag.get_string() or { panic(err) }
+	assert value == 'value1'
+
+	flag = cli.Flag{
+		flag: .string
+		name: 'flag'
+	}
+	flag.parse(['-flag=value2'], false) or { panic(err) }
+	value = flag.get_string() or { panic(err) }
+	assert value == 'value2'
+
+	flag = cli.Flag{
+		flag: .string_array
+		name: 'flag'
+	}
+	flag.parse(['-flag=value1'], false) or { panic(err) }
+	flag.parse(['-flag=value2'], false) or { panic(err) }
+	mut values := flag.get_strings() or { panic(err) }
+	assert values == ['value1', 'value2']
+}
+
+fn test_if_bool_flag_parses() {
+	mut flag := cli.Flag{
+		flag: .bool
+		name: 'flag'
+	}
+	mut value := false
+	flag.parse(['-flag'], false) or { panic(err) }
+	value = flag.get_bool() or { panic(err) }
+	assert value == true
+	flag.parse(['-flag', 'false'], false) or { panic(err) }
+	value = flag.get_bool() or { panic(err) }
+	assert value == false
+	flag.parse(['-flag', 'true'], false) or { panic(err) }
+	value = flag.get_bool() or { panic(err) }
+	assert value == true
+	flag.parse(['-flag=false'], false) or { panic(err) }
+	value = flag.get_bool() or { panic(err) }
+	assert value == false
+	flag.parse(['-flag=true'], false) or { panic(err) }
+	value = flag.get_bool() or { panic(err) }
+	assert value == true
+}
+
+fn test_if_int_flag_parses() {
+	mut flag := cli.Flag{
+		flag: .int
+		name: 'flag'
+	}
+
+	mut value := 0
+	flag.parse(['-flag', '42'], false) or { panic(err) }
+	value = flag.get_int() or { panic(err) }
+	assert value == 42
+
+	flag = cli.Flag{
+		flag: .int
+		name: 'flag'
+	}
+
+	flag.parse(['-flag=45'], false) or { panic(err) }
+	value = flag.get_int() or { panic(err) }
+	assert value == 45
+
+	flag = cli.Flag{
+		flag: .int_array
+		name: 'flag'
+	}
+
+	flag.parse(['-flag=42'], false) or { panic(err) }
+	flag.parse(['-flag=45'], false) or { panic(err) }
+	mut values := flag.get_ints() or { panic(err) }
+	assert values == [42, 45]
+}
+
+fn test_if_float_flag_parses() {
+	mut flag := cli.Flag{
+		flag: .float
+		name: 'flag'
+	}
+	mut value := f64(0)
+	flag.parse(['-flag', '3.14158'], false) or { panic(err) }
+	value = flag.get_float() or { panic(err) }
+	assert value == 3.14158
+
+	flag = cli.Flag{
+		flag: .float
+		name: 'flag'
+	}
+
+	flag.parse(['-flag=3.14159'], false) or { panic(err) }
+	value = flag.get_float() or { panic(err) }
+	assert value == 3.14159
+
+	flag = cli.Flag{
+		flag: .float_array
+		name: 'flag'
+	}
+
+	flag.parse(['-flag=3.1'], false) or { panic(err) }
+	flag.parse(['-flag=1.3'], false) or { panic(err) }
+	mut values := flag.get_floats() or { panic(err) }
+	assert values == [3.1, 1.3]
+}
+
+fn test_if_flag_parses_with_abbrev() {
+	mut flag := cli.Flag{
+		flag:   .bool
+		name:   'flag'
+		abbrev: 'f'
+	}
+	mut value := false
+	flag.parse(['--flag'], true) or { panic(err) }
+	value = flag.get_bool() or { panic(err) }
+	assert value == true
+
+	value = false
+	flag = cli.Flag{
+		flag:   .bool
+		name:   'flag'
+		abbrev: 'f'
+	}
+	flag.parse(['-f'], true) or { panic(err) }
+	value = flag.get_bool() or { panic(err) }
+	assert value == true
+}
+
+fn test_if_multiple_value_on_single_value() {
+	mut flag := cli.Flag{
+		flag: .float
+		name: 'flag'
+	}
+
+	flag.parse(['-flag', '3.14158'], false) or { panic(err) }
+
+	if _ := flag.parse(['-flag', '3.222'], false) {
+		panic("No multiple value flag don't raise an error!")
+	} else {
+		assert true
+	}
+}
+
+fn test_default_value() {
+	mut flag := cli.Flag{
+		flag:          .float
+		name:          'flag'
+		default_value: ['1.234']
+	}
+
+	flag.parse(['-flag', '3.14158'], false) or { panic(err) }
+	mut value := flag.get_float() or { panic(err) }
+	assert value == 3.14158
+
+	flag = cli.Flag{
+		flag:          .float
+		name:          'flag'
+		default_value: ['1.234']
+	}
+
+	flag.parse([''], false) or { panic(err) }
+	value = flag.get_float() or { panic(err) }
+	assert value == 1.234
+}
+
+fn test_if_abbrev_eq_form_parses_with_short_token() {
+	mut bool_flag := cli.Flag{
+		flag:   .bool
+		name:   'filename'
+		abbrev: 'f'
+	}
+	bool_flag.parse(['-f=false'], false) or { panic(err) }
+	assert !(bool_flag.get_bool() or { panic(err) })
+
+	mut string_flag := cli.Flag{
+		flag:   .string
+		name:   'filename'
+		abbrev: 'f'
+	}
+	rest := string_flag.parse(['-f=x'], false) or { panic(err) }
+	assert rest == []
+	assert (string_flag.get_string() or { panic(err) }) == 'x'
+}
+
+fn test_if_invalid_typed_values_are_rejected() {
+	mut int_flag := cli.Flag{
+		flag: .int
+		name: 'count'
+	}
+	if _ := int_flag.parse(['-count', 'abc'], false) {
+		panic('expected an error for a non-numeric int value')
+	}
+
+	mut float_flag := cli.Flag{
+		flag: .float
+		name: 'ratio'
+	}
+	if _ := float_flag.parse(['-ratio', 'x'], false) {
+		panic('expected an error for a non-numeric float value')
+	}
+
+	mut bool_flag := cli.Flag{
+		flag: .bool
+		name: 'verbose'
+	}
+	if _ := bool_flag.parse(['-verbose=maybe'], false) {
+		panic('expected an error for a non-boolean value')
+	}
+}
+
+fn test_if_invalid_default_value_is_reported() {
+	int_flag := cli.Flag{
+		flag:          .int
+		name:          'count'
+		default_value: ['abc']
+	}
+	if _ := int_flag.get_int() {
+		panic('expected an error for a non-numeric default value')
+	}
+
+	float_flag := cli.Flag{
+		flag:          .float
+		name:          'ratio'
+		default_value: ['x']
+	}
+	if _ := float_flag.get_float() {
+		panic('expected an error for a non-numeric default value')
+	}
+}
+
+fn test_if_value_flag_does_not_consume_next_flag() {
+	mut string_flag := cli.Flag{
+		flag: .string
+		name: 'output'
+	}
+	if _ := string_flag.parse(['-output', '-verbose'], false) {
+		panic('expected an error when the next token is another flag')
+	}
+
+	mut int_flag := cli.Flag{
+		flag: .int
+		name: 'count'
+	}
+	rest := int_flag.parse(['-count', '-5'], false) or { panic(err) }
+	assert rest == []
+	assert (int_flag.get_int() or { panic(err) }) == -5
+}
+
+fn test_if_int_flag_accepts_values_beyond_32_bits() {
+	$if x64 || arm64 {
+		mut int_flag := cli.Flag{
+			flag: .int
+			name: 'num'
+		}
+		int_flag.parse(['-num', '99999999999'], false) or { panic(err) }
+		assert (int_flag.get_int() or { panic(err) }) == 99999999999
+
+		mut neg_flag := cli.Flag{
+			flag: .int
+			name: 'num'
+		}
+		rest := neg_flag.parse(['-num', '-3000000000'], false) or { panic(err) }
+		assert rest == []
+		assert (neg_flag.get_int() or { panic(err) }) == -3000000000
+
+		mut ints_flag := cli.Flag{
+			flag: .int_array
+			name: 'nums'
+		}
+		ints_flag.parse(['-nums', '4294967296'], false) or { panic(err) }
+		assert (ints_flag.get_ints() or { panic(err) }) == [4294967296]
+	}
 }

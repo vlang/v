@@ -3,7 +3,9 @@ import os
 fn test_every_atomics_asm_block_clobbers_memory() {
 	mut blocks := 0
 	mut checked := 0
-	for name in ['atomics.amd64.v', 'atomics.i386.v'] {
+	for name in ['atomics.amd64.v', 'atomics.i386.v', 'atomics.arm64.v', 'atomics.rv64.v',
+		'atomics.ppc.v', 'atomics.arm32.v', 'atomics.ppc64.v', 'atomics.ppc64le.v', 'atomics.s390x.v',
+		'atomics.loongarch64.v', 'atomics.sparc64.v'] {
 		lines := os.read_lines(os.join_path(@DIR, name))!
 		mut fn_name := ''
 		mut in_asm := false
@@ -15,9 +17,9 @@ fn test_every_atomics_asm_block_clobbers_memory() {
 				in_asm = true
 				blocks++
 				has_memory = false
-			} else if in_asm && line.trim_space() == 'memory' {
+			} else if in_asm && line.trim_space().split(';').any(it.trim_space() == 'memory') {
 				has_memory = true
-			} else if in_asm && line == '\t}' {
+			} else if in_asm && line.trim_space() == '}' {
 				assert has_memory, '${name}: the asm block in `${fn_name}` does not clobber memory'
 				in_asm = false
 				checked++

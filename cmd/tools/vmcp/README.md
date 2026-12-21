@@ -4,12 +4,23 @@
 editing tools; `v mcp tools` prints the available catalog. `v mcp fs` serves any
 directory over MCP instead.
 
+For clients that load every schema into context, use `v mcp serve --compact`.
+It registers only `v_check` and `v_stdlib_doc` and shortens the startup instructions.
+Set the client command to `v` and its arguments to `["mcp", "serve", "--compact"]`.
+Omit `--compact` to restore the full catalog.
+
+Configure the solver for `v_verify` with `Z3_EXE`, `CVC5_EXE` or the server PATH.
+Clients can select `z3` or `cvc5` through `solver_kind`. Exit 1 gives `unproved`.
+Check the `disproved` and `unknown` counts to distinguish the outcomes.
+Exit 3 gives `incomplete`. A fully skipped selection reports zero
+`functions_checked` and the number `skipped`, even with `allow_skips`.
+
 Tool argument schemas are JSON objects. Their descriptions preserve quotes,
 backslashes and line breaks using JSON string escaping, so `tools/list` can be
 decoded as a complete JSON response in both writable and read-only modes.
 Tools omit the optional `title` that would repeat their stable `name`.
-Tests limit raw catalogue strings to 12,000 bytes and the complete `tools/list`
-stdio response, including its newline, to 13,000 bytes. These are byte budgets;
+Tests limit raw catalogue strings to 14,000 bytes and the complete `tools/list`
+stdio response, including its newline, to 17,000 bytes. These are byte budgets;
 token counts depend on the client's model.
 
 Integer arguments retain the precision of their JSON number text, including at

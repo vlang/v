@@ -12,7 +12,7 @@ based regular expression engine for V.
 into string blocks for faster execution.
 - **Bitmap lookups**: ASCII character classes use a 128-bit bitset for O(1) matching.
 - **NFA Virtual Machine**: Executes bytecode instructions to simulate pattern matching.
-- **Dynamic Stack Growth**: Automatically expands the backtracking stack to prevent false negatives.
+- **Backtracking Stack**: Reserves room for loop positions in every frame.
 - **Zero-Allocation Search**: Reuses a pre-allocated Machine workspace for search operations.
 - **Anchored Optimization**: Patterns starting with '^' skip the scanning loop.
 - **Prefix Skipping**: Uses Boyer-Moore-like skipping for literal prefixes.
@@ -100,13 +100,21 @@ Supports backreferences like `$1`, `$2`.
 fn (r Regex) replace(text string, repl string) string
 ```
 
-### `max_stack_depth` (configuration field)
+### `max_stack_depth` (configuration field) and checked matching
 Controls the maximum backtracking depth for the VM.
+Each frame saves the position and instruction pointer plus two integers per capture.
+Unbounded repetitions stop after an empty iteration. The VM reserves extra space for
+their saved positions so they do not reduce the number of available frames.
 Default is `2048`. Increase this value if complex patterns return `none` prematurely due to
 deep backtracking; decrease it to limit memory usage.
+
+To fail closed instead of silently backtracking when `max_stack_depth` is reached, use the
+checked variants (`find_checked`, `find_from_checked`, `fullmatch_checked`, `find_all_checked`),
+which return `StackOverflowError`:
 ```v ignore
-r := pcre.compile(pattern)!
+mut r := pcre.compile(pattern)!
 r.max_stack_depth = 4096
+m, matched := r.find_checked(text)!
 ```
 
 ---

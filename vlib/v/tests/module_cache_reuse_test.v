@@ -608,13 +608,13 @@ fn make_answer() int {
 	println("const initialized")
 	return 42
 }
-pub fn v3_init_consts() int { return answer - 1 }
-pub fn v3_init_consts_defaults() int { return answer }
+pub fn v_init_consts() int { return answer - 1 }
+pub fn v_init_consts_defaults() int { return answer }
 ')!
 	os.mkdir_all(os.join_path(root, 'modules', 'cachevoid'))!
 	write_stable_cache_fixture(os.join_path(root, 'modules', 'cachevoid', 'cachevoid.v'), 'module cachevoid
-pub fn v3_init_consts() { println("user const function") }
-pub fn v3_init_consts_defaults() { println("user defaults function") }
+pub fn v_init_consts() { println("user const function") }
+pub fn v_init_consts_defaults() { println("user defaults function") }
 ')!
 }
 
@@ -696,10 +696,10 @@ fn main() {
 	println(cachelate.Wide.ready)
 	println(cachelate.Permission.read | cachelate.Permission.write)
 	assert cacheinit.answer == 42
-	assert cacheinit.v3_init_consts() == 41
-	assert cacheinit.v3_init_consts_defaults() == 42
-	cachevoid.v3_init_consts()
-	cachevoid.v3_init_consts_defaults()
+	assert cacheinit.v_init_consts() == 41
+	assert cacheinit.v_init_consts_defaults() == 42
+	cachevoid.v_init_consts()
+	cachevoid.v_init_consts_defaults()
 	assert_kept_constants()
 '
 		suffix := '

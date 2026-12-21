@@ -32,7 +32,9 @@
   optimization)* ([demo video](https://www.youtube.com/watch?v=pvP6wmcl_Sc))
 - Easy to develop: V compiles itself in less than a second
 - Performance: as fast as C (V's main backend compiles to human-readable C)
-- Safety: no null, no globals, no undefined behavior (wip), immutability by default
+- Safety: no null, no globals, immutability by default, and
+  [defined integer overflow behavior](doc/docs.md#checked-integer-arithmetic)
+  ([safety details](doc/safety.md))
 - C to V translation ([Translating DOOM demo video](https://www.youtube.com/watch?v=6oXrz3oRoEg))
 - Hot code reloading
 - [Flexible memory management](https://vlang.io/#memory). GC by default, manual via `v -gc none`,
@@ -105,6 +107,11 @@ make
 
 That should be it, and you should find your V executable at `[path to V repo]/v`.
 `[path to V repo]` can be anywhere.
+
+By default, `make` builds a bootstrap compiler from the C snapshot and uses it to compile
+`cmd/v` once. If the bootstrap needs a different C compiler or flags, `make` rebuilds
+`cmd/v` to honor your settings. Run `make BOOTSTRAP_STAGES=3` to always rebuild the compiler
+with itself.
 
 On Unix-like systems, `make` and the `v self` bootstrap fallback stream compatibility fixes
 for older `vc/v.c` snapshots to the C compiler. These match the peak RSS helper's return type

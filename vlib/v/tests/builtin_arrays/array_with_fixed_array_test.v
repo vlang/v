@@ -14,3 +14,12 @@ fn test_main() {
 	assert net[2] == [1, 2]!
 	assert net[3] == [9, 9]!
 }
+
+fn test_fixed_row_assignment_copies_each_element() {
+	mut rows := [][2]int{len: 2}
+	rows[1] = [1, 2]!
+	rows[0] = rows[1]
+	rows[1][1] = 3
+	assert rows[0] == [1, 2]!
+	assert rows[1] == [1, 3]!
+}

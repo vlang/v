@@ -219,7 +219,7 @@ fn test_contextual_match_snapshot_survives_compatible_and_rejected_tails() {
 }
 
 fn test_branch_snapshot_restoration_preserves_sibling_diagnostics() {
-	path := os.join_path(os.vtmp_dir(), 'v3_snapshot_siblings_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_snapshot_siblings_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	for invalid in [false, true] {
 		mutation := if invalid { 'binding++' } else { '_ = binding' }

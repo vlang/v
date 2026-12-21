@@ -19,7 +19,7 @@ fn test_manifest_is_added_once_to_an_executable_without_one() ! {
 		eprintln('skipped: no bundled tcc at ${tcc}')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest')!
+	root := manifest_test_root('v_long_path_manifest')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -43,7 +43,7 @@ fn test_manifest_is_added_once_to_an_executable_without_one() ! {
 
 // test_existing_manifest_is_kept checks a system executable, which carries its own manifest.
 fn test_existing_manifest_is_kept() ! {
-	root := manifest_test_root('v3_long_path_manifest_kept')!
+	root := manifest_test_root('v_long_path_manifest_kept')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -57,7 +57,7 @@ fn test_existing_manifest_is_kept() ! {
 }
 
 fn test_msvc_removes_only_the_generated_sidecar() ! {
-	root := manifest_test_root('v3_msvc_manifest')!
+	root := manifest_test_root('v_msvc_manifest')!
 	defer { os.rmdir_all(root) or {} }
 	exe := os.join_path(root, 'main.exe')
 	os.write_file('${exe}.manifest', windows_long_path_manifest)!
@@ -72,7 +72,7 @@ fn test_msvc_removes_only_the_generated_sidecar() ! {
 // resources cannot be read is reported only when no `.manifest` file is beside it; one that is
 // there (the user's, or one an earlier build wrote) may be longPathAware, as before this change.
 fn test_unreadable_executable_with_a_sidecar_beside_it_is_not_reported() ! {
-	root := manifest_test_root('v3_manifest_unreadable')!
+	root := manifest_test_root('v_manifest_unreadable')!
 	defer { os.rmdir_all(root) or {} }
 	exe := os.join_path(root, 'main.exe')
 	os.write_file(exe, 'not a PE executable')!
@@ -90,18 +90,18 @@ fn test_unreadable_executable_with_a_sidecar_beside_it_is_not_reported() ! {
 // may embed V's manifest, which a user's `<exe>.manifest` must not meet, so the key of the
 // unchanged-build cache tells the two apart. V's own sidecar text does not change the key.
 fn test_unchanged_build_key_changes_with_a_user_manifest_beside_the_output() ! {
-	root := manifest_test_root('v3_manifest_cache_key')!
+	root := manifest_test_root('v_manifest_cache_key')!
 	defer { os.rmdir_all(root) or {} }
 	exe := os.join_path(root, 'main.exe')
 	prefs := &pref.Preferences{
 		vexe: @VEXE
 	}
-	c_compiler := 'no_such_compiler_v3_manifest_test'
-	plain := v3_unchanged_build_key(prefs, c_compiler, exe)
+	c_compiler := 'no_such_compiler_v_manifest_test'
+	plain := v_unchanged_build_key(prefs, c_compiler, exe)
 	os.write_file('${exe}.manifest', windows_long_path_manifest)!
-	assert v3_unchanged_build_key(prefs, c_compiler, exe) == plain
+	assert v_unchanged_build_key(prefs, c_compiler, exe) == plain
 	os.write_file('${exe}.manifest', 'user manifest')!
-	assert v3_unchanged_build_key(prefs, c_compiler, exe) != plain
+	assert v_unchanged_build_key(prefs, c_compiler, exe) != plain
 }
 
 // embeds_long_path_manifest reports whether `exe` carries V's manifest as a resource. The
@@ -115,7 +115,7 @@ fn embeds_long_path_manifest(exe string) !bool {
 // whose linker adds no manifest of its own, and checks that V linked its manifest into the
 // executable instead of writing a sidecar.
 fn test_v_builds_get_the_manifest() ! {
-	root := manifest_test_root('v3_long_path_manifest_build')!
+	root := manifest_test_root('v_long_path_manifest_build')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -134,7 +134,7 @@ fn test_v_builds_get_the_manifest() ! {
 // test_tcc_build_removes_the_sidecar_of_an_earlier_build: a sidecar with V's exact text, left
 // by an older V, is removed once the executable embeds the manifest itself.
 fn test_tcc_build_removes_the_sidecar_of_an_earlier_build() ! {
-	root := manifest_test_root('v3_long_path_manifest_old_sidecar')!
+	root := manifest_test_root('v_long_path_manifest_old_sidecar')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -152,7 +152,7 @@ fn test_tcc_build_removes_the_sidecar_of_an_earlier_build() ! {
 // test_tcc_icon_build_embeds_the_icon_and_the_manifest: with `-icon`, one resource object
 // carries both, and neither is lost.
 fn test_tcc_icon_build_embeds_the_icon_and_the_manifest() ! {
-	root := manifest_test_root('v3_long_path_manifest_icon')!
+	root := manifest_test_root('v_long_path_manifest_icon')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -181,7 +181,7 @@ fn test_tcc_build_with_another_arch_embeds_for_the_tcc_machine() ! {
 		eprintln('skipped: no bundled tcc')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_arch')!
+	root := manifest_test_root('v_long_path_manifest_arch')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -213,7 +213,7 @@ fn test_tcc_build_that_links_its_own_resource_object_still_links() ! {
 		eprintln('skipped: no bundled tcc')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_user_res')!
+	root := manifest_test_root('v_long_path_manifest_user_res')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -258,7 +258,7 @@ fn test_tcc_icon_build_with_its_own_resource_object_keeps_the_icon() ! {
 		eprintln('skipped: no bundled tcc')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_icon_user_res')!
+	root := manifest_test_root('v_long_path_manifest_icon_user_res')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -292,13 +292,13 @@ fn test_tcc_link_that_fails_for_another_reason_is_retried_once() ! {
 		eprintln('skipped: no bundled tcc')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_retry_once')!
+	root := manifest_test_root('v_long_path_manifest_retry_once')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
 	exe := os.join_path(root, 'no_lib.exe')
-	res := cmdexec.run(@VEXE, ['-showcc', '-cc', 'tcc', '-ldflags', '-lno_such_library_v3_test',
+	res := cmdexec.run(@VEXE, ['-showcc', '-cc', 'tcc', '-ldflags', '-lno_such_library_v_test',
 		'-o', exe, src])
 	assert res.exit_code != 0, res.output
 	assert tcc_runs(res.output) == 3, res.output
@@ -313,7 +313,7 @@ fn test_tcc_build_whose_machine_cannot_be_read_gets_the_sidecar() ! {
 		eprintln('skipped: no bundled tcc at ${bundled}')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_unread_tcc')!
+	root := manifest_test_root('v_long_path_manifest_unread_tcc')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -349,7 +349,7 @@ fn test_tcc_build_whose_machine_cannot_be_read_gets_the_sidecar() ! {
 }
 
 fn test_current_drive_rooted_output_gets_the_manifest() ! {
-	root := manifest_test_root('v3_drive_rooted_manifest')!
+	root := manifest_test_root('v_drive_rooted_manifest')!
 	defer { os.rmdir_all(root) or {} }
 	previous := os.getwd()
 	os.chdir(root)!
@@ -374,7 +374,7 @@ fn test_gcc_build_removes_the_sidecar_of_an_earlier_build() ! {
 		eprintln('skipped: no gcc')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_gcc')!
+	root := manifest_test_root('v_long_path_manifest_gcc')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -395,7 +395,7 @@ fn test_gcc_build_removes_the_sidecar_of_an_earlier_build() ! {
 // test_side_by_side_manifest_at_final_output_is_kept: a manifest of the user's own beside the
 // output stays in control. An embedded manifest would make Windows ignore it, so V embeds none.
 fn test_side_by_side_manifest_at_final_output_is_kept() ! {
-	root := manifest_test_root('v3_external_manifest_build')!
+	root := manifest_test_root('v_external_manifest_build')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
 	exe := os.join_path(root, 'hello_external.exe')

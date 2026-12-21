@@ -73,8 +73,7 @@ fn calculate() []int {
 			numbers[2].str())
 		wrapped := numbers[2]
 		expected := [wrapped, wrapped, wrapped, wrapped, wrapped, wrapped, wrapped, 1, 1, 1, 1,
-			1, wrapped, wrapped, wrapped, wrapped, wrapped, wrapped, wrapped / 2,
-			numbers[0] + numbers[1], numbers[0] + numbers[1] + 1]
+			1, wrapped, wrapped, wrapped, wrapped, wrapped, wrapped, wrapped / 2, wrapped, wrapped + 1]
 		review_narrowing_matches_native(source, expected.str() + '\n')
 	}
 }
@@ -105,7 +104,7 @@ fn calculate() []int {
 	assert choose(false) == .off
 	return [int(byte_first), int(wide_first), int(widened_match), int(reversed_match)]
 }
-', '[44, 300, 300, 300]\n')
+', '[44, 44, 44, 44]\n')
 }
 
 fn test_eval_conditional_type_queries_do_not_execute_operands_at_comptime() {
@@ -135,6 +134,30 @@ fn calculate() []int {
 	return [int(first), int(second), int(third), calls.conditions, calls.values]
 }
 ', '[44, 44, 44, 2, 4]\n')
+}
+
+fn test_eval_if_branch_left_shift_is_not_an_array_append() {
+	review_narrowing_matches_native(r'
+fn mask(bits int) u32 {
+	return if bits == 0 { u32(0) } else { u32(0xffffffff) << (32 - bits) }
+}
+fn via_match(bits int) int {
+	return match bits {
+		0 { 1 }
+		else { 1 << bits }
+	}
+}
+fn build() []int {
+	mut values := []int{}
+	values << 1
+	values << 2
+	return values
+}
+fn calculate() u32 {
+	assert build() == [1, 2]
+	return mask(8) + u32(via_match(2))
+}
+', '4278190084\n')
 }
 
 fn test_eval_f32_conditional_storage_still_matches_native() {
@@ -186,5 +209,5 @@ fn calculate() []int {
 		int(wide in [u16(0), a + b]), int(narrow in [a + b]),
 		int(narrow in [u16(0), a + b]), int((a + b) in [u16(44)]), int(short), calls.count]
 }
-', '[0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 4]\n')
+', '[0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 4]\n')
 }

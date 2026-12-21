@@ -31,8 +31,8 @@ fn (mut g Gen) gen_atomic(val_id int, instr ssa.Instruction) {
 		.atomic_load {
 			typ := g.m.values[val_id].typ
 			ptr_reg := g.load_val(instr.operands[0], 9)
-			g.emit32(asm_ldar(atomic_old_reg, Reg(ptr_reg), atomic_size_field(g.m.type_size(typ))))
-			g.finish_atomic_result(val_id, typ)
+			g.emit32(asm_ldar(Reg(8), Reg(ptr_reg), atomic_size_field(g.m.type_size(typ))))
+			g.finish_atomic_result(val_id, typ, Reg(8))
 		}
 		.atomic_store {
 			value_id := instr.operands[0]
@@ -71,7 +71,7 @@ fn (mut g Gen) gen_atomic_read_modify_write(val_id int, instr ssa.Instruction) {
 		g.emit32(asm_stlxr(atomic_status_reg, atomic_new_reg, ptr_reg, size))
 		g.emit32(asm_cbnz(atomic_status_reg, -3))
 	}
-	g.finish_atomic_result(val_id, typ)
+	g.finish_atomic_result(val_id, typ, atomic_old_reg)
 }
 
 // gen_atomic_compare_exchange leaves the loop as soon as the comparison fails. It
@@ -100,19 +100,19 @@ fn (mut g Gen) gen_atomic_compare_exchange(val_id int, instr ssa.Instruction) {
 	g.emit32(asm_b_cond(cond_ne, 3))
 	g.emit32(asm_stlxr(atomic_status_reg, desired_reg, ptr_reg, size))
 	g.emit32(asm_cbnz(atomic_status_reg, -4))
-	g.finish_atomic_result(val_id, typ)
+	g.finish_atomic_result(val_id, typ, atomic_old_reg)
 }
 
 // finish_atomic_result gives a signed result the sign extension an ordinary load
 // of the type has, then stores it in the value's home.
-fn (mut g Gen) finish_atomic_result(val_id int, typ ssa.TypeID) {
+fn (mut g Gen) finish_atomic_result(val_id int, typ ssa.TypeID, result Reg) {
 	if g.is_signed_int_type(typ) {
 		match g.m.type_size(typ) {
-			1 { g.emit32(asm_sxtb(atomic_old_reg, atomic_old_reg)) }
-			2 { g.emit32(asm_sxth(atomic_old_reg, atomic_old_reg)) }
-			4 { g.emit32(asm_sxtw(atomic_old_reg, atomic_old_reg)) }
+			1 { g.emit32(asm_sxtb(result, result)) }
+			2 { g.emit32(asm_sxth(result, result)) }
+			4 { g.emit32(asm_sxtw(result, result)) }
 			else {}
 		}
 	}
-	g.store_val(int(atomic_old_reg), val_id)
+	g.store_val(int(result), val_id)
 }

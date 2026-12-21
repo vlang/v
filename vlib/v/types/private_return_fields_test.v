@@ -108,7 +108,7 @@ fn (r Record[T]) private_method() T { return r.value }
 ]
 
 const private_return_batch_root = os.join_path(os.vtmp_dir(),
-	'v3_private_return_batch_${os.getpid()}_${time.now().unix_nano()}')
+	'v_private_return_batch_${os.getpid()}_${time.now().unix_nano()}')
 
 fn testsuite_end() {
 	os.rmdir_all(private_return_batch_root) or {}
@@ -155,7 +155,7 @@ fn test_private_return_type_still_hides_private_fields_and_its_name() {
 fn test_private_return_type_and_embedded_str_visibility() {
 	assert_private_return_diagnostic('missing_str', 'cannot stringify private type')!
 	assert_private_return_diagnostic('private_str', 'str` is private')!
-	root := os.join_path(os.vtmp_dir(), 'v3_private_return_str_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_private_return_str_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'opaque'))!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'opaque', 'opaque.v'), 'module opaque

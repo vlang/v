@@ -671,10 +671,10 @@ fn get_working_server_url() string {
 fn ensure_vmodules_dir_exist() {
 	if !os.is_dir(settings.vmodules_path) {
 		println('Creating `${settings.vmodules_path}`...')
-		os.mkdir(settings.vmodules_path) or {
+		os.mkdir_all(settings.vmodules_path) or {
 			// Another installer can create the shared module store after our check.
 			if !os.is_dir(settings.vmodules_path) {
-				vpm_error(err.msg(), verbose: true)
+				vpm_error('could not create `${settings.vmodules_path}`: ${err.msg()}')
 				exit(1)
 			}
 		}

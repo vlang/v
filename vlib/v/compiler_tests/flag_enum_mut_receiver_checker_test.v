@@ -15,7 +15,7 @@ fn flag_enum_mut_receiver_run_bad(dir string, cases []FlagEnumReceiverRejection)
 		module_dir := os.join_path(root, module_name)
 		os.mkdir_all(module_dir) or { panic(err) }
 		imports << 'import ${module_name} as _'
-		os.write_file(os.join_path(module_dir, 'v3_${case.name}.v'), 'module ${module_name}\n\n' +
+		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), 'module ${module_name}\n\n' +
 			case.source) or { panic(err) }
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n') or {
@@ -32,12 +32,12 @@ fn flag_enum_mut_receiver_run_bad(dir string, cases []FlagEnumReceiverRejection)
 		errors[os.file_name(file)] << message
 	}
 	for case in cases {
-		assert errors['v3_${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${compile.output}'
+		assert errors['v_${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${compile.output}'
 	}
 }
 
 fn flag_enum_mut_receiver_run_good(dir string, name string, source string) string {
-	bin := os.join_path(dir, 'v3_${name}')
+	bin := os.join_path(dir, 'v_${name}')
 	src := bin + '.v'
 	os.write_file(src, source) or { panic(err) }
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
@@ -49,7 +49,7 @@ fn flag_enum_mut_receiver_run_good(dir string, name string, source string) strin
 }
 
 fn test_flag_enum_set_clear_require_mutable_receiver() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_flag_enum_mut_receiver_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_flag_enum_mut_receiver_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}

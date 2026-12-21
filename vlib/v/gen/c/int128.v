@@ -1,6 +1,7 @@
 module c
 
 import v.flat
+import v.util
 import v.types { unalias_type }
 
 // Preamble and expression lowering for the `u128` / `i128` primitives.
@@ -205,6 +206,11 @@ fn (g &FlatGen) int128_float_expr_uses_helpers(id flat.NodeId, node flat.Node) b
 // turned `u64(0xffffffffffffffff)` into -1, so `i128(0) + u64(0xffffffffffffffff)`
 // came out as -1 and the matching comparison was false.
 fn (mut g FlatGen) gen_int128_operand(id flat.NodeId, typ types.Type, signed bool) {
+	if types.is_custom_integer(typ) {
+		target := if signed { types.Type(types.i128_) } else { types.Type(types.u128_) }
+		g.write(g.width_operand(id, typ, target, false))
+		return
+	}
 	if int128_signedness(typ) != none {
 		g.gen_expr(id)
 		return
@@ -225,6 +231,10 @@ fn (mut g FlatGen) gen_int128_operand(id flat.NodeId, typ types.Type, signed boo
 // by nothing. A negative count has its sign bit set, so it lands on the same
 // rule, as does a count whose upper half is not zero.
 fn (mut g FlatGen) gen_int128_shift_count(id flat.NodeId, typ types.Type) {
+	if types.is_custom_integer(typ) {
+		g.write(g.width_count(id, typ))
+		return
+	}
 	if int128_signedness(typ) != none {
 		g.write('__v_u128_shift_count(')
 		g.gen_expr(id)
@@ -276,81 +286,12 @@ struct Int128LiteralParts {
 // on the ordinary path.
 fn int128_literal_parts(text string) ?Int128LiteralParts {
 	// At most 16 digits fit in 64 bits even in the largest supported base.
-	if text.len <= 16 {
+	if text.len <= 16 || text[0] in [`-`, `+`] {
 		return none
 	}
-	cleaned := if text.contains_u8(`_`) { text.replace('_', '') } else { text }
-	if cleaned.len == 0 {
-		return none
-	}
-	mut base := u32(10)
-	mut digits := cleaned
-	if cleaned.len >= 2 && cleaned[0] == `0` {
-		prefix := cleaned[1]
-		if prefix == `x` || prefix == `X` {
-			base = 16
-			digits = cleaned[2..]
-		} else if prefix == `o` || prefix == `O` {
-			base = 8
-			digits = cleaned[2..]
-		} else if prefix == `b` || prefix == `B` {
-			base = 2
-			digits = cleaned[2..]
-		}
-	}
-	if digits.len == 0 {
-		return none
-	}
-	mut significant_start := 0
-	for significant_start < digits.len && digits[significant_start] == `0` {
-		significant_start++
-	}
-	low_digits := match base {
-		16 { 16 }
-		8 { 21 }
-		2 { 64 }
-		else { 19 }
-	}
-	if digits.len - significant_start <= low_digits {
-		return none
-	}
-	// Four 32-bit limbs, least significant first. Multiplying a limb by a base of
-	// at most 16 and adding a carry stays inside 64 bits, so this needs no
-	// 128-bit arithmetic of its own and keeps bootstrapping simple.
-	mut limbs := [u32(0), 0, 0, 0]
-	for ch in digits {
-		digit := if ch >= `0` && ch <= `9` {
-			u64(ch - `0`)
-		} else if ch >= `a` && ch <= `f` {
-			u64(ch - `a`) + 10
-		} else if ch >= `A` && ch <= `F` {
-			u64(ch - `A`) + 10
-		} else {
-			return none
-		}
-		if digit >= u64(base) {
-			return none
-		}
-		mut carry := digit
-		for i in 0 .. 4 {
-			product := u64(limbs[i]) * u64(base) + carry
-			limbs[i] = u32(product)
-			carry = product >> 32
-		}
-		if carry != 0 {
-			// More than 128 bits: not a value this type can hold at all.
-			return none
-		}
-	}
-	high := u64(limbs[2]) | (u64(limbs[3]) << 32)
-	low := u64(limbs[0]) | (u64(limbs[1]) << 32)
-	if high == 0 {
-		return none
-	}
-	return Int128LiteralParts{
-		high: high
-		low:  low
-	}
+	limbs := util.integer_bits(text, 128, false)?
+	if limbs[1] == 0 { return none }
+	return Int128LiteralParts{ high: limbs[1], low: limbs[0] }
 }
 
 fn (mut g FlatGen) gen_int128_cast(target_type types.Type, source_id flat.NodeId) bool {

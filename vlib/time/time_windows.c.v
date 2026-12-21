@@ -141,7 +141,7 @@ pub fn (t Time) local() Time {
 		millisecond: u16(utc_time.nanosecond / 1_000_000)
 	}
 	st_local := SystemTime{}
-	C.SystemTimeToTzSpecificLocalTime(unsafe { nil }, voidptr(&st_utc), voidptr(&st_local))
+	C.SystemTimeToTzSpecificLocalTime(nil, voidptr(&st_utc), voidptr(&st_local))
 	t_local := Time{
 		year:       st_local.year
 		month:      st_local.month
@@ -165,7 +165,7 @@ fn win_now() Time {
 	st_utc := SystemTime{}
 	C.FileTimeToSystemTime(&ft_utc, voidptr(&st_utc))
 	st_local := SystemTime{}
-	C.SystemTimeToTzSpecificLocalTime(unsafe { nil }, voidptr(&st_utc), voidptr(&st_local))
+	C.SystemTimeToTzSpecificLocalTime(nil, voidptr(&st_utc), voidptr(&st_local))
 	t := Time{
 		year:       st_local.year
 		month:      st_local.month

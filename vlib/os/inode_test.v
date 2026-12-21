@@ -1,40 +1,32 @@
 import os
 
-// tfolder will contain all the temporary files/subfolders made by
-// the different tests. It would be removed in testsuite_end(), so
-// individual os tests do not need to clean up after themselves.
-const tfolder = os.join_path(os.vtmp_dir(), 'inode_tests')
+// All inode tests share one temporary directory, removed at the end of the suite.
+const tfolder = os.join_path(os.vtmp_dir(), 'inode_tests_${os.getpid()}')
+
+const owner_file = os.join_path(tfolder, 'owner.txt')
 
 fn testsuite_begin() {
-	eprintln('testsuite_begin, tfolder = ${tfolder}')
+	eprintln('inode test directory = ${tfolder}')
 	os.rmdir_all(tfolder) or {}
 	assert !os.is_dir(tfolder)
-	os.mkdir_all(tfolder) or { panic(err) }
-	os.chdir(tfolder) or {}
+	os.mkdir(tfolder)!
 	assert os.is_dir(tfolder)
+	mut file := os.open_file(owner_file, 'w', 0o600)!
+	file.close()
 }
 
 fn testsuite_end() {
-	os.chdir(os.wd_at_startup) or {}
 	os.rmdir_all(tfolder) or { panic(err) }
 	assert !os.is_dir(tfolder)
 }
 
 fn test_inode_file_type() {
-	filename := './test1.txt'
-	mut file := os.open_file(filename, 'w', 0o600) or { return }
-	file.close()
-	mode := os.inode(filename)
-	os.rm(filename) or { panic(err) }
+	mode := os.inode(owner_file)
 	assert mode.typ == .regular
 }
 
 fn test_inode_file_owner_permission() {
-	filename := './test2.txt'
-	mut file := os.open_file(filename, 'w', 0o600) or { return }
-	file.close()
-	mode := os.inode(filename)
-	os.rm(filename) or {}
+	mode := os.inode(owner_file)
 	assert mode.owner.read
 	assert mode.owner.write
 	assert !mode.owner.execute
@@ -45,7 +37,7 @@ fn test_inode_file_permissions_bitmask() {
 		println('> skipping ${@FN} on windows')
 		return
 	}
-	filename := './test3.txt'
+	filename := os.join_path(tfolder, 'test3.txt')
 	mut file := os.open_file(filename, 'w', 0o641) or { return }
 	file.close()
 	mode := os.inode(filename)

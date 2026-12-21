@@ -75,7 +75,7 @@ fn test_vtest_discards_generated_c_even_in_kept_sessions() ! {
 		source := os.join_path(e.root, 'example_test.v')
 		os.write_file(source, 'fn test_example() { assert ${passing} }\n')!
 		target := if passing { e.root } else { source }
-		result := run_test_c(['-b', 'c', 'test', target])
+		result := run_test_c(['-no-prod-options', '-b', 'c', 'test', target])
 		assert result.output.contains(if passing { '1 passed' } else { '1 failed' }), result.output
 		assert result.exit_code == if passing { 0 } else { 1 }, result.output
 		assert os.walk_ext(os.join_path(e.root, 'tmp'), '.c').len == 0, result.output

@@ -129,7 +129,7 @@ fn (mut resp HttpResponse) take_or_clone_content() []u8 {
 
 fn end_request_arena_current_thread(request_arena voidptr) {
 	$if prealloc {
-		if request_arena != unsafe { nil } {
+		if request_arena != nil {
 			unsafe { prealloc_scope_end(request_arena) }
 		}
 	}
@@ -137,7 +137,7 @@ fn end_request_arena_current_thread(request_arena voidptr) {
 
 fn leave_request_arena_current_thread(request_arena voidptr) {
 	$if prealloc {
-		if request_arena != unsafe { nil } {
+		if request_arena != nil {
 			unsafe { prealloc_scope_leave(request_arena) }
 		}
 	}
@@ -145,31 +145,31 @@ fn leave_request_arena_current_thread(request_arena voidptr) {
 
 fn abandon_request_arena_current_thread(request_arena voidptr) {
 	$if prealloc {
-		if request_arena != unsafe { nil } {
+		if request_arena != nil {
 			unsafe { prealloc_scope_abandon(request_arena) }
 		}
 	}
 }
 
 fn (mut resp HttpResponse) attach_request_arena_if_empty(request_arena voidptr) {
-	if resp.request_arena == unsafe { nil } {
+	if resp.request_arena == nil {
 		resp.request_arena = request_arena
 	}
 }
 
 fn (mut resp HttpResponse) end_request_arena_current_thread() {
 	end_request_arena_current_thread(resp.request_arena)
-	resp.request_arena = unsafe { nil }
+	resp.request_arena = nil
 }
 
 fn (mut resp HttpResponse) abandon_request_arena_current_thread() {
 	abandon_request_arena_current_thread(resp.request_arena)
-	resp.request_arena = unsafe { nil }
+	resp.request_arena = nil
 }
 
 fn (mut resp HttpResponse) take_request_arena() voidptr {
 	request_arena := resp.request_arena
-	resp.request_arena = unsafe { nil }
+	resp.request_arena = nil
 	return request_arena
 }
 
@@ -250,17 +250,17 @@ pub:
 	timeout_in_seconds    int = 30
 	// handler is the classic contract: it builds and returns a full HttpResponse.
 	// Set exactly ONE of `handler` or `append_handler`.
-	handler   fn (HttpRequest) !HttpResponse = unsafe { nil }
+	handler   fn (HttpRequest) !HttpResponse = nil
 	user_data voidptr
 	// make_state, when set, is called ONCE per worker thread at startup; the value
 	// it returns reaches every request on that worker as HttpRequest.worker_state.
 	// It is the lock-free per-worker state hook: each worker gets its own instance
 	// (a DB connection, a reused scratch buffer) with no shared pool and no mutex.
-	make_state fn () voidptr = unsafe { nil }
+	make_state fn () voidptr = nil
 	// append_handler is the zero-copy contract (see AppendHandler): it appends the
 	// raw response into the connection's reused write buffer instead of returning
 	// one. When set, it is used instead of `handler`. Set exactly one of the two.
-	append_handler AppendHandler = unsafe { nil }
+	append_handler AppendHandler = nil
 }
 
 // ShutdownParams configures how long graceful shutdown should wait for in-flight requests.
@@ -293,11 +293,11 @@ pub fn (s &Server) handle() ServerHandle {
 
 // wait_till_running waits until the server transitions to its serving state.
 pub fn (h ServerHandle) wait_till_running(params WaitTillRunningParams) !int {
-	if h.ptr == unsafe { nil } {
+	if h.ptr == nil {
 		return error('server handle is not initialized')
 	}
 	$if linux || bsd || windows {
-		mut server := unsafe { &Server(h.ptr) }
+		mut server := &Server(h.ptr)
 		return server.wait_till_running_impl(params)!
 	} $else {
 		return error('fasthttp server lifecycle control is only supported on linux, Windows, and BSD-family OSes')
@@ -306,11 +306,11 @@ pub fn (h ServerHandle) wait_till_running(params WaitTillRunningParams) !int {
 
 // shutdown gracefully stops accepting new requests and waits for active requests to finish.
 pub fn (h ServerHandle) shutdown(params ShutdownParams) ! {
-	if h.ptr == unsafe { nil } {
+	if h.ptr == nil {
 		return error('server handle is not initialized')
 	}
 	$if linux || bsd || windows {
-		mut server := unsafe { &Server(h.ptr) }
+		mut server := &Server(h.ptr)
 		server.shutdown_impl(params)!
 	} $else {
 		return error('fasthttp server lifecycle control is only supported on linux, Windows, and BSD-family OSes')

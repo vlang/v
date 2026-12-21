@@ -35,7 +35,8 @@ pub fn (mut d Digest) free() {
 	$if prealloc {
 		return
 	}
-	unsafe { d.x.free() }
+	d.s.free()
+	d.x.free()
 }
 
 fn (mut d Digest) init() {

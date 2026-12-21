@@ -2,12 +2,12 @@ import os
 import v.tempname
 
 fn test_shared_array_pointer_receiver_index_and_imported_field_push() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_shared_array_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_shared_array_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	root := os.join_path(dir, 'v3_shared_array_imported_field_push')
+	root := os.join_path(dir, 'v_shared_array_imported_field_push')
 	other_dir := os.join_path(root, 'other')
 	os.mkdir_all(other_dir) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'shared_array_imported_field_push' }\n") or {
@@ -78,7 +78,7 @@ fn main() {
 	println(int_str(item.value))
 }
 ') or { panic(err) }
-	bin := os.join_path(dir, 'v3_shared_array_imported_field_push_bin')
+	bin := os.join_path(dir, 'v_shared_array_imported_field_push_bin')
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output

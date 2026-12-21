@@ -505,8 +505,16 @@ fn test_utc() {
 
 fn test_unix_time() {
 	t1 := time.utc()
-	time.sleep(50 * time.millisecond)
-	t2 := time.utc()
+	// Allow about 50 ms for platforms with a coarse wall clock.
+	tick := 3 * time.millisecond
+	mut t2 := t1
+	for _ in 0 .. 17 {
+		time.sleep(tick)
+		t2 = time.utc()
+		if t2 - t1 >= tick {
+			break
+		}
+	}
 	eprintln('  t1: ${t1}')
 	eprintln('  t2: ${t2}')
 	ut1 := t1.unix()
@@ -548,13 +556,19 @@ fn test_offset() {
 }
 
 fn test_since() {
-	t1 := time.now()
-	time.sleep(20 * time.millisecond)
+	t1 := time.now().add(-39 * time.millisecond)
 	d1 := time.since(t1)
-	assert d1 >= 20_000_000
-	time.sleep(20 * time.millisecond)
-	d2 := time.since(t1)
-	assert d2 >= 40_000_000
+	assert d1 >= 39 * time.millisecond
+	// Allow extra ticks on platforms with a coarse wall clock.
+	mut d2 := d1
+	for _ in 0 .. 50 {
+		time.sleep(time.millisecond)
+		d2 = time.since(t1)
+		if d2 - d1 >= time.millisecond {
+			break
+		}
+	}
+	assert d2 - d1 >= time.millisecond
 }
 
 // issue relate https://github.com/vlang/v/issues/13828
@@ -570,6 +584,16 @@ fn test_strftime() {
 	assert '1980 July 11' == local_time_to_test.strftime('%Y %B %d')
 
 	assert '1980 July 11' == utc_time_to_test.strftime('%Y %B %d')
+}
+
+fn test_strftime_uses_fields_when_unix_is_not_cached() {
+	t := time.Time{
+		year:  2024
+		month: 1
+		day:   2
+		hour:  3
+	}
+	assert t.strftime('%Y-%m-%d %H:%M:%S') == '2024-01-02 03:00:00'
 }
 
 fn test_add_seconds_to_time() {

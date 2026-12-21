@@ -46,20 +46,20 @@ fn test_map_with_fns() {
 		'one': foo
 		'two': foo2
 	}) == true
-	f0 := a['one']
+	f0 := unsafe { a['one'] }
 	assert f0('xx', '') == 12
-	f1 := a['two']
+	f1 := unsafe { a['two'] }
 	assert f1('yyy', '') == 23
-	a['one'], a['two'] = a['two'], a['one']
-	f2 := a['one']
+	a['one'], a['two'] = unsafe { a['two'] }, unsafe { a['one'] }
+	f2 := unsafe { a['one'] }
 	assert f2('zzzz', '') == 24
-	f3 := a['two']
+	f3 := unsafe { a['two'] }
 	assert f3('aaaaa', '') == 15
 	mut b := {
 		'one': foo
 	}
-	b['one'] = a['one']
-	f4 := b['one']
+	b['one'] = unsafe { a['one'] }
+	f4 := unsafe { b['one'] }
 	assert f4('bbbbbb', '') == 26
 	for _, func in b {
 		assert func('ccccccc', '') == 27
@@ -82,7 +82,7 @@ fn test_map_and_array_with_fns_typeof_and_direct_call() {
 		'one': foo3
 	}
 	assert typeof(b).name == 'map[string]fn (string) int'
-	assert b['one']('hi') == 12
+	assert unsafe { b['one']('hi') } == 12
 }
 
 fn bar1(mut a []fn (string) int) int {
@@ -102,12 +102,12 @@ fn test_array_of_fns_as_argument() {
 }
 
 fn bar3(m map[string]fn (string) int) int {
-	return m['fn']('hi')
+	return unsafe { m['fn']('hi') }
 }
 
 fn bar4(mut m map[string]fn (string) int) int {
 	m['fn'] = foo4
-	return m['fn']('hi')
+	return unsafe { m['fn']('hi') }
 }
 
 fn test_map_of_fns_as_argument() {

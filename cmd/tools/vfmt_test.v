@@ -2,8 +2,28 @@ import os
 
 const vexe = @VEXE
 const vfmt_test_tdir = os.join_path(os.vtmp_dir(), 'vfmt_test_25005')
+// Keep the cold formatter build within the test timeout, including when tests replace VFLAGS.
+const fmt_driver = [vexe, '-no-prod-options']
+const fixture_formatter = resolve_fixture_formatter()
+
+// Reuse the formatter selected by the launcher for the hundreds of write
+// fixtures. The CLI tests still exercise the launcher and its flag handling.
+fn resolve_fixture_formatter() []string {
+	probe := os.exec([...fmt_driver, 'fmt', '-verbose', '-help'])
+	for line in probe.output.split_into_lines() {
+		if line.starts_with('vfmt toolexe: ') {
+			path := line.all_after('vfmt toolexe: ')
+			if os.is_file(path) {
+				return [path]
+			}
+		}
+	}
+	// Uncached tools can disappear as soon as the command exits.
+	return fmt_driver
+}
 
 fn testsuite_begin() {
+	os.setenv('VEXE', vexe, true)
 	os.rmdir_all(vfmt_test_tdir) or {}
 	os.mkdir_all(vfmt_test_tdir)!
 }
@@ -12,12 +32,47 @@ fn testsuite_end() {
 	os.rmdir_all(vfmt_test_tdir) or {}
 }
 
+fn test_fmt_checks_accept_formatted_crlf_files() {
+	path := os.join_path(vfmt_test_tdir, 'formatted_crlf.v')
+	source := "fn main() {\r\n\tprintln('hello')\r\n}\r\n"
+	os.write_file(path, source)!
+	for options in [['-c'], ['-verify'], ['-verify', '-inprocess'], ['-diff'], ['-l'],
+		['-l', '-inprocess']] {
+		result := os.exec([...fmt_driver, 'fmt', ...options, path])
+		assert result.exit_code == 0, '${options}: ${result.output}'
+		assert result.output == '', '${options}: ${result.output}'
+		assert os.read_file(path)! == source
+	}
+	written := os.exec([...fmt_driver, 'fmt', '-w', '-backup', path])
+	assert written.exit_code == 0, written.output
+	assert os.read_file(path)! == source
+	assert !os.exists('${path}.bak')
+}
+
+fn test_fmt_write_preserves_line_endings_and_backup() {
+	for index, newline in ['\n', '\r\n'] {
+		path := os.join_path(vfmt_test_tdir, 'line_endings_${index}.v')
+		source := "fn main() {\nprintln('hello')\n}\n".replace('\n', newline)
+		expected := "fn main() {\n\tprintln('hello')\n}\n".replace('\n', newline)
+		os.write_file(path, source)!
+		check := os.exec([...fmt_driver, 'fmt', '-c', path])
+		assert check.exit_code != 0, check.output
+		formatted := os.exec([...fmt_driver, 'fmt', '-w', '-backup', path])
+		assert formatted.exit_code == 0, formatted.output
+		assert os.read_file(path)! == expected
+		assert os.read_file('${path}.bak')! == source
+		again := os.exec([...fmt_driver, 'fmt', '-w', path])
+		assert again.exit_code == 0, again.output
+		assert os.read_file(path)! == expected
+	}
+}
+
 fn test_fmt_keeps_invalid_assert_source_unchanged() {
 	source_path := os.join_path(vfmt_test_tdir, 'invalid_assert_message.v')
 	original := "fn main() {\n\tassert false 'bye'\n}\n"
 	os.write_file(source_path, original)!
 
-	res := os.exec([vexe, 'fmt', '-w', source_path])
+	res := os.exec([...fmt_driver, 'fmt', '-w', source_path])
 
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('unexpected string `bye`, expecting `,`'), res.output
@@ -29,7 +84,7 @@ fn test_fmt_keeps_explicit_channel_generic_arguments() {
 	original := 'fn mk[T]() T {\n\treturn T{}\n}\n\nfn main() {\n\t_ := mk[chan int]()\n\t_ := mk[chan []int]()\n\t_ := mk[chan map[string][]int]()\n}\n'
 	os.write_file(source_path, original)!
 
-	res := os.exec([vexe, 'fmt', source_path])
+	res := os.exec([...fmt_driver, 'fmt', source_path])
 
 	assert res.exit_code == 0, res.output
 	assert res.output == original
@@ -49,16 +104,16 @@ fn test_fmt_preferences_respect_vflags() {
 	}
 
 	os.unsetenv('VFLAGS')
-	warmup_res := os.exec([vexe, 'fmt', '-help'])
+	warmup_res := os.exec([...fmt_driver, 'fmt', '-help'])
 	assert warmup_res.exit_code == 0, warmup_res.output
-	c_res := os.exec([vexe, 'fmt', source_path])
+	c_res := os.exec([...fmt_driver, 'fmt', source_path])
 	assert c_res.exit_code == 0, c_res.output
 	assert c_res.output.contains("x := c'abc'"), c_res.output
 	assert !c_res.output.contains("x := 'abc'.str"), c_res.output
 	special_js_path := os.join_path(vfmt_test_tdir, 'v', 'gen', 'js', 'tests', 'js.v')
 	os.mkdir_all(os.dir(special_js_path))!
 	os.write_file(special_js_path, "fn main() {\n\tx := 'abc'.str\n}\n")!
-	special_res := os.exec([vexe, 'fmt', special_js_path])
+	special_res := os.exec([...fmt_driver, 'fmt', special_js_path])
 	assert special_res.exit_code == 0, special_res.output
 	assert special_res.output.contains("x := 'abc'.str"), special_res.output
 	assert !special_res.output.contains("x := c'abc'"), special_res.output
@@ -66,7 +121,7 @@ fn test_fmt_preferences_respect_vflags() {
 	for backend_flag in ['-b', '-backend'] {
 		for backend in ['js', 'js_node', 'js_browser', 'js_freestanding'] {
 			os.setenv('VFLAGS', '${backend_flag} ${backend}', true)
-			res := os.exec([vexe, 'fmt', source_path])
+			res := os.exec([...fmt_driver, 'fmt', source_path])
 			assert res.exit_code == 0, '${backend_flag} ${backend}: ${res.output}'
 			assert res.output.contains("x := 'abc'.str"), '${backend_flag} ${backend}: ${res.output}'
 			assert !res.output.contains("x := c'abc'"), '${backend_flag} ${backend}: ${res.output}'
@@ -74,20 +129,20 @@ fn test_fmt_preferences_respect_vflags() {
 	}
 	for backend in ['native', 'go', 'arm64', 'eval'] {
 		os.unsetenv('VFLAGS')
-		res := os.exec([vexe, '-b', '${backend}', 'fmt', source_path])
+		res := os.exec([...fmt_driver, '-b', '${backend}', 'fmt', source_path])
 		assert res.exit_code == 0, '${backend}: ${res.output}'
 		assert res.output.contains("x := c'abc'"), '${backend}: ${res.output}'
 	}
 
 	for backend_flag in ['-b', '-backend'] {
 		os.setenv('VFLAGS', '${backend_flag} jss', true)
-		vflags_res := os.exec([vexe, 'fmt', source_path])
+		vflags_res := os.exec([...fmt_driver, 'fmt', source_path])
 		assert vflags_res.exit_code != 0, '${backend_flag} jss: ${vflags_res.output}'
 		assert vflags_res.output.contains('Unknown V backend: jss'), vflags_res.output
 
 		os.unsetenv('VFLAGS')
 		cli_res :=
-			os.exec([vexe, 'fmt', '${backend_flag}', 'jss', source_path])
+			os.exec([...fmt_driver, 'fmt', '${backend_flag}', 'jss', source_path])
 		assert cli_res.exit_code != 0, '${backend_flag} jss: ${cli_res.output}'
 		assert cli_res.output.contains('Unknown V backend: jss'), cli_res.output
 	}
@@ -117,14 +172,14 @@ fn test_fmt_joined_backend_options() {
 						'fmt'
 					}
 				}
-				res := os.exec([vexe, ...(os.split_args(args) or { panic(err) }), source_path])
+				res := os.exec([...fmt_driver, ...(os.split_args(args) or { panic(err) }), source_path])
 				assert res.exit_code == 0, '${placement} ${option}: ${res.output}'
 				expected := if backend.starts_with('js') { "x := 'abc'.str" } else { "x := c'abc'" }
 				assert res.output.contains(expected), '${placement} ${option}: ${res.output}'
 			}
 		}
 		os.unsetenv('VFLAGS')
-		invalid := os.exec([vexe, '${flag}' + '=jss', 'fmt', source_path])
+		invalid := os.exec([...fmt_driver, '${flag}' + '=jss', 'fmt', source_path])
 		assert invalid.exit_code != 0, invalid.output
 		assert invalid.output.contains('Unknown V backend: jss'), invalid.output
 	}
@@ -156,7 +211,7 @@ fn test_fmt_accepts_semantic_duplicate_operator_and_recursive_alias() {
 		os.write_file(path, source)!
 		paths << path
 	}
-	res := os.exec([vexe, 'fmt', ...paths])
+	res := os.exec([...fmt_driver, 'fmt', ...paths])
 	assert res.exit_code == 0, res.output
 }
 
@@ -270,12 +325,12 @@ fn main() {
 	os.write_file(path, source)!
 	before := os.exec([vexe, 'run', path])
 	assert before.exit_code == 0, before.output
-	formatted := os.exec([vexe, 'fmt', '-w', path])
+	formatted := os.exec([...fmt_driver, 'fmt', '-w', path])
 	assert formatted.exit_code == 0, formatted.output
 	after := os.exec([vexe, 'run', path])
 	assert after.exit_code == 0, after.output
 	once := os.read_file(path)!
-	twice := os.exec([vexe, 'fmt', '-w', path])
+	twice := os.exec([...fmt_driver, 'fmt', '-w', path])
 	assert twice.exit_code == 0, twice.output
 	assert os.read_file(path)! == once
 }
@@ -473,11 +528,11 @@ fn test_fmt_preserves_semantic_signature_and_collection_restrictions() {
 	check_vfmt_write_batch(fixtures, '')!
 }
 
-fn test_fmt_uses_v3_formatter() {
-	source_path := os.join_path(vfmt_test_tdir, 'v3_formatter.v')
+fn test_fmt_uses_v_formatter() {
+	source_path := os.join_path(vfmt_test_tdir, 'v_formatter.v')
 	os.write_file(source_path, 'fn main(){println("v3")}\n')!
 
-	res := os.exec([vexe, 'fmt', '-verbose', source_path])
+	res := os.exec([...fmt_driver, 'fmt', '-verbose', source_path])
 
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('vfmt running v.gen.v over file:'), res.output
@@ -489,54 +544,56 @@ fn test_fmt_checks_accept_legacy_formatted_source() {
 	source := '// Header\n\nmodule main\n'
 	os.write_file(source_path, source)!
 
-	format_res := os.exec([vexe, 'fmt', source_path])
+	format_res := os.exec([...fmt_driver, 'fmt', source_path])
 	assert format_res.exit_code == 0, format_res.output
 	assert format_res.output == source, format_res.output
 
 	for check_args in ['-verify -inprocess', '-verify', '-c'] {
 		res :=
-			os.exec([vexe, 'fmt', ...(os.split_args(check_args) or { panic(err) }), source_path])
+			os.exec([...fmt_driver, 'fmt', ...(os.split_args(check_args) or { panic(err) }),
+				source_path])
 		assert res.exit_code == 0, '${check_args}: ${res.output}'
 		assert os.read_file(source_path)! == source
 	}
 }
 
-fn test_fmt_checks_accept_legacy_source_when_v3_parsing_fails() {
+fn test_fmt_checks_accept_legacy_source_when_v_parsing_fails() {
 	source_path := os.join_path(vfmt_test_tdir, 'legacy_only_parser.v')
 	source := 'fn render(path string) string {\n\treturn \$tmpl(path)\n}\n'
 	os.write_file(source_path, source)!
 
 	for check_args in ['-verify -inprocess', '-verify', '-c'] {
 		res :=
-			os.exec([vexe, 'fmt', ...(os.split_args(check_args) or { panic(err) }), source_path])
+			os.exec([...fmt_driver, 'fmt', ...(os.split_args(check_args) or { panic(err) }),
+				source_path])
 		assert res.exit_code == 0, '${check_args}: ${res.output}'
 		assert os.read_file(source_path)! == source
 	}
 }
 
 fn test_fmt_checks_continue_after_legacy_parse_errors() {
-	v3_path := os.join_path(vfmt_test_tdir, 'v3_only_unformatted.v')
+	v_path := os.join_path(vfmt_test_tdir, 'v_only_unformatted.v')
 	later_path := os.join_path(vfmt_test_tdir, 'later_unformatted.v')
-	os.write_file(v3_path, 'struct Owned implements IClone{\n\tvalue string\n}\n')!
+	os.write_file(v_path, 'struct Owned implements IClone{\n\tvalue string\n}\n')!
 	os.write_file(later_path, 'fn later(){println(1)}\n')!
-	files := [v3_path, later_path]
+	files := [v_path, later_path]
 
-	check_res := os.exec([vexe, 'fmt', '-c', ...files])
+	check_res := os.exec([...fmt_driver, 'fmt', '-c', ...files])
 	assert check_res.exit_code == 2, check_res.output
-	assert check_res.output.contains('v3_only_unformatted.v'), check_res.output
+	assert check_res.output.contains('v_only_unformatted.v'), check_res.output
 	assert check_res.output.contains('later_unformatted.v'), check_res.output
 
-	noerror_res := os.exec([vexe, 'fmt', '-c', '-noerror', ...files])
+	noerror_res := os.exec([...fmt_driver, 'fmt', '-c', '-noerror', ...files])
 	assert noerror_res.exit_code == 0, noerror_res.output
-	assert noerror_res.output.contains('v3_only_unformatted.v'), noerror_res.output
+	assert noerror_res.output.contains('v_only_unformatted.v'), noerror_res.output
 	assert noerror_res.output.contains('later_unformatted.v'), noerror_res.output
 }
 
-fn test_fmt_debug_reports_v3_node_kinds() {
-	source_path := os.join_path(vfmt_test_tdir, 'v3_formatter_debug.v')
+fn test_fmt_debug_reports_v_node_kinds() {
+	source_path := os.join_path(vfmt_test_tdir, 'v_formatter_debug.v')
 	os.write_file(source_path, 'fn main() { println(1) }\n')!
 
-	res := os.exec([vexe, 'fmt', '-debug', source_path])
+	res := os.exec([...fmt_driver, 'fmt', '-debug', source_path])
 
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('stmt fn_decl'), res.output
@@ -547,8 +604,8 @@ fn run_vfmt_write(name string, source string, extra_args string) (os.Result, str
 	source_path := os.join_path(vfmt_test_tdir, '${name}.v')
 	os.write_file(source_path, source) or { panic(err) }
 	res :=
-		os.exec([vexe, 'fmt', '-w', '-verbose', ...(os.split_args(extra_args) or { panic(err) }),
-			source_path])
+		os.exec([...fixture_formatter, 'fmt', '-w', '-verbose',
+			...(os.split_args(extra_args) or { panic(err) }), source_path])
 	formatted := os.read_file(source_path) or { panic(err) }
 	return res, formatted
 }
@@ -567,7 +624,7 @@ fn check_vfmt_write_batch(fixtures []VfmtWriteFixture, options string) ! {
 		os.write_file(path, fixture.source)!
 		paths << path
 	}
-	args := [vexe, 'fmt', '-w', ...os.split_args(options)!, ...paths]
+	args := [...fixture_formatter, 'fmt', '-w', ...os.split_args(options)!, ...paths]
 	first := os.exec(args)
 	assert first.exit_code == 0, first.output
 	mut formatted := []string{cap: fixtures.len}
@@ -625,14 +682,13 @@ fn test_fmt_preserves_first_field_attributes_crossing_directives() {
 	}
 }
 
-fn test_fmt_normalizes_crlf_before_first_field_directives() {
+fn test_fmt_preserves_crlf_before_first_field_directives() {
 	for i, declaration in ['a   int', 'a, b   int'] {
-		want := 'struct First {\n\t@[required]\n\t// vfmt off\n\t${declaration}\n\t// vfmt on\n\tc int @[c]\n}\n'
-		res, formatted := run_vfmt_write('first_field_directive_crlf_${i}', want.replace('\n',
-			'\r\n'), '')
+		want := 'struct First {\n\t@[required]\n\t// vfmt off\n\t${declaration}\n\t// vfmt on\n\tc int @[c]\n}\n'.replace('\n', '\r\n')
+		res, formatted := run_vfmt_write('first_field_directive_crlf_${i}', want, '')
 		assert res.exit_code == 0, res.output
 		assert formatted == want, formatted
-		assert !formatted.contains('\r'), formatted
+		assert !formatted.replace('\r\n', '').contains('\n'), formatted
 		second_res, twice := run_vfmt_write('first_field_directive_crlf_${i}_twice', formatted,
 			'')
 		assert second_res.exit_code == 0, second_res.output
@@ -643,10 +699,10 @@ fn test_fmt_normalizes_crlf_before_first_field_directives() {
 fn test_fmt_preserves_directive_attributes_after_comptime_members() {
 	source := 'struct After {\n\t\$if linux {\n\t}\n\t@[required]\n\t// vfmt off\n\ta, b   int\n\t// vfmt on\n\tc int @[c]\n}\n'
 	for i, line_ending in ['\n', '\r\n'] {
-		res, formatted := run_vfmt_write('directive_attrs_after_comptime_${i}', source.replace('\n',
-			line_ending), '')
+		want := source.replace('\n', line_ending)
+		res, formatted := run_vfmt_write('directive_attrs_after_comptime_${i}', want, '')
 		assert res.exit_code == 0, res.output
-		assert formatted == source, formatted
+		assert formatted == want, formatted
 		second_res, twice := run_vfmt_write('directive_attrs_after_comptime_${i}_twice', formatted,
 			'')
 		assert second_res.exit_code == 0, second_res.output
@@ -661,7 +717,7 @@ fn test_fmt_keeps_header_line_comments_separate_from_directive_attributes() {
 			line_ending), '')
 		assert res.exit_code == 0, res.output
 		assert formatted.split_into_lines().filter(it.trim_space() == '@[required]').len == 1, formatted
-		assert !formatted.contains('// header\n\n'), formatted
+		assert !formatted.contains('// header' + line_ending + line_ending), formatted
 		second_res, twice := run_vfmt_write('header_line_comment_directive_attrs_${i}_twice', formatted,
 			'')
 		assert second_res.exit_code == 0, second_res.output
@@ -1129,6 +1185,16 @@ fn test_fmt_preserves_comptime_calls_and_pseudo_variables_with_v3() {
 	assert formatted.contains('println(@VEXE)'), formatted
 }
 
+fn test_fmt_preserves_html_directive_with_typed_args() {
+	tmpl_path := os.join_path(vfmt_test_tdir, 'html_directive_fmt.html')
+	os.write_file(tmpl_path, '@params name string\n<p>\${name}</p>\n')!
+	source := "import x.templating.html\n\nfn render(name string) html.Html {\n\treturn \$html('html_directive_fmt.html', name)\n}\n"
+	res, formatted := run_vfmt_write('html_directive', source, '')
+
+	assert res.exit_code == 0, res.output
+	assert formatted.contains("\$html('html_directive_fmt.html', name)"), formatted
+}
+
 fn test_fmt_preserves_comptime_method_shorthand_with_v3() {
 	source := 'struct Dummy {}\n\nfn (d Dummy) sample(x int) int {\n\treturn x + 1\n}\n\nfn main() {\n\t\$for method in Dummy.methods {\n\t\tDummy{}.\$method(1)\n\t}\n}\n'
 	res, formatted := run_vfmt_write('comptime_method_shorthand', source, '')
@@ -1547,7 +1613,7 @@ fn test_fmt_stdin_keeps_the_callers_project_json_module_with_v3() {
 	old_wd := os.getwd()
 	os.chdir(project_dir)!
 	mut input_process := os.new_process(vexe)
-	input_process.set_args(['fmt'])
+	input_process.set_args([...fmt_driver[1..], 'fmt'])
 	input_process.set_redirect_stdio_merged()
 	input_process.set_stdin_path(source_path)
 	input_process.run()
@@ -1582,12 +1648,14 @@ fn test_fmt_json_lookup_with_path_flag_follows_the_compiler_with_v3() {
 	old_vmodules := os.getenv('VMODULES')
 	os.setenv('VMODULES', vmodules, true)
 	os.setenv('VFLAGS', '-path @vlib', true)
-	app_res := os.exec([vexe, 'fmt', '-w', app_file])
-	project_res := os.exec([vexe, 'fmt', '-w', project_file])
+	// VMODULES changes lookup at runtime. Going through the launcher here
+	// would also build another formatter for this temporary module directory.
+	app_res := os.exec([...fixture_formatter, 'fmt', '-w', app_file])
+	project_res := os.exec([...fixture_formatter, 'fmt', '-w', project_file])
 	os.unsetenv('VFLAGS')
 	app_copy := os.join_path(root, 'app', 'copy.v')
 	os.write_file(app_copy, source)!
-	with_vmodules_res := os.exec([vexe, 'fmt', '${app_copy}'])
+	with_vmodules_res := os.exec([...fixture_formatter, 'fmt', app_copy])
 	for name, value in {
 		'VFLAGS':   old_vflags
 		'VMODULES': old_vmodules
@@ -1615,7 +1683,7 @@ fn test_fmt_json_lookup_with_path_flag_follows_the_compiler_with_v3() {
 	outer_file := os.join_path(outer, 'app', 'src', 'main.v')
 	os.write_file(outer_file, source)!
 	os.setenv('VFLAGS', '-path @vlib', true)
-	outer_res := os.exec([vexe, 'fmt', outer_file])
+	outer_res := os.exec([...fmt_driver, 'fmt', outer_file])
 	if old_vflags == '' {
 		os.unsetenv('VFLAGS')
 	} else {
@@ -1639,7 +1707,7 @@ fn test_own() {
 	for name in ['own_json_test.v', 'own_json_consumer.v'] {
 		source_path := os.join_path(project_dir, name)
 		os.write_file(source_path, source)!
-		res := os.exec([vexe, 'fmt', '-w', source_path])
+		res := os.exec([...fmt_driver, 'fmt', '-w', source_path])
 		assert res.exit_code == 0, res.output
 		assert os.read_file(source_path)! == source
 	}
@@ -1855,14 +1923,14 @@ fn test_fmt_preserves_js_string_prefixes_with_v3() {
 	source := "fn f() {\n\ts := js'hello V'\n\tp := 'abc'.str\n\tassert s == js'hello V'\n\tassert p == 'abc'\n}\n"
 	os.write_file(source_path, source)!
 
-	res := os.exec([vexe, 'fmt', '-w', '-verbose', source_path])
+	res := os.exec([...fmt_driver, 'fmt', '-w', '-verbose', source_path])
 	formatted := os.read_file(source_path)!
 	assert res.exit_code == 0, res.output
 	assert formatted.contains("s := js'hello V'"), formatted
 	assert formatted.contains("s == js'hello V'"), formatted
 	assert formatted.contains("p := 'abc'.str"), formatted
 
-	second_res := os.exec([vexe, 'fmt', '-w', source_path])
+	second_res := os.exec([...fmt_driver, 'fmt', '-w', source_path])
 	assert second_res.exit_code == 0, second_res.output
 	assert os.read_file(source_path)! == formatted
 }
@@ -1974,7 +2042,7 @@ fn test_fmt_preserves_isreftype_spelling_with_v3() {
 	res, formatted := run_vfmt_write('isreftype_spelling', source, '')
 
 	assert res.exit_code == 0, res.output
-	assert !formatted.contains('__v3_isreftype'), formatted
+	assert !formatted.contains('__v_isreftype'), formatted
 	assert formatted.contains('isreftype(T)'), formatted
 	assert formatted.contains('isreftype[T]()'), formatted
 	assert formatted.contains('isreftype(value)'), formatted
@@ -2060,14 +2128,15 @@ fn test_fmt_keeps_json_migration_specific_to_each_file_in_a_batch() {
 	os.write_file(fixture, source)!
 	os.write_file(last, source)!
 
-	list := os.exec([vexe, 'fmt', '-inprocess', '-l', first, fixture, last])
+	list := os.exec([...fmt_driver, 'fmt', '-inprocess', '-l', first, fixture, last])
 	assert list.exit_code == 0, list.output
 	assert list.output.split_into_lines() == [
 		'File needs formatting: ${os.real_path(first)}',
 		'File needs formatting: ${os.real_path(last)}',
 	]
 
-	keep := os.exec([vexe, 'fmt', '-inprocess', '-l', '-no-migrate-json2', first, fixture, last])
+	keep := os.exec([...fmt_driver, 'fmt', '-inprocess', '-l', '-no-migrate-json2', first, fixture,
+		last])
 	assert keep.exit_code == 0, keep.output
 	assert keep.output == ''
 }

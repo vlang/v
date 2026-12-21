@@ -25,6 +25,22 @@ fn test_sqlite_driver_open_exec() {
 	driver.reset()!
 }
 
+fn test_sqlite_driver_exec_one_no_rows_is_err_no_rows() {
+	mut driver := db.open(db.DriverConfig{
+		kind:   .sqlite
+		dbname: ':memory:'
+	})!
+	defer {
+		driver.close() or {}
+	}
+	if _ := driver.exec_one('select 1 where 0') {
+		assert false, 'exec_one on an empty result must fail'
+	} else {
+		assert err is db.ErrNoRows
+		assert err.code() == 1
+	}
+}
+
 fn test_optional_backends_report_compile_flag_when_disabled() {
 	$if !db_pg ? {
 		if _ := db.open(db.DriverConfig{

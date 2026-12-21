@@ -47,7 +47,7 @@ pub mut:
 	shstr_table []u8
 }
 
-struct ElfSymbol {
+pub struct ElfSymbol {
 pub mut:
 	name     string
 	name_idx int
@@ -57,7 +57,8 @@ pub mut:
 	size     u64
 }
 
-struct ElfRela {
+pub struct ElfRela {
+pub mut:
 	offset u64
 	info   u64
 	addend i64
@@ -127,6 +128,17 @@ pub fn (mut e ElfObject) add_undefined(name string) int {
 	}
 	e.symbol_by_name[name] = idx
 	return idx
+}
+
+// rename_symbol gives the symbol `old_name` a new name, keeping its index so
+// relocations that reference it keep resolving to the same definition.
+pub fn (mut e ElfObject) rename_symbol(old_name string, new_name string) {
+	idx := e.symbol_by_name[old_name] or { return }
+	name_off := e.add_string(new_name)
+	e.symbol_by_name.delete(old_name)
+	e.symbol_by_name[new_name] = idx
+	e.symbols[idx].name = new_name
+	e.symbols[idx].name_idx = name_off
 }
 
 // add_text_reloc appends a relocation against the object's text section.

@@ -1,7 +1,7 @@
 module transform
 
 import time
-import v.flat
+import v.flat { NodeId, Node }
 import v.types
 
 // BorrowCandidate is one pointer parameter whose borrowing is being decided.
@@ -34,6 +34,7 @@ struct BorrowParamMentions {
 mut:
 	decl        int = -1
 	params      []string
+	param_types []types.Type
 	param       string
 	bit         u64
 	generation  u32
@@ -115,7 +116,7 @@ fn (mut t Transformer) prepare_fixed_array_borrow_params() {
 		// A declaration the pre-scan could not resolve has no item. That is what
 		// the walk below finds too, unless this transformer resolves it.
 		for unresolved in t.unresolved_borrow_decls {
-			if _ := t.call_param_types_from_decl(unresolved.name) {
+			if _ := t.fixed_array_borrow_decl_param_types(unresolved.name) {
 				listed = false
 				break
 			}
@@ -130,17 +131,21 @@ fn (mut t Transformer) prepare_fixed_array_borrow_params() {
 			decl_items[item.decl.idx] = i
 		}
 	} else {
-		for name, decl in t.call_param_types_decl_index {
-			if decl.idx < summarised || decl.idx in decl_items { continue }
+		// The entries carry their keys: a walk over the keys would clone every one.
+		for _, decl in t.call_param_types_decl_index {
+			if decl.idx < summarised || decl.idx in decl_items {
+				continue
+			}
 			// The parameter pre-scan has usually cached the declaration already.
 			params := t.call_param_types_decl_cache[decl.idx] or {
-				t.call_param_types_from_decl(name) or {
+				t.fixed_array_borrow_decl_param_types(decl.name) or {
 					decl_items[decl.idx] = -1
 					continue
 				}
 			}
 			decl_items[decl.idx] = items.len
-			t.list_borrow_decl_item(name, decl, params, mut candidates, mut items)
+			t.list_borrow_decl_item(decl.name.clone(), decl, params, mut candidates, mut
+				items)
 		}
 	}
 	t.borrow_decl_items_listed = false
@@ -239,10 +244,43 @@ fn (mut t Transformer) prepare_fixed_array_borrow_params() {
 	t.prepare_times.provenance = f64(sw.elapsed().microseconds()) / 1000.0
 }
 
+// Borrow proofs for known pointer parameters do not require unrelated generic
+// value parameters to have concrete types. Keep those placeholders unknown and
+// out of the normal call-signature cache; uses that depend on them still fail
+// the conservative body analysis.
+fn (mut t Transformer) fixed_array_borrow_decl_param_types(name string) ?[]types.Type {
+	if params := t.call_param_types_from_decl(name) {
+		return params
+	}
+	decl := t.call_param_types_decl_index[name] or { return none }
+	node := t.a.nodes[decl.idx]
+	mut params := []types.Type{}
+	for i in 0 .. node.children_count {
+		child := t.a.child_node(node, i)
+		if child.kind != .param {
+			continue
+		}
+		mut typ := t.parse_decl_param_type(child.typ, decl.module, decl.file)
+		if typ is types.Unknown {
+			if !typ.generic {
+				return none
+			}
+		} else if typ is types.Void && child.typ != flat.source_type_void {
+			return none
+		}
+		if (child.is_mut || flat.source_type_shape(child.typ).has(.mutable_type)
+			|| flat.source_type_shape(child.typ).has(.pointer)) && typ !is types.Pointer {
+			typ = types.Type(types.Pointer{ base_type: types.new_type_reference(typ) })
+		}
+		params << if child.is_mut { types.mut_param_semantic_type(typ) } else { typ }
+	}
+	return params
+}
+
 // list_borrow_decl_item appends the item of one declaration with known parameter
 // types, and a candidate for each of its pointer parameters.
 fn (t &Transformer) list_borrow_decl_item(name string, decl FnParamDeclRef, params []types.Type, mut candidates []BorrowCandidate, mut items []BorrowDeclItem) {
-	fn_node := t.a.node(flat.NodeId(decl.idx))
+	fn_node := t.a.node(NodeId(decl.idx))
 	cand_start := candidates.len
 	mut param_idx := 0
 	for i in 0 .. fn_node.children_count {
@@ -312,11 +350,11 @@ fn (mut t Transformer) prescan_fixed_array_borrow_body(c BorrowCandidate) Borrow
 }
 
 fn (mut t Transformer) fixed_array_param_body_borrows(c BorrowCandidate, mut dependencies []BorrowParamRef) bool {
-	fn_node := t.a.node(flat.NodeId(c.decl))
+	fn_node := t.a.node(NodeId(c.decl))
 	t.begin_borrow_param_mentions(c, fn_node)
 	mut has_body := false
 	for j in 0 .. fn_node.children_count {
-		body_id := t.a.child(fn_node, j)
+		body_id := t.child(fn_node, j)
 		if t.a.node(body_id).kind == .param { continue }
 		has_body = true
 		if !t.fixed_array_param_use_borrows(body_id, c.name, false, mut dependencies) {
@@ -326,12 +364,22 @@ fn (mut t Transformer) fixed_array_param_body_borrows(c BorrowCandidate, mut dep
 	return has_body
 }
 
-fn (mut t Transformer) begin_borrow_param_mentions(c BorrowCandidate, node &flat.Node) {
+fn (mut t Transformer) begin_borrow_param_mentions(c BorrowCandidate, node &Node) {
 	if isnil(t.borrow_param_mentions) { return }
 	mut memo := t.borrow_param_mentions
 	if memo.decl != c.decl {
 		memo.decl = c.decl
 		memo.params.clear()
+		memo.param_types = t.call_param_types_decl_cache[c.decl] or { []types.Type{} }
+		if memo.param_types.len == 0 {
+			// A bare name can index another module's declaration. Never borrow
+			// its parameter types when reconstructing this body's projections.
+			if decl := t.call_param_types_decl_index[node.value] {
+				if decl.idx == c.decl {
+					memo.param_types = t.fixed_array_borrow_decl_param_types(node.value) or { []types.Type{} }
+				}
+			}
+		}
 		memo.generation++
 		if memo.generation == 0 {
 			memo.generations = [4096]u32{}
@@ -356,7 +404,7 @@ fn (mut t Transformer) begin_borrow_param_mentions(c BorrowCandidate, node &flat
 }
 
 @[direct_array_access]
-fn (t &Transformer) fixed_array_mentioned_params(id flat.NodeId) u64 {
+fn (t &Transformer) fixed_array_mentioned_params(id NodeId) u64 {
 	idx := int(id)
 	if idx < 0 || idx >= t.a.nodes.len { return 0 }
 	mut memo := t.borrow_param_mentions
@@ -374,7 +422,7 @@ fn (t &Transformer) fixed_array_mentioned_params(id flat.NodeId) u64 {
 		}
 	}
 	for i in 0 .. node.children_count {
-		mask |= t.fixed_array_mentioned_params(t.a.child(node, i))
+		mask |= t.fixed_array_mentioned_params(t.child(node, i))
 	}
 	memo.ids[slot] = idx
 	memo.masks[slot] = mask
@@ -382,7 +430,7 @@ fn (t &Transformer) fixed_array_mentioned_params(id flat.NodeId) u64 {
 	return mask
 }
 
-fn (t &Transformer) fixed_array_call_param_borrows(name string, call flat.Node, index int) bool {
+fn (t &Transformer) fixed_array_call_param_borrows(name string, call Node, index int) bool {
 	param := t.fixed_array_call_param_ref(name, call, index) or { return false }
 	return t.fixed_array_borrow_summary(param)
 }
@@ -397,8 +445,8 @@ fn (t &Transformer) proven_fixed_array_borrow_summary(param BorrowParamRef) bool
 	return param.index >= 0 && param.index < summary.len && summary[param.index]
 }
 
-fn (t &Transformer) fixed_array_call_param_ref(name string, call flat.Node, index int) ?BorrowParamRef {
-	callee_id := t.a.child(&call, 0)
+fn (t &Transformer) fixed_array_call_param_ref(name string, call Node, index int) ?BorrowParamRef {
+	callee_id := t.first_child(call)
 	callee := t.a.node(callee_id)
 	if callee.kind == .ident {
 		if t.var_type(callee.value) != 0 { return none }
@@ -414,14 +462,59 @@ fn (t &Transformer) fixed_array_call_param_ref(name string, call flat.Node, inde
 // cached it: monomorphization summarises callees whose bodies it has not reached yet, and a
 // summary that gives up there moves a generic caller's local to the heap. Unknown stays unknown,
 // which keeps the parameter escaping.
-fn (t &Transformer) fixed_array_borrow_type(id flat.NodeId) ?types.Type {
-	if typ := t.tc.expr_type(id) { return typ }
+fn (t &Transformer) fixed_array_borrow_type(id NodeId) ?types.Type {
+	if typ := t.tc.expr_type(id) {
+		if typ !is types.Unknown { return typ }
+	}
+	if !isnil(t.borrow_param_mentions) {
+		if typ := t.fixed_array_borrow_param_projection_type(id) { return typ }
+	}
 	typ := t.tc.resolve_type(id)
 	if typ is types.Unknown { return none }
 	return typ
 }
 
-fn (t &Transformer) fixed_array_expr_mentions_param(id flat.NodeId, param string) bool {
+// Generic templates have not necessarily been type-checked before borrowing is
+// summarised. Recover only direct parameter/field/array projections from their
+// declared types; an unresolved element or a call still provides no proof.
+fn (t &Transformer) fixed_array_borrow_param_projection_type(id NodeId) ?types.Type {
+	node := t.a.node(id)
+	if node.kind == .ident {
+		memo := t.borrow_param_mentions
+		for i, name in memo.params {
+			if node.value == name && i < memo.param_types.len {
+				typ := memo.param_types[i]
+				if typ !is types.Unknown {
+					return typ
+				}
+			}
+		}
+		return none
+	}
+	if node.kind !in [.selector, .index] || node.children_count == 0 || node.value == 'range' {
+		return none
+	}
+	base := types.unalias_type(types.unwrap_all_pointers(t.fixed_array_borrow_param_projection_type(t.first_child(node)) or {
+		return none
+	}))
+	if node.kind == .selector && base is types.Struct {
+		for field in t.tc.struct_fields_for_type(base.name_id) {
+			if field.name == node.value && field.typ !is types.Unknown {
+				return field.typ
+			}
+		}
+	}
+	if node.kind == .index {
+		if base is types.ArrayFixed {
+			if base.elem_type !is types.Unknown {
+				return *base.elem_type
+			}
+		}
+	}
+	return none
+}
+
+fn (t &Transformer) fixed_array_expr_mentions_param(id NodeId, param string) bool {
 	if !isnil(t.borrow_param_mentions) && t.borrow_param_mentions.bit != 0
 		&& t.borrow_param_mentions.param == param {
 		return t.fixed_array_mentioned_params(id) & t.borrow_param_mentions.bit != 0
@@ -430,19 +523,19 @@ fn (t &Transformer) fixed_array_expr_mentions_param(id flat.NodeId, param string
 	node := t.a.node(id)
 	if node.kind == .ident && node.value == param { return true }
 	for i in 0 .. node.children_count {
-		if t.fixed_array_expr_mentions_param(t.a.child(node, i), param) { return true }
+		if t.fixed_array_expr_mentions_param(t.child(node, i), param) { return true }
 	}
 	return false
 }
 
 // fixed_array_unwrap_arg looks through the wrappers an argument may carry: parentheses, an
 // expression statement, and the one-expression block an `unsafe { ... }` argument becomes.
-fn (t &Transformer) fixed_array_unwrap_arg(id flat.NodeId) flat.NodeId {
+fn (t &Transformer) fixed_array_unwrap_arg(id NodeId) NodeId {
 	mut cur := id
 	for t.valid_node_id(cur) {
 		node := t.a.node(cur)
 		if node.kind in [.paren, .expr_stmt, .block] && node.children_count == 1 {
-			cur = t.a.child(node, 0)
+			cur = t.first_child(node)
 			continue
 		}
 		break
@@ -454,12 +547,12 @@ fn (t &Transformer) fixed_array_unwrap_arg(id flat.NodeId) flat.NodeId {
 // storage that belongs to it — `p[i]`, `p.buf[i]`, `p.field`, with or without `&`, as `mut p[i]` is
 // — reached through fixed arrays and struct fields held by value, never through another pointer or
 // a dynamic array. Index expressions along the way must not mention the parameter.
-fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id flat.NodeId, param string) bool {
+fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id NodeId, param string) bool {
 	arg := t.a.node(t.fixed_array_unwrap_arg(arg_id))
 	if arg.kind == .ident { return arg.value == param }
 	mut cur := t.fixed_array_unwrap_arg(arg_id)
 	if arg.kind == .prefix && arg.op == .amp && arg.children_count == 1 {
-		cur = t.fixed_array_unwrap_arg(t.a.child(arg, 0))
+		cur = t.fixed_array_unwrap_arg(t.first_child(arg))
 	}
 	for {
 		node := t.a.node(cur)
@@ -470,7 +563,7 @@ fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id flat.NodeId, para
 		}
 		// an index through a `[]` method is a call that receives the base, not storage
 		if node.kind == .index && t.expr_is_overloaded_index_result(cur) { return false }
-		base_id := t.a.child(node, 0)
+		base_id := t.first_child(node)
 		base := t.a.node(base_id)
 		// the parameter's own referent, or storage held by value inside it
 		if !(base.kind == .ident && base.value == param) {
@@ -483,7 +576,7 @@ fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id flat.NodeId, para
 			if !inline_base { return false }
 		}
 		for i in 1 .. node.children_count {
-			if t.fixed_array_expr_mentions_param(t.a.child(node, i), param) { return false }
+			if t.fixed_array_expr_mentions_param(t.child(node, i), param) { return false }
 		}
 		cur = base_id
 	}
@@ -493,9 +586,9 @@ fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id flat.NodeId, para
 // fixed_array_call_uses_borrow: every use of `param` in a call borrows — the parameter or
 // storage belonging to it handed straight to a callee parameter that borrows (the receiver of a
 // method call included), or an ordinary scalar use inside an argument.
-fn (mut t Transformer) fixed_array_call_uses_borrow(id flat.NodeId, node flat.Node, param string, mut dependencies []BorrowParamRef) bool {
+fn (mut t Transformer) fixed_array_call_uses_borrow(id NodeId, node Node, param string, mut dependencies []BorrowParamRef) bool {
 	if node.children_count == 0 { return false }
-	callee_id := t.a.child(&node, 0)
+	callee_id := t.first_child(node)
 	callee := t.a.node(callee_id)
 	name := t.call_name_for_node(id, node)
 	params := t.call_param_types_from_decl(name) or { []types.Type{} }
@@ -504,9 +597,9 @@ fn (mut t Transformer) fixed_array_call_uses_borrow(id flat.NodeId, node flat.No
 	mut offset := -1
 	if t.fixed_array_expr_mentions_param(callee_id, param) {
 		offset = if params.len > 0 { t.call_param_offset(name, node, params) } else { 0 }
-		receiver_borrows := offset == 1 && callee.kind == .selector && callee.children_count > 0
-			&& t.fixed_array_arg_hands_param_storage(t.a.child(callee, 0), param)
-			&& t.fixed_array_storage_arg_borrows(name, node, params, 0, t.a.child(callee, 0), mut dependencies)
+		receiver_borrows := offset == 1 && is_selector(callee)
+			&& t.fixed_array_arg_hands_param_storage(t.first_child(callee), param)
+			&& t.fixed_array_storage_arg_borrows(name, node, params, 0, t.first_child(callee), mut dependencies)
 		if !receiver_borrows && !(t.borrow_iface_header_mode
 			&& t.borrow_param_dispatches_interface_method(name, callee, param)) {
 			if !t.fixed_array_param_use_borrows(callee_id, param, false, mut dependencies) {
@@ -517,7 +610,7 @@ fn (mut t Transformer) fixed_array_call_uses_borrow(id flat.NodeId, node flat.No
 		// alternative used for ordinary arguments below. Keep its receiver dependency.
 	}
 	for i in 1 .. node.children_count {
-		arg_id := t.a.child(&node, i)
+		arg_id := t.child(node, i)
 		if !t.fixed_array_expr_mentions_param(arg_id, param) { continue }
 		if offset < 0 {
 			offset = if params.len > 0 { t.call_param_offset(name, node, params) } else { 0 }
@@ -622,7 +715,7 @@ fn (mut t Transformer) prepare_iface_header_borrow_params(candidates []BorrowCan
 
 // iface_header_call_param_borrows reports whether the interface header passed to
 // parameter `index` of `name` is not kept after the call.
-fn (t &Transformer) iface_header_call_param_borrows(name string, call flat.Node, index int) bool {
+fn (t &Transformer) iface_header_call_param_borrows(name string, call Node, index int) bool {
 	param := t.fixed_array_call_param_ref(name, call, index) or { return false }
 	if t.proven_fixed_array_borrow_summary(param) { return true }
 	summary := t.iface_header_borrow_params[param.decl] or { return false }
@@ -633,12 +726,12 @@ fn (t &Transformer) iface_header_call_param_borrows(name string, call flat.Node,
 // declared by an interface on the interface parameter `param` itself. Dispatch reads
 // the type tag and hands only the concrete object to the method, so the address of the
 // parameter's interface header does not outlive the call (the object's can).
-fn (t &Transformer) borrow_param_dispatches_interface_method(name string, callee &flat.Node, param string) bool {
+fn (t &Transformer) borrow_param_dispatches_interface_method(name string, callee &Node, param string) bool {
 	if callee.kind != .selector || callee.children_count != 1 || name == ''
 		|| name in t.call_param_types_decl_index {
 		return false
 	}
-	base_id := t.fixed_array_unwrap_arg(t.a.child(callee, 0))
+	base_id := t.fixed_array_unwrap_arg(t.first_child(callee))
 	base := t.a.node(base_id)
 	if base.kind != .ident || base.value != param { return false }
 	base_type := t.fixed_array_borrow_type(base_id) or { return false }
@@ -654,24 +747,35 @@ fn (t &Transformer) borrow_param_dispatches_interface_method(name string, callee
 // (an explicit `&` never is, and a voidptr, pointer or interface parameter takes the address), and
 // passed by reference the callee's parameter must borrow. A callee whose parameters are unknown
 // borrows nothing.
-fn (t &Transformer) fixed_array_storage_arg_borrows(name string, call flat.Node, params []types.Type, index int, arg_id flat.NodeId, mut dependencies []BorrowParamRef) bool {
+fn (t &Transformer) fixed_array_storage_arg_borrows(name string, call Node, params []types.Type, index int, arg_id NodeId, mut dependencies []BorrowParamRef) bool {
 	if index < 0 || index >= params.len { return false }
 	arg := t.a.node(t.fixed_array_unwrap_arg(arg_id))
 	explicit_address := arg.kind == .prefix && arg.op == .amp
 	param_type := types.unalias_type(params[index])
 	copied := param_type is types.ArrayFixed || param_type is types.Struct
 		|| escape_type_is_scalar_value(param_type)
-	if !explicit_address && !arg.is_mut && copied { return true }
-	if t.fixed_array_call_param_borrows(name, call, index) { return true }
+	if (!explicit_address && !arg.is_mut && copied) || t.fixed_array_call_param_borrows(name, call, index) {
+		return true
+	}
 	dependency := t.fixed_array_call_param_ref(name, call, index) or { return false }
 	dependencies << dependency
 	return true
 }
 
-fn (mut t Transformer) fixed_array_param_use_borrows(id flat.NodeId, param string, storage_use bool, mut dependencies []BorrowParamRef) bool {
+fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, storage_use bool, mut dependencies []BorrowParamRef) bool {
 	if !t.valid_node_id(id) { return true }
 	node := t.a.node(id)
 	if node.kind == .ident { return node.value != param || storage_use }
+	// A compound write can call the element type's overloaded operator. A
+	// generic placeholder cannot establish that this is just a scalar mutation.
+	if node.kind in [.assign, .selector_assign, .index_assign] && node.op != .assign
+		&& node.children_count > 0
+		&& t.fixed_array_expr_mentions_param(t.first_child(node), param) {
+		typ := t.fixed_array_borrow_type(t.first_child(node)) or { return false }
+		if typ is types.Alias || typ is types.Enum || !escape_type_is_scalar_value(typ) {
+			return false
+		}
+	}
 	// Ordinary statements just combine their children's uses. Checking whether
 	// every enclosing block mentions the parameter first repeats the same walk
 	// at each nesting level. Only special uses need that guard.
@@ -685,7 +789,7 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id flat.NodeId, param strin
 	}
 	// `*p`: a scalar read, or a write, through a pointer parameter
 	if node.kind == .prefix && node.op == .mul && node.children_count == 1 {
-		target := t.a.node(t.a.child(node, 0))
+		target := t.a.node(t.first_child(node))
 		if target.kind == .ident && target.value == param {
 			if storage_use { return true }
 			typ := t.fixed_array_borrow_type(id) or { return false }
@@ -696,13 +800,13 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id flat.NodeId, param strin
 		if node.value == 'range' || node.children_count == 0 { return false }
 		if node.kind == .index {
 			if t.expr_is_overloaded_index_result(id) { return false }
-			base_id := t.a.child(node, 0)
+			base_id := t.first_child(node)
 			base_expr_type := t.fixed_array_borrow_type(base_id) or { return false }
-			raw_base := types.unalias_type(base_expr_type)
-			base_type := types.unalias_type(types.unwrap_all_pointers(raw_base))
+			source_base_type := types.unalias_type(base_expr_type)
+			base_type := types.unalias_type(types.unwrap_all_pointers(source_base_type))
 			// `p[i]` on a pointer parameter (unsafe indexing): a scalar element of its referent
 			base := t.a.node(base_id)
-			pointer_element := escape_type_is_pointer(raw_base) && base.kind == .ident
+			pointer_element := escape_type_is_pointer(source_base_type) && base.kind == .ident
 				&& base.value == param && escape_type_is_scalar_value(base_type)
 			if !pointer_element && base_type !is types.Array && base_type !is types.ArrayFixed
 				&& base_type !is types.Map && base_type !is types.String {
@@ -713,11 +817,11 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id flat.NodeId, param strin
 			typ := t.fixed_array_borrow_type(id) or { return false }
 			if !escape_type_is_scalar_value(typ) { return false }
 		}
-		if !t.fixed_array_param_use_borrows(t.a.child(node, 0), param, true, mut dependencies) {
+		if !t.fixed_array_param_use_borrows(t.first_child(node), param, true, mut dependencies) {
 			return false
 		}
 		for i in 1 .. node.children_count {
-			if !t.fixed_array_param_use_borrows(t.a.child(node, i), param, false, mut dependencies) {
+			if !t.fixed_array_param_use_borrows(t.child(node, i), param, false, mut dependencies) {
 				return false
 			}
 		}
@@ -727,7 +831,7 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id flat.NodeId, param strin
 	for i in 0 .. node.children_count {
 		writes_storage := i == 0 && ((node.kind in [.assign, .selector_assign, .index_assign])
 			|| (node.kind == .postfix && node.op in [.inc, .dec]))
-		if !t.fixed_array_param_use_borrows(t.a.child(node, i), param, writes_storage, mut dependencies) {
+		if !t.fixed_array_param_use_borrows(t.child(node, i), param, writes_storage, mut dependencies) {
 			return false
 		}
 	}

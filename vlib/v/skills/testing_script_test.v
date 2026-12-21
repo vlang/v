@@ -1,6 +1,8 @@
 module main
 
+import arrays.parallel
 import os
+import v.cmdexec
 
 struct TestingScriptCase {
 	name     string
@@ -18,7 +20,7 @@ fn test_testing_script_rejects_empty_real_runner_selections() {
 	empty := os.join_path(root, 'empty')
 	os.mkdir_all(suite)!
 	os.mkdir_all(empty)!
-	os.write_file(os.join_path(suite, 'alpha_test.v'), 'module main\nimport os\nfn test_codex_one() {\n\tassert \$d("wrapper_proof", "missing") == "present"\n\tprintln("Summary for all V _test.v files: 0 total. test output")\n\tos.write_file(os.getenv("TESTING_SCRIPT_PROOF") + ".one", "ran")!\n\tassert true\n}\nfn test_codex_two() {\n\tos.write_file(os.getenv("TESTING_SCRIPT_PROOF") + ".two", "ran")!\n\tassert true\n}\n')!
+	os.write_file(os.join_path(suite, 'alpha_test.v'), 'module main\nimport os\nfn test_codex_one() {\n\tassert os.getenv("VFLAGS") == ""\n\tflags := os.split_args(os.getenv("VTEST_VFLAGS"))!\n\tassert flags.contains("wrapper_proof=present")\n\tassert \$d("wrapper_proof", "missing") == "present"\n\tprintln("Summary for all V _test.v files: 0 total. test output")\n\tos.write_file(os.getenv("TESTING_SCRIPT_PROOF") + ".one", "ran")!\n\tassert true\n}\nfn test_codex_two() {\n\tos.write_file(os.getenv("TESTING_SCRIPT_PROOF") + ".two", "ran")!\n\tassert true\n}\n')!
 	os.write_file(os.join_path(suite, 'beta_test.v'), 'module main\nimport os\nfn test_codex_three() {\n\tos.write_file(os.getenv("TESTING_SCRIPT_PROOF") + ".three", "ran")!\n\tassert true\n}\n')!
 	// A .vsh target runs immediately; compile its source as .v to reuse the wrapper.
 	source := os.read_file(os.join_path(@VEXEROOT, 'vlib', 'v', 'skills', 'v-testing',
@@ -73,30 +75,28 @@ fn test_testing_script_rejects_empty_real_runner_selections() {
 		TestingScriptCase{ name: 'teamcity_match', args: [suite, '--fn', 'test_codex_one'], expected: ['one'], reporter: 'teamcity' },
 		TestingScriptCase{ name: 'teamcity_empty', args: [suite, '--file', '__codex_missing*'], code: 1, reporter: 'teamcity' },
 	]
-	for item in cases {
-		proof := os.join_path(root, item.name)
-		mut environment := os.environ()
-		environment['PATH'] = @VEXEROOT + os.path_delimiter + os.getenv('PATH')
-		environment['VEXE'] = @VEXE
-		// Runner summaries may contain ANSI color escapes even in captured output.
-		environment['VCOLORS'] = 'always'
+	// Each case writes its own proof files. Limit concurrent nested test runners.
+	results := parallel.amap(cases, fn [gate, root] (item TestingScriptCase) os.Result {
 		// Strict test sessions remove VFLAGS before running test binaries.
-		environment['VFLAGS'] = '-gc none -cc ${os.quoted_path(@CCOMPILER)} -d wrapper_proof=present'
+		mut flags := '-no-prod-options -gc none -cc ${os.quoted_path(@CCOMPILER)} -d wrapper_proof=present'
 		if item.reporter != '' {
-			environment['VFLAGS'] += ' -test-runner ${item.reporter}'
+			flags += ' -test-runner ${item.reporter}'
 		}
-		environment['TESTING_SCRIPT_PROOF'] = proof
-		mut process := os.new_process(gate)
-		process.set_environment(environment)
-		process.set_args(item.args)
-		process.set_redirect_stdio_merged()
-		process.set_stdin_path(os.path_devnull)
-		process.run()
-		output := process.stdout_slurp()
-		process.wait()
-		code := process.code
-		process.close()
-		assert code == item.code, '${item.name}: ${output}'
+		return cmdexec.run_in_merged_with_env(gate, item.args, '', {
+			'PATH':                 @VEXEROOT + os.path_delimiter + os.getenv('PATH')
+			'VEXE':                 @VEXE
+			// Reuse each reporter's runner without waiting on other suites' vtest builds.
+			'VTOOLS_CACHE_DIR':     os.join_path(root, 'tools')
+			// Runner summaries may contain ANSI color escapes even in captured output.
+			'VCOLORS':              'always'
+			'VFLAGS':               flags
+			'TESTING_SCRIPT_PROOF': os.join_path(root, item.name)
+		})
+	}, workers: 3)
+	for i, item in cases {
+		proof := os.join_path(root, item.name)
+		output := results[i].output
+		assert results[i].exit_code == item.code, '${item.name}: ${output}'
 		mut executed := []string{}
 		for name in ['one', 'two', 'three'] {
 			if os.exists(proof + '.' + name) {

@@ -37,23 +37,23 @@ pub fn (span Span) milliseconds() i64 {
 }
 
 fn check_to_c(name string, main_src string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_operator_result_method_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_operator_result_method_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
 	main_path := write_clock_project(os.join_path(dir, 'project'), main_src)
-	c_path := os.join_path(dir, 'v3_operator_result_method_${name}.c')
+	c_path := os.join_path(dir, 'v_operator_result_method_${name}.c')
 	return os.exec([@VEXE, main_path, '-b', 'c', '-o', c_path])
 }
 
 fn check_standalone_to_c(name string, main_src string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_operator_result_method_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_operator_result_method_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	base := os.join_path(dir, 'v3_${name}')
+	base := os.join_path(dir, 'v_${name}')
 	main_path := base + '.v'
 	os.write_file(main_path, main_src) or { panic(err) }
 	c_path := base + '.c'
@@ -61,12 +61,12 @@ fn check_standalone_to_c(name string, main_src string) os.Result {
 }
 
 fn run_standalone(name string, main_src string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_operator_result_method_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_operator_result_method_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin_path := os.join_path(dir, 'v3_${name}')
+	bin_path := os.join_path(dir, 'v_${name}')
 	main_path := bin_path + '.v'
 	os.write_file(main_path, main_src) or { panic(err) }
 	compile := os.exec([@VEXE, main_path, '-b', 'c', '-o', bin_path])

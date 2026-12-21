@@ -58,21 +58,27 @@ pub fn (v &Values) get_all(key string) []string {
 
 // set sets the key to value. It replaces any existing
 // values, or create a new bucket with the new key if it is missed.
+// The key keeps the position of its first value.
 pub fn (mut v Values) set(key string, value string) {
-	// A query string can contains several
-	// duplicate, so we need to make sure that we
-	// cover all the edge case.
 	mut found := false
-	for mut qvalue in v.data {
-		if qvalue.key == key {
+	mut kept := []QueryValue{cap: v.data.len}
+	for qvalue in v.data {
+		if qvalue.key != key {
+			kept << qvalue
+		} else if !found {
 			found = true
-			qvalue.value = value
+			kept << QueryValue{
+				key:   key
+				value: value
+			}
 		}
 	}
-
 	if !found {
 		v.add(key, value)
+		return
 	}
+	v.data = kept
+	v.len = v.data.len
 }
 
 // add adds the value to key. It appends to any existing
@@ -87,11 +93,7 @@ pub fn (mut v Values) add(key string, value string) {
 
 // del deletes the values associated with key.
 pub fn (mut v Values) del(key string) {
-	for idx, qvalue in v.data {
-		if qvalue.key == key {
-			v.data.delete(idx)
-		}
-	}
+	v.data = v.data.filter(it.key != key)
 	v.len = v.data.len
 }
 

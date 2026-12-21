@@ -188,7 +188,7 @@ pub fn resolve_addrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	}
 }
 
-// resolve_addrs converts the given `addr` and `typ` to a list of addresses
+// resolve_addrs_fuzzy converts the given `addr` and `typ` to a list of addresses
 pub fn resolve_addrs_fuzzy(addr string, typ SocketType) ![]Addr {
 	if addr.len == 0 {
 		return error('none')
@@ -264,7 +264,7 @@ pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	hints.ai_socktype = int(typ)
 	hints.ai_flags = C.AI_PASSIVE
 
-	results := &C.addrinfo(unsafe { nil })
+	results := &C.addrinfo(nil)
 
 	sport := '${port}'
 	defer {
@@ -325,14 +325,15 @@ pub fn (a Addr) str() string {
 }
 
 // addr_from_socket_handle returns an address, based on the given integer socket `handle`
-pub fn addr_from_socket_handle(handle int) Addr {
+pub fn addr_from_socket_handle(handle int) !Addr {
 	mut addr := Addr{
 		addr: AddrData{
 			Ip6: Ip6{}
 		}
 	}
 	mut size := u32(sizeof(addr))
-	C.getsockname(handle, voidptr(&addr), &size)
+	socket_error_message(C.getsockname(handle, voidptr(&addr), &size),
+		'addr_from_socket_handle failed')!
 	return addr
 }
 

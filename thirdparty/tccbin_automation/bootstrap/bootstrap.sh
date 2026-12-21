@@ -483,7 +483,10 @@ case "$(uname -s)" in
 		exe_suffix='.exe'
 		# Native Windows compilers need a regular input file rather than the Unix adapter's FIFO.
 		vc_windows_compat="$work_root/v_win_compat.c"
-		powershell -NoProfile -ExecutionPolicy Bypass \
+		# Like makev.bat, use pwsh only when powershell is not on PATH.
+		powershell=$(command -v powershell || command -v pwsh) \
+			|| die 'neither powershell nor pwsh was found on PATH'
+		"$powershell" -NoProfile -ExecutionPolicy Bypass \
 			-File "$private_contract_root/cmd/tools/vc_compat_uint.ps1" \
 			-Source "$vc_source" -Destination "$vc_windows_compat"
 		"$cc_command" -std=c99 -DCUSTOM_DEFINE_v1_fallback -municode -w \
