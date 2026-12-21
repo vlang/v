@@ -45,6 +45,32 @@ fn checked_compound(mut a []i64, i int, value i64) {
 	a[i] += value
 }
 
+fn checked_compound_sub(mut a []i64, i int, value i64) {
+	a[i] -= value
+}
+
+fn checked_compound_mul(mut a []i64, i int, value i64) {
+	a[i] *= value
+}
+
+fn checked_compound_div(mut a []i64, i int, value i64) {
+	a[i] /= value
+}
+
+fn checked_compound_shift(mut a []i64, i int, value i64) {
+	a[i] <<= value
+}
+
+fn checked_compound_pow(mut a []i64, i int, value i64) {
+	a[i] **= value
+}
+
+fn checked_compound_float(n int, alpha f64, x []f64, mut y []f64) {
+	for i in 0 .. n {
+		y[i] += alpha * x[i]
+	}
+}
+
 fn repeated_scalars(mut a []i64) {
 ${repeated}
 }
@@ -57,6 +83,15 @@ fn main() {
 	checked_string(mut []string{len: 1}, 0, "a")
 	append_string(mut []string{}, "a")
 	checked_compound(mut a, 0, 1)
+	checked_compound_sub(mut a, 0, 3)
+	checked_compound_mul(mut a, 0, 2)
+	checked_compound_div(mut a, 0, 4)
+	checked_compound_shift(mut a, 0, 1)
+	checked_compound_pow(mut a, 0, 2)
+	assert a[0] == 1600, a[0].str()
+	mut y := [f64(1), 2]
+	checked_compound_float(2, 2.0, [f64(1), 1], mut y)
+	assert y == [f64(3), 4], y.str()
 }
 ')!
 		flags := if unchecked { ['-d', 'no_bounds_checking'] } else { []string{} }
@@ -180,9 +215,42 @@ fn test_checked_scalar_store_has_a_typed_success_path() {
 	assert helper.contains('i64 __internal_symbol_scalar_store_index_'), helper
 	assert helper.contains('else { array__set('), helper
 	assert !store.contains('&(i64[]){'), store
-	// Composite and compound-assignment lowering keeps its established helpers.
+	// Composite lowering keeps its established helper.
 	assert scalar_array_body(generated, 'checked_string').contains('array__set(')
-	assert scalar_array_body(generated, 'checked_compound').contains('array__set(')
+	// A compound assignment on a scalar element updates it in place instead of
+	// copying the value through array__set().
+	for name in ['checked_compound', 'checked_compound_sub', 'checked_compound_mul',
+		'checked_compound_float'] {
+		body := scalar_array_body(generated, name)
+		assert body.contains('__internal_symbol_scalar_compound_store('), body
+		assert !body.contains('array__set'), body
+	}
+	// Operators with their own lowering keep the bounds-checked store.
+	for name in ['checked_compound_div', 'checked_compound_shift', 'checked_compound_pow'] {
+		assert scalar_array_body(generated, name).contains('array__set('), name
+	}
+}
+
+fn test_compound_scalar_store_has_a_typed_success_path() {
+	generated := scalar_array_program(false)!
+	helper := scalar_array_helper(generated, 'compound_store')
+	assert helper.contains('->data'), helper
+	assert helper.contains('->len'), helper
+	// The index keeps its 64-bit width, like the plain store.
+	assert helper.contains('i64 __internal_symbol_scalar_compound_store_index_'), helper
+	// The element is only read in the in-bounds branch; an out-of-range index
+	// goes to array__set(), which panics before touching any element.
+	else_branch := helper.all_after('} else {').all_before('} while')
+	assert !else_branch.contains('->data'), else_branch
+	assert else_branch.contains('array__set('), else_branch
+}
+
+// The fast path must not change the values the program computes.
+fn test_compound_scalar_store_keeps_its_result() {
+	scalar_array_program(false)!
+	input := os.join_path(scalar_array_root, 'main.v')
+	executed := cmdexec.run(@VEXE, ['-gc', 'none', 'run', input])
+	assert executed.exit_code == 0, executed.output
 }
 
 fn test_scalar_append_has_a_typed_spare_capacity_path() {
@@ -213,6 +281,12 @@ fn test_scalar_store_respects_disabled_bounds_checking() {
 	assert helper.contains('->data'), helper
 	assert !helper.contains('->len'), helper
 	assert !helper.contains('array__set('), helper
+	compound := scalar_array_body(generated, 'checked_compound')
+	assert compound.contains('__internal_symbol_scalar_compound_store(i64,'), compound
+	compound_helper := scalar_array_helper(generated, 'compound_store')
+	assert compound_helper.contains('->data'), compound_helper
+	assert !compound_helper.contains('->len'), compound_helper
+	assert !compound_helper.contains('array__set('), compound_helper
 }
 
 fn test_scalar_fast_paths_are_shared_across_statements() {

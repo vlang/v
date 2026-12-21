@@ -2148,27 +2148,77 @@ fn (mut g FlatGen) scalar_array_store_helper() {
 		g.write('} else { array__set(${store_base}, ${store_index}, &${store_value}); } ')
 	}
 	g.writeln('} while (0)')
+	g.scalar_array_compound_store_helper()
+}
+
+// scalar_array_compound_store_helper is the compound counterpart of the typed
+// store: the operands are evaluated once in the same order, the successful path
+// updates the element in place, and an out-of-range index reaches array__set()
+// without an out-of-bounds read first.
+fn (mut g FlatGen) scalar_array_compound_store_helper() {
+	store_base := '__internal_symbol_scalar_compound_store_base_##N'
+	store_index := '__internal_symbol_scalar_compound_store_index_##N'
+	store_value := '__internal_symbol_scalar_compound_store_value_##N'
+	g.write('#define __internal_symbol_scalar_compound_store(T, N, A, I, OP, V) do { Array* ${store_base} = (A); i64 ${store_index} = (I); T ${store_value} = (V); ')
+	if 'no_bounds_checking' !in g.compile_defines {
+		g.write('if (${store_index} >= 0 && ${store_index} < ${store_base}->len) { ')
+	}
+	g.write('((T*)${store_base}->data)[${store_index}] OP ${store_value}; ')
+	if 'no_bounds_checking' !in g.compile_defines {
+		// The index is out of range here, so array__set() panics before it
+		// touches the value; the element is never read out of bounds.
+		g.write('} else { array__set(${store_base}, ${store_index}, &${store_value}); } ')
+	}
+	g.writeln('} while (0)')
 }
 
 // gen_scalar_array_elem_store keeps the checked store's evaluation order while
 // avoiding a byte-copy helper on the successful scalar assignment path.
 fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Array, base_id flat.NodeId, idx_id flat.NodeId, c_elem string, is_ptr bool) bool {
-	if node.op != .assign || !array_elem_can_use_scalar_store(arr_type.elem_type)
+	if !array_elem_can_use_scalar_store(arr_type.elem_type)
 		|| g.checked_unsafe || g.array_assign_base_is_shared_value_selector(base_id) {
+		return false
+	}
+	mut compound_op := ''
+	if node.op == .assign {
+		// The plain store below.
+	} else if node.op in [.plus_assign, .minus_assign, .mul_assign] {
+		// Only the operators C spells directly on a scalar lvalue take this path.
+		// Everything with its own lowering (custom widths, 128-bit elements,
+		// translated C arithmetic, struct operator methods) keeps array__set().
+		if types.is_custom_integer(arr_type.elem_type)
+			|| g.expr_is_in_translated_file(base_id)
+			|| g.assign_struct_operator_method(arr_type.elem_type, node.op) != none {
+			return false
+		}
+		if _ := int128_signedness(arr_type.elem_type) {
+			return false
+		}
+		compound_op = match node.op {
+			.plus_assign { '+' }
+			.minus_assign { '-' }
+			else { '*' }
+		}
+	} else {
 		return false
 	}
 	tmp := g.tmp_count
 	g.tmp_count++
+	macro_name := if compound_op == '' { 'store' } else { 'compound_store' }
 	// Parenthesize each expression so commas in generated compound literals or
 	// statement expressions cannot split macro arguments.
-	g.write('__internal_symbol_scalar_store(${c_elem}, ${tmp}, (')
+	g.write('__internal_symbol_scalar_${macro_name}(${c_elem}, ${tmp}, (')
 	if !is_ptr {
 		g.write('&')
 	}
 	g.gen_expr(base_id)
 	g.write('), (')
 	g.gen_array_index_operand(idx_id)
-	g.write('), (')
+	if compound_op != '' {
+		g.write('), ${compound_op}=, (')
+	} else {
+		g.write('), (')
+	}
 	g.gen_expr_with_expected_type(g.a.child(&node, 1), arr_type.elem_type)
 	g.writeln('));')
 	return true
