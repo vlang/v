@@ -1,4 +1,4 @@
-import arrays
+import arrays.parallel
 import os
 import v.cmdexec
 
@@ -278,26 +278,28 @@ fn build_and_run(dir string, c Case, flags []string) !os.Result {
 	return os.exec([exe])
 }
 
-// check_cases builds and runs each case with `flags`, and returns what did not match.
-fn check_cases(dir string, part []Case, flags []string) []string {
+struct PanicFrameProbe {
+	dir   string
+	flag  string
+	input Case
+}
+
+fn check_panic_frame(probe PanicFrameProbe) string {
+	c := probe.input
+	mut build_flags := [probe.flag]
 	// On Linux x64, omit backtrace symbolization from the panic-frame matrix.
-	mut build_flags := flags.clone()
 	$if linux && amd64 {
 		build_flags << ['-d', 'no_backtrace']
 	}
-	mut failures := []string{}
-	for c in part {
-		want := if flags == ['-no-skip-unused'] { c.kept_cleanup } else { c.cleanup }
-		run := build_and_run(dir, c, build_flags) or {
-			failures << '${c.name} ${build_flags}: ${err}'
-			continue
-		}
-		if run.exit_code != c.code || run.output.contains('cleanup') != want
-			|| (c.output != '' && run.output != c.output) {
-			failures << '${c.name} ${build_flags}: exit ${run.exit_code}: ${run.output}'
-		}
+	want := if probe.flag == '-no-skip-unused' { c.kept_cleanup } else { c.cleanup }
+	run := build_and_run(probe.dir, c, build_flags) or {
+		return '${c.name} ${build_flags}: ${err}'
 	}
-	return failures
+	if run.exit_code != c.code || run.output.contains('cleanup') != want
+		|| (c.output != '' && run.output != c.output) {
+		return '${c.name} ${build_flags}: exit ${run.exit_code}: ${run.output}'
+	}
+	return ''
 }
 
 fn test_panic_frames_with_and_without_no_skip_unused() {
@@ -308,27 +310,19 @@ fn test_panic_frames_with_and_without_no_skip_unused() {
 	}
 	// -nocache: the module cache turns the frames on for a whole build when
 	// a cached module's code calls `recover()`, which is not what this tests.
-	// The builds are independent, so they run side by side, a half of the cases each.
-	// Each run has a folder of its own, made here: os.mkdir_all fails when another
-	// thread makes the same folder at the same time.
-	for flags in [['-nocache'], ['-no-skip-unused']] {
-		for i in 0 .. 2 {
-			os.mkdir_all(os.join_path(dir, '${flags[0].trim_left('-')}_${i}'))!
+	// Share four workers across both modes so the longer builds start first.
+	mut probes := []PanicFrameProbe{}
+	for flag in ['-no-skip-unused', '-nocache'] {
+		mode_dir := os.join_path(dir, flag.trim_left('-'))
+		os.mkdir_all(mode_dir)!
+		for c in cases {
+			if flag == '-nocache' && c.name in unused_recover_cases {
+				continue
+			}
+			probes << PanicFrameProbe{ dir: mode_dir, flag: flag, input: c }
 		}
 	}
-	mut checks := []thread []string{}
-	for flags in [['-nocache'], ['-no-skip-unused']] {
-		selected := if flags[0] == '-nocache' {
-			cases.filter(it.name !in unused_recover_cases)
-		} else {
-			cases
-		}
-		for i, part in [selected[..selected.len / 2], selected[selected.len / 2..]] {
-			part_dir := os.join_path(dir, '${flags[0].trim_left('-')}_${i}')
-			checks << spawn check_cases(part_dir, part, flags)
-		}
-	}
-	failures := arrays.flatten(checks.wait())
+	failures := parallel.amap(probes, check_panic_frame, workers: 4).filter(it != '')
 	assert failures.len == 0, failures.join('\n')
 }
 
@@ -424,7 +418,8 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 			panic_tail
 		'value':   'fn test_panics() {\n\tf := recover\n\t_ = f' + panic_tail
 	}
-	// Both `v test` invocations can reuse one instrumented test runner.
+	// Both `v test` invocations can reuse one runner. Skip optimizing the
+	// runner while keeping coverage enabled for the generated tests.
 	test_coverage_dir := os.join_path(dir, 'test_coverage')
 	mut runs := []thread string{}
 	for name, body in sources {
@@ -453,8 +448,8 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 		body := sources[name].replace("println('cleanup')", "println('${name} cleanup')").replace("panic('boom')", "panic('${name} boom')")
 		os.write_file(os.join_path(test_dir, '${name}_test.v'), body)!
 	}
-	directory := run_recover_test([...recover_compiler_args(), ...build_flags, '-coverage',
-		test_coverage_dir, 'test', test_dir])
+	directory := run_recover_test([...recover_compiler_args(), ...build_flags, '-no-prod-options',
+		'-coverage', test_coverage_dir, 'test', test_dir])
 	assert directory.exit_code == 1, directory.output
 	assert directory.output.contains('V panic: plain boom'), directory.output
 	assert directory.output.contains('V panic: guarded boom'), directory.output
@@ -476,7 +471,7 @@ fn run_recover_test(args []string) os.Result {
 fn check_test_file(test_file string, build_flags []string, coverage_dir string, cleanup bool) string {
 	mut args := [...recover_compiler_args(), ...build_flags]
 	if coverage_dir != '' {
-		args << ['-coverage', coverage_dir, 'test']
+		args << ['-no-prod-options', '-coverage', coverage_dir, 'test']
 	}
 	args << test_file
 	run := run_recover_test(args)
@@ -532,18 +527,19 @@ fn test_freestanding_panic_runs_defers_in_order_without_hosted_jump_symbols() ! 
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(@VMODROOT, 'vlib/v/tests/recover/testdata/freestanding/main.v')
-	for production in [false, true] {
-		exe := os.join_path(root, if production { 'production' } else { 'debug' })
-		mut command := [@VEXE, '-nocache', '-cc', 'cc', '-freestanding', '-gc', 'none']
-		if production {
-			command << '-prod'
-			if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-				command << '-O2'
-			}
-		}
-		command << ['-o', exe, source]
-		build := os.exec(command)
-		assert build.exit_code == 0, build.output
+	args := [@VEXE, '-nocache', '-cc', 'cc', '-freestanding', '-gc', 'none']
+	debug := os.join_path(root, 'debug')
+	production := os.join_path(root, 'production')
+	mut prod_args := [...args, '-prod']
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		prod_args << '-O2'
+	}
+	prod_worker := spawn os.exec([...prod_args, '-o', production, source])
+	debug_build := os.exec([...args, '-o', debug, source])
+	prod_build := prod_worker.wait()
+	assert debug_build.exit_code == 0, debug_build.output
+	assert prod_build.exit_code == 0, prod_build.output
+	for exe in [debug, production] {
 		result := os.exec([exe])
 		assert result.exit_code == 0, result.output
 		symbols := os.exec(['nm', '-u', exe])

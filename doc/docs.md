@@ -11733,6 +11733,10 @@ With `-gc none`, indexing also validates the final address against the tracked
 allocation, so a corrupted or torn array or string header cannot turn the length
 check into an out-of-bounds access.
 
+Pointer field accesses (`p.field`) are validated against the tracked allocation
+too, so reading or writing a field after `free` panics instead of touching stale
+memory.
+
 > [!NOTE]
 > This is work in progress.
 

@@ -173,6 +173,11 @@ fn test_vdoctor_reports_a_vlib_that_does_not_match_the_compiler() {
 
 const doctor_fetch_case = '
 fn check_doctor_fetch() ! {
+	// Use the same unoptimized timeout tool for the warmup and the nested fetch.
+	flags := os.getenv("VFLAGS")
+	if "-no-prod-options" !in flags.fields() {
+		os.setenv("VFLAGS", (flags + " -no-prod-options").trim_space(), true)
+	}
 	// Build/cache the real timeout tool before putting the git fixture on PATH.
 	warmup := os.exec([@VEXE, "timeout", "5.1", "--", @VEXE, "version"])
 	assert warmup.exit_code == 0, warmup.output

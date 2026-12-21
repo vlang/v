@@ -16,6 +16,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 0 {
 				return g.failure(node, 'unsupported identifier expression')
 			}
+			if node.value in string_pseudo_variables {
+				return g.fresh_text(node.value)
+			}
 			if binding := state.bindings[node.value] {
 				if binding.value.typ == .opaque {
 					return g.failure(node, '`${node.value}` has a type outside the verification model')

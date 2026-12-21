@@ -209,7 +209,8 @@ NB: the build flags are shared with the run command too:
     management: with `-gc none`, allocations are tracked, so double frees, invalid frees and
     use-after-free accesses panic instead of corrupting memory. Intended for tests, fuzzing
     and hardening builds. Note: this option overrides -no-bounds-checking . With `-gc none`,
-    indexes are also validated against the tracked allocation.
+    indexes are also validated against the tracked allocation. Pointer field accesses are
+    checked against the tracked allocation as well.
 
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.

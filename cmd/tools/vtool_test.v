@@ -110,8 +110,14 @@ fn test_v_tool_lists_runnable_import_names_without_manifests() {
 	assert 'bare' in names, listed.output
 	assert 'gtool' in names, listed.output
 	assert 'different_manifest_name' !in names, listed.output
-	for name in ['bare', 'gtool'] {
-		res := os.exec([...tool_cmd, '${name}'])
+	// Wait for both independent modules before the next test replaces the fixture.
+	modules := ['bare', 'gtool']
+	mut workers := []thread os.Result{}
+	for name in modules {
+		workers << spawn os.exec([...tool_cmd, name])
+	}
+	for i, res in workers.wait() {
+		name := modules[i]
 		assert res.exit_code == 0, res.output
 		assert res.output.contains('${name} ran'), res.output
 	}
@@ -181,16 +187,18 @@ fn test_v_tool_omits_unresolvable_dotted_installed_directory_names() {
 
 fn test_v_tool_passes_args_to_tool() {
 	prepare_fixture()!
-	modname := 'argtool'
-	modroot := os.join_path_single(vmodules, modname)
-	write_file(os.join_path_single(modroot, 'v.mod'), "Module {\n\tname: '${modname}'\n}\n")!
-	write_file(os.join_path_single(modroot, 'main.v'), "module main\n\nfn main() {\n\tprintln('${modname}: \${arguments()[1..]}')\n}\n")!
+	// Give the concurrent v run invocations separate build outputs.
+	for modname in ['argtool', 'opttool'] {
+		modroot := os.join_path_single(vmodules, modname)
+		write_file(os.join_path_single(modroot, 'v.mod'), "Module {\n\tname: '${modname}'\n}\n")!
+		write_file(os.join_path_single(modroot, 'main.v'), "module main\n\nfn main() {\n\tprintln('${modname}: \${arguments()[1..]}')\n}\n")!
+	}
 
-	out := os.exec([...tool_cmd, modname, 'a', 'b', 'c'])
+	args_run := spawn os.exec([...tool_cmd, 'argtool', 'a', 'b', 'c'])
+	out_opts := os.exec([...tool_cmd, '--', 'opttool', '--help'])
+	out := args_run.wait()
 	assert out.exit_code == 0, out.output
-	assert out.output.contains("${modname}: ['a', 'b', 'c']"), out.output
-
-	out_opts := os.exec([...tool_cmd, '--', modname, '--help'])
+	assert out.output.contains("argtool: ['a', 'b', 'c']"), out.output
 	assert out_opts.exit_code == 0, out_opts.output
-	assert out_opts.output.contains("${modname}: ['--help']"), out_opts.output
+	assert out_opts.output.contains("opttool: ['--help']"), out_opts.output
 }

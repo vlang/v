@@ -137,7 +137,7 @@ fn (mut g FlatGen) gen_interpolation_part_assignments(parts []flat.NodeId, name 
 		if size := g.interpolation_buffer_size(part, 0) {
 			if buffer_bytes + size <= 16384 {
 				buffer_bytes += size
-				buffer := '${name}_number_${i}'
+				buffer := '${name}_n${i}'
 				g.write('u8 ${buffer}[${size}]; ${name}[${i}] = ')
 				g.gen_buffered_interpolation_part(part, buffer, size)
 				g.write('; ')

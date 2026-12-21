@@ -161,6 +161,22 @@ The `json2.decode`, `json2.decode_standard`, and `json2.decode_reuse` functions 
 source text while producing independent decoded values.
 The standard `json2.encode` function borrows its input, so you can encode the same value twice.
 The standard `toml.encode` function borrows its input, so you can encode the same value twice.
+The `toml.parse_text()` and `toml.decode()` parsers borrow their source text.
+The `yaml.decode()` parser borrows its source text, and `yaml.encode()` borrows the value it
+serializes.
+The XML parser and entity helpers (`XMLDocument.from_string()`, `xml.escape_text()`,
+`xml.unescape_text()`) borrow their source text.
+The `regex_opt()` compiler and `RE.matches_string()` matcher borrow their input strings.
+`net.urllib.parse()` borrows the URL it parses.
+The paths passed to `os.dir()`, `os.write_file()`, `os.rm()`, `os.mv()` and `os.cp()` are borrowed.
+`http.get()` borrows its URL.
+The `term` styling helpers (`bold`, `format`, colors) borrow the strings they style.
+Compression backends borrow the byte array they compress or decompress.
+The pure `arrays` helpers (`uniq`, `flatten`, `merge`, `binary_search`) borrow their source
+collections and search targets.
+The pure `strings` helpers (`repeat_string`, `indent`, similarity and find-between functions)
+borrow their input strings; `cut` and the padding functions borrow their separator or padding
+argument, while a source string they may return is still transferred.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
