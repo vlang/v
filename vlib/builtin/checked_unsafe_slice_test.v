@@ -39,8 +39,28 @@ fn main() {
 	end := a[4..]
 	assert end.len == 0
 	println(a.last())
+	text := "abcdef"
+	println(text.substr(1, 3))
+	println(text[1..3])
 }
 '
+
+const slice_torn_substr_source = '
+fn main() {
+	s := "abc".clone()
+	torn := string{
+		str: s.str
+		len: 1_000_000
+	}
+	println(torn.substr(999_998, 999_999))
+}
+'
+
+fn test_checked_substr_rejects_a_torn_length() {
+	res := run_checked_slice(slice_torn_substr_source, 'substr')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
+}
 
 fn test_checked_last_rejects_a_torn_length() {
 	res := run_checked_slice(slice_torn_last_source, 'last')!
