@@ -714,6 +714,14 @@ first: a request without `Mcp-Name`, or whose `Mcp-Name` differs from its
 `tasks/result` and `tasks/list` no longer exist and answer -32601, whatever
 their `Mcp-Name`.
 
+A `subscriptions/listen` whose `notifications.taskIds` names tasks gets a
+`notifications/tasks` with the whole task, as `tasks/get` shows it, each time
+one of them changes. A stream never gets a state of a task older than one it
+already got: a notification that a newer change of its task overtook is
+dropped, so the last one shows the task as it is. The acknowledgement keeps the
+ids of the tasks the server knows and the caller can reach, and a request that
+does not declare the extension gets -32021.
+
 [sep-2663]: https://modelcontextprotocol.io/seps/2663-tasks-extension
 
 ## FUSE mounts (Linux)

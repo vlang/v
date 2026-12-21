@@ -172,6 +172,28 @@ mut:
 	// last request for input carried.
 	request_state string
 	invocation    TaskInvocation
+	// revision counts the changes of the task. A `notifications/tasks` built
+	// at an older revision than the stored one is stale.
+	revision u64
+}
+
+// TaskNotice is a `notifications/tasks` to send: the `DetailedTask` of a task
+// as one change left it.
+struct TaskNotice {
+	task_id  string
+	revision u64
+	detailed string
+}
+
+// changed counts a change of the task and returns the notice to send about
+// it. The caller holds the state lock, and stores the record afterwards.
+fn (mut record TaskRecord) changed() TaskNotice {
+	record.revision++
+	return TaskNotice{
+		task_id:  record.id
+		revision: record.revision
+		detailed: record.encode_detailed()
+	}
 }
 
 // is_expired reports whether the task outlived its TTL at `now`.
@@ -480,6 +502,7 @@ fn (mut s Server) park_task(task_id string, input_requests map[string]string, re
 // settle_task applies `change` to a working task. A task that ended meanwhile,
 // cancelled or expired, keeps its state: the outcome of its handler is dropped.
 fn (mut s Server) settle_task(task_id string, change fn (mut record TaskRecord)) {
+	mut notice := TaskNotice{}
 	lock s.state {
 		mut record := s.state.tasks[task_id] or { return }
 		if record.status != .working {
@@ -487,8 +510,53 @@ fn (mut s Server) settle_task(task_id string, change fn (mut record TaskRecord))
 		}
 		change(mut record)
 		record.updated_at = time.utc()
+		notice = record.changed()
 		s.state.tasks[task_id] = record
 	}
+	s.notify_task(notice)
+}
+
+// notify_task sends `notifications/tasks` with the `DetailedTask` of a task
+// that changed to the listen subscriptions that asked for it. It must be
+// called without holding the state lock. The notice is built under the lock,
+// but sent after it, so a newer change of the task can overtake it: each
+// stream then gets it only while the task is still at its revision (see
+// `is_current_task_notice`), and never a state older than one it already got.
+fn (mut s Server) notify_task(notice TaskNotice) {
+	if notice.detailed == '' {
+		return
+	}
+	s.fan_out_listen_notification('notifications/tasks', notice.detailed, notice.task_id,
+		notice.revision)
+}
+
+// is_current_task_notice reports whether the `notifications/tasks` of task
+// `task_id` built at `revision` still shows the stored task: no change came
+// after it, and the task did not expire. The caller holds the state lock.
+fn is_current_task_notice(mut state ServerState, task_id string, revision u64) bool {
+	record := state.tasks[task_id] or { return false }
+	return record.revision == revision
+}
+
+// known_task_ids keeps the ids of `task_ids` that name a task of the server
+// that `caller` can reach.
+fn (s &Server) known_task_ids(task_ids []string, caller string) []string {
+	if !s.enable_tasks || task_ids.len == 0 {
+		return []string{}
+	}
+	now := time.utc()
+	mut known := []string{cap: task_ids.len}
+	rlock s.state {
+		for id in task_ids {
+			if record := s.state.tasks[id] {
+				if !record.is_expired(now) && record.invocation.caller == caller
+					&& id !in known {
+					known << id
+				}
+			}
+		}
+	}
+	return known
 }
 
 // update_task_message sets the `statusMessage` of a working task.
@@ -510,16 +578,21 @@ fn (s &Server) is_task_cancelled(task_id string) bool {
 // cancel_all_tasks cancels every task that has not ended, so that their
 // handlers see `is_cancelled` turn true.
 fn (mut s Server) cancel_all_tasks() {
-	now := time.utc()
+	mut notices := []TaskNotice{}
 	lock s.state {
+		now := time.utc()
 		for _, mut record in s.state.tasks {
 			if !record.status.is_terminal() {
 				record.status = .cancelled
 				record.status_message = 'The server shut down.'
 				record.input_requests = map[string]string{}
 				record.updated_at = now
+				notices << record.changed()
 			}
 		}
+	}
+	for notice in notices {
+		s.notify_task(notice)
 	}
 }
 
@@ -634,6 +707,7 @@ fn (mut s Server) handle_tasks_update(req Request, params TaskRequestParams) !Ha
 	}
 	now := time.utc()
 	mut resume := false
+	mut notice := TaskNotice{}
 	lock s.state {
 		purge_expired_tasks(mut s.state, now)
 		mut record := s.state.tasks[params.task_id] or {
@@ -664,9 +738,11 @@ fn (mut s Server) handle_tasks_update(req Request, params TaskRequestParams) !Ha
 				resume = true
 			}
 			record.updated_at = time.utc()
+			notice = record.changed()
 			s.state.tasks[params.task_id] = record
 		}
 	}
+	s.notify_task(notice)
 	if resume {
 		spawn s.run_task(params.task_id)
 	}
@@ -680,6 +756,7 @@ fn (mut s Server) handle_tasks_update(req Request, params TaskRequestParams) !Ha
 // sees `is_cancelled` turn true, and what it returns is dropped.
 fn (mut s Server) handle_tasks_cancel(req Request, task_id string) !HandledRequest {
 	now := time.utc()
+	mut notice := TaskNotice{}
 	lock s.state {
 		purge_expired_tasks(mut s.state, now)
 		mut record := s.state.tasks[task_id] or { return task_not_found(req.id, 'cancel') }
@@ -688,9 +765,11 @@ fn (mut s Server) handle_tasks_cancel(req Request, task_id string) !HandledReque
 			record.status_message = 'The task was cancelled by the client.'
 			record.input_requests = map[string]string{}
 			record.updated_at = time.utc()
+			notice = record.changed()
 			s.state.tasks[task_id] = record
 		}
 	}
+	s.notify_task(notice)
 	return HandledRequest{
 		response: response_with_json(req.id, empty_object.str())
 	}

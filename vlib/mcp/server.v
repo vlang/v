@@ -1620,7 +1620,7 @@ pub fn (mut s Server) notify_resource_updated(uri string) {
 	}
 	// In 2026-07-28 the opted-in resource subscriptions replace
 	// `resources/subscribe`, so a live listen stream carries this too.
-	s.fan_out_listen_notification('notifications/resources/updated', params, uri)
+	s.fan_out_listen_notification('notifications/resources/updated', params, uri, 0)
 	s.flush_stdio()
 }
 
@@ -1672,7 +1672,7 @@ fn (mut s Server) broadcast_notification(method string, params_json string) {
 	}
 	// Live 2026-07-28 listen subscriptions get the same notification, tagged
 	// per subscription and filtered by what they opted into.
-	s.fan_out_listen_notification(method, params_json, '')
+	s.fan_out_listen_notification(method, params_json, '', 0)
 	s.flush_stdio()
 }
 
@@ -3896,6 +3896,9 @@ pub:
 	prompts_list_changed   bool     @[json: promptsListChanged]
 	resources_list_changed bool     @[json: resourcesListChanged]
 	resource_uris          []string @[json: resourceSubscriptions]
+	// task_ids asks for the `notifications/tasks` of these tasks of the Tasks
+	// extension.
+	task_ids []string @[json: taskIds]
 }
 
 // SubscriptionListenParams is the payload of a `subscriptions/listen` request.
@@ -3916,17 +3919,19 @@ mut:
 // is_empty reports whether a filter asks for nothing at all.
 fn (f SubscriptionFilter) is_empty() bool {
 	return !f.tools_list_changed && !f.prompts_list_changed
-		&& !f.resources_list_changed && f.resource_uris.len == 0
+		&& !f.resources_list_changed && f.resource_uris.len == 0 && f.task_ids.len == 0
 }
 
 // wants reports whether a notification kind belongs on this subscription's
-// stream. `uri` is only meaningful for `notifications/resources/updated`.
+// stream. `uri` is only meaningful for `notifications/resources/updated`, and
+// holds the task id for `notifications/tasks`.
 fn (f SubscriptionFilter) wants(method string, uri string) bool {
 	return match method {
 		'notifications/tools/list_changed' { f.tools_list_changed }
 		'notifications/prompts/list_changed' { f.prompts_list_changed }
 		'notifications/resources/list_changed' { f.resources_list_changed }
 		'notifications/resources/updated' { uri in f.resource_uris }
+		'notifications/tasks' { uri in f.task_ids }
 		else { false }
 	}
 }
@@ -3946,6 +3951,9 @@ fn encode_subscription_filter(filter SubscriptionFilter) string {
 	}
 	if filter.resource_uris.len != 0 {
 		fields << '"resourceSubscriptions":${json.encode(filter.resource_uris)}'
+	}
+	if filter.task_ids.len != 0 {
+		fields << '"taskIds":${json.encode(filter.task_ids)}'
 	}
 	if fields.len == 0 {
 		return '{}'
@@ -4001,6 +4009,12 @@ fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !
 		}
 	}
 	filter := params.notifications
+	if filter.task_ids.len != 0 && s.enable_tasks {
+		session := scope.session or { Session{} }
+		if !declares_tasks(session.client_capabilities) {
+			return missing_tasks_capability(req.id)
+		}
+	}
 	if filter.is_empty() {
 		// Nothing was opted into, so there is no stream to open.
 		return ProtocolError{
@@ -4011,7 +4025,7 @@ fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !
 	// The acknowledgement names only what this server can actually produce: a
 	// list-changed kind with nothing in the registry is omitted, as the schema
 	// specifies. Resource URIs are dynamic, so those are honored as requested.
-	honored := s.honored_subscription_filter(filter)
+	honored := s.honored_subscription_filter(filter, scope.caller)
 	if scope.transport == .http {
 		if s.open_sse_listen(scope.session_id, ListenSubscription{
 			id:      req.id
@@ -4038,9 +4052,11 @@ fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !
 // honored_subscription_filter intersects a requested filter with what this
 // server can actually notify about. A list-changed kind whose registry is
 // empty is dropped, because the acknowledgement is specified to name the
-// subset the server agreed to honor.
-fn (s &Server) honored_subscription_filter(filter SubscriptionFilter) SubscriptionFilter {
+// subset the server agreed to honor, and so is a task the server does not know
+// or `caller` cannot reach.
+fn (s &Server) honored_subscription_filter(filter SubscriptionFilter, caller string) SubscriptionFilter {
 	return SubscriptionFilter{
+		task_ids:               s.known_task_ids(filter.task_ids, caller)
 		tools_list_changed:     filter.tools_list_changed && s.tool_names.len != 0
 		prompts_list_changed:   filter.prompts_list_changed && s.prompt_names.len != 0
 		resources_list_changed: filter.resources_list_changed
@@ -4086,8 +4102,10 @@ fn (mut s Server) open_listen_subscription(id string, filter SubscriptionFilter,
 // subscription that asked for it, tagged with that subscription's id. It only
 // reaches subscriptions that opted in, and never carries a request-scoped
 // notification (progress, log message) which belongs to a single request.
-fn (mut s Server) fan_out_listen_notification(method string, params_json string, uri string) {
-	s.fan_out_sse_listeners(method, params_json, uri)
+// A non-zero `task_revision` marks the `notifications/tasks` of task `uri` at
+// that revision, which goes nowhere once a newer change of the task came.
+fn (mut s Server) fan_out_listen_notification(method string, params_json string, uri string, task_revision u64) {
+	s.fan_out_sse_listeners(method, params_json, uri, task_revision)
 	rlock s.state {
 		if s.state.listen_subscriptions.len == 0 {
 			return
@@ -4103,6 +4121,9 @@ fn (mut s Server) fan_out_listen_notification(method string, params_json string,
 	}
 	mut messages := []string{}
 	lock s.state {
+		if task_revision != 0 && !is_current_task_notice(mut s.state, uri, task_revision) {
+			return
+		}
 		mut session := s.state.sessions[stdio_session_id] or { return }
 		for _, subscription in s.state.listen_subscriptions {
 			if !subscription.honored.wants(method, uri) {

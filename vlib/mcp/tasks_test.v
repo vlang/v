@@ -697,6 +697,10 @@ fn test_task_changes_are_stamped_once_they_hold_the_state_lock() {
 			panic(err)
 		}
 	})
+	other := task_result(mut server, 'tools/call', call_tool_params('forever'))!['taskId']!.str()
+	assert stamped_after_the_lock(mut server, other, fn (mut server Server) {
+		server.cancel_all_tasks()
+	})
 }
 
 // caller_line dispatches a 2026-07-28 request as one from `caller`.
@@ -777,4 +781,210 @@ fn test_close_cancels_the_running_tasks() {
 	server.close()
 	got := task_result(mut server, 'tasks/get', task_id_params(created['taskId']!.str()))!
 	assert got['status']!.str() == 'cancelled'
+}
+
+fn test_listen_names_only_the_tasks_its_caller_can_reach() {
+	mut server := new_tasks_server()
+	created := caller_line(mut server, 'alice', 'tools/call', call_tool_params('forever'))!
+	id := json.decode[json.Any](created.result)!.as_map()['taskId']!.str()
+	listen := decode_envelope(task_line(9, 'subscriptions/listen', '"notifications":{"taskIds":["${id}"]}',
+		tasks_caps))!
+	server.dispatch_envelope_on(listen, stdio_session_id, .stdio, unsafe { nil }, '', 'bob')!
+	ack := server.drain_session_notifications(stdio_session_id)
+	assert ack.len == 1
+	assert !ack[0].contains(id)
+	caller_line(mut server, 'alice', 'tasks/cancel', task_id_params(id))!
+	// Bob's stream gets no notification for Alice's task.
+	assert server.drain_session_notifications(stdio_session_id).len == 0
+}
+
+fn test_an_update_that_answers_no_outstanding_key_notifies_nothing() {
+	mut server := new_tasks_server()
+	created := task_result(mut server, 'tools/call', call_tool_params('ask_two'))!
+	id := created['taskId']!.str()
+	wait_for_task(mut server, id, 'input_required')!
+	server.dispatch_message(task_line(9, 'subscriptions/listen', '"notifications":{"taskIds":["${id}"]}',
+		tasks_caps), stdio_session_id, .stdio)!
+	assert server.drain_session_notifications(stdio_session_id).len == 1
+	for answers in ['{}', '{"zzz":5}'] {
+		task_result(mut server, 'tasks/update', '${task_id_params(id)},"inputResponses":${answers}')!
+		assert server.drain_session_notifications(stdio_session_id).len == 0, answers
+	}
+	task_result(mut server, 'tasks/update', '${task_id_params(id)},"inputResponses":{"first":{"action":"accept"}}')!
+	assert server.drain_session_notifications(stdio_session_id).len == 1
+	task_result(mut server, 'tasks/update', '${task_id_params(id)},"inputResponses":{"first":{"action":"accept"}}')!
+	assert server.drain_session_notifications(stdio_session_id).len == 0
+	task_result(mut server, 'tasks/cancel', task_id_params(id))!
+}
+
+// listen_to_task_on_sse binds a listening SSE stream for task `id` to the
+// per-request session `session_id`, as an HTTP `subscriptions/listen` does,
+// and drops its acknowledgement.
+fn listen_to_task_on_sse(mut server Server, session_id string, id string) &SseStream {
+	mut stream := &SseStream{}
+	server.bind_sse_stream(session_id, mut stream)
+	assert server.open_sse_listen(session_id, ListenSubscription{
+		id:      '7'
+		honored: SubscriptionFilter{
+			task_ids: [id]
+		}
+	})
+	stream.take()
+	return stream
+}
+
+// check_cancelled_task_notifications checks the `notifications/tasks` about
+// task `id` among `messages`, which a stream got while the task was cancelled:
+// they never go back to an older state, so the last one, and only that one,
+// says `cancelled`.
+fn check_cancelled_task_notifications(messages []string, id string) ! {
+	mut statuses := []string{}
+	mut last_updated_at := ''
+	for message in messages {
+		notification := decode_notification(message)!
+		params := json.decode[json.Any](notification.params)!.as_map()
+		if notification.method != 'notifications/tasks' || params['taskId']!.str() != id {
+			continue
+		}
+		statuses << params['status']!.str()
+		updated_at := params['lastUpdatedAt']!.str()
+		if updated_at < last_updated_at {
+			return error('lastUpdatedAt went back from ${last_updated_at} to ${updated_at}')
+		}
+		last_updated_at = updated_at
+	}
+	if statuses.len == 0 || statuses.index('cancelled') != statuses.len - 1 {
+		return error('the notifications end with ${statuses#[-3..]}')
+	}
+}
+
+fn test_task_notifications_never_go_back_to_an_older_state() {
+	mut server := new_tasks_server()
+	server.add_tool(Tool{
+		name:      'ticker'
+		execution: ToolExecution{
+			task_support: 'optional'
+		}
+	}, fn (ctx Context, _ string) !ToolResult {
+		if ctx.can_run_as_task() {
+			return ctx.run_as_task()
+		}
+		mut tick := 0
+		for !ctx.is_cancelled() {
+			ctx.set_task_message('tick ${tick}')
+			tick++
+		}
+		return tool_text_result('stopped')
+	})!
+	// Each `set_task_message` races the cancel: a notification built before
+	// it must not reach a stream after the one that says `cancelled`.
+	for round in 0 .. 100 {
+		created := task_result(mut server, 'tools/call', call_tool_params('ticker'))!
+		id := created['taskId']!.str()
+		listen_id := 100 + round
+		server.dispatch_message(task_line(listen_id, 'subscriptions/listen', '"notifications":{"taskIds":["${id}"]}',
+			tasks_caps), stdio_session_id, .stdio)!
+		session_id := 'listen-${round}'
+		mut stream := listen_to_task_on_sse(mut server, session_id, id)
+		time.sleep(200 * time.microsecond)
+		task_result(mut server, 'tasks/cancel', task_id_params(id))!
+		time.sleep(5 * time.millisecond)
+		check_cancelled_task_notifications(server.drain_session_notifications(stdio_session_id),
+			id) or { assert false, 'stdio, round ${round}: ${err}' }
+		sse, _ := stream.take()
+		check_cancelled_task_notifications(sse, id) or {
+			assert false, 'sse, round ${round}: ${err}'
+		}
+		server.dispatch_message('{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":${listen_id}}}',
+			stdio_session_id, .stdio)!
+		lock server.state {
+			server.state.sse_streams.delete(session_id)
+		}
+		server.drain_session_notifications(stdio_session_id)
+	}
+}
+
+fn test_a_task_notification_overtaken_by_a_newer_change_is_dropped() {
+	mut server := new_tasks_server()
+	created := task_result(mut server, 'tools/call', call_tool_params('ask_two'))!
+	id := created['taskId']!.str()
+	wait_for_task(mut server, id, 'input_required')!
+	server.dispatch_message(task_line(9, 'subscriptions/listen', '"notifications":{"taskIds":["${id}"]}',
+		tasks_caps), stdio_session_id, .stdio)!
+	assert server.drain_session_notifications(stdio_session_id).len == 1
+	mut stream := listen_to_task_on_sse(mut server, 'overtaken', id)
+	// A notice built under the state lock, then overtaken by the cancel before
+	// it reaches the streams.
+	mut stale := TaskNotice{}
+	lock server.state {
+		mut record := server.state.tasks[id] or { panic('no task ${id}') }
+		record.status_message = 'stale'
+		stale = record.changed()
+		server.state.tasks[id] = record
+	}
+	task_result(mut server, 'tasks/cancel', task_id_params(id))!
+	server.notify_task(stale)
+	stdio := server.drain_session_notifications(stdio_session_id)
+	sse, _ := stream.take()
+	for messages in [stdio, sse] {
+		assert messages.len == 1
+		assert messages[0].contains('"status":"cancelled"')
+		assert !messages[0].contains('stale')
+	}
+	// The notice of the latest change goes out, as often as it is sent.
+	mut current := TaskNotice{}
+	rlock server.state {
+		record := server.state.tasks[id] or { panic('no task ${id}') }
+		current = TaskNotice{
+			task_id:  id
+			revision: record.revision
+			detailed: record.encode_detailed()
+		}
+	}
+	server.notify_task(current)
+	assert server.drain_session_notifications(stdio_session_id).len == 1
+	again, _ := stream.take()
+	assert again.len == 1
+	// A task that is gone gets no notification either.
+	lock server.state {
+		server.state.tasks.delete(id)
+	}
+	server.notify_task(current)
+	assert server.drain_session_notifications(stdio_session_id).len == 0
+	gone, _ := stream.take()
+	assert gone.len == 0
+}
+
+fn test_listen_sends_the_status_changes_of_the_tasks_it_names() {
+	mut server := new_tasks_server()
+	created := task_result(mut server, 'tools/call', call_tool_params('ask_two'))!
+	id := created['taskId']!.str()
+	wait_for_task(mut server, id, 'input_required')!
+
+	refused := task_call(mut server, 'subscriptions/listen', '"notifications":{"taskIds":["${id}"]}',
+		'{}')!
+	assert refused.error.code == missing_required_client_capability.code
+
+	listen := server.dispatch_message(task_line(9, 'subscriptions/listen', '"notifications":{"taskIds":["${id}","unknown"]}',
+		tasks_caps), stdio_session_id, .stdio)!
+	assert !listen.has_response
+	ack := server.drain_session_notifications(stdio_session_id)
+	assert ack.len == 1
+	assert ack[0].contains('"taskIds":["${id}"]')
+
+	task_result(mut server, 'tasks/update', '${task_id_params(id)},"inputResponses":{"first":{"action":"accept"},"second":{"action":"accept"}}')!
+	wait_for_task(mut server, id, 'completed')!
+	mut statuses := []string{}
+	for message in server.drain_session_notifications(stdio_session_id) {
+		notification := decode_notification(message)!
+		assert notification.method == 'notifications/tasks'
+		params := json.decode[json.Any](notification.params)!.as_map()
+		assert params['taskId']!.str() == id
+		assert json.encode(params['_meta']!).contains('"${meta_subscription_id_key}":9')
+		statuses << params['status']!.str()
+		if params['status']!.str() == 'completed' {
+			assert 'result' in params
+		}
+	}
+	assert statuses == ['working', 'completed']
 }

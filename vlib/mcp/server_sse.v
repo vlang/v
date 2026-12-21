@@ -253,9 +253,14 @@ fn (mut s Server) open_sse_listen(session_id string, subscription ListenSubscrip
 }
 
 // fan_out_sse_listeners pushes a notification to every HTTP listen stream that
-// asked for it, tagged with the id of its subscription.
-fn (mut s Server) fan_out_sse_listeners(method string, params_json string, uri string) {
+// asked for it, tagged with the id of its subscription. A non-zero
+// `task_revision` drops a stale `notifications/tasks`, as in
+// `fan_out_listen_notification`.
+fn (mut s Server) fan_out_sse_listeners(method string, params_json string, uri string, task_revision u64) {
 	lock s.state {
+		if task_revision != 0 && !is_current_task_notice(mut s.state, uri, task_revision) {
+			return
+		}
 		for _, mut stream in s.state.sse_streams {
 			if !stream.listening || !stream.subscription.honored.wants(method, uri) {
 				continue
