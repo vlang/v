@@ -443,7 +443,11 @@ fn (t &Transformer) array_comparison_literal_elem_type(id NodeId) ?u32 {
 	for candidate in [t.raw_checker_node_type(first_id), t.node_type(first_id), first.typ] {
 		clean_type := t.membership_container_type(t.normalize_type_alias(candidate))
 		clean_shape := source_type_shape(clean_type)
-		if clean_shape.has(.array_type) { return clean_type }
+		// A nested map comparison can leave the row typed as []unknown.
+		// In that case recover its element type from the literal below.
+		if clean_shape.has(.array_type) && is_known_type(raw_base(clean_type)) {
+			return clean_type
+		}
 	}
 	if first.kind == .array_literal && first.children_count > 0 {
 		inner_id := t.array_literal_elem_type(first)

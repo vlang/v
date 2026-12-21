@@ -72,3 +72,9 @@ fn test_array_lambda_sizeof_and_inner_array_index() {
 	assert [i8(2), 3].map(|x| int(sizeof(x))) == [1, 1]
 	assert [10, 20].map(|index| []int{len: 3, init: index}) == [[0, 1, 2], [0, 1, 2]]
 }
+
+fn test_nested_array_map_equality() {
+	data := [1, 2, 3]
+	assert data.map(|x| [3, 4].map(|y| x + y)) == [[4, 5], [5, 6], [6, 7]]
+	assert data.map(|x| [3, 4].map(|y| x + y)) != [[4, 5], [5, 6], [6, 8]]
+}
