@@ -32,8 +32,10 @@ carries no 2026-only fields, and vice versa.
 | `resources/subscribe` / `unsubscribe` / `resources/updated`      | ✅ 2025-11-25      |
 | Prompts                                                          | ✅                 |
 | `completion/complete`                                            | ✅                 |
-| `logging/setLevel` + `notifications/message`                     | ✅ 2025-11-25      |
+| `notifications/message` per request (`ctx.log`)                  | ✅                 |
+| `logging/setLevel`                                               | ✅ 2025-11-25      |
 | `notifications/progress` + cooperative cancellation              | ✅                 |
+| Client request timeouts (`RequestTimeoutError`)                  | ✅                 |
 | `*/list_changed` notifications (auto on `add_*`)                 | ✅                 |
 | Server-initiated `roots/list`, `sampling/createMessage`, `elicitation/create` | ✅ 2025-11-25 |
 | `Icon`, `BaseMetadata` (title), `Annotations`                    | ✅                 |
@@ -47,8 +49,10 @@ carries no 2026-only fields, and vice versa.
 | `resultType` on every result                                     | ✅ 2026-07-28      |
 | CacheableResult `ttlMs` / `cacheScope`                           | ✅ 2026-07-28      |
 | `Mcp-Method` / `Mcp-Name` request headers                        | ✅ 2026-07-28      |
+| Streamed SSE responses, open `subscriptions/listen` over HTTP    | ✅ 2026-07-28      |
 | Tasks utility (`tasks/*`)                                       | ⏳ deferred (experimental) |
 | OAuth Authorization                                              | ⏳ deferred (`SHOULD`)     |
+| `x-mcp-header` tool parameters mirrored as `Mcp-Param-*` headers | ⏳ not implemented |
 
 A comprehensive demo server lives at
 [`examples/mcp/server.v`](../../examples/mcp/server.v).
@@ -202,12 +206,12 @@ completes. On stdio the cancellation is applied as soon as it is read, even
 while the handler runs; after it, nothing more is written for that request, not
 even its response.
 
-`ctx.log(level, logger, data_json)` logs for the request being served. A
-2026-07-28 request gets the log only when its `_meta` set
-`io.modelcontextprotocol/logLevel` and `level` reaches it; a 2025-11-25 session
-filters it by its `logging/setLevel`. `server.notify_log` is a 2025-11-25
-broadcast to every session and never reaches a 2026-07-28 request, whose logs
-are request-scoped.
+`ctx.log(level, logger, data_json)` logs for the request being served, when
+`ServerConfig.enable_logging` is set. A 2026-07-28 request gets the log only
+when its `_meta` set `io.modelcontextprotocol/logLevel` and `level` reaches it;
+a 2025-11-25 session gets every level until `logging/setLevel` raises it.
+`server.notify_log` is a 2025-11-25 broadcast to every session and never
+reaches a 2026-07-28 request, whose logs are request-scoped.
 
 ## Server-initiated requests
 
@@ -476,10 +480,12 @@ If the server rejects the revision with -32022, the client reads
 `ClientConfig.supported_versions` it lists and retries once with a new request
 id; a 2025-11-25 fallback runs the handshake first, on HTTP with the session id
 and `MCP-Protocol-Version` header that revision needs. With no revision in
-common, the call fails. `initialize` probes with `server/discover`: any other
-error than the modern `-32020` to `-32099` range, no answer within the timeout,
-or an HTTP error status other than 401 and 403 marks a legacy server, and the
-client falls back to the handshake with the first legacy revision it supports.
+common, the call fails. On such a client, `initialize` probes with
+`server/discover`: any other error than the modern `-32020` to `-32099` range,
+no answer within the timeout, or an HTTP error status other than 401 and 403
+marks a legacy server, and the client falls back to the handshake with the
+first legacy revision it supports. Without one in `supported_versions`, the call
+returns the error of the probe.
 An HTTP error whose JSON-RPC error has a null or made-up id, as the 2025 SDK
 servers send before initialize, counts as the error of the request it answers.
 
@@ -516,8 +522,8 @@ connection of its own that does not follow redirects, so later notifications
 reach `take_notifications` while the caller goes on. `client.close()` closes
 that connection within 250 ms, even when the server sends no keep-alive.
 Notifications read while awaiting later responses remain available
-through `take_notifications`. Every HTTP request,
-listen included, sends `Accept: application/json, text/event-stream`.
+through `take_notifications`. Every HTTP request, listen included, sends
+`Accept: application/json, text/event-stream`.
 
 ```v oksyntax
 import mcp
@@ -648,13 +654,14 @@ but `mount` returns an error.
 `MCP-Session-Id`. A `subscriptions/listen`, or a request whose `_meta` carries a
 `progressToken` or a `logLevel`, is answered with SSE whenever `Accept` allows
 it, as is any request whose `Accept` prefers SSE. Over HTTP/1.1, through
-`serve_http` or `http_handler`, these responses are streamed: each notification goes out as the handler sends it, ahead of the
-response. A request that ends within a second without sending any is answered
-at once, with the HTTP status its error calls for. Otherwise the stream starts,
-and the server writes an SSE comment after each second of silence: closing the
-stream cancels the request (`ctx.is_cancelled()` turns true) at the next write
-that fails, within about two seconds. A request answered with JSON cannot see
-its client go away. SSE responses carry `X-Accel-Buffering: no`.
+`serve_http` or `http_handler`, these responses are streamed: each notification
+goes out as the handler sends it, ahead of the response. A request that ends
+within a second without sending any is answered at once, with the HTTP status
+its error calls for. Otherwise the stream starts, and the server writes an SSE
+comment after each second of silence: closing the stream cancels the request
+(`ctx.is_cancelled()` turns true) at the next write that fails, within about
+two seconds. A request answered with JSON cannot see its client go away. SSE
+responses carry `X-Accel-Buffering: no`.
 
 ## Tests
 
@@ -662,10 +669,26 @@ its client go away. SSE responses carry `X-Accel-Buffering: no`.
 v test vlib/mcp
 ```
 
-`spec_compliance_test.v` cross-checks wire
-shapes against the [official 2025-11-25 schema][schema-2025] and
-[2026-07-28 schema][schema-2026]. Add a case there whenever a payload field
-changes.
+`spec_compliance_test.v` cross-checks wire shapes against the
+[official 2025-11-25 schema][schema-2025] and [2026-07-28 schema][schema-2026].
+Add a case there whenever a payload field changes.
+
+[`examples/mcp/conformance_server.v`](../../examples/mcp/conformance_server.v)
+serves the fixtures of the [official conformance suite][conformance], which
+then runs against it:
+
+```sh
+v run examples/mcp/conformance_server.v 127.0.0.1:3000
+npx @modelcontextprotocol/conformance server --url http://127.0.0.1:3000/mcp
+```
+
+It passes the whole active 2026-07-28 suite. With `--suite all`, the tasks
+extension and `x-mcp-header` checks fail, as neither is implemented. With
+`--spec-version 2025-11-25`, only `tools-call-with-logging` fails: a 2025-11-25
+POST answer is not streamed, so the logs of the tool are queued for the GET
+stream, which the client reads after the check has stopped waiting for them.
+
+[conformance]: https://github.com/modelcontextprotocol/conformance
 
 [schema-2025]: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/schema/2025-11-25/schema.json
 [schema-2026]: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/schema/2026-07-28/schema.json
