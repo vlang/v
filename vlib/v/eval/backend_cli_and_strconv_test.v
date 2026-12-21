@@ -1,5 +1,6 @@
 module eval
 
+import arrays.parallel
 import encoding.binary
 import os
 
@@ -177,15 +178,8 @@ fn main() {
 		} else {
 			''
 		}
-		output := os.join_path(root,
-			'v_${backend}_power' + extension)
-		defer { os.rm(output) or {} }
-		backend_args := ['-b', backend, '-o', output]
 		unsupported_src := os.join_path(root, 'v_${backend}_unsupported_power.v')
 		os.write_file(unsupported_src, 'fn main() {\n\tprintln(2 ** 3)\n}\n')!
-		unsupported := os.exec([compiler, ...backend_args, unsupported_src])
-		assert unsupported.exit_code != 0
-		assert unsupported.output.contains('operator `**` is not supported by the V3 ${backend} backend'), unsupported.output
 		inactive_src := os.join_path(root, 'v_${backend}_inactive_generic_power.v')
 		inactive_code := 'fn only_for_int[T](value int) int {
 	$if T is int {
@@ -200,26 +194,14 @@ fn main() {
 }
 '
 		os.write_file(inactive_src, inactive_code) or { panic(err) }
-		mut inactive_args := ['-b', backend]
-		object_path := inactive_src + '.o'
-		if backend == 'arm64' {
-			// Linux ARM64 supports relocatable objects, independently of the host.
-			inactive_args << ['-os', 'linux', '-arch', 'arm64', '-o', object_path]
-		} else {
-			inactive_args << ['-o', output]
-		}
-		inactive_args << inactive_src
-		inactive := os.exec([compiler, ...inactive_args])
-		assert inactive.exit_code == 0, inactive.output
-		assert !inactive.output.contains('operator `**` is not supported by the V3 ${backend} backend'), inactive.output
-		if backend == 'arm64' {
-			assert_linux_arm64_object(object_path)
-		}
 		active_src := os.join_path(root, 'v_${backend}_active_generic_power.v')
 		os.write_file(active_src, inactive_code.replace('[string]', '[int]')) or { panic(err) }
-		active := os.exec([compiler, ...backend_args, '${active_src}'])
-		assert active.exit_code != 0, active.output
-		assert active.output.contains('operator `**` is not supported by the V3 ${backend} backend'), active.output
+		// Give each concurrent build a separate output even if it unexpectedly succeeds.
+		mut commands := [][]string{}
+		for source in [unsupported_src, active_src] {
+			commands << [compiler, '-b', backend, '-o', source.all_before_last('.') + extension,
+				source]
+		}
 		for name, declarations in {
 			'direct': '__global v_power_global int = 2 ** 3'
 			'const':  'const v_power_const = 2 ** 3\n\n__global v_power_global int = v_power_const'
@@ -233,27 +215,41 @@ fn main() {
 			os.write_file(global_src, '${declarations}\n\nfn main() {\n\t${global_use}\n}\n') or {
 				panic(err)
 			}
-			global_result := os.exec([compiler, '-enable-globals', ...backend_args, '${global_src}'])
-			assert global_result.exit_code != 0, global_result.output
-			assert global_result.output.contains('operator `**` is not supported by the V3 ${backend} backend'), global_result.output
+			commands << [compiler, '-enable-globals', '-b', backend, '-o',
+				global_src.all_before_last('.') + extension, global_src]
 		}
 		shadowed_src := os.join_path(root, 'v_${backend}_shadowed_const_power.v')
 		os.write_file(shadowed_src,
 			'const v_unreachable_power_const_27908 = 2 ** 3\n\nfn main() {\n\tv_unreachable_power_const_27908 := 1\n\tprintln(v_unreachable_power_const_27908)\n}\n') or {
 			panic(err)
 		}
-		mut shadowed_args := ['-b', backend]
-		if backend == 'arm64' {
-			shadowed_args << ['-os', 'linux', '-arch', 'arm64', '-o', shadowed_src + '.o']
-		} else {
-			shadowed_args << ['-o', output]
+		rejected_count := commands.len
+		accepted := [inactive_src, shadowed_src]
+		for source in accepted {
+			if backend == 'arm64' {
+				// Linux ARM64 supports relocatable objects, independently of the host.
+				commands << [compiler, '-b', backend, '-os', 'linux', '-arch', 'arm64', '-o',
+					source + '.o', source]
+			} else {
+				commands << [compiler, '-b', backend, '-o', source.all_before_last('.') + extension,
+					source]
+			}
 		}
-		shadowed_args << shadowed_src
-		shadowed := os.exec([compiler, ...shadowed_args])
-		assert shadowed.exit_code == 0, shadowed.output
-		assert !shadowed.output.contains('operator `**` is not supported by the V3 ${backend} backend'), shadowed.output
-		if backend == 'arm64' {
-			assert_linux_arm64_object(shadowed_src + '.o')
+		diagnostic := 'operator `**` is not supported by the V3 ${backend} backend'
+		results := parallel.amap(commands, os.exec, workers: 3)
+		for i in 0 .. rejected_count {
+			source := commands[i].last()
+			failed := results[i]
+			assert failed.exit_code != 0, '${source}: ${failed.output}'
+			assert failed.output.contains(diagnostic), '${source}: ${failed.output}'
+		}
+		for i, source in accepted {
+			built := results[rejected_count + i]
+			assert built.exit_code == 0, '${source}: ${built.output}'
+			assert !built.output.contains(diagnostic), '${source}: ${built.output}'
+			if backend == 'arm64' {
+				assert_linux_arm64_object(source + '.o')
+			}
 		}
 	}
 }
