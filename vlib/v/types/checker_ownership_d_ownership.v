@@ -260,6 +260,7 @@ mut:
 	temporary_summaries              map[int]OwnershipTemporarySummary
 	temporary_generic_results        map[u64]bool
 	temporaries_ready                bool
+	drop_frees_own_fields            map[u32]bool
 	owned_vars                       map[string]flat.NodeId
 	owned_var_types                  flat.TypeTextBindings
 	moved_vars                       map[string]MovedVar
@@ -2873,6 +2874,11 @@ fn (tc &TypeChecker) ownership_autofree_drop_frees_own_fields(typ Struct) bool {
 	mut reach_seen := map[u32]bool{}
 	if tc.ownership_type_reaches_reference(typ, mut reach_seen) {
 		return false
+	}
+	if tc.ownership.temporaries_ready {
+		if frees := tc.ownership.drop_frees_own_fields[typ.source_type_id()] {
+			return frees
+		}
 	}
 	mut drop_seen := map[u32]bool{}
 	return tc.ownership_explicit_drop_frees_own_fields(typ, mut drop_seen)

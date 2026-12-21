@@ -74,6 +74,16 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		independent, _ := tc.ownership_return_storage(flat.NodeId(decl.idx), typ, []flat.NodeId{})
 		tc.ownership.temporary_generic_results[key] = independent
 	}
+	// The checker decided from the source body of each free() whether a struct is cloned
+	// structurally. Lowering rewrites those bodies, so later queries must get the same
+	// answer, or a loop binding that the checker owns would not be cloned.
+	tc.ownership.drop_frees_own_fields = map[u32]bool{}
+	for type_id, _ in tc.ownership.drop_structs {
+		typ := unalias_type(tc.parse_type(type_id))
+		if typ is Struct {
+			tc.ownership.drop_frees_own_fields[type_id] = tc.ownership_autofree_drop_frees_own_fields(typ)
+		}
+	}
 	tc.ownership.temporaries_ready = true
 }
 
