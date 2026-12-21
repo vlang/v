@@ -5,12 +5,15 @@ module http
 // transparent retry on stale pooled connections, idle eviction, and the
 // `disable_connection_reuse` opt-out. Each test runs its own loopback server
 // with an accept counter: the accept count is the proof of (non-)reuse.
+import bytes
 import io
 import compress.gzip
 import net
 import net.mbedtls
 import sync
 import time
+
+const header_terminator = '\r\n\r\n'.bytes()
 
 const tls_test_cert_path = @VEXEROOT +
 	'/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/server.crt'
@@ -102,7 +105,7 @@ fn ka_read_request_head(mut conn net.TcpConn) !string {
 			return error('closed')
 		}
 		sofar << buf[..n]
-		if sofar.bytestr().contains('\r\n\r\n') {
+		if bytes.contains(sofar, header_terminator) {
 			return sofar.bytestr()
 		}
 	}
@@ -144,7 +147,7 @@ fn ka_srv_serve_conn(mut s KaSrv, mut conn net.TcpConn) {
 			resp += 'Connection: keep-alive\r\nConnection: close\r\n'
 		}
 		resp += '\r\n' + response_body
-		conn.write(resp.bytes()) or { return }
+		conn.write_string(resp) or { return }
 		if s.connection_close || s.close_after_each {
 			return
 		}
@@ -226,7 +229,7 @@ fn test_h1_plain_reuse() {
 
 fn test_h1_decompression_limit_error_is_not_retried() {
 	mut srv := &KaSrv{
-		body:             gzip.compress('x'.repeat(128).bytes())!.bytestr()
+		body:             gzip.compress([]u8{len: 128, init: `x`})!.bytestr()
 		content_encoding: 'gzip'
 		connection_close: true
 	}
@@ -251,7 +254,7 @@ fn test_h1_decompression_limit_error_is_not_retried() {
 
 fn test_h1_pooled_decompression_limit_error_is_not_retried() {
 	mut srv := &KaSrv{
-		compressed_body: gzip.compress('x'.repeat(128).bytes())!.bytestr()
+		compressed_body: gzip.compress([]u8{len: 128, init: `x`})!.bytestr()
 	}
 	port, mut listener, th := start_ka_srv(mut srv) or {
 		assert false, 'server: ${err}'
@@ -500,7 +503,11 @@ fn test_h1_idle_eviction() {
 		return
 	}
 	mut t := new_transport()
-	t.idle_timeout = 50 * time.millisecond
+	t.idle_timeout = time.minute
+	defer {
+		t.close_idle()
+		stop_ka_srv(mut listener, th)
+	}
 	req := prepare(url: 'http://127.0.0.1:${port}/') or {
 		assert false, 'prepare: ${err}'
 		return
@@ -510,7 +517,14 @@ fn test_h1_idle_eviction() {
 		return
 	}
 	assert r1.status_code == 200
-	time.sleep(150 * time.millisecond)
+	key := transport_pool_key(req, 'http', '127.0.0.1', port)
+	t.mu.lock()
+	mut idle := t.h1_idle[key] or { []&H1PooledConn{} }
+	if idle.len == 1 {
+		idle[0].idle_since = time.now().add(-2 * t.idle_timeout)
+	}
+	t.mu.unlock()
+	assert idle.len == 1, 'the first request should leave one idle connection'
 	// The pooled connection has sat idle past the timeout: it must be evicted
 	// and a fresh one dialled.
 	r2 := t.round_trip(req, .get, 'http', '127.0.0.1', port, '/', '', req.header) or {
@@ -519,10 +533,6 @@ fn test_h1_idle_eviction() {
 	}
 	assert r2.status_code == 200
 	assert srv.accept_count() == 2
-	// This test pools in its own private Transport, so flush that one before
-	// the joint teardown.
-	t.close_idle()
-	stop_ka_srv(mut listener, th)
 }
 
 // --- TLS (h1 over mbedtls) reuse ---
@@ -556,7 +566,7 @@ fn tls_ka_srv_serve_conn(mut conn mbedtls.SSLConn) {
 	for {
 		mut buf := []u8{len: 4096}
 		mut sofar := []u8{}
-		for !sofar.bytestr().contains('\r\n\r\n') {
+		for !bytes.contains(sofar, header_terminator) {
 			n := conn.read(mut buf) or { return }
 			if n <= 0 {
 				return

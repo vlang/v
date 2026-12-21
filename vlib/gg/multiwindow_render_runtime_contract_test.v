@@ -9,9 +9,16 @@ import gg.testdata.multiwindow_probe_watchdog
 const render_runtime_opt_in_error = 'gg.multiwindow: compile with `-d gg_multiwindow` to enable gg.App'
 const render_runtime_probe_timeout = 30 * time.second
 
+// All facade checks read the same source tree. Filter its sorted paths once per mode.
+const render_runtime_production_paths = render_runtime_v_source_paths(@DIR, 'multiwindow')
+const render_runtime_enabled_paths = render_runtime_facade_source_paths(true)
+const render_runtime_disabled_paths = render_runtime_facade_source_paths(false)
+const render_runtime_enabled_manifest = render_runtime_public_manifest(render_runtime_facade_source(render_runtime_enabled_paths))
+const render_runtime_enabled_manifest_text = render_runtime_enabled_manifest.join('\n')
+
 fn test_multiwindow_render_runtime_enabled_disabled_public_manifests_match() {
-	enabled := render_runtime_public_manifest(render_runtime_facade_source(true))
-	disabled := render_runtime_public_manifest(render_runtime_facade_source(false))
+	enabled := render_runtime_enabled_manifest
+	disabled := render_runtime_public_manifest(render_runtime_facade_source(render_runtime_disabled_paths))
 
 	assert render_runtime_duplicate_declarations(enabled).len == 0, 'enabled facade contains duplicate declarations: ${render_runtime_duplicate_declarations(enabled)}'
 
@@ -21,8 +28,8 @@ fn test_multiwindow_render_runtime_enabled_disabled_public_manifests_match() {
 }
 
 fn test_multiwindow_render_runtime_manifest_discovers_every_public_source() {
-	enabled_paths := render_runtime_facade_source_paths(true)
-	disabled_paths := render_runtime_facade_source_paths(false)
+	enabled_paths := render_runtime_enabled_paths
+	disabled_paths := render_runtime_disabled_paths
 	for required_shared in ['multiwindow_render_api.c.v', 'multiwindow_render_errors.v',
 		'multiwindow_render_sgl.c.v', 'multiwindow_render_types.v'] {
 		path := os.join_path(@DIR, required_shared)
@@ -43,7 +50,7 @@ fn test_multiwindow_render_runtime_manifest_discovers_every_public_source() {
 		assert path in disabled_paths, 'disabled manifest omitted flag source `${required_disabled}`'
 		assert path !in enabled_paths
 	}
-	for path in render_runtime_production_source_paths() {
+	for path in render_runtime_production_paths {
 		name := os.file_name(path)
 		if name.contains('_notd_gg_multiwindow.v') {
 			assert path in disabled_paths
@@ -62,7 +69,7 @@ fn test_multiwindow_render_runtime_complete_consumer_names_every_public_declarat
 	fixture := os.read_file(os.join_path(@DIR, 'testdata', 'multiwindow_render_runtime_consumer.v')) or {
 		panic(err)
 	}
-	for raw_declaration in render_runtime_public_manifest(render_runtime_facade_source(true)) {
+	for raw_declaration in render_runtime_enabled_manifest {
 		declaration := render_runtime_without_attributes(raw_declaration)
 		if declaration.starts_with('pub enum ') || declaration.starts_with('pub struct ')
 			|| declaration.starts_with('pub type ') {
@@ -79,7 +86,7 @@ fn test_multiwindow_render_runtime_complete_consumer_names_every_public_declarat
 }
 
 fn test_multiwindow_render_runtime_frozen_declarations_are_present() {
-	manifest := render_runtime_public_manifest(render_runtime_facade_source(true)).join('\n')
+	manifest := render_runtime_enabled_manifest_text
 	required := [
 		'pub enum WindowRedrawMode',
 		'pub enum WindowCleanupReason',
@@ -177,7 +184,7 @@ fn test_multiwindow_render_runtime_frozen_declarations_are_present() {
 }
 
 fn test_multiwindow_render_runtime_frozen_sgl_surface_is_exact() {
-	manifest := render_runtime_public_manifest(render_runtime_facade_source(true))
+	manifest := render_runtime_enabled_manifest
 	mut actual := []string{}
 	for declaration in manifest {
 		if declaration.contains('pub fn (mut context WindowSglContext) ') {
@@ -191,7 +198,7 @@ fn test_multiwindow_render_runtime_frozen_sgl_surface_is_exact() {
 }
 
 fn test_multiwindow_render_runtime_public_manifests_exclude_raw_render_authority() {
-	gg_manifest := render_runtime_public_manifest(render_runtime_facade_source(true)).join('\n')
+	gg_manifest := render_runtime_enabled_manifest_text
 	x_manifest := render_runtime_public_manifest(render_runtime_x_source()).join('\n')
 	for forbidden in ['window_context(', 'gfx.Environment', 'gfx.Swapchain', 'RenderFrame',
 		'sgl.Context', 'begin_render(', 'end_render(', 'abort_render(', 'gfx.commit(', 'present('] {
@@ -213,16 +220,6 @@ fn test_multiwindow_render_runtime_consumer_compiles_enabled_and_disabled() {
 		cmd := '${os.quoted_path(@VEXE)}${flags} -path "${vlib_dir}|@vlib|@vmodules" -o ${os.quoted_path(output)} ${os.quoted_path(fixture)}'
 		result := render_runtime_execute_child(cmd, enabled)
 		assert result.exit_code == 0, 'package-1 ${mode} consumer compile failed\ncommand: ${cmd}\noutput:\n${result.output}'
-	}
-}
-
-fn test_multiwindow_render_runtime_disposable_consumer_probes_compile() {
-	for probe in render_runtime_disposable_probe_paths() {
-		output := render_runtime_temp_binary('gg_${os.file_name(probe).all_before_last('.')}')
-		defer {
-			os.rm(output) or {}
-		}
-		render_runtime_compile_program(probe, output, true)
 	}
 }
 
@@ -344,23 +341,26 @@ fn assert_watchdog_descendant_cleanup(executable string, mode string, timeout ti
 	assert multiwindow_probe_watchdog.wait_until_process_gone(descendant_pid, 2 * time.second), 'watchdog descendant ${descendant_pid} remains alive'
 }
 
-fn test_multiwindow_render_runtime_disposable_consumer_probes_run_when_requested() {
-	if os.getenv('VGG_MULTIWINDOW_RUNTIME_PROBES') != '1' {
-		eprintln('multi-window runtime probes are not closure proof unless CI forces VGG_MULTIWINDOW_RUNTIME_PROBES=1; this invocation did not run them')
-		return
-	}
+fn test_multiwindow_render_runtime_disposable_consumer_probes() {
+	run_probes := os.getenv('VGG_MULTIWINDOW_RUNTIME_PROBES') == '1'
 	backend := os.getenv('VGG_MULTIWINDOW_RUNTIME_BACKEND')
-	assert backend in ['x11', 'wayland', 'appkit', 'win32'], 'VGG_MULTIWINDOW_RUNTIME_BACKEND must select x11, wayland, appkit, or win32'
+	if run_probes {
+		assert backend in ['x11', 'wayland', 'appkit', 'win32'], 'VGG_MULTIWINDOW_RUNTIME_BACKEND must select x11, wayland, appkit, or win32'
+	} else {
+		eprintln('multi-window runtime probes are not closure proof unless CI forces VGG_MULTIWINDOW_RUNTIME_PROBES=1; this invocation did not run them')
+	}
 
 	for probe in render_runtime_disposable_probe_paths() {
-		output := render_runtime_temp_binary('gg_run_${os.file_name(probe).all_before_last('.')}')
-		gate_path :=
-			render_runtime_temp_binary('gg_run_${os.file_name(probe).all_before_last('.')}_gate')
-		defer {
-			os.rm(output) or {}
-			os.rm(gate_path) or {}
-		}
+		label := os.file_name(probe).all_before_last('.')
+		output := render_runtime_temp_binary('gg_${label}')
+		defer { os.rm(output) or {} }
 		render_runtime_compile_program(probe, output, true)
+		if !run_probes {
+			continue
+		}
+
+		gate_path := render_runtime_temp_binary('gg_${label}_gate')
+		defer { os.rm(gate_path) or {} }
 		result := multiwindow_probe_watchdog.run(
 			executable:  output
 			timeout:     render_runtime_probe_timeout
@@ -438,11 +438,10 @@ fn test_multiwindow_render_runtime_no_flag_generated_c_is_isolated() {
 			cmd := '${os.quoted_path(@VEXE)}${render_runtime_child_flags(false)} -cc clang -os ${target} -b c -path "${vlib_dir}|@vlib|@vmodules" -o ${os.quoted_path(c_path)} ${os.quoted_path(fixture)}'
 			result := render_runtime_execute_child(cmd, false)
 			assert result.exit_code == 0, 'no-flag ${target} ${label} consumer C generation failed\ncommand: ${cmd}\noutput:\n${result.output}'
-			generated := render_runtime_generated_c_without_paths(os.read_file(c_path) or {
-				panic(err)
-			})
+			// Removing line directives and masking paths cannot introduce a forbidden marker.
+			generated := os.read_file(c_path) or { panic(err) }
 			for marker in render_runtime_forbidden_no_flag_markers() {
-				assert !generated.contains(marker), 'no-flag ${target} ${label} consumer leaked `${marker}` into generated C'
+				assert !generated.contains(marker) || !render_runtime_generated_c_without_paths(generated).contains(marker), 'no-flag ${target} ${label} consumer leaked `${marker}` into generated C'
 			}
 		}
 	}
@@ -653,8 +652,7 @@ fn render_runtime_duplicate_declarations(declarations []string) []string {
 	return duplicates
 }
 
-fn render_runtime_facade_source(enabled bool) string {
-	paths := render_runtime_facade_source_paths(enabled)
+fn render_runtime_facade_source(paths []string) string {
 	mut sources := []string{cap: paths.len}
 	for path in paths {
 		sources << render_runtime_read_source(path)
@@ -680,7 +678,7 @@ fn render_runtime_read_source(path string) string {
 
 fn render_runtime_facade_source_paths(enabled bool) []string {
 	mut paths := []string{}
-	for path in render_runtime_production_source_paths() {
+	for path in render_runtime_production_paths {
 		name := os.file_name(path)
 		if name.contains('_notd_gg_multiwindow.v') {
 			if !enabled {
@@ -694,12 +692,7 @@ fn render_runtime_facade_source_paths(enabled bool) []string {
 			paths << path
 		}
 	}
-	paths.sort()
 	return paths
-}
-
-fn render_runtime_production_source_paths() []string {
-	return render_runtime_v_source_paths(@DIR, 'multiwindow')
 }
 
 fn render_runtime_v_source_paths(dir string, name_prefix string) []string {

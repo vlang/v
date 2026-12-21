@@ -1,0 +1,13 @@
+vlib/v/checker/tests/wire_required_err.vv:9:2: error: wire field `BadRequired.inner` cannot be required: wire decoding zero-initializes the struct
+    7 | @[wire: 'little_endian']
+    8 | struct BadRequired {
+    9 |     inner Inner @[required]
+      |     ~~~~~~~~~~~~~~~~~~~~~~~
+   10 | }
+   11 | 
+vlib/v/checker/tests/wire_required_err.vv:13:10: error: field `BadRequired.inner` must be initialized
+   11 | 
+   12 | fn main() {
+   13 |     println(BadRequired{})
+      |             ~~~~~~~~~~~~~
+   14 | }

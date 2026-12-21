@@ -96,14 +96,14 @@ fn test_gqueue() {
 	q.push_back(g3)
 	assert q.size == 3
 
-	gp := q.pop()
+	gp := unsafe { q.pop() }
 	assert gp.id == 1
 	assert q.size == 2
 
-	gp2 := q.pop()
+	gp2 := unsafe { q.pop() }
 	assert gp2.id == 2
 
-	gp3 := q.pop()
+	gp3 := unsafe { q.pop() }
 	assert gp3.id == 3
 	assert q.empty()
 }
@@ -128,10 +128,10 @@ fn test_glist() {
 	assert l.count == 2
 
 	// GoroutineList is a stack (LIFO)
-	gp := l.pop()
+	gp := unsafe { l.pop() }
 	assert gp.id == 20
 
-	gp2 := l.pop()
+	gp2 := unsafe { l.pop() }
 	assert gp2.id == 10
 	assert l.empty()
 }
@@ -160,10 +160,10 @@ fn test_waitq() {
 
 	q.enqueue(s2)
 
-	sg := q.dequeue()
+	sg := unsafe { q.dequeue() }
 	assert sg.g.id == 1
 
-	sg2 := q.dequeue()
+	sg2 := unsafe { q.dequeue() }
 	assert sg2.g.id == 2
 
 	assert q.empty()
@@ -178,14 +178,15 @@ fn test_scheduler_init() {
 
 	// Main never schedules goroutines itself. Workers can use every P, including
 	// P0 on a single-core machine, while main blocks waiting for a channel.
-	assert get_current_p() == unsafe { nil }
-	assert is_main_g(get_current_g())
+	assert unsafe { get_current_p() } == unsafe { nil }
+	assert is_main_g(unsafe { get_current_g() })
 }
 
 // Test goroutine ID allocation
 fn test_goid_allocation() {
-	id1 := assign_goid()
-	id2 := assign_goid()
+	mut pp := unsafe { get_current_p() }
+	id1 := assign_goid(mut pp)
+	id2 := assign_goid(mut pp)
 	// IDs should be unique and increasing
 	assert id2 > id1
 }
@@ -207,7 +208,7 @@ fn test_main_thread_blocking_recv() {
 	assert received
 	assert ok
 	assert got == 42
-	gp := get_current_g()
+	gp := unsafe { get_current_g() }
 	assert is_main_g(gp)
 	assert gp.status == .running
 }
@@ -234,7 +235,7 @@ fn test_main_thread_blocking_send() {
 	assert chan_send(r.c, voidptr(&val), true)
 	// The receiver copies the value before it wakes the main thread.
 	assert r.got == 42
-	gp := get_current_g()
+	gp := unsafe { get_current_g() }
 	assert is_main_g(gp)
 	assert gp.status == .running
 }
@@ -242,7 +243,7 @@ fn test_main_thread_blocking_send() {
 // Test that gosched on the main thread returns and keeps the main goroutine current.
 fn test_main_thread_gosched() {
 	gosched()
-	gp := get_current_g()
+	gp := unsafe { get_current_g() }
 	assert is_main_g(gp)
 	assert gp.status == .running
 }
@@ -287,15 +288,11 @@ fn test_goroutine_reuse_chain() {
 		time.sleep(10 * time.millisecond)
 	}
 	assert n == chain_length
-	// Every link is recorded in allgs; reused goroutines appear there more than once.
-	mut distinct := map[u64]bool{}
+	// The registry tracks allocations. Reused goroutines need no new entry.
 	allgs_mu.acquire()
-	assert allgs.len - first == chain_length
-	for i in first .. allgs.len {
-		distinct[u64(voidptr(allgs[i]))] = true
-	}
+	allocated := allgs.len - first
 	allgs_mu.release()
-	assert distinct.len < chain_length / 2
+	assert allocated < chain_length / 2
 }
 
 struct RendezvousStress {

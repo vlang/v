@@ -12,4 +12,7 @@ Current helpers:
 - `read_file(filesystem FS, name string) ![]u8`
 - `read_dir(filesystem FS, name string) ![]DirEntry`
 - `stat(filesystem FS, name string) !FileInfo`
+- `glob(filesystem FS, pattern string) ![]string`
+- `sub(filesystem FS, dir string) !FS`
+- `walk_dir(filesystem FS, root string, cb os.WalkDirFn) !`
 - `file_info_to_dir_entry(info FileInfo) DirEntry`

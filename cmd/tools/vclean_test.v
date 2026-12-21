@@ -1,8 +1,15 @@
 import os
 
-const vexe = os.quoted_path(@VEXE)
+const tfolder = os.join_path(os.vtmp_dir(), 'vclean_test_${os.getpid()}')
+const original_dir = os.getwd()
 
-const tfolder = os.join_path(os.vtmp_dir(), 'vclean_test')
+// Skip optimizing the clean tool while keeping the fixture builds at their defaults.
+const clean_cmd = [@VEXE, '-no-prod-options', 'clean']
+
+fn testsuite_end() {
+	os.chdir(original_dir)!
+	os.rmdir_all(tfolder)!
+}
 
 fn test_clean_refuses_whitespace_basename_and_preserves_unrelated_file() {
 	root := prepare_project('whitespace')!
@@ -15,14 +22,14 @@ fn test_clean_refuses_whitespace_basename_and_preserves_unrelated_file() {
 	assert os.is_file(exe), built.output
 	decoy := os.join_path(root, ' foo' + exe_postfix())
 	os.write_file(decoy, 'unrelated')!
-	res := os.exec([@VEXE, 'clean', source])
+	res := os.exec([...clean_cmd, source])
 	assert res.exit_code == 1, res.output
 	assert res.output.contains('cannot tell which executable'), res.output
 	assert os.read_file(decoy)! == 'unrelated'
 	assert os.is_file(exe)
 	trailing := os.join_path(root, 'foo .v')
 	os.write_file(trailing, 'module main\nfn main() {}\n')!
-	refused := os.exec([@VEXE, 'clean', '${trailing}'])
+	refused := os.exec([...clean_cmd, '${trailing}'])
 	assert refused.exit_code == 1, refused.output
 }
 
@@ -47,6 +54,12 @@ fn default_exe(root string) string {
 	return os.join_path_single(root, os.file_name(root) + exe_postfix())
 }
 
+fn copy_executable_fixture(root string) !string {
+	exe := default_exe(root)
+	os.cp(os.executable(), exe)!
+	return exe
+}
+
 // build compiles the project at `root` the way a user would, so that the naming
 // the tests assert against is the compiler's own and not a copy of it.
 fn build(root string) ! {
@@ -63,7 +76,7 @@ fn test_clean_removes_what_the_compiler_wrote() {
 	build(root)!
 	exe := default_exe(root)
 	assert os.is_file(exe), 'the compiler did not produce ${exe}'
-	res := os.exec([@VEXE, 'clean', '.'])
+	res := os.exec([...clean_cmd, '.'])
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('removed'), res.output
 	assert !os.exists(exe), '${exe} is still there'
@@ -74,23 +87,25 @@ fn test_clean_removes_what_the_compiler_wrote() {
 // executable is named after the file, not after the folder holding it.
 fn test_clean_accepts_a_single_source_file() {
 	root := prepare_project('singlefile')!
-	build(root)!
+	os.chdir(root)!
+	project_exe := copy_executable_fixture(root)!
 	// A second entry point beside the first, so a named file has its own output.
 	os.write_file(os.join_path(root, 'tool.v'), "module main\n\nfn main() {\n\tprintln('tool')\n}\n")!
 	res := os.exec([@VEXE, 'tool.v'])
 	assert res.exit_code == 0, res.output
 	exe := os.join_path_single(root, 'tool' + exe_postfix())
 	assert os.is_file(exe), 'the compiler did not produce ${exe}'
-	out := os.exec([@VEXE, 'clean', 'tool.v'])
+	out := os.exec([...clean_cmd, 'tool.v'])
 	assert out.exit_code == 0, out.output
 	assert !os.exists(exe), '${exe} is still there'
+	assert os.is_file(project_exe), 'cleaning a source file must preserve the project executable'
 }
 
 fn test_clean_dry_run_changes_nothing() {
 	root := prepare_project('dryrun')!
-	build(root)!
-	exe := default_exe(root)
-	res := os.exec([@VEXE, 'clean', '-n', '.'])
+	os.chdir(root)!
+	exe := copy_executable_fixture(root)!
+	res := os.exec([...clean_cmd, '-n', '.'])
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('rm ${exe}'), res.output
 	assert os.is_file(exe), '-n must not remove anything'
@@ -100,15 +115,17 @@ fn test_clean_dry_run_changes_nothing() {
 // most here: only the one predictable name is ever removed.
 fn test_clean_leaves_unrelated_files_alone() {
 	root := prepare_project('unrelated')!
-	build(root)!
+	os.chdir(root)!
+	exe := copy_executable_fixture(root)!
 	decoy := os.join_path_single(root, 'other' + exe_postfix())
 	os.write_file(decoy, 'not a build output')!
 	notes := os.join_path(root, 'notes.txt')
 	os.write_file(notes, 'notes')!
-	res := os.exec([@VEXE, 'clean', '.'])
+	res := os.exec([...clean_cmd, '.'])
 	assert res.exit_code == 0, res.output
-	assert os.is_file(decoy), 'a file that is not the build output must survive'
-	assert os.is_file(notes), 'an unrelated file must survive'
+	assert !os.exists(exe), '${exe} is still there'
+	assert os.read_file(decoy)! == 'not a build output'
+	assert os.read_file(notes)! == 'notes'
 }
 
 // test_clean_refuses_an_input_it_cannot_name makes sure an unclear path stops
@@ -117,7 +134,7 @@ fn test_clean_refuses_an_input_it_cannot_name() {
 	root := prepare_project('refused')!
 	os.write_file(os.join_path(root, 'notes.txt'), 'notes')!
 	os.chdir(root)!
-	res := os.exec([@VEXE, 'clean', 'notes.txt'])
+	res := os.exec([...clean_cmd, 'notes.txt'])
 	assert res.exit_code == 1
 	assert res.output.contains('cannot tell which executable'), res.output
 	assert os.is_file(os.join_path(root, 'notes.txt'))
@@ -126,13 +143,13 @@ fn test_clean_refuses_an_input_it_cannot_name() {
 fn test_clean_reports_nothing_to_clean_for_an_unbuilt_project() {
 	root := prepare_project('unbuilt')!
 	os.chdir(root)!
-	res := os.exec([@VEXE, 'clean', '.'])
+	res := os.exec([...clean_cmd, '.'])
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('nothing to clean for `.`'), res.output
 }
 
 fn test_clean_help_describes_the_flags() {
-	res := os.exec([@VEXE, 'clean', '--help'])
+	res := os.exec([...clean_cmd, '--help'])
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('Usage: v clean [options] [PATH...]'), res.output
 	assert res.output.contains('dry-run'), res.output
@@ -150,7 +167,7 @@ fn test_clean_symlink_source_preserves_the_alias_named_file() {
 	built := os.exec([@VEXE, 'alias.v'])
 	assert built.exit_code == 0, built.output
 	assert os.is_file('main'), 'the compiler must use the resolved source basename'
-	res := os.exec([@VEXE, 'clean', 'alias.v'])
+	res := os.exec([...clean_cmd, 'alias.v'])
 	assert res.exit_code == 0, res.output
 	assert !os.exists('main')
 	assert os.read_file('alias')! == 'unrelated file'
@@ -162,8 +179,7 @@ fn test_clean_reports_failed_removal_and_continues_other_inputs() {
 		return
 	}
 	root := prepare_project('permission_failure')!
-	build(root)!
-	exe := default_exe(root)
+	exe := copy_executable_fixture(root)!
 	os.chmod(root, 0o555)!
 	defer { os.chmod(root, 0o755) or {} }
 	// Root and some filesystem configurations ignore directory mode bits.
@@ -175,10 +191,10 @@ fn test_clean_reports_failed_removal_and_continues_other_inputs() {
 		return
 	}
 	other := prepare_project('permission_other')!
-	build(other)!
-	res := os.exec([@VEXE, 'clean', root, '${other}'])
+	other_exe := copy_executable_fixture(other)!
+	res := os.exec([...clean_cmd, root, '${other}'])
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('cannot remove'), res.output
 	assert os.is_file(exe)
-	assert !os.exists(default_exe(other))
+	assert !os.exists(other_exe)
 }

@@ -1,5 +1,7 @@
 module fastc
 
+import os
+
 // Each worker reuses a bounded parser arena. Only published output survives
 // a file: all parser maps, tokens, and intermediate renderings are disposable.
 const fastc_file_arena_keep_bytes = int(8) * 1024 * 1024
@@ -10,6 +12,21 @@ mut:
 }
 
 fn (mut scratch FastcFileScratch) generate(ctx &FastcFileGenContext, source FastcSourceFile) FastcFileGenOutput {
+	if ctx.file_cache != unsafe { nil } {
+		if cached := ctx.file_cache.load(ctx, &source) {
+			return cached
+		}
+		if os.getenv('FASTC_FILE_CACHE_DEBUG') != '' && ctx.file_cache.external_inputs(&source) == none {
+			eprintln('file cache rejects ${source.path}:${source.source_offset} ${source.source.len}')
+		}
+		output := scratch.generate_uncached(ctx, source)
+		ctx.file_cache.store(ctx, &source, &output)
+		return output
+	}
+	return scratch.generate_uncached(ctx, source)
+}
+
+fn (mut scratch FastcFileScratch) generate_uncached(ctx &FastcFileGenContext, source FastcSourceFile) FastcFileGenOutput {
 	$if prealloc {
 		if scratch.scope == unsafe { nil }
 			|| !unsafe { prealloc_scope_reenter(scratch.scope, fastc_file_arena_keep_bytes) } {
@@ -72,12 +89,15 @@ fn fastc_clone_file_gen_output(output &FastcFileGenOutput) FastcFileGenOutput {
 		refs:              output.refs.clone()
 		root_refs:         output.root_refs.clone()
 		has_main_entry:    output.has_main_entry
+		export_prototypes: fastc_clone_output_strings(output.export_prototypes)
 		fixed_array_types: output.fixed_array_types.clone_owned()
 		composite_types:   fastc_clone_output_bool_map(output.composite_types)
 		spawn_typedefs:    fastc_clone_output_string_map(output.spawn_typedefs)
 		spawn_helpers:     fastc_clone_output_string_map(output.spawn_helpers)
 		mono_definitions:  fastc_clone_output_string_map(output.mono_definitions)
 		c_flags:           fastc_clone_output_strings(output.c_flags)
+		preinclude_lines:  fastc_clone_output_strings(output.preinclude_lines)
+		generic_sources:   fastc_clone_output_strings(output.generic_sources)
 		failed:            output.failed
 		error_message:     output.error_message.clone()
 	}

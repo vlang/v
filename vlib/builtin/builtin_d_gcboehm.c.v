@@ -1,9 +1,21 @@
 module builtin
 
-$if musl ? {
-	// musl has no getcontext implementation. Use the collector's register-saving
-	// fallback when compiling the bundled source with musl-gcc.
+$if windows && !msvc {
+	// On Windows GCC/TCC, Boehm's WRAP_MARK_SOME path calls signal() while the
+	// world is stopped, which can deadlock with the C heap (#31518).
+	#flag -DNO_WRAP_MARK_SOME=1
+}
+
+$if musl ?|| (linux && no_system_libc ?) {
+	// Save registers through the collector's portable backend on these runtimes.
 	#flag -DNO_GETCONTEXT=1
+}
+
+$if gc_proportional_growth ? {
+	// Opt-in mitigation for #32272: grow the Boehm heap in proportion to its
+	// size when free space runs low, instead of one full collection per 8 MiB
+	// increment. Costs up to ~2x the live heap.
+	#flag -DV_GC_PROPORTIONAL_GROWTH=1
 }
 
 $if macos || linux {
@@ -128,7 +140,7 @@ $if dynamic_boehm ? {
 	$if macos || linux {
 		#flag -DGC_BUILTIN_ATOMIC=1
 		#flag -I @VEXEROOT/thirdparty/libgc/include
-		$if (prod && !tinyc && !debug) || !(amd64 || arm64 || i386 || arm32 || rv64) {
+		$if (linux && no_system_libc ?) || (prod && !tinyc && !debug) || !(amd64 || arm64 || i386 || arm32 || rv64) {
 			// TODO: replace the architecture check with a `!$exists("@VEXEROOT/thirdparty/tcc/lib/libgc.a")` comptime call
 			#flag -DALL_INTERIOR_POINTERS=1
 			#flag @VEXEROOT/thirdparty/libgc/gc.o
@@ -175,8 +187,10 @@ $if dynamic_boehm ? {
 			// Homebrew's bdw-gc; match that. See #25446.
 			#flag -DLARGE_CONFIG=1
 		}
-		#flag -ldl
-		#flag -lpthread
+		$if !no_system_libc ? {
+			#flag -ldl
+			#flag -lpthread
+		}
 	} $else $if freebsd {
 		// Tested on FreeBSD 13.0-RELEASE-p3, with clang, gcc and tcc
 		#flag -DGC_BUILTIN_ATOMIC=1
@@ -217,6 +231,12 @@ $if dynamic_boehm ? {
 	} $else $if windows {
 		#flag -DGC_NOT_DLL=1
 		#flag -DGC_WIN32_THREADS=1
+		// TinyCC's `-municode` only selects the `wmain` entry point and, unlike
+		// MinGW GCC, does not define `UNICODE`, so the collector built from
+		// source would call the ANSI Win32 API. Define it explicitly to keep
+		// `GetModuleFileName`, `CreateFile` and friends on their wide variants.
+		#flag -DUNICODE=1
+		#flag -D_UNICODE=1
 		// For the libgc built from source: report like on other platforms, on
 		// stderr, instead of in a modal message box and an `<exe>.gc.log` file.
 		#flag -DNO_MSGBOX_ON_ERROR=1
@@ -280,6 +300,8 @@ fn C.GC_REALLOC(ptr voidptr, n uint) voidptr
 fn C.GC_FREE(ptr voidptr)
 
 $if !windows {
+	// pthread_t is a C typedef; v.workers declares it the same way.
+	@[typedef]
 	struct C.pthread_t {}
 
 	@[markused]
@@ -359,6 +381,15 @@ pub fn gc_check_leaks() {
 fn C.GC_get_heap_usage_safe(pheap_size &uint, pfree_bytes &uint, punmapped_bytes &uint, pbytes_since_gc &uint,
 	ptotal_bytes &uint)
 fn C.GC_get_memory_use() uint
+
+// Heap statistics and growth, used by servers that tune the collector (viltrum).
+// Declared here, next to the linked collector, so that they get prototypes also
+// where the program uses system headers (always on Windows).
+fn C.GC_get_heap_size() uint
+fn C.GC_get_free_bytes() uint
+fn C.GC_get_unmapped_bytes() uint
+fn C.GC_get_gc_no() uint
+fn C.GC_expand_hp(n uint) int
 
 pub struct C.GC_stack_base {
 	mem_base voidptr
@@ -491,5 +522,16 @@ fn gc_restore_roots_after_debugger_init(use_manual_roots bool) {
 	$if linux {
 		C.v__gc_register_main_data_roots_linux()
 		C.GC_set_no_dls(0)
+	}
+}
+
+$if gc_proportional_growth ? {
+	fn C.v_gc_expansion_count() u64
+
+	// v_gc_expansion_count_report returns how many proportional heap
+	// expansions the Boehm helper has performed. Only present with
+	// `-d gc_proportional_growth`; used by the regression test.
+	fn v_gc_expansion_count_report() u64 {
+		return C.v_gc_expansion_count()
 	}
 }

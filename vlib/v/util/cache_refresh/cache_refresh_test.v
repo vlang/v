@@ -1,5 +1,6 @@
 module cache_refresh
 
+import arrays
 import os
 
 fn test_synthetic_refresh_preserves_source_driver_flags() ! {
@@ -9,7 +10,8 @@ fn test_synthetic_refresh_preserves_source_driver_flags() ! {
 	os.find_abs_path_of_executable('clang') or { return }
 	root := os.join_path(os.vtmp_dir(), 'vup_source_driver_flags_${os.getpid()}')
 	vroot := os.dir(@VEXE)
-	name := 'vup_sanitizer_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'testdata_vup_sanitizer_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
@@ -603,6 +605,60 @@ fn test_refresh_uses_recorded_directory_for_relative_compile_inputs() ! {
 	assert os.getwd() == root
 }
 
+struct ForcedHeaderBuild {
+	code   int
+	stdout string
+	stderr string
+}
+
+fn build_forced_header_program(args []string) ForcedHeaderBuild {
+	mut process := os.new_process(@VEXE)
+	process.set_args(args)
+	process.set_redirect_stdio()
+	process.run()
+	stdout := process.stdout_slurp()
+	stderr := process.stderr_slurp()
+	process.wait()
+	code := process.code
+	process.close()
+	return ForcedHeaderBuild{code, stdout, stderr}
+}
+
+enum ForcedHeaderStage {
+	initial
+	changed_project
+	changed_dependency
+}
+
+// Keep the cache shared across configurations, but isolate concurrent outputs.
+// Finish every batch before the caller changes sources or inspects the inventory.
+fn check_forced_header_builds(builds [][]string, root string, main_file string, stage ForcedHeaderStage) {
+	for batch in arrays.chunk(builds, 3) {
+		mut workers := []thread ForcedHeaderBuild{}
+		for i, flags in batch {
+			mut args := [...flags, '-o', os.join_path(root, 'program_${i}')]
+			if stage == .initial {
+				args << 'run'
+			}
+			args << main_file
+			workers << spawn build_forced_header_program(args)
+		}
+		for i, result in workers.wait() {
+			flags := batch[i]
+			prod := '-prod' in flags
+			assert result.code == 0, '${flags}: ${result.stdout}\n${result.stderr}'
+			if stage == .initial {
+				assert result.stdout.trim_space() == if prod { '42' } else { '40' }, '${flags}: ${result.stdout}\n${result.stderr}'
+				assert !result.stderr.contains('Caching module '), result.stderr
+			} else if stage == .changed_dependency {
+				run := os.exec([os.join_path(root, 'program_${i}')])
+				assert run.exit_code == 0, run.output
+				assert run.output.trim_space() == if prod { '45' } else { '43' }, run.output
+			}
+		}
+	}
+}
+
 fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 	$if windows {
 		return
@@ -688,6 +744,14 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 		supported_modes << if libc.output.contains('musl') { '-musl' } else { '-glibc' }
 	}
 	os.chdir(project)!
+	// Keep V in production mode for the forced-header inventory checks. Each
+	// configuration already uses -O0, so the ASan lane can also skip native LTO.
+	mut prod_flags := ['-prod', '-cflags', '-O0']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			prod_flags << '-no-prod-options'
+		}
+	}
 	mut builds := [][]string{}
 	for compiler in ['cc', 'clang', 'gcc', 'tcc'] {
 		if compiler == 'tcc' {
@@ -705,7 +769,9 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 				if compiler == 'tcc' && prod { continue }
 				mut flags := ['-cc', compiler, '-gc', 'none', '-path', 'modules/../modules|@vlib',
 					'-file-list', '../shared support.v,../implementers']
-				if prod { flags << '-prod' }
+				if prod {
+					flags << prod_flags
+				}
 				flags << mode
 				if compiler == 'cc' && !prod { flags << ['-ldflags', '-L../libs -lanswer'] }
 				if compiler == 'cc' {
@@ -713,21 +779,11 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 				}
 				flags << ['-cflags', '-I "../include path"']
 				if compiler == 'gcc' && prod { flags << '-silent' }
-				mut process := os.new_process(@VEXE)
-				process.set_args([...flags, '-o', os.join_path(root, 'program'), 'run', main_file])
-				process.set_redirect_stdio()
-				process.run()
-				stdout := process.stdout_slurp()
-				stderr := process.stderr_slurp()
-				process.wait()
-				assert process.code == 0, '${flags}: ${stdout}\n${stderr}'
-				process.close()
-				assert stdout.trim_space() == if prod { '42' } else { '40' }, '${flags}: ${stdout}\n${stderr}'
-				assert !stderr.contains('Caching module '), stderr
 				builds << flags
 			}
 		}
 	}
+	check_forced_header_builds(builds, root, main_file, .initial)
 	// Cover both direct selectors and vtest's transient VTEST_ONLY_FN transport.
 	test_file := os.join_path(project, 'selected_test.v')
 	os.write_file(test_file, source_flags + 'import ${import_root}.probe\n' +
@@ -756,7 +812,13 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 			for prod in [false, true] {
 				mut flags := ['-cc', 'cc', '-gc', 'none', '-path', 'modules/../modules|@vlib',
 					'-cflags', '-I../include']
-				if prod { flags << '-prod' }
+				if prod {
+					flags << prod_flags
+				}
+				// Keep the selector and -prod semantics without optimizing the vtest tool.
+				if through_vtest && '-no-prod-options' !in flags {
+					flags << '-no-prod-options'
+				}
 				command := if through_vtest {
 					[@VEXE, ...flags, 'test', '-run-only', selector, test_file]
 				} else {
@@ -800,9 +862,8 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 		mut flags := builds[index].clone()
 		flags[flags.index('-path') + 1] = '${new_search}|@vlib'
 		builds[index] = flags
-		result := os.exec([@VEXE, ...flags, '-o', os.join_path(root, 'program'), main_file])
-		assert result.exit_code == 0, result.output
 	}
+	check_forced_header_builds(builds, root, main_file, .changed_project)
 	requests := collect(vroot, @VEXE)!.filter(it.module.starts_with(import_root + '.'))
 	// Forced headers have no native ownership contract. Every configuration
 	// builds correctly, but none may publish a refreshable module inventory.
@@ -813,13 +874,7 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 		'#flag -DREFRESH_ADDED\n#flag -include "${new_module_header}"\n' +
 		'pub interface Reader { read() int }\n' +
 		'pub fn value() int { return 43 }\n')!
-	for flags in builds {
-		result := os.exec([@VEXE, ...flags, '-o', os.join_path(root, 'program'), main_file])
-		assert result.exit_code == 0, result.output
-		run := os.exec([os.join_path(root, 'program')])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == if '-prod' in flags { '45' } else { '43' }, run.output
-	}
+	check_forced_header_builds(builds, root, main_file, .changed_dependency)
 	for index, flags in test_builds {
 		if assert_modes[index] {
 			os.setenv('VTEST_SHOW_ASSERTS', '1', true)

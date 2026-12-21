@@ -32,14 +32,21 @@ pub:
 	tile_mode TileMode
 	// Interpolates premultiplied colors, like
 	// SkGradient::Interpolation::InPremul::kYes.
-	premul       bool
-	local_matrix Matrix = Matrix.identity()
+	premul         bool
+	local_matrix   Matrix = Matrix.identity()
+	radial_bias    f32
+	radial_focus   f32
+	radial_unit    ?Matrix
+	radial_tangent bool
+	radial_average bool
 }
 
 // Gradient.two_point_conical mirrors the shader that
 // SkShaders::TwoPointConicalGradient() makes for `g`'s colors: concentric
-// gradients that start at a point are radial gradients. Other two-point
-// conical gradients are not supported yet.
+// gradients that start at a point are radial gradients. Expanding concentric
+// gradients also support repeat and mirror tiling with a focal radius.
+// Off-center gradients can expand from a contained or internally tangent
+// focal circle. Tangent repeat with a point focus follows SVG's edge rule.
 pub fn Gradient.two_point_conical(start Point, start_radius f32, end Point, end_radius f32, g Gradient) !Gradient {
 	if start_radius < 0 || end_radius < 0 {
 		return error('gg.canvas: invalid gradient radius')
@@ -54,7 +61,10 @@ pub fn Gradient.two_point_conical(start Point, start_radius f32, end Point, end_
 			radius: end_radius
 		}
 	}
-	return error('gg.canvas: two-point conical gradients are not supported')
+	if start.x == end.x && start.y == end.y {
+		return concentric_tile_gradient(start_radius, end_radius, start, g)
+	}
+	return nested_circle_gradient(start, start_radius, end, end_radius, g)
 }
 
 // Shading selects the paint part of a draw's shaders: a solid color, or a
@@ -72,6 +82,13 @@ enum Shading {
 	radial_8_alpha
 	// A texture sampled with hardware tiling (a restored layer).
 	image
+	// Tangent gradients always use the alpha paint block, including with unit opacity.
+	radial_tangent_4
+	radial_tangent_8
+}
+
+fn (s Shading) is_tangent() bool {
+	return s in [.radial_tangent_4, .radial_tangent_8]
 }
 
 fn (s Shading) is_gradient() bool {
@@ -79,7 +96,11 @@ fn (s Shading) is_gradient() bool {
 }
 
 fn (s Shading) stops() int {
-	return if s in [.linear_8, .radial_8, .linear_8_alpha, .radial_8_alpha] { 8 } else { 4 }
+	return if s in [.linear_8, .radial_8, .linear_8_alpha, .radial_8_alpha, .radial_tangent_8] {
+		8
+	} else {
+		4
+	}
 }
 
 fn (s Shading) is_linear() bool {
@@ -89,7 +110,7 @@ fn (s Shading) is_linear() bool {
 // is_translucent reports the gradients that Graphite blends with the paint's
 // alpha (SrcIn with an AlphaOnlyPaintColor block).
 fn (s Shading) is_translucent() bool {
-	return s in [.linear_4_alpha, .linear_8_alpha, .radial_4_alpha, .radial_8_alpha]
+	return s in [.linear_4_alpha, .linear_8_alpha, .radial_4_alpha, .radial_8_alpha] || s.is_tangent()
 }
 
 // with_alpha returns the translucent variant of a gradient shading.
@@ -125,8 +146,11 @@ mut:
 	do_unpremul int
 	mode        f32
 	// The paint's RGB and alpha (AlphaOnlyPaintColor) for translucent paints.
-	paint_color Color4f
-	range       f32
+	paint_color           Color4f
+	range                 f32
+	radial_bias           f32
+	radial_focus          f32
+	tangent_outside_alpha f32
 	// The paint does not read the destination: the colors are opaque and the
 	// tile mode is not decal.
 	opaque bool
@@ -135,7 +159,8 @@ mut:
 fn same_gradient_uniforms(a GradientUniforms, b GradientUniforms) bool {
 	if a.upper2x2 != b.upper2x2 || a.translation != b.translation || a.offsets != b.offsets
 		|| a.tile_mode != b.tile_mode || a.color_space != b.color_space
-		|| a.do_unpremul != b.do_unpremul || a.mode != b.mode || a.range != b.range
+		|| a.do_unpremul != b.do_unpremul || a.mode != b.mode || a.range != b.range || a.radial_bias != b.radial_bias
+		|| a.radial_focus != b.radial_focus || a.tangent_outside_alpha != b.tangent_outside_alpha
 		|| a.paint_color.r != b.paint_color.r || a.paint_color.g != b.paint_color.g
 		|| a.paint_color.b != b.paint_color.b || a.paint_color.a != b.paint_color.a {
 		return false
@@ -181,6 +206,10 @@ fn (u GradientUniforms) serialize(shading Shading, mut out []f32) {
 		out << u.paint_color.a
 	}
 	out << u.range
+	// Fit the radial parameters into the existing tail padding.
+	out << u.radial_bias
+	out << u.radial_focus
+	out << u.tangent_outside_alpha
 	for out.len - start < gradient_uniform_size(shading) / 4 {
 		out << 0
 	}
@@ -228,10 +257,14 @@ fn gradient_uniforms(g Gradient) !(Shading, GradientUniforms) {
 			if g.radius <= gradient_degenerate_threshold {
 				return error('gg.canvas: degenerate gradients are not supported')
 			}
-			// rad_to_unit_matrix()
-			inv := f32(1) / g.radius
-			pts_to_unit = RasterMatrix.translate(-g.p0.x, -g.p0.y)
-			pts_to_unit.post_scale(inv, inv)
+			if unit := g.radial_unit {
+				pts_to_unit = RasterMatrix.from(unit)
+			} else {
+				// rad_to_unit_matrix()
+				inv := f32(1) / g.radius
+				pts_to_unit = RasterMatrix.translate(-g.p0.x, -g.p0.y)
+				pts_to_unit.post_scale(inv, inv)
+			}
 		}
 	}
 	// add_local_matrix_to_key(): the inverse local matrix followed by the
@@ -250,16 +283,23 @@ fn gradient_uniforms(g Gradient) !(Shading, GradientUniforms) {
 	}
 	stops := if colors.len <= 4 { 4 } else { 8 }
 	mut u := GradientUniforms{
-		upper2x2:    [lm_inverse.m[mat_scale_x], lm_inverse.m[mat_skew_y], lm_inverse.m[mat_skew_x],
+		upper2x2:     [lm_inverse.m[mat_scale_x], lm_inverse.m[mat_skew_y], lm_inverse.m[mat_skew_x],
 			lm_inverse.m[mat_scale_y]]!
-		translation: [lm_inverse.m[mat_trans_x], lm_inverse.m[mat_trans_y]]!
-		tile_mode:   int(g.tile_mode)
-		do_unpremul: if g.premul { 1 } else { 0 }
+		translation:  [lm_inverse.m[mat_trans_x], lm_inverse.m[mat_trans_y]]!
+		tile_mode:    int(g.tile_mode)
+		do_unpremul:  if g.premul { 1 } else { 0 }
 		// ColorSpaceTransform's pre-alpha mode: premultiply unpremultiplied
 		// interpolation results.
-		mode:        if g.premul { f32(0) } else { f32(1) }
-		range:       f32(1) / f32(255)
-		opaque:      opaque && g.tile_mode != .decal
+		mode:         if g.premul { f32(0) } else { f32(1) }
+		range:        f32(1) / f32(255)
+		radial_bias:  g.radial_bias
+		radial_focus: g.radial_focus
+		opaque:       opaque && g.tile_mode != .decal
+	}
+	if g.radial_average {
+		average := gradient_average_color(colors, positions)
+		u.paint_color = average
+		u.tangent_outside_alpha = average.a
 	}
 	// GradientShaderBlocks::GradientData: the stops, padded with the last.
 	n := colors.len
@@ -278,7 +318,11 @@ fn gradient_uniforms(g Gradient) !(Shading, GradientUniforms) {
 			if stops == 4 { Shading.linear_4 } else { Shading.linear_8 }
 		}
 		.radial {
-			if stops == 4 { Shading.radial_4 } else { Shading.radial_8 }
+			if g.radial_tangent {
+				if stops == 4 { Shading.radial_tangent_4 } else { Shading.radial_tangent_8 }
+			} else {
+				if stops == 4 { Shading.radial_4 } else { Shading.radial_8 }
+			}
 		}
 	}
 	return shading, u
@@ -425,7 +469,7 @@ fn gradient_vertex_source(solid string, step RenderStep, shading Shading, clippe
 		t = t.replace_once('(void)_out;\n', '(void)_out;\nfloat2 stepLocalCoords = float2(0.0);\n')
 		t = t.replace_once(anchor, anchor + assign)
 	}
-	t = t.replace('float4 color_1;\n', snippets['fields_${shading.stops()}'])
+	t = t.replace('float4 color_1;\n', gradient_fields(snippets['fields_${shading.stops()}'], shading))
 	t = paint_varyings(t, clipped, gradient_varying)
 	mut lines := []string{}
 	for line in t.split('\n') {
@@ -451,7 +495,7 @@ fn gradient_fragment_source(solid string, shading Shading, clipped bool) string 
 	stops := shading.stops()
 	mut t := solid.replace('struct CombinedUniformData {',
 		snippets['preamble'] + 'struct CombinedUniformData {')
-	t = t.replace('float4 color_1;\n', snippets['fields_${stops}'])
+	t = t.replace('float4 color_1;\n', gradient_fields(snippets['fields_${stops}'], shading))
 	t = paint_varyings(t, clipped, gradient_varying)
 	if !t.contains('uint uniformSsboIndex;') {
 		t = t.replace('    const device CombinedUniforms* _anonInterface0;\n',
@@ -463,7 +507,8 @@ fn gradient_fragment_source(solid string, shading Shading, clipped bool) string 
 	protos_color := snippets['protos_color']
 	protos_tile := snippets['protos_tile'] + snippets['proto_colorize_${stops}']
 	bodies_color := snippets['bodies_color'].replace('_skTemp', '_skTempA')
-	bodies_tile := (snippets['bodies_tile'] + snippets['body_colorize_${stops}']).replace('_skTemp',
+	tile_source := snippets['bodies_tile'] + snippets['body_colorize_${stops}']
+	bodies_tile := tile_source.replace('_skTemp',
 		'_skTempB')
 	helpers := helper_prototypes(solid)
 	if helpers.len == 0 {
@@ -492,7 +537,7 @@ fn gradient_fragment_source(solid string, shading Shading, clipped bool) string 
 	mut main := t[k..]
 	kind := if shading.is_linear() { 'linear' } else { 'radial' }
 	alpha := if shading.is_translucent() { '_alpha' } else { '' }
-	mut body := snippets['main_${kind}${alpha}']
+	mut body := gradient_conical_body(snippets['main_${kind}${alpha}'], shading)
 	if stops == 8 {
 		body = body.replace('w_Qh4f4f4f2', 'x_Qh4f4f4f2')
 	}

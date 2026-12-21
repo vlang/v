@@ -1,6 +1,7 @@
 module c
 
 import v.flat
+import v.util
 import v.types { unalias_type }
 
 // Preamble and expression lowering for the `u128` / `i128` primitives.
@@ -101,6 +102,19 @@ fn (mut g FlatGen) gen_int128_infix(id flat.NodeId, node flat.Node, lhs_id flat.
 	}
 	lhs_signed := int128_signedness(lhs_type)
 	rhs_signed := int128_signedness(rhs_type)
+	if lhs_signed != none || rhs_signed != none {
+		result_type := unalias_type(g.usable_expr_type(id))
+		if result_type.is_float() && op in [.plus, .minus, .mul, .div] {
+			// A 128-bit operand of a float expression is converted to the float type
+			// first: C cannot convert the struct representation by itself.
+			g.write('(')
+			g.gen_int128_float_operand(lhs_id, lhs_type, result_type)
+			g.write(' ${g.op_str(op)} ')
+			g.gen_int128_float_operand(rhs_id, rhs_type, result_type)
+			g.write(')')
+			return true
+		}
+	}
 	if op in int128_shift_ops {
 		lhs_kind := lhs_signed or { return false }
 		helper := match op {
@@ -156,6 +170,35 @@ fn (mut g FlatGen) gen_int128_infix(id flat.NodeId, node flat.Node, lhs_id flat.
 	return true
 }
 
+// gen_int128_float_operand writes one operand of a float expression that has a
+// 128-bit operand: the 128-bit one through the conversion helper of the float
+// type, the float one as it is.
+fn (mut g FlatGen) gen_int128_float_operand(id flat.NodeId, operand_type types.Type, float_type types.Type) {
+	if int128_signedness(operand_type) != none {
+		g.gen_int128_cast(float_type, id)
+	} else {
+		g.gen_expr_with_expected_type(id, float_type)
+	}
+}
+
+// int128_float_expr_uses_helpers reports whether a float expression converts a
+// 128-bit value. The conversion is a helper call, also when the operands are
+// constants, so such a constant is initialized at run time, not by a C static
+// initializer.
+fn (g &FlatGen) int128_float_expr_uses_helpers(id flat.NodeId, node flat.Node) bool {
+	if node.kind !in [.infix, .cast_expr] || !unalias_type(g.usable_expr_type(id)).is_float() {
+		return false
+	}
+	if node.kind == .cast_expr && node.children_count == 1 {
+		return int128_signedness(g.usable_expr_type(g.a.child(&node, 0))) != none
+	}
+	if node.kind == .infix && node.children_count == 2 && node.op in [.plus, .minus, .mul, .div] {
+		return int128_signedness(g.usable_expr_type(g.a.child(&node, 0))) != none
+			|| int128_signedness(g.usable_expr_type(g.a.child(&node, 1))) != none
+	}
+	return false
+}
+
 // gen_int128_operand writes one operand of a 128-bit helper call, widening a
 // narrower integer into the helper's type. The operand keeps its own sign while
 // it widens: a signed value sign-extends and an unsigned one zero-extends, the
@@ -163,6 +206,11 @@ fn (mut g FlatGen) gen_int128_infix(id flat.NodeId, node flat.Node, lhs_id flat.
 // turned `u64(0xffffffffffffffff)` into -1, so `i128(0) + u64(0xffffffffffffffff)`
 // came out as -1 and the matching comparison was false.
 fn (mut g FlatGen) gen_int128_operand(id flat.NodeId, typ types.Type, signed bool) {
+	if types.is_custom_integer(typ) {
+		target := if signed { types.Type(types.i128_) } else { types.Type(types.u128_) }
+		g.write(g.width_operand(id, typ, target, false))
+		return
+	}
 	if int128_signedness(typ) != none {
 		g.gen_expr(id)
 		return
@@ -183,6 +231,10 @@ fn (mut g FlatGen) gen_int128_operand(id flat.NodeId, typ types.Type, signed boo
 // by nothing. A negative count has its sign bit set, so it lands on the same
 // rule, as does a count whose upper half is not zero.
 fn (mut g FlatGen) gen_int128_shift_count(id flat.NodeId, typ types.Type) {
+	if types.is_custom_integer(typ) {
+		g.write(g.width_count(id, typ))
+		return
+	}
 	if int128_signedness(typ) != none {
 		g.write('__v_u128_shift_count(')
 		g.gen_expr(id)
@@ -234,81 +286,12 @@ struct Int128LiteralParts {
 // on the ordinary path.
 fn int128_literal_parts(text string) ?Int128LiteralParts {
 	// At most 16 digits fit in 64 bits even in the largest supported base.
-	if text.len <= 16 {
+	if text.len <= 16 || text[0] in [`-`, `+`] {
 		return none
 	}
-	cleaned := if text.contains_u8(`_`) { text.replace('_', '') } else { text }
-	if cleaned.len == 0 {
-		return none
-	}
-	mut base := u32(10)
-	mut digits := cleaned
-	if cleaned.len >= 2 && cleaned[0] == `0` {
-		prefix := cleaned[1]
-		if prefix == `x` || prefix == `X` {
-			base = 16
-			digits = cleaned[2..]
-		} else if prefix == `o` || prefix == `O` {
-			base = 8
-			digits = cleaned[2..]
-		} else if prefix == `b` || prefix == `B` {
-			base = 2
-			digits = cleaned[2..]
-		}
-	}
-	if digits.len == 0 {
-		return none
-	}
-	mut significant_start := 0
-	for significant_start < digits.len && digits[significant_start] == `0` {
-		significant_start++
-	}
-	low_digits := match base {
-		16 { 16 }
-		8 { 21 }
-		2 { 64 }
-		else { 19 }
-	}
-	if digits.len - significant_start <= low_digits {
-		return none
-	}
-	// Four 32-bit limbs, least significant first. Multiplying a limb by a base of
-	// at most 16 and adding a carry stays inside 64 bits, so this needs no
-	// 128-bit arithmetic of its own and keeps bootstrapping simple.
-	mut limbs := [u32(0), 0, 0, 0]
-	for ch in digits {
-		digit := if ch >= `0` && ch <= `9` {
-			u64(ch - `0`)
-		} else if ch >= `a` && ch <= `f` {
-			u64(ch - `a`) + 10
-		} else if ch >= `A` && ch <= `F` {
-			u64(ch - `A`) + 10
-		} else {
-			return none
-		}
-		if digit >= u64(base) {
-			return none
-		}
-		mut carry := digit
-		for i in 0 .. 4 {
-			product := u64(limbs[i]) * u64(base) + carry
-			limbs[i] = u32(product)
-			carry = product >> 32
-		}
-		if carry != 0 {
-			// More than 128 bits: not a value this type can hold at all.
-			return none
-		}
-	}
-	high := u64(limbs[2]) | (u64(limbs[3]) << 32)
-	low := u64(limbs[0]) | (u64(limbs[1]) << 32)
-	if high == 0 {
-		return none
-	}
-	return Int128LiteralParts{
-		high: high
-		low:  low
-	}
+	limbs := util.integer_bits(text, 128, false)?
+	if limbs[1] == 0 { return none }
+	return Int128LiteralParts{ high: limbs[1], low: limbs[0] }
 }
 
 fn (mut g FlatGen) gen_int128_cast(target_type types.Type, source_id flat.NodeId) bool {
@@ -401,9 +384,17 @@ fn (mut g FlatGen) gen_int128_cast(target_type types.Type, source_id flat.NodeId
 		g.write(')'.repeat(open_count))
 		return true
 	}
+	if target_type is types.Alias && unalias_type(target_type).is_float() {
+		// A float alias converts like its base type: the struct representation has
+		// no C cast to `double` or `float`.
+		return g.gen_int128_cast(*unalias_type(target_type), source_id)
+	}
 	// A 128-bit source narrowing into a narrower primitive or a float.
 	if target_type is types.Primitive && target_type.props.has(.float) {
-		g.write(if source? { '__v_i128_to_f64' } else { '__v_u128_to_f64' })
+		// f32 has helpers of its own: converting through f64 rounds twice, and the
+		// first rounding can move a value onto an f32 midpoint.
+		width := if target_type.size == 32 { 'f32' } else { 'f64' }
+		g.write(int128_helper(source?, 'to_${width}'))
 		g.write('(')
 		g.gen_expr(source_id)
 		g.write(')')

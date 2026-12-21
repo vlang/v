@@ -6,6 +6,9 @@ pub mut:
 	negative bool // 0 if positive number, 1 if negative
 	exponent int  // power of 10 exponent
 	mantissa u64  // integer mantissa
+mut:
+	inexact bool // some digits were dropped after the mantissa was full
+	end     int  // index after the last character of the number in the source string
 }
 
 // dec32 is a floating decimal type representing m * 10^e.

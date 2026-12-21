@@ -54,3 +54,80 @@ fn test_enum_static_from_string_if_guard_match() {
 	}
 	assert matched == 'exam1'
 }
+
+enum ForwardedChoice {
+	zero
+	one
+	two = 7
+}
+
+enum ForwardedWideChoice as i64 {
+	zero
+	large = 123456789012345
+}
+
+fn parse_forwarded_choice(value string) !ForwardedChoice {
+	return ForwardedChoice.from(value)
+}
+
+fn parse_forwarded_wide_choice(value string) !ForwardedWideChoice {
+	return ForwardedWideChoice.from(value)
+}
+
+fn test_forwarded_enum_from_string_preserves_success_value() {
+	assert parse_forwarded_choice('zero')! == .zero
+	assert parse_forwarded_choice('one')! == .one
+	assert parse_forwarded_choice('two')! == .two
+	assert parse_forwarded_wide_choice('large')! == .large
+}
+
+fn test_forwarded_enum_from_string_preserves_error() {
+	parse_forwarded_choice('invalid') or {
+		assert err.msg() == 'invalid value'
+		assert err.code() == 0
+		return
+	}
+	assert false
+}
+
+enum Color {
+	red
+	green
+	blue
+}
+
+fn Color.from_string(x string) Color {
+	return Color.red
+}
+
+fn test_enum_custom_static_from_string() {
+	ret := Color.from_string('abc')
+	assert ret == Color.red
+}
+
+enum Traffic {
+	rx_bytes
+	tx_bytes
+}
+
+fn (t Traffic) str() string {
+	return match t {
+		.rx_bytes { 'rx-bytes' }
+		.tx_bytes { 'tx-bytes' }
+	}
+}
+
+fn Traffic.from_string(s string) ?Traffic {
+	return match s {
+		'rx-bytes' { .rx_bytes }
+		'tx-bytes' { .tx_bytes }
+		else { none }
+	}
+}
+
+fn test_custom_enum_from_string_and_str() {
+	traffic := Traffic.from_string('rx-bytes') or { return }
+	assert Traffic.rx_bytes.str() == 'rx-bytes'
+	assert '${traffic}' == 'rx-bytes'
+	assert '${Traffic.rx_bytes}' == 'rx-bytes'
+}

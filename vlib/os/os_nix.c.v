@@ -67,9 +67,9 @@ fn C.getgid() i32
 
 fn C.getegid() i32
 
-fn C.v_os_execute_capture_start(cmd &char, child_pid &int, read_fd &int) int
+fn C.v_os_execute_capture_start(cmd &char, child_pid &i32, read_fd &i32) i32
 
-fn C.v_os_exec_capture_start(argv &&char, child_pid &int, read_fd &int) int
+fn C.v_os_exec_capture_start(argv &&char, child_pid &i32, read_fd &i32) i32
 
 enum GlobMatch {
 	exact
@@ -100,7 +100,7 @@ fn glob_match_wildcard(name string, pattern string) bool {
 	return true
 }
 
-fn glob_match(dir string, pattern string, next_pattern string, mut matches []string) []string {
+fn glob_match(dir string, pattern string, next_pattern string, is_last bool, mut matches []string) []string {
 	mut subdirs := []string{}
 	if is_file(dir) {
 		return subdirs
@@ -110,7 +110,7 @@ fn glob_match(dir string, pattern string, next_pattern string, mut matches []str
 	mut pat := pattern
 	if pat == '*' {
 		mode = GlobMatch.any
-		if next_pattern != pattern && next_pattern != '' {
+		if !is_last && next_pattern != '' {
 			for file in files {
 				if is_dir('${dir}/${file}') {
 					subdirs << '${dir}/${file}'
@@ -171,7 +171,7 @@ fn glob_match(dir string, pattern string, next_pattern string, mut matches []str
 		if hit {
 			if is_dir(fpath) {
 				subdirs << fpath
-				if next_pattern == pattern && next_pattern != '' {
+				if is_last {
 					matches << '${fpath}${path_separator}'
 				}
 			} else {
@@ -200,7 +200,8 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 	mut subdirs := [cwd]
 	for i := first; i < steps.len; i++ {
 		step := steps[i]
-		step2 := if i + 1 == steps.len { step } else { steps[i + 1] }
+		is_last := i + 1 == steps.len
+		step2 := if is_last { step } else { steps[i + 1] }
 		if step == '' {
 			continue
 		}
@@ -214,7 +215,7 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 					if step == '.' || step == '/' { cwd } else { '${cwd}/${step}' }
 				}
 			}
-			if i + 1 != steps.len {
+			if !is_last {
 				if dd !in subdirs {
 					subdirs << dd
 				}
@@ -223,7 +224,7 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 		mut subs := []string{}
 		for sd in subdirs {
 			// The folders walked already carry the start folder in front.
-			subs << glob_match(sd.replace('//', '/'), step, step2, mut matches)
+			subs << glob_match(sd.replace('//', '/'), step, step2, is_last, mut matches)
 		}
 		subdirs = subs.clone()
 	}
@@ -249,6 +250,20 @@ pub fn utime(path string, actime i64, modtime i64) ! {
 	u := C.utimbuf{actime, modtime}
 	if C.utime(&char(path.str), &u) != 0 {
 		return error_with_code(posix_get_error_msg(C.errno), C.errno)
+	}
+}
+
+$if linux {
+	// vlibc_utsname_field copies a fixed-size, NUL-padded kernel utsname field.
+	fn vlibc_utsname_field(field [65]u8) string {
+		mut end := field.len
+		for i, b in field {
+			if b == 0 {
+				end = i
+				break
+			}
+		}
+		return field[..end].bytestr()
 	}
 }
 
@@ -287,23 +302,41 @@ pub fn uname() Uname {
 				u.machine = (&u8(d + 260)).vstring().clone()
 			}
 		}
-		free(d)
+		unsafe { free(d) }
 	} $else {
 		// `$else` keeps libc's uname out of freestanding builds: on FreeBSD the
 		// C preamble's inline uname calls libc's __xuname
-		unsafe {
-			d := &C.utsname(malloc_noscan(int(sizeof(C.utsname))))
-			// illumos returns 1 on success (SysV heritage), Linux and the BSDs
-			// return 0, and both return -1 on error, so anything non-negative
-			// means the struct is filled.
-			if C.uname(d) >= 0 {
-				u.sysname = cstring_to_vstring(d.sysname)
-				u.nodename = cstring_to_vstring(d.nodename)
-				u.release = cstring_to_vstring(d.release)
-				u.version = cstring_to_vstring(d.version)
-				u.machine = cstring_to_vstring(d.machine)
+		$if vlibc ? {
+			vu := vlibc_uname()
+			$if linux {
+				// Linux exposes the kernel's fixed-size utsname fields.
+				u.sysname = vlibc_utsname_field(vu.sysname)
+				u.nodename = vlibc_utsname_field(vu.nodename)
+				u.release = vlibc_utsname_field(vu.release)
+				u.version = vlibc_utsname_field(vu.version)
+				u.machine = vlibc_utsname_field(vu.machine)
+			} $else {
+				u.sysname = vu.sysname
+				u.nodename = vu.nodename
+				u.release = vu.release
+				u.version = vu.version
+				u.machine = vu.machine
 			}
-			free(d)
+		} $else {
+			unsafe {
+				d := &C.utsname(malloc_noscan(int(sizeof(C.utsname))))
+				// illumos returns 1 on success (SysV heritage), Linux and the BSDs
+				// return 0, and both return -1 on error, so anything non-negative
+				// means the struct is filled.
+				if C.uname(d) >= 0 {
+					u.sysname = cstring_to_vstring(d.sysname)
+					u.nodename = cstring_to_vstring(d.nodename)
+					u.release = cstring_to_vstring(d.release)
+					u.version = cstring_to_vstring(d.version)
+					u.machine = cstring_to_vstring(d.machine)
+				}
+				free(d)
+			}
 		}
 	}
 	return u
@@ -360,6 +393,15 @@ pub fn ls(path string) ![]string {
 	if path == '' {
 		return error('ls() expects a folder, not an empty string')
 	}
+	$if vlibc ? {
+		names, e := vlibc_list_dir(path)
+		if e != .enoerror {
+			code := int(e)
+			return error_with_code('ls() couldnt open dir "${path}": ' + posix_get_error_msg(code),
+				code)
+		}
+		return names
+	}
 	$if freestanding || syscalls {
 		return fsys_ls(path)
 	}
@@ -396,6 +438,14 @@ pub fn mkdir(path string, params MkdirParams) ! {
 		return
 	}
 	apath := real_path(path)
+	$if vlibc ? {
+		e := vlibc_mkdir(apath, u32(params.mode))
+		if e != .enoerror {
+			code := int(e)
+			return error_with_code('mkdir "${path}": ' + posix_get_error_msg(code), code)
+		}
+		return
+	}
 	$if freestanding || syscalls {
 		e := bf_mkdir(apath, u64(params.mode))
 		if e != 0 {
@@ -418,16 +468,14 @@ pub fn execute(cmd string) Result {
 }
 
 fn execute_shell(cmd string) Result {
-	$if freestanding || syscalls {
-		// execute_capture_nix.o links pipe/posix_spawn and is not linked in a
-		// freestanding build
-		return Result{
-			exit_code: -1
-			output:    'exec("${cmd}") is not supported in freestanding builds'
-		}
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		return fsys_execute_shell(cmd)
+	} $else $if freestanding || syscalls {
+		return Result{ exit_code: -1, output: 'exec("${cmd}") is not supported in freestanding builds' }
 	} $else {
-		mut pid := 0
-		mut read_fd := -1
+		// The C capture helper writes C int values, including on big-endian hosts.
+		mut pid := i32(0)
+		mut read_fd := i32(-1)
 		v_os_execute_lock()
 		rc := C.v_os_execute_capture_start(&char(cmd.str), &pid, &read_fd)
 		v_os_execute_unlock()
@@ -437,9 +485,9 @@ fn execute_shell(cmd string) Result {
 				output:    'exec("${cmd}") failed'
 			}
 		}
-		soutput := fd_slurp(read_fd).join('')
-		fd_close(read_fd)
-		mut status := 0
+		soutput := fd_slurp(int(read_fd)).join('')
+		fd_close(int(read_fd))
+		mut status := i32(0)
 		for {
 			C.errno = 0
 			if C.waitpid(pid, &status, 0) != -1 {
@@ -453,7 +501,7 @@ fn execute_shell(cmd string) Result {
 				output:    soutput
 			}
 		}
-		exit_code, _ := posix_wait4_to_exit_status(status)
+		exit_code, _ := posix_wait4_to_exit_status(int(status))
 		return Result{
 			exit_code: exit_code
 			output:    soutput
@@ -469,21 +517,18 @@ pub fn exec(args []string) Result {
 			output:    'exec requires at least one argument'
 		}
 	}
-	mut cargs := []&char{cap: args.len + 1}
-	for arg in args {
-		cargs << &char(arg.str)
-	}
-	cargs << &char(unsafe { nil })
-	$if freestanding || syscalls {
-		// execute_capture_nix.o links pipe/posix_spawn and is not linked in a
-		// freestanding build
-		return Result{
-			exit_code: -1
-			output:    'exec("${args[0]}") is not supported in freestanding builds'
-		}
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		return fsys_exec_capture(args, args[0])
+	} $else $if freestanding || syscalls {
+		return Result{ exit_code: -1, output: 'exec("${args[0]}") is not supported in freestanding builds' }
 	} $else {
-		mut pid := 0
-		mut read_fd := -1
+		mut cargs := []&char{cap: args.len + 1}
+		// Borrow argv entries until the native capture helper consumes them.
+		for i in 0 .. args.len { cargs << &char(args[i].str) }
+		cargs << &char(unsafe { nil })
+		// The C capture helper writes C int values, including on big-endian hosts.
+		mut pid := i32(0)
+		mut read_fd := i32(-1)
 		v_os_execute_lock()
 		rc := C.v_os_exec_capture_start(cargs.data, &pid, &read_fd)
 		v_os_execute_unlock()
@@ -493,9 +538,9 @@ pub fn exec(args []string) Result {
 				output:    'exec("${args[0]}") failed'
 			}
 		}
-		soutput := fd_slurp(read_fd).join('')
-		fd_close(read_fd)
-		mut status := 0
+		soutput := fd_slurp(int(read_fd)).join('')
+		fd_close(int(read_fd))
+		mut status := i32(0)
 		for {
 			C.errno = 0
 			if C.waitpid(pid, &status, 0) != -1 {
@@ -509,7 +554,7 @@ pub fn exec(args []string) Result {
 				output:    soutput
 			}
 		}
-		exit_code, _ := posix_wait4_to_exit_status(status)
+		exit_code, _ := posix_wait4_to_exit_status(int(status))
 		return Result{
 			exit_code: exit_code
 			output:    soutput
@@ -530,6 +575,13 @@ pub fn raw_execute(cmd string) Result {
 // symlink creates a symbolic link named link_name, which points to target.
 // It returns a POSIX error message, if it can not do so.
 pub fn symlink(target string, link_name string) ! {
+	$if vlibc ? {
+		e := vlibc_symlink(target, link_name)
+		if e != .enoerror {
+			return error_with_code(posix_get_error_msg(int(e)), int(e))
+		}
+		return
+	}
 	res := C.symlink(&char(target.str), &char(link_name.str))
 	if res == 0 {
 		return
@@ -551,7 +603,15 @@ pub fn readlink(path string) !string {
 		if e != 0 {
 			return error_with_code(fsys_errno_message(e), e)
 		}
-		return (&d[0]).vstring_with_len(nr).clone()
+		return unsafe { (&d[0]).vstring_with_len(nr) }.clone()
+	}
+	$if vlibc ? {
+		mut d := [max_path_buffer_size]u8{}
+		nr, e := vlibc_readlink(path, &d[0], d.len)
+		if e != .enoerror {
+			return error_with_code(posix_get_error_msg(int(e)), int(e))
+		}
+		return unsafe { (&d[0]).vstring_with_len(nr).clone() }
 	}
 	// Use a region of stack to get information into; we'll return new memory of more precise size later.
 	mut buf := [max_path_buffer_size]u8{}
@@ -659,6 +719,9 @@ pub fn getpid() int {
 		return bf_getpid()
 	}
 	$if !freestanding && !syscalls {
+		$if vlibc ?&& !i386 {
+			return int(vlibc_sys_getpid())
+		}
 		return C.getpid()
 	}
 }
@@ -669,30 +732,45 @@ pub fn getppid() int {
 	$if freestanding || syscalls {
 		return bf_getppid()
 	}
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getppid())
+	}
 	return C.getppid()
 }
 
 // getuid returns the real user ID of the calling process.
 @[inline]
 pub fn getuid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getuid())
+	}
 	return C.getuid()
 }
 
 // geteuid returns the effective user ID of the calling process.
 @[inline]
 pub fn geteuid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_geteuid())
+	}
 	return C.geteuid()
 }
 
 // getgid returns the real group ID of the calling process.
 @[inline]
 pub fn getgid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getgid())
+	}
 	return C.getgid()
 }
 
 // getegid returns the effective group ID of the calling process.
 @[inline]
 pub fn getegid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getegid())
+	}
 	return C.getegid()
 }
 
@@ -713,7 +791,7 @@ pub fn posix_set_permission_bit(path_s string, mode u32, enable bool) {
 // get_long_path has no meaning for *nix, but has for windows, where `c:\folder\some~1` for example
 // can be the equivalent of `c:\folder\some spa ces`. On *nix, it just returns a copy of the input path.
 fn get_long_path(path string) !string {
-	return path
+	return path.clone()
 }
 
 fn C.sysconf(name i32) i64

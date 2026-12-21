@@ -24,6 +24,8 @@ mut:
 
 fn C.GetFileInformationByHandle(handle voidptr, information voidptr) i32
 
+fn C._fstat64(fd int, buffer voidptr) int
+
 // stat returns metadata for the given file/folder.
 // It will return a POSIX error message, if it can not do so.
 // Pre-1970 timestamps are read from the target's Win32 file information.
@@ -53,22 +55,13 @@ pub fn stat(path string) !Stat {
 				return original_error
 			}
 		}
-		mut st := Stat{
-			dev:   s.st_dev
-			inode: s.st_ino
-			nlink: s.st_nlink
-			mode:  s.st_mode
-			uid:   s.st_uid
-			gid:   s.st_gid
-			rdev:  s.st_rdev
-			size:  s.st_size
-			atime: s.st_atime
-			mtime: s.st_mtime
-			ctime: s.st_ctime
-		}
+		mut st := stat_from_c_stat64(&s)
 		// The CRT clamps timestamps before its local epoch to -1. Legacy CRTs
 		// also report a reparse point's own timestamps, which can be positive.
+		// Legacy CRT directory timestamps can remain stale after removing a child.
+		// Read the target's current timestamps from a handle, as for reparse points.
 		mut needs_file_information := st.atime < 0 || st.mtime < 0 || st.ctime < 0
+			|| st.mode & u32(s_ifmt) == u32(s_ifdir)
 		if !needs_file_information {
 			attributes := C.GetFileAttributesW(w_path)
 			needs_file_information = attributes != u32(C.INVALID_FILE_ATTRIBUTES)
@@ -84,6 +77,48 @@ pub fn stat(path string) !Stat {
 		}
 		return st
 	}
+}
+
+// stat_from_c_stat64 converts a C __stat64 result into the platform agnostic Stat.
+fn stat_from_c_stat64(s &C.__stat64) Stat {
+	return Stat{
+		dev:   s.st_dev
+		inode: s.st_ino
+		nlink: s.st_nlink
+		mode:  s.st_mode
+		uid:   s.st_uid
+		gid:   s.st_gid
+		rdev:  s.st_rdev
+		size:  s.st_size
+		atime: s.st_atime
+		mtime: s.st_mtime
+		ctime: s.st_ctime
+	}
+}
+
+// file_stat_fd returns the Stat of the open descriptor `fd` (fstat).
+fn file_stat_fd(fd int) !Stat {
+	mut s := C.__stat64{}
+	if C._fstat64(fd, &s) != 0 {
+		return error_posix()
+	}
+	st := stat_from_c_stat64(&s)
+	// The CRT clamps pre-1970 timestamps, so read them, and the link count,
+	// from the descriptor's handle when it has one (a pipe has not).
+	handle := voidptr(C._get_osfhandle(fd))
+	if handle != invalid_handle_value {
+		mut information := WindowsFileInformation{}
+		if C.GetFileInformationByHandle(handle, voidptr(&information)) != 0 {
+			return Stat{
+				...st
+				atime: windows_filetime_to_unix_seconds(information.access_time)
+				mtime: windows_filetime_to_unix_seconds(information.write_time)
+				ctime: windows_filetime_to_unix_seconds(information.creation_time)
+				nlink: information.number_of_links
+			}
+		}
+	}
+	return st
 }
 
 fn windows_stat_file_information(path string) ?WindowsFileInformation {
@@ -120,11 +155,11 @@ fn windows_stat_path_end(path string) int {
 	return path_end
 }
 
-// lstat is the same as stat() for Windows, including reporting symbolic links as regular files.
-// Unlike stat(), it can also report a dangling symbolic link.
+// lstat reports the hard link count for regular files and can also report a dangling symlink.
+// Like stat(), it follows symbolic links when the target exists.
 @[inline]
 pub fn lstat(path string) !Stat {
-	return stat(path) or {
+	st := stat(path) or {
 		if !windows_should_try_dangling_symlink_stat(err.code()) {
 			return err
 		}
@@ -133,6 +168,16 @@ pub fn lstat(path string) !Stat {
 		}
 		return err
 	}
+	// The Windows CRT reports one link even when a file has multiple names.
+	if st.get_filetype() == .regular {
+		if info := windows_stat_file_information(path) {
+			return Stat{
+				...st
+				nlink: info.number_of_links
+			}
+		}
+	}
+	return st
 }
 
 fn windows_should_try_dangling_symlink_stat(error_code int) bool {
@@ -231,8 +276,21 @@ pub fn (st Stat) get_mode() FileMode {
 
 // is_dir returns a `bool` indicating whether the given `path` is a directory.
 pub fn is_dir(path string) bool {
-	w_path := path.replace('/', '\\')
-	attr := C.GetFileAttributesW(w_path.to_wide())
+	w_path := path.replace('/', '\\').to_wide()
+	defer {
+		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
+		unsafe { free(w_path) }
+	}
+	mut attr := C.GetFileAttributesW(w_path)
+	if attr == u32(C.INVALID_FILE_ATTRIBUTES) && windows_needs_extended_path(path) {
+		// Retry through the extended-length form, which plain Win32 calls
+		// cannot resolve past MAX_PATH when long paths are disabled in the OS.
+		wext := windows_extended_path(path).to_wide()
+		defer {
+			unsafe { free(wext) }
+		}
+		attr = C.GetFileAttributesW(wext)
+	}
 	if attr == u32(C.INVALID_FILE_ATTRIBUTES) {
 		return false
 	}
@@ -244,17 +302,34 @@ pub fn is_dir(path string) bool {
 
 // is_link returns a boolean indicating whether `path` is a link.
 // Warning: `is_link()` is known to cause a TOCTOU vulnerability when used incorrectly
-// (for more information: https://github.com/vlang/v/blob/master/vlib/os/README.md)
+// (for more information: https://github.com/vlang/v/blob/master/vlib/os/README.md).
 pub fn is_link(path string) bool {
-	path_ := path.replace('/', '\\')
-	attr := C.GetFileAttributesW(path_.to_wide())
+	w_path := path.replace('/', '\\').to_wide()
+	defer {
+		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
+		unsafe { free(w_path) }
+	}
+	mut attr := C.GetFileAttributesW(w_path)
+	if attr == u32(C.INVALID_FILE_ATTRIBUTES) && windows_needs_extended_path(path) {
+		// Retry through the extended-length form, see `is_dir` above.
+		wext := windows_extended_path(path).to_wide()
+		defer {
+			unsafe { free(wext) }
+		}
+		attr = C.GetFileAttributesW(wext)
+	}
 	return int(attr) != int(C.INVALID_FILE_ATTRIBUTES) && (attr & 0x400) != 0
 }
 
 // kind_of_existing_path identifies whether path is a file, directory, or link.
 fn kind_of_existing_path(path string) PathKind {
 	mut res := PathKind{}
-	attr := C.GetFileAttributesW(path.to_wide())
+	w_path := path.to_wide()
+	defer {
+		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
+		unsafe { free(w_path) }
+	}
+	attr := C.GetFileAttributesW(w_path)
 	if attr != u32(C.INVALID_FILE_ATTRIBUTES) {
 		if (int(attr) & C.FILE_ATTRIBUTE_NORMAL) != 0 {
 			res.is_file = true

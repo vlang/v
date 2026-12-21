@@ -50,6 +50,12 @@ pub fn (mut run DiagnosticRun) formatted_error(kind string, message string, a &f
 		} else {
 			message
 		}
+		// A declaration of a module read from its cache header is reported where its
+		// source declares it.
+		if origin := cached_header_origin(a, file, pos) {
+			result := run.formatted_source_error(kind, action_message, origin.file, origin.pos)
+			return run.append_template_call_stack(result, kind, a, pos)
+		}
 		result := run.formatted_source_error(kind, action_message, file, pos)
 		return run.append_template_call_stack(result, kind, a, pos)
 	}
@@ -63,8 +69,119 @@ pub fn (mut run DiagnosticRun) formatted_error(kind string, message string, a &f
 	} else {
 		message
 	}
+	if origin := cached_header_origin(a, file, n.pos) {
+		result := run.formatted_source_error(kind, action_message, origin.file, origin.pos)
+		return run.append_template_call_stack(result, kind, a, n.pos)
+	}
 	result := run.formatted_source_error(kind, action_message, file, n.pos)
 	return run.append_template_call_stack(result, kind, a, n.pos)
+}
+
+// CachedHeaderOrigin is the place in a module source of a position in its cache header.
+struct CachedHeaderOrigin {
+	file &token.File
+	pos  token.Pos
+}
+
+// cached_header_origin finds where the sources of a module declare what the position `pos`
+// of its cache header `file` shows. A header records no source positions (they would change
+// it, and so every module that depends on it, with each edit above a declaration), so the
+// declaration is looked up by its text: the declaration line of the header, and for a line
+// in its body, that line after it.
+fn cached_header_origin(a &flat.FlatAst, file &token.File, pos token.Pos) ?CachedHeaderOrigin {
+	sources := a.cached_header_module_sources[file.name] or { return none }
+	header := os.read_file(file.name) or { return none }
+	if pos.offset < 0 || pos.offset >= header.len {
+		return none
+	}
+	line_start := header_line_start(header, pos.offset)
+	line := header_line_at(header, line_start)
+	mut declaration_start := line_start
+	for declaration_start > 0 && !header_line_starts_declaration(header_line_at(header,
+		declaration_start)) {
+		declaration_start = header_line_start(header, declaration_start - 1)
+	}
+	declaration_key := header_declaration_key(header_line_at(header, declaration_start))
+	if declaration_key.len == 0 {
+		return none
+	}
+	member_key := if declaration_start == line_start { '' } else { header_declaration_key(line) }
+	if declaration_start != line_start && member_key.len == 0 {
+		return none
+	}
+	span_start := pos.offset - line_start - (line.len - line.trim_left(' \t').len)
+	span_len := int_max(1, int_min(pos.end, line_start + line.len) - pos.offset)
+	span := header[pos.offset..int_min(header.len, pos.offset + span_len)]
+	for source_path in sources {
+		source := os.read_file(source_path) or { continue }
+		mut start := 0
+		mut declaration_found := false
+		for start < source.len {
+			end := source.index_after_('\n', start)
+			line_end := if end < 0 { source.len } else { end }
+			source_line := source[start..line_end]
+			key := if declaration_found { member_key } else { declaration_key }
+			if header_line_has_key(source_line, key) {
+				if declaration_found || member_key.len == 0 {
+					offset := start + (source_line.len - source_line.trim_left(' \t').len) +
+						span_start
+					if span_start >= 0 && offset + span.len <= source.len
+						&& source[offset..offset + span.len] == span {
+						mut origin_file := token.File.unindexed(source_path, source.len)
+						origin_file.index_lines(source)
+						return CachedHeaderOrigin{
+							file: origin_file
+							pos:  token.new_span(pos.id, offset, offset + span.len)
+						}
+					}
+				} else {
+					declaration_found = true
+				}
+			} else if declaration_found && source_line.len > 0 && source_line[0] == `}` {
+				// The body ended without the member: look for another declaration.
+				declaration_found = false
+			}
+			start = line_end + 1
+		}
+	}
+	return none
+}
+
+fn header_line_start(text string, offset int) int {
+	mut start := offset
+	for start > 0 && text[start - 1] != `\n` {
+		start--
+	}
+	return start
+}
+
+fn header_line_at(text string, start int) string {
+	end := text.index_after_('\n', start)
+	return text[start..if end < 0 { text.len } else { end }]
+}
+
+// header_line_starts_declaration reports whether a header line begins a declaration: one
+// at its first column, other than a comment, an attribute or the end of a block.
+fn header_line_starts_declaration(line string) bool {
+	return line.len > 0 && line[0] !in [` `, `\t`, `}`, `/`, `@`, `)`, `]`]
+}
+
+// header_declaration_key is what a source line that declares the same thing as `line` of a
+// header starts with: its text, without the brace that opens a body.
+fn header_declaration_key(line string) string {
+	return line.trim_space().trim_string_right('{').trim_space()
+}
+
+fn header_line_has_key(line string, key string) bool {
+	clean := line.trim_space()
+	if key.len == 0 || !clean.starts_with(key) {
+		return false
+	}
+	if clean.len == key.len {
+		return true
+	}
+	next := clean[key.len]
+	return !(next.is_letter() || next.is_digit() || next == `_`)
 }
 
 // formatted_parser_error renders a parser diagnostic with template call-site context.
@@ -381,98 +498,122 @@ struct DiagnosticWideRange {
 // avoids pulling the much larger general-purpose East Asian width tables into
 // every V3 compiler binary.
 const diagnostic_wide_ranges = [
-	DiagnosticWideRange{0x1100, 0x1160},
-	DiagnosticWideRange{0x231b, 0x231b},
-	DiagnosticWideRange{0x232a, 0x232a},
-	DiagnosticWideRange{0x23ea, 0x23ed},
-	DiagnosticWideRange{0x23f0, 0x23f1},
-	DiagnosticWideRange{0x23f3, 0x23f4},
-	DiagnosticWideRange{0x25fe, 0x25fe},
-	DiagnosticWideRange{0x2614, 0x2616},
-	DiagnosticWideRange{0x2649, 0x2653},
-	DiagnosticWideRange{0x267f, 0x2680},
-	DiagnosticWideRange{0x2693, 0x2694},
-	DiagnosticWideRange{0x26a1, 0x26a2},
-	DiagnosticWideRange{0x26aa, 0x26ac},
-	DiagnosticWideRange{0x26bd, 0x26bf},
-	DiagnosticWideRange{0x26c4, 0x26c6},
-	DiagnosticWideRange{0x26ce, 0x26cf},
-	DiagnosticWideRange{0x26d4, 0x26d5},
-	DiagnosticWideRange{0x26f3, 0x26f3},
-	DiagnosticWideRange{0x26fb, 0x26fb},
-	DiagnosticWideRange{0x26fd, 0x26fe},
-	DiagnosticWideRange{0x270b, 0x270b},
-	DiagnosticWideRange{0x2729, 0x2729},
-	DiagnosticWideRange{0x274c, 0x274f},
-	DiagnosticWideRange{0x2753, 0x2756},
-	DiagnosticWideRange{0x2796, 0x2797},
-	DiagnosticWideRange{0x27c0, 0x27c0},
-	DiagnosticWideRange{0x2b1b, 0x2b1d},
-	DiagnosticWideRange{0x2b50, 0x2b51},
-	DiagnosticWideRange{0x2e80, 0x2ef4},
-	DiagnosticWideRange{0x2f00, 0x2fd6},
-	DiagnosticWideRange{0x2ff0, 0x2ffc},
-	DiagnosticWideRange{0x3000, 0x303f},
-	DiagnosticWideRange{0x3041, 0x3097},
-	DiagnosticWideRange{0x3099, 0x3100},
-	DiagnosticWideRange{0x3105, 0x31e4},
-	DiagnosticWideRange{0x31f0, 0x3247},
-	DiagnosticWideRange{0x3251, 0x4dbf},
-	DiagnosticWideRange{0x4e01, 0xa48d},
-	DiagnosticWideRange{0xa490, 0xa4c7},
-	DiagnosticWideRange{0xa961, 0xa97d},
-	DiagnosticWideRange{0xac00, 0xd7a4},
-	DiagnosticWideRange{0xf900, 0xfb00},
-	DiagnosticWideRange{0xfe11, 0xfe1a},
-	DiagnosticWideRange{0xfe31, 0xfe6c},
-	DiagnosticWideRange{0xff01, 0xff61},
-	DiagnosticWideRange{0xffe0, 0xffe7},
-	DiagnosticWideRange{0x16fe0, 0x16fe5},
-	DiagnosticWideRange{0x16ff0, 0x16ff2},
-	DiagnosticWideRange{0x17000, 0x187f8},
-	DiagnosticWideRange{0x18800, 0x18cd6},
-	DiagnosticWideRange{0x18d00, 0x18d09},
-	DiagnosticWideRange{0x1b000, 0x1b11f},
-	DiagnosticWideRange{0x1b150, 0x1b153},
-	DiagnosticWideRange{0x1b164, 0x1b168},
-	DiagnosticWideRange{0x1b170, 0x1b2fc},
-	DiagnosticWideRange{0x1f0d0, 0x1f0d0},
-	DiagnosticWideRange{0x1f192, 0x1f19b},
-	DiagnosticWideRange{0x1f200, 0x1f203},
-	DiagnosticWideRange{0x1f210, 0x1f23c},
-	DiagnosticWideRange{0x1f240, 0x1f249},
-	DiagnosticWideRange{0x1f250, 0x1f252},
-	DiagnosticWideRange{0x1f260, 0x1f266},
-	DiagnosticWideRange{0x1f300, 0x1f321},
-	DiagnosticWideRange{0x1f32d, 0x1f394},
-	DiagnosticWideRange{0x1f3a0, 0x1f3cb},
-	DiagnosticWideRange{0x1f3d0, 0x1f3d3},
-	DiagnosticWideRange{0x1f3e1, 0x1f3f0},
-	DiagnosticWideRange{0x1f3f9, 0x1f43e},
-	DiagnosticWideRange{0x1f441, 0x1f4fd},
-	DiagnosticWideRange{0x1f4ff, 0x1f53e},
-	DiagnosticWideRange{0x1f54b, 0x1f568},
-	DiagnosticWideRange{0x1f596, 0x1f596},
-	DiagnosticWideRange{0x1f5fc, 0x1f64f},
-	DiagnosticWideRange{0x1f681, 0x1f6c6},
-	DiagnosticWideRange{0x1f6cc, 0x1f6cd},
-	DiagnosticWideRange{0x1f6d0, 0x1f6d3},
-	DiagnosticWideRange{0x1f6d5, 0x1f6d8},
-	DiagnosticWideRange{0x1f6eb, 0x1f6ed},
-	DiagnosticWideRange{0x1f6f5, 0x1f6fd},
-	DiagnosticWideRange{0x1f7e0, 0x1f7ec},
-	DiagnosticWideRange{0x1f90d, 0x1f93a},
-	DiagnosticWideRange{0x1f93d, 0x1f945},
-	DiagnosticWideRange{0x1f948, 0x1fa00},
-	DiagnosticWideRange{0x1fa70, 0x1fa75},
-	DiagnosticWideRange{0x1fa78, 0x1fa7b},
-	DiagnosticWideRange{0x1fa80, 0x1fa87},
-	DiagnosticWideRange{0x1fa90, 0x1faa9},
-	DiagnosticWideRange{0x1fab0, 0x1fab7},
-	DiagnosticWideRange{0x1fac0, 0x1fac3},
-	DiagnosticWideRange{0x1fad0, 0x1fad7},
-	DiagnosticWideRange{0x20000, 0x2fffe},
-	DiagnosticWideRange{0x30000, 0x3fffe},
+	DiagnosticWideRange{0x1100, 0x115f},
+	DiagnosticWideRange{0x231a, 0x231b},
+	DiagnosticWideRange{0x2329, 0x232a},
+	DiagnosticWideRange{0x23e9, 0x23ec},
+	DiagnosticWideRange{0x23f0, 0x23f0},
+	DiagnosticWideRange{0x23f3, 0x23f3},
+	DiagnosticWideRange{0x25fd, 0x25fe},
+	DiagnosticWideRange{0x2614, 0x2615},
+	DiagnosticWideRange{0x2648, 0x2653},
+	DiagnosticWideRange{0x267f, 0x267f},
+	DiagnosticWideRange{0x2693, 0x2693},
+	DiagnosticWideRange{0x26a1, 0x26a1},
+	DiagnosticWideRange{0x26aa, 0x26ab},
+	DiagnosticWideRange{0x26bd, 0x26be},
+	DiagnosticWideRange{0x26c4, 0x26c5},
+	DiagnosticWideRange{0x26ce, 0x26ce},
+	DiagnosticWideRange{0x26d4, 0x26d4},
+	DiagnosticWideRange{0x26ea, 0x26ea},
+	DiagnosticWideRange{0x26f2, 0x26f3},
+	DiagnosticWideRange{0x26f5, 0x26f5},
+	DiagnosticWideRange{0x26fa, 0x26fa},
+	DiagnosticWideRange{0x26fd, 0x26fd},
+	DiagnosticWideRange{0x2705, 0x2705},
+	DiagnosticWideRange{0x270a, 0x270b},
+	DiagnosticWideRange{0x2728, 0x2728},
+	DiagnosticWideRange{0x274c, 0x274c},
+	DiagnosticWideRange{0x274e, 0x274e},
+	DiagnosticWideRange{0x2753, 0x2755},
+	DiagnosticWideRange{0x2757, 0x2757},
+	DiagnosticWideRange{0x2795, 0x2797},
+	DiagnosticWideRange{0x27b0, 0x27b0},
+	DiagnosticWideRange{0x27bf, 0x27bf},
+	DiagnosticWideRange{0x2b1b, 0x2b1c},
+	DiagnosticWideRange{0x2b50, 0x2b50},
+	DiagnosticWideRange{0x2b55, 0x2b55},
+	DiagnosticWideRange{0x2e80, 0x2e99},
+	DiagnosticWideRange{0x2e9b, 0x2ef3},
+	DiagnosticWideRange{0x2f00, 0x2fd5},
+	DiagnosticWideRange{0x2ff0, 0x2ffb},
+	DiagnosticWideRange{0x3000, 0x303e},
+	DiagnosticWideRange{0x3041, 0x3096},
+	DiagnosticWideRange{0x3099, 0x30ff},
+	DiagnosticWideRange{0x3105, 0x312f},
+	DiagnosticWideRange{0x3131, 0x318e},
+	DiagnosticWideRange{0x3190, 0x31e3},
+	DiagnosticWideRange{0x31f0, 0x321e},
+	DiagnosticWideRange{0x3220, 0x3247},
+	DiagnosticWideRange{0x3250, 0x4dbf},
+	DiagnosticWideRange{0x4e00, 0xa48c},
+	DiagnosticWideRange{0xa490, 0xa4c6},
+	DiagnosticWideRange{0xa960, 0xa97c},
+	DiagnosticWideRange{0xac00, 0xd7a3},
+	DiagnosticWideRange{0xf900, 0xfaff},
+	DiagnosticWideRange{0xfe10, 0xfe19},
+	DiagnosticWideRange{0xfe30, 0xfe52},
+	DiagnosticWideRange{0xfe54, 0xfe66},
+	DiagnosticWideRange{0xfe68, 0xfe6b},
+	DiagnosticWideRange{0xff01, 0xff60},
+	DiagnosticWideRange{0xffe0, 0xffe6},
+	DiagnosticWideRange{0x16fe0, 0x16fe4},
+	DiagnosticWideRange{0x16ff0, 0x16ff1},
+	DiagnosticWideRange{0x17000, 0x187f7},
+	DiagnosticWideRange{0x18800, 0x18cd5},
+	DiagnosticWideRange{0x18d00, 0x18d08},
+	DiagnosticWideRange{0x1b000, 0x1b11e},
+	DiagnosticWideRange{0x1b150, 0x1b152},
+	DiagnosticWideRange{0x1b164, 0x1b167},
+	DiagnosticWideRange{0x1b170, 0x1b2fb},
+	DiagnosticWideRange{0x1f004, 0x1f004},
+	DiagnosticWideRange{0x1f0cf, 0x1f0cf},
+	DiagnosticWideRange{0x1f18e, 0x1f18e},
+	DiagnosticWideRange{0x1f191, 0x1f19a},
+	DiagnosticWideRange{0x1f200, 0x1f202},
+	DiagnosticWideRange{0x1f210, 0x1f23b},
+	DiagnosticWideRange{0x1f240, 0x1f248},
+	DiagnosticWideRange{0x1f250, 0x1f251},
+	DiagnosticWideRange{0x1f260, 0x1f265},
+	DiagnosticWideRange{0x1f300, 0x1f320},
+	DiagnosticWideRange{0x1f32d, 0x1f335},
+	DiagnosticWideRange{0x1f337, 0x1f37c},
+	DiagnosticWideRange{0x1f37e, 0x1f393},
+	DiagnosticWideRange{0x1f3a0, 0x1f3ca},
+	DiagnosticWideRange{0x1f3cf, 0x1f3d3},
+	DiagnosticWideRange{0x1f3e0, 0x1f3f0},
+	DiagnosticWideRange{0x1f3f4, 0x1f3f4},
+	DiagnosticWideRange{0x1f3f8, 0x1f43e},
+	DiagnosticWideRange{0x1f440, 0x1f440},
+	DiagnosticWideRange{0x1f442, 0x1f4fc},
+	DiagnosticWideRange{0x1f4ff, 0x1f53d},
+	DiagnosticWideRange{0x1f54b, 0x1f54e},
+	DiagnosticWideRange{0x1f550, 0x1f567},
+	DiagnosticWideRange{0x1f57a, 0x1f57a},
+	DiagnosticWideRange{0x1f595, 0x1f596},
+	DiagnosticWideRange{0x1f5a4, 0x1f5a4},
+	DiagnosticWideRange{0x1f5fb, 0x1f64f},
+	DiagnosticWideRange{0x1f680, 0x1f6c5},
+	DiagnosticWideRange{0x1f6cc, 0x1f6cc},
+	DiagnosticWideRange{0x1f6d0, 0x1f6d2},
+	DiagnosticWideRange{0x1f6d5, 0x1f6d7},
+	DiagnosticWideRange{0x1f6eb, 0x1f6ec},
+	DiagnosticWideRange{0x1f6f4, 0x1f6fc},
+	DiagnosticWideRange{0x1f7e0, 0x1f7eb},
+	DiagnosticWideRange{0x1f90c, 0x1f93a},
+	DiagnosticWideRange{0x1f93c, 0x1f945},
+	DiagnosticWideRange{0x1f947, 0x1f978},
+	DiagnosticWideRange{0x1f97a, 0x1f9cb},
+	DiagnosticWideRange{0x1f9cd, 0x1f9ff},
+	DiagnosticWideRange{0x1fa70, 0x1fa74},
+	DiagnosticWideRange{0x1fa78, 0x1fa7a},
+	DiagnosticWideRange{0x1fa80, 0x1fa86},
+	DiagnosticWideRange{0x1fa90, 0x1faa8},
+	DiagnosticWideRange{0x1fab0, 0x1fab6},
+	DiagnosticWideRange{0x1fac0, 0x1fac2},
+	DiagnosticWideRange{0x1fad0, 0x1fad6},
+	DiagnosticWideRange{0x20000, 0x2fffd},
+	DiagnosticWideRange{0x30000, 0x3fffd},
 ]
 
 @[direct_array_access]
@@ -536,8 +677,8 @@ fn relative_error_path(path string) string {
 	return run.relative_path(path)
 }
 
-// relative_path is the reported spelling of `path`: resolved, and relative to the working
-// directory unless VERROR_PATHS asks for absolute paths.
+// relative_path is the reported spelling of `path`: resolved, relative to the working
+// directory unless VERROR_PATHS asks for absolute paths, and with the separator of the host.
 fn (mut run DiagnosticRun) relative_path(path string) string {
 	if shown := run.shown_paths[path] {
 		return shown
@@ -553,8 +694,17 @@ fn (mut run DiagnosticRun) relative_path(path string) string {
 	if !run.absolute && normalized.starts_with(run.workdir) {
 		normalized = normalized[run.workdir.len..]
 	}
-	run.shown_paths[path] = normalized
-	return normalized
+	shown := host_separators(normalized, $if windows { true } $else { false })
+	run.shown_paths[path] = shown
+	return shown
+}
+
+// host_separators spells a `/`-separated path with `\` on Windows, as Go reports paths there.
+fn host_separators(path string, windows bool) string {
+	if windows {
+		return path.replace('/', '\\')
+	}
+	return path
 }
 
 // read_source reads `name` like os.read_file, once for consecutive diagnostics of one file.

@@ -33,3 +33,12 @@ fn test_termios() {
 	tcgetattr(0, mut check_term)
 	assert check_term.c_lflag == original_term.c_lflag
 }
+
+@[if !windows]
+fn test_set_state_uses_the_supplied_descriptor() {
+	mut original := Termios{}
+	if tcgetattr(0, mut original) == 0 {
+		assert set_state(-1, original) == -1
+		assert set_state(0, original) == 0
+	}
+}

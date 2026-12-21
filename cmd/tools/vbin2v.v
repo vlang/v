@@ -21,7 +21,7 @@ struct NamedBytes {
 	bytes []u8
 }
 
-fn (context Context) header() string {
+fn (context &Context) header() string {
 	mut header_s := ''
 	header_s += 'module ${context.module_name}\n'
 	header_s += '\n'
@@ -44,11 +44,11 @@ fn (context Context) header() string {
 	return header_s
 }
 
-fn (context Context) footer() string {
+fn (context &Context) footer() string {
 	return ''
 }
 
-fn (context Context) file2v(bname string, fbytes []u8, _bn_max int) string {
+fn (context &Context) file2v(bname string, fbytes []u8, _bn_max int) string {
 	mut sb := strings.new_builder(1000)
 	sb.write_string('const ${bname}_len' + ' = ${fbytes.len}\n')
 	fbyte := fbytes[0]
@@ -74,7 +74,7 @@ fn (context Context) file2v(bname string, fbytes []u8, _bn_max int) string {
 	return sb.str()
 }
 
-fn (context Context) bname_and_bytes(file string) !NamedBytes {
+fn (context &Context) bname_and_bytes(file string) !NamedBytes {
 	fname := os.file_name(file)
 	fname_escaped := fname.replace_each(['.', '_', '-', '_'])
 	byte_name := '${context.prefix}${fname_escaped}'.to_lower()
@@ -85,7 +85,7 @@ fn (context Context) bname_and_bytes(file string) !NamedBytes {
 	}
 }
 
-fn (context Context) max_bname_len(bnames []string) int {
+fn (context &Context) max_bname_len(bnames []string) int {
 	mut max := 0
 	for n in bnames {
 		if n.len > max {

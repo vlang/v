@@ -34,15 +34,35 @@ pub fn pack(path string, comment string) !Archive {
 // then the final path for that File, will be '/tmp/abc/def/x.v'
 // Note that unpack will try to create any of the intermediate folders like
 // /tmp, /tmp/abc, /tmp/abc/def, if they do not already exist.
+// Entry paths that are absolute, drive-qualified or contain empty, `.` or `..`
+// components are rejected, so nothing is written outside of `path`.
 pub fn unpack(a &Archive, path string) ! {
 	for f in a.files {
-		full_path := os.join_path(path, f.path)
+		full_path := entry_path(path, f.path)!
 		folder := os.dir(full_path)
 		if !os.exists(folder) {
 			os.mkdir_all(folder)!
 		}
 		os.write_file(full_path, f.content)!
 	}
+}
+
+// entry_path validates an archive entry name and joins it below `base`, so an
+// entry can never write outside of the extraction folder.
+fn entry_path(base string, name string) !string {
+	// Archive names use '/', but reject Windows separators and drive letters too.
+	normalized := name.replace('\\', '/')
+	if normalized.starts_with('/') || normalized.contains(':') || normalized.contains_u8(0) {
+		return error('txtar: invalid archive entry path "${name}"')
+	}
+	mut target := base
+	for part in normalized.trim_right('/').split('/') {
+		if part in ['', '.', '..'] {
+			return error('txtar: invalid archive entry path "${name}"')
+		}
+		target = os.join_path(target, part)
+	}
+	return target
 }
 
 // parse_file parses the given `file_path` as an archive.

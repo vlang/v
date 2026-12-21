@@ -3,15 +3,47 @@ module main
 import os
 import time
 
+fn run_signal_fixture_flags() []string {
+	mut flags := ['-nocache', '-gc', 'none']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu fixtures exercise SIGHUP and SIGTERM on glibc.
+			flags << ['-d', 'glibc', '-d', 'no_segfault_handler']
+		}
+	}
+	return flags
+}
+
+fn wait_for_signal_fixture_pid(mut process os.Process, ready string) int {
+	deadline := time.now().add(45 * time.second)
+	for {
+		if os.exists(ready) {
+			report := os.read_file(ready) or { '' }
+			// The file can be visible before the child finishes writing it.
+			if report.ends_with('\n') {
+				return report.int()
+			}
+		}
+		if !process.is_alive() || time.now() >= deadline {
+			return 0
+		}
+		time.sleep(10 * time.millisecond)
+	}
+}
+
 fn test_run_and_inline_forward_termination_and_clean_files() ! {
+	msan := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
 	for signal_number in [1, 15] {
 		for inline in [false, true] {
+			// Both entry points use the same relay. Pair SIGHUP with inline input
+			// and SIGTERM with file input in MemorySanitizer.
+			if msan && inline != (signal_number == 1) { continue }
 			root := os.join_path(os.vtmp_dir(), 'run_signal_${os.getpid()}_${time.now().unix_nano()}')
 			os.mkdir_all(root)!
 			defer { os.rmdir_all(root) or {} }
 			ready := os.join_path(root, 'ready')
-			program := "import os\nimport time\nfn main() { os.write_file('${ready}', os.getpid().str()) or { panic(err) }; time.sleep(30 * time.second) }\n"
-			mut args := ['-nocache', '-gc', 'none']
+			program := "import os\nimport time\nfn main() { os.write_file('${ready}', os.getpid().str() + '\\n') or { panic(err) }; time.sleep(30 * time.second) }\n"
+			mut args := run_signal_fixture_flags()
 			if inline {
 				args << ['-e', program]
 			} else {
@@ -25,7 +57,6 @@ fn test_run_and_inline_forward_termination_and_clean_files() ! {
 			mut environment := os.environ()
 			environment.delete('VEXE')
 			environment.delete('VFLAGS')
-			environment['V_MACOS_V3_NO_FALLBACK'] = '1'
 			process.set_environment(environment)
 			process.set_redirect_stdio()
 			process.run()
@@ -34,12 +65,8 @@ fn test_run_and_inline_forward_termination_and_clean_files() ! {
 				process.wait()
 				process.close()
 			}
-			deadline := time.now().add(45 * time.second)
-			for !os.exists(ready) && process.is_alive() && time.now() < deadline {
-				time.sleep(10 * time.millisecond)
-			}
-			assert os.exists(ready), 'child did not become ready'
-			child_pid := os.read_file(ready)!.int()
+			child_pid := wait_for_signal_fixture_pid(mut process, ready)
+			assert child_pid > 0, 'child did not report its PID'
 			mut child_completed := false
 			defer {
 				if !child_completed { C.kill(child_pid, 9) }
@@ -91,6 +118,10 @@ fn test_run_signal_relay_received_by_a_worker_is_not_forwarded_twice() ! {
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		assert result.output.contains('received=0 bridging=0'), result.output
 	}
+	// A stop that a worker forwards to the stopped app must survive the app's SIGCONT.
+	late := os.exec([binary, 'late'])
+	assert late.exit_code == 0, 'late: ${late.output}'
+	assert late.output.contains('late_stop=1'), late.output
 }
 
 fn test_run_signal_forwarded_before_exec_terminates_child() ! {
@@ -123,9 +154,9 @@ const run_signal_preexec_harness = r'
 #include <sys/wait.h>
 #include <unistd.h>
 
-int v3_run_signals_begin(void);
-int v3_run_signals_set_pid(int child_pid);
-int v3_run_signals_finish(void);
+int v_run_signals_begin(void);
+int v_run_signals_set_pid(int child_pid);
+int v_run_signals_finish(void);
 static volatile sig_atomic_t timeout_child;
 static volatile sig_atomic_t timed_out;
 static void timeout_cleanup(int signo) {
@@ -136,7 +167,7 @@ static void timeout_cleanup(int signo) {
 int main(int argc, char **argv) {
     int signo = argc > 1 ? atoi(argv[1]) : SIGTERM;
     int ready[2], gate[2];
-    if (pipe(ready) || pipe(gate) || v3_run_signals_begin()) return 3;
+    if (pipe(ready) || pipe(gate) || v_run_signals_begin()) return 3;
     pid_t child = fork();
     if (child < 0) return 4;
     if (child == 0) {
@@ -158,7 +189,7 @@ int main(int argc, char **argv) {
     ssize_t read_result;
     do { read_result = read(ready[0], &byte, 1); } while (read_result < 0 && errno == EINTR);
     close(ready[0]);
-    v3_run_signals_set_pid((int)child);
+    v_run_signals_set_pid((int)child);
     if (read_result != 1 || kill(getpid(), signo)) kill(child, SIGKILL);
     int status;
     pid_t waited;
@@ -166,7 +197,7 @@ int main(int argc, char **argv) {
     alarm(0);
     timeout_child = 0;
     close(gate[1]);
-    int received = v3_run_signals_finish();
+    int received = v_run_signals_finish();
     if (timed_out || waited != child || received != signo || !WIFEXITED(status)
         || WEXITSTATUS(status) != 128 + signo) {
         fprintf(stderr, "signal=%d timeout=%d status=%d received=%d\n", signo, timed_out, status, received);
@@ -197,7 +228,7 @@ fn test_run_signal_dispositions_restart_and_finish() ! {
 		for check in ['ignore-hup', 'ignore-term', 'ignore-int', 'ignore-quit', 'ignore-tstp',
 			'ignore-ttin', 'ignore-ttou', 'pending', 'restart', 'finish', 'group-hup', 'group-term',
 			'group-int', 'group-quit', 'moved-group-stop', 'debugger-stop', 'setup-retry',
-			'setup-rejected', 'setup-failure'] {
+			'setup-retries', 'setup-rejected', 'setup-failure'] {
 			result := os.exec([binary, check])
 			assert result.exit_code == 0, '${mode} ${check}: ${result.output}'
 		}
@@ -263,43 +294,44 @@ static int test_sigaction(int signo, const struct sigaction *action, struct siga
 static int test_sigaction_opaque(int signo, const void *action, void *previous) {
     return test_sigaction(signo, action, previous);
 }
-#define v3_run_sigaction test_sigaction_opaque
+#define v_run_sigaction test_sigaction_opaque
 #ifdef __APPLE__
 int test_siginterrupt(int, int) __asm__("_siginterrupt");
 #else
 int test_siginterrupt(int, int) __asm__("siginterrupt");
 #endif
-#define v3_run_siginterrupt test_siginterrupt
-#define v3_run_sigprocmask sigprocmask
-#define v3_run_sigemptyset sigemptyset
-#define v3_run_sigaddset sigaddset
-#define v3_run_setpgid test_setpgid
-#define v3_run_getpgid getpgid
-#define v3_run_getpgrp getpgrp
-#define v3_run_tcgetpgrp tcgetpgrp
-#define v3_run_tcsetpgrp tcsetpgrp
-#define v3_run_open open
-#define v3_run_close close
-#define v3_run_fcntl fcntl
-#define v3_run_waitpid test_waitpid
-#define v3_run_fork fork
-#define v3_run_pipe test_pipe
-#define v3_run_read read
-#define v3_run_write write
+#define v_run_siginterrupt test_siginterrupt
+#define v_run_sigprocmask sigprocmask
+#define v_run_sigemptyset sigemptyset
+#define v_run_sigaddset sigaddset
+#define v_run_setpgid test_setpgid
+#define v_run_getpgid getpgid
+#define v_run_getpgrp getpgrp
+#define v_run_tcgetpgrp tcgetpgrp
+#define v_run_tcsetpgrp tcsetpgrp
+#define v_run_open open
+#define v_run_close close
+#define v_run_fcntl fcntl
+#define v_run_waitpid test_waitpid
+#define v_run_fork fork
+#define v_run_pipe test_pipe
+#define v_run_read read
+#define v_run_write write
 #else
 #define sigaction(...) test_sigaction(__VA_ARGS__)
 #define waitpid(...) test_waitpid(__VA_ARGS__)
 #define pipe(...) test_pipe(__VA_ARGS__)
 #define setpgid(...) test_setpgid(__VA_ARGS__)
 #endif
+#define V3_RUN_GROUP_RETRIES 3
 #include "@RUN_SIGNAL_HELPER@"
 #undef sigaction
 #undef waitpid
 #undef pipe
 #undef setpgid
 #ifdef V3_TEST_HEADERLESS
-_Static_assert(sizeof(struct sigaction) <= sizeof(v3_run_action), "sigaction storage too small");
-_Static_assert(__alignof__(struct sigaction) <= __alignof__(v3_run_action), "sigaction alignment");
+_Static_assert(sizeof(struct sigaction) <= sizeof(v_run_action), "sigaction storage too small");
+_Static_assert(__alignof__(struct sigaction) <= __alignof__(v_run_action), "sigaction alignment");
 #endif
 
 static pid_t reap(pid_t child, int *status) {
@@ -311,7 +343,7 @@ static int check_ignore(const char *binary, int signo) {
     struct sigaction action = {0};
     action.sa_handler = SIG_IGN;
     sigemptyset(&action.sa_mask);
-    if (sigaction(signo, &action, 0) || v3_run_signals_begin()) return 3;
+    if (sigaction(signo, &action, 0) || v_run_signals_begin()) return 3;
     if (sigaction(signo, 0, &action) || action.sa_handler != SIG_IGN) return 4;
     pid_t child = fork();
     if (child < 0) return 5;
@@ -325,7 +357,7 @@ static int check_ignore(const char *binary, int signo) {
     int status = 0;
     pid_t waited = reap(child, &status);
     timeout_child = 0;
-    int received = v3_run_signals_finish();
+    int received = v_run_signals_finish();
     return waited != child || !WIFEXITED(status) || WEXITSTATUS(status) || received;
 }
 static int check_pending(void) {
@@ -336,10 +368,10 @@ static int check_pending(void) {
     sigemptyset(&block);
     sigaddset(&block, SIGTERM);
     if (sigaction(SIGTERM, &action, 0) || sigprocmask(SIG_BLOCK, &block, &previous_mask)
-        || kill(getpid(), SIGTERM) || v3_run_signals_begin()) return 3;
+        || kill(getpid(), SIGTERM) || v_run_signals_begin()) return 3;
     if (sigpending(&pending) || !sigismember(&pending, SIGTERM)) return 4;
     if (sigprocmask(SIG_SETMASK, &previous_mask, 0)) return 5;
-    return v3_run_signals_finish() != SIGTERM || previous_calls;
+    return v_run_signals_finish() != SIGTERM || previous_calls;
 }
 static volatile sig_atomic_t group_calls, continue_calls;
 static int group_notification;
@@ -369,7 +401,7 @@ static int check_group(int signo) {
     sigaddset(&blocked, signo);
     if (setpgid(0, 0) || sigaction(signo, &action, 0)
         || sigprocmask(SIG_BLOCK, &blocked, &original_mask) || pipe(notification)
-        || pipe(command) || v3_run_signals_begin()) return 3;
+        || pipe(command) || v_run_signals_begin()) return 3;
     pid_t child = fork();
     if (child < 0) return 4;
     if (!child) {
@@ -403,7 +435,7 @@ static int check_group(int signo) {
     timeout_child = child;
     close(notification[1]); close(command[0]);
     unsigned char byte;
-    if (read_exact(notification[0], &byte, 1) || v3_run_signals_set_pid((int)child)) return 11;
+    if (read_exact(notification[0], &byte, 1) || v_run_signals_set_pid((int)child)) return 11;
     int separate_group = getpgid(child) != getpgrp();
     byte = 0;
     if (write(command[1], &byte, 1) != 1 || read_exact(notification[0], &byte, 1) || byte) return 12;
@@ -415,9 +447,9 @@ static int check_group(int signo) {
     unsigned char counts[2];
     if (read_exact(notification[0], counts, sizeof(counts))) return 15;
     int code, child_signal;
-    if (v3_run_signals_wait(&code, &child_signal)) return 16;
+    if (v_run_signals_wait(&code, &child_signal)) return 16;
     timeout_child = 0;
-    int received = v3_run_signals_finish();
+    int received = v_run_signals_finish();
     if (sigprocmask(SIG_SETMASK, &original_mask, 0)) return 17;
     int expected_signal = signo == SIGHUP || signo == SIGTERM ? signo : 0;
     if (counts[0] != 1 || counts[1]) {
@@ -433,17 +465,17 @@ static int check_moved_group_stop(void) {
     if (child < 0) return 3;
     if (!child) { for (;;) pause(); }
     timeout_child = child;
-    v3_run_child_pid = child;
-    if (v3_run_signal_child(V3_RUN_STOP)) return 4;
+    v_run_child_pid = child;
+    if (v_run_signal_child(V3_RUN_STOP)) return 4;
     int status;
     pid_t waited;
     do { waited = waitpid(child, &status, WUNTRACED); } while (waited < 0 && errno == EINTR);
     if (waited != child || !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) return 5;
-    if (v3_run_signal_child(V3_RUN_CONT) || kill(child, SIGKILL)) return 6;
+    if (v_run_signal_child(V3_RUN_CONT) || kill(child, SIGKILL)) return 6;
     reap(child, &status);
     timeout_child = 0;
-    int failed = v3_run_signal_child(V3_RUN_STOP);
-    v3_run_child_pid = 0;
+    int failed = v_run_signal_child(V3_RUN_STOP);
+    v_run_child_pid = 0;
     return failed != -1;
 }
 
@@ -455,16 +487,16 @@ static int check_debugger_stop(void) {
     if (worker < 0) return 4;
     if (!worker) {
         close(report[0]);
-        if (setsid() < 0 || v3_run_signals_begin()) _exit(5);
+        if (setsid() < 0 || v_run_signals_begin()) _exit(5);
         pid_t child = fork();
         if (child < 0) _exit(6);
         if (!child) { raise(SIGSTOP); _exit(42); }
         if (write(report[1], &child, sizeof(child)) != sizeof(child)) _exit(7);
         stop_notification = report[1];
-        if (v3_run_signals_set_pid((int)child)) _exit(8);
+        if (v_run_signals_set_pid((int)child)) _exit(8);
         int code, child_signal;
-        if (v3_run_signals_wait(&code, &child_signal)) _exit(9);
-        _exit(v3_run_signals_finish() || code != 42 || child_signal);
+        if (v_run_signals_wait(&code, &child_signal)) _exit(9);
+        _exit(v_run_signals_finish() || code != 42 || child_signal);
     }
     timeout_sender = worker;
     close(report[1]);
@@ -482,10 +514,10 @@ static int check_debugger_stop(void) {
     return stopped || waited != worker || !WIFEXITED(status) || WEXITSTATUS(status);
 }
 /* Keep the child in its inherited group until the parent completes setup.
- * One transient EPERM must retry; a repeated failure must remain unpublished. */
+ * A transient EPERM must retry; a permanent one must remain unpublished. */
 static int check_setup_retry(int failures) {
     int gate[2];
-    if (pipe(gate) || v3_run_signals_begin()) return 3;
+    if (pipe(gate) || v_run_signals_begin()) return 3;
     pid_t child = fork();
     if (child < 0) return 4;
     if (!child) {
@@ -496,31 +528,31 @@ static int check_setup_retry(int failures) {
     timeout_child = child;
     close(gate[0]);
     fail_setpgid = failures;
-    int result = v3_run_signals_set_pid((int)child);
+    int result = v_run_signals_set_pid((int)child);
     fail_setpgid = 0;
-    if (failures == 1) {
+    if (failures <= V3_RUN_GROUP_RETRIES) {
         if (result || getpgid(child) != child) return 6;
-    } else if (!result || v3_run_child_pid != 0) {
+    } else if (!result || v_run_child_pid != 0) {
         return 7;
     }
     unsigned char byte = 1;
     if (write(gate[1], &byte, 1) != 1) return 8;
     close(gate[1]);
     int code, child_signal;
-    if (failures == 1) {
-        if (v3_run_signals_wait(&code, &child_signal) || code != 42 || child_signal) return 9;
+    if (failures <= V3_RUN_GROUP_RETRIES) {
+        if (v_run_signals_wait(&code, &child_signal) || code != 42 || child_signal) return 9;
     } else {
         int status;
         if (reap(child, &status) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 42) return 10;
     }
     timeout_child = 0;
-    return v3_run_signals_finish();
+    return v_run_signals_finish();
 }
 /* Exhaust observer descriptors after the child has forked a descendant. Both
  * retain report[1], so EOF proves that group cleanup removed both processes. */
 static int check_setup_failure(void) {
     int report[2];
-    if (pipe(report) || v3_run_signals_begin()) return 3;
+    if (pipe(report) || v_run_signals_begin()) return 3;
     pid_t child = fork();
     if (child < 0) return 4;
     if (!child) {
@@ -536,10 +568,10 @@ static int check_setup_failure(void) {
     pid_t descendant;
     if (read_exact(report[0], &descendant, sizeof(descendant))) return 7;
     timeout_sender = descendant;
-    v3_run_handoff_terminal = 1;
+    v_run_handoff_terminal = 1;
     fail_pipe = 1;
-    if (!v3_run_signals_set_pid((int)child)) return 8;
-    v3_run_signals_kill((int)child);
+    if (!v_run_signals_set_pid((int)child)) return 8;
+    v_run_signals_kill((int)child);
     int status;
     if (reap(child, &status) != child) return 9;
     timeout_child = 0;
@@ -548,12 +580,12 @@ static int check_setup_failure(void) {
     do { count = read(report[0], &byte, 1); } while (count < 0 && errno == EINTR);
     close(report[0]);
     timeout_sender = 0;
-    return v3_run_signals_finish() || count != 0 || !WIFSIGNALED(status)
+    return v_run_signals_finish() || count != 0 || !WIFSIGNALED(status)
         || WTERMSIG(status) != SIGKILL;
 }
 static int check_restart(void) {
     int ready[2];
-    if (pipe(ready) || v3_run_signals_begin()) return 3;
+    if (pipe(ready) || v_run_signals_begin()) return 3;
     struct sigaction action;
     if (sigaction(SIGTERM, 0, &action) || !(action.sa_flags & SA_RESTART)) return 4;
     pid_t child = fork();
@@ -579,7 +611,7 @@ static int check_restart(void) {
     char byte;
     if (read(ready[0], &byte, 1) != 1) return 8;
     close(ready[0]);
-    v3_run_signals_set_pid((int)child);
+    v_run_signals_set_pid((int)child);
     pid_t sender = fork();
     if (sender < 0) return 9;
     if (sender == 0) {
@@ -596,7 +628,7 @@ static int check_restart(void) {
     timeout_child = 0;
     reap(sender, &sender_status);
     timeout_sender = 0;
-    int received = v3_run_signals_finish();
+    int received = v_run_signals_finish();
     return waited != child || !WIFEXITED(status) || WEXITSTATUS(status) != 42 || received != SIGTERM;
 }
 static int check_finish(void) {
@@ -609,9 +641,9 @@ static int check_finish(void) {
     sigemptyset(&mask);
     sigaddset(&mask, SIGUSR2);
     if (sigaction(SIGTERM, &action, 0) || sigprocmask(SIG_BLOCK, &mask, 0)
-        || v3_run_signals_begin()) return 3;
+        || v_run_signals_begin()) return 3;
     inject_finish = 1;
-    int received = v3_run_signals_finish();
+    int received = v_run_signals_finish();
     if (sigaction(SIGTERM, 0, &restored) || sigprocmask(SIG_BLOCK, 0, &restored_mask)) return 4;
     return received || previous_calls != 1 || restored.sa_handler != previous_handler
         || !(restored.sa_flags & SA_RESTART) || !sigismember(&restored.sa_mask, SIGUSR1)
@@ -643,7 +675,10 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "moved-group-stop")) result = check_moved_group_stop();
     if (argc > 1 && !strcmp(argv[1], "debugger-stop")) result = check_debugger_stop();
     if (argc > 1 && !strcmp(argv[1], "setup-retry")) result = check_setup_retry(1);
-    if (argc > 1 && !strcmp(argv[1], "setup-rejected")) result = check_setup_retry(2);
+    if (argc > 1 && !strcmp(argv[1], "setup-retries")) result = check_setup_retry(V3_RUN_GROUP_RETRIES);
+    if (argc > 1 && !strcmp(argv[1], "setup-rejected")) {
+        result = check_setup_retry(V3_RUN_GROUP_RETRIES + 1);
+    }
     if (argc > 1 && !strcmp(argv[1], "pending")) result = check_pending();
     if (argc > 1 && !strcmp(argv[1], "setup-failure")) result = check_setup_failure();
     if (argc > 1 && !strcmp(argv[1], "restart")) result = check_restart();
@@ -666,12 +701,12 @@ fn test_run_group_signal_reaches_nonterminating_child_once() ! {
 		helper := os.join_path(root, 'counter.c')
 		source := os.join_path(root, 'main.c.v')
 		os.write_file(helper, run_signal_counter_source)!
-		os.write_file(source, "import os\nimport time\n#flag ${helper}\nfn C.run_signal_counter_install(i32) i32\nfn C.run_signal_counter_get() i32\nfn C.run_signal_counter_continues() i32\nfn main() { assert C.run_signal_counter_install(i32(os.args[1].int())) == 0; os.write_file(os.args[2], os.getpid().str())!; _ = os.input(''); for C.run_signal_counter_get() == 0 { time.sleep(time.millisecond) }; os.write_file(os.args[3], C.run_signal_counter_get().str() + ',' + C.run_signal_counter_continues().str())! }\n")!
+		os.write_file(source, "import os\nimport time\n#flag ${helper}\nfn C.run_signal_counter_install(i32) i32\nfn C.run_signal_counter_get() i32\nfn C.run_signal_counter_continues() i32\nfn main() { assert C.run_signal_counter_install(i32(os.args[1].int())) == 0; os.write_file(os.args[2], os.getpid().str() + '\\n')!; _ = os.input(''); for C.run_signal_counter_get() == 0 { time.sleep(time.millisecond) }; os.write_file(os.args[3], C.run_signal_counter_get().str() + ',' + C.run_signal_counter_continues().str())! }\n")!
 		mut process := os.new_process(@VEXE)
 		process.use_pgroup = true
 		process.set_work_folder(root)
 		process.set_redirect_stdio()
-		process.set_args(['-nocache', '-gc', 'none', 'run', source, signal_number.str(), ready,
+		process.set_args([...run_signal_fixture_flags(), 'run', source, signal_number.str(), ready,
 			counts])
 		process.run()
 		mut child_pid := 0
@@ -681,12 +716,8 @@ fn test_run_group_signal_reaches_nonterminating_child_once() ! {
 			process.wait()
 			process.close()
 		}
-		deadline := time.now().add(45 * time.second)
-		for !os.exists(ready) && process.is_alive() && time.now() < deadline {
-			time.sleep(10 * time.millisecond)
-		}
-		assert os.exists(ready), 'run process did not become ready'
-		child_pid = os.read_file(ready)!.int()
+		child_pid = wait_for_signal_fixture_pid(mut process, ready)
+		assert child_pid > 0, 'run process did not report its PID'
 		assert C.kill(-process.pid, signal_number) == 0
 		process.stdin_write('done\n')
 		stop_deadline := time.now().add(10 * time.second)

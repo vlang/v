@@ -36,6 +36,8 @@ pub:
 	project_root string
 	// read_only keeps every tool that writes a file unregistered.
 	read_only bool
+	// compact exposes only type checking and standard library documentation.
+	compact bool
 	// v_modified reports whether `v.mod` was found.
 	v_modified bool
 	// v_mod_file is the `v.mod` this project was read from.
@@ -95,9 +97,8 @@ fn read_v_mod(mut ws Workspace) {
 }
 
 // vmod_from_file reads and decodes a `v.mod`.
-fn vmod_from_file(path string) ?vmod.Manifest {
-	contents := os.read_file(path) or { return none }
-	return vmod.decode(contents) or { return none }
+fn vmod_from_file(path string) !vmod.Manifest {
+	return vmod.from_file(path)
 }
 
 // compiler_exe returns the `v` executable to invoke.

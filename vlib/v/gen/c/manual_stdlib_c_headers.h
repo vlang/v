@@ -321,6 +321,7 @@ V_CRT_LINKAGE void V_CRT_CALL exit(int status);
 V_CRT_LINKAGE int V_CRT_CALL abs(int n);
 V_CRT_LINKAGE int V_CRT_CALL atoi(const char *str);
 V_CRT_LINKAGE double V_CRT_CALL atof(const char *str);
+V_CRT_LINKAGE double V_CRT_CALL strtod(const char *str, char **endptr);
 V_CRT_LINKAGE char * V_CRT_CALL getenv(const char *name);
 V_CRT_LINKAGE int V_CRT_CALL setenv(const char *name, const char *value, int overwrite);
 V_CRT_LINKAGE int V_CRT_CALL unsetenv(const char *name);
@@ -406,6 +407,25 @@ V_CRT_LINKAGE int V_CRT_CALL _vscprintf(const char *format, va_list ap);
 V_CRT_LINKAGE int V_CRT_CALL _vsnprintf_s(char *buffer, size_t size, size_t count, const char *format, va_list ap);
 #endif
 #endif
+// The Microsoft C runtimes (UCRT and msvcrt) use different values from glibc
+// and the BSDs. setvbuf rejects any others as an invalid parameter, which ends
+// the program unless an invalid parameter handler is installed (a MinGW
+// executable has one, a DLL doesn't).
+#if defined(_WIN32)
+#ifndef _IOFBF
+	#define _IOFBF 0x0000
+#endif
+#ifndef _IOLBF
+	#define _IOLBF 0x0040
+#endif
+#ifndef _IONBF
+	#define _IONBF 0x0004
+#endif
+// os.File.set_line_buffered passes BUFSIZ to setvbuf on Windows.
+#ifndef BUFSIZ
+	#define BUFSIZ 512
+#endif
+#else
 #ifndef _IOFBF
 	#define _IOFBF 0
 #endif
@@ -414,6 +434,7 @@ V_CRT_LINKAGE int V_CRT_CALL _vsnprintf_s(char *buffer, size_t size, size_t coun
 #endif
 #ifndef _IONBF
 	#define _IONBF 2
+#endif
 #endif
 #ifndef EOF
 	#define EOF (-1)

@@ -44,7 +44,7 @@ pub mut:
 // using `stop_copying_limit:`, which limits body bytes while preserving all response headers.
 // The default is 65536 bytes; nonpositive limits keep the whole body.
 pub fn download_file_with_progress(url string, path string, params DownloaderParams) !Response {
-	mut d := unsafe { params.downloader }
+	mut d := params.downloader
 	mut config := params.FetchConfig
 	config.url = url
 	config.user_ptr = voidptr(d)
@@ -59,12 +59,6 @@ pub fn download_file_with_progress(url string, path string, params DownloaderPar
 		d.on_finish(req, response) or {}
 	}
 	response = req.do()!
-	$if windows && !no_vschannel ? {
-		// TODO: remove this, when windows supports streaming properly through vschannel
-		// For now though, just ensure that the complete body is "received" in one big chunk:
-		body_len := u64(response.body.len)
-		d.on_chunk(req, response.body.bytes(), body_len, body_len)!
-	}
 	return response
 }
 
@@ -73,8 +67,8 @@ const zz = &Downloader(unsafe { nil })
 fn download_progres_cb(request &Request, chunk []u8, body_so_far u64, expected_size u64, status_code int) ! {
 	// TODO: remove this hack, when `unsafe { &Downloader( request.user_ptr ) }` works reliably,
 	// by just casting, without trying to promote the argument to the heap at all.
-	mut d := unsafe { zz }
-	pd := unsafe { &voidptr(&d) }
+	mut d := zz
+	pd := &voidptr(&d)
 	unsafe {
 		*pd = request.user_ptr
 	}

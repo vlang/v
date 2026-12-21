@@ -248,6 +248,14 @@ fn asm_shr_rax_cl(mut g Gen) {
 	g.emit(0xE8)
 }
 
+// Shift RAX by an immediate using the appropriate Group 2 opcode extension.
+fn asm_shift_rax_imm(mut g Gen, modrm u8, count u8) {
+	g.emit(0x48)
+	g.emit(0xc1)
+	g.emit(modrm)
+	g.emit(count)
+}
+
 // shl rcx, 3 (for GEP: index * 8)
 fn asm_shl_rcx_3(mut g Gen) {
 	g.emit(0x48)
@@ -271,6 +279,21 @@ fn asm_cmp_rax_rcx(mut g Gen) {
 	g.emit(0x48)
 	g.emit(0x39)
 	g.emit(0xC8)
+}
+
+// cmp rcx, imm8
+fn asm_cmp_rcx_imm8(mut g Gen, imm u8) {
+	g.emit(0x48)
+	g.emit(0x83)
+	g.emit(0xF9)
+	g.emit(imm)
+}
+
+// neg rax
+fn asm_neg_rax(mut g Gen) {
+	g.emit(0x48)
+	g.emit(0xF7)
+	g.emit(0xD8)
 }
 
 // test rax, rax
@@ -947,6 +970,12 @@ fn asm_jb_rel32(mut g Gen) {
 	g.emit(0x82)
 }
 
+// jae rel32
+fn asm_jae_rel32(mut g Gen) {
+	g.emit(0x0F)
+	g.emit(0x83)
+}
+
 // === Call ===
 
 // call rel32
@@ -1170,10 +1199,15 @@ fn asm_cvtsd2ss_xmm0(mut g Gen) {
 
 // cvtss2sd xmm0, xmm0 (f32 to f64)
 fn asm_cvtss2sd_xmm0(mut g Gen) {
+	asm_cvtss2sd_xmm(mut g, 0)
+}
+
+// cvtss2sd xmmN, xmmN (f32 to f64, without clobbering earlier arguments)
+fn asm_cvtss2sd_xmm(mut g Gen, xmm u8) {
 	g.emit(0xF3)
 	g.emit(0x0F)
 	g.emit(0x5A)
-	g.emit(0xC0)
+	g.emit(0xC0 | ((xmm & 7) << 3) | (xmm & 7))
 }
 
 // movd xmm0, eax (move 32-bit int to xmm0)
@@ -1206,6 +1240,28 @@ fn asm_movd_eax_xmm0(mut g Gen) {
 	g.emit(0x0F)
 	g.emit(0x7E)
 	g.emit(0xC0)
+}
+
+// movq gp, xmmN (move a 64-bit xmm value to a general register)
+fn asm_movq_gp_xmm(mut g Gen, gp Reg, xmm u8) {
+	gp_hw := g.map_reg(int(gp))
+	g.emit(0x66)
+	g.emit(if gp_hw >= 8 { u8(0x49) } else { u8(0x48) })
+	g.emit(0x0F)
+	g.emit(0x7E)
+	g.emit(0xC0 | ((xmm & 7) << 3) | (gp_hw & 7))
+}
+
+// movd gp, xmmN (move the low 32 bits of an xmm register to a general register)
+fn asm_movd_gp_xmm(mut g Gen, gp Reg, xmm u8) {
+	gp_hw := g.map_reg(int(gp))
+	g.emit(0x66)
+	if gp_hw >= 8 {
+		g.emit(0x41)
+	}
+	g.emit(0x0F)
+	g.emit(0x7E)
+	g.emit(0xC0 | ((xmm & 7) << 3) | (gp_hw & 7))
 }
 
 // addss xmm0, xmm1

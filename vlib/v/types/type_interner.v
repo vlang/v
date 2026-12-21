@@ -19,14 +19,15 @@ const canonical_identity_cache_slots = 4096
 @[heap]
 struct TypeInterner {
 mut:
-	lock       &sync.RwMutex = unsafe { nil }
-	types      []&Type
-	names      []u32
-	buckets    map[u64]TypeId
-	entries    []&CanonicalTypeEntry
-	recent     [4096]voidptr
-	identities [canonical_identity_cache_slots]voidptr
-	primitives [8192]voidptr
+	lock                &sync.RwMutex = unsafe { nil }
+	types               []&Type
+	names               []u32
+	buckets             map[u64]TypeId
+	entries             []&CanonicalTypeEntry
+	recent              [4096]voidptr
+	identities          [canonical_identity_cache_slots]voidptr
+	primitives          [8192]voidptr
+	has_custom_integers bool
 }
 
 fn new_type_interner() &TypeInterner {
@@ -59,6 +60,7 @@ fn (mut i TypeInterner) intern_locked(t &Type, hash u64) (TypeId, &Type) {
 		break
 	}
 	owned := i.own_value(t)
+	if t is Primitive && is_custom_integer(t) { i.has_custom_integers = true }
 	for {
 		if key !in i.buckets {
 			break
@@ -107,6 +109,7 @@ fn (mut i TypeInterner) own_value(t &Type) Type {
 				elem_type: element
 				len:       t.len
 				len_expr:  t.len_expr.clone()
+				is_packed: t.is_packed
 			})
 		}
 		Channel {
@@ -146,8 +149,7 @@ fn (mut i TypeInterner) own_value(t &Type) Type {
 		MultiReturn {
 			mut types := []Type{cap: t.types.len}
 			for typ in t.types {
-				value := i.own_child_locked(typ)
-				types << *value
+				types << *i.own_child_locked(typ)
 			}
 			Type(MultiReturn{ types: types })
 		}
@@ -233,6 +235,29 @@ fn (i &TypeInterner) probe_frozen_miss(t &Type) ?&Type {
 	return none
 }
 
+// probe_frozen_quiet is probe_frozen for many readers that probe side by side
+// for a long time: it does not publish what it finds in the recent slots, which
+// such readers would keep taking from each other, cache line by cache line.
+fn (i &TypeInterner) probe_frozen_quiet(t &Type) ?&Type {
+	entry := i.canonical_identity(t)
+	if !isnil(entry) {
+		return entry.typ
+	}
+	mut key := semantic_type_hash(t)
+	for {
+		id := i.buckets[key] or { return none }
+		if int(id) < 0 || int(id) >= i.types.len {
+			return none
+		}
+		candidate := i.entries[int(id)].typ
+		if semantic_types_equal(candidate, t) {
+			return candidate
+		}
+		key = type_hash_tag(key, 0x5bd1e995)
+	}
+	return none
+}
+
 fn (mut i TypeInterner) source_type_id(id TypeId) u32 {
 	i.lock.lock()
 	defer {
@@ -309,8 +334,7 @@ fn (mut i TypeInterner) promote_from(start int, scope voidptr) {
 	i.types = []&Type{cap: previous.len}
 	i.entries = []&CanonicalTypeEntry{cap: previous.len}
 	for idx, typ in previous {
-		owned := i.own_value(typ)
-		canonical := new_type_reference(Type(owned))
+		canonical := new_type_reference(Type(i.own_value(typ)))
 		i.types << canonical
 		entry := &CanonicalTypeEntry{ id: TypeId(idx), typ: canonical }
 		i.entries << entry
@@ -327,62 +351,58 @@ fn (mut i TypeInterner) promote_from(start int, scope voidptr) {
 @[direct_array_access]
 pub fn semantic_type_hash(t &Type) u64 {
 	mut hash := u64(14_695_981_039_346_656_037)
-	match t {
+	return match t {
 		Void {
-			return type_hash_tag(hash, 1)
+			type_hash_tag(hash, 1)
 		}
 		Unknown {
-			hash = type_hash_tag(hash, 2)
-			return type_hash_string(hash, t.reason)
+			type_hash_string(type_hash_tag(hash, 2), t.reason)
 		}
 		Primitive {
 			hash = type_hash_tag(hash, 3)
 			hash = type_hash_tag(hash, int(t.props))
-			return type_hash_tag(hash, int(t.size))
+			type_hash_tag(hash, int(t.size))
 		}
 		String {
-			return type_hash_tag(hash, 4)
+			type_hash_tag(hash, 4)
 		}
 		Char {
-			return type_hash_tag(hash, 5)
+			type_hash_tag(hash, 5)
 		}
 		Rune {
-			return type_hash_tag(hash, 6)
+			type_hash_tag(hash, 6)
 		}
 		ISize {
-			return type_hash_tag(hash, 7)
+			type_hash_tag(hash, 7)
 		}
 		USize {
-			return type_hash_tag(hash, 8)
+			type_hash_tag(hash, 8)
 		}
 		Nil {
-			return type_hash_tag(hash, 9)
+			type_hash_tag(hash, 9)
 		}
 		None {
-			return type_hash_tag(hash, 10)
+			type_hash_tag(hash, 10)
 		}
 		Array {
-			hash = type_hash_tag(hash, 11)
-			return type_hash_child(hash, t.elem_type)
+			type_hash_child(type_hash_tag(hash, 11), t.elem_type)
 		}
 		ArrayFixed {
-			hash = type_hash_tag(hash, 12)
+			hash = type_hash_tag(hash, if t.is_packed { 26 } else { 12 })
 			hash = type_hash_child(hash, t.elem_type)
 			hash = type_hash_tag(hash, t.len)
-			return type_hash_string(hash, t.len_expr)
+			type_hash_string(hash, t.len_expr)
 		}
 		Channel {
-			hash = type_hash_tag(hash, 13)
-			return type_hash_child(hash, t.elem_type)
+			type_hash_child(type_hash_tag(hash, 13), t.elem_type)
 		}
 		Map {
 			hash = type_hash_tag(hash, 14)
 			hash = type_hash_child(hash, t.key_type)
-			return type_hash_child(hash, t.value_type)
+			type_hash_child(hash, t.value_type)
 		}
 		Pointer {
-			hash = type_hash_tag(hash, 15)
-			return type_hash_child(hash, t.base_type)
+			type_hash_child(type_hash_tag(hash, 15), t.base_type)
 		}
 		FnType {
 			hash = type_hash_tag(hash, 16)
@@ -392,37 +412,32 @@ pub fn semantic_type_hash(t &Type) u64 {
 				hash = type_hash_tag(hash, int(t.params[idx].is_mut))
 				hash = type_hash_child(hash, t.params[idx].typ)
 			}
-			return type_hash_child(hash, t.return_type)
+			type_hash_child(hash, t.return_type)
 		}
 		OptionType {
-			hash = type_hash_tag(hash, 17)
-			return type_hash_child(hash, t.base_type)
+			type_hash_child(type_hash_tag(hash, 17), t.base_type)
 		}
 		ResultType {
-			hash = type_hash_tag(hash, 18)
-			return type_hash_child(hash, t.base_type)
+			type_hash_child(type_hash_tag(hash, 18), t.base_type)
 		}
 		Struct {
-			hash = type_hash_tag(hash, 19)
-			return type_hash_tag(hash, int(t.name_id))
+			type_hash_tag(type_hash_tag(hash, 19), int(t.name_id))
 		}
 		Interface {
-			hash = type_hash_tag(hash, 20)
-			return type_hash_tag(hash, int(t.name_id))
+			type_hash_tag(type_hash_tag(hash, 20), int(t.name_id))
 		}
 		Enum {
 			hash = type_hash_tag(hash, 21)
 			hash = type_hash_tag(hash, int(t.name_id))
-			return type_hash_tag(hash, int(t.is_flag))
+			type_hash_tag(hash, int(t.is_flag))
 		}
 		SumType {
-			hash = type_hash_tag(hash, 22)
-			return type_hash_tag(hash, int(t.name_id))
+			type_hash_tag(type_hash_tag(hash, 22), int(t.name_id))
 		}
 		Alias {
 			hash = type_hash_tag(hash, 23)
 			hash = type_hash_tag(hash, int(t.name_id))
-			return type_hash_child(hash, t.base_type)
+			type_hash_child(hash, t.base_type)
 		}
 		MultiReturn {
 			hash = type_hash_tag(hash, 24)
@@ -430,7 +445,7 @@ pub fn semantic_type_hash(t &Type) u64 {
 			for i in 0 .. t.types.len {
 				hash = type_hash_child(hash, &t.types[i])
 			}
-			return hash
+			hash
 		}
 	}
 }
@@ -484,16 +499,11 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			if b !is Unknown {
 				return false
 			}
-			if voidptr(a.UnknownDataRef) == voidptr(b.UnknownDataRef) {
-				return true
-			}
-			return a.reason == b.reason && a.placeholder == b.placeholder && a.generic == b.generic
+			return voidptr(a.UnknownDataRef) == voidptr(b.UnknownDataRef)
+				|| (a.reason == b.reason && a.placeholder == b.placeholder && a.generic == b.generic)
 		}
 		Primitive {
-			if b !is Primitive {
-				return false
-			}
-			return a.props == b.props && a.size == b.size
+			return b is Primitive && a.props == b.props && a.size == b.size
 		}
 		String {
 			return b is String
@@ -517,45 +527,33 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			return b is None
 		}
 		Array {
-			if b !is Array {
-				return false
-			}
-			return semantic_types_equal(a.elem_type, b.elem_type)
+			return b is Array && semantic_types_equal(a.elem_type, b.elem_type)
 		}
 		ArrayFixed {
 			if b !is ArrayFixed {
 				return false
 			}
-			if voidptr(a.ArrayFixedDataRef) == voidptr(b.ArrayFixedDataRef) {
-				return true
-			}
-			return a.len == b.len && a.len_expr == b.len_expr
-				&& semantic_types_equal(a.elem_type, b.elem_type)
+			return voidptr(a.ArrayFixedDataRef) == voidptr(b.ArrayFixedDataRef)
+				|| (a.len == b.len && a.is_packed == b.is_packed && a.len_expr == b.len_expr
+					&& semantic_types_equal(a.elem_type, b.elem_type))
 		}
 		Channel {
 			if b !is Channel {
 				return false
 			}
-			if voidptr(a.ChannelDataRef) == voidptr(b.ChannelDataRef) {
-				return true
-			}
-			return a.is_mut == b.is_mut && semantic_types_equal(a.elem_type, b.elem_type)
+			return voidptr(a.ChannelDataRef) == voidptr(b.ChannelDataRef)
+				|| (a.is_mut == b.is_mut && semantic_types_equal(a.elem_type, b.elem_type))
 		}
 		Map {
 			if b !is Map {
 				return false
 			}
-			if voidptr(a.MapDataRef) == voidptr(b.MapDataRef) {
-				return true
-			}
-			return semantic_types_equal(a.key_type, b.key_type)
-				&& semantic_types_equal(a.value_type, b.value_type)
+			return voidptr(a.MapDataRef) == voidptr(b.MapDataRef)
+				|| (semantic_types_equal(a.key_type, b.key_type)
+					&& semantic_types_equal(a.value_type, b.value_type))
 		}
 		Pointer {
-			if b !is Pointer {
-				return false
-			}
-			return semantic_types_equal(a.base_type, b.base_type)
+			return b is Pointer && semantic_types_equal(a.base_type, b.base_type)
 		}
 		FnType {
 			if b !is FnType {
@@ -576,49 +574,29 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			return true
 		}
 		OptionType {
-			if b !is OptionType {
-				return false
-			}
-			return semantic_types_equal(a.base_type, b.base_type)
+			return b is OptionType && semantic_types_equal(a.base_type, b.base_type)
 		}
 		ResultType {
-			if b !is ResultType {
-				return false
-			}
-			return semantic_types_equal(a.base_type, b.base_type)
+			return b is ResultType && semantic_types_equal(a.base_type, b.base_type)
 		}
 		Struct {
-			if b !is Struct {
-				return false
-			}
-			return a.name_id == b.name_id
+			return b is Struct && a.name_id == b.name_id
 		}
 		Interface {
-			if b !is Interface {
-				return false
-			}
-			return a.name_id == b.name_id
+			return b is Interface && a.name_id == b.name_id
 		}
 		Enum {
-			if b !is Enum {
-				return false
-			}
-			return a.name_id == b.name_id && a.is_flag == b.is_flag
+			return b is Enum && a.name_id == b.name_id && a.is_flag == b.is_flag
 		}
 		SumType {
-			if b !is SumType {
-				return false
-			}
-			return a.name_id == b.name_id
+			return b is SumType && a.name_id == b.name_id
 		}
 		Alias {
 			if b !is Alias {
 				return false
 			}
-			if voidptr(a.AliasDataRef) == voidptr(b.AliasDataRef) {
-				return true
-			}
-			return a.name_id == b.name_id && semantic_types_equal(a.base_type, b.base_type)
+			return voidptr(a.AliasDataRef) == voidptr(b.AliasDataRef)
+				|| (a.name_id == b.name_id && semantic_types_equal(a.base_type, b.base_type))
 		}
 		MultiReturn {
 			if b !is MultiReturn {

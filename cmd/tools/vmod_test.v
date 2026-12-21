@@ -1,10 +1,16 @@
 import os
 
-const vexe = os.quoted_path(@VEXE)
-
 const tfolder = os.join_path(os.vtmp_dir(), 'vmod_test_${os.getpid()}')
 const project_free_folder = make_project_free_folder()
 const original_dir = os.getwd()
+
+fn testsuite_begin() {
+	// Also skip production optimization for the nested v why --graph invocation.
+	flags := os.getenv('VFLAGS')
+	if '-no-prod-options' !in flags.fields() {
+		os.setenv('VFLAGS', (flags + ' -no-prod-options').trim_space(), true)
+	}
+}
 
 fn has_project_ancestor(path string) bool {
 	mut current := os.real_path(path)
@@ -68,10 +74,11 @@ fn prepare_fixture() ! {
 	os.rmdir_all(tfolder) or {}
 	os.mkdir_all(tfolder)!
 	// `app` imports `lib`, which imports `deeper`, so the chain is three deep.
-	// `lib` also uses the `as` and `{ }` import forms.
+	// Keep both import forms local so graph walks don't traverse the standard library.
 	write_file(os.join_path(tfolder, 'app', 'v.mod'), "Module {\n\tname: 'app'\n}\n")!
 	write_file(os.join_path(tfolder, 'app', 'main.v'), 'module main\n\nimport lib\n\nfn main() {\n\tprintln(lib.hello())\n}\n')!
-	write_module('lib', 'module lib\n\nimport deeper as d\nimport os { getwd }\n\npub fn hello() string {\n\t_ := getwd()\n\treturn d.value()\n}\n')!
+	write_module('lib', 'module lib\n\nimport deeper as d\nimport helper { wrap }\n\npub fn hello() string {\n\treturn wrap(d.value())\n}\n')!
+	write_module('helper', 'module helper\n\npub fn wrap(s string) string { return s }\n')!
 	write_module('deeper', "module deeper\n\npub fn value() string {\n\treturn 'deep'\n}\n")!
 	write_module('orphan', 'module orphan\n\npub fn unused() int {\n\treturn 1\n}\n')!
 	os.chdir(os.join_path(tfolder, 'app'))!
@@ -88,6 +95,9 @@ fn test_v_mod_why_prints_the_import_chain() {
 	res := mod_why('deeper')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split_into_lines() == ['app', 'lib', 'deeper'], res.output
+	// The chain must contain the module name without its import alias.
+	assert res.output.contains('deeper'), res.output
+	assert !res.output.contains('as'), res.output
 }
 
 // test_v_mod_why_reports_a_direct_dependency without the tail, to show the chain
@@ -97,17 +107,6 @@ fn test_v_mod_why_reports_a_direct_dependency() {
 	res := mod_why('lib')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split_into_lines() == ['app', 'lib'], res.output
-}
-
-// test_v_mod_why_reads_the_as_and_brace_import_forms covers the two shapes that
-// carry extra syntax after the module path, which a naive scan would mistake for
-// part of the path.
-fn test_v_mod_why_reads_the_as_and_brace_import_forms() {
-	prepare_fixture()!
-	// `deeper` is only reachable through `import deeper as d` in `lib`.
-	res := mod_why('deeper')
-	assert res.output.contains('deeper'), res.output
-	assert !res.output.contains('as'), res.output
 }
 
 // test_v_mod_why_reports_the_project_itself: the root module needs nothing to be
@@ -135,7 +134,7 @@ fn test_v_mod_why_separates_unused_from_missing() {
 fn test_v_mod_why_needs_a_project() {
 	prepare_project_free_folder()!
 	os.rmdir_all(os.join_path(tfolder, 'app')) or {}
-	res := os.exec([@VEXE, 'mod', 'why', 'os'])
+	res := mod_why('os')
 	assert res.exit_code == 1
 	assert res.output.contains('no v.mod found'), res.output
 }
@@ -154,15 +153,8 @@ fn test_v_mod_graph_prints_the_dependency_graph() {
 	assert lines[0] == 'app', res.output
 	assert lines.contains('lib'), res.output
 	assert lines.contains('  deeper'), res.output
-}
-
-// test_v_mod_graph_indents_nested_dependencies: a module imported by an imported
-// module is indented further than a direct dependency.
-fn test_v_mod_graph_indents_nested_dependencies() {
-	prepare_fixture()!
-	res := mod_graph()
-	assert res.exit_code == 0, res.output
-	lines := res.output.trim_space().split_into_lines()
+	assert lines.contains('  helper'), res.output
+	// Nested dependencies follow their parent and are indented.
 	lib_idx := lines.index('lib')
 	deeper_idx := lines.index('  deeper')
 	assert deeper_idx > lib_idx, res.output
@@ -210,13 +202,6 @@ fn test_v_mod_graph_needs_a_project() {
 	assert res.output.contains('no v.mod found'), res.output
 }
 
-// test_v_mod_help_lists_graph: the help text has to name the subcommand.
-fn test_v_mod_help_lists_graph() {
-	res := os.exec([@VEXE, 'mod'])
-	assert res.exit_code == 0, res.output
-	assert res.output.contains('graph'), res.output
-}
-
 fn test_v_mod_rejects_an_unknown_subcommand() {
 	prepare_fixture()!
 	res := os.exec([@VEXE, 'mod', 'nosuchsubcommand'])
@@ -228,6 +213,7 @@ fn test_v_mod_help_lists_the_subcommands() {
 	res := os.exec([@VEXE, 'mod'])
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('why MODULE'), res.output
+	assert res.output.contains('graph'), res.output
 }
 
 fn testsuite_end() {
@@ -264,59 +250,52 @@ fn test_v_mod_why_resolves_dependencies_from_bare_submodules() {
 	assert inner.output.trim_space().split_into_lines() == ['app', 'lib.inner'], inner.output
 }
 
-fn test_v_mod_why_reads_tab_separated_import_tokens() {
-	for import_line in ['import\tos', 'import\tos as local_os', 'import\tos { getwd }'] {
-		prepare_fixture()!
-		call := if import_line.contains('local_os') {
-			'local_os.getwd()'
-		} else if import_line.contains('{') {
-			'getwd()'
-		} else {
-			'os.getwd()'
-		}
-		write_file(os.join_path(tfolder, 'app', 'main.v'), 'module main\n${import_line}\nfn main() { println(${call}) }\n')!
-		checked := os.exec([@VEXE, '-check', '.'])
-		assert checked.exit_code == 0, checked.output
-		res := mod_why('os')
-		assert res.exit_code == 0, res.output
-		assert res.output.trim_space().split_into_lines() == ['app', 'os'], res.output
-	}
-}
-
-fn test_v_mod_why_reads_keyword_root_imports() {
+fn test_v_mod_why_reads_tab_separated_and_keyword_imports() {
 	prepare_fixture()!
 	write_module('type', 'module type\npub fn value() string { return "keyword" }\n')!
-	write_file(os.join_path(tfolder, 'app', 'main.v'), 'module main\nimport type as tp\nfn main() { println(tp.value()) }\n')!
-	checked := os.exec([@VEXE, '-check', '.'])
-	assert checked.exit_code == 0, checked.output
-	res := mod_why('type')
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space().split_into_lines() == ['app', 'type'], res.output
-}
-
-fn test_v_mod_why_reads_keyword_submodule_imports() {
-	prepare_fixture()!
 	write_module('pkg', 'module pkg\n')!
 	write_file(os.join_path(tfolder, 'pkg', 'type', 'type.v'), 'module type\npub fn value() string { return "keyword" }\n')!
-	write_file(os.join_path(tfolder, 'app', 'main.v'), 'module main\nimport pkg.type as tp\nfn main() { println(tp.value()) }\n')!
+	app := os.join_path(tfolder, 'app')
+	write_file(os.join_path(app, 'main.v'), 'module main\nfn main() {\n\tdirect()\n\taliased()\n\tbraced()\n\tkeyword_root()\n\tkeyword_submodule()\n}\n')!
+	// Each syntax has its own local dependency so one compiler check covers all five files.
+	probes := {
+		'orphan':   'import\torphan\nfn direct() { println(orphan.unused()) }\n'
+		'deeper':   'import\tdeeper as d\nfn aliased() { println(d.value()) }\n'
+		'helper':   "import\thelper { wrap }\nfn braced() { println(wrap('42')) }\n"
+		'type':     'import type as tp\nfn keyword_root() { println(tp.value()) }\n'
+		'pkg.type': 'import pkg.type as sub\nfn keyword_submodule() { println(sub.value()) }\n'
+	}
+	for dependency, probe in probes {
+		name := dependency.replace('.', '_')
+		write_file(os.join_path(app, '${name}_probe.v'), 'module main\n${probe}')!
+	}
 	checked := os.exec([@VEXE, '-check', '.'])
 	assert checked.exit_code == 0, checked.output
-	res := mod_why('pkg.type')
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space().split_into_lines() == ['app', 'pkg.type'], res.output
+	for dependency, _ in probes {
+		res := mod_why(dependency)
+		assert res.exit_code == 0, res.output
+		assert res.output.trim_space().split_into_lines() == ['app', dependency], res.output
+	}
 }
 
 fn test_v_mod_why_ignores_fields_named_import() {
-	for declaration in ['struct Example { import string }', 'struct Example {\n\timport string\n}'] {
-		prepare_fixture()!
-		write_module('string', 'module string\npub fn value() int { return 1 }\n')!
-		write_file(os.join_path(tfolder, 'app', 'main.v'), "module main\n${declaration}\nfn main() { println(Example{ import: 'value' }) }\n")!
-		checked := os.exec([@VEXE, '-check', '.'])
-		assert checked.exit_code == 0, checked.output
-		res := mod_why('string')
-		assert res.exit_code == 0, res.output
-		assert res.output.trim_space() == '(main module does not need module `string`)', res.output
-	}
+	prepare_fixture()!
+	write_module('string', 'module string\npub fn value() int { return 1 }\n')!
+	write_file(os.join_path(tfolder, 'app', 'main.v'), "module main
+struct InlineExample { import string }
+struct MultilineExample {
+	import string
+}
+fn main() {
+	println(InlineExample{ import: 'value' })
+	println(MultilineExample{ import: 'value' })
+}
+")!
+	checked := os.exec([@VEXE, '-check', '.'])
+	assert checked.exit_code == 0, checked.output
+	res := mod_why('string')
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '(main module does not need module `string`)', res.output
 }
 
 fn test_v_mod_why_preserves_imports_in_comptime_declaration_branches() {
@@ -455,26 +434,40 @@ fn test_v_mod_preserves_import_scopes_with_pkgconfig_conditions() {
 }
 
 fn test_v_mod_preserves_import_scopes_after_quoted_interpolation_braces() {
-	for literal in ["'\${'{'}'", "'\${'}'}'", '\'\${"{"}\'', '\'\${\'\${"{"}\'}\'',
-		"'\${'import ghost { }'}'"] {
-		prepare_fixture()!
-		write_module('ghost', 'module ghost\n')!
-		write_file(os.join_path(tfolder, 'app', 'main.v'), 'module main\n\$if true {\n\timport orphan\n\tfn marker() string { return ${literal} }\n} \$else {\n\timport lib\n}\nfn main() {}\n')!
-		checked := os.exec([@VEXE, '-check', '.'])
-		assert checked.exit_code == 0, checked.output
-		for dependency in ['lib', 'orphan'] {
-			res := mod_why(dependency)
-			assert res.exit_code == 0, res.output
-			assert res.output.trim_space().split_into_lines() == ['app', dependency], res.output
-		}
-		graph := mod_graph()
-		assert graph.exit_code == 0, graph.output
-		lines := graph.output.trim_space().split_into_lines()
-		assert lines.contains('lib'), graph.output
-		assert lines.contains('orphan'), graph.output
-		assert lines.contains('  deeper'), graph.output
-		assert !lines.contains('ghost'), graph.output
+	prepare_fixture()!
+	write_module('ghost', 'module ghost\n')!
+	app := os.join_path(tfolder, 'app')
+	write_file(os.join_path(app, 'main.v'), 'module main\nfn main() {}\n')!
+	literals := ["'\${'{'}'", "'\${'}'}'", '\'\${"{"}\'', '\'\${\'\${"{"}\'}\'',
+		"'\${'import ghost { }'}'"]
+	mut branches := []string{}
+	mut expected_graph_lines := []string{}
+	for i, literal in literals {
+		// Give each interpolation its own import branches and graph edge.
+		active := 'active_${i}'
+		inactive := 'inactive_${i}'
+		nested := 'nested_${i}'
+		write_module(active, 'module ${active}\n')!
+		write_module(inactive, 'module ${inactive}\nimport ${nested}\n')!
+		write_module(nested, 'module ${nested}\n')!
+		branches << [active, inactive]
+		expected_graph_lines << [active, inactive, '  ${nested}']
+		write_file(os.join_path(app, 'interpolation_${i}.v'), 'module main\n\$if true {\n\timport ${active}\n\tfn marker_${i}() string { return ${literal} }\n} \$else {\n\timport ${inactive}\n}\n')!
 	}
+	checked := os.exec([@VEXE, '-check', '.'])
+	assert checked.exit_code == 0, checked.output
+	for dependency in branches {
+		res := mod_why(dependency)
+		assert res.exit_code == 0, res.output
+		assert res.output.trim_space().split_into_lines() == ['app', dependency], res.output
+	}
+	graph := mod_graph()
+	assert graph.exit_code == 0, graph.output
+	lines := graph.output.trim_space().split_into_lines()
+	for expected in expected_graph_lines {
+		assert lines.contains(expected), graph.output
+	}
+	assert !lines.contains('ghost'), graph.output
 }
 
 fn test_v_mod_keeps_first_resolved_directory_for_same_named_local_modules() {

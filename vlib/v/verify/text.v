@@ -1,0 +1,122 @@
+module verify
+
+import v.flat
+
+// A concatenation is a byte lookup function. This keeps symbolic lengths in
+// quantifier-free logic without copying either operand or unrolling its bytes.
+fn (value Value) element_at(index string) string {
+	if value.text_parts > 0 { return '(${value.term} ${index})' }
+	return '(select ${value.term} ${index})'
+}
+
+// Bound solver macro expansion for repeated self-concatenations and merges.
+const max_text_parts = 256
+
+fn (mut g Generator) text_value(node &flat.Node, body string, length string, known int, parts int) !Value {
+	if parts > max_text_parts { return g.failure(node, 'string expansion budget exceeded') }
+	symbol := 't${g.next_symbol}'
+	g.next_symbol++
+	g.definitions << '(define-fun ${symbol} ((i ${g.sort(.integer)})) (_ BitVec 8) ${body})'
+	return Value{ term: symbol, typ: .text, element_type: .unsigned8, length: length, fixed_length: known, text_parts: parts }
+}
+
+fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, right Value, mut state State) !Value {
+	if op == .plus {
+		length := g.grown_length(node, left.length, right.length, true, mut state)
+		offset := '(bvsub i ${left.length})'
+		body := '(ite (bvult i ${left.length}) ${left.element_at('i')} ${right.element_at(offset)})'
+		known := if left.fixed_length >= 0 && right.fixed_length >= 0 && left.fixed_length <= max_text_parts && right.fixed_length <= max_text_parts {
+			left.fixed_length + right.fixed_length
+		} else {
+			-1
+		}
+		return g.text_value(node, body, length, known, left.text_parts + right.text_parts + 1)
+	}
+	if op !in [.eq, .ne] { return g.failure(node, 'unsupported string operator') }
+	// Equal lengths plus pointwise agreement is exact when one length is
+	// known. Never compare unconstrained bytes past the end of a string.
+	count := if left.fixed_length >= 0 && left.fixed_length <= max_text_parts {
+		left.fixed_length
+	} else {
+		right.fixed_length
+	}
+	if count < 0 || count > max_text_parts {
+		// Without a known length the bytes are not compared: equal strings
+		// have equal lengths, and otherwise the result is unknown.
+		bytes := g.fresh_scalar(g.source_text(node), .boolean)
+		equal := '(and (= ${left.length} ${right.length}) ${bytes.term})'
+		return g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
+	}
+	mut equal := '(= ${left.length} ${right.length})'
+	for i in 0 .. count {
+		index := '(_ bv${i} ${g.word_bits})'
+		equal = g.path_and(equal, '(= ${left.element_at(index)} ${right.element_at(index)})')
+	}
+	return g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
+}
+
+// string_interpolation evaluates every interpolated expression with its own
+// obligations and returns a fresh string. The formatted text, including calls
+// to `str()` methods, is not modeled; a panic in them only removes paths.
+fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Value {
+	// Interpolating a struct, an unmodeled value or an array of them calls its
+	// `str` method, which can be user code, like an abstract call.
+	mut runs_code := false
+	mut receives_opaque := false
+	for child_id in g.a.children_of(node) {
+		child := g.a.node(child_id)
+		if child.kind == .string_literal { continue }
+		expr_id := if child.kind == .directive && child.value == 'string_interp_format'
+			&& child.children_count > 0 {
+			g.a.child(child, 0)
+		} else {
+			child_id
+		}
+		if _ := g.forwarded_opaque(expr_id, state) {
+			runs_code = true
+			receives_opaque = true
+			continue
+		}
+		value := g.expression(expr_id, mut state)!
+		if value.typ in [.channel, .worker, .reference, .dictionary] {
+			return g.failure(child, 'interpolating maps, handles or references is unsupported')
+		}
+		// An array alias can define `str`, which can write the array's memory.
+		if value.typ in [.record, .opaque] || (value.typ == .array && value.element_type == .opaque)
+			|| (value.alias_name != '' && g.alias_method(value.alias_name, 'str') != '') {
+			runs_code = true
+			if g.carries_pointers(value) { receives_opaque = true }
+		}
+	}
+	if runs_code {
+		g.unseen_effect(node, receives_opaque, mut state)!
+	}
+	line, column := source_position(g.source, node.pos.offset)
+	return g.loop_sequence('interpolation at ${line}:${column}', Value{
+		typ:          .text
+		element_type: .unsigned8
+	}, true, mut state)
+}
+
+// unsafe_value evaluates `unsafe { ...; value }` like a block whose last
+// expression is its value. Locals declared inside go out of scope.
+fn (mut g Generator) unsafe_value(node &flat.Node, mut state State) !Value {
+	// `unsafe { f(x) }` runs on the current path, unlike a branch.
+	children := g.a.children_of(node)
+	if children.len == 1 {
+		only := g.a.node(children[0])
+		if only.kind == .expr_stmt && only.children_count == 1 {
+			// `unsafe { p }` of an unmodeled local forwards it, like `p`.
+			if forwarded := g.forwarded_opaque(g.a.child(only, 0), state) {
+				return forwarded
+			}
+			return g.expression(g.a.child(only, 0), mut state)
+		}
+	}
+	outer_names := state.bindings.keys()
+	value := g.value_statements(node, g.a.children_of(node), mut state)!
+	for name in state.bindings.keys() {
+		if name !in outer_names { state.bindings.delete(name) }
+	}
+	return value
+}

@@ -36,8 +36,6 @@ fn testsuite_begin() {
 	os.setenv('VTEST_HIDE_SKIP', '0', true)
 	// One attempt: the runner compiles `VTEST_MAX_COMPILATION_RETRIES` times, so 0 would skip compiling.
 	os.setenv('VTEST_MAX_COMPILATION_RETRIES', '1', true)
-	os.setenv('V_C_ERROR_BUG_REPORT_DISABLED', '1', true)
-	os.setenv('V_MACOS_V3_NO_FALLBACK', '1', true)
 	host := pref.host_target()
 	write_facts_fixture('host_os_test.v', host.os, true)
 	write_facts_fixture('not_host_os_test.v', '!${host.os}', false)
@@ -57,8 +55,8 @@ fn run_facts_session(prefix_args []string) os.Result {
 	for marker in os.walk_ext(facts_root, '.executed') {
 		os.rm(marker) or { panic(err) }
 	}
-	mut args := prefix_args.clone()
-	args << ['test', facts_root]
+	// Skip optimizing the nested runner for these short fixture sessions.
+	args := ['-no-prod-options', ...prefix_args, 'test', facts_root]
 	return cmdexec.run_with_timeout(@VEXE, args, 300_000)
 }
 

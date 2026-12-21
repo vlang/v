@@ -21,7 +21,7 @@ fn main() {
 	if data.len > max_fuzz_input_size {
 		return
 	}
-	path := os.join_path(os.temp_dir(), 'v3_scanner_parser_fuzz_${os.getpid()}_${rand.ulid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_scanner_parser_fuzz_${os.getpid()}_${rand.ulid()}.v')
 	os.write_file_array(path, data) or { return }
 	defer {
 		os.rm(path) or {}

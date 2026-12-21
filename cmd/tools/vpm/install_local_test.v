@@ -2,11 +2,12 @@ module main
 
 import os
 import rand
+import v.cmdexec
 import v.vmod
 import test_utils { cmd_fail_args, cmd_ok_args }
 
 const test_path = os.join_path(os.temp_dir(), 'vpm_local_${rand.ulid()}')
-const local_vpm = os.join_path(test_path, if os.user_os() == 'windows' { 'vpm.exe' } else { 'vpm' })
+const local_vpm = os.executable()
 
 struct LocalInstallCase {
 	args        []string
@@ -15,16 +16,27 @@ struct LocalInstallCase {
 }
 
 fn testsuite_begin() {
+	// Run the CLI in the child before changing its fixture environment.
+	if os.args.len > 1 && parse_vpm_command(os.args[1..]) != '' {
+		main()
+		exit(0)
+	}
 	test_utils.set_test_env(test_path)
 	os.mkdir_all(test_path) or { panic(err) }
 	os.setenv('VEXE', @VEXE, true)
-	// VMODULES is part of the tool cache key. Compile once so each isolated
-	// module store exercises the same VPM binary without rebuilding it.
-	cmd_ok_args(@LOCATION, [@VEXE, '-cc', @CCOMPILER, '-o', local_vpm, os.dir(@FILE)])
 }
 
 fn testsuite_end() {
 	os.rmdir_all(test_path) or {}
+}
+
+fn run_local_install_variant(exe string, c LocalInstallCase, store string) os.Result {
+	// Keep the per-store settings local to the child while the launcher runs.
+	return cmdexec.run_in_merged_with_env(exe, ['install', ...c.args], c.workdir, {
+		'VMODULES':             store
+		'VTMP':                 os.join_path(store, 'vtmp')
+		local_installs_dir_env: os.join_path(store, 'local_installs')
+	})
 }
 
 fn test_install_from_local_git_repository_variants() ! {
@@ -84,23 +96,19 @@ fn test_install_from_local_git_repository_variants() ! {
 			workdir:     test_path
 		},
 	]
+	stores := []string{len: cases.len, init: os.join_path(test_path, 'vmodules_case_${index}')}
+	// The path-with-spaces case exercises the launcher, which may need to build VPM.
+	// Use the linked CLI for the other repositories while that build runs.
+	launcher := spawn run_local_install_variant(@VEXE, cases[0], stores[0])
+	mut results := []os.Result{len: cases.len}
+	for i in 1 .. cases.len {
+		results[i] = run_local_install_variant(local_vpm, cases[i], stores[i])
+	}
+	results[0] = launcher.wait()
 	for i, c in cases {
-		vmodules_path := os.join_path(test_path, 'vmodules_case_${i}')
-		test_utils.set_test_env(vmodules_path)
-		old_dir := os.getwd()
-		if c.workdir != '' {
-			os.chdir(c.workdir) or { panic(err) }
-		}
-		mut argv := [local_vpm, 'install']
-		if i == 0 {
-			// Keep the path-with-spaces case as an end-to-end launcher check.
-			argv[0] = @VEXE
-		}
-		argv << c.args
-		res := cmd_ok_args(@LOCATION, argv)
-		if c.workdir != '' {
-			os.chdir(old_dir) or {}
-		}
+		vmodules_path := stores[i]
+		res := results[i]
+		assert res.exit_code == 0, '${c.args}: ${res.output}'
 		assert res.output.contains('Installed `${c.module_name}`'), res.output
 		manifest := vmod.from_file(os.join_path(vmodules_path, c.module_name, 'v.mod')) or {
 			panic('Failed to parse v.mod for `${c.module_name}`. ${err}')

@@ -37,9 +37,9 @@ fn main() {
 	eprintln('-----------------------------------------------------')
 	fa := [2]EventListener{}
 	eprintln(fa)
-	pfa := [2]&EventListener{}
+	pfa := unsafe { [2]&EventListener{} }
 	eprintln(pfa)
-	ppfa := [2]&&EventListener{}
+	ppfa := unsafe { [2]&&EventListener{} }
 	eprintln(ppfa)
 	eprintln('-----------------------------------------------------')
 	dynamic_pfa := [&x.elisteners[0], &x.elisteners[1]]

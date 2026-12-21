@@ -78,9 +78,11 @@ struct DenseArray {
 	key_bytes   int
 	value_bytes int
 mut:
-	cap     int
-	len     int
-	deletes u32 // count
+	key_noscan   bool = false // keys contain no GC pointers: skip them in mark
+	value_noscan bool = false // values contain no GC pointers: skip them in mark
+	cap          int
+	len          int
+	deletes      u32 // count
 	// array allocated (with `cap` bytes) on first deletion
 	// has non-zero element when key deleted
 	all_deleted &u8 = unsafe { nil }
@@ -139,6 +141,22 @@ fn (mut d DenseArray) trim_deleted_tail() {
 	}
 }
 
+// realloc_data_noscan grows a pointer-free buffer on a noscan span: allocate
+// zeroed noscan storage, copy the old contents, release the old block.
+@[unsafe]
+fn realloc_data_noscan(old_data &u8, old_size int, new_size int) &u8 {
+	if old_data == unsafe { nil } {
+		return unsafe { malloc_noscan(new_size) }
+	}
+	unsafe {
+		new_data := malloc_noscan(new_size)
+		min_size := if old_size < new_size { old_size } else { new_size }
+		vmemcpy(new_data, old_data, min_size)
+		free(old_data)
+		return new_data
+	}
+}
+
 fn (mut d DenseArray) reserve(n int) {
 	if n <= d.cap {
 		return
@@ -146,39 +164,49 @@ fn (mut d DenseArray) reserve(n int) {
 	old_cap := d.cap
 	old_key_size := d.key_bytes * old_cap
 	old_value_size := d.value_bytes * old_cap
-	d.cap = n
 	unsafe {
-		d.keys = realloc_data(d.keys, old_key_size, d.key_bytes * d.cap)
+		if d.key_noscan {
+			d.keys = realloc_data_noscan(d.keys, old_key_size, d.key_bytes * n)
+		} else {
+			old_keys := d.keys
+			d.keys = realloc_data(d.keys, old_key_size, d.key_bytes * n)
+			$if vgc ? {
+				// The old table is garbage: the contents moved. Reclaim the
+				// slots now when this thread owns the span instead of
+				// floating them to the next collection.
+				vgc_free(old_keys)
+			}
+		}
 		// Zero-sized values keep the initial one-byte allocation across growth.
 		if d.value_bytes != 0 {
-			d.values = realloc_data(d.values, old_value_size, d.value_bytes * d.cap)
+			if d.value_noscan {
+				d.values = realloc_data_noscan(d.values, old_value_size, d.value_bytes * n)
+			} else {
+				old_values := d.values
+				d.values = realloc_data(d.values, old_value_size, d.value_bytes * n)
+				$if vgc ? {
+					vgc_free(old_values)
+				}
+			}
 		}
 		if d.deletes != 0 {
-			d.all_deleted = realloc_data(d.all_deleted, old_cap, d.cap)
-			vmemset(voidptr(d.all_deleted + d.len), 0, d.cap - d.len)
+			d.all_deleted = realloc_data_noscan(d.all_deleted, old_cap, n)
+			vmemset(voidptr(d.all_deleted + d.len), 0, n - d.len)
 		}
 	}
+	// A failed later resize can leave an earlier buffer larger. The committed
+	// capacity must stay within every buffer until all of them have grown.
+	d.cap = n
 }
 
 // Make space to append an element and return index
 // The growth-factor is roughly 1.125 `(x + (x >> 3))`
 @[inline]
 fn (mut d DenseArray) expand() int {
-	old_cap := d.cap
-	old_key_size := d.key_bytes * old_cap
-	old_value_size := d.value_bytes * old_cap
 	if d.cap == d.len {
-		d.cap += d.cap >> 3
-		unsafe {
-			d.keys = realloc_data(d.keys, old_key_size, d.key_bytes * d.cap)
-			if d.value_bytes != 0 {
-				d.values = realloc_data(d.values, old_value_size, d.value_bytes * d.cap)
-			}
-			if d.deletes != 0 {
-				d.all_deleted = realloc_data(d.all_deleted, old_cap, d.cap)
-				vmemset(voidptr(d.all_deleted + d.len), 0, d.cap - d.len)
-			}
-		}
+		// The growth work lives in reserve(), which also owns the noscan
+		// realloc paths and keeps the committed cap within every buffer.
+		d.reserve(d.cap + (d.cap >> 3))
 	}
 	push_index := d.len
 	unsafe {
@@ -421,6 +449,7 @@ fn new_map_update_init(update &map, n int, key_bytes int, value_bytes int, keys 
 
 // move moves the map to a new location in memory and resets the old location
 // to an empty map with the same key/value operations.
+@[manualfree]
 pub fn (mut m map) move() map {
 	r := *m
 	unsafe {
@@ -532,7 +561,7 @@ fn (mut m map) ensure_extra_metas_grow() {
 	m.extra_metas += extra_metas_inc
 	mem_size := (m.even_index + 2 + m.extra_metas)
 	unsafe {
-		x := realloc_data(byteptr(m.metas), int(size_of_u32 * old_mem_size), int(size_of_u32 * mem_size))
+		x := realloc_data_noscan(byteptr(m.metas), int(size_of_u32 * old_mem_size), int(size_of_u32 * mem_size))
 		m.metas = &u32(x)
 		vmemset(byteptr(m.metas) + (mem_size - extra_metas_inc) * size_of_u32, 0, int(sizeof(u32) * extra_metas_inc))
 	}
@@ -546,7 +575,7 @@ fn (mut m map) ensure_extra_metas(probe_count u32) {
 		m.extra_metas += extra_metas_inc
 		mem_size := (m.even_index + 2 + m.extra_metas)
 		unsafe {
-			x := realloc_data(byteptr(m.metas), int(size_of_u32 * old_mem_size), int(size_of_u32 * mem_size))
+			x := realloc_data_noscan(byteptr(m.metas), int(size_of_u32 * old_mem_size), int(size_of_u32 * mem_size))
 			m.metas = &u32(x)
 			vmemset(byteptr(m.metas) + (mem_size - extra_metas_inc) * size_of_u32, 0, int(sizeof(u32) * extra_metas_inc))
 		}
@@ -608,6 +637,68 @@ fn (mut m map) set_general(key voidptr, value voidptr) {
 	m.len++
 }
 
+// try_put stores `value` under `key`, but only when the map can do it without
+// growing or rehashing its own storage. Updating a key that already exists always
+// succeeds, even at full capacity. Inserting a new key succeeds only when the
+// dense key/value storage and the metadata table both have a free slot. It
+// returns false and leaves the map unchanged otherwise. The map's storage never
+// grows, but like any insertion, a new string key is still cloned by the map.
+pub fn (mut m map) try_put(key voidptr, value voidptr) bool {
+	if m.metas == unsafe { nil } {
+		return false
+	}
+	mut index, mut meta := m.key_to_index(key)
+	index, meta = m.meta_less(index, meta)
+	for meta == unsafe { m.metas[index] } {
+		kv_index := int(unsafe { m.metas[index + 1] })
+		pkey := unsafe { m.key_values.key(kv_index) }
+		if m.keys_equal(key, pkey) {
+			unsafe {
+				pval := m.key_values.value(kv_index)
+				vmemcpy(pval, value, m.value_bytes)
+			}
+			return true
+		}
+		index += 2
+		meta += probe_inc
+	}
+	// A new key would make set_general() expand the metadata table.
+	if u32(5) * u32(m.len) > u32(2) * m.even_index {
+		return false
+	}
+	if m.key_values.len >= m.key_values.cap {
+		return false
+	}
+	// meta_greater() shifts entries up to the first free slot, and may grow the
+	// metadata tail. Find that slot first, so a refusal leaves the map untouched.
+	mut free_index := index
+	mut free_meta := meta
+	for unsafe { m.metas[free_index] } != 0 {
+		resident := unsafe { m.metas[free_index] }
+		if free_meta > resident {
+			free_meta = resident
+		}
+		free_index += 2
+		free_meta += probe_inc
+	}
+	if free_index >= m.even_index + m.extra_metas {
+		return false
+	}
+	if ((free_meta >> hashbits) - 1) << 1 == m.extra_metas {
+		return false
+	}
+	kv_index := m.key_values.expand()
+	unsafe {
+		pkey := m.key_values.key(kv_index)
+		pvalue := m.key_values.value(kv_index)
+		m.clone_fn(pkey, key)
+		vmemcpy(pvalue, value, m.value_bytes)
+	}
+	m.meta_greater(index, meta, u32(kv_index))
+	m.len++
+	return true
+}
+
 // Doubles the size of the hashmap
 fn (mut m map) expand() {
 	old_cap := m.even_index
@@ -635,10 +726,16 @@ fn (mut m map) rehash() {
 
 fn (mut m map) reserve_metas(meta_bytes u32) {
 	unsafe {
-		// TODO: use realloc_data here too
-		x := v_realloc(byteptr(m.metas), int(meta_bytes))
-		m.metas = &u32(x)
-		vmemset(m.metas, 0, int(meta_bytes))
+		// The table is rebuilt from scratch below, so the old contents are
+		// garbage: drop them instead of copying (v_realloc) and zero the
+		// fresh noscan table in one go. Keep the nil guard on a nonempty
+		// request before the zeroed table reaches the rebuild loop.
+		free(m.metas)
+		fresh := vcalloc_noscan(int(meta_bytes))
+		if isnil(fresh) && meta_bytes > 0 {
+			_memory_panic(@FN, int(meta_bytes))
+		}
+		m.metas = &u32(fresh)
 	}
 	for i := 0; i < m.key_values.len; i++ {
 		if !m.key_values.has_index(i) {
@@ -651,11 +748,25 @@ fn (mut m map) reserve_metas(meta_bytes u32) {
 	}
 }
 
+// reserve_growth_fits reports whether the metadata table can still double
+// from `index`: its byte size must fit both the u32 intermediate of
+// `meta_bytes` and the signed int accepted by the allocator.
+fn (m &map) reserve_growth_fits(index u32) bool {
+	max_meta_bytes := if u64(max_int) < u64(max_u32) { u64(max_int) } else { u64(max_u32) }
+	max_slots := max_meta_bytes / u64(sizeof(u32))
+	return u64(index) * 2 + 4 + u64(m.extra_metas) <= max_slots
+}
+
 // reserve ensures that the map can store at least `n` entries without rehashing.
 pub fn (mut m map) reserve(n u32) {
 	if m.len == 0 {
 		old_index := m.even_index
 		for u64(n) * 5 > u64(m.even_index) * 2 {
+			// Without this guard the even index wraps at 0xfffffffe and the
+			// loop never reaches the allocation below.
+			if !m.reserve_growth_fits(m.even_index) {
+				panic('map.reserve: the metadata table cannot hold ${n} entries')
+			}
 			m.even_index = ((m.even_index + 2) << 1) - 2
 			if m.cached_hashbits == 0 {
 				m.shift += max_cached_hashbits
@@ -675,6 +786,9 @@ pub fn (mut m map) reserve(n u32) {
 		}
 	} else {
 		for u64(n) * 5 > u64(m.even_index) * 2 {
+			if !m.reserve_growth_fits(m.even_index) {
+				panic('map.reserve: the metadata table cannot hold ${n} entries')
+			}
 			m.expand()
 		}
 	}
@@ -940,7 +1054,11 @@ fn (mut d DenseArray) delete(i int) {
 		return
 	}
 	if d.deletes == 0 {
-		d.all_deleted = vcalloc(d.cap) // sets to 0
+		bitmap := vcalloc(d.cap)
+		if isnil(bitmap) {
+			_memory_panic('map.delete', d.cap)
+		}
+		d.all_deleted = bitmap
 	}
 	d.deletes++
 	unsafe {
@@ -948,7 +1066,8 @@ fn (mut d DenseArray) delete(i int) {
 	}
 }
 
-// delete removes the mapping of a particular key from the map.
+// delete removes the mapping of a particular key from the map. Compaction
+// prepares replacement storage before removing the key.
 @[unsafe]
 pub fn (mut m map) delete(key voidptr) {
 	if m.len == 0 {
@@ -961,6 +1080,13 @@ pub fn (mut m map) delete(key voidptr) {
 		kv_index := int(unsafe { m.metas[index + 1] })
 		pkey := unsafe { m.key_values.key(kv_index) }
 		if m.keys_equal(key, pkey) {
+			if m.key_values.compacts_after_delete(kv_index) {
+				m.delete_compacted(kv_index)
+				return
+			}
+			// The first interior deletion can allocate its bitmap. Commit the dense
+			// deletion before changing the sparse table or the public count.
+			m.key_values.delete(kv_index)
 			for (unsafe { m.metas[index + 2] } >> hashbits) > 1 {
 				unsafe {
 					m.metas[index] = m.metas[index + 2] - probe_inc
@@ -969,7 +1095,6 @@ pub fn (mut m map) delete(key voidptr) {
 				index += 2
 			}
 			m.len--
-			m.key_values.delete(kv_index)
 			unsafe {
 				m.metas[index] = 0
 				m.free_fn(pkey)
@@ -977,14 +1102,6 @@ pub fn (mut m map) delete(key voidptr) {
 				vmemset(pkey, 0, m.key_bytes)
 				// Deleted values must not keep their former pointees reachable by the GC.
 				vmemset(m.key_values.value(kv_index), 0, m.value_bytes)
-			}
-			if m.key_values.len <= 32 {
-				return
-			}
-			// Clean up key_values if too many have been deleted
-			if m.key_values.deletes >= (m.key_values.len >> 1) {
-				m.key_values.zeros_to_end()
-				m.rehash()
 			}
 			return
 		}
@@ -1052,21 +1169,31 @@ pub fn (m &map) values() array {
 @[unsafe]
 fn (d &DenseArray) clone() DenseArray {
 	res := DenseArray{
-		key_bytes:   d.key_bytes
-		value_bytes: d.value_bytes
-		cap:         d.cap
-		len:         d.len
-		deletes:     d.deletes
-		all_deleted: unsafe { nil }
-		values:      unsafe { nil }
-		keys:        unsafe { nil }
+		key_bytes:    d.key_bytes
+		value_bytes:  d.value_bytes
+		key_noscan:   d.key_noscan
+		value_noscan: d.value_noscan
+		cap:          d.cap
+		len:          d.len
+		deletes:      d.deletes
+		all_deleted:  unsafe { nil }
+		values:       unsafe { nil }
+		keys:         unsafe { nil }
 	}
 	unsafe {
 		if d.deletes != 0 {
-			res.all_deleted = memdup(d.all_deleted, d.cap)
+			res.all_deleted = memdup_noscan(d.all_deleted, d.cap)
 		}
-		res.keys = memdup(d.keys, d.cap * d.key_bytes)
-		res.values = memdup(d.values, d.cap * d.value_bytes)
+		if d.key_noscan {
+			res.keys = memdup_noscan(d.keys, d.cap * d.key_bytes)
+		} else {
+			res.keys = memdup(d.keys, d.cap * d.key_bytes)
+		}
+		if d.value_noscan {
+			res.values = memdup_noscan(d.values, d.cap * d.value_bytes)
+		} else {
+			res.values = memdup(d.values, d.cap * d.value_bytes)
+		}
 	}
 	return res
 }
@@ -1075,7 +1202,11 @@ fn (d &DenseArray) clone() DenseArray {
 @[unsafe]
 pub fn (m &map) clone() map {
 	if m.metas == unsafe { nil } {
-		return new_map(m.key_bytes, m.value_bytes, m.hash_fn, m.key_eq_fn, m.clone_fn, m.free_fn)
+		mut out := new_map(m.key_bytes, m.value_bytes, m.hash_fn, m.key_eq_fn, m.clone_fn,
+			m.free_fn)
+		out.key_values.key_noscan = m.key_values.key_noscan
+		out.key_values.value_noscan = m.key_values.value_noscan
+		return out
 	}
 	metasize := int(sizeof(u32) * (m.even_index + 2 + m.extra_metas))
 	res := map{
@@ -1173,5 +1304,34 @@ pub fn (m &map) free() {
 		m.extra_metas = 0
 		m.has_string_keys = false
 		m.len = 0
+	}
+}
+
+// Reserve every replacement before removing the key. A denied compaction
+// leaves both lookup and insertion order unchanged and may be retried.
+fn (mut m map) delete_compacted(index int) {
+	storage := m.key_values.compacted_without(index)
+	mut staged := map{ ...m, key_values: storage, metas: unsafe { nil } }
+	mut committed := false
+	defer {
+		if !committed {
+			unsafe {
+				staged.key_values.free_storage()
+				free(staged.metas)
+			}
+		}
+	}
+	staged.rehash()
+	old_storage := m.key_values
+	old_metas := m.metas
+	m.key_values = staged.key_values
+	m.metas = staged.metas
+	m.extra_metas = staged.extra_metas
+	m.len--
+	committed = true
+	unsafe {
+		m.free_fn(old_storage.key(index))
+		old_storage.free_storage()
+		free(old_metas)
 	}
 }

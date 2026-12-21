@@ -1,5 +1,6 @@
 module db
 
+import context
 import time
 
 struct ConfigDriverFactory {
@@ -33,6 +34,12 @@ pub fn (mut database DB) acquire() !&Conn {
 	return database.pool.acquire()
 }
 
+// acquire_ctx pins a connection like acquire, stopping if ctx is canceled while
+// waiting for pool capacity.
+pub fn (mut database DB) acquire_ctx(mut ctx context.Context) !&Conn {
+	return database.pool.acquire_ctx(mut ctx)
+}
+
 // exec executes query on an acquired connection and returns it to the pool.
 pub fn (mut database DB) exec(query string) ![]DriverRow {
 	mut c := database.acquire()!
@@ -40,10 +47,28 @@ pub fn (mut database DB) exec(query string) ![]DriverRow {
 	return c.exec(query)
 }
 
+// exec_ctx executes query like exec, checking ctx before the query starts.
+// Cancellation covers checkout and this check; it cannot interrupt a running query.
+pub fn (mut database DB) exec_ctx(mut ctx context.Context, query string) ![]DriverRow {
+	mut c := database.acquire_ctx(mut ctx)!
+	defer { c.close() or {} }
+	check_context(mut ctx)!
+	return c.exec(query)
+}
+
 // exec_one returns one row and returns the acquired connection to the pool.
+// When the query succeeds but returns no rows, it returns `ErrNoRows`.
 pub fn (mut database DB) exec_one(query string) !DriverRow {
 	mut c := database.acquire()!
 	defer { c.close() or {} }
+	return c.exec_one(query)
+}
+
+// exec_one_ctx returns one row like exec_one, checking ctx before the query starts.
+pub fn (mut database DB) exec_one_ctx(mut ctx context.Context, query string) !DriverRow {
+	mut c := database.acquire_ctx(mut ctx)!
+	defer { c.close() or {} }
+	check_context(mut ctx)!
 	return c.exec_one(query)
 }
 
@@ -52,6 +77,38 @@ pub fn (mut database DB) exec_param_many(query string, params []string) ![]Drive
 	mut c := database.acquire()!
 	defer { c.close() or {} }
 	return c.exec_param_many(query, params)
+}
+
+// exec_param_many_ctx executes a parameterized query like exec_param_many,
+// checking ctx before the query starts.
+pub fn (mut database DB) exec_param_many_ctx(mut ctx context.Context, query string, params []string) ![]DriverRow {
+	mut c := database.acquire_ctx(mut ctx)!
+	defer { c.close() or {} }
+	check_context(mut ctx)!
+	return c.exec_param_many(query, params)
+}
+
+// query executes query and returns a Rows cursor over its result.
+//
+// The result is currently materialized before query returns, so the acquired
+// connection is already back in the pool and Rows holds no connection. Call
+// close when finished, or read to the end, which closes the cursor.
+pub fn (mut database DB) query(query string) !&Rows {
+	return database.query_param_many(query, [])
+}
+
+// query_param_many executes a parameterized query and returns a Rows cursor.
+// It uses exec_param_many only when params is non-empty, so drivers without
+// parameter support still work for plain queries.
+pub fn (mut database DB) query_param_many(query string, params []string) !&Rows {
+	mut c := database.acquire()!
+	defer { c.close() or {} }
+	rows := if params.len == 0 { c.exec(query)! } else { c.exec_param_many(query, params)! }
+	names := if rows.len > 0 { rows[0].names.clone() } else { []string{} }
+	return &Rows{
+		names: names
+		rows:  rows
+	}
 }
 
 // ping verifies that a connection can be acquired and validated.
@@ -84,4 +141,10 @@ pub fn (mut database DB) set_max_idle_conns(n int) {
 // set_conn_max_lifetime changes physical connection lifetime; zero disables expiration.
 pub fn (mut database DB) set_conn_max_lifetime(d time.Duration) {
 	database.pool.set_max_lifetime(d)
+}
+
+// set_conn_max_idle_time changes how long a connection may stay idle before it is
+// closed instead of reused; zero disables expiration.
+pub fn (mut database DB) set_conn_max_idle_time(d time.Duration) {
+	database.pool.set_max_idle_time(d)
 }

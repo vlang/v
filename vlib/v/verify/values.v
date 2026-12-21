@@ -1,0 +1,186 @@
+module verify
+
+import strconv
+import v.flat
+
+fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar, mut state State) !Value {
+	// `int(C.SIGPIPE)`: a C constant or global has an unknown value.
+	if g.is_c_global(operand_id, state) && (target.is_integer() || target.is_float()
+		|| target == .boolean) {
+		return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
+	}
+	// `u64(p)` of a pointer or another unmodeled value is any integer.
+	if target.is_integer() {
+		if _ := g.opaque_operand(operand_id, state) {
+			return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
+		}
+	}
+	if target.is_float() {
+		value := g.size_or_value(operand_id, mut state)!
+		if value.typ.is_integer() {
+			// C converts an integer to the nearest float, ties to even, under
+			// the default rounding mode.
+			conversion := if value.typ.is_unsigned() { 'to_fp_unsigned' } else { 'to_fp' }
+			g.uses_floats = true
+			return g.define('((_ ${conversion} ${target.fp_format()}) RNE ${value.term})', target)
+		}
+		if !value.typ.is_float() {
+			return g.failure(node, 'float casts require a floating-point operand')
+		}
+		if target == value.typ { return value }
+		return g.define('((_ to_fp ${target.fp_format()}) RNE ${value.term})', target)
+	}
+	if !target.is_integer() {
+		return g.failure(node, 'only integer casts are supported')
+	}
+	operand := g.a.node(operand_id)
+	if operand.kind == .int_literal {
+		return g.literal_cast(node, operand, false, target, mut state)
+	}
+	if operand.kind == .prefix && operand.op == .minus && operand.children_count == 1 {
+		literal := g.a.child_node(operand, 0)
+		if literal.kind == .int_literal {
+			return g.literal_cast(node, literal, true, target, mut state)
+		}
+	}
+	value := g.size_or_value(operand_id, mut state)!
+	if value.typ == .boolean {
+		// C converts a Boolean to 0 or 1.
+		width := g.width(target)
+		return g.define('(ite ${value.term} (_ bv1 ${width}) (_ bv0 ${width}))', target)
+	}
+	if value.typ.is_float() {
+		return g.float_to_integer(node, value, target, mut state)
+	}
+	if !value.typ.is_integer() {
+		return g.failure(node, 'integer casts require an integer operand')
+	}
+	if value.typ == target && !value.promoted { return g.stored_value(value) }
+	g.safety(node, 'cast to ${target.name()} is in range', g.cast_condition(value, target), mut state)
+	return g.define(g.resize(value.term, g.actual_type(value), target), target)
+}
+
+fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative bool, target Scalar, mut state State) !Value {
+	text := literal.value.replace('_', '').to_lower_ascii()
+	mut base := 10
+	mut digits := text
+	if text.starts_with('0x') {
+		base = 16
+		digits = text[2..]
+	} else if text.starts_with('0o') {
+		base = 8
+		digits = text[2..]
+	} else if text.starts_with('0b') {
+		base = 2
+		digits = text[2..]
+	}
+	if base == 10 && text.len > 1 && text.starts_with('0') {
+		return g.failure(literal, 'leading-zero integer literals are unsupported in verification')
+	}
+	magnitude := strconv.parse_uint(digits, base, 64) or {
+		return g.failure(literal, 'integer literal is outside the supported range')
+	}
+	width := g.width(target)
+	limit := g.maximum(target)
+	in_range := if target.is_unsigned() {
+		(!negative || magnitude == 0) && magnitude <= limit
+	} else {
+		magnitude <= limit || (negative && magnitude == limit + 1)
+	}
+	// The cast forces the intended storage width even when C gives the raw
+	// source literal an unsigned type. Range checking remains a separate goal.
+	constant := '(_ bv${magnitude} ${width})'
+	term := if negative { '(bvneg ${constant})' } else { constant }
+	g.safety(node, 'cast to ${target.name()} is in range', if in_range { 'true' } else { 'false' }, mut state)
+	return g.define(term, target)
+}
+
+fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
+	if node.children_count != 3 {
+		return g.failure(node, 'if expressions require an else branch')
+	}
+	condition := g.expression(g.a.child(node, 0), mut state)!
+	if condition.typ != .boolean { return g.failure(node, 'if condition must have type bool') }
+	mut yes := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, condition.term) }
+	mut no := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(condition.term)) }
+	mut left := g.value_branch(g.a.child(node, 1), mut yes)!
+	mut right := g.value_branch(g.a.child(node, 2), mut no)!
+	if left.typ != right.typ {
+		if left.is_literal && right.typ.is_integer() {
+			left = g.coerce(node, left, right.typ, false)!
+		} else if right.is_literal && left.typ.is_integer() {
+			right = g.coerce(node, right, left.typ, false)!
+		} else {
+			return g.failure(node, 'if expression branches have different types')
+		}
+	}
+	if left.typ == .text {
+		// Either string, byte by byte, with the length of the taken branch.
+		g.merge_states(node, condition.term, yes, no, mut state)!
+		body := '(ite ${condition.term} ${left.element_at('i')} ${right.element_at('i')})'
+		known := if left.fixed_length == right.fixed_length { left.fixed_length } else { -1 }
+		return g.text_value(node, body, '(ite ${condition.term} ${left.length} ${right.length})',
+			known, left.text_parts + right.text_parts + 1)
+	}
+	if !left.typ.is_scalar() {
+		return g.failure(node, 'if expression must produce a scalar value')
+	}
+	left = g.stored_value(left)
+	right = g.stored_value(right)
+	g.merge_states(node, condition.term, yes, no, mut state)!
+	return g.define('(ite ${condition.term} ${left.term} ${right.term})', left.typ)
+}
+
+fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {
+	node := g.a.node(id)
+	if node.kind == .if_expr { return g.if_value(node, mut state) }
+	if node.kind == .match_stmt { return g.scalar_match(node, true, mut state) }
+	if node.kind != .block || node.value != '' || node.children_count == 0 {
+		return g.failure(node, 'unsupported value branch')
+	}
+	return g.value_statements(node, g.a.children_of(node), mut state)
+}
+
+fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, mut state State) !Value {
+	if children.len == 0 { return g.failure(node, 'empty value branch') }
+	saved := g.in_value_branch
+	g.in_value_branch = true
+	defer { g.in_value_branch = saved }
+	g.statements(children[..children.len - 1], mut state)!
+	last := g.a.node(children.last())
+	if last.kind == .if_expr { return g.if_value(last, mut state) }
+	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
+	if last.kind != .expr_stmt || last.children_count != 1 {
+		return g.failure(last, 'value branch must end in a scalar expression')
+	}
+	return g.expression(g.a.child(last, 0), mut state)
+}
+
+// float_to_integer translates `int(x)` of a float, which C truncates toward
+// zero. A value whose truncation does not fit the target, NaN or an infinity
+// is undefined behavior in C, so the cast obligates that it fits.
+fn (mut g Generator) float_to_integer(node &flat.Node, value Value, target Scalar, mut state State) !Value {
+	width := g.width(target)
+	format := value.typ.fp_format()
+	power := fn [format] (bits int) string {
+		return '((_ to_fp_unsigned ${format}) RNE (_ bv${u64(1) << u64(bits)} ${bits + 1}))'
+	}
+	truncated := '(fp.roundToIntegral RTZ ${value.term})'
+	lower := if target.is_unsigned() {
+		'((_ to_fp_unsigned ${format}) RNE (_ bv0 1))'
+	} else {
+		'(fp.neg ${power(width - 1)})'
+	}
+	upper := if target.is_unsigned() && width < 64 {
+		power(width)
+	} else if target.is_unsigned() {
+		// 2^64 does not fit a 64-bit literal; double 2^63.
+		'(fp.add RNE ${power(63)} ${power(63)})'
+	} else {
+		power(width - 1)
+	}
+	g.safety(node, 'float conversion to ${target.name()} is in range', '(and (fp.geq ${truncated} ${lower}) (fp.lt ${truncated} ${upper}))', mut
+		state)
+	conversion := if target.is_unsigned() { 'fp.to_ubv' } else { 'fp.to_sbv' }
+	return g.define('((_ ${conversion} ${width}) RTZ ${value.term})', target)
+}

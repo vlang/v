@@ -1,7 +1,7 @@
 [
   {
     "workflow": "paths_ci.yml",
-    "shard": "master",
+    "shard": "portability",
     "mode": "paths-ignore",
     "patterns": [
       "**.md",
@@ -16,7 +16,7 @@
   },
   {
     "workflow": "periodic_ci.yml",
-    "shard": "master",
+    "shard": "portability",
     "mode": "paths",
     "patterns": [
       "**/periodic_ci.yml"
@@ -25,7 +25,7 @@
   },
   {
     "workflow": "process_regressions_ci.yml",
-    "shard": "master",
+    "shard": "portability",
     "mode": "paths",
     "patterns": [
       "vlib/v/cmdexec/**",
@@ -54,7 +54,7 @@
   },
   {
     "workflow": "release_ci.yml",
-    "shard": "master",
+    "shard": "portability",
     "mode": "paths",
     "patterns": [
       ".github/workflows/release_ci.yml",
@@ -94,7 +94,7 @@
   },
   {
     "workflow": "sanitized_ci.yml",
-    "shard": "master",
+    "shard": "portability",
     "mode": "paths",
     "patterns": [
       "!**",
@@ -123,8 +123,22 @@
       "vlib/v/markused/**.v",
       "vlib/json2/**.v",
       "**/sanitized_ci.yml",
+      ".github/workflows/ci_master_portability.yml",
+      ".github/workflows/ci_gate_paths.py",
+      ".github/workflows/ci_gate_filters/part3.json",
+      ".github/actions/cache-msan-apt/**",
+      ".github/actions/save-msan-library-cache/**",
+      ".github/workflows/build_msan_freetype.sh",
+      ".github/workflows/build_msan_libraries.mk",
       ".github/workflows/build_msan_libpq.sh",
       ".github/workflows/build_msan_sqlite.sh",
+      ".github/workflows/disable_azure_mirror.sh",
+      ".github/workflows/fetch_msan_source.sh",
+      ".github/workflows/msan_build_examples.py",
+      ".github/workflows/prepare_msan_compiler.sh",
+      ".github/workflows/prepare_msan_libraries.sh",
+      ".github/workflows/refresh_apt_package_lists.sh",
+      ".github/workflows/run_with_native_object_cache.sh",
       "!vlib/v/gen/fastc/**",
       "!vlib/v/fastcdriver/**"
     ],
@@ -148,7 +162,7 @@
   },
   {
     "workflow": "symlink_ci.yml",
-    "shard": "master",
+    "shard": "portability",
     "mode": "paths",
     "patterns": [
       "cmd/tools/vsymlink/**.v",
@@ -165,7 +179,7 @@
   },
   {
     "workflow": "termux_ci.yml",
-    "shard": "master",
+    "shard": "portability",
     "mode": "paths-ignore",
     "patterns": [
       "**.md",
@@ -180,7 +194,7 @@
   },
   {
     "workflow": "test_selection_ci.yml",
-    "shard": "master",
+    "shard": "portability",
     "mode": "paths",
     "patterns": [
       "cmd/tools/vtest*.v",
@@ -195,7 +209,7 @@
   },
   {
     "workflow": "time_ci.yml",
-    "shard": "master",
+    "shard": "portability",
     "mode": "paths",
     "patterns": [
       "vlib/**",

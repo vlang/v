@@ -19,14 +19,13 @@ const hooks_installed = stdatomic.new_atomic(i64(0))
 // is_interactive reports whether escape sequences can be drawn on `fd`.
 //
 // For stdout and stderr this is the standard library's own check
-// (term.can_show_color_on_*), so it follows the same rules as the rest of V:
+// (term.supports_escape_sequences), so it follows the same rules as the rest of V:
 // the VCOLORS override, TERM=dumb, and on Windows whether the console really
 // has virtual-terminal processing enabled. (It is not about colour, and
 // NO_COLOR does not apply.) Any other fd gets a plain terminal test.
 fn is_interactive(fd int) bool {
 	return match fd {
-		1 { term.can_show_color_on_stdout() }
-		2 { term.can_show_color_on_stderr() }
+		1, 2 { term.supports_escape_sequences(fd) }
 		else { os.is_atty(fd) > 0 && os.getenv('TERM') != 'dumb' }
 	}
 }
@@ -56,14 +55,18 @@ fn on_terminating_signal(sig os.Signal) {
 }
 
 // hook_signal makes `sig` restore the cursor and exit, unless the application
-// already has its own disposition for it (a handler, or "ignore"). Like the
-// standard library's term.show_cursor_on_exit, that is left alone: we put it
-// back and rely on the at-exit hook, which still restores the cursor if the
-// application's handler ends the program with exit().
+// already has its own disposition for it (a handler, or "ignore"). Rely on
+// the at-exit hook when the application's handler exits normally.
 fn hook_signal(sig os.Signal) {
-	prev := os.signal_opt(sig, on_terminating_signal) or { return }
-	if voidptr(prev) != unsafe { nil } {
-		os.signal_opt(sig, prev) or {}
+	$if windows {
+		prev := os.signal_opt(sig, on_terminating_signal) or { return }
+		if voidptr(prev) != nil {
+			os.signal_opt(sig, prev) or {}
+		}
+	} $else {
+		if signal_is_default(sig) {
+			os.signal_opt(sig, on_terminating_signal) or {}
+		}
 	}
 }
 

@@ -1,0 +1,36 @@
+module main
+
+#include "@DIR/hits.h"
+
+fn C.add_hit(value i64)
+fn C.hit_count() i64
+
+struct Scaler {
+	factor int
+}
+
+fn add_one(x int) {
+	C.add_hit(x + 1)
+}
+
+fn (s Scaler) scale(x int) {
+	C.add_hit(x * s.factor)
+}
+
+fn check_detach() {
+	spawn add_one(5)
+	s := Scaler{
+		factor: 3
+	}
+	spawn s.scale(4)
+	for i in 0 .. 2 {
+		if i >= 0 {
+			spawn add_one(i * 10)
+		}
+	}
+	for C.hit_count() != 6 + 12 + 1 + 11 {
+	}
+	println("ok")
+}
+
+fn main() { check_detach() }

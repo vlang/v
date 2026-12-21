@@ -16,6 +16,6 @@ fn test_main() {
 	tree := Tree{}
 	ret := tree.processed()
 	assert ret.len == 1
-	ret2 := ret['foo'](tree, ret)
+	ret2 := unsafe { ret['foo'](tree, ret) }
 	assert ret2[0] == tree
 }

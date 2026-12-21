@@ -17,7 +17,6 @@ pub fn divide(hi u64, lo u64, y u64) u64 {
 ")!
 	generated := os.exec([
 		@VEXE,
-		'-new-compiler',
 		'-no-retry-compilation',
 		'-no-parallel',
 		'-nocache',
@@ -40,9 +39,8 @@ pub fn divide(hi u64, lo u64, y u64) u64 {
 	start := code.index('__inline multi_return_u64_u64 bits__div_64(') or {
 		panic('missing generated div_64 function')
 	}
-	tail := code[start..]
-	end := tail.index('\n}\n') or { panic('missing end of generated div_64 function') }
-	function := tail[..end + 3]
+	end := code.index_after('\n}\n', start) or { panic('missing end of generated div_64 function') }
+	function := code[start..end + 3]
 	// Compile the emitted arithmetic with Clang's real intrinsic declarations.
 	// Isolating it avoids requiring a Windows SDK on the host running this test.
 	check_source := os.join_path(root, 'check.c')
@@ -54,25 +52,16 @@ typedef struct { u64 arg0; u64 arg1; } multi_return_u64_u64;
 multi_return_u64_u64 bits__div_64_default(u64, u64, u64);
 __attribute__((used)) ${function}
 ')!
-	// Some Clang installations (notably OpenBSD) have intrin.h but lack its
-	// transitive intrin0.h. Keep the C generation check, but only try the
-	// optional Windows compilation when its intrinsic headers are usable.
-	intrin_probe := os.join_path(root, 'intrin_probe.c')
-	os.write_file(intrin_probe, '#include <intrin.h>\n')!
-	probe := os.exec([clang, '-target', 'x86_64-pc-windows-msvc', '-ffreestanding', '-fsyntax-only',
-		intrin_probe])
-	if probe.exit_code != 0 {
-		if probe.output.contains('file not found') {
-			if probe.output.contains("'intrin.h'") || probe.output.contains("'intrin0.h'") {
-				eprintln('Skipping Windows intrinsic compile: ${probe.output}')
-				return
-			}
-		}
-		assert probe.exit_code == 0, probe.output
-	}
 	object := os.join_path(root, 'check.obj')
 	checked := os.exec([clang, '-target', 'x86_64-pc-windows-msvc', '-ffreestanding',
 		'-Werror=implicit-function-declaration', '-c', check_source, '-o', object])
+	// Some installations (notably OpenBSD) have intrin.h but lack intrin0.h.
+	// Use the compile diagnostic to avoid a separate Clang invocation.
+	if checked.exit_code != 0 && (checked.output.contains("'intrin.h' file not found")
+		|| checked.output.contains("'intrin0.h' file not found")) {
+		eprintln('Skipping Windows intrinsic compile: ${checked.output}')
+		return
+	}
 	assert checked.exit_code == 0, checked.output
 	assert os.is_file(object)
 }

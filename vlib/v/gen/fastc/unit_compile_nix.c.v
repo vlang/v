@@ -4,9 +4,9 @@ import os
 import strings
 import time
 
-fn C.v_os_exec_capture_start(argv &&char, child_pid &int, read_fd &int) int
+fn C.v_os_exec_capture_start(argv &&char, child_pid &i32, read_fd &i32) i32
 
-fn C.v_os_exec_capture_input_start(argv &&char, child_pid &int, read_fd &int, write_fd &int) int
+fn C.v_os_exec_capture_input_start(argv &&char, child_pid &i32, read_fd &i32, write_fd &i32) i32
 
 fn C.waitpid(pid int, status &int, options int) int
 
@@ -22,18 +22,32 @@ struct FastcUnitCompile {
 // concurrent TinyCC processes (started with posix_spawn, which is cheaper
 // than forking the compiler process), and returns the object paths, or the
 // output of the first compile that failed.
-pub fn fastc_compile_c_units(tcc string, base_args []string, unit_paths []string, prepared FastcPreparedUnits) ![]string {
+pub fn fastc_compile_c_units(tcc string, base_args []string, unit_paths []string, prepared FastcPreparedUnits, object_cache FastcUnitObjectCache) ![]string {
 	bench_phases := os.getenv('FASTC_BENCH_PHASES') != ''
 	sw := time.new_stopwatch()
 	mut compiles := []FastcUnitCompile{cap: unit_paths.len}
+	mut compiled_units := []int{cap: unit_paths.len}
+	mut unit_keys := []u64{len: unit_paths.len}
+	mut restored := 0
 	mut start_error := ''
 	for i in fastc_unit_compile_order(unit_paths, prepared) {
 		unit_path := unit_paths[i]
 		entry := prepared.entries[i]
 		object := entry.object
+		if object_cache.enabled() {
+			// A unit whose text and headers a previous build compiled reuses that object.
+			unit_keys[i] = object_cache.unit_key(os.read_file(unit_path) or { '' })
+			if object_cache.restore(i, unit_keys[i], object) {
+				restored++
+				continue
+			}
+		}
 		mut args := [tcc]
 		args << base_args
 		args << ['-c', unit_path, '-o', object]
+		if object_cache.tracks_headers {
+			args << ['-MD', '-MF', object + '.d']
+		}
 		mut pid := 0
 		mut read_fd := -1
 		if !fastc_start_capture(args, &pid, &read_fd) {
@@ -45,12 +59,13 @@ pub fn fastc_compile_c_units(tcc string, base_args []string, unit_paths []string
 			read_fd: read_fd
 			object:  object
 		}
+		compiled_units << i
 	}
 	if bench_phases {
-		eprintln('fastc-phase tcc.units_started ${sw.elapsed().microseconds()}us')
+		eprintln('fastc-phase tcc.units_started ${sw.elapsed().microseconds()}us restored=${restored}')
 	}
 	mut failure := start_error
-	for compile in compiles {
+	for n, compile in compiles {
 		// The merged output is drained before the wait, so a compiler that
 		// prints more than a pipe buffer of diagnostics cannot block.
 		output := os.fd_slurp(compile.read_fd).join('')
@@ -61,6 +76,9 @@ pub fn fastc_compile_c_units(tcc string, base_args []string, unit_paths []string
 		}
 		if code != 0 && failure == '' {
 			failure = if output.len > 0 { output } else { 'tcc failed on ${compile.object}' }
+		} else if code == 0 && object_cache.enabled() {
+			i := compiled_units[n]
+			object_cache.publish(i, unit_keys[i], compile.object, compile.object + '.d', unit_paths[i])
 		}
 	}
 	if failure != '' {
@@ -367,7 +385,7 @@ pub fn fastc_compile_prestarted_rendering_c_units(mut prestarted FastcPrestarted
 // fastc_compile_rendering_c_units starts concurrent TinyCC processes while
 // their translation units are still being rendered, then streams each unit
 // as soon as its render worker completes.
-pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rendering FastcRenderingCUnits, prepared FastcPreparedUnits, mut prepared_link FastcPreparedLink, preload_link bool) ![]string {
+pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rendering FastcRenderingCUnits, prepared FastcPreparedUnits, mut prepared_link FastcPreparedLink, preload_link bool, object_cache FastcUnitObjectCache) ![]string {
 	if rendering.paths.len != rendering.workers.len
 		|| prepared.entries.len != rendering.paths.len {
 		return error('invalid rendering FastC unit layout')
@@ -377,12 +395,29 @@ pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rende
 	mut compiles := []FastcUnitCompile{len: rendering.paths.len}
 	mut writers := []thread bool{len: rendering.paths.len}
 	mut handed := []bool{len: rendering.paths.len}
+	// A unit whose text a previous build compiled reuses that object. Its text is
+	// known only once it is rendered, so a cached build starts each compile after
+	// the render of its unit instead of before.
+	mut restored := []bool{len: rendering.paths.len}
+	mut unit_keys := []u64{len: rendering.paths.len}
 	mut start_error := ''
 	for i in rendering.order {
 		object := prepared.entries[i].object
+		mut source := ''
+		if object_cache.enabled() {
+			source = rendering.workers[i].wait()
+			unit_keys[i] = object_cache.unit_key(source)
+			if object_cache.restore(i, unit_keys[i], object) {
+				restored[i] = true
+				continue
+			}
+		}
 		mut args := [tcc]
 		args << base_args
 		args << ['-c', '-', '-o', object]
+		if object_cache.tracks_headers {
+			args << ['-MD', '-MF', object + '.d']
+		}
 		mut pid := 0
 		mut read_fd := -1
 		mut write_fd := -1
@@ -396,13 +431,25 @@ pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rende
 			object:  object
 		}
 		handed[i] = true
-		writers[i] = spawn fastc_render_unit_stdin(write_fd, rendering.workers[i])
+		writers[i] = if object_cache.enabled() {
+			spawn fastc_write_unit_stdin(write_fd, source)
+		} else {
+			spawn fastc_render_unit_stdin(write_fd, rendering.workers[i])
+		}
 	}
 	if bench_phases {
-		eprintln('fastc-phase tcc.units_started ${sw.elapsed().microseconds()}us streamed=rendering')
+		eprintln('fastc-phase tcc.units_started ${sw.elapsed().microseconds()}us streamed=rendering restored=${restored.count(it)}')
 	}
 	mut failure := start_error
 	for i, compile in compiles {
+		if restored[i] {
+			if preload_link && failure == '' {
+				fastc_add_prepared_link_input(mut prepared_link, prepared.entries[i].object) or {
+					failure = err.msg()
+				}
+			}
+			continue
+		}
 		if !handed[i] {
 			continue
 		}
@@ -421,14 +468,19 @@ pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rende
 			} else {
 				'could not write FastC source for ${compile.object}'
 			}
-		} else if code == 0 && preload_link && failure == '' {
-			fastc_add_prepared_link_input(mut prepared_link, compile.object) or {
-				failure = err.msg()
+		} else if code == 0 && written {
+			if object_cache.enabled() {
+				object_cache.publish(i, unit_keys[i], compile.object, compile.object + '.d', '-')
+			}
+			if preload_link && failure == '' {
+				fastc_add_prepared_link_input(mut prepared_link, compile.object) or {
+					failure = err.msg()
+				}
 			}
 		}
 	}
 	for i, was_handed in handed {
-		if !was_handed {
+		if !was_handed && !restored[i] && !object_cache.enabled() {
 			rendering.workers[i].wait()
 		}
 	}
@@ -522,13 +574,26 @@ pub fn fastc_run_command(program string, args []string) os.Result {
 
 // fastc_start_capture starts the program of the argument vector with its
 // stdout and stderr merged into a pipe, and reports whether it started.
+// The C side writes C `int`s, so it gets `i32` slots (the declaration says `&int`, as in
+// `os`, and a pointer to an `i32` is what C expects) and the results are widened into
+// `pid` and `read_fd`, which an 8-byte V `int` would only half overwrite.
 fn fastc_start_capture(argv []string, pid &int, read_fd &int) bool {
 	mut cargs := []&char{cap: argv.len + 1}
 	for arg in argv {
 		cargs << &char(arg.str)
 	}
 	cargs << &char(unsafe { nil })
-	return C.v_os_exec_capture_start(cargs.data, pid, read_fd) == 0
+	mut cpid := i32(0)
+	mut cfd := i32(-1)
+	if C.v_os_exec_capture_start(cargs.data, &cpid, &cfd) != 0 {
+		return false
+	}
+	// The caller owns the V-width slots; only the C-width locals cross the ABI.
+	unsafe {
+		*pid = int(cpid)
+		*read_fd = int(cfd)
+	}
+	return true
 }
 
 fn fastc_start_capture_input(argv []string, pid &int, read_fd &int, write_fd &int) bool {
@@ -538,7 +603,19 @@ fn fastc_start_capture_input(argv []string, pid &int, read_fd &int, write_fd &in
 			cargs << &char(arg.str)
 		}
 		cargs << &char(unsafe { nil })
-		return C.v_os_exec_capture_input_start(cargs.data, pid, read_fd, write_fd) == 0
+		mut cpid := i32(0)
+		mut crfd := i32(-1)
+		mut cwfd := i32(-1)
+		if C.v_os_exec_capture_input_start(cargs.data, &cpid, &crfd, &cwfd) != 0 {
+			return false
+		}
+		// The caller owns the V-width slots; only the C-width locals cross the ABI.
+		unsafe {
+			*pid = int(cpid)
+			*read_fd = int(crfd)
+			*write_fd = int(cwfd)
+		}
+		return true
 	} $else {
 		return false
 	}
@@ -547,7 +624,7 @@ fn fastc_start_capture_input(argv []string, pid &int, read_fd &int, write_fd &in
 // fastc_wait_exit_code waits for the process and returns its exit code; a
 // process killed by a signal reports 128 plus the signal number.
 fn fastc_wait_exit_code(pid int) int {
-	mut status := 0
+	mut status := i32(0)
 	for {
 		C.errno = 0
 		if C.waitpid(pid, &status, 0) != -1 {
@@ -558,7 +635,7 @@ fn fastc_wait_exit_code(pid int) int {
 		}
 	}
 	if (status & 0x7f) == 0 {
-		return (status >> 8) & 0xff
+		return int((status >> 8) & 0xff)
 	}
-	return 128 + (status & 0x7f)
+	return int(128 + (status & 0x7f))
 }

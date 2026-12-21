@@ -18,22 +18,22 @@ fn test_main() {
 	map1 := {
 		'f': func
 	}
-	ret := map1['f']('test')?
+	ret := unsafe { map1['f']('test') }?
 	assert ret == 2
 
 	map2 := {
 		'f': func2
 	}
-	ret2 := map2['f']('test')
+	ret2 := unsafe { map2['f']('test') }
 	assert ret2 == 2
 
 	map3 := {
 		'f': func3
 	}
-	assert map3['f']('test')('test') == 2
+	assert unsafe { map3['f']('test')('test') } == 2
 
 	map4 := {
 		'f': func4
 	}
-	assert map4['f']('test')('test')? == 2
+	assert unsafe { map4['f']('test')('test') }? == 2
 }

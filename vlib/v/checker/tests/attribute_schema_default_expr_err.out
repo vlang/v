@@ -1,0 +1,21 @@
+vlib/v/checker/tests/attribute_schema_default_expr_err.vv:5:17: error: attribute schema `Route` field `first` default must be a string literal or a string constant
+    3 | @[attribute]
+    4 | struct Route {
+    5 |     first string = names[0]
+      |                    ~~~~~~~~
+    6 | }
+    7 |
+vlib/v/checker/tests/attribute_schema_default_expr_err.vv:10:14: error: attribute schema `Mask` field `value` default must be an integer literal or a constant integer expression
+    8 | @[attribute]
+    9 | struct Mask {
+   10 |     value u64 = u64(~u32(0)) + 1
+      |                 ~~~~~~~~~~~~~~~~
+   11 | }
+   12 |
+vlib/v/checker/tests/attribute_schema_default_expr_err.vv:21:14: error: attribute schema `AliasedMask` field `value` default must be an integer literal or a constant integer expression
+   19 | @[attribute]
+   20 | struct AliasedMask {
+   21 |     value u64 = mask_d
+      |                 ~~~~~~
+   22 | }
+   23 |

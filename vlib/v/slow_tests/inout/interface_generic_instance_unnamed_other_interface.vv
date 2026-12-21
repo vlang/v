@@ -1,0 +1,35 @@
+// A generic instance boxed into one interface is not added to the other
+// interfaces it happens to match when no `is`/`as`/`match` names them:
+// `Box[int].size` would then be emitted, and `int` has no `.len`.
+interface Drawer {
+	draw() string
+}
+
+interface Sizer {
+	size() int
+}
+
+struct Box[T] {
+	v T
+}
+
+fn (b Box[T]) draw() string {
+	return 'box'
+}
+
+fn (b Box[T]) size() int {
+	return b.v.len
+}
+
+struct Plain {}
+
+fn (p Plain) size() int {
+	return 7
+}
+
+fn main() {
+	s := Sizer(Plain{})
+	println(s.size())
+	d := Drawer(Box[int]{3})
+	println(d.draw())
+}
