@@ -31900,7 +31900,7 @@ fn (mut t Transformer) build_match_type_branch_chain(match_expr_id flat.NodeId, 
 	n_conds := t.count_conds(branch)
 	if cond_idx >= n_conds {
 		return if idx + 1 < branches.len {
-			t.build_match_chain(match_expr_id, orig_expr_id, branches, idx + 1)
+			t.build_match_chain(match_expr_id, orig_expr_id, branches, idx + 1, MatchTarget{})
 		} else {
 			t.a.add(flat.NodeKind.empty)
 		}
@@ -31908,7 +31908,7 @@ fn (mut t Transformer) build_match_type_branch_chain(match_expr_id flat.NodeId, 
 	display_type := t.debugger_multi_match_type(match_expr_id, branch, n_conds)
 	cond_val_id := t.a.child(&branch, cond_idx)
 	variant_name_source_id := t.match_type_pattern_for_subject(match_expr_id, cond_val_id) or {
-		return t.build_match_chain(match_expr_id, orig_expr_id, branches, idx + 1)
+		return t.build_match_chain(match_expr_id, orig_expr_id, branches, idx + 1, MatchTarget{})
 	}
 	is_start := t.a.children.len
 	t.a.children << match_expr_id
