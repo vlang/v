@@ -56,14 +56,14 @@ fn main() {
 	_ = rows
 }
 ')
-	marker := '.name = _str_'
+	marker := '.name = _s'
 	marker_idx := c_code.index(marker) or {
 		assert false, c_code
 		return
 	}
 	after_marker := c_code[marker_idx + '.name = '.len..]
 	symbol := after_marker.all_before('}').all_before(',').all_before(';').trim_space()
-	assert symbol.starts_with('_str_'), c_code
+	assert symbol.starts_with('_s'), c_code
 	assert c_code.contains('_SL(${symbol}, "", 0);'), c_code
 }
 

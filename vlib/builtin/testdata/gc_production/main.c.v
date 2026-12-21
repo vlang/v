@@ -124,11 +124,29 @@ fn probe_parallel_mark() {
 	println('ok parallel=${parallel}')
 }
 
+@[c_extern]
+fn C.GC_get_dont_precollect() int
+
+fn probe_first_collection() {
+	if C.GC_get_dont_precollect() == 0 {
+		fail('expected deferred root scan')
+	}
+	items := []int{len: 1024, init: index}
+	slice := items[100..]
+	gc_collect()
+	for i, value in slice {
+		if value != i + 100 {
+			fail('live slice corrupted after collection')
+		}
+	}
+}
+
 fn main() {
 	if os.args.len != 2 {
 		panic('expected a GC probe name')
 	}
 	match os.args[1] {
+		'first-collection' { probe_first_collection() }
 		'fork' { probe_fork() }
 		'unmap' { probe_unmap() }
 		'misaligned-stack' { probe_misaligned_stack() }

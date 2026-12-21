@@ -11729,6 +11729,10 @@ and hardening builds. It composes with `-gc none` and with sanitizer flags
 (`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
 affect `C.` calls, which stay outside V's bounds information.
 
+Pointer field accesses (`p.field`) are validated against the tracked allocation
+too, so reading or writing a field after `free` panics instead of touching stale
+memory.
+
 > [!NOTE]
 > This is work in progress.
 
