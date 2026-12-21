@@ -55,3 +55,35 @@ fn test_shared_const_reuse_is_not_a_cycle() {
 	errors := const_cycle_errors(source)
 	assert errors.len == 0, errors.str()
 }
+
+// Long chains of constants must not be walked once per constant: that was
+// quadratic (3000 constants took ~18 s to check). Backward chains are shorter
+// here, since forward const references are slow to check elsewhere.
+fn test_long_const_chain_is_not_a_cycle() {
+	mut forward := 'const c0 = 1\n'
+	for i in 1 .. 3000 {
+		forward += 'const c${i} = c${i - 1} + 1\n'
+	}
+	mut backward := 'const c0 = 1\n'
+	for i in 1 .. 300 {
+		backward = 'const c${i} = c${i - 1} + 1\n' + backward
+	}
+	for source in [forward, backward] {
+		errors := const_cycle_errors(source + '\nfn main() {\n\tprintln(c1)\n}\n')
+		assert errors.len == 0, errors.str()
+	}
+}
+
+// Constants that only lead into a cycle are not part of it; the constants of
+// the cycle are still reported, even after the chain was found to be acyclic.
+fn test_cycle_after_const_chain_is_reported() {
+	mut source := 'const c0 = 1\n'
+	for i in 1 .. 50 {
+		source += 'const c${i} = c${i - 1} + 1\n'
+	}
+	source += 'const a = c49 + b\nconst b = a + c10\nconst d = a\n\nfn main() {\n\tprintln(d)\n}\n'
+	errors := const_cycle_errors(source)
+	assert errors.len == 2, errors.str()
+	assert 'cycle in constant `a`' in errors, errors.str()
+	assert 'cycle in constant `b`' in errors, errors.str()
+}

@@ -1974,6 +1974,7 @@ pub fn (mut tc TypeChecker) check_semantics_opt(want_parallel bool) bool {
 fn (mut tc TypeChecker) check_semantics_scoped_serial() {
 	tc.resolution_type_mode = false
 	tc.checked_const_names = map[string]bool{}
+	tc.const_cycle_states = map[string]u8{}
 	tc.check_import_diagnostics()
 	tc.check_duplicate_fn_declarations()
 	tc.install_type_cache_overlay()
@@ -2234,6 +2235,7 @@ fn (mut tc TypeChecker) scan_unused_candidate_references(fn_keys map[string][]in
 fn (mut tc TypeChecker) check_semantics_parallel() bool {
 	tc.resolution_type_mode = false
 	tc.checked_const_names = map[string]bool{}
+	tc.const_cycle_states = map[string]u8{}
 	mut presw := time.new_stopwatch()
 	tc.check_import_diagnostics()
 	tc.timing_profile('  [ttime]   ck import diag   ${f64(presw.elapsed().microseconds()) / 1000.0:7.2f} ms')
