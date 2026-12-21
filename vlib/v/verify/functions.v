@@ -478,6 +478,9 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 		g.check_array_range(return_node, g.a.node(g.functions[g.function_name].node), value, 'return', mut return_state)
 	}
 	mut after := g.run_defers(return_state)!
+	if value.typ == .record && g.return_mode == '' {
+		g.record_invariant(return_node, value, mut after, false)!
+	}
 	for param in g.functions[g.function_name].parameters {
 		if param.is_mut && param.typ == .record {
 			updated := after.bindings[param.name].value
@@ -816,6 +819,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 	} else if function.result_type == .record {
 		result = g.symbolic_record(function.result_record, 'result of ${function.name}')
+		if !is_group && function.body.len > 0 {
+			g.record_invariant(node, result, mut contract, true)!
+		}
 		contract.bindings['result'] = Binding{ value: result }
 	} else if function.result_type == .opaque {
 		result = Value{
@@ -881,6 +887,14 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 				is_mut: true
 				value:  g.havoc_value(name, state.bindings[name].value, mut state)
 			}
+		}
+	}
+	// The callee checks its mutable records after running defers. Apply the
+	// invariant to the new fields, before any unrelated alias effects.
+	if mut_call && !is_group && function.body.len > 0 {
+		for name in mut_targets {
+			updated := state.bindings[name].value
+			if updated.typ == .record { g.record_invariant(node, updated, mut state, true)! }
 		}
 	}
 	if g.callee_writes_shared(target) {

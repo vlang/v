@@ -1058,6 +1058,12 @@ other omitted fields; fixed arrays longer than 64 elements start with unknown co
 copy keeps its own values when a mutable field of the original changes.
 Ordinary function contracts can read fields of parameters and `result`.
 
+For scalar structs, the verifier assumes the declared invariant on entry. It checks
+construction, direct arguments, ordinary struct returns and mutable parameters after
+deferred blocks run. Callers can use the invariant on the result and on updated mutable
+records after a verified direct call. This also applies to `static_predicate` and
+`dynamic_predicate` declarations.
+
 The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and `minify`
 struct attributes and field attributes such as `required` or `json` leave field values
 unchanged and are accepted. Structs of imported modules, as in `t time.Time`, are modeled

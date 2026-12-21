@@ -261,5 +261,7 @@ a function returning its integer parameter can specify `ensures result == n`.
 
 For a scalar struct with `} invariant lo <= hi`, `} static_predicate lo <= hi`
 or `} dynamic_predicate lo <= hi`, the verifier assumes the
-ordering on record parameters and checks it when constructing a record. Check coverage
+ordering on record parameters and checks it when constructing or returning a record.
+After a verified direct call, use the ordering on the returned record and on updated
+mutable record arguments. Check coverage
 and look for a counterexample when the field values come from unrestricted inputs.
