@@ -297,6 +297,12 @@ fn (n &Named) free() {
 	}
 }
 
+// -autofree only copies a value with a custom free() out of borrowed storage (the
+// element that `first` returns) through its own clone().
+fn (n &Named) clone() Named {
+	return Named{n.name.clone()}
+}
+
 struct Box {
 	items []Named
 }
