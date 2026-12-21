@@ -304,10 +304,17 @@ typedef ${off_t} off_t;
 int munmap(void *addr, __SIZE_TYPE__ len);
 int msync(void *addr, __SIZE_TYPE__ len, int flags);
 ')!
-	for target in ['armv7-unknown-linux-gnueabihf', 'i686-unknown-linux-gnu'] {
-		checked := cmdexec.run(clang, ['-target', target, '-std=c99', '-fsyntax-only', '-Wno-everything',
-			'-Werror=implicit-function-declaration', '-I${os.join_path(root, 'sdk')}', ...probes])
-		assert checked.exit_code == 0, '${target}: ${checked.output}'
+	check_clang_targets(clang, ['armv7-unknown-linux-gnueabihf', 'i686-unknown-linux-gnu'],
+		['-I${os.join_path(root, 'sdk')}', ...probes])
+}
+
+fn check_clang_targets(clang string, targets []string, args []string) {
+	results := parallel.amap(targets, fn [clang, args] (target string) os.Result {
+		return cmdexec.run(clang, ['-target', target, '-std=c99', '-fsyntax-only', '-Wno-everything',
+			'-Werror=implicit-function-declaration', ...args])
+	}, workers: 4)
+	for i, checked in results {
+		assert checked.exit_code == 0, '${targets[i]}: ${checked.output}'
 	}
 }
 
@@ -392,8 +399,11 @@ fn test_cross_output_defines_int_from_the_c_target() {
 	source := os.join_path(root, 'main.v')
 	c_file := os.join_path(root, 'main.c')
 	os.write_file(source, portable_int_program)!
+	native_file := os.join_path(root, 'native.c')
+	native_job := spawn cmdexec.run(@VEXE, ['-nocache', '-o', native_file, source])
 	generated := cmdexec.run(@VEXE, ['-nocache', '-os', 'linux', '-cross', '-d',
 		'v3_headerless_bootstrap', '-o', c_file, source])
+	native := native_job.wait()
 	assert generated.exit_code == 0, generated.output
 	code := os.read_file(c_file)!
 	assert code.contains('#if __V_INT_BITS == 64\ntypedef i64 __v_int;\n'), code[..2000]
@@ -410,20 +420,18 @@ fn test_cross_output_defines_int_from_the_c_target() {
 	assert code.contains('closure__portable_closure_thunk()'), 'the closure thunk follows the C target'
 	assert code.contains('Array_fixed___v_int_3'), 'derived names spell int the same for every width'
 	if clang := os.find_abs_path_of_executable('clang') {
-		for target in ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu',
-			'armv7-unknown-linux-gnueabihf', 'i686-unknown-linux-gnu'] {
-			checked := os.exec([clang, '-target', target, '-std=c99', '-fsyntax-only', '-Wno-everything',
-				'-Werror=implicit-function-declaration', '-Werror=incompatible-pointer-types',
-				'-Wno-error=incompatible-pointer-types-discards-qualifiers', '-Werror=int-conversion',
-				c_file])
-			assert checked.exit_code == 0, '${target}: ${checked.output}'
-		}
+		check_clang_targets(clang, ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu',
+			'armv7-unknown-linux-gnueabihf', 'i686-unknown-linux-gnu'], [
+			'-Werror=incompatible-pointer-types',
+			'-Wno-error=incompatible-pointer-types-discards-qualifiers',
+			'-Werror=int-conversion',
+			c_file,
+		])
 	}
 	// The ordinary output keeps the native spelling of `int`, and defines the
 	// target-independent names C code uses for V's platform types.
-	native := cmdexec.run(@VEXE, ['-nocache', '-o', c_file, source])
 	assert native.exit_code == 0, native.output
-	native_code := os.read_file(c_file)!
+	native_code := os.read_file(native_file)!
 	int_ct := if sizeof(voidptr) == 8 { 'i64' } else { 'i32' }
 	assert native_code.contains('typedef ${int_ct} __v_int;\n')
 	assert native_code.contains('typedef size_t __v_uint;\n')
