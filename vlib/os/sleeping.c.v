@@ -2,15 +2,16 @@ module os
 
 #include <time.h>
 
-// C.timespec is declared here for the V checker; the C compiler uses <time.h>.
-// time_t and long are pointer-sized: 64-bit on amd64, 32-bit on i386.
-pub struct C.timespec {
-pub mut:
-	tv_sec  int
-	tv_nsec int
-}
+$if !windows {
+	// Unix time_t and long are pointer-sized on amd64 and i386.
+	pub struct C.timespec {
+	pub mut:
+		tv_sec  int
+		tv_nsec int
+	}
 
-fn C.nanosleep(req &C.timespec, rem &C.timespec) i32
+	fn C.nanosleep(req &C.timespec, rem &C.timespec) i32
+}
 
 // sleep_ms provides a cross platform way to sleep, without having to `import time` for a time.sleep/1 call.
 fn sleep_ms(ms i64) {
