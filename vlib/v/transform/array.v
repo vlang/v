@@ -3870,9 +3870,34 @@ fn (mut t Transformer) autofree_array_map_value_needs_clone(id flat.NodeId, inpu
 	if t.tc.ownership_mapped_value_is_fresh(id, input) {
 		return false
 	}
+	if t.array_map_value_is_own_clone(id, elem_type) {
+		return false
+	}
 	// The checker rejects a borrowed element without a clone. Other values keep the
 	// shallow copy, and the checker then leaves the result untracked.
 	return borrows_elem || t.tc.ownership_default_clone_missing_method(t.tc.parse_type(elem_type)) == none
+}
+
+// array_map_value_is_own_clone reports `it.clone()` (or `x.clone()`) when the result type has
+// its own `clone()` method, and the call is that method. The clone that the map would add
+// calls the same method on the result, so it could only copy the copy again.
+fn (mut t Transformer) array_map_value_is_own_clone(id flat.NodeId, elem_type u32) bool {
+	clean_elem := t.tc.parse_type(elem_type)
+	if !t.tc.ownership_type_has_clone_method(clean_elem) { return false }
+	source := t.unwrap_parens(id)
+	node := t.checked_node(source) or { return false }
+	if !is_call(node) || node.children_count != 1 { return false }
+	callee := t.first_child_node(node)
+	if callee.kind != .selector || callee.value != 'clone' || callee.children_count != 1 {
+		return false
+	}
+	receiver := t.first_child(callee)
+	receiver_type := types.unalias_type(t.tc.resolve_type(receiver))
+	if receiver_type is types.Pointer || receiver_type.source_type_id() != types.unalias_type(*clean_elem).source_type_id() {
+		return false
+	}
+	name := t.tc.resolved_call_name(source) or { return false }
+	return name == t.resolve_receiver_method_name(receiver, 'clone')
 }
 
 // local_fn_value_call_result is the result type of `id` when it calls a local
