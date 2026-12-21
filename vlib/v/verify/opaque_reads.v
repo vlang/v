@@ -531,7 +531,10 @@ fn element_type_name(type_name string) string {
 	index := type_name.index('[]') or { return '' }
 	prefix := type_name[..index]
 	element := type_name[index + 2..]
-	if element == '' || element.starts_with('[') { return '' }
+	if element == '' { return '' }
+	// A nested array keeps the prefix, as `mod.[]Foo`, so that its own
+	// elements name `mod.Foo`.
+	if element.starts_with('[') { return '${prefix}${element}' }
 	if prefix == '' || element.all_before('[').contains('.') || element in builtin_type_names
 		|| element == 'string' {
 		return element

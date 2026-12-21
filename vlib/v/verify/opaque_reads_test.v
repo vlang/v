@@ -1839,3 +1839,40 @@ fn chain(s &State) bool {
 	// An enum value read from memory can be outside its members.
 	assert statuses(program, 'kind_code', config)! == [Status.disproved]
 }
+
+const nested_array_source = 'fn total(elems [][]u8) i64 {
+	mut n := i64(0)
+	for e in elems {
+		assert e.len >= 0
+		n += e.len
+	}
+	return n
+}
+fn same(elems [][]u8) {
+	if elems.len < 2 {
+		return
+	}
+	assert elems[0].len == elems[1].len
+}
+fn moved(elems [][]u8, i int, j int) {
+	if i < 0 || j < 0 || i >= elems.len || j >= elems.len {
+		return
+	}
+	mut k := i
+	a := elems[k].len
+	k = j
+	assert elems[k].len == a
+}
+'
+
+// Elements of nested arrays keep their array type, so `e.len` is a fresh
+// length that never relates two elements.
+fn test_elements_of_nested_arrays_have_lengths() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('nested.v', nested_array_source, 64)!
+	for name in ['total', 'same', 'moved'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'same', config)!.any(it != .proved)
+	assert statuses(program, 'moved', config)!.any(it != .proved)
+}
