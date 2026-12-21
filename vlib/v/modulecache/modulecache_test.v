@@ -76,13 +76,19 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	}
 	mut primary := os.real_path(@VEXE)
 	if staged {
-		// Keep the on-demand ownership compiler build in non-production mode.
 		primary = os.join_path(os.real_path(root), 'v' + $if windows { '.exe' } $else { '' })
-		build := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-prealloc', '-d', 'skip_fastc',
-			'-o', primary, os.join_path(vroot, 'cmd', 'v')], vroot, {
-			'VFLAGS': ''
-		})
-		assert build.exit_code == 0, build.output
+		// CI launchers already build the ownership helper without -prod.
+		// Copy the launcher so its identity and tool cache stay private.
+		job := os.getenv('GITHUB_JOB')
+		if job != '' && !job.starts_with('sanitize-') {
+			os.cp(@VEXE, primary)!
+		} else {
+			build := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-prealloc', '-d',
+				'skip_fastc', '-o', primary, os.join_path(vroot, 'cmd', 'v')], vroot, {
+				'VFLAGS': ''
+			})
+			assert build.exit_code == 0, build.output
+		}
 	}
 	cache_vroot := if staged { os.real_path(root) } else { vroot }
 	os.unsetenv('V3CACHE')
