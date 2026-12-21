@@ -1141,6 +1141,22 @@ fn test_joined_cpp_hashflag_selects_language_and_links_runtime() {
 	if !source_language_test_compiles_cpp(compiler, root) {
 		return
 	}
+	// Isolate the object build from the direct source build, including generated files.
+	extensions := ['c', 'o']
+	mut sources := []string{}
+	for extension in extensions {
+		sources << write_joined_cpp_fixture(os.join_path(root, extension), extension)!
+	}
+	results := parallel.amap(sources, fn [compiler] (source string) os.Result {
+		return run_source_language_fixture(compiler, source)
+	}, workers: 2)
+	for i, result in results {
+		assert result.exit_code == 0, '${extensions[i]}: ${result.output}'
+	}
+}
+
+fn write_joined_cpp_fixture(root string, extension string) !string {
+	os.mkdir_all(root)!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'joined_cpp_flag' }\n")!
 	os.write_file(os.join_path(root, 'joined.c'), '#include <string>
 extern "C" int joined_cpp_probe(void) { std::string value(128, \'v\'); return int(value.size()); }
@@ -1150,8 +1166,7 @@ extern "C" int separated_cpp_probe(void) { std::string value(129, \'v\'); return
 ')!
 	os.write_file(os.join_path(root, 'probe.h'), 'int joined_cpp_probe(void);\nint separated_cpp_probe(void);\n')!
 	source := os.join_path(root, 'main.c.v')
-	for extension in ['c', 'o'] {
-		os.write_file(source, 'module main
+	os.write_file(source, 'module main
 
 #flag -xc++ "@VMODROOT/joined.${extension}" -xnone
 #flag -x c++ "@VMODROOT/separated.${extension}" -xnone
@@ -1165,9 +1180,7 @@ fn main() {
 	assert C.separated_cpp_probe() == 129
 }
 ')!
-		result := run_source_language_fixture(compiler, source)
-		assert result.exit_code == 0, '${extension}: ${result.output}'
-	}
+	return source
 }
 
 fn test_joined_explicit_cpp_language_compiles_c_named_source() {
@@ -2058,6 +2071,7 @@ fn test_incremental_program_keeps_one_owner_for_cached_and_new_literals() ! {
 	declarations := 'typedef struct { const char* str; int len; int literal; } string;\nstatic const string _v_lit_cached = {"cached", 6, 1};\nstatic inline int cached_length(void) { return _v_lit_cached.len; }\n'
 	declarations_path := os.join_path(root, 'declarations.h')
 	os.write_file(declarations_path, declarations)!
+	mut binaries := []string{}
 	for length in [3, 7] {
 		// Inline prefix code must keep its storage before the body, while each
 		// edited body owns its new literal. The cached source remains reusable.
@@ -2066,14 +2080,18 @@ fn test_incremental_program_keeps_one_owner_for_cached_and_new_literals() ! {
 		assert !combined.contains('static const string _v_lit_cached =')
 		assert combined.contains('static const string _v_lit_new =')
 		assert os.read_file(declarations_path)! == declarations
-		source := os.join_path(root, 'main.c')
-		binary := os.join_path(root, 'main')
-		os.write_file(source, combined)!
-		// A Windows host has no `cc`; its C compiler is the MinGW gcc.
-		compiled := cmdexec.run($if windows { 'gcc' } $else { 'cc' }, ['-std=c11', '-Werror', '-o',
-			binary, source])
+		binary := os.join_path(root, 'main_${length}')
+		os.write_file(binary + '.c', combined)!
+		binaries << binary
+	}
+	// A Windows host has no `cc`; its C compiler is the MinGW gcc.
+	compiler := $if windows { 'gcc' } $else { 'cc' }
+	builds := parallel.amap(binaries, fn [compiler] (binary string) os.Result {
+		return cmdexec.run(compiler, ['-std=c11', '-Werror', '-o', binary, binary + '.c'])
+	}, workers: 2)
+	for i, compiled in builds {
 		assert compiled.exit_code == 0, compiled.output
-		assert cmdexec.run(binary, []string{}).exit_code == 0
+		assert cmdexec.run(binaries[i], []string{}).exit_code == 0
 	}
 }
 
