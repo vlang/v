@@ -38,6 +38,14 @@ extern void __atomic_store_8(unsigned long long* ptr, unsigned long long val, in
 extern unsigned int __atomic_exchange_4(unsigned int* ptr, unsigned int val, int order);
 extern _Bool __atomic_compare_exchange_4(unsigned int* ptr, unsigned int* expected,
 	unsigned int desired, int success_order, int failure_order);
+// Older TinyCC releases (the musl bundle, for one) have no __atomic_add_fetch or
+// __atomic_sub_fetch builtin, so those calls became undefined symbols. Every
+// libtcc1.a provides the fetch-then-op helpers instead; add the operand back to
+// return the new value like the other branches do. Same declaration style as above.
+extern unsigned int __atomic_fetch_add_4(unsigned int* ptr, unsigned int val, int order);
+extern unsigned int __atomic_fetch_sub_4(unsigned int* ptr, unsigned int val, int order);
+extern unsigned long long __atomic_fetch_add_8(unsigned long long* ptr, unsigned long long val, int order);
+extern unsigned long long __atomic_fetch_sub_8(unsigned long long* ptr, unsigned long long val, int order);
 
 static inline uint32_t v_atomic_load_u32(volatile uint32_t* p) {
 	return (uint32_t)__atomic_load_4((unsigned int*)p, 5);
@@ -52,16 +60,16 @@ static inline void v_atomic_store_u64(volatile uint64_t* p, uint64_t v) {
 	__atomic_store_8((unsigned long long*)p, (unsigned long long)v, 5);
 }
 static inline uint32_t v_atomic_add_u32(volatile uint32_t* p, uint32_t v) {
-	return (uint32_t)__atomic_add_fetch((volatile unsigned int*)p, (unsigned int)v, 5);
+	return (uint32_t)__atomic_fetch_add_4((unsigned int*)p, (unsigned int)v, 5) + v;
 }
 static inline uint32_t v_atomic_sub_u32(volatile uint32_t* p, uint32_t v) {
-	return (uint32_t)__atomic_sub_fetch((volatile unsigned int*)p, (unsigned int)v, 5);
+	return (uint32_t)__atomic_fetch_sub_4((unsigned int*)p, (unsigned int)v, 5) - v;
 }
 static inline uint64_t v_atomic_add_u64(volatile uint64_t* p, uint64_t v) {
-	return (uint64_t)__atomic_add_fetch(p, v, 5);
+	return (uint64_t)__atomic_fetch_add_8((unsigned long long*)p, (unsigned long long)v, 5) + v;
 }
 static inline uint64_t v_atomic_sub_u64(volatile uint64_t* p, uint64_t v) {
-	return (uint64_t)__atomic_sub_fetch(p, v, 5);
+	return (uint64_t)__atomic_fetch_sub_8((unsigned long long*)p, (unsigned long long)v, 5) - v;
 }
 static inline _Bool v_atomic_cas_u32(volatile uint32_t* p, uint32_t* expected, uint32_t desired) {
 	return __atomic_compare_exchange_4((unsigned int*)p, (unsigned int*)expected,
