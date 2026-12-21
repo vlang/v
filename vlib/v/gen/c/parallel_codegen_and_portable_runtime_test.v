@@ -179,9 +179,6 @@ fn test_os_mmap_runs_headerless_and_preserves_explicit_sdk_ownership() {
 	root := os.join_path(os.vtmp_dir(), 'mmap_headerless_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.c.v')
-	c_file := os.join_path(root, 'main.c')
-	executable := os.join_path(root, 'main')
 	data_file := os.join_path(root, 'mapped')
 	program := 'import os
 fn main() {
@@ -201,18 +198,22 @@ fn main() {
 	println("mapped and synced")
 }
 '
-	for with_header in [false, true] {
-		os.write_file(source, if with_header {
-			'#include <sys/mman.h>\n' + program
-		} else {
-			program
-		})!
+	headerless := os.join_path(root, 'headerless')
+	sdk := os.join_path(root, 'sdk')
+	os.write_file(headerless + '.c.v', program)!
+	os.write_file(sdk + '.c.v', '#include <sys/mman.h>\n' + program)!
+	programs := [headerless, sdk]
+	builds := parallel.amap(programs, fn (executable string) os.Result {
+		return cmdexec.run(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-cc', 'clang', '-cflags',
+			'-Werror=implicit-function-declaration', '-o', executable, executable + '.c.v'])
+	}, workers: 2)
+	for i, executable in programs {
 		// Inspect the same C translation used to build each executable.
-		compiled := cmdexec.run(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-cc', 'clang', '-cflags',
-			'-Werror=implicit-function-declaration', '-o', executable, source])
+		compiled := builds[i]
+		c_file := executable + '.c'
 		assert compiled.exit_code == 0, compiled.output
-		code := os.read_file('${executable}.c')!
-		if with_header {
+		code := os.read_file(c_file)!
+		if executable == sdk {
 			assert code.contains('#include <sys/mman.h>')
 			assert !code.contains('i32 msync('), 'SDK owns the msync prototype'
 		} else {
@@ -1423,27 +1424,33 @@ fn test_parallel_codegen_preserves_c_function_names_shadowed_by_locals() ! {
 		args << ['-cc', @CCOMPILER, '-gc', 'none']
 	}
 	args << '-o'
+	// Run one job-count group at a time, with independent outputs for each preparation mode.
 	mut checked_sources := map[string]bool{}
 	for jobs in ['1', '2', '4'] {
-		for no_fused_prep in ['', '1'] {
+		mut builds := []thread os.Result{}
+		mut environments := []map[string]string{}
+		targets := [if checked_sources.len == 0 { program } else { c_file }, program + '_unfused.c']
+		for i, no_fused_prep in ['', '1'] {
 			environment := {
 				'VJOBS':               jobs
 				'V3_NO_PAR_CGEN_PREP': no_fused_prep
 			}
-			label := 'VJOBS=${jobs}, no fused prep=${no_fused_prep}'
-			if checked_sources.len > 0 {
-				generated := cmdexec.run_in_merged_with_env(@VEXE, [...args, c_file, source],
-					test_dir, environment)
-				assert generated.exit_code == 0, '${label}: ${generated.output}'
-				code := os.read_file(c_file)!
+			environments << environment
+			builds << spawn cmdexec.run_in_merged_with_env(@VEXE, [...args, targets[i], source], test_dir, environment)
+		}
+		for i, result in builds.wait() {
+			environment := environments[i]
+			label := 'VJOBS=${jobs}, no fused prep=${environment['V3_NO_PAR_CGEN_PREP']}'
+			assert result.exit_code == 0, '${label}: ${result.output}'
+			if targets[i] != program {
+				code := os.read_file(targets[i])!
 				// Every setting exercises code generation. Identical C shares a runtime check.
 				if code in checked_sources {
 					continue
 				}
+				build := cmdexec.run_in_merged_with_env(@VEXE, [...args, program, source], test_dir, environment)
+				assert build.exit_code == 0, '${label}: ${build.output}'
 			}
-			build := cmdexec.run_in_merged_with_env(@VEXE, [...args, program, source], test_dir,
-				environment)
-			assert build.exit_code == 0, '${label}: ${build.output}'
 			run := cmdexec.run(exe, [])
 			assert run.exit_code == 0, '${label}: ${run.output}'
 			assert run.output.trim_space() == '42', '${label}: ${run.output}'
