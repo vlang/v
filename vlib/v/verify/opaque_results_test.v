@@ -177,3 +177,34 @@ fn test_methods_of_local_byte_arrays() ! {
 ')!
 	assert opaque_skip_reason(program, 'text') == ''
 }
+
+// The payload of an unknown fallible call keeps its declared type, so its
+// methods resolve, and `return c.read()` forwards their failure.
+fn test_fallible_results_keep_their_type() ! {
+	program := generate_sources([
+		SourceFile{
+			file:            'main/conn_signatures.v'
+			module_name:     'main'
+			signatures_only: true
+			source:          'module main
+pub fn acquire() !&Conn { return error("") }
+'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			source:      'struct Conn {
+	n int
+}
+fn (c &Conn) read() !int {
+	return c.n
+}
+fn run() !int {
+	c := acquire()!
+	return c.read()
+}
+'
+		},
+	], 64)!
+	assert opaque_skip_reason(program, 'run') == ''
+}

@@ -59,6 +59,25 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		g.check_return(node, Value{ ...payload, present: outcome.present }, state)!
 		return
 	}
+	if g.return_mode != '' && expr.kind == .call && expr.children_count > 0
+		&& int(g.a.child(expr, 0)) !in g.method_targets
+		&& int(g.a.child(expr, 0)) in g.abstract_methods && !g.in_contract
+		&& g.constant_stack.len == 0 && !expr.is_mut {
+		// `return c.exec(q)` of a method that only the receiver's value
+		// resolves forwards a failure like a known fallible call.
+		mut outputs := []Value{}
+		called := g.call_with_results(expr, mut state, false, false, mut outputs)!
+		present := if called.present != '' { called.present } else { 'true' }
+		payload := if called.present != '' && g.return_type in [.void, .opaque] {
+			Value{
+				typ: g.return_type
+			}
+		} else {
+			g.convert_value(node, Value{ ...called, present: '' }, g.return_type, '')!
+		}
+		g.check_return(node, Value{ ...payload, present: present }, state)!
+		return
+	}
 	value := if g.return_type == .opaque {
 		g.forwarded_opaque(id, state) or { g.expression(id, mut state)! }
 	} else {

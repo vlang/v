@@ -749,8 +749,11 @@ fn (mut g Generator) builtin_abstract_value(node &flat.Node, name string, typ st
 	if typ.starts_with('?') || typ.starts_with('!') {
 		present := g.fresh_scalar('result of ${name} succeeded', .boolean)
 		return Value{
-			typ:     .opaque
-			present: present.term
+			typ:       .opaque
+			type_name: g.type_name_in(g.signatures[name].module_name, core)
+			pointer:   is_pointer_type(core)
+			pointee:   scalar_pointee(core)
+			present:   present.term
 		}
 	}
 	return Value{
@@ -794,10 +797,17 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 	if typ in ['', 'void'] { return Value{ typ: .void } }
 	if typ.starts_with('?') || typ.starts_with('!') {
 		mut payload := g.abstract_value_in(node, context, name, typ[1..], mut state)!
-		if payload.typ !in [.void, .boolean, .text, .array] && !payload.typ.is_integer()
+		if payload.typ !in [.void, .boolean, .text, .array, .opaque] && !payload.typ.is_integer()
 			&& !payload.typ.is_float() {
-			// Handlers join payloads with a conditional; keep other payloads opaque.
-			payload = Value{ typ: .opaque }
+			// Handlers join payloads with a conditional; keep other payloads
+			// opaque, of their declared type, so their methods resolve.
+			inner := typ[1..]
+			payload = Value{
+				typ:       .opaque
+				type_name: g.type_name_in(g.signatures[name].module_name, inner)
+				pointer:   is_pointer_type(inner)
+				pointee:   scalar_pointee(inner)
+			}
 		}
 		present := g.fresh_scalar('${label} succeeded', .boolean)
 		return Value{ ...payload, present: present.term }

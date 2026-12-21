@@ -731,8 +731,11 @@ A struct value passed to a `&T` parameter or receiver, as in `c.add()` for
 `fn (c &Counter) add()`, passes its address like `&c`; such a call to a checked function is an
 abstract call too.
 
-The result of an abstract call is a fresh value of its declared type. A scalar alias such as
-`time.Duration` keeps its name, so `sw.elapsed().microseconds()` calls the alias's method.
+The result of an abstract call is a fresh value of its declared type, also the payload of an
+option or result, so `c := acquire()!` keeps `c`'s type for its methods. `return c.exec(q)`
+in a fallible function forwards the failure of a method that only the receiver's type resolves.
+A scalar alias such as `time.Duration` keeps its name, so `sw.elapsed().microseconds()` calls
+the alias's method.
 A `rune` is a `u32` in the model, and its methods, such as `c.to_upper()`, are abstract calls.
 A method of `[]u8` or `[]rune`, such as `buf.bytestr()`, is found for a local array by its
 element type.
