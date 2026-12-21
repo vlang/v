@@ -384,30 +384,30 @@ pub fn (a string) clone() string {
 	return b
 }
 
-// replace_once replaces the first occurrence of `rep` with the string passed in `with`.
-// An empty `rep` inserts `with` at the start of `s`.
-pub fn (s string) replace_once(rep string, with string) string {
+// replace_once replaces the first occurrence of `rep` with the string passed in `sub`.
+// An empty `rep` inserts `sub` at the start of `s`.
+pub fn (s string) replace_once(rep string, sub string) string {
 	if rep.len == 0 {
-		return with + s
+		return sub + s
 	}
 	idx := s.index_(rep)
 	if idx == -1 {
 		return s.clone()
 	}
-	// return s.substr(0, idx) + with + s.substr(idx + rep.len, s.len)
+	// return s.substr(0, idx) + sub + s.substr(idx + rep.len, s.len)
 	//
 	// Avoid an extra allocation here by using substr_unsafe
 	// string_plus copies from both strings via vmemcpy, so it's safe.
 	//
-	// return s.substr_unsafe(0, idx) + with + s.substr_unsafe(idx + rep.len, s.len)
-	return s.substr_unsafe(0, idx).plus_two(with, s.substr_unsafe(idx + rep.len, s.len))
+	// return s.substr_unsafe(0, idx) + sub + s.substr_unsafe(idx + rep.len, s.len)
+	return s.substr_unsafe(0, idx).plus_two(sub, s.substr_unsafe(idx + rep.len, s.len))
 }
 
 const replace_stack_buffer_size = 10
 
-// replace replaces all occurrences of `rep` with the string passed in `with`.
+// replace replaces all occurrences of `rep` with the string passed in `sub`.
 @[direct_array_access; manualfree]
-pub fn (s string) replace(rep string, with string) string {
+pub fn (s string) replace(rep string, sub string) string {
 	if s.len == 0 || rep.len == 0 || rep.len > s.len {
 		return s.clone()
 	}
@@ -443,7 +443,7 @@ pub fn (s string) replace(rep string, with string) string {
 		return s.clone()
 	}
 	// Now we know the number of replacements we need to do and we can calc the len of the new string
-	new_len := s.len + pidxs_len * (with.len - rep.len)
+	new_len := s.len + pidxs_len * (sub.len - rep.len)
 	mut b := unsafe { malloc_string_buffer(new_len + 1) } // add space for the null byte at the end
 	// Fill the new string
 	mut b_i := 0
@@ -456,8 +456,8 @@ pub fn (s string) replace(rep string, with string) string {
 		b_i += before_len
 		s_idx = rep_pos + rep.len // move string index past replacement
 		// copy replacement piece
-		unsafe { vmemcpy(&b[b_i], &with.str[0], with.len) }
-		b_i += with.len
+		unsafe { vmemcpy(&b[b_i], &sub.str[0], sub.len) }
+		b_i += sub.len
 	}
 	if s_idx < s.len {
 		// if any original after last replacement, copy it
@@ -638,7 +638,7 @@ fn (s string) replace_each_general(vals []string) string {
 	}
 	for rep_i := 0; rep_i < vals.len; rep_i += 2 {
 		rep := vals[rep_i]
-		with := vals[rep_i + 1]
+		sub := vals[rep_i + 1]
 		if rep.len == 0 {
 			continue
 		}
@@ -665,10 +665,10 @@ fn (s string) replace_each_general(vals []string) string {
 				for i in idx .. idx + rep.len {
 					consumed[i] = true
 				}
-				if with.len > rep.len && new_len > max_int - 1 - (with.len - rep.len) {
+				if sub.len > rep.len && new_len > max_int - 1 - (sub.len - rep.len) {
 					panic('string.replace_each(): result is too large')
 				}
-				new_len += with.len - rep.len
+				new_len += sub.len - rep.len
 				idxs << RepIndex{
 					idx:     idx
 					val_idx: rep_i
@@ -695,12 +695,12 @@ fn (s string) replace_each_general(vals []string) string {
 		}
 		unsafe { vmemcpy(buf + buf_i, s.str + s_idx, before_len) }
 		buf_i += before_len
-		with := vals[match_idx.val_idx + 1]
-		if with.len > new_len - buf_i {
+		sub := vals[match_idx.val_idx + 1]
+		if sub.len > new_len - buf_i {
 			panic('string.replace_each(): invalid result length')
 		}
-		unsafe { vmemcpy(buf + buf_i, with.str, with.len) }
-		buf_i += with.len
+		unsafe { vmemcpy(buf + buf_i, sub.str, sub.len) }
+		buf_i += sub.len
 		s_idx = match_idx.idx + vals[match_idx.val_idx].len
 	}
 	tail_len := s.len - s_idx
@@ -773,10 +773,10 @@ pub fn (s string) format(args ...string) string {
 	return out.str()
 }
 
-// replace_char replaces all occurrences of the character `rep`, with `repeat` x the character passed in `with`.
+// replace_char replaces all occurrences of the character `rep`, with `repeat` x the character passed in `ch`.
 // Example: assert '\tHello!'.replace_char(`\t`,` `,8) == '        Hello!'
 @[direct_array_access]
-pub fn (s string) replace_char(rep u8, with u8, repeat int) string {
+pub fn (s string) replace_char(rep u8, ch u8, repeat int) string {
 	$if !no_bounds_checking {
 		if repeat <= 0 {
 			panic('string.replace_char(): tab length too short')
@@ -814,7 +814,7 @@ pub fn (s string) replace_char(rep u8, with u8, repeat int) string {
 		s_idx = rep_pos + 1 // move string index past replacement
 		for _ in 0 .. repeat { // copy replacement piece
 			unsafe {
-				b[b_i] = with
+				b[b_i] = ch
 			}
 			b_i++
 		}

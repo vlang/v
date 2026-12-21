@@ -9696,6 +9696,9 @@ fn (mut p Parser) stmt() flat.NodeId {
 		.key_for {
 			return p.for_stmt()
 		}
+		.key_with {
+			return p.with_stmt()
+		}
 		.key_fn {
 			next := p.peek()
 			if next == .decl_assign {
