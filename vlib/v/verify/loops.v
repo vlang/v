@@ -211,6 +211,13 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	// cover every order.
 	if owner.kind == .index && owner.value == 'range' && owner.children_count in [2, 3]
 		&& owner.op == .none {
+		// V slices the array after evaluating the bounds, so a bound that can
+		// write memory, such as `a[f(mut a)..]`, could change its length.
+		for bound in g.a.children_of(owner)[1..] {
+			if g.may_write(bound) {
+				return g.failure(owner, 'a slice bound of a loop must not write memory')
+			}
+		}
 		source := g.expression(g.a.child(owner, 0), mut state)!
 		if source.typ != .array || source.element_type == .opaque {
 			return g.failure(owner, 'array iteration requires an immutable array binding')

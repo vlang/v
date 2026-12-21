@@ -2003,3 +2003,26 @@ fn test_loops_over_unmodeled_maps() ! {
 	}
 	assert statuses(program, 'check', config)!.any(it != .proved)
 }
+
+const slice_bound_effect_source = 'fn grow(mut a []int) int {
+	a << 9
+	return 0
+}
+fn check(mut a []int) {
+	if a.len != 2 {
+		return
+	}
+	mut n := 0
+	for _ in a[(grow(mut a) & 0)..] {
+		n++
+	}
+	assert n == 2
+}
+'
+
+// A slice bound that writes the array, as `a[f(mut a)..]`, is evaluated
+// before V slices the array, so the loop is rejected.
+fn test_slice_loop_bounds_that_write_are_rejected() ! {
+	program := generate_partial('slice_bound.v', slice_bound_effect_source, 64)!
+	assert program.skipped.any(it.function_name == 'check')
+}
