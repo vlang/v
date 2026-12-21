@@ -643,10 +643,12 @@ skipped, since V smart-casts it), `p[i]` of a pointer to a builtin scalar such a
 of a `&u8` parameter, `key in m` for a map or array, and an integer, Boolean or float field of
 its struct type, as in `list.count` for a generic `List[T]`. An opaque dynamic array, such as a
 field `buf []u8`, reads as an array, so `b.buf[i]` is checked against `b.buf.len`; elements of
-other types are opaque and keep their type, as in `t.nodes[i].left`. `m[key]` and `m[key] or {
-... }` of an opaque map give a fresh value, a literal of an opaque struct such as `Box[int]{ v:
-x }` is opaque unless a default can run code, and `for x in s.items` loops over an opaque array
-while the body writes nothing. Reads of one path without an index agree until the next call or
+other types are opaque and keep their type, as in `t.nodes[i].left`. An element of a nested
+array such as `[][]u8` is an opaque array whose `len` is unknown on every read. `m[key]` and
+`m[key] or { ... }` of an opaque map give a fresh value, a literal of an opaque struct such as
+`Box[int]{ v: x }` is opaque unless a default can run code, and `for x in s.items` loops over an
+opaque array. When the body can write memory, every iteration reads a new length and element,
+as V reads the field again. Reads of one path without an index agree until the next call or
 write that can change memory, such as an element or field assignment, an append or an
 interpolation of a struct, whose `str` method can run any code; each loop iteration starts
 over. Operator overloads, `in` on opaque arrays or maps of struct elements, reads of missing
@@ -728,6 +730,16 @@ or range-typed parameters that names, omits or adds variadic arguments is an abs
 A struct value passed to a `&T` parameter or receiver, as in `c.add()` for
 `fn (c &Counter) add()`, passes its address like `&c`; such a call to a checked function is an
 abstract call too.
+
+The result of an abstract call is a fresh value of its declared type, also the payload of an
+option or result, so `c := acquire()!` keeps `c`'s type for its methods. `return c.exec(q)`
+in a fallible function forwards the failure of a method that only the receiver's type resolves.
+A scalar alias such as `time.Duration` keeps its name, so `sw.elapsed().microseconds()` calls
+the alias's method. A method of a range-typed alias, as `type Small = int in 0..10`, is not
+called on such a value: V checks the receiver's range when the method is entered.
+A `rune` is a `u32` in the model, and its methods, such as `c.to_upper()`, are abstract calls.
+A method of `[]u8` or `[]rune`, such as `buf.bytestr()`, is found for a local array by its
+element type.
 
 An abstract call does not see the callee, so it assumes the callee writes all memory it can
 reach, whatever V's mutability says: V lets a callee store an immutable array in a `mut`
