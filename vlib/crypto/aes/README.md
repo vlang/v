@@ -8,6 +8,7 @@ on the AES block through `crypto.cipher`.
 - `aes.new_cipher(key) !cipher.Block` returns the raw AES block cipher.
 - `aes.new_aes_gcm(key) !&AesGcm` returns a GCM AEAD with `nonce_size()`,
   `overhead()`, `encrypt(plaintext, nonce, ad)` and `decrypt(ciphertext, nonce, ad)`.
+  `gcm.free()` releases the cipher state; the caller still owns the `&AesGcm` itself.
 - `aes.block_size` is the AES block size in bytes (16).
 
 The nonce must be unique for every message encrypted with the same key, and

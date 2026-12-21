@@ -146,6 +146,13 @@ fn restore_env(name string, value ?string) {
 // test_paths_overlap covers equal, nested and merely similar paths.
 fn test_paths_overlap() {
 	assert paths_overlap('src', 'src')
+	assert !paths_overlap('src', 'srcs')
+	assert !paths_overlap('f1.txt', 'f2.txt')
+	assert paths_overlap('', 'app')
+	assert paths_overlap('..', 'app')
+	$if windows {
+		assert paths_overlap('src', r'src\gen.v')
+	}
 	assert paths_overlap('src', './src/')
 	assert paths_overlap('src', 'src/gen.v')
 	assert paths_overlap('src/gen.v', 'src')
@@ -609,6 +616,23 @@ fn test_mtime_flow_reruns_when_tool_key_changes() {
 
 const path_builder_name = $if windows { 'builder.exe' } $else { 'builder' }
 
+// Use a copy of this suite as the first builder, then compile its replacement
+// at the same path. Both builders use the default executable identity.
+fn testsuite_begin() {
+	if os.file_name(os.executable()) == path_builder_name && os.args[1..] == ['build'] {
+		mut ctx := Context{}
+		ctx.add_flow(
+			id:    'build'
+			gives: ['out']
+			flow:  fn (_ Flow) ! {
+				os.write_file('out', 'A')!
+			}
+		)
+		ctx.flow()
+		exit(0)
+	}
+}
+
 fn path_builder_source(value string) string {
 	return "module main
 
@@ -641,11 +665,10 @@ fn test_tool_found_through_path_is_recompiled() {
 	// tree under test. Search this tree's vlib/x first, so the build program
 	// links the same imp module as the test itself.
 	module_path := os.join_path(@VEXEROOT, 'vlib', 'x') + '|@vlib|@vmodules'
-	first := 'A'.repeat(1)
-	second := 'B'.repeat(200)
-	os.write_file(src, path_builder_source(first))!
-	mut res := os.exec([@VEXE, '-path', module_path, '-o', exe, src])
-	assert res.exit_code == 0, res.output
+	os.cp(os.executable(), exe)!
+	$if !windows {
+		os.chmod(exe, 0o755)!
+	}
 	os.chdir(os.join_path(root, 'proj'))!
 	old_path := os.getenv('PATH')
 	os.setenv('PATH', os.join_path(root, 'bin') + os.path_delimiter + old_path, true)
@@ -658,9 +681,11 @@ fn test_tool_found_through_path_is_recompiled() {
 		return result.output.trim_space()
 	}
 	assert run() == '>> build'
-	assert contents('out') == first
+	assert contents('out') == 'A'
+	assert run() == '>> build (skip)'
+	second := 'B'.repeat(200)
 	os.write_file(src, path_builder_source(second))!
-	res = os.exec([@VEXE, '-path', module_path, '-o', exe, src])
+	res := os.exec([@VEXE, '-path', module_path, '-o', exe, src])
 	assert res.exit_code == 0, res.output
 	assert run() == '>> build'
 	assert contents('out') == second
@@ -3604,6 +3629,28 @@ fn test_dependencies_follow_directories() {
 	c.add_flow(id: 'page', takes: ['site/index.html'], check: .none, flow: run)
 	c.execute(['zip', 'page'])!
 	assert trace.ran == ['gen', 'zip', 'site', 'page']
+}
+
+fn test_hash_mixed_inputs_exclude_nested_outputs() {
+	sandbox('hash_mixed')
+	os.mkdir_all('src/sub')!
+	os.write_file('config', '1')!
+	os.write_file('src/sub/in', '1')!
+	f := Flow{
+		id:    'build'
+		takes: ['config', 'src']
+		gives: ['src/sub/out']
+		flow:  noop
+	}
+	c := fixture_context()
+	initial := c.digest(f)
+	os.write_file('src/sub/out', 'result')!
+	assert c.digest(f) == initial
+	os.write_file('src/sub/in', '2')!
+	changed := c.digest(f)
+	assert changed != initial
+	os.write_file('config', '2')!
+	assert c.digest(f) != changed
 }
 
 // test_hash_flow_over_own_state_dir checks a hash flow taking the directory

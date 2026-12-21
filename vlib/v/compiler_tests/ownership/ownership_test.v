@@ -518,6 +518,67 @@ fn main() {
 	assert result.exit_code == 0, result.output
 }
 
+fn test_ownership_closure_capture_map_read_keeps_entry() {
+	v_bin := ownership_compiler
+	name := 'closure_capture_map_read'
+	code := "
+fn from_map() {
+	values := map[string]string{'a': 'one'}
+	handler := fn [values] () string {
+		return values['a'] or { '' }
+	}
+	assert handler() == 'one'
+	assert handler() == 'one'
+}
+
+fn from_map_of_arrays() {
+	values := map[string][]string{'a': ['one']}
+	handler := fn [values] () []string {
+		return values['a'] or { [] }
+	}
+	assert handler() == ['one']
+	assert handler() == ['one']
+}
+
+struct Holder {
+	values map[string]string
+}
+
+fn from_struct_field() {
+	holder := Holder{values: {'a': 'one'}}
+	handler := fn [holder] () string {
+		return holder.values['a'] or { '' }
+	}
+	assert handler() == 'one'
+	assert handler() == 'one'
+}
+
+fn from_nested_closure() {
+	values := map[string]string{'a': 'one'}
+	handler := fn [values] () string {
+		inner := fn [values] () string {
+			return values['a'] or { '' }
+		}
+		return inner() + inner()
+	}
+	assert handler() == 'oneone'
+	assert handler() == 'oneone'
+}
+
+fn main() {
+	from_map()
+	from_map_of_arrays()
+	from_struct_field()
+	from_nested_closure()
+}
+"
+	build := run_ownership_check(v_bin, name, code)
+	assert build.exit_code == 0, build.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
 fn test_ownership_rejects_local_shadowing() {
 	v_bin := ownership_compiler
 	for i, body in [
@@ -2388,6 +2449,33 @@ fn test_ownership_array_pop_call_arguments_update_storage() {
 	check_ownership_array_pop_rejections(v_bin)
 }
 
+fn test_ownership_slice_of_temporary_clones_before_drop() {
+	v_bin := ownership_compiler
+	name := 'slice_of_temporary_clone_order'
+	compiled := run_ownership_check(v_bin, name, '
+fn source() []int {
+	return [0, 1, 2, 3]
+}
+
+fn main() {
+	values := source()[1..3]
+	assert values == [1, 2]
+}
+')
+	assert compiled.exit_code == 0, compiled.output
+	binary := os.join_path(ownership_work_dir, name, 'out')
+	generated := os.read_file(binary + '.c') or { panic(err) }
+	source_at := generated.index('__owned_slice_source') or { -1 }
+	assert source_at >= 0, generated
+	clone_at := generated.index_after('array__clone(', source_at) or { -1 }
+	free_at := generated.index_after('array__free(', source_at) or { -1 }
+	assert clone_at >= 0, 'missing slice clone in:\n${generated}'
+	assert free_at >= 0, 'missing base drop in:\n${generated}'
+	assert clone_at < free_at, 'the slice must be cloned before its temporary base is freed'
+	run := os.exec([binary + $if windows { '.exe' } $else { '' }])
+	assert run.exit_code == 0, run.output
+}
+
 fn test_ownership_array_map_fn_value_runtime() {
 	v_bin := ownership_compiler
 	name := 'array_map_fn_value'
@@ -2486,6 +2574,35 @@ fn main() {
 ')
 	assert ok.exit_code == 0, ok.output
 	assert !ok.output.contains('unsafe'), ok.output
+}
+
+fn test_ownership_mut_param_deref_aliases_caller_storage() {
+	v_bin := ownership_compiler
+	code := '
+fn fill(mut dst []u8) {
+	unsafe {
+		mut local := *dst
+		local[0] = 42
+	}
+}
+
+fn main() {
+	mut a := []u8{len: 1}
+	fill(mut a)
+	println(a)
+}
+'
+	for name, result in {
+		'mut_param_deref_aliases_ownership': run_ownership_check(v_bin, 'mut_param_deref_aliases_ownership',
+			code)
+		'mut_param_deref_aliases_autofree':  run_autofree_check(v_bin, 'mut_param_deref_aliases_autofree',
+			code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '[42]', run.output
+	}
 }
 
 fn test_ownership_callee_params_are_order_independent() {
@@ -5029,6 +5146,146 @@ fn main() {
 	}
 }
 
+fn test_unrelated_zero_argument_result_keeps_local_storage() {
+	v_bin := ownership_compiler
+	name := 'unrelated_zero_argument_result_storage'
+	compiled := run_ownership_check(v_bin, name, '
+fn C.memset(voidptr, int, u64) voidptr
+
+struct Owner {
+mut:
+	value i32
+}
+
+fn (mut o Owner) destroy() {
+	C.memset(&o.value, 0, u64(sizeof(i32)))
+}
+
+fn read() !u8 {
+	return 7
+}
+
+fn main() {
+	mut o := Owner{value: 1}
+	o.destroy()
+	assert o.value == 0
+	assert read()! == 7
+}
+')
+	assert compiled.exit_code == 0, compiled.output
+	binary := os.join_path(ownership_work_dir, name, 'out')
+	generated := os.read_file(binary + '.c') or { panic(err) }
+	// The zero-argument narrow Result carries no provenance from `o`, so the
+	// escaping scan must not move `o` to the heap for `destroy`.
+	assert generated.contains('main__Owner o = '), 'local was moved to the heap'
+	assert generated.contains('Owner__destroy(&o)'), 'local storage was not borrowed'
+	assert !generated.contains('main__Owner* o = '), 'local was moved to the heap'
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_spread_append_existing_interface_values() {
+	v_bin := ownership_compiler
+	// A spread append copies interface values, but their boxed payloads stay
+	// owned by the source array. The destination has to receive them without the
+	// source releasing them again at scope exit (heap-use-after-free / double free).
+	code := '
+interface Value {}
+
+fn main() {
+	values := [Value("IT"), Value("US")]
+	mut params := []Value{}
+	params << ...values
+	assert params.len == 2
+	assert "\${params}" == "[Value(\'IT\'), Value(\'US\')]"
+}
+'
+	name := 'spread_append_existing_interface_values'
+	build := run_ownership_check_with_flags(v_bin, name, code, ['-ownership', '-gc', 'none'])
+	assert build.exit_code == 0, build.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
+fn run_append_source_program(name string, code string, flags []string) {
+	build := run_ownership_check_with_flags(ownership_compiler, name, code, flags)
+	assert build.exit_code == 0, build.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_append_keeps_source_with_tracked_elements() {
+	// Elements tracked one by one are moved individually, so the append must not
+	// also empty the source array: its length stays observable.
+	for op in ['...values', 'values'] {
+		code := '
+struct Item {
+	name string
+}
+
+fn strings() {
+	values := ["a".repeat(2), "b".repeat(2)]
+	mut params := []string{}
+	params << ${op}
+	assert params == ["aa", "bb"]
+	assert values.len == 2
+}
+
+fn items() {
+	values := [Item{"a".repeat(2)}, Item{"b".repeat(2)}]
+	mut params := []Item{}
+	params << ${op}
+	assert params.len == 2
+	assert params[1].name == "bb"
+	assert values.len == 2
+}
+
+fn main() {
+	strings()
+	items()
+}
+'
+		name := if op == 'values' {
+			'append_tracked_source_plain'
+		} else {
+			'append_tracked_source_spread'
+		}
+		run_append_source_program(name, code, ['-ownership', '-gc', 'none'])
+	}
+}
+
+fn test_autofree_append_interface_values_keeps_source_readable() {
+	// -autofree keeps V aliasing semantics: appending interface values, which
+	// have no default clone, must leave the source readable and must not
+	// release the shared boxed payloads twice.
+	for op in ['...values', 'values'] {
+		code := '
+interface Value {}
+
+fn f() {
+	values := [Value("IT"), Value("US")]
+	mut params := []Value{}
+	params << ${op}
+	assert values.len == 2
+	assert "\${values}" == "[Value(\'IT\'), Value(\'US\')]"
+	assert "\${params}" == "[Value(\'IT\'), Value(\'US\')]"
+}
+
+fn main() {
+	f()
+}
+'
+		name := if op == 'values' {
+			'autofree_append_interface_plain'
+		} else {
+			'autofree_append_interface_spread'
+		}
+		run_append_source_program(name, code, ['-autofree', '-gc', 'none'])
+	}
+}
+
 fn test_ownership_accepts_params_struct_aggregate_fields() {
 	check_ownership_module_acceptances('params_struct_aggregate_acceptances', [
 		OwnershipModuleCase{'owning_struct_field', '
@@ -7084,4 +7341,218 @@ fn main() {
 	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == ['3', '9'], run.output
+}
+
+// Read-only standard library helpers inspect their arguments instead of taking
+// ownership of them. Every case reuses the value after the call.
+fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {
+	cases := {
+		'print_arguments':     '
+fn main() {
+	value := "one".to_owned()
+	println(value)
+	println(value)
+	print(value)
+	eprintln(value)
+	eprint(value)
+	assert value.len == 3
+}
+'
+		'os_path_inspection':  '
+import os
+
+fn main() {
+	path := "./etc/config_dev.toml".to_owned()
+	directory := os.dir(path)
+	assert path.len > 0
+	assert directory == "./etc"
+}
+'
+		'os_filesystem_paths': '
+import os
+
+fn main() {
+	path := "./ownership-borrow-file.txt".to_owned()
+	os.write_file(path, "value") or { panic(err) }
+	assert path.len > 0
+	os.rm(path) or { panic(err) }
+	assert path.len > 0
+	old := "./ownership-borrow-old.txt".to_owned()
+	target := "./ownership-borrow-new.txt".to_owned()
+	os.mv(old, target) or { panic(err) }
+	assert old.len > 0
+	assert target.len > 0
+	os.cp(target, old) or { panic(err) }
+	assert old.len > 0
+	assert target.len > 0
+}
+'
+		'toml_parsing':        '
+import toml
+
+struct Item {
+	name string
+}
+
+fn main() {
+	text := "name = \\"one\\"".to_owned()
+	doc := toml.parse_text(text) or { panic(err) }
+	assert text.len > 0
+	item := toml.decode[Item](text) or { panic(err) }
+	assert text.len > 0
+	assert item.name == "one"
+	_ = doc
+}
+'
+		'yaml_codec':          '
+import yaml
+
+struct Item {
+	name string
+}
+
+fn main() {
+	text := "name: one".to_owned()
+	item := yaml.decode[Item](text) or { panic(err) }
+	assert text.len > 0
+	assert item.name == "one"
+	encoded := yaml.encode(item)
+	assert item.name == "one"
+	assert encoded.len > 0
+}
+'
+		'xml_parsing':         '
+import encoding.xml
+
+fn main() {
+	text := "<root><item>one</item></root>".to_owned()
+	doc := xml.XMLDocument.from_string(text) or { panic(err) }
+	assert text.len > 0
+	escaped := xml.escape_text(text)
+	assert text.len > 0
+	unescaped := xml.unescape_text(escaped) or { panic(err) }
+	assert text.len > 0
+	_ = doc
+	_ = unescaped
+}
+'
+		'regex_matching':      '
+import regex
+
+fn main() {
+	pattern := "^one$".to_owned()
+	text := "one".to_owned()
+	matcher := regex.regex_opt(pattern) or { panic(err) }
+	found := matcher.matches_string(text)
+	assert pattern.len == 5
+	assert text.len == 3
+	assert found
+}
+'
+		'urllib_parsing':      '
+import net.urllib
+
+fn main() {
+	raw := "https://example.com/path".to_owned()
+	url := urllib.parse(raw) or { panic(err) }
+	assert raw.len > 0
+	assert url.str().len > 0
+}
+'
+		'http_requests':       '
+import net.http
+
+fn main() {
+	url := "https://example.com".to_owned()
+	_ := http.get(url) or { http.Response{} }
+	assert url.len > 0
+}
+'
+		'term_formatting':     '
+import term
+
+fn main() {
+	text := "one".to_owned()
+	styled := term.bold(text)
+	assert text.len == 3
+	formatted := term.format(text, "\\x1b[1m", "\\x1b[0m")
+	assert text.len == 3
+	assert styled.len >= text.len
+	assert formatted.len >= text.len
+}
+'
+		'compress_sources':    '
+import compress.gzip
+import compress.snappy
+
+fn main() {
+	data := [u8(1), 2, 3]
+	compressed := gzip.compress(data) or { panic(err) }
+	assert data.len == 3
+	_ := gzip.decompress(compressed) or { panic(err) }
+	assert data.len == 3
+	snappy_data := [u8(4), 5, 6]
+	snappy_compressed := snappy.compress(snappy_data)
+	assert snappy_data.len == 3
+	_ := snappy.decompress(snappy_compressed) or { panic(err) }
+	assert snappy_data.len == 3
+}
+'
+		'array_queries':       '
+import arrays
+
+fn main() {
+	values := ["one", "one", "two"]
+	unique := arrays.uniq(values)
+	assert values.len == 3
+	assert unique == ["one", "two"]
+	left := [1, 3]
+	right := [2, 4]
+	merged := arrays.merge(left, right)
+	assert left.len == 2
+	assert right.len == 2
+	assert merged == [1, 2, 3, 4]
+	flattened := arrays.flatten([[1], [2]])
+	assert flattened == [1, 2]
+}
+'
+		'array_search':        '
+import arrays
+
+fn main() {
+	needle := "two".to_owned()
+	haystack := ["one", "two", "three"]
+	found := arrays.binary_search(haystack, needle) or { -1 }
+	assert needle.len == 3
+	assert haystack.len == 3
+	assert found == 1
+}
+'
+		'string_helpers':      '
+import strings
+
+fn main() {
+	text := "ab".to_owned()
+	repeated := strings.repeat_string(text, 3)
+	assert text.len == 2
+	assert repeated == "ababab"
+	separator := "b".to_owned()
+	left, right, found := strings.cut("ab", separator)
+	assert separator.len == 1
+	assert left == "a"
+	assert right == ""
+	assert found
+	indented := strings.indent(text, "> ", false)
+	assert text.len == 2
+	assert indented == "> ab"
+	distance := strings.levenshtein_distance(text, "abc")
+	assert text.len == 2
+	assert distance == 1
+}
+'
+	}
+	for name, code in cases {
+		result := run_ownership_check(ownership_compiler, 'stdlib_read_only_borrow_${name}', code)
+		assert result.exit_code == 0, '${name}: ${result.output}'
+	}
 }

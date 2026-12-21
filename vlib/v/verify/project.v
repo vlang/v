@@ -132,6 +132,11 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		imports[input.file] = input.imports
 		dependency_files[input.file] = input.is_dependency
 	}
+	p.lower_modules(0)
+	for file, name in modules {
+		if name != '' { p.a.resolved_module_dirs[name] = os.dir(file) }
+	}
+	p.lower_imported_features()
 	check_parse_diagnostics(p)!
 	mut a := p.a
 	mut functions := []flat.NodeId{}
@@ -297,6 +302,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for file, module_name in modules {
 		g.constant_scopes[file] = constants[module_name]
 	}
+	g.module_constants = constants.clone()
 	mut failures := map[string]string{}
 	mut function_modules := map[string]string{}
 	for id in functions {
@@ -810,11 +816,13 @@ fn is_neutral_module_attribute(attr string) bool {
 
 // is_neutral_function_attribute reports whether a function attribute leaves the
 // function's V semantics unchanged. Bounds and overflow goals stay in force for
-// `direct_array_access` and `ignore_overflow`. Conditional (`if flag ?`),
-// `noreturn`, export and calling-convention attributes remain unsupported.
+// `direct_array_access` and `ignore_overflow`. A call to a `noreturn` function
+// is still treated as one that can return, which only adds paths. Conditional
+// (`if flag ?`), export and calling-convention attributes remain unsupported.
 fn is_neutral_function_attribute(attr string) bool {
 	return attribute_name(attr) in ['inline', 'noinline', 'direct_array_access', 'ignore_overflow',
-		'manualfree', 'markused', 'unsafe', 'must_use', 'deprecated', 'deprecated_after']
+		'manualfree', 'markused', 'unsafe', 'must_use', 'deprecated', 'deprecated_after', 'no_profile',
+		'noreturn']
 }
 
 // directive_changes_v_semantics reports whether a `#` directive can change the C

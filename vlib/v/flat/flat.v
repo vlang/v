@@ -1507,6 +1507,10 @@ fn (mut a FlatAst) intern_node_texts_range_wide(start int, end int) {
 			continue
 		}
 		payload := node.payload_ptr()
+		if payload.integer_range != '' {
+			node.payload = integer_range_payload(payload.integer_range.clone())
+			continue
+		}
 		params := payload.generic_params
 		if params.len > 0 || payload.enum_backing_type != 0 || payload.debugger_value_types.ids.len > 0 || payload.call_type_args.ids.len > 0 || payload.fn_value_type != 0 || payload.generated_variant_type != 0 || payload.mut_optional_arg_view_type != 0 {
 			// Always rebuild the payload, as intern_node_texts_one does.
@@ -1592,6 +1596,10 @@ fn (mut a FlatAst) intern_node_texts_one(idx int, mut cache_ptrs [4096]voidptr, 
 		return
 	}
 	payload := node.payload_ptr()
+	if payload.integer_range != '' {
+		node.payload = integer_range_payload(payload.integer_range.clone())
+		return
+	}
 	params := payload.generic_params
 	if params.len > 0 || payload.enum_backing_type != 0 || payload.debugger_value_types.ids.len > 0 || payload.call_type_args.ids.len > 0 || payload.fn_value_type != 0 || payload.generated_variant_type != 0 || payload.mut_optional_arg_view_type != 0 {
 		// Always rebuild the payload: the params array itself may live in a
@@ -1820,6 +1828,8 @@ pub fn (n Node) clone_owned() Node {
 		typ:            n.typ
 		payload:        if n.payload == canonical_comptime_type_payload {
 			canonical_comptime_type_payload
+		} else if payload.integer_range != '' {
+			integer_range_payload(payload.integer_range.clone())
 		} else {
 			node_payload_with_types(params, payload.generic_constraints.clone(), payload.enum_backing_type, payload.debugger_value_types.clone(), payload.call_type_args.clone(), payload.fn_value_type, payload.generated_variant_type, payload.mut_optional_arg_view_type, payload.attribute_kinds)
 		}

@@ -28,10 +28,12 @@ fn test_vrace_skill_flag_selects_manual_runtime() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, skill_vrace_source.trim_left('\n')) or { panic(err) }
-	enabled := os.exec([@VEXE, '-gc', 'none', '-d', 'vrace', 'run', source])
+	enabled_job := spawn os.exec([@VEXE, '-gc', 'none', '-d', 'vrace', '-o',
+		os.join_path(root, 'enabled'), 'run', source])
+	disabled := os.exec([@VEXE, '-gc', 'none', '-o', os.join_path(root, 'disabled'), 'run', source])
+	enabled := enabled_job.wait()
 	assert enabled.exit_code == 0, enabled.output
 	assert enabled.output.trim_space() == 'manual hooks enabled', enabled.output
-	disabled := os.exec([@VEXE, '-gc', 'none', 'run', source])
 	assert disabled.exit_code == 0, disabled.output
 	assert disabled.output.trim_space() == 'manual hooks disabled', disabled.output
 }

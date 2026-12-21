@@ -1,10 +1,13 @@
 import os
 import time
+import v.cmdexec
 
 // What interrupting `v test` itself does to the tests it runs, and to its exit status. A test
 // under a limit is in a process group of its own, which the runner's signal does not reach
 // (the limit itself is in vtest_timeout_test.v).
 const vexe = @VEXE
+// A cold vtest build counts against the wait for the child PID.
+const runner_args = ['-no-prod-options', '-silent', 'test']
 const interrupt_root = os.join_path(os.vtmp_dir(), 'vtest_interrupt_${os.getpid()}')
 
 fn testsuite_end() {
@@ -26,24 +29,6 @@ fn interrupt_process_group(pid int) os.Result {
 	} $else {
 		return os.exec(['/bin/kill', '-INT', '--', '-${pid}'])
 	}
-}
-
-fn run_v_test(args []string, env map[string]string) (os.Result, time.Duration) {
-	mut cmd_args := [vexe, '-silent', 'test']
-	cmd_args << args
-	os.setenv('VCOLORS', 'never', true)
-	os.setenv('VJOBS', '1', true)
-	os.unsetenv('VTEST_TIMEOUT')
-	os.unsetenv('VTEST_RETRY_TIMEOUT')
-	for key, value in env {
-		os.setenv(key, value, true)
-	}
-	defer {
-		os.unsetenv('VTEST_TIMEOUT')
-	}
-	sw := time.new_stopwatch()
-	result := os.exec(cmd_args)
-	return result, sw.elapsed()
 }
 
 // A test that writes its own pid and the pid of a child that outlives it, and then hangs.
@@ -90,7 +75,7 @@ fn test_interrupting_the_runner_ends_the_tests_it_started() {
 	os.unsetenv('VTEST_TIMEOUT')
 	os.unsetenv('VTEST_RETRY_TIMEOUT')
 	mut runner := os.new_process(vexe)
-	runner.set_args(['-silent', 'test', file])
+	runner.set_args([...runner_args, file])
 	runner.use_pgroup = true
 	runner.set_redirect_stdio()
 	runner.run()
@@ -257,7 +242,7 @@ fn test_interrupting_the_runner_while_it_starts_a_test_ends_that_test_too() {
 	os.setenv('VTEST_SPAWN_HOLD_READY', os.join_path(dir, 'child.pid'), true)
 	os.setenv('LD_PRELOAD', shim, true)
 	mut runner := os.new_process(vexe)
-	runner.set_args(['-silent', 'test', file])
+	runner.set_args([...runner_args, file])
 	runner.use_pgroup = true
 	runner.set_redirect_stdio()
 	runner.run()
@@ -323,12 +308,29 @@ fn test_an_interrupt_as_the_last_test_ends_decides_the_exit_status() {
 	$if windows {
 		return
 	}
-	dir := os.join_path(interrupt_root, 'interrupt_at_the_end')
-	os.mkdir_all(dir)!
-	file := os.join_path(dir, 'interrupts_its_runner_test.v')
-	os.write_file(file, interrupts_its_runner_source)!
-	for attempt in 0 .. 6 {
-		result, _ := run_v_test([file], {})
-		assert result.exit_code == 128 + int(os.Signal.int), 'attempt ${attempt}: the interrupted runner exited ${result.exit_code}:\n${result.output}'
+	// Run two independent runners at a time, each with its own test binary and parent PID.
+	mut files := []string{}
+	for i in 0 .. 2 {
+		dir := os.join_path(interrupt_root, 'interrupt_at_the_end_${i}')
+		os.mkdir_all(dir)!
+		file := os.join_path(dir, 'interrupts_its_runner_test.v')
+		os.write_file(file, interrupts_its_runner_source)!
+		files << file
+	}
+	for round in 0 .. 3 {
+		mut workers := []thread os.Result{}
+		for file in files {
+			workers << spawn cmdexec.run_in_merged_with_env(vexe, [...runner_args, file], '', {
+				'VCOLORS':             'never'
+				'VJOBS':               '1'
+				'VTEST_ONLY_FN':       ''
+				'VTEST_TIMEOUT':       ''
+				'VTEST_RETRY_TIMEOUT': ''
+			})
+		}
+		for i, result in workers.wait() {
+			attempt := round * files.len + i
+			assert result.exit_code == 128 + int(os.Signal.int), 'attempt ${attempt}: the interrupted runner exited ${result.exit_code}:\n${result.output}'
+		}
 	}
 }
