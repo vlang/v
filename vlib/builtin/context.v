@@ -91,3 +91,28 @@ pub fn __v_context_set_allocator(a ContextAllocator) {
 pub fn __v_context_reset() {
 	__v_context = default_context
 }
+
+// SpawnContextArgs carries the parent context to a spawned thread. The C
+// generator packs it for every thread spawn, so a spawned function starts with
+// the context of the spawn, not a later override.
+pub struct SpawnContextArgs {
+pub:
+	entry fn (voidptr) voidptr
+	arg   voidptr
+	ctx   ImplicitContext
+}
+
+// __v_spawn_context_entry is the thread entry used by generated spawn code. It
+// installs the copied context, runs the real wrapper, and restores the previous
+// context (relevant when a coroutine shares the thread).
+@[markused]
+pub fn __v_spawn_context_entry(packed voidptr) voidptr {
+	unsafe {
+		p := &SpawnContextArgs(packed)
+		saved := __v_context
+		__v_context = p.ctx
+		result := p.entry(p.arg)
+		__v_context = saved
+		return result
+	}
+}

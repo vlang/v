@@ -126,3 +126,22 @@ fn test_defer_inside_with_observes_override() {
 	assert seen != 0
 	assert context.allocator.handle == unsafe { nil }
 }
+
+fn spawned_read() u64 {
+	return u64(context.allocator.handle)
+}
+
+// Binding rule 5: spawn copies the parent context at spawn time, so a later
+// override does not reach a thread that was already started.
+fn test_spawn_copies_context_at_spawn_time() {
+	mut a := arena.new(arena.Config{})
+	defer { a.free() }
+	outside := spawn spawned_read()
+	outside_value := outside.wait()
+	assert outside_value == 0
+	with a.allocator() {
+		inside := spawn spawned_read()
+		inside_value := inside.wait()
+		assert inside_value == u64(a.allocator().context_allocator().handle)
+	}
+}
