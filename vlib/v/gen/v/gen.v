@@ -705,7 +705,7 @@ fn (mut g Gen) collect_implied_imports(fnode &flat.Node) {
 		}
 		receiver := g.a.child_node(n, 0)
 		name := receiver.value
-		if receiver.kind == .ident && name.len > 0 && name !in ['C', 'JS'] && !imported[name]
+		if receiver.kind == .ident && name.len > 0 && name !in ['C', 'JS', 'context'] && !imported[name]
 			&& !declared[name] && !g.a.formatter_local_sels[id] {
 			// Match the module directory case-sensitively. `os.is_dir` answers the filesystem,
 			// and on a case-insensitive one (macOS, Windows) `vlib/Time` is the `time` module —

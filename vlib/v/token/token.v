@@ -75,7 +75,6 @@ pub enum Token {
 	key_unlikely
 	key_unsafe
 	key_volatile
-	key_with
 	lcbr                        // {
 	le                          // <=
 	left_shift                  // <<
@@ -117,6 +116,9 @@ pub enum Token {
 	power        // **
 	power_assign // **=
 	lifetime     // 'name
+	// Keep new tokens at the end: the parser compares raw `int(token)` ids for a
+	// few hot tokens, so inserting before them silently changes parsing.
+	key_with
 }
 
 // BindingPower lists binding power values used by token.

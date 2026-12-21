@@ -20,7 +20,7 @@ struct Guard {
 	t    &Trace
 }
 
-fn (p Provider) enter() Guard {
+fn (p Provider) enter_context() Guard {
 	p.t.add('enter ${p.name}')
 	return Guard{
 		name: p.name
@@ -28,7 +28,7 @@ fn (p Provider) enter() Guard {
 	}
 }
 
-fn (g Guard) leave() {
+fn (g &Guard) leave_context() {
 	g.t.add('leave ${g.name}')
 }
 
@@ -73,8 +73,26 @@ fn test_with_scopes_arena_allocator() {
 	defer { a.free() }
 	alloc := a.allocator()
 	assert !alloc.is_current()
+	assert context.allocator.handle == unsafe { nil }
 	with alloc {
 		assert alloc.is_current()
+		assert context.allocator.handle == alloc.context_allocator().handle
 	}
 	assert !alloc.is_current()
+	assert context.allocator.handle == unsafe { nil }
+}
+
+fn helper_reads_context() u64 {
+	return u64(context.allocator.handle)
+}
+
+fn test_context_is_forwarded_to_helpers() {
+	assert helper_reads_context() == 0
+	mut a := arena.new(arena.Config{})
+	defer { a.free() }
+	alloc := a.allocator()
+	with alloc {
+		assert helper_reads_context() == u64(alloc.context_allocator().handle)
+	}
+	assert helper_reads_context() == 0
 }
