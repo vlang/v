@@ -32,3 +32,26 @@ fn test_longer_mutual_const_reference_chain_is_reported() {
 	errors := const_cycle_errors('const a = b\nconst b = c\nconst c = a\n\nfn main() {\n\tprintln(a)\n}\n')
 	assert errors.len == 3, errors.str()
 }
+
+fn test_fn_literal_param_in_other_const_is_not_a_cycle() {
+	for source in [
+		'const b = [1, 2].map(fn (a int) int {\n\treturn a * 2\n})\nconst a = b.len\n\nfn main() {\n\tprintln(a)\n}\n',
+		'const b = fn (a int) int {\n\treturn a\n}\nconst a = b(1)\n\nfn main() {\n\tprintln(a)\n}\n',
+	] {
+		errors := const_cycle_errors(source)
+		assert errors.len == 0, errors.str()
+	}
+}
+
+// Every constant uses the previous one twice. A walk that revisits shared
+// constants once per path takes 2^22 steps here; one shared visited set keeps it
+// linear. (Longer chains hit an unrelated exponential cost elsewhere.)
+fn test_shared_const_reuse_is_not_a_cycle() {
+	mut source := 'const c0 = 1\n'
+	for i in 1 .. 23 {
+		source += 'const c${i} = c${i - 1} + c${i - 1}\n'
+	}
+	source += '\nfn main() {\n\tprintln(c22)\n}\n'
+	errors := const_cycle_errors(source)
+	assert errors.len == 0, errors.str()
+}
