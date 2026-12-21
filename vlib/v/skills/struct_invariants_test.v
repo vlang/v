@@ -1,21 +1,7 @@
 module main
 
+import arrays.parallel
 import os
-
-// Finish writing all inputs before starting workers, and join them before reusing the paths.
-fn run_span_cases(dir string, args []string, sources []string) ![]os.Result {
-	mut paths := []string{}
-	for i, source in sources {
-		path := os.join_path(dir, 'span_${i}.v')
-		os.write_file(path, source)!
-		paths << path
-	}
-	mut workers := []thread os.Result{}
-	for path in paths {
-		workers << spawn os.exec([@VEXE, ...args, path])
-	}
-	return workers.wait()
-}
 
 fn test_span_invariant() ! {
 	dir := os.join_path(os.vtmp_dir(), 'span_${os.getpid()}')
@@ -34,29 +20,48 @@ fn main(){
  println(s.lo)
 }
 '
-	runs := run_span_cases(dir, ['run'], [
+	mut programs := [
 		source,
 		source.replace('set(2)', 'set(4)'),
 		source.replace('lo:1', 'lo:int(4)'),
-	])!
+	]
+	for body in ['s.lo = 4\ns.set(2)', 'break_order(mut s)'] {
+		programs << source.replace('s.set(2)', body) + '\nfn break_order(mut s Span) { s.lo = 4 }\n'
+	}
+	// Queue proofs first so the verifier can build while the other cases run.
+	mut commands := span_proof_commands(dir)!
+	proof_count := commands.len
+	os.write_file(src, source.replace('lo:1', 'lo:4'))!
+	commands << [@VEXE, '-check', src]
+	for i, program in programs {
+		path := os.join_path(dir, 'span_${i}.v')
+		os.write_file(path, program)!
+		commands << [@VEXE, 'run', path]
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	runs := results[proof_count + 1..]
 	assert runs[0].exit_code == 0, runs[0].output
 	for failed in runs[1..] {
 		assert failed.exit_code != 0 && failed.output.contains('type invariant failed'), failed.output
 	}
-	os.write_file(src, source.replace('lo:1', 'lo:4'))!
-	bad := os.exec([@VEXE, '-check', src])
+	bad := results[proof_count]
 	assert bad.exit_code != 0 && bad.output.contains('literal violates invariant'), bad.output
-	mut mutations := []string{}
-	for body in ['s.lo = 4\ns.set(2)', 'break_order(mut s)'] {
-		mutations << source.replace('s.set(2)', body) + '\nfn break_order(mut s Span) { s.lo = 4 }\n'
+	for proof in results[..proof_count] {
+		assert proof.exit_code == 1, proof.output
+		assert proof.output.count('proved assertion') == 3, proof.output
+		assert proof.output.contains('invariant of Span: return s can fail in `broken`'), proof.output
+		assert proof.output.contains('can fail in `bad`'), proof.output
 	}
-	for failed in run_span_cases(dir, ['run'], mutations)! {
-		assert failed.exit_code != 0 && failed.output.contains('type invariant failed'), failed.output
-	}
-	solver := os.find_abs_path_of_executable('z3') or { return }
-	mut predicates := []string{}
+}
+
+fn span_proof_commands(dir string) ![][]string {
+	solver := os.find_abs_path_of_executable('z3') or { return [][]string{} }
+	mut commands := [][]string{}
 	for predicate in ['invariant', 'static_predicate', 'dynamic_predicate'] {
-		predicates << 'module sample
+		path := os.join_path(dir, '${predicate}.v')
+		os.write_file(path, 'module sample
 struct Span {
 mut:
  lo int
@@ -78,12 +83,8 @@ fn broken() Span {
  return s
 }
 fn bad(n int) Span { return Span{lo: n,hi: 1} }
-'
+')!
+		commands << [@VEXE, '-no-prod-options', 'verify', '--solver', solver, path]
 	}
-	for proof in run_span_cases(dir, ['-no-prod-options', 'verify', '--solver', solver], predicates)! {
-		assert proof.exit_code == 1, proof.output
-		assert proof.output.count('proved assertion') == 3, proof.output
-		assert proof.output.contains('invariant of Span: return s can fail in `broken`'), proof.output
-		assert proof.output.contains('can fail in `bad`'), proof.output
-	}
+	return commands
 }
