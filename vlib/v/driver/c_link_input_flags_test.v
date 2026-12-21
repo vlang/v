@@ -1,5 +1,6 @@
 module driver
 
+import arrays.parallel
 import crypto.sha256
 import os
 import time
@@ -119,8 +120,11 @@ fn test_imported_library_resolves_symbols_from_later_native_object() {
 	consumer_object := os.join_path(consumer_dir, 'consumer.o')
 	os.write_file(library_source, 'int v_archive_answer(void) { return 42; }\n')!
 	os.write_file(consumer_source, 'int v_archive_answer(void);\nint v_archive_consumer(void) { return v_archive_answer(); }\n')!
+	mut objects := []thread os.Result{}
 	for pair in [[library_source, library_object], [consumer_source, consumer_object]] {
-		compiled := cmdexec.run(compiler, ['-c', '-o', pair[1], pair[0]])
+		objects << spawn cmdexec.run(compiler, ['-c', '-o', pair[1], pair[0]])
+	}
+	for compiled in objects.wait() {
 		assert compiled.exit_code == 0, compiled.output
 	}
 	archived := cmdexec.run(archiver, ['rcs', library, library_object])
@@ -169,11 +173,12 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 	}
 	cpp_source := os.join_path(root, 'template.c')
 	c_source := os.join_path(root, 'plain.c')
-	output := os.join_path(root, 'main' + $if windows { '.exe' } $else { '' })
+	ext := $if windows { '.exe' } $else { '' }
 	entry := $if windows { 'wmain' } $else { 'main' }
 	os.write_file(cpp_source, 'template<int N> int answer() { return N; }\nextern "C" int plain_answer(void);\nint ${entry}(void) { return answer<42>() == plain_answer() ? 0 : 1; }\n')!
 	os.write_file(c_source, 'int class(void) { return 42; }\nint plain_answer(void) { return class(); }\n')!
-	mut joined_args := []string{}
+	mut outputs := []string{}
+	mut commands := [][]string{}
 	for index, options in [
 		V3CCompilerFlagOptions{
 			dependencies: ['-xc++', cpp_source, '-xnone', c_source]
@@ -211,21 +216,25 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 			target_os:  os.user_os()
 			c_compiler: compiler
 		})
-		args := plan.compiler_args(output, [], [])
-		// The first two inputs should produce exactly the same host command.
+		// Compare the first two plans with the same output path, then build it once.
 		if index == 1 {
-			assert args == joined_args
+			assert plan.compiler_args(outputs[0], [], []) == commands[0]
 			continue
 		}
-		if index == 0 {
-			joined_args = args.clone()
-		}
-		built := cmdexec.run(compiler, args)
+		output := os.join_path(root, 'main_${index}' + ext)
+		outputs << output
+		commands << plan.compiler_args(output, [], [])
+	}
+	builds := parallel.amap(commands, fn [compiler] (args []string) os.Result {
+		return cmdexec.run(compiler, args)
+	}, workers: 3)
+	for i, built in builds {
 		assert built.exit_code == 0, built.output
-		ran := cmdexec.run(output, [])
+		ran := cmdexec.run(outputs[i], [])
 		assert ran.exit_code == 0, ran.output
 	}
 	if archiver := os.find_abs_path_of_executable('ar') {
+		output := os.join_path(root, 'main' + ext)
 		object := os.join_path(root, 'plain.o')
 		library := os.join_path(root, 'libplain.a')
 		compiled := cmdexec.run(compiler, ['-c', '-o', object, c_source])
