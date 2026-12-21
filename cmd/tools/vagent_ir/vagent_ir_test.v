@@ -127,6 +127,87 @@ fn test_default_cases_are_deterministic() {
 	assert default_cases().len > 10
 }
 
+const typed_fixture = os.join_path(os.real_path(os.dir(@FILE)), 'testdata', 'typed.v')
+
+fn typed_ir() AgentIr {
+	a := astjson.parse(typed_fixture)
+	mut c := Collector{}
+	for raw_id in a.file_node_ids {
+		collect(a, flat.NodeId(raw_id), mut c)
+	}
+	return build_ir(typed_fixture, 'source', 'route', c, CheckIr{}) or { panic(err) }
+}
+
+fn test_target_parameters_are_in_the_ir() {
+	ir := typed_ir()
+	assert ir.target.params.len == 2
+	assert ir.target.params[0].name == 'code'
+	assert ir.target.params[0].typ == 'int'
+	assert ir.target.params[1].name == 'path'
+	assert ir.target.params[1].typ == 'string'
+}
+
+fn test_values_for_type() {
+	assert values_for_type('int').len == 5
+	assert values_for_type('int')[0] == '0'
+	assert values_for_type('string').len == 4
+	assert values_for_type('bool') == ['true', 'false']
+	assert values_for_type('Request').len == 1
+	assert values_for_type('[]int').len == 2
+	assert values_for_type('?string').len == 2
+}
+
+fn test_fuzz_cases_are_deterministic() {
+	first := fuzz_cases(8, 42)
+	second := fuzz_cases(8, 42)
+	assert first.len == 8
+	assert first == second
+	assert fuzz_cases(8, 43) != first
+}
+
+fn test_corpus_from_ir() {
+	ir := typed_ir()
+	ir_path := os.join_path(os.vtmp_dir(), 'vagent_ir_typed_${os.getpid()}.json')
+	os.write_file(ir_path, json2.encode(ir)) or { panic(err) }
+	defer {
+		os.rm(ir_path) or {}
+	}
+	cases := corpus_from_ir(ir_path, 64) or { panic(err) }
+	assert cases.len == 20 // 5 int values x 4 string values
+	assert cases[0].args == ['0', '']
+	capped := corpus_from_ir(ir_path, 7) or { panic(err) }
+	assert capped.len == 7
+}
+
+const stdin_echo_source = 'module main
+
+import os
+
+fn main() {
+	line := os.get_line()
+	println("got:" + line)
+}
+'
+
+fn test_stdin_cases_are_compared() {
+	original := write_program('stdin_original.v', stdin_echo_source)
+	candidate := write_program('stdin_candidate.v', stdin_echo_source)
+	report := verify_programs(original, candidate, [TestCase{
+		stdin: 'hello\n'
+	}]) or {
+		panic(err)
+	}
+	assert report.passed == 1
+	assert report.failed == 0
+	ignoring_stdin := write_program('stdin_ignoring.v', 'module main\n\nfn main() {\n\tprintln("got:")\n}\n')
+	bad := verify_programs(original, ignoring_stdin, [TestCase{
+		stdin: 'hello\n'
+	}]) or {
+		panic(err)
+	}
+	assert bad.failed == 1
+}
+
 fn test_mcp_round_trip() {
 	server := os.join_path(os.real_path(os.dir(@FILE)), 'testdata', 'mcp', 'mock_mcp_server.v')
 	// `v run` forwards stdin to the program, which the stdio transport needs.

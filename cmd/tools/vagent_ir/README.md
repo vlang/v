@@ -16,6 +16,9 @@ v agent_ir rewrite --mcp-cmd=my-agent --mcp-tool=rewrite \
 
 # Compare two programs on a corpus of argument vectors.
 v agent_ir verify --original=examples/http_server.v --candidate=residual.v
+
+# Typed corpus from an IR file, plus 32 deterministic fuzz cases.
+v agent_ir verify --original=a.v --candidate=b.v --from-ir=ir.json --fuzz=32 --seed=7
 ```
 
 `v agent_ir` without a subcommand is `v agent_ir ir`.
@@ -27,7 +30,8 @@ sorted, paths are the ones given on the command line, and no timestamp or absolu
 added. It contains:
 
 - `source`: path, module, sha256 and line count;
-- `target`: the fully qualified target and whether it was found;
+- `target`: the fully qualified target, whether it was found, and its `params` (name and
+  source type), which is what `verify --from-ir` uses to build a typed corpus;
 - `constants`: scalar `const` values rendered as V literals;
 - `imports`: every import with a `used` flag for the reachable subgraph;
 - `nodes` and `edges`: the call graph with `local`, `external` or `unresolved` resolution;
@@ -50,8 +54,14 @@ original on the default argument corpus.
 ## Verification
 
 `verify` compiles both programs, type-checks the candidate, and runs both on a deterministic
-corpus (the empty invocation, single boundary values, and pairs). A case passes when exit code
-and output are identical. `--cases` supplies a JSON array of `{"args": [...]}` objects.
+corpus (the empty invocation, single boundary values, pairs, and one stdin case). A case passes
+when exit code and output are identical. `--cases` supplies a JSON array of
+`{"args": [...], "stdin": "..."}` objects.
+
+Corpus sources, in order: `--cases`, then `--from-ir` (treats the target's parameters as
+positional argv and takes the cartesian product of boundary values per scalar type, capped at
+64), then the default corpus. `--fuzz=N --seed=S` appends N deterministic random cases; the
+generator is a fixed LCG, so a seed always replays the same corpus.
 
 Exit codes: `0` success, `1` build or I/O error, `2` invalid arguments, `4` a counterexample was
 found.

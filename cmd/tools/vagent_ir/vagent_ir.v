@@ -29,9 +29,15 @@ struct SourceIr {
 	lines  int
 }
 
+struct ParamIr {
+	name string
+	typ  string
+}
+
 struct TargetIr {
-	fn    string
-	found bool
+	fn     string
+	found  bool
+	params []ParamIr
 }
 
 struct ConstIr {
@@ -102,8 +108,9 @@ struct AgentIr {
 }
 
 struct FnInfo {
-	id   string
-	line int
+	id     string
+	line   int
+	params []ParamIr
 }
 
 struct Collector {
@@ -260,9 +267,20 @@ fn collect_consts(a &flat.FlatAst, id flat.NodeId, mut c Collector) {
 // collect_fn records one function and every call in its body.
 fn collect_fn(a &flat.FlatAst, node &flat.Node, mut c Collector) {
 	fn_id := '${c.module_name}.${node.value_text()}'
+	mut params := []ParamIr{}
+	for child in a.children_of(node) {
+		child_node := a.node(child)
+		if child_node.kind == .param {
+			params << ParamIr{
+				name: child_node.value_text()
+				typ:  child_node.typ_text()
+			}
+		}
+	}
 	c.fns << FnInfo{
-		id:   fn_id
-		line: pos_line(a, node.pos)
+		id:     fn_id
+		line:   pos_line(a, node.pos)
+		params: params
 	}
 	for child in a.children_of(node) {
 		collect_calls(a, child, fn_id, mut c.edges)
@@ -502,8 +520,15 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 			return error('target function `${target_fn}` not found; available: ${names.join(', ')}')
 		}
 	}
+	mut target_params := []ParamIr{}
 	if target_id != '' {
 		roots << target_id
+		for f in c.fns {
+			if f.id == target_id {
+				target_params = f.params.clone()
+				break
+			}
+		}
 	} else {
 		for f in c.fns {
 			roots << f.id
@@ -592,8 +617,9 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 			lines:  content.count('\n') + 1
 		}
 		target:    TargetIr{
-			fn:    target_id
-			found: target_id != ''
+			fn:     target_id
+			found:  target_id != ''
+			params: target_params
 		}
 		constants: consts
 		imports:   import_list

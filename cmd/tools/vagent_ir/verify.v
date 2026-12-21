@@ -12,13 +12,15 @@ import os
 // TestCase is one invocation of the programs under test.
 pub struct TestCase {
 pub:
-	args []string
+	args  []string
+	stdin string
 }
 
 // CaseOutcome records both runs of one case.
 pub struct CaseOutcome {
 pub:
 	args           []string
+	stdin          string
 	ok             bool
 	original_out   string
 	candidate_out  string
@@ -44,19 +46,46 @@ struct RunResult {
 	output string
 }
 
-// run_program starts `exe` with `args` and returns its result.
-fn run_program(exe string, args []string) RunResult {
-	mut cmd := [exe]
-	cmd << args
-	res := os.exec(cmd)
+// run_program starts `exe` with `args`. With stdin, the input goes through a
+// temporary file, which keeps the call portable and avoids pipe deadlocks.
+fn run_program(exe string, args []string, stdin string) RunResult {
+	if stdin == '' {
+		mut cmd := [exe]
+		cmd << args
+		res := os.exec(cmd)
+		return RunResult{
+			code:   res.exit_code
+			output: res.output
+		}
+	}
+	input_path := os.join_path(os.vtmp_dir(), 'vagent_stdin_${os.getpid()}.txt')
+	os.write_file(input_path, stdin) or {
+		return RunResult{
+			code:   -1
+			output: 'cannot write stdin: ${err.msg()}'
+		}
+	}
+	defer {
+		os.rm(input_path) or {}
+	}
+	mut p := os.new_process(exe)
+	p.set_args(args)
+	p.set_stdin_path(input_path)
+	p.set_redirect_stdio()
+	p.run()
+	p.wait()
+	out := p.stdout_slurp()
+	err_out := p.stderr_slurp()
+	code := p.code
+	p.close()
 	return RunResult{
-		code:   res.exit_code
-		output: res.output
+		code:   code
+		output: out + err_out
 	}
 }
 
 // default_cases builds a deterministic boundary corpus: the empty invocation,
-// single values and a few pairs.
+// single values, a few pairs and one stdin case.
 fn default_cases() []TestCase {
 	values := ['', '0', '1', '-1', '/health', 'hello']
 	mut cases := []TestCase{}
@@ -73,6 +102,9 @@ fn default_cases() []TestCase {
 			}
 		}
 	}
+	cases << TestCase{
+		stdin: 'hello\n'
+	}
 	return cases
 }
 
@@ -80,6 +112,107 @@ fn default_cases() []TestCase {
 fn load_cases(path string) ![]TestCase {
 	text := os.read_file(path)!
 	return json2.decode[[]TestCase](text)!
+}
+
+// Lcg is a tiny deterministic generator, so a fuzz corpus can be replayed
+// from its seed without depending on the rand module's stream.
+struct Lcg {
+mut:
+	state u64
+}
+
+fn (mut r Lcg) next() u64 {
+	r.state = r.state * 6364136223846793005 + 1442695040888963407
+	return r.state
+}
+
+fn (mut r Lcg) pick(values []string) string {
+	return values[int(r.next() % u64(values.len))]
+}
+
+// fuzz_cases builds `count` argument vectors from a fixed alphabet.
+fn fuzz_cases(count int, seed u64) []TestCase {
+	alphabet := ['', '0', '1', '-1', '/health', 'hello', 'x y', '999999']
+	stdins := ['', 'hello\n', 'a\nb\n']
+	mut rng := Lcg{
+		state: seed + 1
+	}
+	mut cases := []TestCase{}
+	for _ in 0 .. count {
+		arg_count := int(rng.next() % 4)
+		mut args := []string{}
+		for _ in 0 .. arg_count {
+			args << rng.pick(alphabet)
+		}
+		cases << TestCase{
+			args:  args
+			stdin: rng.pick(stdins)
+		}
+	}
+	return cases
+}
+
+// values_for_type returns boundary argv values for a scalar V type. Types it
+// does not model yield one empty value.
+fn values_for_type(typ string) []string {
+	clean := typ.trim_space()
+	if clean.starts_with('[]') || clean.starts_with('?') {
+		return ['', 'a']
+	}
+	return match clean {
+		'int', 'i64', 'i32', 'i16', 'i8', 'u64', 'u32', 'u16', 'u8' {
+			['0', '1', '-1', '2147483647', '-2147483648']
+		}
+		'string' {
+			['', 'a', '/health', 'hello world']
+		}
+		'bool' {
+			['true', 'false']
+		}
+		'f32', 'f64' {
+			['0.0', '1.5', '-1.0']
+		}
+		'rune' {
+			['0', '65']
+		}
+		else {
+			['']
+		}
+	}
+}
+
+// corpus_from_ir treats the target's parameters as positional argv and builds
+// the cartesian product of their boundary values, capped at `limit`.
+fn corpus_from_ir(ir_path string, limit int) ![]TestCase {
+	text := os.read_file(ir_path)!
+	ir := json2.decode[AgentIr](text)!
+	if ir.target.params.len == 0 {
+		return default_cases()
+	}
+	mut cases := []TestCase{}
+	cases << TestCase{}
+	for param in ir.target.params {
+		values := values_for_type(param.typ)
+		mut next := []TestCase{}
+		for base in cases {
+			for value in values {
+				mut args := base.args.clone()
+				args << value
+				next << TestCase{
+					args:  args
+					stdin: base.stdin
+				}
+				if next.len >= limit {
+					break
+				}
+			}
+			if next.len >= limit {
+				break
+			}
+		}
+		cases = next.clone()
+	}
+	return cases
 }
 
 // verify_programs compiles both programs and compares them case by case.
@@ -110,12 +243,13 @@ fn verify_programs(original string, candidate string, cases []TestCase) !VerifyR
 		checked:   true
 	}
 	for tc in cases {
-		original_run := run_program(original_exe, tc.args)
-		candidate_run := run_program(candidate_exe, tc.args)
+		original_run := run_program(original_exe, tc.args, tc.stdin)
+		candidate_run := run_program(candidate_exe, tc.args, tc.stdin)
 		ok := original_run.code == candidate_run.code
 			&& original_run.output == candidate_run.output
 		report.cases << CaseOutcome{
 			args:           tc.args
+			stdin:          tc.stdin
 			ok:             ok
 			original_out:   original_run.output
 			candidate_out:  candidate_run.output
@@ -138,20 +272,31 @@ fn cmd_verify(args []string) {
 	fp.description('Compile two programs and compare them on a corpus of argument vectors.')
 	original := fp.string('original', 0, '', 'the original program')
 	candidate := fp.string('candidate', 0, '', 'the specialized program')
-	cases_path := fp.string('cases', 0, '', 'JSON array of {"args": [...]} cases')
+	cases_path := fp.string('cases', 0, '', 'JSON array of {"args": [...], "stdin": "..."} cases')
+	from_ir := fp.string('from-ir', 0, '', 'generate the corpus from an Agent IR file')
+	fuzz := fp.int('fuzz', 0, 0, 'append this many deterministic random cases')
+	seed := fp.int('seed', 0, 0, 'seed for --fuzz')
 	json_output := fp.bool('json', 0, false, 'print the full report as JSON')
 	fp.limit_free_args_to_at_least(0) or {}
 	if original == '' || candidate == '' {
 		eprintln('verify: --original and --candidate are required')
 		exit(2)
 	}
-	cases := if cases_path != '' {
+	mut cases := if cases_path != '' {
 		load_cases(cases_path) or {
 			eprintln('verify: cannot load cases: ${err.msg()}')
 			exit(2)
 		}
+	} else if from_ir != '' {
+		corpus_from_ir(from_ir, 64) or {
+			eprintln('verify: cannot build the corpus from IR: ${err.msg()}')
+			exit(2)
+		}
 	} else {
 		default_cases()
+	}
+	if fuzz > 0 {
+		cases << fuzz_cases(fuzz, u64(seed))
 	}
 	report := verify_programs(original, candidate, cases) or {
 		eprintln('verify: ${err.msg()}')
@@ -165,7 +310,12 @@ fn cmd_verify(args []string) {
 			if outcome.ok {
 				continue
 			}
-			println('  FAIL args=${outcome.args}')
+			stdin_note := if outcome.stdin != '' {
+				' stdin=${outcome.stdin.trim_space()}'
+			} else {
+				''
+			}
+			println('  FAIL args=${outcome.args}${stdin_note}')
 			println('    original (${outcome.original_code}): ${outcome.original_out.trim_space()}')
 			println('    candidate (${outcome.candidate_code}): ${outcome.candidate_out.trim_space()}')
 		}
