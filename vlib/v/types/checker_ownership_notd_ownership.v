@@ -279,6 +279,11 @@ pub fn (tc &TypeChecker) ownership_parameter_borrows_array_buffer(_ string, _ in
 	return false
 }
 
+// ownership_reference_parameter_borrows_temporary requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_reference_parameter_borrows_temporary(_ string, _ int, _ Type, _ flat.NodeId) bool {
+	return false
+}
+
 // ownership_parameter_borrows_temporary requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(_ string, _ int, _ Type, _ flat.NodeId) bool {
 	return false

@@ -144,6 +144,13 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 			}
 		}
 		for i, typ in params {
+			if value_type := tc.ownership_reference_param_value(typ) {
+				summary.parameters << OwnershipParameterProof{
+					type_id:  typ.source_type_id()
+					borrowed: tc.ownership_decl_parameter_does_not_escape(id, i, value_type, 0)
+				}
+				continue
+			}
 			// An interface wrapper can own a concrete receiver even when the
 			// implementation itself has no destructor.
 			if typ is Unknown || unalias_type(typ) is Pointer
@@ -1479,6 +1486,48 @@ pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(name string, inde
 	return tc.ownership_parameter_borrow(name, index, typ, template, 0)
 }
 
+// ownership_reference_param_value returns the type `T` of a `&T` parameter, if a `T` owns
+// storage that a drop frees.
+fn (tc &TypeChecker) ownership_reference_param_value(typ Type) ?Type {
+	if typ !is Pointer { return none }
+	value := *(typ as Pointer).base_type
+	if value is Unknown || value is Void || unalias_type(value) is Pointer
+		|| tc.type_text_has_generic_placeholder(value.source_type_id())
+		|| !tc.ownership_type_requires_destruction(value) {
+		return none
+	}
+	return value
+}
+
+// ownership_reference_parameter_borrows_temporary proves that a `&T` parameter only reads
+// the value that it points to, so the caller can free a temporary after the call.
+pub fn (tc &TypeChecker) ownership_reference_parameter_borrows_temporary(name string, index int, typ Type, template flat.NodeId) bool {
+	return tc.ownership_reference_parameter_borrow(name, index, typ, template, 0)
+}
+
+fn (tc &TypeChecker) ownership_reference_parameter_borrow(name string, index int, typ Type, template flat.NodeId, depth int) bool {
+	if isnil(tc.ownership) { return false }
+	value_type := tc.ownership_reference_param_value(typ) or { return false }
+	decl := if tc.valid_node_id(template) {
+		template
+	} else {
+		target := tc.visible_mutation_fn_decl(name, '') or { return false }
+		flat.NodeId(target.idx)
+	}
+	if summary := tc.ownership.temporary_summaries[int(decl)] {
+		if index >= 0 && index < summary.parameters.len {
+			proof := summary.parameters[index]
+			if proof.type_id != 0 && proof.type_id == typ.source_type_id() {
+				return proof.borrowed
+			}
+		}
+	}
+	if !tc.valid_node_id(template) && (depth == 0 || tc.ownership.temporaries_ready) {
+		return false
+	}
+	return tc.ownership_decl_parameter_does_not_escape(decl, index, value_type, depth)
+}
+
 fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type, template flat.NodeId, depth int) bool {
 	// These pass the address of the bytes to C code that only hashes them.
 	if index == 0 && ((name == 'hash.sum64_string' && typ is String)
@@ -2333,6 +2382,13 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 						}
 					}
 					index := i - 1 + offset
+					if value_type := tc.ownership_reference_param_value(params[index]) {
+						if arg_type.source_type_id() == value_type.source_type_id()
+							&& tc.ownership_reference_parameter_borrow(name, index, params[index],
+								flat.empty_node, depth + 1) {
+							continue
+						}
+					}
 					if arg_type.source_type_id() != params[index].source_type_id()
 						|| !tc.ownership_parameter_borrow(name, index, params[index], flat.empty_node, depth + 1) {
 						safe = false
