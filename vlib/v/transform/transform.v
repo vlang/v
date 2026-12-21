@@ -23365,12 +23365,27 @@ fn (mut t Transformer) transform_if_stmt(id NodeId, node Node) []NodeId {
 		if take_then := t.generic_const_string_cond(t.first_child(node), flat.TypeTextList.from_names([]).ids) {
 			branch_index := if take_then { 1 } else { 2 }
 			if branch_index >= node.children_count {
-				return []NodeId{}
+				// The checker recorded a scope for the then block, but the branch is
+				// dead and emits no C block. Consume the slot without emitting its
+				// unreachable drops, so the later scopes keep their own cleanup.
+				return [t.make_block_consume_scope_drops(1)]
 			}
 			branch_id := t.child(node, branch_index)
 			branch := t.node_value(branch_id)
-			if branch.kind == .block { return [t.transform_block_expr(branch_id, branch)] }
-			return t.transform_stmt(branch_id)
+			mut result := if branch.kind == .block {
+				[t.transform_block_expr(branch_id, branch)]
+			} else {
+				t.transform_stmt(branch_id)
+			}
+			if branch_index == 2 {
+				// The then block was checked before the else branch; consume its
+				// slot before the else block takes the next one.
+				result.prepend(t.make_block_consume_scope_drops(1))
+			} else if node.children_count >= 3 && t.node_value(t.child(node, 2)).kind == .block {
+				// The else block was checked after the kept then block.
+				result << t.make_block_consume_scope_drops(1)
+			}
+			return result
 		}
 	}
 	return t.with_pending_before(t.transform_if_branches_with_smartcast(id, node))
@@ -29602,6 +29617,14 @@ pub fn (mut t Transformer) make_block(stmts []NodeId) NodeId {
 fn (mut t Transformer) make_block_skip_scope_drops(stmts []NodeId) NodeId {
 	id := t.make_block(stmts)
 	t.a.nodes[id].value = skip_scope_drops_block_value
+	return id
+}
+
+// make_block_consume_scope_drops consumes the scope-drop slots the checker recorded
+// for scopes that the transform removes, whose drops are unreachable in the output.
+fn (mut t Transformer) make_block_consume_scope_drops(count int) NodeId {
+	id := t.make_block([])
+	t.a.nodes[id].value = '${consume_scope_drops_block_prefix}${count}'
 	return id
 }
 
