@@ -8298,6 +8298,7 @@ fn (tc &TypeChecker) ownership_expr_is_multi_return(expr_id flat.NodeId) bool {
 }
 
 fn (mut tc TypeChecker) ownership_add_fn_return_param(fn_name string, param_idx int) {
+	if tc.ownership_builtin_returns_fresh_string(fn_name) { return }
 	mut st := tc.ownership_state()
 	st.own_summaries()
 	mut params := st.ownership_fn_returns_param[fn_name] or { []int{} }
@@ -8339,6 +8340,7 @@ fn (mut tc TypeChecker) ownership_call_returns_detached_array_header(fn_name str
 }
 
 fn (mut tc TypeChecker) ownership_add_fn_return_param_slot(fn_name string, param_idx int, slot_idx int) {
+	if tc.ownership_builtin_returns_fresh_string(fn_name) { return }
 	mut st := tc.ownership_state()
 	for slot in st.ownership_fn_return_params[fn_name] or { []OwnershipReturnParamSlot{} } {
 		if slot.param_idx == param_idx && slot.slot_idx == slot_idx {
@@ -8390,7 +8392,7 @@ fn (mut tc TypeChecker) ownership_add_fn_return_descendant(fn_name string, slot_
 }
 
 fn (mut tc TypeChecker) ownership_add_fn_return_param_descendant(fn_name string, param_idx int, slot_idx int, source_suffix string, target_suffix string, source_is_prefix bool, via []string) {
-	if fn_name == '' || param_idx < 0 || slot_idx < 0
+	if fn_name == '' || param_idx < 0 || slot_idx < 0 || tc.ownership_builtin_returns_fresh_string(fn_name)
 		|| (source_suffix == '' && target_suffix == '' && !source_is_prefix) {
 		return
 	}
