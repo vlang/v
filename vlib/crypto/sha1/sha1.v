@@ -91,32 +91,25 @@ pub fn new() &Digest {
 pub fn (mut d Digest) write(p_ []u8) !int {
 	unsafe {
 		nn := p_.len
-		mut p := p_
+		// off is the start of the part of `p_` that is not processed yet. Reslicing an array
+		// variable instead would copy the input with `-autofree` and `-ownership`.
+		mut off := 0
 		d.len += u64(nn)
 		if d.nx > 0 {
-			n := copy(mut d.x[d.nx..], p)
-			d.nx += n
+			off = copy(mut d.x[d.nx..], p_)
+			d.nx += off
 			if d.nx == chunk {
 				block(mut d, d.x)
 				d.nx = 0
 			}
-			if n >= p.len {
-				p = []
-			} else {
-				p = p[n..]
-			}
 		}
-		if p.len >= chunk {
-			n := p.len & ~(chunk - 1)
-			block(mut d, p[..n])
-			if n >= p.len {
-				p = []
-			} else {
-				p = p[n..]
-			}
+		if nn - off >= chunk {
+			n := (nn - off) & ~(chunk - 1)
+			block(mut d, p_[off..off + n])
+			off += n
 		}
-		if p.len > 0 {
-			d.nx = copy(mut d.x, p)
+		if off < nn {
+			d.nx = copy(mut d.x, p_[off..])
 		}
 
 		return nn

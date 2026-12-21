@@ -10,7 +10,7 @@ import crypto.subtle
 // new returns a HMAC byte array, depending on the hash algorithm used.
 // It wipes the copies of the key that it makes. `key` is not changed. It cannot wipe what
 // `hash_func` leaves in memory: the hash of a `key` that is longer than `blocksize`, and the copies
-// of the padded key that some hash functions make. `new_hmac` has neither limit.
+// of the padded key that some hash functions make. `new_hmac` leaves neither in heap memory.
 // `hash_func` gets memory that is wiped before `new` returns, so it must copy what it keeps.
 pub fn new(key []u8, data []u8, hash_func fn ([]u8) []u8, blocksize int) []u8 {
 	// The key, padded with zeros to the block size (RFC 2104).

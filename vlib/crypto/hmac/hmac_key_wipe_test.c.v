@@ -2,8 +2,8 @@
 // vtest vflags: -gc none -d track_heap
 // Looks for copies of the key that HMAC leaves in heap memory, live or released.
 // See crypto/subtle/testdata/key_scan.c for how the search works.
-// It is for builds without `-autofree` and `-ownership`. With these, the hash functions copy their
-// input, which the README lists as a limit.
+// hmac_key_wipe_modes_test.v runs it with `-autofree` and `-ownership` too. For `-ownership`, a
+// function that takes an array gets a clone of it here when the array is used again.
 import crypto.hmac
 import crypto.sha1
 import crypto.sha256
@@ -46,15 +46,15 @@ fn xored(b []u8, with u8) []u8 {
 
 // add_key_patterns registers the key that HMAC works with, and that key with both pads.
 fn add_key_patterns(key []u8) {
-	add_pattern(key)
-	add_pattern(xored(key, 0x36))
-	add_pattern(xored(key, 0x5c))
+	add_pattern(key.clone())
+	add_pattern(xored(key.clone(), 0x36))
+	add_pattern(xored(key.clone(), 0x5c))
 }
 
 fn test_key_scan_sees_what_is_left() {
 	secret := []u8{len: 32, init: u8(index * 7 + 1)}
 	C.key_scan_reset()
-	add_pattern(secret)
+	add_pattern(secret.clone())
 	C.key_scan_begin()
 	clean := []u8{len: 32}
 	assert C.key_scan_end() == 0
@@ -87,12 +87,13 @@ fn check_new(name string, key_len int, hash_func fn ([]u8) []u8, block_size int)
 	message := []u8{len: 300, init: u8(index * 3)}
 	C.key_scan_reset()
 	if key_len > block_size {
-		add_key_patterns(hash_func(key))
+		add_key_patterns(hash_func(key.clone()))
 	} else {
-		add_key_patterns(key)
+		add_key_patterns(key.clone())
 	}
 	C.key_scan_begin()
-	mac := hmac.new(key, message, hash_func, block_size)
+	// unsafe: a view, because a clone made here would be found.
+	mac := hmac.new(unsafe { key[..] }, message, hash_func, block_size)
 	found := C.key_scan_end()
 	// The hash of a long key is left in the array that `hash_func` returned, see the doc comment of
 	// `hmac.new`. That array is not wiped, because it can belong to somebody else.
@@ -123,7 +124,7 @@ fn check_hmac[D](name string, h fn () D, hash_func fn ([]u8) []u8, key_len int) 
 	before := key.clone()
 	message := []u8{len: 300, init: u8(index * 3)}
 	block_size := h().block_size()
-	short_key := if key_len > block_size { hash_func(key) } else { key }
+	short_key := if key_len > block_size { hash_func(key.clone()) } else { key }
 	mut pad := []u8{len: block_size}
 	copy(mut pad, short_key)
 	// the states after the padded keys are as good as the key
