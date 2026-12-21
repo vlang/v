@@ -47,10 +47,10 @@ ${contract_check}
 	}
 	solver := os.find_abs_path_of_executable('z3') or { return }
 	os.write_file(src, frame_program.replace('assert b.len == 1', ''))!
-	snapshot := os.exec([@VEXE, 'verify', '--solver', solver, src])
+	snapshot := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, src])
 	assert snapshot.exit_code == 0 && snapshot.output.contains('old(b.len)'), snapshot.output
 	os.write_file(src, '${contract}fn main() { ${contract_check} }\n')!
-	result := os.exec([@VEXE, 'verify', '--solver', solver, src])
+	result := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, src])
 	assert result.exit_code == 0 && result.output.contains('recursive call decreases `n`'), result.output
 }
 
@@ -87,7 +87,7 @@ fn main() {
 			assert run.exit_code == 0, run.output
 		}
 		if solver := os.find_abs_path_of_executable('z3') {
-			proof := os.exec([@VEXE, 'verify', '--solver', solver, src])
+			proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, src])
 			assert proof.exit_code == int(invalid), proof.output
 			assert proof.output.contains('precondition of'), proof.output
 		}

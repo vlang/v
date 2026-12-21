@@ -9,21 +9,21 @@ fn test_verification_skill_exits_and_coverage() {
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'sample.v')
 	os.write_file(src, 'module sample\nfn unsupported() { for {} }\n')!
-	empty := os.exec([@VEXE, 'verify', '--allow-skips', root])
+	empty := os.exec([@VEXE, '-no-prod-options', 'verify', '--allow-skips', root])
 	assert empty.exit_code == 3, empty.output
 	assert empty.output.contains('0 functions checked from the selection; 1 skipped'), empty.output
 	os.write_file(src, 'module sample\nfn successor(x u32) u32\n\trequires x < 100\n\tensures result == x + 1\n{\n\treturn x + 1\n}\n')!
-	invalid := os.exec([@VEXE, 'verify', '--timeout-ms', '0', src])
+	invalid := os.exec([@VEXE, '-no-prod-options', 'verify', '--timeout-ms', '0', src])
 	assert invalid.exit_code == 2, invalid.output
 	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
 	queries := os.join_path(root, 'out.smt2')
-	proof := os.exec([@VEXE, 'verify', '--solver-kind', 'z3', '--solver', solver, '--resource-limit',
-		'2000000', '--emit-smt', queries, src])
+	proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver-kind', 'z3', '--solver', solver,
+		'--resource-limit', '2000000', '--emit-smt', queries, src])
 	assert proof.exit_code == 0, proof.output
 	assert proof.output.contains('1 functions checked; 0 skipped'), proof.output
 	assert os.file_size(queries) > 0
 	os.write_file(src, 'module sample\nfn broken(x int) { assert x > 0 }\n')!
-	failed := os.exec([@VEXE, 'verify', '--solver', solver, src])
+	failed := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, src])
 	assert failed.exit_code == 1, failed.output
 	assert failed.output.contains('1 disproved'), failed.output
 }
@@ -78,7 +78,7 @@ fn narrow(n int) Percent
 	checked := os.exec([@VEXE, '-shared', '-check', root])
 	assert checked.exit_code == 0, checked.output
 	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
-	command := [@VEXE, 'verify', '--solver', solver, root]
+	command := [@VEXE, '-no-prod-options', 'verify', '--solver', solver, root]
 	proof := os.exec(command)
 	assert proof.exit_code == 0, proof.output
 	assert proof.output.contains('proved assertion'), proof.output
@@ -108,7 +108,7 @@ fn units_value(n int) int requires n >= 0 && n <= 100 ensures result == n {
 '
 	path := os.join_path(root, 'check.v')
 	os.write_file(path, source)!
-	command := [@VEXE, 'verify', '--solver', solver, root]
+	command := [@VEXE, '-no-prod-options', 'verify', '--solver', solver, root]
 	ok := os.exec(command)
 	assert ok.exit_code == 0 && ok.output.contains('proved argument in Percent range'), ok.output
 	os.write_file(path, source.replace('n <= 100', 'n <= 101'))!

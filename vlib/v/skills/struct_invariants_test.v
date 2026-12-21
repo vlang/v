@@ -46,7 +46,7 @@ struct Span {
 fn ordered(s Span) { assert s.lo <= s.hi }
 fn bad(n int) Span { return Span{lo: n,hi: 1} }
 ')!
-		proof := os.exec([@VEXE, 'verify', '--solver', solver, src])
+		proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, src])
 		assert proof.exit_code == 1 && proof.output.contains('proved assertion') && proof.output.contains('invariant of Span'), proof.output
 	}
 }

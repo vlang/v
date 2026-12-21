@@ -51,7 +51,8 @@ fn main(){ c := chan []int{cap:1} t := spawn worker(c) t.wait() }
 module sample
 fn checked(n int) { assert n == n }
 fn unsupported() { for {} }")!
-	proof := os.exec([@VEXE, 'verify', '--solver', solver, '--allow-skips', path])
+	proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, '--allow-skips',
+		path])
 	assert proof.exit_code == 3 && proof.output.contains('1 skipped'), proof.output
 }
 
@@ -70,7 +71,8 @@ fn test_module_proof_levels() ! {
 module sample
 fn checked(n int) { assert n == n }
 pub fn unsupported() { for {} }")!
-		proof := os.exec([@VEXE, 'verify', '--solver', solver, '--allow-skips', path])
+		proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, '--allow-skips',
+			path])
 		assert proof.exit_code == code, proof.output
 	}
 	for level, visibility in {
@@ -82,7 +84,8 @@ pub fn unsupported() { for {} }")!
 module sample
 fn checked(n int) { assert n == n }
 ${visibility}fn identity(n int) int${clause} { return n }")!
-			proof := os.exec([@VEXE, 'verify', '--solver', solver, '--allow-skips', path])
+			proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, '--allow-skips',
+				path])
 			expected := if clause == '' { 3 } else { 0 }
 			assert proof.exit_code == expected, proof.output
 		}
