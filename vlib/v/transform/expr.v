@@ -1055,33 +1055,24 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node Node, lhs_id NodeI
 		return t.transform_struct_pointer_eq(node, lhs_id, rhs_id, lhs_type, rhs_type, lhs_clean_id, rhs_clean_id)
 	}
 	pending_base := t.pending_stmts.len
+	mut ptr := NodeId(0)
 	lhs := if lhs_is_ptr {
-		ptr := t.struct_eq_pointer_operand(t.transform_expr(lhs_id), lhs_type, 'ptr_eq_lhs')
-		value := t.make_deref(ptr, lhs_clean_id)
-		value
+		ptr = t.struct_eq_pointer_operand(t.transform_expr(lhs_id), lhs_type, 'ptr_eq_lhs')
+		t.make_deref(ptr, lhs_clean_id)
 	} else {
-		// The right operand is a pointer that may be stored in a temp below. Store a
-		// left value that needs a temp first, so the operands keep left-to-right order.
 		t.stable_transformed_expr_for_reuse(t.transform_expr(lhs_id), lhs_type, 'eq_lhs')
 	}
 	rhs := if rhs_is_ptr {
-		ptr := t.struct_eq_pointer_operand(t.transform_expr(rhs_id), rhs_type, 'ptr_eq_rhs')
-		value := t.make_deref(ptr, rhs_clean_id)
-		value
+		ptr = t.struct_eq_pointer_operand(t.transform_expr(rhs_id), rhs_type, 'ptr_eq_rhs')
+		t.make_deref(ptr, rhs_clean_id)
 	} else {
-		t.transform_expr(rhs_id)
+		// Evaluate both operands even if the pointer is nil.
+		t.stable_transformed_expr_for_reuse(t.transform_expr(rhs_id), rhs_type, 'eq_rhs')
 	}
-	// Read the pointee in place instead of copying it (see transform_struct_pointer_eq).
-	old_reuse_deref_operands := t.reuse_deref_operands
-	t.reuse_deref_operands = true
-	eq := t.transform_transformed_struct_eq(node, lhs, rhs) or {
-		t.reuse_deref_operands = old_reuse_deref_operands
-		// The caller transforms the source operands again.
-		t.pending_stmts = t.pending_stmts[..pending_base].clone()
-		return none
-	}
-	t.reuse_deref_operands = old_reuse_deref_operands
-	return eq
+	result_name := t.new_temp('ptr_eq')
+	t.pending_stmts << t.make_decl_assign_typed(result_name, t.make_bool_literal(false), flat.source_type_bool)
+	not_nil := t.make_infix(.ne, t.cast_to(flat.source_type_voidptr, ptr), t.a.add(.nil_literal))
+	return t.guarded_struct_eq(node, lhs, rhs, result_name, not_nil, pending_base)
 }
 
 fn (t &Transformer) infix_operand_requests_pointer_identity(id NodeId) bool {
@@ -1177,6 +1168,10 @@ fn (mut t Transformer) transform_struct_pointer_eq(node Node, lhs_id NodeId, rhs
 	rhs_value := t.make_prefix(.mul, rhs_ptr)
 	t.annotate(lhs_value, lhs_clean)
 	t.annotate(rhs_value, rhs_clean)
+	return t.guarded_struct_eq(node, lhs_value, rhs_value, result_name, compare_values, pending_base)
+}
+
+fn (mut t Transformer) guarded_struct_eq(node Node, lhs_value NodeId, rhs_value NodeId, result_name string, compare_values NodeId, pending_base int) ?NodeId {
 	pending_start := t.pending_stmts.len
 	eq_node := Node{
 		kind: .infix
