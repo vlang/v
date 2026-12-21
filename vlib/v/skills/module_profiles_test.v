@@ -102,3 +102,39 @@ ${visibility}fn identity(n int) int${clause} { return n }")!
 		}
 	}
 }
+
+fn test_ravenscar_worker_results_and_project_modules() ! {
+	root := os.join_path(os.vtmp_dir(), 'worker_profile_${os.getpid()}')
+	lib := os.join_path(root, 'storage')
+	os.mkdir_all(lib)!
+	defer { os.rmdir_all(root) or {} }
+	entry := os.join_path(root, 'main.v')
+	profile := "@[profile: 'ravenscar']\nmodule main\n"
+	for source, expected in {
+		'fn worker() []int { return [1] }':               'ravenscar worker results'
+		'fn worker() chan []int { return chan []int{} }': 'result channel payloads'
+		'fn worker() int { unsafe { return 1 } }':        'ravenscar prohibits unsafe'
+	} {
+		os.write_file(entry, profile + source + '\nfn main() { t := spawn worker() println(t.wait()) }')!
+		bad := os.exec([@VEXE, '-check', root])
+		assert bad.exit_code != 0 && bad.output.contains(expected), bad.output
+	}
+	source := 'import storage as s
+fn worker() int { return s.read() }
+fn main() { t := spawn worker() assert t.wait() == 1 }
+'
+	file := os.join_path(lib, 'storage.v')
+	os.write_file(file, '@[has_globals]\nmodule storage\n__global total int\npub fn read() int { return total }')!
+	os.write_file(entry, profile + source)!
+	for flags in [['-check'], ['-no-parallel', '-check']] {
+		bad := os.exec([@VEXE, ...flags, root])
+		assert bad.exit_code != 0 && bad.output.contains('ravenscar prohibits mutable globals'), bad.output
+	}
+	os.write_file(entry, 'module main\n' + source)!
+	normal := os.exec([@VEXE, '-check', root])
+	assert normal.exit_code == 0, normal.output
+	os.write_file(file, 'module storage\npub fn read() int { return 1 }')!
+	os.write_file(entry, profile + source)!
+	ok := os.exec([@VEXE, 'run', root])
+	assert ok.exit_code == 0, ok.output
+}

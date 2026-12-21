@@ -7383,6 +7383,15 @@ fn (mut tc TypeChecker) register_c_selector(id flat.NodeId, node flat.Node) bool
 }
 
 fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module] && node.children_count == 1 {
+		base := tc.a.child_node(node, 0)
+		if base.kind == .ident && tc.has_active_import(base.value) && !tc.name_has_local_binding(base.value) {
+			if _ := tc.global_type_for_selector(node) {
+				tc.record_value_error(.compile_error, 'ravenscar prohibits access to imported mutable globals', id)
+				return
+			}
+		}
+	}
 	if node.children_count == 0 || tc.reject_nonkeyword_enum_selector_escape(id, node) {
 		return
 	}
@@ -9298,6 +9307,11 @@ fn (t &Type) is_meta_type() bool {
 fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	name := node.value_text()
 	if name.len == 0 {
+		return
+	}
+	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module]
+		&& tc.ident_is_global_binding(name) && !tc.bare_name_is_const_owned_over_global(name) {
+		tc.record_value_error(.compile_error, 'ravenscar prohibits access to mutable globals', id)
 		return
 	}
 	if tc.fn_context.closure_forbidden_captures[name]
