@@ -26,9 +26,6 @@ fn main() {
 	println(a[7])
 }
 ')!
-		mut environment := os.environ()
-		environment.delete('VFLAGS')
-		environment['V3CACHE'] = cache
 		mut args := ['-showcc', '-prod', '-cc', cc, '-gc', 'none']
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// Keep the production link and its LTO while reducing C optimizer work.
@@ -37,16 +34,19 @@ fn main() {
 				args << ['-d', 'glibc']
 			}
 		}
-		mut process := os.new_process(@VEXE)
-		process.set_environment(environment)
-		process.set_args([...args, '-o', executable, source])
-		process.set_redirect_stdio()
-		process.wait()
-		output := process.stdout_slurp() + process.stderr_slurp()
-		code := process.code
-		process.close()
-		assert code == 0, output
-		assert output.contains('-flto'), output
+		uncached_executable := os.join_path(root, 'hello_uncached')
+		uncached_build := spawn cmdexec.run_in_merged_with_env(@VEXE, [...args, '-nocache', '-o',
+			uncached_executable, source], '', {
+			'VFLAGS':  ''
+			'V3CACHE': os.join_path(root, 'uncached')
+		})
+		build := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', executable, source], '', {
+			'VFLAGS':  ''
+			'V3CACHE': cache
+		})
+		uncached := uncached_build.wait()
+		assert build.exit_code == 0, build.output
+		assert build.output.contains('-flto'), build.output
 		objects := os.walk_ext(cache, '.o')
 		// Imported V bodies must stay in the program translation unit so that
 		// the C optimizer can inline array access even with default cache flags.
@@ -55,16 +55,8 @@ fn main() {
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '1\n10.5'
 		// Explicitly disabling the cache must preserve the same result.
-		process = os.new_process(@VEXE)
-		process.set_environment(environment)
-		process.set_args([...args, '-nocache', '-o', executable, source])
-		process.set_redirect_stdio()
-		process.wait()
-		uncached_output := process.stdout_slurp() + process.stderr_slurp()
-		uncached_code := process.code
-		process.close()
-		assert uncached_code == 0, uncached_output
-		uncached_result := os.exec([executable])
+		assert uncached.exit_code == 0, uncached.output
+		uncached_result := os.exec([uncached_executable])
 		assert uncached_result.exit_code == 0, uncached_result.output
 		assert uncached_result.output == result.output
 	}
@@ -116,7 +108,6 @@ fn test_windows_c_compiler_target_inference_and_explicit_overrides() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	marker := os.join_path(root, 'probe.txt')
 	response_file := os.join_path(root, 'target.rsp')
 	os.write_file(response_file, '-m64\n')!
 	host_arch := pref.host_arch()
@@ -169,30 +160,44 @@ fn test_windows_c_compiler_target_inference_and_explicit_overrides() {
 			args: ['-cross']
 		},
 	]
-	for tc in cases {
-		os.rm(marker) or {}
-		compiler := write_windows_c_target_stub(root, marker, tc.triple)
-		source := os.join_path(root, '${tc.name}.v')
-		output := os.join_path(root, '${tc.name}.c')
-		os.write_file(source, windows_c_target_source(tc.arch))!
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-cc', compiler, '-gc',
-			'none', ...tc.args, '-o', output, source], '', {
-			'VFLAGS':  ''
-			'CFLAGS':  tc.cflags
-			'LDFLAGS': ''
-		})
-		assert result.exit_code == 0, '${tc.name}: ${result.output}'
-		assert os.exists(marker) == tc.expect_probe, tc.name
-		if tc.name == 'i686' {
-			code := os.read_file(output)!
-			start := code.index('inline multi_return_u64_u64 bits__div_64(') or {
-				panic('missing generated div_64 function')
+	// Reuse each worker's probe executable, keeping its target and marker private.
+	for offset := 0; offset < cases.len; offset += 3 {
+		stop := if offset + 3 < cases.len { offset + 3 } else { cases.len }
+		batch := cases[offset..stop]
+		mut workers := []thread os.Result{}
+		for i, tc in batch {
+			dir := os.join_path(root, i.str())
+			os.mkdir_all(dir)!
+			marker := os.join_path(dir, 'probe.txt')
+			os.rm(marker) or {}
+			compiler := write_windows_c_target_stub(dir, marker, tc.triple)
+			source := os.join_path(root, '${tc.name}.v')
+			output := os.join_path(root, '${tc.name}.c')
+			os.write_file(source, windows_c_target_source(tc.arch))!
+			workers << spawn cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-cc', compiler,
+				'-gc', 'none', ...tc.args, '-o', output, source], '', {
+				'VFLAGS':  ''
+				'CFLAGS':  tc.cflags
+				'LDFLAGS': ''
+			})
+		}
+		for i, result in workers.wait() {
+			tc := batch[i]
+			marker := os.join_path(root, i.str(), 'probe.txt')
+			assert result.exit_code == 0, '${tc.name}: ${result.output}'
+			assert os.exists(marker) == tc.expect_probe, tc.name
+			if tc.name == 'i686' {
+				output := os.join_path(root, '${tc.name}.c')
+				code := os.read_file(output)!
+				start := code.index('inline multi_return_u64_u64 bits__div_64(') or {
+					panic('missing generated div_64 function')
+				}
+				tail := code[start..]
+				end := tail.index('\n}\n') or { panic('missing end of div_64 function') }
+				function := tail[..end + 3]
+				assert function.contains('bits__div_64_default('), function
+				assert !function.contains('__asm__'), function
 			}
-			tail := code[start..]
-			end := tail.index('\n}\n') or { panic('missing end of div_64 function') }
-			function := tail[..end + 3]
-			assert function.contains('bits__div_64_default('), function
-			assert !function.contains('__asm__'), function
 		}
 	}
 }
