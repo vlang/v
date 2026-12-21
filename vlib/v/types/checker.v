@@ -18968,6 +18968,7 @@ const builtin_attribute_names = [
 	'connect',
 	'console',
 	'context_specific',
+	'contextless',
 	'c_extern',
 	'default',
 	'deprecated',

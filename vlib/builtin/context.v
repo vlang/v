@@ -85,3 +85,9 @@ pub fn __v_context_restore(c ImplicitContext) {
 pub fn __v_context_set_allocator(a ContextAllocator) {
 	__v_context.allocator = a
 }
+
+// __v_context_reset restores the default context. It is the entry boundary of
+// `@[contextless]` functions.
+pub fn __v_context_reset() {
+	__v_context = default_context
+}
