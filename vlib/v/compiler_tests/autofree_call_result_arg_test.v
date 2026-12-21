@@ -139,8 +139,10 @@ fn main() {
 	mut b := Bag{}
 	b.add(g(x))
 	eprintln("END copied")
-	eprintln("BEGIN kept")
+	eprintln("BEGIN returned_copy")
 	y := id(g(x))
+	eprintln("END returned_copy")
+	eprintln("BEGIN kept")
 	c := capture(g(x))
 	n += f(same(x))
 	n += fails(g(x)) or { err.msg().len }
@@ -171,8 +173,8 @@ fn main() {
 // after that call, when the callee only reads its parameter or stores a copy:
 // results of functions that return a concatenation or an interpolation, string
 // concatenations and interpolations, and the struct behind a projected field.
-// A result that the callee returns, captures or keeps in an error is left alone,
-// and so is a single-part interpolation, which lowers to the part itself.
+// id returns a clone, so its argument is freed. Captured arguments and values
+// kept in errors stay live. A single-part interpolation lowers to the part itself.
 fn test_autofree_frees_fresh_call_result_args() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_call_result_arg_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -193,16 +195,17 @@ fn test_autofree_frees_fresh_call_result_args() {
 		}
 		assert allocs > 0 && allocs == kinds.count('free ptr:'), '${mode} kinds: ${kinds}'
 		for region, expected in {
-			'print':      1
-			'arg':        1
-			'nested':     3
-			'concat':     2
-			'projection': 1
-			'loop':       2
-			'copied':     3
-			'kept':       0
-			'number':     3
-			'grow':       1
+			'print':         1
+			'arg':           1
+			'nested':        3
+			'concat':        2
+			'projection':    1
+			'loop':          2
+			'copied':        3
+			'returned_copy': 1
+			'kept':          0
+			'number':        3
+			'grow':          1
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'

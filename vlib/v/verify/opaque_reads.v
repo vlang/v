@@ -15,6 +15,7 @@ struct OpaqueField {
 	type_name string
 	enum_name string
 	pointer   bool
+	pointee   string
 }
 
 // opaque_operand returns the unmodeled value that `id` names: a local, a
@@ -71,6 +72,7 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 				typ:       .opaque
 				type_name: g.type_name_in(field.module_name, field.type_text)
 				pointer:   is_pointer_type(field.type_text)
+				pointee:   scalar_pointee(field.type_text)
 			}
 		}
 		return none
@@ -93,6 +95,7 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 		opaque := OpaqueField{
 			typ:       .opaque
 			pointer:   is_pointer_type(text)
+			pointee:   scalar_pointee(text)
 			type_name: g.type_name_in(module_name, if generic {
 				replace_type_names(text, generics, unresolved_type)
 			} else {
@@ -180,6 +183,7 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 			typ:       .opaque
 			type_name: field.type_name
 			pointer:   field.pointer
+			pointee:   field.pointee
 		}
 	}
 	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
@@ -223,6 +227,28 @@ fn is_plain_pointer(value Value) bool {
 	return value.typ == .opaque && value.pointer && (value.type_name in ['voidptr', 'byteptr',
 		'charptr']
 		|| (value.type_name in builtin_type_names && value.type_name != 'string'))
+}
+
+// type_check translates `x is T` of an unmodeled value as a fresh Boolean.
+// V smart-casts `x` where the check holds, which changes which method a call
+// on it names, so later method calls on that local are rejected.
+fn (mut g Generator) type_check(node &flat.Node, state State) !Value {
+	if node.children_count != 1 { return g.failure(node, 'unsupported type check') }
+	operand := g.a.child(node, 0)
+	g.opaque_operand(operand, state) or {
+		return g.failure(node, 'type checks require an unmodeled local or field')
+	}
+	root := g.address_root(operand) or { return g.failure(node, 'unsupported type check') }
+	g.smart_cast_roots[root] = true
+	return g.fresh_scalar(g.source_text(node), .boolean)
+}
+
+// scalar_pointee returns `T` for a pointer type `&T` to a builtin scalar,
+// whose elements `p[i]` read as values of `T`.
+fn scalar_pointee(type_text string) string {
+	if !type_text.starts_with('&') { return '' }
+	pointee := type_text[1..]
+	return if pointee in builtin_type_names && pointee != 'string' { pointee } else { '' }
 }
 
 fn (g &Generator) is_zero_literal(id flat.NodeId) bool {
@@ -368,6 +394,7 @@ fn (mut g Generator) unmodeled_cast_value(node &flat.Node, mut state State) !Val
 		typ:       .opaque
 		type_name: g.type_name_in(g.modules[file], node.value_text())
 		pointer:   is_pointer_type(node.value_text())
+		pointee:   scalar_pointee(node.value_text())
 	}
 }
 
@@ -389,6 +416,7 @@ fn (mut g Generator) raw_pointer(node &flat.Node, value Value, state State) Valu
 		typ:       .opaque
 		type_name: if value.typ == .text { 'u8' } else { 'voidptr' }
 		pointer:   true
+		pointee:   if value.typ == .text { 'u8' } else { '' }
 	}
 }
 
@@ -616,9 +644,10 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	for id in g.a.children_of(node) {
 		initialized[g.a.node(id).value] = true
 	}
-	if g.literal_runs_code(decl_id, g.modules[file], node.value_text(), initialized) {
-		return g.failure(node, 'a struct literal with computed defaults is unsupported')
-	}
+	// Defaults that run code are unseen code, which can run before or after
+	// the explicit initializers.
+	runs_code := g.literal_runs_code(decl_id, g.modules[file], node.value_text(), initialized)
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	for id in g.a.children_of(node) {
 		init := g.a.node(id)
 		if init.kind != .field_init || init.children_count != 1 {
@@ -626,6 +655,7 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 		}
 		g.forget_value(g.a.child(init, 0), mut state)!
 	}
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	return Value{
 		typ:       .opaque
 		type_name: type_name
@@ -701,7 +731,40 @@ fn (g &Generator) type_name_in(module_name string, raw string) string {
 		}
 		resolved = out.bytestr()
 	}
-	return type_key(module_name, resolved)
+	return type_key(module_name, g.selective_type_names(module_name, resolved))
+}
+
+// selective_type_names qualifies names imported as `import m { Foo }`. A name
+// that the module also declares, or that two imports give, is ambiguous at
+// the module level and resolves to no type.
+fn (g &Generator) selective_type_names(module_name string, text string) string {
+	if module_name !in g.selective_imports { return text }
+	mut out := []u8{}
+	mut start := -1
+	for i := 0; i <= text.len; i++ {
+		c := if i < text.len { text[i] } else { u8(0) }
+		if i < text.len && (c.is_letter() || c.is_digit() || c == `_` || c == `.`) {
+			if start < 0 { start = i }
+			continue
+		}
+		if start >= 0 {
+			name := text[start..i]
+			if !name.contains('.') && name in g.selective_imports[module_name] {
+				target := g.selective_imports[module_name][name]
+				local := type_key(module_name, name)
+				if target == '' || local in g.struct_nodes || local in g.aliases || local in g.enums
+					|| local in g.interfaces || local in g.structs {
+					return unresolved_type
+				}
+				out << '${target}.${name}'.bytes()
+			} else {
+				out << name.bytes()
+			}
+			start = -1
+		}
+		if i < text.len { out << c }
+	}
+	return out.bytestr()
 }
 
 // memory_write starts a new memory epoch after a write or call.
@@ -741,7 +804,12 @@ fn (g &Generator) type_runs_code(module_name string, text string, depth int) boo
 	}
 	key := g.type_name_in(module_name, name)
 	base := key.all_before('[')
-	if base in g.enums || base in g.aliases || base in g.interfaces { return false }
+	if base in g.enums || base in g.interfaces { return false }
+	// An alias, as `type Handle = Inner`, has the defaults of its target.
+	if base in g.aliases {
+		alias_file, _ := g.node_source(g.a.node(g.alias_nodes[base]))
+		return g.type_runs_code(g.modules[alias_file], g.aliases[base], depth + 1)
+	}
 	decl_id := g.struct_nodes[base] or { return true }
 	decl := g.a.node(decl_id)
 	file, _ := g.node_source(decl)
@@ -925,9 +993,9 @@ fn split_type_arguments(text string) []string {
 	mut depth := 0
 	mut start := 0
 	for i, c in text {
-		if c == `[` {
+		if c in [`[`, `(`] {
 			depth++
-		} else if c == `]` {
+		} else if c in [`]`, `)`] {
 			depth--
 		} else if c == `,` && depth == 0 {
 			parts << text[start..i].trim_space()

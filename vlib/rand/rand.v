@@ -28,6 +28,10 @@ mut:
 
 // default_rng is used by the module level public APIs like rand.u8() etc.
 __global default_rng &PRNG
+// default_rng_impl and default_rng_wrapper record exactly what init() allocated,
+// so deinit() can release it even after set_rng() installed a caller-owned RNG.
+__global default_rng_impl &wyrand.WyRandRNG
+__global default_rng_wrapper &PRNG
 
 // new_default returns a new instance of the default RNG.
 // An omitted or empty seed uses the current time. Explicit seeds are borrowed: the caller
