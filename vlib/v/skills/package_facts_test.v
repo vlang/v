@@ -21,6 +21,14 @@ fn help_for(subcommand string) os.Result {
 	return os.exec([@VEXE, 'help', subcommand])
 }
 
+// Keep checking every example, but launch the compiler only once per help topic.
+fn cached_help_for(mut cache map[string]os.Result, subcommand string) os.Result {
+	if subcommand !in cache {
+		cache[subcommand] = help_for(subcommand)
+	}
+	return cache[subcommand]
+}
+
 // shell_commands returns the `v ...` lines of the bash blocks of a markdown file,
 // without their trailing comments.
 fn shell_commands(path string) []string {
@@ -52,17 +60,19 @@ fn backticked_options(text string) []string {
 }
 
 fn test_every_subcommand_in_the_package_skills_has_help() {
+	mut cache := map[string]os.Result{}
 	for path in package_skill_files {
 		for command in shell_commands(path) {
 			subcommand := command.fields()[1]
 			assert !subcommand.starts_with('-'), '${path}: `${command}`'
-			result := help_for(subcommand)
+			result := cached_help_for(mut cache, subcommand)
 			assert result.exit_code == 0, '${path}: `${command}` names a subcommand `v help` does not know:\n${result.output}'
 		}
 	}
 }
 
 fn test_every_option_in_the_package_skills_is_in_the_subcommand_help() {
+	mut cache := map[string]os.Result{}
 	for path in package_skill_files {
 		for command in shell_commands(path) {
 			fields := command.fields()
@@ -70,7 +80,7 @@ fn test_every_option_in_the_package_skills_is_in_the_subcommand_help() {
 			if options.len == 0 {
 				continue
 			}
-			help := help_for(fields[1]).output
+			help := cached_help_for(mut cache, fields[1]).output
 			for option in options {
 				assert help.contains(option), '${path}: `${command}` uses `${option}`, which `v help ${fields[1]}` does not mention'
 			}
@@ -111,7 +121,7 @@ fn test_install_shows_manifest_parse_errors_by_default() {
 		os.rmdir_all(dir) or {}
 	}
 	os.write_file(os.join_path(dir, 'v.mod'), "Module { name: 'x' dependencies: [broken }")!
-	result := cmdexec.run_in_merged_with_env(@VEXE, ['install'], dir, {
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-no-prod-options', 'install'], dir, {
 		'VPM_DEBUG': ''
 	})
 	assert result.exit_code == 1, result.output
