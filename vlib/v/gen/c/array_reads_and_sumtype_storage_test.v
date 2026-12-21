@@ -652,10 +652,10 @@ int main(void) {
 }
 ')!
 	host_object := os.join_path(root, 'host.o')
-	compiled_host := os.exec([cc, '-c', host_source, '-o', host_object])
-	assert compiled_host.exit_code == 0, compiled_host.output
-	mut all_objects := []string{cap: 4}
-	for profile in [false, true] {
+	mut commands := [[cc, '-c', host_source, '-o', host_object]]
+	mut object_pairs := [][]string{}
+	profiles := [false, true]
+	for profile in profiles {
 		dir := os.join_path(root, 'profile_${profile}')
 		os.mkdir_all(dir)!
 		mut objects := []string{}
@@ -712,16 +712,29 @@ fn next() i32 {
 				args << ['-profile', os.join_path(dir, '${name}.profile')]
 			}
 			args << source
-			compiled := os.exec(args)
-			assert compiled.exit_code == 0, compiled.output
+			commands << args
 			objects << object
 		}
+		object_pairs << objects
+	}
+	// Each compilation has its own output. Both links need the shared host object.
+	mut builds := []thread os.Result{}
+	for args in commands {
+		builds << spawn os.exec(args)
+	}
+	for compiled in builds.wait() {
+		assert compiled.exit_code == 0, compiled.output
+	}
+	mut all_objects := []string{cap: 4}
+	for i, profile in profiles {
+		dir := os.join_path(root, 'profile_${profile}')
+		objects := object_pairs[i]
+		all_objects << objects
 		executable := os.join_path(dir, 'host')
 		linked := os.exec([cc, '-o', executable, host_object, objects[0], objects[1], '-lm', '-lpthread'])
 		assert linked.exit_code == 0, 'profile=${profile}: ${linked.output}'
 		run := os.exec([executable])
 		assert run.exit_code == 0, 'profile=${profile}: ${run.output}'
-		all_objects << objects
 	}
 	symbols := os.exec(['nm', '-g', ...all_objects])
 	assert symbols.exit_code == 0, symbols.output
