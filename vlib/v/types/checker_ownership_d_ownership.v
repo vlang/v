@@ -8068,6 +8068,14 @@ fn (mut tc TypeChecker) ownership_expr_is_value_param_range(expr_id flat.NodeId,
 }
 
 fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, expr_id flat.NodeId, slot_idx int, param_names []string, local_types map[string]Type) {
+	// A clone allocates its own storage, so its result is never a projection of
+	// the receiver's: `return key.clone()` must not record `key` as a source of
+	// the returned value (#34981).
+	clone_receiver := tc.ownership_clone_receiver_id(expr_id)
+	if tc.valid_node_id(clone_receiver)
+		&& tc.ownership_type_requires_destruction(tc.resolve_type(expr_id)) {
+		return
+	}
 	name := tc.ownership_expr_ident_name(expr_id)
 	if name.len > 0 {
 		for pi, pname in param_names {
