@@ -216,6 +216,9 @@ mut:
 	uses_arrays      bool
 	constants        map[string]flat.NodeId
 	constant_scopes  map[string]map[string]flat.NodeId
+	// Names imported as `import m { Foo }`, per importing module: the module
+	// they come from, or '' when two imports give the same name.
+	selective_imports map[string]map[string]string
 	// Constants of every module, for `mod.NAME` of an imported module.
 	module_constants map[string]map[string]flat.NodeId
 	// `__global` declarations by module and name.
