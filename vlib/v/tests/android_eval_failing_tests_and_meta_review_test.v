@@ -8,7 +8,7 @@ fn test_android_print_keeps_its_prototype_with_system_headers() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
-	output := os.join_path(root, 'main.c')
+	arches := ['arm64', 'arm32', 'amd64']
 	for system_headers in [false, true] {
 		prefix := if system_headers { '#include <stdlib.h>\nfn C.rand() i32\n' } else { '' }
 		value := if system_headers { 'C.rand()' } else { '42' }
@@ -19,14 +19,20 @@ fn main() {
 	eprintln("value: \${value}")
 }
 ')!
-		for arch in ['arm64', 'arm32', 'amd64'] {
-			generated := cmdexec.run_in_merged_with_env(@VEXE,
+		mut builds := []thread os.Result{}
+		for arch in arches {
+			output := os.join_path(root, '${arch}.c')
+			builds << spawn cmdexec.run_in_merged_with_env(@VEXE,
 				['-nocache', '-os', 'android', '-arch', arch, '-gc', 'none', '-o', output, source], '', {
 					'VEXE':   @VEXE
 					'VFLAGS': ''
 				})
+		}
+		// Join all builds before rewriting the shared source for the next header mode.
+		for i, generated in builds.wait() {
+			arch := arches[i]
 			assert generated.exit_code == 0, generated.output
-			code := os.read_file(output)!
+			code := os.read_file(os.join_path(root, '${arch}.c'))!
 			declarations := code.split_into_lines().filter(it.starts_with('i32 android_print('))
 			assert declarations.len == 1, '${arch}, system_headers=${system_headers}: ${declarations}'
 			declaration := declarations[0]
