@@ -810,6 +810,12 @@ fn (mut g Gen) gen_func(func_idx int) {
 				reg_idx++
 				continue
 			}
+			// The closure trampoline passes captured data in d17. Preserve it
+			// across SIMD argument copies until the lifted function reads it.
+			preserve_context := func.name.contains('__anon_fn_')
+			if preserve_context {
+				g.emit32(asm_fmov_x_d(Reg(15), 17))
+			}
 			if reg_idx < 8 {
 				g.emit_aggregate_words(reg_idx, off, (param_size + 7) / 8, true)
 				reg_idx++
@@ -817,6 +823,9 @@ fn (mut g Gen) gen_func(func_idx int) {
 				g.emit_load_fp(8, stack_arg_off)
 				g.emit_aggregate_words(8, off, (param_size + 7) / 8, true)
 				stack_arg_off += 8
+			}
+			if preserve_context {
+				g.emit32(asm_fmov_d_x(17, Reg(15)))
 			}
 			continue
 		}

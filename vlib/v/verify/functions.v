@@ -1157,6 +1157,11 @@ fn fn_type_signature(text string, module_name string) ?Signature {
 // omits_or_names_arguments reports whether a call leaves out trailing
 // parameters, passes extra variadic arguments or names struct fields.
 fn (g &Generator) omits_or_names_arguments(function Function, argument_ids []flat.NodeId) bool {
+	// Arguments of a variadic tail `...T` form an array only at the call.
+	if function.parameters.len > 0
+		&& g.a.node(function.parameters.last().node).typ_text().starts_with('...') {
+		return true
+	}
 	return argument_ids.len != function.parameters.len
 		|| argument_ids.any(g.a.node(it).kind == .field_init)
 }

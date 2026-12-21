@@ -271,6 +271,25 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		modules:      modules
 	}
 	g.file_imports = imports.clone()
+	for raw in a.file_node_ids {
+		file_node := a.node(flat.NodeId(raw))
+		module_name := modules[file_node.value]
+		for child in a.children_of(file_node) {
+			import_node := a.node(child)
+			if import_node.kind != .import_decl || import_node.children_count == 0 { continue }
+			mut symbols := g.selective_imports[module_name]
+			for symbol_id in a.children_of(import_node) {
+				symbol := a.node(symbol_id).value_text()
+				if symbol == '' { continue }
+				symbols[symbol] = if symbol in symbols && symbols[symbol] != import_node.value {
+					''
+				} else {
+					import_node.value
+				}
+			}
+			g.selective_imports[module_name] = symbols
+		}
+	}
 	// Signatures let a call to a skipped or unavailable function be abstracted.
 	// They also show which aliases overload operators, before types resolve.
 	collect_signatures(signature_parser.a, signature_modules, true, mut g.signatures)

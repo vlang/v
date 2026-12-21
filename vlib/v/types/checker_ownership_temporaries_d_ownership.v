@@ -499,6 +499,12 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 				&& tc.resolve_type(id) is String
 		}
 		.call {
+			if tc.valid_node_id(tc.ownership_clone_receiver_id(id)) {
+				// A clone allocates its own copy of the receiver's storage, so the
+				// result is independent even when the return analysis cannot follow
+				// the builtin clone body (#34981).
+				return true
+			}
 			if visiting.len == 0 {
 				return tc.ownership_fresh_argument(id, OwnershipTemporaryCallSpec{}) && tc.ownership_call_result_source_args(id).len == 0
 			}
@@ -1296,6 +1302,12 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 			return true
 		}
 		name := tc.resolved_call_name(source) or { return false }
+		if tc.ownership_independent_builtin_call(name, tc.resolve_type(source).source_type_id()) {
+			// The builtin is known to allocate fresh storage (string.to_lower and
+			// friends), so the return-parameter summary of its body cannot make
+			// the temporary look borrowed from its receiver (#34974).
+			return true
+		}
 		return (tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_expr_creates_owned_value(source)
 			|| tc.ownership_fn_returns_fresh_string(name))
