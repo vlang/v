@@ -424,7 +424,8 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 			panic_tail
 		'value':   'fn test_panics() {\n\tf := recover\n\t_ = f' + panic_tail
 	}
-	// Both `v test` invocations can reuse one instrumented test runner.
+	// Both `v test` invocations can reuse one runner. Skip optimizing the
+	// runner while keeping coverage enabled for the generated tests.
 	test_coverage_dir := os.join_path(dir, 'test_coverage')
 	mut runs := []thread string{}
 	for name, body in sources {
@@ -453,8 +454,8 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 		body := sources[name].replace("println('cleanup')", "println('${name} cleanup')").replace("panic('boom')", "panic('${name} boom')")
 		os.write_file(os.join_path(test_dir, '${name}_test.v'), body)!
 	}
-	directory := run_recover_test([...recover_compiler_args(), ...build_flags, '-coverage',
-		test_coverage_dir, 'test', test_dir])
+	directory := run_recover_test([...recover_compiler_args(), ...build_flags, '-no-prod-options',
+		'-coverage', test_coverage_dir, 'test', test_dir])
 	assert directory.exit_code == 1, directory.output
 	assert directory.output.contains('V panic: plain boom'), directory.output
 	assert directory.output.contains('V panic: guarded boom'), directory.output
@@ -476,7 +477,7 @@ fn run_recover_test(args []string) os.Result {
 fn check_test_file(test_file string, build_flags []string, coverage_dir string, cleanup bool) string {
 	mut args := [...recover_compiler_args(), ...build_flags]
 	if coverage_dir != '' {
-		args << ['-coverage', coverage_dir, 'test']
+		args << ['-no-prod-options', '-coverage', coverage_dir, 'test']
 	}
 	args << test_file
 	run := run_recover_test(args)
@@ -532,18 +533,19 @@ fn test_freestanding_panic_runs_defers_in_order_without_hosted_jump_symbols() ! 
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(@VMODROOT, 'vlib/v/tests/recover/testdata/freestanding/main.v')
-	for production in [false, true] {
-		exe := os.join_path(root, if production { 'production' } else { 'debug' })
-		mut command := [@VEXE, '-nocache', '-cc', 'cc', '-freestanding', '-gc', 'none']
-		if production {
-			command << '-prod'
-			if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-				command << '-O2'
-			}
-		}
-		command << ['-o', exe, source]
-		build := os.exec(command)
-		assert build.exit_code == 0, build.output
+	args := [@VEXE, '-nocache', '-cc', 'cc', '-freestanding', '-gc', 'none']
+	debug := os.join_path(root, 'debug')
+	production := os.join_path(root, 'production')
+	mut prod_args := [...args, '-prod']
+	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		prod_args << '-O2'
+	}
+	prod_worker := spawn os.exec([...prod_args, '-o', production, source])
+	debug_build := os.exec([...args, '-o', debug, source])
+	prod_build := prod_worker.wait()
+	assert debug_build.exit_code == 0, debug_build.output
+	assert prod_build.exit_code == 0, prod_build.output
+	for exe in [debug, production] {
 		result := os.exec([exe])
 		assert result.exit_code == 0, result.output
 		symbols := os.exec(['nm', '-u', exe])
