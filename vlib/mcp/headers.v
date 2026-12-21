@@ -348,3 +348,98 @@ fn param_header_mismatch(p ParamHeader, arguments json.Any, lines []string) ?str
 	}
 	return none
 }
+
+// is_unsafe_integer reports whether `value` is a number beyond ±(2^53 - 1),
+// which no `Mcp-Param-*` header may carry.
+fn is_unsafe_integer(value json.Any) bool {
+	number := any_number(value) or { return false }
+	return math.abs(number) > max_safe_integer
+}
+
+// param_header_text renders an argument as the text of its `Mcp-Param-*`
+// header, before encoding: a string as is, a boolean as `true` or `false`, an
+// integer in decimal. Any other value has no header form.
+fn param_header_text(value json.Any) ?string {
+	match value {
+		string {
+			return value
+		}
+		bool {
+			return if value { 'true' } else { 'false' }
+		}
+		else {
+			number := any_number(value)?
+			if number == math.trunc(number) && math.abs(number) <= max_safe_integer {
+				return i64(number).str()
+			}
+			return number.str()
+		}
+	}
+}
+
+// ListedTool reads the name and raw input schema of a tool in a `tools/list`
+// result.
+struct ListedTool {
+	name         string
+	input_schema string @[json: inputSchema; raw]
+}
+
+// ListedToolsPage reads the raw `tools` array and the cursor of a
+// `tools/list` result.
+struct ListedToolsPage {
+	tools       string @[raw]
+	next_cursor string @[json: nextCursor]
+}
+
+// split_json_array returns the raw text of each element of a JSON array, or
+// none when `raw` is not an array.
+fn split_json_array(raw string) ?[]string {
+	trimmed := raw.trim_space()
+	if trimmed.len < 2 || trimmed[0] != json_open_bracket
+		|| trimmed[trimmed.len - 1] != json_close_bracket {
+		return none
+	}
+	body := trimmed[1..trimmed.len - 1]
+	mut elements := []string{}
+	mut depth := 0
+	mut in_string := false
+	mut escaped := false
+	mut start := 0
+	for i := 0; i < body.len; i++ {
+		ch := body[i]
+		if in_string {
+			if escaped {
+				escaped = false
+			} else if ch == json_backslash {
+				escaped = true
+			} else if ch == json_quote {
+				in_string = false
+			}
+			continue
+		}
+		if ch == json_quote {
+			in_string = true
+		} else if ch == json_open_brace || ch == json_open_bracket {
+			depth++
+		} else if ch == json_close_brace || ch == json_close_bracket {
+			depth--
+		} else if ch == json_comma && depth == 0 {
+			elements << body[start..i].trim_space()
+			start = i + 1
+		}
+	}
+	last := body[start..].trim_space()
+	if last != '' || elements.len != 0 {
+		elements << last
+	}
+	return elements
+}
+
+// tool_param_headers parses the annotations of a listed tool, whose input
+// schema may be missing.
+fn tool_param_headers(tool ListedTool) ![]ParamHeader {
+	if tool.input_schema.trim_space() == '' {
+		return []ParamHeader{}
+	}
+	return parse_param_headers(tool.input_schema)
+}

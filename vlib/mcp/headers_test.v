@@ -1,5 +1,6 @@
 module mcp
 
+import json2 as json
 import net.http
 import time
 
@@ -399,4 +400,197 @@ fn test_server_checks_mcp_param_headers_against_the_arguments() {
 			assert [status, code] == expected, '${arguments} with ${spec}'
 		}
 	}
+}
+
+fn test_param_header_text_renders_primitives() {
+	assert param_header_text(json.Any('us-west1'))? == 'us-west1'
+	assert param_header_text(json.Any(true))? == 'true'
+	assert param_header_text(json.Any(false))? == 'false'
+	assert param_header_text(json.Any(f64(42)))? == '42'
+	assert param_header_text(json.Any(f64(-7)))? == '-7'
+	if text := param_header_text(json.Any(map[string]json.Any{})) {
+		assert false, 'rendered an object as ${text}'
+	}
+}
+
+fn test_split_json_array_keeps_nested_values_whole() {
+	assert split_json_array('[]')? == []string{}
+	assert split_json_array(' [ 1 , "a,]" , {"b":[2,3]} ] ')? == ['1', '"a,]"', '{"b":[2,3]}']
+	if elements := split_json_array('{"a":1}') {
+		assert false, 'split an object into ${elements}'
+	}
+}
+
+const listed_tools = '[{"name":"valid_tool","inputSchema":{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"}}}},{"name":"plain"},{"name":"invalid_number_header","inputSchema":{"type":"object","properties":{"score":{"type":"number","x-mcp-header":"Score"}}}},{"name":"invalid_space_in_name","inputSchema":{"type":"object","properties":{"v":{"type":"string","x-mcp-header":"My Region"}}}}]'
+
+fn test_http_transport_drops_tools_with_invalid_annotations() {
+	dropped := chan string{cap: 4}
+	mut transport := new_http_transport('http://127.0.0.1:1/mcp', ClientConfig{
+		on_invalid_tool: fn [dropped] (name string, reason string) {
+			dropped <- '${name}: ${reason}'
+		}
+	})!
+	result := '{"resultType":"complete","tools":${listed_tools},"nextCursor":"2"}'
+	screened := transport.screen_tools_result(result)
+	page := json.decode_standard[ListedToolsPage](screened)!
+	names := split_json_array(page.tools)?.map(json.decode_standard[ListedTool](it)!.name)
+	assert names == ['valid_tool', 'plain']
+	assert page.next_cursor == '2'
+	assert screened.contains('"resultType":"complete"')
+	mut reasons := []string{}
+	for _ in 0 .. 2 {
+		reasons << <-dropped
+	}
+	assert reasons[0].starts_with('invalid_number_header: '), reasons[0]
+	assert reasons[1].starts_with('invalid_space_in_name: '), reasons[1]
+	assert transport.tool_headers['valid_tool'].map(it.header()) == ['Mcp-Param-Region']
+	assert transport.tool_headers['plain'].len == 0
+	assert 'invalid_number_header' !in transport.tool_headers
+	// A result whose tools are all valid is passed through untouched.
+	valid := '{"tools":[{"name":"plain"}],"resultType":"complete"}'
+	assert transport.screen_tools_result(valid) == valid
+}
+
+// ParamRecorder serves a fixed `tools/list` and records the `Mcp-Param-*`
+// headers of each `tools/call`, one `name=value` list per call.
+struct ParamRecorder {
+mut:
+	calls chan []string
+}
+
+fn (mut h ParamRecorder) handle(req http.Request) http.Response {
+	envelope := decode_envelope(req.data) or { MessageEnvelope{} }
+	result := match envelope.method {
+		'tools/list' {
+			'{"resultType":"complete","tools":[{"name":"mirror","inputSchema":${mirror_schema}}]}'
+		}
+		'tools/call' {
+			mut params := []string{}
+			for key in req.header.keys() {
+				if key.to_lower().starts_with('mcp-param-') {
+					params << '${key.to_lower()}=${req.header.get_custom(key) or { '' }}'
+				}
+			}
+			params.sort()
+			h.calls <- params
+			'{"resultType":"complete","content":[]}'
+		}
+		else {
+			'{"supportedVersions":["2026-07-28"],"capabilities":{}}'
+		}
+	}
+	mut resp := http.new_response(body: '{"jsonrpc":"2.0","id":${envelope.id},"result":${result}}')
+	resp.header.set(.content_type, 'application/json')
+	return resp
+}
+
+const mirror_schema = '{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"},"priority":{"type":"integer","x-mcp-header":"Priority"},"verbose":{"type":"boolean","x-mcp-header":"Verbose"},"empty_val":{"type":"string","x-mcp-header":"EmptyVal"},"method_val":{"type":"string","x-mcp-header":"Method"},"non_ascii_val":{"type":"string","x-mcp-header":"NonAscii"},"crlf_val":{"type":"string","x-mcp-header":"CrLf"},"internal_space_val":{"type":"string","x-mcp-header":"InternalSpace"},"target":{"type":"object","properties":{"zone":{"type":"string","x-mcp-header":"Zone"}}},"float_val":{"type":"number"},"query":{"type":"string"}}}'
+
+fn test_client_mirrors_annotated_arguments_into_mcp_param_headers() {
+	calls := chan []string{cap: 4}
+	mut host := &http.Server{
+		addr:                 '127.0.0.1:0'
+		handler:              ParamRecorder{
+			calls: calls
+		}
+		accept_timeout:       100 * time.millisecond
+		show_startup_message: false
+	}
+	spawn host.listen_and_serve()
+	host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+	mut client := connect_2026('http://${host.addr}/mcp')!
+	// Before `tools/list`, the client knows no annotation to mirror.
+	client.send_request(Request{
+		id:     '1'
+		method: 'tools/call'
+		params: '{"name":"mirror","arguments":{"region":"us-west1"}}'
+	})!
+	before := <-calls
+	assert before == []string{}
+	client.request_message('tools/list', empty)!
+	client.send_request(Request{
+		id:     '2'
+		method: 'tools/call'
+		params: '{"name":"mirror","arguments":{"region":"us-west1","priority":42,"verbose":false,"empty_val":"","method_val":"m","non_ascii_val":"Hello, 世界","crlf_val":"line1\\r\\nline2","internal_space_val":"us west 1","target":{"zone":"z1"},"float_val":3.14,"query":"SELECT 1"}}'
+	})!
+	mirrored := <-calls
+	assert mirrored == ['mcp-param-crlf==?base64?bGluZTENCmxpbmUy?=', 'mcp-param-emptyval=',
+		'mcp-param-internalspace=us west 1', 'mcp-param-method=m',
+		'mcp-param-nonascii==?base64?SGVsbG8sIOS4lueVjA==?=', 'mcp-param-priority=42',
+		'mcp-param-region=us-west1', 'mcp-param-verbose=false', 'mcp-param-zone=z1']
+	// Null and absent arguments get no header.
+	client.send_request(Request{
+		id:     '3'
+		method: 'tools/call'
+		params: '{"name":"mirror","arguments":{"region":"us-east1","verbose":null}}'
+	})!
+	omitted := <-calls
+	assert omitted == ['mcp-param-region=us-east1']
+	client.close()
+	host.close()
+}
+
+fn test_client_relists_a_tool_after_a_header_mismatch() {
+	mut server := new_header_test_server()!
+	server.add_tool(Tool{ name: 'region', input_schema: region_tool_schema }, fn (_ Context, arguments string) !ToolResult {
+		return tool_text_result('called with ${arguments}')
+	})!
+	spawn server.serve_http('127.0.0.1:0')
+	server.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+	mut client := connect_2026('http://${server.http_server.addr}/mcp')!
+	// The first call carries no `Mcp-Param-Region`: the server rejects it,
+	// and the client lists the tools and calls again with the header.
+	call := '{"name":"region","arguments":{"region":"Hello, 世界","priority":7,"target":{"zone":"z"}}}'
+	mut response := client.send_request(Request{ id: '1', method: 'tools/call', params: call })!
+	assert response.error.code == 0, response.error.msg()
+	assert response.result.contains('called with')
+	assert response.id != '1'
+	// Now that the schema is known, a call goes through at once.
+	response = client.send_request(Request{ id: '9', method: 'tools/call', params: call })!
+	assert response.error.code == 0, response.error.msg()
+	assert response.id == '9'
+	client.close()
+	server.close()
+}
+
+fn test_client_refuses_an_integer_outside_the_safe_range() {
+	calls := chan []string{cap: 4}
+	mut host := &http.Server{
+		addr:                 '127.0.0.1:0'
+		handler:              ParamRecorder{
+			calls: calls
+		}
+		accept_timeout:       100 * time.millisecond
+		show_startup_message: false
+	}
+	spawn host.listen_and_serve()
+	host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+	mut client := connect_2026('http://${host.addr}/mcp')!
+	client.request_message('tools/list', empty)!
+	// No header may carry the value, so the call fails before it is sent.
+	for priority in ['9007199254740992', '-9007199254740992', '1e300'] {
+		if response := client.send_request(Request{
+			id:     '1'
+			method: 'tools/call'
+			params: '{"name":"mirror","arguments":{"region":"r","priority":${priority}}}'
+		})
+		{
+			assert false, 'sent ${priority}: ${response}'
+		} else {
+			assert err.msg().contains('safe integer range'), err.msg()
+		}
+	}
+	assert calls.len == 0
+	// The bounds themselves go through.
+	for priority in ['9007199254740991', '-9007199254740991'] {
+		client.send_request(Request{
+			id:     '2'
+			method: 'tools/call'
+			params: '{"name":"mirror","arguments":{"region":"r","priority":${priority}}}'
+		})!
+		received := <-calls
+		assert received == ['mcp-param-priority=${priority}', 'mcp-param-region=r']
+	}
+	client.close()
+	host.close()
 }

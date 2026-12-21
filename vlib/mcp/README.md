@@ -52,7 +52,7 @@ carries no 2026-only fields, and vice versa.
 | Streamed SSE responses, open `subscriptions/listen` over HTTP    | ✅ 2026-07-28      |
 | Tasks utility (`tasks/*`)                                       | ⏳ deferred (experimental) |
 | OAuth Authorization                                              | ⏳ deferred (`SHOULD`)     |
-| `x-mcp-header` tool parameters mirrored as `Mcp-Param-*` headers | ⏳ server only     |
+| `x-mcp-header` tool parameters mirrored as `Mcp-Param-*` headers | ✅ 2026-07-28      |
 
 A comprehensive demo server lives at
 [`examples/mcp/server.v`](../../examples/mcp/server.v).
@@ -547,6 +547,18 @@ JSON number (`42.0` matches `42`, `4_2` does not) and must stay within
 character a header cannot carry or a sentinel that is not canonical Base64.
 Headers that no annotation names are ignored. Over stdio, and on 2025-11-25
 sessions, annotations change nothing.
+
+A 2026-07-28 HTTP client reads the annotations from `tools/list` results. It
+drops from the result every tool with an invalid annotation, and reports it to
+`ClientConfig.on_invalid_tool`, or as a warning on stderr when that is unset (a
+hook that does nothing silences it). Each `tools/call` of a listed tool then
+carries one `Mcp-Param-{Name}` header per annotated argument that is set and not
+null: a string as is, an integer in decimal, a boolean as `true` or `false`,
+wrapped in `=?base64?...?=` when the text is not plain ASCII, has leading or
+trailing whitespace, or looks like the sentinel. An integer beyond ±(2^53 - 1)
+fails the call before it is sent. A call rejected with `HeaderMismatchError`,
+such as the call of a tool not listed yet, is retried once after `tools/list`
+has been read up to that tool, with a new request id.
 
 ### Listening for notifications
 
