@@ -20726,8 +20726,12 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 // used after the read, so it must keep its element. A pointer sum, or a type with its
 // own `free()` but no `clone()`, keeps moving: a structural copy would release the same
 // resource twice (see ownership_type_drop_without_clone for the diagnostic). A
-// `@[manualfree]` body gets no implicit cleanup, so its reads keep their move semantics.
+// `@[manualfree]` body also leaves the element in its container: it shares the element (see
+// ownership_manualfree_read_is_alias), or gets a clone that it frees itself.
 fn (mut tc TypeChecker) ownership_autofree_clone_index_read(id flat.NodeId) bool {
+	if tc.ownership_manualfree_read_is_alias(id) {
+		return true
+	}
 	if tc.ownership_autofree_index_read_moves(tc.resolve_type(id)) {
 		return false
 	}
@@ -20738,13 +20742,85 @@ fn (mut tc TypeChecker) ownership_autofree_clone_index_read(id flat.NodeId) bool
 	return true
 }
 
+// ownership_manualfree_read_is_alias reports whether a `@[manualfree]` body reads the element
+// `id` without a copy, as V does without autofree. The body manages the storage of its own
+// local containers. The element of another container can be shared only by a local that the
+// body reads, because its owner still frees it.
+fn (tc &TypeChecker) ownership_manualfree_read_is_alias(id flat.NodeId) bool {
+	if !tc.ownership_cur_fn_is_manualfree() { return false }
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .index { return false }
+	if root := tc.ownership_projection_root_ident(clean_id) {
+		if root !in tc.fn_context.value_param_owners && root !in tc.fn_context.mut_param_owners
+			&& !tc.ownership_projection_reads_through_pointer(clean_id)
+			&& !tc.ownership_expr_reads_const_storage(clean_id)
+			&& root in tc.ownership.owned_vars {
+			return true
+		}
+	}
+	fn_id := flat.NodeId(tc.cur_fn_node_id)
+	decl := tc.ownership_decl_that_reads(fn_id, clean_id) or { return false }
+	name := tc.a.child_node(tc.a.node(decl), 0).value
+	return tc.ownership_local_is_only_read(fn_id, decl, name, tc.resolve_type(clean_id))
+}
+
+// ownership_projection_root_ident returns the variable that `a.b[i].c` starts from.
+fn (tc &TypeChecker) ownership_projection_root_ident(id flat.NodeId) ?string {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident { return node.value }
+		if node.kind !in [.paren, .selector, .index] || node.children_count == 0 { return none }
+		cur = tc.a.child(node, 0)
+	}
+	return none
+}
+
+// ownership_decl_that_reads finds the declaration `x := m[k]` or `x := m[k] or { ... }` of
+// the element read `read_id`.
+fn (tc &TypeChecker) ownership_decl_that_reads(id flat.NodeId, read_id flat.NodeId) ?flat.NodeId {
+	if !tc.valid_node_id(id) { return none }
+	node := tc.a.node(id)
+	if node.kind == .decl_assign && node.children_count == 2
+		&& tc.a.child_node(node, 0).kind == .ident {
+		mut value := tc.ownership_unwrap_expr(tc.a.child(node, 1))
+		if tc.valid_node_id(value) && tc.a.node(value).kind == .or_expr
+			&& tc.a.node(value).children_count > 0 {
+			value = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(value), 0))
+		}
+		if value == read_id { return id }
+	}
+	for i in 0 .. node.children_count {
+		if decl := tc.ownership_decl_that_reads(tc.a.child(node, i), read_id) { return decl }
+	}
+	return none
+}
+
+fn (tc &TypeChecker) ownership_local_is_only_read(id flat.NodeId, decl flat.NodeId, name string, typ Type) bool {
+	if id == decl || !tc.ownership_expr_mentions_name(id, name) { return true }
+	node := tc.a.node(id)
+	if node.kind in [.fn_decl, .block, .if_expr, .for_stmt, .expr_stmt] {
+		for i in 0 .. node.children_count {
+			if !tc.ownership_local_is_only_read(tc.a.child(node, i), decl, name, typ) {
+				return false
+			}
+		}
+		return true
+	}
+	return tc.ownership_param_does_not_escape(id, name, typ, 0)
+}
+
 // ownership_autofree_index_read_moves reports whether an autofree read of a container
-// element of type `typ` moves the element out of its slot instead of cloning it: in a
-// `@[manualfree]` body, for a pointer sum, and for a type with its own `free()` but no
-// `clone()`, where a structural copy would release the same resource twice.
+// element of type `typ` moves the element out of its slot instead of cloning it: for a
+// pointer sum, for a type with its own `free()` but no `clone()`, and in a `@[manualfree]`
+// body for each type with its own `free()`, where a structural copy would release the same
+// resource twice.
 fn (tc &TypeChecker) ownership_autofree_index_read_moves(typ Type) bool {
 	if tc.ownership_cur_fn_is_manualfree() {
-		return true
+		clean := unalias_type(typ)
+		if clean is Struct && tc.ownership_type_has_explicit_drop(clean.source_type_id()) {
+			return true
+		}
 	}
 	mut seen := map[u32]bool{}
 	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
@@ -21836,6 +21912,7 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		value_type := tc.ownership_projection_value_type(clean_id)
 		return tc.ownership_type_requires_destruction(value_type)
 			&& !tc.ownership_autofree_index_read_moves(value_type)
+			&& !tc.ownership_manualfree_read_is_alias(clean_id)
 	}
 	// A sum-type/interface cast from retained named storage copies its payload. An owned
 	// rvalue such as `make_entry() as T` instead transfers the projected payload.
