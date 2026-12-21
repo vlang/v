@@ -11,7 +11,7 @@ fn project_test_directory() string {
 
 fn project_verify(args []string) os.Result {
 	compiler := os.getenv_opt('VEXE') or { @VEXE }
-	mut command := [compiler, 'verify']
+	mut command := [compiler, '-no-prod-options', 'verify']
 	command << args
 	return os.exec(command)
 }

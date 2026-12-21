@@ -4,7 +4,8 @@ import os
 import rand
 
 fn verify_command(args []string) os.Result {
-	mut command := [os.getenv_opt('VEXE') or { @VEXE }, 'verify']
+	// Skip production optimization for the CLI fixture, as in project_verify.
+	mut command := [os.getenv_opt('VEXE') or { @VEXE }, '-no-prod-options', 'verify']
 	command << args
 	return os.exec(command)
 }
@@ -205,8 +206,7 @@ fn contract_cli_directory() string {
 }
 
 fn contract_cli(solver_kind string, solver string, source string) os.Result {
-	compiler := os.getenv_opt('VEXE') or { @VEXE }
-	return os.exec([compiler, 'verify', '--solver-kind', solver_kind, '--solver', solver, source])
+	return verify_command(['--solver-kind', solver_kind, '--solver', solver, source])
 }
 
 fn test_contracts_prove_modular_maximum_with_both_solvers() {
