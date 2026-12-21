@@ -2041,7 +2041,8 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 		&& !bare_val_type.starts_with('multi_return_')
 		&& (g.stale_ambiguous_qualified_struct_c_type(bare_val_type)
 			|| g.stale_missing_qualified_struct_c_type(bare_val_type))
-		&& bare_val_type !in g.fixed_array_typedefs_needed {
+		&& bare_val_type !in g.fixed_array_typedefs_needed
+		&& flat.source_type_id(bare_val_type.replace('__', '.')) !in g.tc.enum_names {
 		// Stale generic annotations can lose the declaration module or inherit the
 		// generic helper's module. The correctly qualified specialization registers
 		// the usable optional; do not emit a phantom payload type here.
