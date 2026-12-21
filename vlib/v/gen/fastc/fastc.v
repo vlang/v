@@ -45,8 +45,6 @@ typedef struct { void *data; int offset; int len; int cap; int flags; int elemen
 typedef struct {
 	int key_bytes;
 	int value_bytes;
-	bool key_noscan;
-	bool value_noscan;
 	int cap;
 	int len;
 	u32 deletes;
