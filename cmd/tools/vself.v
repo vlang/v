@@ -106,6 +106,15 @@ fn main() {
 		args << '-no-memory-limit'
 	}
 	effective_args = effective_self_build_args(args)
+	if c_self_build && '-prod' in effective_args && '-no-lto' !in effective_args
+		&& '-parallel-cc' !in effective_args && !has_explicit_lto_flag(effective_args) {
+		// -prod enables LTO by default, but that is a default, not a promise:
+		// request it explicitly so a future default change cannot silently
+		// slow the self-built compiler down. The parallel self-host keeps its
+		// own ThinLTO selection in the driver.
+		args << ['-cflags', '-flto']
+		effective_args = effective_self_build_args(args)
+	}
 	if c_self_build && self_build_supports_prealloc(effective_args, host_os)
 		&& !has_prealloc_arg(effective_args) {
 		// The embedded V3 compiler uses disposable preallocation scopes. Pass the
@@ -487,6 +496,26 @@ fn self_ccompiler_supports_prealloc(ccompiler string, target_os string) bool {
 	is_tinyc := cc.contains('tcc') || cc.contains('tinyc') || cc.contains('tinygcc')
 		|| cc.contains('tiny_gcc') || cc.contains('tiny-gcc')
 	return !is_tinyc || target_os in ['macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly']
+}
+
+fn has_explicit_lto_flag(args []string) bool {
+	for i, arg in args {
+		if arg == '-flto' || arg == '-fno-lto' || arg.starts_with('-flto=') {
+			return true
+		}
+		if (arg == '-cflags' || arg == '-cf' || arg == '-ldflags' || arg == '-lf')
+			&& i + 1 < args.len {
+			next := args[i + 1]
+			if next.contains('-flto') || next.contains('-fno-lto') {
+				return true
+			}
+		}
+		if (arg.starts_with('-cflags=') || arg.starts_with('-cf=') || arg.starts_with('-ldflags='))
+			&& (arg.contains('-flto') || arg.contains('-fno-lto')) {
+			return true
+		}
+	}
+	return false
 }
 
 fn has_profile_cflag(args []string) bool {
