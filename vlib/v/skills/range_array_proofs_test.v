@@ -9,6 +9,14 @@ fn test_range_array_proofs_across_files() {
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'defs.v'), 'module sample
 type Slot = int in 1..8
+type Percent = int in 0..100
+fn half(p Percent) {
+	high := match p {
+		0 ... 49 { false }
+		50 ... 100 { true }
+	}
+	assert high == (p >= 50)
+}
 fn relay(xs []Slot) []Slot { return xs }
 fn consume(mut xs []Slot) {}
 fn inspect_slots(xs []Slot) {
@@ -29,6 +37,7 @@ fn good() {
 	assert good.output.contains('proved return elements in []Slot range'), good.output
 	assert good.output.contains('proved argument elements in []Slot range'), good.output
 	assert good.output.contains('proved assertion'), good.output
+	assert good.output.contains('proved match covers every reachable value'), good.output
 	os.write_file(src, 'module sample
 fn invalid() []Slot { return [1, 9] }
 fn bad(n int) {

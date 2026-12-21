@@ -21,6 +21,10 @@ The compiler checks direct indexed writes such as `slots[0] = n` for `mut slots 
 with a range element type. Appending an array also checks its elements at runtime.
 Check the verifier report separately for proof coverage.
 
+Use inclusive literal patterns such as `0 ... 49` and `50 ... 100` in a
+`match` on a `Percent` parameter. Without `else`, look for a proof that the
+patterns cover every reachable value.
+
 For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
 on a `Percent` parameter at function entry. It checks that arguments and conversions
 such as `Percent(n)` satisfy those bounds. For an unrestricted `int` input, guard
