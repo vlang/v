@@ -207,3 +207,196 @@ fn test_client_and_server_agree_on_an_encoded_mcp_name() {
 	client.close()
 	server.close()
 }
+
+const region_tool_schema = '{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"},"priority":{"type":"integer","x-mcp-header":"Priority"},"verbose":{"type":"boolean","x-mcp-header":"Verbose"},"target":{"type":"object","properties":{"zone":{"type":"string","x-mcp-header":"Zone"}}},"query":{"type":"string"}},"required":["region"]}'
+
+fn noop_tool(_ Context, _ string) !ToolResult {
+	return tool_text_result('ok')
+}
+
+fn test_add_tool_rejects_invalid_x_mcp_header_annotations() {
+	mut server := new_server(name: 'headers', version: '1.0.0')
+	for name, schema in {
+		'empty':          '{"type":"object","properties":{"v":{"type":"string","x-mcp-header":""}}}'
+		'not_a_string':   '{"type":"object","properties":{"v":{"type":"string","x-mcp-header":7}}}'
+		'object':         '{"type":"object","properties":{"v":{"type":"object","x-mcp-header":"Data"}}}'
+		'array':          '{"type":"object","properties":{"v":{"type":"array","items":{"type":"string"},"x-mcp-header":"Items"}}}'
+		'null':           '{"type":"object","properties":{"v":{"type":"null","x-mcp-header":"Nil"}}}'
+		'number':         '{"type":"object","properties":{"v":{"type":"number","x-mcp-header":"Score"}}}'
+		'untyped':        '{"type":"object","properties":{"v":{"enum":["a"],"x-mcp-header":"Pick"}}}'
+		'same_case':      '{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"Region"},"b":{"type":"string","x-mcp-header":"Region"}}}'
+		'other_case':     '{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"MyField"},"b":{"type":"string","x-mcp-header":"myfield"}}}'
+		'space':          '{"type":"object","properties":{"v":{"type":"string","x-mcp-header":"My Region"}}}'
+		'colon':          '{"type":"object","properties":{"v":{"type":"string","x-mcp-header":"Region:Primary"}}}'
+		'non_ascii':      '{"type":"object","properties":{"v":{"type":"string","x-mcp-header":"Région"}}}'
+		'control':        '{"type":"object","properties":{"v":{"type":"string","x-mcp-header":"Region\\t1"}}}'
+		'root':           '{"type":"object","x-mcp-header":"Root"}'
+		'items':          '{"type":"object","properties":{"v":{"type":"array","items":{"type":"string","x-mcp-header":"Item"}}}}'
+		'any_of':         '{"type":"object","properties":{"v":{"anyOf":[{"type":"string","x-mcp-header":"Choice"}]}}}'
+		'defs':           '{"type":"object","\$defs":{"r":{"type":"string","x-mcp-header":"Ref"}},"properties":{"v":{"\$ref":"#/\$defs/r"}}}'
+		'condition':      '{"type":"object","if":{"properties":{"v":{"type":"string","x-mcp-header":"If"}}}}'
+		'pattern':        '{"type":"object","patternProperties":{"^v":{"type":"string","x-mcp-header":"Pattern"}}}'
+		'under_unusable': '{"type":"object","properties":{"v":{"type":"array","items":{"type":"object","properties":{"w":{"type":"string","x-mcp-header":"Deep"}}}}}}'
+		'dependencies':   '{"type":"object","properties":{"a":{"type":"string"}},"dependencies":{"a":{"properties":{"b":{"type":"string","x-mcp-header":"B"}}}}}'
+	} {
+		if _ := server.add_tool(Tool{ name: name, input_schema: schema }, noop_tool) {
+			assert false, 'accepted tool `${name}`'
+		} else {
+			assert err.msg().contains('x-mcp-header'), err.msg()
+			assert err.msg().contains('tool `${name}`'), err.msg()
+		}
+	}
+	// A name shared with a standard header, nested `properties`, and data
+	// that merely holds an `x-mcp-header` key are all valid.
+	server.add_tool(Tool{
+		name:         'valid'
+		input_schema: '{"type":"object","properties":{"m":{"type":"string","x-mcp-header":"Method"},"o":{"type":"object","properties":{"z":{"type":"boolean","x-mcp-header":"Z"}},"default":{"x-mcp-header":"Data"}},"x-mcp-header":{"type":"string","const":"x"}}}'
+	}, noop_tool)!
+	// So is a property named `x-mcp-header` in the keywords that map property
+	// names to other property names or to subschemas.
+	for name, schema in {
+		'dependent_required':  '{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}},"dependentRequired":{"x-mcp-header":["a"]}}'
+		'dependencies_names':  '{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}},"dependencies":{"x-mcp-header":["a"]}}'
+		'dependencies_schema': '{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}},"dependencies":{"x-mcp-header":{"required":["a"]}}}'
+		'dependent_schemas':   '{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}},"dependentSchemas":{"x-mcp-header":{"required":["a"]}}}'
+	} {
+		server.add_tool(Tool{ name: name, input_schema: schema }, noop_tool)!
+		assert parse_param_headers(schema)!.map(it.header()) == ['Mcp-Param-A'], name
+	}
+	server.add_tool(Tool{ name: 'region', input_schema: region_tool_schema }, noop_tool)!
+	headers := parse_param_headers(region_tool_schema)!
+	assert headers.map(it.header()) == ['Mcp-Param-Region', 'Mcp-Param-Priority', 'Mcp-Param-Verbose',
+		'Mcp-Param-Zone']
+	assert headers[3].path == ['target', 'zone']
+}
+
+// call_region sends a 2026-07-28 `tools/call` of the `region` tool with the
+// given arguments and `Mcp-Param-*` headers, and returns the HTTP status and
+// the JSON-RPC error code of the answer.
+fn call_region(mut server Server, arguments string, headers map[string]string) (int, int) {
+	response := header_test_post(mut server, 'tools/call', '{"name":"region","arguments":${arguments}}',
+		'region', headers)
+	decoded := decode_response(response.body) or { return response.status_code, -1 }
+	return response.status_code, decoded.error.code
+}
+
+fn test_server_rejects_a_repeated_mcp_param_header() {
+	mut server := new_header_test_server()!
+	server.add_tool(Tool{ name: 'region', input_schema: region_tool_schema }, noop_tool)!
+	// Two field lines combine into `us, evil` (RFC 9110), whatever the case of
+	// their names and even when the first one matches the body.
+	for second in ['evil', 'us'] {
+		status, code := call_region(mut server, '{"region":"us"}', {
+			'Mcp-Param-Region': 'us'
+			'mcp-param-region': second
+		})
+		assert [status, code] == [400, header_mismatch.code], second
+	}
+	// A single line holding a list is one value, compared as is.
+	status, code := call_region(mut server, '{"region":"us, evil"}', {
+		'Mcp-Param-Region': 'us, evil'
+	})
+	assert [status, code] == [200, 0]
+}
+
+fn test_is_json_number_follows_rfc_8259() {
+	for valid in ['0', '-0', '42', '-7', '42.0', '4.2e1', '4.2E+1', '1e-3', '9007199254740991'] {
+		assert is_json_number(valid), valid
+	}
+	for invalid in ['', '-', '+42', '042', '4_2', '1_000', '42.', '.5', '0x2a', '1e', '1e+', 'inf',
+		'nan', ' 42', '42 ', '4 2'] {
+		assert !is_json_number(invalid), invalid
+	}
+}
+
+fn test_server_checks_mcp_param_headers_against_the_arguments() {
+	mut server := new_header_test_server()!
+	server.add_tool(Tool{ name: 'region', input_schema: region_tool_schema }, noop_tool)!
+	ok := [200, 0]
+	mismatch := [400, header_mismatch.code]
+	for arguments, headers_and_status in {
+		// Plain, encoded and literal values.
+		'{"region":"us-west1"}':                      {
+			'Mcp-Param-Region: us-west1': ok
+		}
+		'{"region":"Hello"}':                         {
+			'Mcp-Param-Region: =?base64?SGVsbG8=?=':    ok
+			'Mcp-Param-Region: =?base64?SGVsbG8?=':     mismatch
+			'Mcp-Param-Region: =?base64?SGVs!!!bG8=?=': mismatch
+			'Mcp-Param-Region: Hello2':                 mismatch
+		}
+		'{"region":"SGVsbG8="}':                      {
+			'Mcp-Param-Region: SGVsbG8=': ok
+		}
+		'{"region":"=?base64?SGVsbG8="}':             {
+			'Mcp-Param-Region: =?base64?SGVsbG8=': ok
+		}
+		'{"region":"café"}':                          {
+			'Mcp-Param-Region: =?base64?Y2Fmw6k=?=': ok
+			'Mcp-Param-Region: café':                mismatch
+		}
+		'{"region":""}':                              {
+			'Mcp-Param-Region: ': ok
+		}
+		// Header names are case-insensitive.
+		'{"region":"eu"}':                            {
+			'mcp-param-region: eu': ok
+		}
+		// A value in the body needs its header, and a header needs a value.
+		'{"region":"us-west1","query":"SELECT 1"}':   {
+			'': mismatch
+		}
+		'{"query":"SELECT 1"}':                       {
+			'':                     ok
+			'Mcp-Param-Region: eu': mismatch
+		}
+		'{"region":null}':                            {
+			'': ok
+		}
+		// Null arguments run the handler with `{}`, so they hold no value.
+		'null':                                       {
+			'':                     ok
+			'Mcp-Param-Region: us': mismatch
+		}
+		// Integers compare numerically, booleans as `true` and `false`.
+		'{"region":"r","priority":42}':               {
+			'Mcp-Param-Region: r|Mcp-Param-Priority: 42':    ok
+			'Mcp-Param-Region: r|Mcp-Param-Priority: 42.0':  ok
+			'Mcp-Param-Region: r|Mcp-Param-Priority: 43':    mismatch
+			'Mcp-Param-Region: r|Mcp-Param-Priority: x':     mismatch
+			// Only JSON number syntax counts, not V literals or other forms.
+			'Mcp-Param-Region: r|Mcp-Param-Priority: 4.2e1': ok
+			'Mcp-Param-Region: r|Mcp-Param-Priority: 4_2':   mismatch
+			'Mcp-Param-Region: r|Mcp-Param-Priority: 042':   mismatch
+			'Mcp-Param-Region: r|Mcp-Param-Priority: +42':   mismatch
+			'Mcp-Param-Region: r|Mcp-Param-Priority: 42.':   mismatch
+			'Mcp-Param-Region: r|Mcp-Param-Priority: 0x2a':  mismatch
+		}
+		'{"region":"r","priority":9007199254740993}': {
+			'Mcp-Param-Region: r|Mcp-Param-Priority: 9007199254740993': mismatch
+		}
+		'{"region":"r","verbose":false}':             {
+			'Mcp-Param-Region: r|Mcp-Param-Verbose: false': ok
+			'Mcp-Param-Region: r|Mcp-Param-Verbose: False': mismatch
+		}
+		// A nested property is read at its exact path.
+		'{"region":"r","target":{"zone":"z1"}}':      {
+			'Mcp-Param-Region: r|Mcp-Param-Zone: z1': ok
+			'Mcp-Param-Region: r':                    mismatch
+		}
+		'{"region":"r","target":{}}':                 {
+			'Mcp-Param-Region: r': ok
+		}
+	} {
+		for spec, expected in headers_and_status {
+			mut headers := map[string]string{}
+			for line in spec.split('|') {
+				if line != '' {
+					headers[line.all_before(':')] = line.all_after(': ')
+				}
+			}
+			status, code := call_region(mut server, arguments, headers)
+			assert [status, code] == expected, '${arguments} with ${spec}'
+		}
+	}
+}

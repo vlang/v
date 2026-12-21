@@ -1,6 +1,9 @@
 module mcp
 
 import encoding.base64
+import json2 as json
+import math
+import strconv
 
 // header_base64_prefix and header_base64_suffix wrap a header value that the
 // 2026-07-28 Streamable HTTP transport sends Base64-encoded: a value that is
@@ -74,4 +77,274 @@ fn decode_header_value(raw string) !string {
 // excludes from a field value.
 fn trim_header_ows(value string) string {
 	return value.trim(' \t')
+}
+
+// mcp_param_header_prefix starts the name of every header mirroring a tool
+// parameter annotated with `x-mcp-header`.
+const mcp_param_header_prefix = 'Mcp-Param-'
+
+// max_safe_integer bounds the integers an `Mcp-Param-*` header can carry: the
+// ones an IEEE 754 double represents exactly.
+const max_safe_integer = f64(9007199254740991)
+
+// ParamHeader is one `x-mcp-header` annotation of a tool input schema: the
+// argument at `path`, a chain of `properties` keys, is mirrored into the
+// `Mcp-Param-{name}` header.
+struct ParamHeader {
+	name string
+	path []string
+	// kind is the JSON Schema type of the property: `string`, `integer` or
+	// `boolean`.
+	kind string
+}
+
+// header returns the full name of the header the annotation designates.
+fn (p ParamHeader) header() string {
+	return mcp_param_header_prefix + p.name
+}
+
+// parse_param_headers reads the `x-mcp-header` annotations of a tool input
+// schema, and fails with the reason when one breaks a 2026-07-28 rule: the
+// name must be a non-empty HTTP token, unique regardless of case, and sit on a
+// `string`, `integer` or `boolean` property reached from the root through
+// `properties` keys only, never through `items`, a composition, a condition
+// or a `$ref`.
+fn parse_param_headers(input_schema string) ![]ParamHeader {
+	schema := json.decode_standard[json.Any](input_schema) or {
+		return error('the input schema is not valid JSON')
+	}
+	mut headers := []ParamHeader{}
+	mut seen := map[string]bool{}
+	scan_param_headers(schema, []string{}, true, mut headers, mut seen)!
+	return headers
+}
+
+// schema_data_keywords hold instance data or property names rather than
+// subschemas, so an `x-mcp-header` key inside them is not an annotation.
+const schema_data_keywords = ['const', 'default', 'enum', 'examples', 'dependentRequired']
+
+// schema_map_keywords map names to subschemas that no argument path reaches.
+// Draft-07 `dependencies` also maps names to arrays of property names, which
+// hold no annotation.
+const schema_map_keywords = ['patternProperties', '\$defs', 'definitions', 'dependentSchemas',
+	'dependencies']
+
+// scan_param_headers walks a schema node. `reachable` tells whether the node
+// is reached from the root through `properties` keys only, `path` being those
+// keys.
+fn scan_param_headers(node json.Any, path []string, reachable bool, mut headers []ParamHeader, mut seen map[string]bool) ! {
+	if node is []json.Any {
+		for item in node {
+			scan_param_headers(item, path, false, mut headers, mut seen)!
+		}
+		return
+	}
+	if node !is map[string]json.Any {
+		return
+	}
+	members := node.as_map()
+	if annotation := members['x-mcp-header'] {
+		headers << check_param_header(annotation, members, path, reachable, mut seen)!
+	}
+	for key, child in members {
+		if key == 'x-mcp-header' || key in schema_data_keywords {
+			continue
+		}
+		if key == 'properties' || key in schema_map_keywords {
+			if child is map[string]json.Any {
+				for name, property in child.as_map() {
+					if key == 'properties' {
+						mut property_path := path.clone()
+						property_path << name
+						scan_param_headers(property, property_path, reachable, mut headers, mut
+							seen)!
+					} else {
+						scan_param_headers(property, path, false, mut headers, mut seen)!
+					}
+				}
+			}
+			continue
+		}
+		scan_param_headers(child, path, false, mut headers, mut seen)!
+	}
+}
+
+// check_param_header validates one `x-mcp-header` annotation found on the
+// schema `members` at `path`.
+fn check_param_header(annotation json.Any, members map[string]json.Any, path []string, reachable bool, mut seen map[string]bool) !ParamHeader {
+	if annotation !is string {
+		return error('an `x-mcp-header` value must be a string')
+	}
+	name := annotation.str()
+	if path.len == 0 || !reachable {
+		return error('`x-mcp-header` `${name}` is not on a property reached through `properties` only')
+	}
+	property := path.join('.')
+	if name == '' {
+		return error('`x-mcp-header` of property `${property}` is empty')
+	}
+	for ch in name {
+		if !is_http_tchar(ch) {
+			return error('`x-mcp-header` `${name}` of property `${property}` is not an HTTP token')
+		}
+	}
+	kind := members['type'] or { json.Any('') }
+	if kind !is string || kind.str() !in ['string', 'integer', 'boolean'] {
+		return error('`x-mcp-header` `${name}` of property `${property}` needs a `string`, `integer` or `boolean` type')
+	}
+	folded := name.to_lower()
+	if folded in seen {
+		return error('`x-mcp-header` `${name}` is used twice')
+	}
+	seen[folded] = true
+	return ParamHeader{
+		name: name
+		path: path.clone()
+		kind: kind.str()
+	}
+}
+
+// is_http_tchar reports whether `ch` may appear in an HTTP token (RFC 9110,
+// section 5.6.2).
+fn is_http_tchar(ch u8) bool {
+	return ch.is_letter() || ch.is_digit() || ch in [`!`, `#`, `$`, `%`, `&`, `'`, `*`, `+`, `-`,
+		`.`, `^`, `_`, `\``, `|`, `~`]
+}
+
+// argument_at returns the value at `path` in the decoded tool `arguments`, or
+// none when a step is missing or the value is null: the header is then
+// omitted.
+fn argument_at(arguments json.Any, path []string) ?json.Any {
+	if path.len == 0 {
+		if arguments is json.Null {
+			return none
+		}
+		return arguments
+	}
+	if arguments is map[string]json.Any {
+		child := arguments[path[0]] or { return none }
+		return argument_at(child, path[1..])
+	}
+	return none
+}
+
+// decode_tool_arguments decodes the raw `arguments` of a `tools/call`. An
+// absent or null value is an empty object, as for the dispatcher, which runs
+// the handler with `{}`: any `Mcp-Param-*` header is then rejected.
+fn decode_tool_arguments(arguments string) !json.Any {
+	trimmed := arguments.trim_space()
+	if trimmed == '' || trimmed == 'null' {
+		return json.Any(map[string]json.Any{})
+	}
+	return json.decode_standard[json.Any](arguments)
+}
+
+// any_number returns the value of a JSON number.
+fn any_number(value json.Any) ?f64 {
+	return match value {
+		f64 { value }
+		f32 { f64(value) }
+		i64 { f64(value) }
+		int { f64(value) }
+		i32 { f64(value) }
+		i16 { f64(value) }
+		i8 { f64(value) }
+		u64 { f64(value) }
+		u32 { f64(value) }
+		u16 { f64(value) }
+		u8 { f64(value) }
+		else { none }
+	}
+}
+
+// is_json_number reports whether `text` follows the JSON number grammar
+// (RFC 8259, section 6): an optional minus, an integer part without leading
+// zeros, then an optional fraction and exponent.
+fn is_json_number(text string) bool {
+	mut i := 0
+	if i < text.len && text[i] == `-` {
+		i++
+	}
+	if i < text.len && text[i] == `0` {
+		i++
+	} else if i < text.len && text[i] >= `1` && text[i] <= `9` {
+		for i < text.len && text[i].is_digit() {
+			i++
+		}
+	} else {
+		return false
+	}
+	if i < text.len && text[i] == `.` {
+		i++
+		start := i
+		for i < text.len && text[i].is_digit() {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	if i < text.len && (text[i] == `e` || text[i] == `E`) {
+		i++
+		if i < text.len && (text[i] == `+` || text[i] == `-`) {
+			i++
+		}
+		start := i
+		for i < text.len && text[i].is_digit() {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	return i == text.len
+}
+
+// param_header_mismatch compares the `Mcp-Param-*` header of an annotation,
+// given as the values of its field lines, with the argument it mirrors, and
+// returns why they disagree: a header must be present exactly when the
+// argument is set and not null, sent once, hold valid characters, and once
+// decoded equal the argument. Numbers are compared numerically, so `42.0`
+// matches `42`, but only in JSON number syntax.
+fn param_header_mismatch(p ParamHeader, arguments json.Any, lines []string) ?string {
+	header := p.header()
+	property := p.path.join('.')
+	value := argument_at(arguments, p.path)
+	if lines.len == 0 {
+		if _ := value {
+			return '`${header}` is missing while argument `${property}` is set'
+		}
+		return none
+	}
+	// Repeated field lines combine into `first, second` (RFC 9110), a value an
+	// intermediary may read differently from the one checked here.
+	if lines.len > 1 {
+		return '`${header}` is sent more than once'
+	}
+	raw := lines[0]
+	body := value or { return '`${header}` is set while argument `${property}` is absent' }
+	decoded := decode_header_value(trim_header_ows(raw)) or { return '`${header}` ${err.msg()}' }
+	agrees := match body {
+		string {
+			decoded == body
+		}
+		bool {
+			decoded == if body { 'true' } else { 'false' }
+		}
+		else {
+			number := any_number(body) or {
+				return 'argument `${property}` cannot be mirrored into `${header}`'
+			}
+			if math.abs(number) > max_safe_integer {
+				return 'argument `${property}` is outside the safe integer range'
+			}
+			// strconv also reads V literals such as `4_2`, which no
+			// intermediary takes for a number.
+			is_json_number(decoded) && (strconv.atof64(decoded) or { math.nan() }) == number
+		}
+	}
+	if !agrees {
+		return '`${header}` contradicts argument `${property}`'
+	}
+	return none
 }

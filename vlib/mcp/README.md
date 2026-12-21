@@ -52,7 +52,7 @@ carries no 2026-only fields, and vice versa.
 | Streamed SSE responses, open `subscriptions/listen` over HTTP    | ✅ 2026-07-28      |
 | Tasks utility (`tasks/*`)                                       | ⏳ deferred (experimental) |
 | OAuth Authorization                                              | ⏳ deferred (`SHOULD`)     |
-| `x-mcp-header` tool parameters mirrored as `Mcp-Param-*` headers | ⏳ not implemented |
+| `x-mcp-header` tool parameters mirrored as `Mcp-Param-*` headers | ⏳ server only     |
 
 A comprehensive demo server lives at
 [`examples/mcp/server.v`](../../examples/mcp/server.v).
@@ -95,7 +95,8 @@ fn main() {
 ```
 
 `add_tool` rejects a name outside `A-Z a-z 0-9 _ - .` (or longer than 128
-bytes), an `input_schema` that is not a JSON object with `"type":"object"`,
+bytes), an `input_schema` that is not a JSON object with `"type":"object"` or
+holds an invalid [`x-mcp-header`](#tool-parameters-in-headers) annotation,
 and an `output_schema` that is not a JSON object. The server answers `-32602`
 when `tools/call` arguments are not an object, when `prompts/get` arguments
 are not an object of strings or lack a `required` one, and when
@@ -511,6 +512,42 @@ does a 401 or 403 whatever its body, `listen` included: the error holds the
 `client.close()` on a stdio client closes the server's input first and waits up
 to 1 s for it to exit, then sends SIGTERM, and SIGKILL after another second.
 
+### Tool parameters in headers
+
+A tool can have parameters mirrored into `Mcp-Param-{Name}` headers, so that
+a gateway can route on them without reading the body, by annotating them with
+`x-mcp-header` in its `input_schema`:
+
+```v oksyntax
+import mcp
+
+mut server := mcp.new_server(name: 'sql', version: '1.0.0')
+server.add_tool(mcp.Tool{
+	name:         'execute_sql'
+	input_schema: '{"type":"object","properties":{' +
+		'"region":{"type":"string","x-mcp-header":"Region"},"query":{"type":"string"}}}'
+}, fn (_ mcp.Context, arguments string) !mcp.ToolResult {
+	return mcp.tool_text_result('ran ${arguments}')
+})!
+```
+
+`add_tool` fails unless every annotation is a non-empty HTTP token, unique
+regardless of case, on a `string`, `integer` or `boolean` property reached
+from the root through `properties` keys only: not through `items`, `anyOf`
+and the other compositions, `if`/`then`/`else`, `$ref` or `$defs`.
+
+Over 2026-07-28 HTTP, the server checks each `tools/call` against those headers:
+an argument that is set and not null needs its header, a header needs its
+argument (absent or null `arguments` hold none), a header comes on one field
+line only, and the header, decoded from `=?base64?...?=` when wrapped in it,
+must equal the argument. Integers compare numerically when the header is a
+JSON number (`42.0` matches `42`, `4_2` does not) and must stay within
+±(2^53 - 1); booleans are `true` or `false`. Any failure is a
+`HeaderMismatchError` (-32020) with HTTP 400, as is a raw value holding a
+character a header cannot carry or a sentinel that is not canonical Base64.
+Headers that no annotation names are ignored. Over stdio, and on 2025-11-25
+sessions, annotations change nothing.
+
 ### Listening for notifications
 
 `client.listen` opens a subscription and returns the subset the server agreed
@@ -687,8 +724,8 @@ v run examples/mcp/conformance_server.v 127.0.0.1:3000
 npx @modelcontextprotocol/conformance server --url http://127.0.0.1:3000/mcp
 ```
 
-It passes the whole active 2026-07-28 suite. With `--suite all`, the tasks
-extension and `x-mcp-header` checks fail, as neither is implemented. With
+It passes the whole active 2026-07-28 suite. With `--suite all`, only the
+checks of the tasks extension fail, as it is not implemented. With
 `--spec-version 2025-11-25`, only `tools-call-with-logging` fails: a 2025-11-25
 POST answer is not streamed, so the logs of the tool are queued for the GET
 stream, which the client reads after the check has stopped waiting for them.
