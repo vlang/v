@@ -22,23 +22,40 @@ fn test_stdlib_imports_ignore_application_submodule_names() ! {
 	test_file := os.join_path(module_dir, 'reader_test.v')
 	os.write_file(test_file, 'module io\nfn test_value() { assert value() == 42 }\n')!
 
-	for source in [main_file, test_file] {
-		cache := os.join_path(root, os.file_name(source) + '_cache')
-		environment := {
-			'VFLAGS':                              ''
-			'VMODULES':                            root
-			'V3CACHE':                             cache
-			'VTMP':                                vtmp
-			'V3_CACHE_FORCE_SOURCE':               ''
-			'V3_INTERNAL_CACHE_FORCE_SOURCE':      ''
-			'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE': '1'
-			'V3_DISABLE_UNCHANGED_BUILD_CACHE':    '1'
-		}
-		for phase in ['cold', 'warm'] {
+	// Each source has its own cache. Complete both cold builds before testing reuse.
+	sources := [main_file, test_file]
+	for phase in ['cold', 'warm'] {
+		mut jobs := []thread os.Result{}
+		mut programs := []string{}
+		for source in sources {
+			cache := os.join_path(root, os.file_name(source) + '_cache')
+			environment := {
+				'VFLAGS':                              ''
+				'VMODULES':                            root
+				'V3CACHE':                             cache
+				'VTMP':                                vtmp
+				'V3_CACHE_FORCE_SOURCE':               ''
+				'V3_INTERNAL_CACHE_FORCE_SOURCE':      ''
+				'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE': '1'
+				'V3_DISABLE_UNCHANGED_BUILD_CACHE':    '1'
+			}
 			program := os.join_path(root, os.file_name(source) + '_' + phase)
-			compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-no-retry-compilation', '-no-parallel',
-				'-cc', 'cc', '-skip-running', '-o', program, source], root,
+			programs << program
+			jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, [
+				'-no-retry-compilation',
+				'-no-parallel',
+				'-cc',
+				'cc',
+				'-skip-running',
+				'-o',
+				program,
+				source,
+			], root,
 				environment)
+		}
+		for i, compiled in jobs.wait() {
+			source := sources[i]
+			program := programs[i]
 			assert compiled.exit_code == 0, source + ' (' + phase + '): ' + compiled.output
 			result := cmdexec.run_with_timeout(program, [], 10_000)
 			assert result.exit_code == 0, source + ' (' + phase + '): ' + result.output
@@ -51,15 +68,7 @@ fn test_stdlib_imports_ignore_application_submodule_names() ! {
 
 fn test_workflow_workspace_import_order_matches_the_compiler() ! {
 	work := os.join_path(os.vtmp_dir(), 'skill_workspace_order_${os.getpid()}')
-	previous_modules := os.getenv_opt('VMODULES')
-	defer {
-		if value := previous_modules {
-			os.setenv('VMODULES', value, true)
-		} else {
-			os.unsetenv('VMODULES')
-		}
-		os.rmdir_all(work) or {}
-	}
+	defer { os.rmdir_all(work) or {} }
 	workspace := os.join_path(work, 'workspace')
 	library := os.join_path(workspace, 'packages', 'different_directory')
 	application := os.join_path(workspace, 'packages', 'application')
@@ -79,13 +88,16 @@ fn test_workflow_workspace_import_order_matches_the_compiler() ! {
 	main_file := os.join_path(application, 'main.v')
 	os.write_file(main_file,
 		'import skill_workspace_lib\nfn main() { println(skill_workspace_lib.source()) }\n')!
-	os.setenv('VMODULES', installed_root, true)
-	program := os.join_path(work, 'app')
-	local := os.exec([@VEXE, '-nocache', '-o', program, 'run', main_file])
+	env := {
+		'VMODULES': installed_root
+	}
+	local_job := spawn cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-o',
+		os.join_path(work, 'local_app'), 'run', main_file], '', env)
+	explicit := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-path', '@vlib|@vmodules',
+		'-o', os.join_path(work, 'installed_app'), 'run', main_file], '', env)
+	local := local_job.wait()
 	assert local.exit_code == 0, local.output
 	assert local.output.trim_space() == 'workspace'
-	explicit := os.exec([@VEXE, '-nocache', '-path', '@vlib|@vmodules', '-o', program, 'run',
-		main_file])
 	assert explicit.exit_code == 0, explicit.output
 	assert explicit.output.trim_space() == 'installed'
 }
