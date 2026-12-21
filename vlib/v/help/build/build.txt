@@ -295,6 +295,13 @@ NB: the build flags are shared with the run command too:
     folded, and `if` branches with a known condition are pruned. Off by default. Use `-v` to
     see how many branches were pruned.
 
+  -partial-eval-target <fn>
+    Restrict -partial-eval to the named function (qualified or bare). Repeatable.
+
+  -partial-eval-arg <name=value>
+    Bind a parameter of a -partial-eval-target to a scalar constant (int, bool or string).
+    Repeatable.
+
   -profile-no-inline
     Skip [inline] functions when profiling.
 

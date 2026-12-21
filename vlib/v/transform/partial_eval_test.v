@@ -685,3 +685,79 @@ pub fn d() int {
 	assert partial_eval(mut b, one).folded_idents == 1
 	assert fn_return_value(b, 'd') == 'int_literal:5'
 }
+
+const targeted_source = "module main
+
+const limit = 10
+
+fn classify(n int) string {
+	if n > limit {
+		return 'big'
+	}
+	return 'small'
+}
+
+fn other(n int) string {
+	if n > limit {
+		return 'other big'
+	}
+	return 'other small'
+}
+"
+
+fn test_const_arg_bindings_prune_the_target() {
+	mut a := parse_source(targeted_source)
+	mut config := collect_partial_eval_config(a)
+	configure_partial_eval(mut config, ['main.classify'], ['n=5']) or { panic(err) }
+	res := partial_eval(mut a, config)
+	assert res.pruned_branches == 1
+	assert 'main.classify' in res.seen_targets
+	literals := all_string_literals(a)
+	assert 'big' !in literals
+	assert 'small' in literals
+	assert 'other big' in literals
+}
+
+fn test_const_arg_bindings_are_scoped_to_the_target() {
+	mut a := parse_source(targeted_source)
+	mut config := collect_partial_eval_config(a)
+	configure_partial_eval(mut config, ['main.other'], ['n=20']) or { panic(err) }
+	res := partial_eval(mut a, config)
+	assert res.pruned_branches == 1
+	assert count_if_exprs(a) == 1
+	literals := all_string_literals(a)
+	assert 'other big' in literals
+	assert 'big' in literals
+	assert 'small' in literals
+}
+
+fn test_parse_const_value() {
+	assert (parse_const_value('5') or { ConstValue{} }).kind == .int_literal
+	assert (parse_const_value('true') or { ConstValue{} }).value == 'true'
+	assert (parse_const_value("'abc'") or { ConstValue{} }).value == 'abc'
+	if _ := parse_const_value('abc') {
+		assert false
+	}
+	if _ := parse_const_value(r"'a\nb'") {
+		assert false
+	}
+}
+
+fn test_parse_const_arg_requires_name_and_value() {
+	if _, _ := parse_const_arg('n') {
+		assert false
+	} else {
+		assert err.msg().contains('name=value')
+	}
+	name, value := parse_const_arg('n=7') or { panic(err) }
+	assert name == 'n'
+	assert value.value == '7'
+}
+
+fn test_const_args_require_a_target() {
+	if _ := const_arg_bindings([], ['n=5']) {
+		assert false
+	} else {
+		assert err.msg().contains('target')
+	}
+}
