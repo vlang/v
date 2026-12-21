@@ -10,6 +10,12 @@ struct LiteralOutputCall {
 	line bool
 }
 
+struct LiteralOutputProgram {
+mut:
+	calls []LiteralOutputCall
+	loops int
+}
+
 // generated_literal_output_only reports that the emitted program has no V
 // runtime or atomic operations, so the driver need not link atomic support.
 pub fn (g &FlatGen) generated_literal_output_only() bool {
@@ -33,25 +39,30 @@ fn (mut g FlatGen) literal_output_program() ?string {
 			return none
 		}
 	}
-	mut calls := []LiteralOutputCall{}
+	mut program := LiteralOutputProgram{}
 	for id, node in g.a.nodes {
 		if node.kind == .file && node.value in g.tc.diagnostic_files {
-			if !g.collect_literal_output_calls(flat.NodeId(id), mut calls) {
+			if !g.collect_literal_output_calls(flat.NodeId(id), mut program) {
 				return none
 			}
 		}
 	}
+	// The minimal emitter writes every call before the loop, so reject programs
+	// where the source order of output and an infinite loop is not preserved.
+	if program.loops > 0 && program.calls.len > 0 {
+		return none
+	}
 	// No calls is still a complete program: an empty file only needs the entry
 	// point, not the V runtime and its initialization.
 	if g.target.os == 'android' {
-		return g.literal_android_output(calls)
+		return g.literal_android_output(program)
 	}
 	if g.target.os == 'ios' {
-		return g.literal_ios_output(calls)
+		return g.literal_ios_output(program)
 	}
 	windows := g.target.os == 'windows'
 	if windows {
-		for call in calls {
+		for call in program.calls {
 			for byte in call.text {
 				if byte >= 128 {
 					return none
@@ -67,8 +78,8 @@ fn (mut g FlatGen) literal_output_program() ?string {
 	defer { unsafe { out.free() } }
 	// libc handles the complete write and adds the newline. No V string value,
 	// allocator, initialization function, or intermediate buffer is needed.
-	if calls.len == 1 && calls[0].fd == 1 && calls[0].line
-		&& !calls[0].text.contains('\x00') {
+	if program.calls.len == 1 && program.calls[0].fd == 1 && program.calls[0].line
+		&& !program.calls[0].text.contains('\x00') {
 		out.writeln(g.literal_output_c_declaration('puts')?)
 		if windows {
 			out.writeln(g.literal_output_c_declaration('_setmode')?)
@@ -77,13 +88,13 @@ fn (mut g FlatGen) literal_output_program() ?string {
 		if windows {
 			out.writeln('\t_setmode(1, 0x8000);')
 		}
-		out.writeln('\tputs("${c_byte_string_escape(calls[0].text)}");')
+		out.writeln('\tputs("${c_byte_string_escape(program.calls[0].text)}");')
 		out.writeln('\treturn 0;')
 		out.writeln('}')
 		return out.str()
 	}
 	mut writes := []LiteralOutputCall{}
-	for call in calls {
+	for call in program.calls {
 		text := if call.line { call.text + '\n' } else { call.text }
 		if text.len > 0 {
 			writes << LiteralOutputCall{ fd: call.fd, text: text }
@@ -123,7 +134,14 @@ fn (mut g FlatGen) literal_output_program() ?string {
 		out.writeln('\t\t}')
 		out.writeln('\t}')
 	}
-	out.writeln('\treturn 0;')
+	if program.loops > 0 {
+		// `for {}` stays an infinite loop; a constant condition is never assumed
+		// to terminate by a conforming C compiler.
+		out.writeln('\tfor (;;) {')
+		out.writeln('\t}')
+	} else {
+		out.writeln('\treturn 0;')
+	}
 	out.writeln('}')
 	return out.str()
 }
@@ -158,7 +176,7 @@ fn (mut g FlatGen) literal_output_c_flags() []string {
 	return flags
 }
 
-fn (mut g FlatGen) literal_android_output(calls []LiteralOutputCall) ?string {
+fn (mut g FlatGen) literal_android_output(program LiteralOutputProgram) ?string {
 	mut out := strings.new_builder(512)
 	defer { unsafe { out.free() } }
 	out.writeln(g.literal_output_c_declaration('__android_log_print')?)
@@ -174,20 +192,25 @@ fn (mut g FlatGen) literal_android_output(calls []LiteralOutputCall) ?string {
 	out.writeln('#endif')
 	out.writeln('#define V_ANDROID_LOG_TAG_NAME V_ANDROID_LOG_NAME(V_ANDROID_LOG_TAG)')
 	out.writeln('int main(void) {')
-	for call in calls {
+	for call in program.calls {
 		priority := if call.fd == 1 { 4 } else { 6 }
 		// Android's print and println both append a newline on stdout. Stderr
 		// appends one only for eprintln; printf precision preserves its NUL handling.
 		format := if call.fd == 1 || call.line { '%.*s\\n' } else { '%.*s' }
 		out.writeln('\t__android_log_print(${priority}, V_ANDROID_LOG_TAG_NAME, "${format}", ${call.text.len}, "${c_byte_string_escape(call.text)}");')
 	}
-	out.writeln('\treturn 0;')
+	if program.loops > 0 {
+		out.writeln('\tfor (;;) {')
+		out.writeln('\t}')
+	} else {
+		out.writeln('\treturn 0;')
+	}
 	out.writeln('}')
 	return out.str()
 }
 
-fn (mut g FlatGen) literal_ios_output(calls []LiteralOutputCall) ?string {
-	for call in calls {
+fn (mut g FlatGen) literal_ios_output(program LiteralOutputProgram) ?string {
+	for call in program.calls {
 		// WrappedNSLog treats its first argument as an NSString format string.
 		// Preserve the regular runtime's formatting path for those literals.
 		if call.text.contains('%') {
@@ -198,15 +221,20 @@ fn (mut g FlatGen) literal_ios_output(calls []LiteralOutputCall) ?string {
 	defer { unsafe { out.free() } }
 	out.writeln(g.literal_output_c_declaration('WrappedNSLog')?)
 	out.writeln('int main(void) {')
-	for call in calls {
+	for call in program.calls {
 		out.writeln('\tWrappedNSLog("${c_byte_string_escape(call.text)}");')
 	}
-	out.writeln('\treturn 0;')
+	if program.loops > 0 {
+		out.writeln('\tfor (;;) {')
+		out.writeln('\t}')
+	} else {
+		out.writeln('\treturn 0;')
+	}
 	out.writeln('}')
 	return out.str()
 }
 
-fn (g &FlatGen) collect_literal_output_calls(id flat.NodeId, mut calls []LiteralOutputCall) bool {
+fn (g &FlatGen) collect_literal_output_calls(id flat.NodeId, mut program LiteralOutputProgram) bool {
 	node := g.a.node(id)
 	match node.kind {
 		.file, .block, .expr_stmt {}
@@ -222,17 +250,38 @@ fn (g &FlatGen) collect_literal_output_calls(id flat.NodeId, mut calls []Literal
 				|| callee.value !in ['print', 'println', 'eprint', 'eprintln'] {
 				return false
 			}
-			calls << LiteralOutputCall{
+			program.calls << LiteralOutputCall{
 				fd:   if callee.value.starts_with('e') { 2 } else { 1 }
 				text: arg.value
 				line: callee.value.ends_with('ln')
 			}
 			return true
 		}
+		.for_stmt {
+			// `for {}` is an empty infinite loop: no output and no runtime.
+			if node.children_count != 3 { return false }
+			for i in 0 .. 3 {
+				if g.a.child_node(node, i).kind != .empty { return false }
+			}
+			program.loops++
+			return true
+		}
+		.decl_assign, .assign {
+			// `_ := literal` discards a value with no side effect.
+			if node.children_count != 2 { return false }
+			target := g.a.child_node(node, 0)
+			value := g.a.child_node(node, 1)
+			if target.kind != .ident || target.value != '_'
+				|| value.kind !in [.int_literal, .float_literal, .bool_literal, .char_literal,
+					.string_literal] {
+				return false
+			}
+			return true
+		}
 		else { return false }
 	}
 	for i in 0 .. node.children_count {
-		if !g.collect_literal_output_calls(g.a.child(node, i), mut calls) { return false }
+		if !g.collect_literal_output_calls(g.a.child(node, i), mut program) { return false }
 	}
 	return true
 }
