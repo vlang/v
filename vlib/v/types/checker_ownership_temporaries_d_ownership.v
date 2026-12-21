@@ -311,7 +311,8 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	for value in returns {
 		cloned_param := tc.ownership_returned_mut_array_param(decl, value, payload)
 		independent = independent
-			&& (cloned_param || tc.ownership_value_has_independent_storage(value, typ, path, 0))
+			&& (cloned_param || tc.ownership_value_has_independent_storage(value, typ, path, 0)
+				|| tc.ownership_returned_local_array_is_independent(decl, value, payload, path))
 		if buffer && wraps_payload && tc.ownership_return_is_error(value) {
 			continue
 		}
@@ -585,6 +586,50 @@ fn (mut tc TypeChecker) ownership_returned_local_fresh_buffer(decl flat.Node, va
 		}
 	}
 	return decls == 1 && fresh
+}
+
+// ownership_returned_local_array_is_independent reports `return name`, where name is a local
+// array with its own buffer, and each element in it has its own storage too.
+fn (mut tc TypeChecker) ownership_returned_local_array_is_independent(decl flat.Node, value flat.NodeId, typ Type, path []flat.NodeId) bool {
+	if typ !is Array || !tc.ownership_returned_local_fresh_buffer(decl, value, path) {
+		return false
+	}
+	name := tc.a.node(tc.ownership_unwrap_expr(value)).value
+	for i in 0 .. decl.children_count {
+		if !tc.ownership_local_elements_are_independent(tc.a.child(&decl, i), name, typ, path) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_local_elements_are_independent checks the first value of the local array `name` and
+// each value that is appended to it below `id`.
+fn (mut tc TypeChecker) ownership_local_elements_are_independent(id flat.NodeId, name string, typ Type, path []flat.NodeId) bool {
+	if !tc.valid_node_id(id) || typ !is Array {
+		return true
+	}
+	node := tc.a.node(id)
+	if node.children_count == 2 && (node.kind == .decl_assign
+		|| (node.kind == .infix && node.op == .left_shift))
+		&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+		value := tc.a.child(node, 1)
+		mut expected := typ.source_type_id()
+		if node.kind == .infix {
+			// `name << x` appends one element, or all elements of an array.
+			element := typ.elem_type.source_type_id()
+			if unalias_type(tc.resolve_type(value)).source_type_id() != expected {
+				expected = element
+			}
+		}
+		return tc.ownership_value_has_independent_storage(value, expected, path, 0)
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_local_elements_are_independent(tc.a.child(node, i), name, typ, path) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_local_buffer_uses checks each mention of the local name below id:
