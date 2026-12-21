@@ -731,6 +731,9 @@ A struct value passed to a `&T` parameter or receiver, as in `c.add()` for
 `fn (c &Counter) add()`, passes its address like `&c`; such a call to a checked function is an
 abstract call too.
 
+The result of an abstract call is a fresh value of its declared type. A scalar alias such as
+`time.Duration` keeps its name, so `sw.elapsed().microseconds()` calls the alias's method.
+
 An abstract call does not see the callee, so it assumes the callee writes all memory it can
 reach, whatever V's mutability says: V lets a callee store an immutable array in a `mut`
 field and write through it, and any callee can hand a pointer to C code.

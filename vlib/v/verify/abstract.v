@@ -838,7 +838,11 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 	}
 	scalar := g.scalar(context, typ) or { return opaque }
 	if scalar.is_integer() || scalar == .boolean || scalar.is_float() {
-		return g.fresh_scalar(label, scalar)
+		// An alias such as `time.Duration` keeps its name for its methods.
+		return Value{
+			...g.fresh_scalar(label, scalar)
+			alias_name: g.alias_key(context, typ)
+		}
 	}
 	return opaque
 }

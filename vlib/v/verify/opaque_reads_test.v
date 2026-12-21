@@ -1876,3 +1876,24 @@ fn test_elements_of_nested_arrays_have_lengths() ! {
 	assert statuses(program, 'same', config)!.any(it != .proved)
 	assert statuses(program, 'moved', config)!.any(it != .proved)
 }
+
+const alias_result_source = 'type Dur = i64
+fn (d Dur) half() i64 {
+	return i64(d) / 2
+}
+fn C.elapsed() Dur
+fn check() i64 {
+	h := C.elapsed().half()
+	assert h == 0
+	return h
+}
+'
+
+// An unknown result of an alias type, such as `time.Duration`, keeps the
+// alias, so its methods resolve.
+fn test_unknown_results_keep_their_alias() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('alias_result.c.v', alias_result_source, 64)!
+	assert !program.skipped.any(it.function_name == 'check')
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
