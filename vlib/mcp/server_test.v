@@ -688,7 +688,7 @@ fn test_completion_complete_routes_to_registered_handler() {
 	assert body.contains('"hasMore":false')
 }
 
-fn test_completion_unknown_handler_returns_empty_values() {
+fn test_completion_unknown_handler_is_invalid_params() {
 	mut server := new_server(name: 'cplt', version: '0')
 	server.add_completion(CompletionRef{ ref_type: 'ref/resource', uri: 'res://a' }, 'k', fn (_ Context, _ string, _ string) !CompletionResult {
 		return CompletionResult{
@@ -713,8 +713,7 @@ fn test_completion_unknown_handler_returns_empty_values() {
 
 	dispatch := server.dispatch_message('{"jsonrpc":"2.0","id":2,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"res://other"},"argument":{"name":"k","value":""}}}',
 		stdio_session_id, .stdio)!
-	body := decode_response(dispatch.response)!.result
-	assert body == '{"completion":{"values":[]}}'
+	assert decode_response(dispatch.response)!.error.code == invalid_params.code
 }
 
 fn test_http_get_streams_queued_notifications_with_event_ids() {
@@ -1323,6 +1322,76 @@ fn test_http_stateless_rejects_removed_methods() {
 		assert response.status_code == 200
 		assert decode_response(response.body)!.error.code == method_not_found.code
 	}
+}
+
+fn test_tools_call_rejects_non_object_arguments() {
+	mut server := new_server(name: 'params', version: '1')
+	server.add_tool(Tool{ name: 'echo' }, fn (_ Context, args string) !ToolResult {
+		return tool_text_result(args)
+	})!
+	dispatch := server.dispatch_message(Request{
+		id:     encode_id(1)
+		method: 'tools/call'
+		params: '{"name":"echo","arguments":[1,2],"_meta":{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}","${meta_client_capabilities_key}":{}}}'
+	}.encode(), stdio_session_id, .stdio)!
+	assert decode_response(dispatch.response)!.error.code == invalid_params.code
+}
+
+fn test_prompts_get_rejects_a_missing_required_argument() {
+	mut server := new_server(name: 'params', version: '1')
+	server.add_prompt(Prompt{
+		name:      'greet'
+		arguments: [PromptArgument{ name: 'who', required: true }]
+	}, fn (_ Context, args string) !GetPromptResult {
+		return GetPromptResult{
+			messages: [prompt_text_message('user', args)]
+		}
+	})!
+	dispatch := server.dispatch_message(Request{
+		id:     encode_id(1)
+		method: 'prompts/get'
+		params: '{"name":"greet","_meta":{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}","${meta_client_capabilities_key}":{}}}'
+	}.encode(), stdio_session_id, .stdio)!
+	assert decode_response(dispatch.response)!.error.code == invalid_params.code
+}
+
+fn test_completion_complete_rejects_unknown_prompt_and_missing_argument() {
+	mut server := new_server(name: 'params', version: '1')
+	server.add_completion(CompletionRef{ ref_type: 'ref/prompt', name: 'greet' }, 'who',
+		fn (_ Context, _ string, _ string) !CompletionResult {
+			return CompletionResult{
+				values: ['world']
+			}
+		})!
+	meta := '"_meta":{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}","${meta_client_capabilities_key}":{}}'
+	for params in [
+		'{"ref":{"type":"ref/prompt","name":"nope"},"argument":{"name":"who","value":"w"},${meta}}',
+		'{"ref":{"type":"ref/prompt","name":"greet"},${meta}}',
+	] {
+		dispatch := server.dispatch_message(Request{
+			id:     encode_id(1)
+			method: 'completion/complete'
+			params: params
+		}.encode(), stdio_session_id, .stdio)!
+		assert decode_response(dispatch.response)!.error.code == invalid_params.code
+	}
+}
+
+fn test_add_tool_rejects_invalid_schemas_and_names() {
+	mut server := new_server(name: 'schema', version: '1')
+	handler := fn (_ Context, _ string) !ToolResult {
+		return tool_text_result('ok')
+	}
+	for tool in [
+		Tool{ name: ' padded ' },
+		Tool{ name: 'str', input_schema: '{"type":"string"}' },
+		Tool{ name: 'nul', input_schema: 'null' },
+		Tool{ name: 'bad', output_schema: 'not json' },
+	] {
+		server.add_tool(tool, handler) or { continue }
+		assert false, 'tool `${tool.name}` must be rejected'
+	}
+	server.add_tool(Tool{ name: 'ok', input_schema: '{"type":"object"}' }, handler)!
 }
 
 fn test_http_stateless_tools_call_sees_request_state() {

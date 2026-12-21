@@ -836,6 +836,12 @@ pub fn new_server(config ServerConfig) Server {
 	if preferred_version !in supported_versions {
 		panic('mcp.new_server: protocol_version `${preferred_version}` is not listed in supported_versions (${supported_versions})')
 	}
+	if config.cache_ttl_ms < 0 {
+		panic('mcp.new_server: cache_ttl_ms must be >= 0')
+	}
+	if config.cache_scope !in ['public', 'private'] {
+		panic('mcp.new_server: cache_scope must be `public` or `private`')
+	}
 	return Server{
 		server_info:                normalize_server_info(config)
 		protocol_version:           preferred_version
@@ -870,6 +876,12 @@ pub fn new_server(config ServerConfig) Server {
 // add_tool registers a tool and its handler.
 pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 	validate_tool_name(tool.name)!
+	if tool.input_schema.trim_space() != '' {
+		validate_tool_schema('input', tool.input_schema, true)!
+	}
+	if tool.output_schema.trim_space() != '' {
+		validate_tool_schema('output', tool.output_schema, false)!
+	}
 	if tool.name in s.tools {
 		return error('mcp.Server.add_tool: duplicate tool `${tool.name}`')
 	}
@@ -2268,8 +2280,14 @@ fn (mut s Server) handle_tools_call(req Request, ctx Context) !HandledRequest {
 			request_id:     req.id
 		}
 	}
+	arguments_json := json_object_or_invalid(params.arguments) or {
+		return ProtocolError{
+			response_error: invalid_params
+			request_id:     req.id
+		}
+	}
 	entry := s.tools[params.name]
-	result := entry.handler(ctx, json_object_or_empty(params.arguments)) or {
+	result := entry.handler(ctx, arguments_json) or {
 		if err is ProtocolError {
 			return err
 		}
@@ -2441,6 +2459,12 @@ fn (mut s Server) handle_completion_complete(req Request, ctx Context) !HandledR
 			request_id:     req.id
 		}
 	}
+	if params.argument.name.trim_space() == '' {
+		return ProtocolError{
+			response_error: invalid_params
+			request_id:     req.id
+		}
+	}
 	key := completion_key(params.ref, params.argument.name) or {
 		return ProtocolError{
 			response_error: invalid_params
@@ -2448,8 +2472,9 @@ fn (mut s Server) handle_completion_complete(req Request, ctx Context) !HandledR
 		}
 	}
 	entry := s.completions[key] or {
-		return HandledRequest{
-			response: response_with_json(req.id, encode_completion_result(CompletionResult{}))
+		return ProtocolError{
+			response_error: invalid_params
+			request_id:     req.id
 		}
 	}
 	arguments_json := json_object_or_empty(params.context.arguments)
@@ -2620,6 +2645,19 @@ fn (mut s Server) handle_prompts_get(req Request, ctx Context) !HandledRequest {
 		}
 	}
 	entry := s.prompts[params.name]
+	if entry.prompt.arguments.len != 0 {
+		provided := json.decode_standard[map[string]json.Any](json_object_or_empty(params.arguments)) or {
+			map[string]json.Any{}
+		}
+		for argument in entry.prompt.arguments {
+			if argument.required && argument.name !in provided {
+				return ProtocolError{
+					response_error: invalid_params
+					request_id:     req.id
+				}
+			}
+		}
+	}
 	result := entry.handler(ctx, json_object_or_empty(params.arguments)) or { return err }
 	return HandledRequest{
 		response: response_with_json(req.id, encode_prompt_result(result))
@@ -3515,6 +3553,17 @@ fn json_object_or_empty(raw string) string {
 	return trimmed
 }
 
+// json_object_or_invalid normalizes an absent arguments value to `{}` and
+// rejects anything that is not a JSON object.
+fn json_object_or_invalid(raw string) ?string {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 || trimmed == null.str() {
+		return '{}'
+	}
+	json.decode_standard[map[string]json.Any](trimmed) or { return none }
+	return trimmed
+}
+
 fn paginate_bounds(total int, cursor string) !(int, int, string) {
 	mut start := 0
 	if cursor.trim_space() != '' {
@@ -3534,15 +3583,34 @@ fn paginate_bounds(total int, cursor string) !(int, int, string) {
 }
 
 fn validate_tool_name(name string) ! {
-	trimmed := name.trim_space()
-	if trimmed.len == 0 || trimmed.len > 128 {
+	if name.len == 0 || name.len > 128 {
 		return error('mcp.Server.add_tool: invalid tool name `${name}`')
 	}
-	for ch in trimmed {
+	for ch in name {
 		if ch.is_letter() || ch.is_digit() || ch in [`_`, `-`, `.`] {
 			continue
 		}
 		return error('mcp.Server.add_tool: invalid tool name `${name}`')
+	}
+}
+
+// ToolSchemaProbe is the root of a tool schema, of which only `type` matters.
+struct ToolSchemaProbe {
+	type_ string @[json: type]
+}
+
+// validate_tool_schema rejects a schema that is not a JSON object; an input
+// schema must also declare `"type":"object"` at its root.
+fn validate_tool_schema(kind string, schema string, require_object_type bool) ! {
+	trimmed := schema.trim_space()
+	if trimmed.len == 0 || trimmed[0] != `{` || trimmed[trimmed.len - 1] != `}` {
+		return error('mcp.Server.add_tool: ${kind}_schema is not a JSON object')
+	}
+	probe := json.decode_standard[ToolSchemaProbe](trimmed) or {
+		return error('mcp.Server.add_tool: ${kind}_schema is not a JSON object')
+	}
+	if require_object_type && probe.type_ != 'object' {
+		return error('mcp.Server.add_tool: input_schema must have `"type":"object"` at its root')
 	}
 }
 

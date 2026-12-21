@@ -487,6 +487,11 @@ pub fn (mut c Client) send_request(request Request) !Response {
 		}
 		retry := c.build_input_retry(request, response)!
 		if retry.method.len == 0 {
+			// A resultType the client does not know is not a successful result.
+			result_type := result_type_of(response.result)
+			if response.error.code == 0 && result_type != result_type_complete {
+				return error('mcp.Client: unsupported resultType `${result_type}`')
+			}
 			return response
 		}
 		current = retry
@@ -688,16 +693,17 @@ struct ResultTypeEnvelope {
 
 // InputRequestsEnvelope is the MRTR part of a 2026-07-28 result. The embedded
 // requests are arbitrary JSON objects, so they are captured dynamically and
-// re-encoded verbatim.
+// re-encoded verbatim. requestState is an option so an empty token is kept.
 struct InputRequestsEnvelope {
 	input_requests map[string]json.Any @[json: inputRequests]
-	request_state  string              @[json: requestState]
+	request_state  ?string             @[json: requestState]
 }
 
 // build_input_retry answers a MRTR result by running the registered handlers
 // for every embedded request and rebuilding the original request with
 // `params.inputResponses`. An empty method means the result needs no input, so
-// the caller stops the retry loop.
+// the caller stops the retry loop. The retry gets a fresh id: the spec treats
+// the initial request and the retry as independent requests.
 fn (mut c Client) build_input_retry(original Request, response Response) !Request {
 	if response.error.code != 0 || response.result.len == 0 {
 		return Request{}
@@ -715,15 +721,18 @@ fn (mut c Client) build_input_retry(original Request, response Response) !Reques
 		}
 		responses << '${json.encode(key)}:${answer}'
 	}
-	if responses.len == 0 {
-		return error('mcp.Client: input_required result without inputRequests')
+	if responses.len == 0 && wrapper.request_state == none {
+		return error('mcp.Client: input_required result without inputRequests or requestState')
 	}
-	mut extra_fields := ['"inputResponses":{${responses.join(',')}}']
-	if wrapper.request_state != '' {
-		extra_fields << '"requestState":${json.encode(wrapper.request_state)}'
+	mut extra_fields := []string{}
+	if responses.len != 0 {
+		extra_fields << '"inputResponses":{${responses.join(',')}}'
+	}
+	if state := wrapper.request_state {
+		extra_fields << '"requestState":${json.encode(state)}'
 	}
 	return Request{
-		id:     original.id
+		id:     encode_id(c.next_request_id())
 		method: original.method
 		params: merge_params(original.params, extra_fields.join(','))
 	}
