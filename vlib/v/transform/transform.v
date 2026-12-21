@@ -26018,6 +26018,30 @@ fn (t &Transformer) stringify_type_has_generic_placeholder(typ_id u32) bool {
 	return false
 }
 
+fn stringify_type_has_generic_placeholder(typ_id u32) bool {
+	clean_id := transform_trimmed_type_id(typ_id)
+	if clean_id == 0 { return false }
+	if flat.source_type_query(clean_id).has(.generic_name) { return true }
+	syntax := source_type_syntax(clean_id)
+	shape := source_type_shape(clean_id)
+	if shape.has(.pointer) || shape.has(.optional) || shape.has(.variadic) || shape.has(.array_type) {
+		return stringify_type_has_generic_placeholder(syntax.raw_base())
+	}
+	if shape.has(.map_type) {
+		return syntax.bracket_closed() && (stringify_type_has_generic_placeholder(syntax.bracket_inner())
+			|| stringify_type_has_generic_placeholder(syntax.bracket_base()))
+	}
+	if shape.has(.leading_bracket) {
+		return syntax.bracket_closed() && stringify_type_has_generic_placeholder(syntax.bracket_base())
+	}
+	if syntax.generic_app_valid() {
+		for arg in syntax.generic_app_args() {
+			if stringify_type_has_generic_placeholder(arg) { return true }
+		}
+	}
+	return false
+}
+
 // borrow_first_last_accessor lowers a `first()`/`last()` array accessor used as a borrow
 // (e.g. the base of a field selector `arr.last().field`) into an in-place element access
 // `arr[0]` / `arr[len - 1]`. The stored element stays owned by the array, so this avoids
