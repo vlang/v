@@ -1,0 +1,82 @@
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/autofree_array_grow_chain_heap.h"
+
+fn C.grow_heap_start()
+fn C.grow_heap_stop() int
+
+struct Bag {
+mut:
+	items []int
+	names []string
+}
+
+fn (mut b Bag) add(i int) {
+	b.items << i
+	b.names << 'n${i}'
+}
+
+struct Outer {
+mut:
+	bag Bag
+}
+
+fn fill(mut a []int, n int) {
+	for i in 0 .. n {
+		a << i
+	}
+}
+
+// read_while_growing reads `view`, a by-value copy of `b.items`, after `b.items`
+// outgrew the buffer that `view` still refers to.
+fn read_while_growing(view []int, mut b Bag) int {
+	for i in 0 .. 100 {
+		b.add(i)
+	}
+	return view[0] + view.len
+}
+
+fn struct_fields() int {
+	mut b := Bag{}
+	for i in 0 .. 1000 {
+		b.add(i)
+	}
+	return b.items.len + b.names.len
+}
+
+fn mut_param() int {
+	mut a := []int{}
+	fill(mut a, 1000)
+	return a.len
+}
+
+fn borrowed_while_growing() int {
+	mut b := Bag{}
+	b.add(7)
+	r := read_while_growing(b.items, mut b)
+	return r + b.items.len
+}
+
+fn nested_struct_copy() int {
+	mut o := Outer{}
+	o.bag.add(3)
+	snapshot := o.bag
+	for i in 0 .. 100 {
+		o.bag.add(i)
+	}
+	return snapshot.items[0] + snapshot.items.len + o.bag.items.len
+}
+
+fn main() {
+	C.grow_heap_start()
+	println(struct_fields())
+	assert C.grow_heap_stop() == 0
+	C.grow_heap_start()
+	println(mut_param())
+	assert C.grow_heap_stop() == 0
+	C.grow_heap_start()
+	println(borrowed_while_growing())
+	assert C.grow_heap_stop() == 0
+	C.grow_heap_start()
+	println(nested_struct_copy())
+	assert C.grow_heap_stop() == 0
+	println('ok')
+}

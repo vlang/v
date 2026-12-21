@@ -1,7 +1,15 @@
 import os
+import v.cmdexec
+
+fn doc_workflow_exec(args []string) os.Result {
+	// Pass the flag through VFLAGS so check-md's nested formatter also uses it.
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+		'VFLAGS': (os.getenv('VFLAGS') + ' -no-prod-options').trim_space()
+	})
+}
 
 fn doc_workflow_run(args ...string) string {
-	res := os.exec([@VEXE, ...args])
+	res := doc_workflow_exec(args)
 	assert res.exit_code == 0, res.output
 	return res.output
 }
@@ -13,7 +21,10 @@ fn test_documentation_workflow() {
 	out := os.join_path(root, 'docs')
 	os.mkdir_all(mod_dir)!
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(mod_dir, 'sample.v'), 'module sample
+	kinds := ['note', 'tip', 'warning', 'info', 'danger']
+	blocks := kinds.map('// ::: ${it} Title\n// Example.\n// :::').join('\n//\n')
+	os.write_file(os.join_path(mod_dir, 'sample.v'), '${blocks}
+module sample
 
 // twice doubles a number.
 // Example: assert 1 + 1 == 2
@@ -27,6 +38,22 @@ fn hidden_func() {}
 	os.write_file(os.join_path(mod_dir, 'specific_windows.v'), 'module sample
 pub fn on_windows() {}
 ')!
+	readme := os.join_path(root, 'README.md')
+	os.write_file(readme, '# Sample\n\n```v\nassert 1 + 1 == 2\n```\n')!
+	// Build the three tools concurrently. Neither module check modifies the sample.
+	examples_job := spawn doc_workflow_exec(['doc', '-check-examples', mod_dir])
+	missing_job := spawn doc_workflow_exec(['missdoc', mod_dir])
+	markdown := doc_workflow_exec(['check-md', readme])
+	examples := examples_job.wait()
+	missing := missing_job.wait()
+	assert examples.exit_code == 0, examples.output
+	assert examples.output.contains('1 ok examples'), examples.output
+	assert missing.exit_code == 0, missing.output
+	assert missing.output.contains('undocumented') && !missing.output.contains('hidden_func'), missing.output
+	assert markdown.exit_code == 0, markdown.output
+	assert doc_workflow_run('missdoc', '-p', mod_dir).contains('hidden_func')
+
+	assert doc_workflow_run('doc', '-no-color', 'builtin', 'array.filter').contains('fn (a array) filter(')
 	plain := doc_workflow_run('doc', '-no-color', mod_dir, 'twice')
 	assert plain.contains('fn twice(n int) int') && !plain.contains('undocumented'), plain
 	assert doc_workflow_run('doc', '-all', mod_dir).contains('hidden_func')
@@ -44,11 +71,8 @@ pub fn on_windows() {}
 	assert index.contains('${name}.html#undocumented'), index
 	page := os.read_file(os.join_path(out, '${name}.html'))!
 	assert page.contains('id="twice"') && page.contains('id="undocumented"')
-	missing := doc_workflow_run('missdoc', mod_dir)
-	assert missing.contains('undocumented') && !missing.contains('hidden_func'), missing
-	assert doc_workflow_run('missdoc', '-p', mod_dir).contains('hidden_func')
-	assert doc_workflow_run('doc', '-check-examples', mod_dir).contains('1 ok examples')
-	readme := os.join_path(root, 'README.md')
-	os.write_file(readme, '# Sample\n\n```v\nassert 1 + 1 == 2\n```\n')!
-	doc_workflow_run('check-md', readme)
+	for kind in kinds {
+		assert page.contains('<div class="admonition ${kind}">')
+	}
+	assert page.contains('<p class="admonition-title">Title</p>')
 }

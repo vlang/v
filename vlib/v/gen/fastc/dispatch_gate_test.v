@@ -90,7 +90,7 @@ fn test_expression_dispatch_gate_synthetic_typed_receiver_without_call_tokens_is
 		}
 	}
 	tokens := [
-		FastcExpressionToken{ tok: .name, source: fastc_token_source('typed_payload'), typ: flat.source_type_id('Payload') },
+		FastcExpressionToken{ tok: .name, source: unsafe { fastc_token_source('typed_payload') }, typ: flat.source_type_id('Payload') },
 		FastcExpressionToken{ tok: .dot },
 		FastcExpressionToken{ tok: .name, lit: 'value' },
 	]

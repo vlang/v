@@ -765,7 +765,7 @@ pub fn (mut z Zip) read_entry_buf(buf voidptr, in_bsize int) !int {
 		}
 		return error('szip: ${err.msg()}')
 	}
-	if in_bsize < data.len || (data.len > 0 && buf == unsafe { nil }) {
+	if in_bsize < data.len || (data.len > 0 && buf == nil) {
 		return error('szip: cannot read properly data from entry')
 	}
 	n := data.len
@@ -855,7 +855,7 @@ fn (mut z Zip) seal(i int) ! {
 	mut method := u16(0)
 	// The uncompressed bytes are released below, so the payload takes over
 	// whichever buffer is kept instead of copying it.
-	mut payload := unsafe { contents }
+	mut payload := contents
 	if level > 0 && contents.len > 0 {
 		compressed := deflate.compress(contents, format: .raw_deflate, level: level) or {
 			return error('szip: compress failed: ${err.msg()}')
@@ -1117,9 +1117,32 @@ pub fn zip_folder(folder string, zip_file string, opt ZipFolderOptions) ! {
 		}
 	}
 	mut zip := open(zip_file, .no_compression, .write)!
+	// A directory is only omitted when nothing beneath it is archived, so it is
+	// collected from the parents of every archived file rather than from the
+	// filesystem alone (a directory can hold only empty subdirectories).
+	mut archived_dirs := map[string]bool{}
+	if opt.omit_empty_folders {
+		for file in files {
+			if os.is_dir(file) {
+				continue
+			}
+			mut dir := os.dir(file)
+			for dir.starts_with(path) {
+				archived_dirs[dir] = true
+				if dir == path {
+					break
+				}
+				parent := os.dir(dir)
+				if parent == dir {
+					break
+				}
+				dir = parent
+			}
+		}
+	}
 	for file in files {
 		is_dir := os.is_dir(file)
-		if opt.omit_empty_folders && is_dir {
+		if opt.omit_empty_folders && is_dir && file !in archived_dirs {
 			continue
 		}
 		mut zip_file_entry := file.trim_string_left(path + os.path_separator)

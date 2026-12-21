@@ -29,6 +29,7 @@ const android_host_runtime_shim = '#include <stdarg.h>
 #include <stdio.h>
 
 void v_install_segfault_handler(void* fallback, void* main_argv) {}
+void v_segfault_set_printing_backtrace(int active) {}
 int android_print(void* fstream, const char* format, ...) {
 	va_list args;
 	va_start(args, format);

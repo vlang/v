@@ -9,7 +9,7 @@ const vexe = @VEXE
 // the C compiler rejects the whole build with
 // `typedef redefinition with different types`.
 fn test_included_header_function_pointer_typedef_is_not_redeclared_as_a_struct() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_header_fn_typedef_${os.getpid()}_${rand.ulid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_header_fn_typedef_${os.getpid()}_${rand.ulid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}

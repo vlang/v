@@ -13,7 +13,7 @@ pub fn secure_zero(mut b []u8) {
 	}
 	// unsafe: take a raw pointer to the array data; `volatile` makes every store
 	// below observable, so the C compiler cannot drop them as dead stores.
-	mut volatile p := unsafe { &u8(b.data) }
+	mut volatile p := &u8(b.data)
 	for i in 0 .. b.len {
 		// unsafe: `i < b.len`, so each write stays inside the array's memory.
 		unsafe {

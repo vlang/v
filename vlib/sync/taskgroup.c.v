@@ -88,7 +88,7 @@ pub fn new_task_group[T]() &TaskGroup[T] {
 // owns waiting, so calling wait on this group returns an error.
 // Cancellation is cooperative: a child that does not finish still prevents return.
 pub fn with_task_group[T](body fn (mut TaskGroup[T]) !) ![]T {
-	if body == unsafe { nil } {
+	if body == nil {
 		return error('sync: TaskGroup nil body')
 	}
 	mut group := new_task_group[T]()
@@ -114,7 +114,7 @@ pub fn (g &TaskGroup[T]) context() TaskContext {
 // Each spawn takes the next submission index; wait reports results in that
 // order. Spawning after wait has started is an error.
 pub fn (mut g TaskGroup[T]) spawn(f fn () !T) ! {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error('sync: TaskGroup nil job')
 	}
 	g.mu.lock()

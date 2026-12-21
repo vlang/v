@@ -64,8 +64,9 @@ fn test_resource_unsupported_forms_discard_partial_proofs() ! {
 	] {
 		program := generate_partial('unsupported.v', source + '\nfn caller() { assert true; f() }', 64)!
 		assert program.skipped.any(it.function_name == 'f'), source
-		assert program.skipped.any(it.function_name == 'caller'), source
-		assert program.obligations.len == 0, source
+		// `caller` makes an abstract call; no partial query of `f` survives.
+		assert !program.obligations.any(it.function_name == 'f'), source
+		assert program.obligations.all(it.dependencies.len == 0), source
 	}
 }
 

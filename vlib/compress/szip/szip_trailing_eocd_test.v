@@ -1,6 +1,13 @@
 import compress.szip
 import os
 
+const hello_payload = literal_bytes('hello')
+
+fn literal_bytes(text string) []u8 {
+	// These fixtures only borrow static literals. write_entry copies the bytes.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 const trailing_root = os.join_path(os.vtmp_dir(), 'szip_trailing_${os.getpid()}')
 
 fn testsuite_begin() {
@@ -21,7 +28,7 @@ fn test_open_archive_with_trailing_bytes() ! {
 	zip_path := os.join_path(trailing_root, 'trailing.zip')
 	mut z := szip.open(zip_path, .no_compression, .write)!
 	z.open_entry('a.txt')!
-	z.write_entry('hello'.bytes())!
+	z.write_entry(hello_payload)!
 	z.close_entry()
 	z.close()
 	// Append garbage after the end-of-central-directory record.
@@ -33,7 +40,7 @@ fn test_open_archive_with_trailing_bytes() ! {
 	assert r.size() == 5
 	mut buf := []u8{len: 5}
 	r.read_entry_buf(buf.data, buf.len)!
-	assert buf.bytestr() == 'hello'
+	assert buf == hello_payload
 	r.close()
 }
 
@@ -65,7 +72,7 @@ fn test_rejects_embedded_empty_eocd() ! {
 	zo.write_entry(os.read_bytes(inner_path)!)!
 	zo.close_entry()
 	zo.open_entry('photo.jpg')!
-	zo.write_entry('jpegdata'.bytes())!
+	zo.write_entry(literal_bytes('jpegdata'))!
 	zo.close_entry()
 	zo.close()
 	// Strip the outer end record: only the embedded empty zip's signature

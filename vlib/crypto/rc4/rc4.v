@@ -26,7 +26,7 @@ pub fn (mut c Cipher) free() {
 	$if prealloc {
 		return
 	}
-	unsafe { c.s.free() }
+	c.s.free()
 }
 
 // new_cipher creates and returns a new Cipher. The key argument should be the
@@ -70,6 +70,9 @@ pub fn (mut c Cipher) reset() {
 pub fn (mut c Cipher) xor_key_stream(mut dst []u8, src []u8) {
 	if src.len == 0 {
 		return
+	}
+	if dst.len < src.len {
+		panic('crypto.rc4: output smaller than input')
 	}
 	if subtle.inexact_overlap(dst, src) {
 		panic('crypto.rc4: invalid buffer overlap')

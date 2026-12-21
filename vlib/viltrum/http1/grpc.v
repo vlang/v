@@ -54,9 +54,8 @@ pub fn (mut c Context) grpc_read[T](mut msg T) bool {
 // grpc_reply answers the call with msg, encoded and framed as one gRPC message, and
 // grpc-status 0.
 pub fn (mut c Context) grpc_reply[T](msg T) {
-	unsafe {
-		c.jbuf.len = 0
-	}
+	c.jbuf.len = 0
+
 	for _ in 0 .. 5 {
 		c.jbuf << u8(0)
 	}
@@ -75,5 +74,5 @@ pub fn (mut c Context) grpc_reply[T](msg T) {
 pub fn (mut c Context) grpc_fail(code GrpcCode) {
 	i := int(code)
 	c.set_trailer('grpc-status', if i >= 0 && i < grpc_codes.len { grpc_codes[i] } else { '2' })
-	_ = c.respond(200, ct_grpc, unsafe { nil }, 0)
+	_ = c.respond(200, ct_grpc, nil, 0)
 }

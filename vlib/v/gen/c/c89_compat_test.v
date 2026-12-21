@@ -73,7 +73,7 @@ fn test_c89_converts_line_comments_without_touching_literals() {
 }
 
 fn test_c89_compat_file_only_rewrites_c89_and_c90() {
-	path := os.join_path(os.vtmp_dir(), 'v3_c89_compat_${os.getpid()}.c')
+	path := os.join_path(os.vtmp_dir(), 'v_c89_compat_${os.getpid()}.c')
 	source := 'void f(void) { for (int i = 0; i < 3; i++) use(i); }'
 	for c_std in ['c89', 'c90', 'c99'] {
 		os.write_file(path, source)!
@@ -132,7 +132,7 @@ fn test_c89_hoist_keeps_labeled_control_bodies_complete() {
 }
 
 fn test_c89_compat_normalizes_continued_comments_before_scanning() {
-	path := os.join_path(os.vtmp_dir(), 'v3_c89_comment_' + os.getpid().str() + '.c')
+	path := os.join_path(os.vtmp_dir(), 'v_c89_comment_' + os.getpid().str() + '.c')
 	defer { os.rm(path) or {} }
 	for newline in ['\n', '\r\n'] {
 		source := '// comment ' + '\\' + newline +

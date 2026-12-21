@@ -15,6 +15,11 @@ import compress.szip
 import hash.crc32
 import os
 
+fn literal_bytes(text string) []u8 {
+	// These tests only read the bytes of static string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // EntrySpec is one archive entry to write.
 struct EntrySpec {
 	name    string
@@ -29,7 +34,7 @@ const entry_specs = [
 	},
 	EntrySpec{
 		name:    'b.bin'
-		payload: 'x'.repeat(300).bytes()
+		payload: []u8{len: 300, init: `x`}
 	},
 	EntrySpec{
 		name:    'c.empty'
@@ -99,7 +104,7 @@ fn specs_by_name() map[string]EntrySpec {
 }
 
 fn test_crc32_check_value_matches_the_published_one() {
-	assert crc32.sum('123456789'.bytes()) == crc32_check_value
+	assert crc32.sum(literal_bytes('123456789')) == crc32_check_value
 }
 
 fn test_write_entry_then_read_entry_roundtrip() {
@@ -186,7 +191,8 @@ fn test_create_entry_from_a_file_on_disk() {
 	os.cp(entry_fixture_path, archive) or { panic(err) }
 
 	source := os.join_path(entry_fixture_root, 'source.dat')
-	os.write_file(source, 'created from a file') or { panic(err) }
+	text := 'created from a file'
+	os.write_file(source, text) or { panic(err) }
 
 	mut z := szip.open(archive, .no_compression, .append) or { panic(err) }
 	z.open_entry('from_file.txt') or { panic(err) }
@@ -199,9 +205,10 @@ fn test_create_entry_from_a_file_on_disk() {
 	assert total == entry_specs.len + 1
 
 	r.open_entry('from_file.txt') or { panic(err) }
-	assert r.size() == u64('created from a file'.len)
-	assert r.crc32() == crc32.sum('created from a file'.bytes())
-	assert read_entry_bytes(mut r) == 'created from a file'.bytes()
+	expected := literal_bytes(text)
+	assert r.size() == u64(expected.len)
+	assert r.crc32() == crc32.sum(expected)
+	assert read_entry_bytes(mut r) == expected
 	r.close_entry()
 	r.close()
 }
@@ -225,7 +232,8 @@ fn test_append_mode_adds_an_entry_after_the_existing_ones() {
 
 	mut z := szip.open(archive, .no_compression, .append) or { panic(err) }
 	z.open_entry('zzz.txt') or { panic(err) }
-	z.write_entry('appended'.bytes()) or { panic(err) }
+	payload := literal_bytes('appended')
+	z.write_entry(payload) or { panic(err) }
 	z.close_entry()
 	z.close()
 
@@ -237,7 +245,7 @@ fn test_append_mode_adds_an_entry_after_the_existing_ones() {
 	assert r.name() == 'zzz.txt'
 	idx := r.index() or { panic(err) }
 	assert idx == total - 1
-	assert read_entry_bytes(mut r) == 'appended'.bytes()
+	assert read_entry_bytes(mut r) == payload
 	r.close_entry()
 	r.close()
 }

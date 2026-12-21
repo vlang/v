@@ -1,4 +1,5 @@
 // vtest build: !musl? && !sanitized_job?
+import arrays.parallel
 import os
 import gg.testdata.sample_modules
 
@@ -32,15 +33,23 @@ fn test_all_samples_can_be_compiled() {
 	samples.sort()
 	combined, mut programs := sample_modules.combine(root, samples) or { panic(err) }
 	programs << combined
+	flags := draw_fns_api_child_flags()
+	mut commands := [][]string{}
+	for i, program_source in programs {
+		name := os.file_name(program_source).all_before_last('.')
+		output := os.join_path(root, '${i}_${name}')
+		commands << [vexe, ...flags, '-o', output, program_source]
+	}
+	// Overlap the combined build with samples that need their own compiler flags.
+	results := parallel.amap(commands, os.exec, workers: 2)
 	mut fails := []string{}
-	for program_source in programs {
-		output := os.join_path(root, os.file_name(program_source).all_before_last('.'))
-		args := [vexe, ...draw_fns_api_child_flags(), '-o', output, program_source]
-		res := os.exec(args)
+	for i, args in commands {
+		res := results[i]
 		if res.exit_code != 0 {
 			eprintln('>>> FAIL ${args.join(' ')}')
 			eprintln(res.output)
 			fails << args.join(' ')
+			continue
 		}
 		println('OK ${args.join(' ')}')
 	}

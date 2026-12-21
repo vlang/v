@@ -66,14 +66,13 @@ fn asm_ret() u32 {
 
 // === Store/Load Pair ===
 
-// stp r1, r2, [sp, -16]! (callee-saved pair)
-fn asm_stp_pair_pre(r1 Reg, r2 Reg) u32 {
-	return 0xA9BF0000 | (u32(r2) << 10) | (31 << 5) | u32(r1)
+// Pre-indexed STP and post-indexed LDP use signed offsets in 8-byte units.
+fn asm_stp_pair_pre(r1 Reg, r2 Reg, words i32) u32 {
+	return 0xA9800000 | (u32(-words & 0x7f) << 15) | (u32(r2) << 10) | (31 << 5) | u32(r1)
 }
 
-// ldp r1, r2, [sp], 16 (restore callee-saved pair)
-fn asm_ldp_pair_post(r1 Reg, r2 Reg) u32 {
-	return 0xA8C10000 | (u32(r2) << 10) | (31 << 5) | u32(r1)
+fn asm_ldp_pair_post(r1 Reg, r2 Reg, words i32) u32 {
+	return 0xA8C00000 | (u32(words & 0x7f) << 15) | (u32(r2) << 10) | (31 << 5) | u32(r1)
 }
 
 // === Arithmetic ===
@@ -93,14 +92,19 @@ fn asm_add_reg(rd Reg, rn Reg, rm Reg) u32 {
 	return 0x8B000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
 }
 
-// add rd, rn, rm, lsl #3 (for GEP: index * 8)
-fn asm_add_reg_lsl3(rd Reg, rn Reg, rm Reg) u32 {
-	return 0x8B000C00 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+// add rd, rn, rm, lsl #shift
+fn asm_add_reg_lsl(rd Reg, rn Reg, rm Reg, shift u32) u32 {
+	return asm_add_reg(rd, rn, rm) | (shift << 10)
 }
 
 // sub rd, rn, #imm12
 fn asm_sub_imm(rd Reg, rn Reg, imm u32) u32 {
 	return 0xD1000000 | (imm << 10) | (u32(rn) << 5) | u32(rd)
+}
+
+// subs rd, rn, #imm12
+fn asm_subs_imm(rd Reg, rn Reg, imm u32) u32 {
+	return 0xF1000000 | (imm << 10) | (u32(rn) << 5) | u32(rd)
 }
 
 // sub rd, rn, #imm12, lsl #12
@@ -175,6 +179,11 @@ fn asm_eor(rd Reg, rn Reg, rm Reg) u32 {
 	return 0xCA000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
 }
 
+// orn rd, xzr, rm (mvn rd, rm)
+fn asm_mvn(rd Reg, rm Reg) u32 {
+	return 0xAA2003E0 | (u32(rm) << 16) | u32(rd)
+}
+
 // orr rd, xzr, rm (mov rd, rm)
 fn asm_mov_reg(rd Reg, rm Reg) u32 {
 	return 0xAA0003E0 | (u32(rm) << 16) | u32(rd)
@@ -197,11 +206,30 @@ fn asm_lsrv(rd Reg, rn Reg, rm Reg) u32 {
 	return 0x9AC02400 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
 }
 
+// RBIT reverses all bits in a W or X register.
+fn asm_rbit(rd Reg, rn Reg, width int) u32 {
+	base := if width == 32 { u32(0x5ac00000) } else { u32(0xdac00000) }
+	return base | (u32(rn) << 5) | u32(rd)
+}
+
+// CLZ returns the register width on zero.
+fn asm_clz(rd Reg, rn Reg, width int) u32 {
+	base := if width == 32 { u32(0x5ac01000) } else { u32(0xdac01000) }
+	return base | (u32(rn) << 5) | u32(rd)
+}
+
 // lsl xd, xn, #shift (alias for UBFM)
 fn asm_lsl_imm(rd Reg, rn Reg, shift u32) u32 {
 	immr := (64 - shift) & 0x3f
 	imms := 63 - shift
 	return 0xD3400000 | (immr << 16) | (imms << 10) | (u32(rn) << 5) | u32(rd)
+}
+
+// lsl wd, wn, #shift (alias for 32-bit UBFM)
+fn asm_lsl_imm_w(rd Reg, rn Reg, shift u32) u32 {
+	immr := (32 - shift) & 0x1f
+	imms := 31 - shift
+	return 0x53000000 | (immr << 16) | (imms << 10) | (u32(rn) << 5) | u32(rd)
 }
 
 // asr xd, xn, #shift (alias for SBFM)
@@ -306,6 +334,11 @@ fn asm_cset_lo(rd Reg) u32 {
 	return 0x9A9F27E0 | u32(rd)
 }
 
+// csel rd, rn, rm, cond
+fn asm_csel(rd Reg, rn Reg, rm Reg, cond u32) u32 {
+	return 0x9A800000 | (u32(rm) << 16) | (cond << 12) | (u32(rn) << 5) | u32(rd)
+}
+
 // csel rd, rn, xzr, lo selects zero when the unsigned comparison is out of range.
 fn asm_csel_lo_or_zero(rd Reg, rn Reg) u32 {
 	return 0x9A9F3000 | (u32(rn) << 5) | u32(rd)
@@ -399,6 +432,23 @@ fn asm_stp_offset(rt Reg, rt2 Reg, rn Reg, simm7 i32) u32 {
 // simm7 is byte offset / 8; range -512..504 step 8
 fn asm_ldp_offset(rt Reg, rt2 Reg, rn Reg, simm7 i32) u32 {
 	return 0xA9400000 | (u32(simm7 & 0x7F) << 15) | (u32(rt2) << 10) | (u32(rn) << 5) | u32(rt)
+}
+
+// LD1/ST1 transfer consecutive bytes through caller-saved v16-v19.
+// Three 8-byte registers cover a string without reading past its end.
+fn asm_vector_group(base Reg, size int, load bool) u32 {
+	op := match size {
+		24 { u32(0x0c006010) } // v16.8b-v18.8b
+		48 { u32(0x4c006010) } // v16.16b-v18.16b
+		64 { u32(0x4c002010) } // v16.16b-v19.16b
+		else { panic('invalid ARM64 vector copy size ${size}') }
+	}
+	return op | (u32(load) << 22) | (u32(base) << 5)
+}
+
+// LD1/ST1 of four Q registers with a 64-byte post-increment.
+fn asm_vector_group_post(base Reg, first int, load bool) u32 {
+	return u32(0x4c9f2000) | (u32(load) << 22) | (u32(base) << 5) | u32(first)
 }
 
 // Q-register pair offsets count 16-byte units, from -64 through 63.
@@ -571,6 +621,12 @@ fn asm_cbnz(rt Reg, rel19 i32) u32 {
 // cbz rt, #imm19
 fn asm_cbz(rt Reg, rel19 i32) u32 {
 	return 0xB4000000 | ((u32(rel19) & 0x7FFFF) << 5) | u32(rt)
+}
+
+// TBZ/TBNZ split the bit index between bit 31 and bits 23:19.
+fn asm_test_bit(rt Reg, bit u32, nonzero bool, rel14 i32) u32 {
+	return 0x36000000 | ((bit & 32) << 26) | (u32(nonzero) << 24) | ((bit & 31) << 19) |
+		((u32(rel14) & 0x3fff) << 5) | u32(rt)
 }
 
 // b.cond #imm19 (conditional branch)

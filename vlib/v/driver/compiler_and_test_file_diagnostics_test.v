@@ -30,7 +30,7 @@ fn building_v_diagnostic_args() []string {
 }
 
 fn test_ordinary_v_v_file_has_the_same_checker_errors_as_app_v() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_building_v_name_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_building_v_name_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	source := "struct Foo {\n\tname string\n}\nfn rename(f Foo) Foo {\n\tf.name = 'renamed'\n\treturn f\n}\nfn main() {\n\tprintln(rename(Foo{'a'}).name)\n}\n"
@@ -58,16 +58,17 @@ fn test_ordinary_v_v_file_has_the_same_checker_errors_as_app_v() {
 }
 
 fn test_cmd_v_build_reports_errors_from_an_isolated_source_file() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_building_v_diagnostics_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_building_v_diagnostics_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	probe := os.join_path(dir, 'compiler_probe.v')
 	os.write_file(probe, "fn selfhost_diagnostic_probe() {\n\tzz_probe := 'abc'\n\tzz_probe = 5\n\teprintln(zz_probe.nope)\n}\n")!
 	compiler_source := os.join_path(@VEXEROOT, 'cmd', 'v')
 	args := building_v_diagnostic_args()
-	for mode in ['-check', '-o ${os.quoted_path(os.join_path(dir, 'invalid_compiler'))}'] {
-		result := os.exec([@VEXE, ...args, ...(os.split_args(mode) or { panic(err) }), '-file-list',
-			'${probe}', compiler_source])
+	args_with_input := ['-file-list', probe, compiler_source]
+	check := spawn os.exec([@VEXE, ...args, '-check', ...args_with_input])
+	build := os.exec([@VEXE, ...args, '-o', os.join_path(dir, 'invalid_compiler'), ...args_with_input])
+	for result in [check.wait(), build] {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('`zz_probe` is immutable'), result.output
 		assert result.output.contains('cannot assign to `zz_probe`: expected `string`, not `int literal`'), result.output
@@ -77,7 +78,7 @@ fn test_cmd_v_build_reports_errors_from_an_isolated_source_file() {
 }
 
 fn test_building_v_reports_reachable_dependency_errors() {
-	root := os.join_path(os.vtmp_dir(), 'v3_selfhost_dependency_errors_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_selfhost_dependency_errors_${os.getpid()}')
 	modules := os.join_path(root, 'modules')
 	app := os.join_path(root, 'app')
 	os.mkdir_all(os.join_path(modules, 'dep'))!
@@ -136,7 +137,7 @@ fn signature_fixture_build_flags() []string {
 }
 
 fn test_test_files_without_active_functions_report_located_errors() {
-	root := os.join_path(os.vtmp_dir(), 'v3_missing_test_function_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_missing_test_function_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	build_flags := signature_fixture_build_flags()
@@ -175,7 +176,7 @@ fn test_test_files_without_active_functions_report_located_errors() {
 }
 
 fn test_active_test_functions_execute_and_keep_signature_validation() {
-	root := os.join_path(os.vtmp_dir(), 'v3_active_test_function_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_active_test_function_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	build_flags := signature_fixture_build_flags()

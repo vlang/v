@@ -118,6 +118,8 @@ fn test_all() {
 	}
 	js_checker_tests := ['index_expr_implicit_int_downcast_err.vv',
 		'js_number_requires_explicit_cast.vv']
+	// These literals straddle the signed 32-bit boundary and fit a 64-bit int.
+	int32_checker_tests := ['overflow_int_err.vv', 'const_int_overflow_err.vv']
 	raw_asm_checker_tests := ['asm_raw_label_ok.vv']
 	disable_explicit_mutability_tests := ['disable_explicit_mutability.vv']
 	fixture_import_tests := ['import_mod_as_import_alias_duplicate_err.vv',
@@ -126,15 +128,15 @@ fn test_all() {
 		'veb_context_param_mutability.vv', 'veb_ctx_on_fn_err.vv', 'veb_handler_param_type_err.vv']
 
 	checker_tests := get_tests_in_dir(checker_dir, false).filter(!it.contains('with_check_option')
-		&& it !in js_checker_tests && it !in raw_asm_checker_tests
+		&& it !in js_checker_tests && it !in raw_asm_checker_tests && it !in int32_checker_tests
 		&& it !in disable_explicit_mutability_tests && it !in fixture_import_tests)
 	parser_tests := get_tests_in_dir(parser_dir, false)
 	scanner_tests := get_tests_in_dir(scanner_dir, false)
 	global_tests := get_tests_in_dir(global_dir, false)
 	global_run_tests := get_tests_in_dir(global_run_dir, false)
 	// These fixtures exercise V3's checks of uninstantiated generic bodies.
-	v3_module_tests := ['generic_fn_own_module_private_access', 'generic_fn_private_access_err']
-	module_tests := get_tests_in_dir(module_dir, true).filter(it !in v3_module_tests)
+	v_module_tests := ['generic_fn_own_module_private_access', 'generic_fn_private_access_err']
+	module_tests := get_tests_in_dir(module_dir, true).filter(it !in v_module_tests)
 	run_tests := get_tests_in_dir(run_dir, false)
 	su_dir_tests := get_tests_in_dir(su_dir, false)
 	no_closures_tests := get_tests_in_dir(no_closures_dir, false)
@@ -210,6 +212,7 @@ fn test_all() {
 	tasks.add('', checker_dir, '-path "@vroot/${checker_dir}/testdata/import_modules|@vlib|@vmodules"',
 		'.out', fixture_import_tests, false)
 	tasks.add('', checker_dir, '-b js', '.js.out', js_checker_tests, false)
+	tasks.add('', checker_dir, '-arch x86 -check', '.out', int32_checker_tests, false)
 	// Keep raw assembly on the compiler selected for this test and its skip rules.
 	tasks.add('', checker_dir, '-cc ${@CCOMPILER}', '.out', raw_asm_checker_tests, false)
 	tasks.add('', scanner_dir, '', '.out', scanner_tests, false)
@@ -220,7 +223,7 @@ fn test_all() {
 	// optimizing compiler jobs still cover production mode.
 	module_options := $if tinyc { 'run' } $else { '-prod run' }
 	tasks.add('', module_dir, module_options, '.out', module_tests, true)
-	tasks.add('', module_dir, '${module_options}', '.out', v3_module_tests, true)
+	tasks.add('', module_dir, '${module_options}', '.out', v_module_tests, true)
 	tasks.add('', run_dir, 'run', '.run.out', run_tests, false)
 	tasks.add('', checker_dir, '-disable-explicit-mutability run', '.disable_explicit_mutability.run.out', disable_explicit_mutability_tests, false)
 	tasks.add('', checker_with_check_option_dir, '-check', '.out', checker_with_check_option_tests, false)

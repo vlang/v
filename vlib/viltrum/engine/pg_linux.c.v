@@ -43,7 +43,8 @@ fn (mut l Loop) pg_answer(wt Waiter) {
 }
 
 fn (mut l Loop) pg_connect(mut peer PgPeer) {
-	addr := l.w.pgpools[peer.pool].spec.addr
+	mut host := l.w.pgpools[peer.pool].spec.host
+	addr := host.get()
 	fd := int(C.socket(i32(addr.family()), i32(C.SOCK_STREAM | C.SOCK_NONBLOCK | C.SOCK_CLOEXEC), 0))
 	if fd < 0 {
 		l.pg_lost(mut peer, .connect)
@@ -334,6 +335,8 @@ fn (mut l Loop) pg_lost_front(mut peer PgPeer, first http1.QueryError, rest http
 	}
 	id := peer.pool
 	mut p := &l.w.pgpools[id]
+	mut host := p.spec.host
+	host.refresh() // the database may have moved: the next connection dials the new address
 	for i in 0 .. p.peers.len {
 		if voidptr(p.peers[i]) == voidptr(peer) {
 			p.peers.delete(i)

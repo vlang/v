@@ -628,6 +628,92 @@ class BatchExecutionTests(unittest.TestCase):
                     self.assertIn("-Wl,-stack=33554432", link)
                     self.assertNotIn("stale value", link)
 
+    def test_tcc_update_clones_when_the_folder_is_not_a_checkout(self):
+        # Without a .git of its own, git pull would search upward and run in the
+        # V checkout, and TCC would never be cloned. Like GNUmakefile's fresh_tcc,
+        # a folder that is not a checkout is removed and cloned again.
+        for state in ("missing", "empty", "files", "locked", "checkout", "worktree"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory(
+                prefix="makev TCC update "
+            ) as directory:
+                workdir = Path(directory)
+                tcc_dir = workdir / "thirdparty" / "tcc"
+                stray = tcc_dir / "lib" / "stray.txt"
+                log = workdir / "calls.txt"
+                if state != "missing":
+                    tcc_dir.mkdir(parents=True)
+                if state not in ("missing", "empty"):
+                    stray.parent.mkdir()
+                    stray.write_text("not from a clone", encoding="utf-8")
+                if state == "checkout":
+                    (tcc_dir / ".git").mkdir()
+                if state == "worktree":
+                    (tcc_dir / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+                if state in ("checkout", "worktree"):
+                    (tcc_dir / "tcc.exe").write_text("installed", encoding="utf-8")
+                bin_dir = workdir / "bin"
+                bin_dir.mkdir()
+                # The shim logs each git command and the folder it ran in.
+                (bin_dir / "git.cmd").write_bytes(
+                    b'@echo off\r\n>>"%test_log%" echo git %* in %CD%\r\nexit /b 0\r\n'
+                )
+                preamble = SOURCE[:SOURCE.index(":verifyopt\n")]
+                preamble = preamble.replace("%~dp0", str(workdir) + "\\")
+                script = "\n".join([
+                    preamble,
+                    "call :download_tcc",
+                    "exit /b !ERRORLEVEL!",
+                    routine("download_tcc"),
+                    # Like git clone, the stub refuses a folder that is not empty.
+                    ":bootstrap_tcc",
+                    '>>"%test_log%" echo bootstrap',
+                    'dir /b /a "%tcc_dir%" 2>nul | findstr "^" >nul && exit /b 128',
+                    'if not exist "%tcc_dir%" mkdir "%tcc_dir%"',
+                    '>"%tcc_exe%" echo cloned',
+                    "exit /b 0",
+                    ":patch_tcc_defs",
+                    "exit /b 0",
+                    ":error",
+                    "exit /b 1",
+                ])
+                harness = workdir / "TCC update.bat"
+                harness.write_bytes(script.replace("\n", "\r\n").encode("utf-8"))
+                env = dict(os.environ, test_log=str(log),
+                           PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+                env.pop("TCC_GIT", None)
+                env.pop("TCC_BRANCH", None)
+                command = [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", str(harness)]
+                # An open file without delete sharing keeps rmdir from removing it.
+                held = open(stray, encoding="utf-8") if state == "locked" else None
+                try:
+                    result = subprocess.run(
+                        command, cwd=workdir, env=env, capture_output=True, text=True,
+                        errors="replace", timeout=45, check=False,
+                    )
+                finally:
+                    if held is not None:
+                        held.close()
+                output = result.stdout + result.stderr
+                calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+                self.assertEqual("is not a git checkout" in output,
+                                 state in ("empty", "files", "locked"), output)
+                if state in ("checkout", "worktree"):
+                    self.assertEqual([call.lower() for call in calls],
+                                     [("git pull --rebase --quiet in " + str(tcc_dir)).lower()],
+                                     output)
+                    self.assertTrue(stray.is_file(), output)
+                elif state == "locked":
+                    self.assertNotEqual(result.returncode, 0, output)
+                    self.assertEqual(calls, [], output)
+                    self.assertIn("Could not remove", output)
+                    self.assertTrue(stray.is_file(), output)
+                else:
+                    self.assertEqual(result.returncode, 0, output)
+                    self.assertEqual(calls, ["bootstrap"], output)
+                    self.assertFalse(stray.exists(), output)
+                    self.assertEqual((tcc_dir / "tcc.exe").read_text(encoding="utf-8").strip(),
+                                     "cloned", output)
+
     def test_tcc_bootstrap_links_external_helpers_without_an_existing_compiler(self):
         if not (ROOT / "thirdparty" / "tcc" / "tcc.exe").is_file():
             self.skipTest("requires the bundled Windows TCC")
@@ -638,9 +724,9 @@ class BatchExecutionTests(unittest.TestCase):
             # snapshots embedded static definitions and hid missing link inputs.
             snapshot_source = r"""
 #include <stddef.h>
-void *v3_win_thread_create(size_t, void *(*)(void *), void *, unsigned int *);
-int v3_win_thread_is_current(unsigned int);
-int v3_win_thread_join(void *);
+void *v_win_thread_create(size_t, void *(*)(void *), void *, unsigned int *);
+int v_win_thread_is_current(unsigned int);
+int v_win_thread_join(void *);
 unsigned long long v_time_ticks_ms(void);
 int v_toolcache_close_handle(void *);
 void *v_toolcache_create_file_w(const unsigned short *, unsigned int,
@@ -653,9 +739,9 @@ int v_toolcache_root_is_private(const unsigned short *);
 
 /* Relocations keep every helper referenced, even with an optimizing compiler. */
 void (*const helpers[])(void) = {
-    (void (*)(void))v3_win_thread_create,
-    (void (*)(void))v3_win_thread_is_current,
-    (void (*)(void))v3_win_thread_join,
+    (void (*)(void))v_win_thread_create,
+    (void (*)(void))v_win_thread_is_current,
+    (void (*)(void))v_win_thread_join,
     (void (*)(void))v_time_ticks_ms,
     (void (*)(void))v_toolcache_close_handle,
     (void (*)(void))v_toolcache_create_file_w,
@@ -669,7 +755,7 @@ int main(void) {
     for (size_t i = 0; i < sizeof(helpers) / sizeof(helpers[0]); ++i) {
         if (helpers[i] == NULL) return 1;
     }
-    return v_time_ticks_ms() == 0 || v3_win_thread_is_current(0);
+    return v_time_ticks_ms() == 0 || v_win_thread_is_current(0);
 }
 """
             # Use the actual configuration and bootstrap routine, including its

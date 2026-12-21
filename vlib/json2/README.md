@@ -69,7 +69,7 @@ also consumes the runtime stack.
 
 ## JSON5
 
-Set `json5: true` on the existing encoding or decoding options to use JSON5:
+Use `decode_json5` to decode JSON5 and set `json5: true` on the encoding options to encode it:
 
 ```v
 import json2
@@ -80,7 +80,7 @@ struct Config {
 }
 
 fn main() {
-	cfg := json2.decode[Config]("{displayName: 'V', port: 0x1F90,}", json5: true)!
+	cfg := json2.decode_json5[Config]("{displayName: 'V', port: 0x1F90,}")!
 	text := json2.encode(cfg,
 		json5:           true
 		single_quotes:   true
@@ -136,16 +136,18 @@ as with decimal JSON5 numbers. Dynamic `Any` values use json2's existing native
 numeric types, so re-encoding normalizes number spelling and its default `f64`
 numbers have the usual floating-point precision limits.
 
-`strict: true` controls type conversion independently of `json5`: it still rejects
+`strict: true` controls type conversion independently of the dialect: it still rejects
 quoted numbers, non-optional `null` values and fixed arrays of the wrong length.
-`encode_append` and `decode_reuse` accept the same JSON5 options as `encode` and `decode`.
+`encode_append` and `decode_reuse` accept the same JSON5 options as `encode` and
+`decode_json5`.
 JSON5 encoding releases temporary map keys. Decoded strings own their text, and decoding releases
 its UTF-8 scratch buffers.
 
 ### Migrating from x.json5
 
-The `x.json5` module has been removed. Import `json2` and add `json5: true` to
-`encode`, `decode`, `parse`, `parse_text`, `parse_file` and `decode_file` calls.
+The `x.json5` module has been removed. Import `json2`. Call `decode_json5` instead
+of `decode`, and add `json5: true` to `encode`, `parse`, `parse_text`, `parse_file`
+and `decode_file` calls.
 Replace `encode_with_opts` with `encode` and use `EncoderOptions`: `indent` becomes
 `prettify: true, indent_string: ...`. Replace `@[json5: 'name']` with `@[json: 'name']`.
 
@@ -211,7 +213,7 @@ Struct fields are encoded under their names or `@[json: '...']` keys, including 
 named after builtin types such as `i64` and `string`. Embedded structs contribute their fields.
 
 Enums encode as strings by default. Use `@[json_as_number]` on an enum to emit
-its integer value instead.
+its integer value instead. Aliases of that enum also use its numeric representation.
 
 Integer encoding preserves the width of the input type, including `int` and its aliases.
 An `int` is not narrowed to `i32` when written as a value, struct field, or collection element.
@@ -237,7 +239,9 @@ Only whitespace may follow it. For example, `null` is valid and `null]` returns 
 decoder for `T`. Use it for HTTP APIs, protocol messages and other standard JSON input
 to reduce generated code. It keeps the same lenient defaults and `strict: true` type
 conversion as `decode`. It always rejects JSON5 syntax, even if `options.json5` is true.
-Existing `decode[T](text)` and `decode[T](text, json5: true)` calls keep their behavior.
+`decode[T](text, options)` also parses only standard JSON and ignores `options.json5`;
+call `decode_json5[T](text, options)` for JSON5 input. `decode_json5` accepts the same
+target types and `strict` conversion as `decode`.
 
 ```v
 import json2
@@ -413,11 +417,12 @@ fn main() {
 	raw_product := json2.decode[json2.Any](resp.body)!
 
 	product := raw_product.as_map()
-	data := product['data'] as map[string]json2.Any
+	// Indexing a map of `Any` values needs an `or {}` block for a missing key.
+	data := (product['data'] or { json2.null }).as_map()
 
-	id := data['id'].int() // 1
-	name := data['name'].str() // cerulean
-	year := data['year'].int() // 2000
+	id := (data['id'] or { json2.null }).int() // 1
+	name := (data['name'] or { json2.null }).str() // cerulean
+	year := (data['year'] or { json2.null }).int() // 2000
 }
 ```
 

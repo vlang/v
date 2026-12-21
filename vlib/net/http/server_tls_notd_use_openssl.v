@@ -72,7 +72,7 @@ fn (mut s Server) listen_and_serve_tls() {
 		listener.shutdown() or {}
 		if s.state == .stopped {
 			s.state = .closed
-			if s.on_closed != unsafe { nil } {
+			if s.on_closed != nil {
 				s.on_closed(mut s)
 			}
 		}
@@ -96,7 +96,7 @@ fn (mut s Server) listen_and_serve_tls() {
 
 	time.sleep(20 * time.millisecond)
 	s.state = .running
-	if s.on_running != unsafe { nil } {
+	if s.on_running != nil {
 		s.on_running(mut s)
 	}
 	for s.state == .running {
@@ -239,9 +239,7 @@ fn (mut w TlsHandlerWorker) handle_conn(mut conn mbedtls.SSLConn) {
 	}
 	mut reader := io.new_buffered_reader(reader: &conn)
 	defer {
-		unsafe {
-			reader.free()
-		}
+		reader.free()
 	}
 
 	mut request_count := 0

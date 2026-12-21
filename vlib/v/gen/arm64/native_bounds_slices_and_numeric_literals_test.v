@@ -338,8 +338,8 @@ fn test_native_float_formatting_matches_c_rounding_and_shortest_decimal_expansio
 			35, 40, 200]
 		values := ['1.25', '-1.25', '1.125', '-1.125', '2.15', '-2.15', '2.675', '0.125', '0.005',
 			'-0.005', '0.0005', '9.95', '-9.95', '9.995', '-9.995', '99.95', '999.5', '0.1',
-			'1.2345678901234567', '1e23', '-1e23', '0.0', 'math.copysign(0.0, -1.0)', 'math.inf(1)',
-			'math.inf(-1)', 'math.nan()']
+			'8068285150000.0', '6157934977475107.0', '-330494.9', '1.2345678901234567', '1e23',
+			'-1e23', '0.0', 'math.copysign(0.0, -1.0)', 'math.inf(1)', 'math.inf(-1)', 'math.nan()']
 		for typ in ['f64', 'f32'] {
 			for value in values {
 				for precision in precisions {

@@ -180,8 +180,8 @@ fn v_h_addr(value int) int { return value + 3 }
 fn v_s6_addr(value int) int { return value + 4 }
 fn main__h_addr(value int) int { return value + 5 }
 fn main__s6_addr(value int) int { return value + 6 }
-fn __v3_internal_symbol_macro_h_addr(value int) int { return value + 7 }
-fn __v3_internal_symbol_macro_s6_addr(value int) int { return value + 8 }
+fn __internal_symbol_macro_h_addr(value int) int { return value + 7 }
+fn __internal_symbol_macro_s6_addr(value int) int { return value + 8 }
 
 fn combine(h_addr int, s6_addr int, v_h_addr int, v_s6_addr int) int {
 	mut p := Packet{
@@ -211,10 +211,10 @@ fn main() {
 	assert v_s6_addr(0) == 4
 	assert main__h_addr(0) == 5
 	assert main__s6_addr(0) == 6
-	assert __v3_internal_symbol_macro_h_addr(0) == 7
-	assert __v3_internal_symbol_macro_s6_addr(0) == 8
+	assert __internal_symbol_macro_h_addr(0) == 7
+	assert __internal_symbol_macro_s6_addr(0) == 8
 	callbacks := [h_addr, s6_addr, v_h_addr, v_s6_addr, main__h_addr, main__s6_addr,
-		__v3_internal_symbol_macro_h_addr, __v3_internal_symbol_macro_s6_addr]
+		__internal_symbol_macro_h_addr, __internal_symbol_macro_s6_addr]
 	for i, callback in callbacks {
 		assert callback(0) == i + 1
 	}
@@ -425,7 +425,7 @@ fn test_windows_in_addr_macro_names_are_escaped_in_generated_c() ! {
 	assert compiled.exit_code == 0, compiled.output
 	generated := os.read_file(c_source)!
 	for name in in_addr_macro_names {
-		escaped := '__v3_internal_symbol_macro_${name}'
+		escaped := '__internal_symbol_macro_${name}'
 		// enum value, struct field, function, parameter and local declarations
 		for needle in ['InAddrPart__${escaped}', '\ti64 ${escaped};', 'i64 ${escaped}(i64 value)',
 			'i64 ${escaped} = ', 'p.${escaped}'] {
@@ -546,7 +546,7 @@ fn allocator_test_c_drop_helpers(generated string, names []string) string {
 	mut prototypes := []string{}
 	mut bodies := []string{}
 	for name in names {
-		prefix := 'static void __v3_ownership_drop_${name}('
+		prefix := 'static void __v_ownership_drop_${name}('
 		definitions := generated.split_into_lines().filter(it.starts_with(prefix)
 			&& it.ends_with(' {'))
 		assert definitions.len == 1, '${name}: ${definitions}'
@@ -686,7 +686,7 @@ fn main() {
 	assert free_impl.contains('_aligned_free(ptr)'), free_impl
 	promoted := allocator_test_c_function(generated, 'main__Holder* promoted(void) {')
 	promoted_allocation := promoted.split_into_lines()[1].trim_space()
-	assert promoted_allocation.contains('v3_aligned_memdup('), promoted_allocation
+	assert promoted_allocation.contains('v_aligned_memdup('), promoted_allocation
 	assert promoted_allocation.contains('V_ALIGNOF(main__Holder)'), promoted_allocation
 	// Run the emitted Windows allocator paths with CRT mocks that reject crossed
 	// allocation families, without requiring a Windows SDK on the test host.
@@ -700,8 +700,8 @@ ${allocate}
 ${copy}
 ${free_impl}
 ${deallocate}
-${allocator_test_c_function(generated, 'static inline void* v3_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}
-${allocator_test_c_function(generated, 'static inline void v3_aligned_free(void* p) {')}
+${allocator_test_c_function(generated, 'static inline void* v_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}
+${allocator_test_c_function(generated, 'static inline void v_aligned_free(void* p) {')}
 ${allocator_test_c_function(generated, 'void release_natural_v(main__NaturalHolder* value) {')}
 ${allocator_test_c_function(generated, 'void NaturalHolder__free(main__NaturalHolder* value) {')}
 ${allocator_test_c_function(generated, 'void release_natural_method(main__NaturalHolder* value) {')}
@@ -819,7 +819,6 @@ fn main() {
 	assert (dynamic as []string) == ["second"]
 	assert (unknown(Choice("text")) as string) == "text"
 }')!
-	binary := os.join_path(dir, 'program')
 	// Older gcc has no `-fsanitize-trap=`, and without trap mode gcc links
 	// libubsan, which MinGW does not ship.
 	sanitize := $if windows {
@@ -835,24 +834,36 @@ fn main() {
 	} $else $if linux && musl ? {
 		build_args << '-musl'
 	}
-	executable := binary + $if windows { '.exe' } $else { '' }
-	c_file := '${binary}.c'
-	for mode in ['-ownership', '-autofree'] {
-		mut checked_c := ''
-		for jobs in ['1', '2'] {
-			environment := {
-				'VJOBS': jobs
+	modes := ['-ownership', '-autofree']
+	mut checked_c := map[string]string{}
+	for jobs in ['1', '2'] {
+		environment := {
+			'VJOBS': jobs
+		}
+		// Build the two modes independently, keeping each executable for its second run.
+		mut builds := []thread os.Result{}
+		for mode in modes {
+			binary := os.join_path(dir, 'program${mode}')
+			mut args := [...build_args, mode, '-o']
+			if jobs == '1' {
+				args << [binary, 'run', source]
+			} else {
+				args << ['${binary}.c', source]
 			}
+			builds << spawn cmdexec.run_in_merged_with_env(compiler, args, dir, environment)
+		}
+		for i, build in builds.wait() {
+			mode := modes[i]
 			label := 'VJOBS=${jobs} ${mode}'
-			mut csrc := ''
-			if checked_c != '' {
-				generated := cmdexec.run_in_merged_with_env(compiler, [...build_args, mode, '-o',
-					c_file, source], dir, environment)
-				assert generated.exit_code == 0, '${label}: ${generated.output}'
-				csrc = os.read_file(c_file)!
-			}
-			if csrc != '' && csrc == checked_c {
+			assert build.exit_code == 0, '${label}: ${build.output}'
+			binary := os.join_path(dir, 'program${mode}')
+			c_file := '${binary}.c'
+			mut csrc := os.read_file(c_file)!
+			if jobs == '1' {
+				checked_c[mode] = csrc
+			} else if csrc != '' && csrc == checked_c[mode] {
 				// Keep a fresh alignment-sanitized execution for each worker setting.
+				executable := binary + $if windows { '.exe' } $else { '' }
 				run := cmdexec.run_in_merged_with_env(executable, [], dir, environment)
 				assert run.exit_code == 0, '${label}: ${run.output}'
 			} else {
@@ -860,7 +871,6 @@ fn main() {
 					'run', source], dir, environment)
 				assert run.exit_code == 0, '${label}: ${run.output}'
 				csrc = os.read_file(c_file)!
-				checked_c = csrc
 			}
 			// The known scalar payload must bypass unrelated array variants entirely.
 			assert csrc.contains('scalar(void) {')
@@ -870,30 +880,30 @@ fn main() {
 			assert !scalar.contains('is_slice_view'), scalar
 			// Serial and parallel support lanes must both enroll transformed cleanup sites.
 			lines := csrc.split_into_lines()
-			helpers := lines.filter(it.starts_with('static void __v3_ownership_drop_'))
-			// Match whole helper names: `__v3_ownership_drop_PackedChoice(` also contains `Choice(`.
-			assert helpers.filter(it.contains('__v3_ownership_drop_Choice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
-			assert helpers.filter(it.contains('__v3_ownership_drop_Nested(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			helpers := lines.filter(it.starts_with('static void __v_ownership_drop_'))
+			// Match whole helper names: `__v_ownership_drop_PackedChoice(` also contains `Choice(`.
+			assert helpers.filter(it.contains('__v_ownership_drop_Choice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			assert helpers.filter(it.contains('__v_ownership_drop_Nested(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
 			if mode == '-autofree' {
 				// Autofree also releases owned aggregates, such as the elements of `items`.
-				assert helpers.filter(it.contains('__v3_ownership_drop_PackedChoice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+				assert helpers.filter(it.contains('__v_ownership_drop_PackedChoice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
 			}
 			// Aggregate helpers must reuse the shared sum cleanup, not expand the variants.
 			for name in ['PackedChoice', 'PackedAlias'] {
-				signature := lines.filter(it.starts_with('static void __v3_ownership_drop_${name}(')
+				signature := lines.filter(it.starts_with('static void __v_ownership_drop_${name}(')
 					&& it.ends_with(' {'))
 				if signature.len == 0 {
 					continue
 				}
 				body := csrc.all_after(signature[0]).all_before('\n}')
-				assert body.contains('__v3_ownership_drop_Choice('), body
+				assert body.contains('__v_ownership_drop_Choice('), body
 				assert !body.contains('switch'), body
 			}
 			sum_header := lines.filter(it.starts_with('struct Box'))
 			assert sum_header.len == 1, sum_header.str()
 			sum_c_type := sum_header[0].all_after('struct ').all_before(' {')
 			assert helpers.filter(it.contains('(${sum_c_type}* _value)')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
-			detached := lines.filter(it.starts_with('static void __v3_detached_ownership_drop_'))
+			detached := lines.filter(it.starts_with('static void __v_detached_ownership_drop_'))
 			assert detached.filter(it.contains('(${sum_c_type}* _value)')).len == 2, 'VJOBS=${jobs} ${mode}: ${detached}'
 		}
 	}
@@ -965,16 +975,16 @@ fn main() { implicit_aligned()
 		'main__implicit_generic_aligned', 'main__implicit_generic_nested_aligned'] {
 		body := allocator_test_c_function(generated, 'void ${name}(void) {')
 		assert body.contains('._pointer_variant_is_owned = true'), body
-		assert body.count('__v3_ownership_drop_${root_helpers[i]}(') == 1, body
-		assert body.count('__v3_ownership_drop_') == 1, body
+		assert body.count('__v_ownership_drop_${root_helpers[i]}(') == 1, body
+		assert body.count('__v_ownership_drop_') == 1, body
 		assert !body.contains('\n\tfree('), body
 	}
 	for name in ['AlignedValue', 'NaturalValue', 'GenericAlignedValue_AlignedCell'] {
-		signature := 'static void __v3_ownership_drop_${name}(${name}* _value) {'
+		signature := 'static void __v_ownership_drop_${name}(${name}* _value) {'
 		body := allocator_test_c_function(generated, signature)
 		assert body.contains('_pointer_variant_is_owned &&'), body
 		assert body.contains('!= NULL)'), body
-		assert body.count('v3_aligned_free(') == 1, body
+		assert body.count('v_aligned_free(') == 1, body
 		assert body.count('free(') == 1, body
 	}
 	// Run the real shared cleanup closure, including wrappers and nested sums.
@@ -998,8 +1008,8 @@ ${allocator_test_c_function(generated, 'u8* v_malloc(i64 n) {')}
 ${allocator_test_c_function(generated, 'void* memdup(void* src, i64 sz) {')}
 ${allocator_test_c_function(generated, 'void free_impl(void* ptr, bool use_prealloc) {')}
 ${allocator_test_c_function(generated, 'void v_free(void* ptr) {')}
-${allocator_test_c_function(generated, 'static inline void* v3_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}
-${allocator_test_c_function(generated, 'static inline void v3_aligned_free(void* p) {')}
+${allocator_test_c_function(generated, 'static inline void* v_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}
+${allocator_test_c_function(generated, 'static inline void v_aligned_free(void* p) {')}
 ${drop_helpers}
 ${allocator_test_c_function(generated, 'void main__implicit_aligned(void) {')}
 ${allocator_test_c_function(generated, 'void main__implicit_natural(void) {')}
@@ -1145,10 +1155,16 @@ fn test_program_owned_winapi_names_keep_their_meaning_off_windows() {
 	root := winapi_names_project('generated')!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	for target_os in ['linux', 'macos'] {
+	targets := ['linux', 'macos']
+	mut builds := []thread os.Result{}
+	for target_os in targets {
 		c_source := os.join_path(root, '${target_os}.c')
-		result := winapi_names_compile(['-nocache', '-os', target_os, '-gc', 'none', '-o', c_source,
-			source])
+		builds << spawn winapi_names_compile(['-nocache', '-os', target_os, '-gc', 'none', '-o',
+			c_source, source])
+	}
+	for i, result in builds.wait() {
+		target_os := targets[i]
+		c_source := os.join_path(root, '${target_os}.c')
 		assert result.exit_code == 0, result.output
 		generated := os.read_lines(c_source)!
 		// These program-owned names have no Win32 calling convention or suffix.
@@ -1165,7 +1181,7 @@ fn test_windows_winapi_names_respect_sdk_ownership_and_headerless_prototypes() {
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.c.v')
+
 	// Windows owns these API names. Unlike the Unix custom-symbol fixture above,
 	// these declarations and calls match the SDK ABI and can be syntax checked.
 	program := 'module main
@@ -1186,7 +1202,10 @@ fn main() {
 	println(file_proc != unsafe { nil })
 }
 '
-	for with_headers in [false, true] {
+	variants := [false, true]
+	mut commands := [][]string{}
+	for with_headers in variants {
+		source := os.join_path(root, 'main_${with_headers}.c.v')
 		os.write_file(source, if with_headers {
 			'#include <windows.h>\n' + program
 		} else {
@@ -1200,7 +1219,15 @@ fn main() {
 			args << ['-d', 'no_segfault_handler']
 		}
 		args << ['-o', c_source, source]
-		result := winapi_names_compile(args)
+		commands << args
+	}
+	mut builds := []thread os.Result{}
+	for args in commands {
+		builds << spawn winapi_names_compile(args)
+	}
+	for i, result in builds.wait() {
+		with_headers := variants[i]
+		c_source := os.join_path(root, 'windows_${with_headers}.c')
 		assert result.exit_code == 0, result.output
 		generated := os.read_lines(c_source)!
 		for declaration in ['void WINAPI Sleep(u32 ms);', 'i32 WINAPI CloseHandle(void* handle);',
@@ -1224,18 +1251,29 @@ fn test_program_links_its_own_c_functions_named_like_win32_apis() {
 		// <windows.h> is part of every Windows translation unit and owns these names.
 		return
 	}
-	root := winapi_names_project('linked')!
-	defer { os.rmdir_all(root) or {} }
+	// Each build writes its own winapi_names.o.
+	native_root := winapi_names_project('linked_native')!
+	defer { os.rmdir_all(native_root) or {} }
+	cross_root := winapi_names_project('linked_cross')!
+	defer { os.rmdir_all(cross_root) or {} }
+	roots := [native_root, cross_root]
+	modes := ['native', 'cross']
+	mut builds := []thread os.Result{}
 	// Portable output must also keep these program-owned declarations outside
 	// Windows guards, or compiling the generated C loses their prototypes.
-	for mode in ['native', 'cross'] {
+	for i, mode in modes {
+		root := roots[i]
 		executable := os.join_path(root, 'program_${mode}')
 		mut args := ['-nocache', '-gc', 'none']
 		if mode == 'cross' {
 			args << '-cross'
 		}
 		args << ['-o', executable, os.join_path(root, 'main.v')]
-		build := winapi_names_compile(args)
+		builds << spawn winapi_names_compile(args)
+	}
+	for i, build in builds.wait() {
+		mode := modes[i]
+		executable := os.join_path(roots[i], 'program_${mode}')
 		assert build.exit_code == 0, '${mode}: ${build.output}'
 		run := os.exec([executable])
 		assert run.exit_code == 0, '${mode}: ${run.output}'
@@ -1263,7 +1301,7 @@ fn main__near(a f64, b f64) bool { return a + b > 10.0 }
 fn main__far(a int) int { return a + 101 }
 fn main__pascal(a int) int { return a + 102 }
 fn main__cdecl(a int) int { return a + 103 }
-fn __v3_internal_symbol_macro_far(a int) int { return a + 201 }
+fn __internal_symbol_macro_far(a int) int { return a + 201 }
 fn apply(callback fn (int) int, value int) int { return callback(value) }
 fn apply_near(callback fn (f64, f64) bool) bool { return callback(1.0, 1.0005) }
 fn main() {
@@ -1287,8 +1325,8 @@ fn main() {
 	assert apply(main__far, 2) == 103
 	assert apply(main__pascal, 2) == 104
 	assert apply(main__cdecl, 2) == 105
-	assert __v3_internal_symbol_macro_far(1) == 202
-	assert apply(__v3_internal_symbol_macro_far, 2) == 203
+	assert __internal_symbol_macro_far(1) == 202
+	assert apply(__internal_symbol_macro_far, 2) == 203
 	println("ok")
 }
 ')!
@@ -1477,17 +1515,23 @@ fn test_windows_stack_overflow_header_and_spawned_program_compile() ! {
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'main.v')
-	c_source := os.join_path(dir, 'main.c')
 	os.write_file(source, 'fn recurse(n int) int { if n == 0 { return 0 }; return 1 + recurse(n - 1) }
 fn main() { worker := spawn recurse(10000000); println(worker.wait()) }
 ')!
-	for enabled in [true, false] {
+	variants := [true, false]
+	mut builds := []thread os.Result{}
+	for enabled in variants {
+		c_source := os.join_path(dir, 'main_${enabled}.c')
 		mut flags := ['-nocache', '-os', 'windows', '-gc', 'none']
 		if !enabled {
 			flags << ['-d', 'no_segfault_handler']
 		}
 		flags << ['-o', c_source, source]
-		generated_result := run_windows_stack_probe(flags)
+		builds << spawn run_windows_stack_probe(flags)
+	}
+	for i, generated_result in builds.wait() {
+		enabled := variants[i]
+		c_source := os.join_path(dir, 'main_${enabled}.c')
 		assert generated_result.exit_code == 0, generated_result.output
 		generated := os.read_file(c_source)!
 		assert generated.contains('v_windows_set_stack_guarantee();') == enabled

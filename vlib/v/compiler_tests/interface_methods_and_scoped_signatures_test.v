@@ -135,7 +135,7 @@ fn main() {}
 }
 
 fn test_interface_dispatch_uses_promoted_receivers() {
-	root := os.join_path(os.vtmp_dir(), 'v3_promoted_receiver_dispatch_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_promoted_receiver_dispatch_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
@@ -331,7 +331,7 @@ fn main() {
 }
 
 fn test_ierror_embed_compatible_method_dependencies_are_marked_used() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_embed_method_deps_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_embed_method_deps_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
@@ -381,7 +381,7 @@ fn main() {
 }
 
 fn test_unused_ierror_compatible_method_dependencies_are_marked_used_without_unpruning_dead_fns() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_unused_method_deps_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_unused_method_deps_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	dead_dir := os.join_path(root, 'dead')
@@ -440,9 +440,9 @@ fn main() {
 }
 
 const scoped_monomorph_tests_dir = os.dir(@FILE)
-const scoped_monomorph_v3_dir = os.dir(scoped_monomorph_tests_dir)
-const scoped_monomorph_vlib_dir = os.dir(scoped_monomorph_v3_dir)
-const scoped_monomorph_v3_src = os.join_path(scoped_monomorph_v3_dir, 'v.v')
+const scoped_monomorph_v_dir = os.dir(scoped_monomorph_tests_dir)
+const scoped_monomorph_vlib_dir = os.dir(scoped_monomorph_v_dir)
+const scoped_monomorph_v_src = os.join_path(scoped_monomorph_v_dir, 'v.v')
 
 $if windows {
 	const scoped_monomorph_bin_suffix = '.exe'
@@ -464,14 +464,14 @@ fn scoped_monomorph_compiler(dir string) string {
 	// The runner may already have a production compiler that supports scoped specialization.
 	shared_v3 := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if os.getenv('V3_TEST_PROD_COMPILER') == '1' && os.is_file(shared_v3) && os.is_executable(shared_v3)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(scoped_monomorph_v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(scoped_monomorph_v_src) {
 		return os.real_path(shared_v3)
 	}
 	bin := os.join_path(dir, 'compiler' + scoped_monomorph_bin_suffix)
 	// `-prealloc` enables memory-bounded specialization. Use Clang or GCC so the
 	// compiler can enter the parallel specializer on targets where TinyCC cannot.
 	build := os.exec([@VEXE, '-gc', 'none', '-cc', scoped_monomorph_cc(), '-prealloc', '-path',
-		'${scoped_monomorph_vlib_dir}' + '|@vlib|@vmodules', '-o', bin, scoped_monomorph_v3_src])
+		'${scoped_monomorph_vlib_dir}' + '|@vlib|@vmodules', '-o', bin, scoped_monomorph_v_src])
 	assert build.exit_code == 0, build.output
 	return bin
 }
@@ -490,10 +490,10 @@ fn test_scoped_monomorphize_keeps_closure_signatures_and_args() {
 		// The scoped specializer is deliberately disabled on this target.
 		return
 	}
-	dir := os.join_path(os.vtmp_dir(), 'v3_scoped_monomorphize_closure_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_scoped_monomorphize_closure_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	v3_bin := scoped_monomorph_compiler(dir)
+	v_bin := scoped_monomorph_compiler(dir)
 	os.write_file(os.join_path(dir, 'main.v'), "module main
 
 import veb
@@ -543,8 +543,8 @@ fn main() {
 	out := os.join_path(dir, 'app${scoped_monomorph_bin_suffix}')
 	// Run V3 directly without C-compiler retries, so a failed scoped merge
 	// cannot be hidden by a successful retry with another compiler.
-	compile := cmdexec.run_in_merged_with_env(v3_bin, ['-no-retry-compilation', '-gc', 'none',
-		'-cc', scoped_monomorph_cc(), '-nocache', '-o', out, dir], '', {
+	compile := cmdexec.run_in_merged_with_env(v_bin, ['-no-retry-compilation', '-gc', 'none', '-cc',
+		scoped_monomorph_cc(), '-nocache', '-o', out, dir], '', {
 		'V3_PARALLEL_MONOMORPHIZE': '1'
 	})
 	assert compile.exit_code == 0, compile.output
@@ -556,7 +556,7 @@ fn main() {
 // workers. Besides adding diagnostics they can replace earlier ones: the unknown
 // types of a nongeneric declaration give way to its missing generic parameters.
 fn test_parallel_signature_checks_merge_the_diagnostics_they_replace() {
-	root := os.join_path(os.vtmp_dir(), 'v3_scoped_signature_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_scoped_signature_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	mut source := 'module main\n\nstruct Box {\n\ta T = T{}\n\tb T = T{}\n}\n'
@@ -581,7 +581,7 @@ fn test_parallel_signature_checks_merge_the_diagnostics_they_replace() {
 
 // https://github.com/vlang/v/issues/28042
 fn test_interface_method_fn_parameter_uses_c_typedef() {
-	root := os.join_path(os.vtmp_dir(), 'v3_interface_fn_project_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_interface_fn_project_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -655,7 +655,7 @@ fn check_interface_return_rejections(output_path string, cases []InterfaceReturn
 }
 
 fn test_interface_method_return_only_accepts_alias_equivalence() {
-	root := os.join_path(os.vtmp_dir(), 'v3_interface_return_alias_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_interface_return_alias_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 

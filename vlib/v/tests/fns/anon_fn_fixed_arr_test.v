@@ -1,6 +1,6 @@
 struct Struct {
-	f fn () ?[2]int
-	g fn () [2]int
+	f fn () ?[2]int @[required]
+	g fn () [2]int  @[required]
 }
 
 fn test_struct_member() {

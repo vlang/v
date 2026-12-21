@@ -1,1 +1,8 @@
+vlib/v/tests/skip_unused/comptime_for_fields.vv:9:11: warning: field `.attrs` (`[]string`) is deprecated; use `.attributes` instead (vlang/rfcs#35)
+    7 | fn main() {
+    8 |     $for field in Post.fields {
+    9 |         println(field.attrs)
+      |                 ~~~~~~~~~~~
+   10 |     }
+   11 | }
 ['alias']

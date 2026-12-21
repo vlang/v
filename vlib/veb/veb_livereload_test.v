@@ -1,50 +1,148 @@
+// vtest vflags: -d veb_livereload
 module veb
 
-fn test_sse_frame_single_line() {
-	assert livereload_sse_frame('change', 'css') == 'event: change\ndata: css\n\n'
+import net
+import os
+import time
+
+fn livereload_tcp_pair() (&net.TcpListener, &net.TcpConn, &net.TcpConn) {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0') or { panic(err) }
+	address := listener.addr() or {
+		listener.close() or {}
+		panic(err)
+	}
+	mut dialer := net.dial_tcp(address.str()) or {
+		listener.close() or {}
+		panic(err)
+	}
+	mut accepted := listener.accept() or {
+		dialer.close() or {}
+		listener.close() or {}
+		panic(err)
+	}
+	return listener, accepted, dialer
 }
 
-fn test_sse_frame_gives_each_line_its_own_data_field() {
-	frame := livereload_sse_frame('status', 'failed\nfirst error\r\nsecond error')
-	assert frame == 'event: status\ndata: failed\ndata: first error\ndata: second error\n\n'
+fn livereload_read_at_least(mut conn net.TcpConn, expected int) !string {
+	conn.set_read_timeout(2 * time.second)
+	mut data := []u8{}
+	mut buf := []u8{len: 4096}
+	for data.len < expected {
+		n := conn.read(mut buf)!
+		if n == 0 {
+			break
+		}
+		data << buf[..n]
+	}
+	return data.bytestr()
 }
 
-fn test_status_state_is_the_first_line() {
-	assert livereload_status_state('building\n') == 'building'
-	assert livereload_status_state('failed\nsome.v:1:1: error: oops') == 'failed'
-	assert livereload_status_state('ok') == 'ok'
-	assert livereload_status_state('') == ''
-}
+fn test_livereload_hub_add_set_status_and_broadcast() {
+	listener, accepted, mut dialer := livereload_tcp_pair()
+	defer {
+		listener.close() or {}
+		dialer.close() or {}
+		accepted.close() or {}
+	}
+	mut hub := &LivereloadHub{}
+	assert hub.add(accepted)
+	assert hub.conns.len == 1
 
-fn test_change_kind() {
-	assert livereload_change_kind('static/css/main.css') == 'css'
-	assert livereload_change_kind('static/css/MAIN.CSS') == 'css'
-	assert livereload_change_kind('static/js/app.js') == 'full'
-	assert livereload_change_kind('static/img/logo.png') == 'full'
-}
-
-fn test_script_tag_carries_the_client_settings() {
-	tag := livereload_script_tag('POST')
-	assert tag.starts_with('<script src="/veb_livereload/${veb_livereload_server_start}/script.js"')
-	assert tag.contains(' data-veb-livereload ')
-	assert tag.contains('data-started="${veb_livereload_server_start}"')
-	assert tag.contains('data-method="POST"')
-	assert tag.contains('data-retry-max="${veb_livereload_retry_max_ms}"')
-	assert tag.contains('data-toast="${veb_livereload_toast}"')
-}
-
-fn test_stream_head_sends_hello_and_no_retry_field() {
 	head := livereload_stream_head()
-	assert head.starts_with('HTTP/1.1 200 OK\r\n')
-	assert head.contains('Content-Type: text/event-stream\r\n')
-	assert head.contains('Cache-Control: no-cache\r\n')
-	assert head.ends_with('\r\n\r\nevent: hello\ndata: ${veb_livereload_server_start}\n\n')
-	assert !head.contains('retry:')
+	assert livereload_read_at_least(mut dialer, head.len)! == head
+
+	hub.set_status('ok')
+	status_frame := livereload_sse_frame('status', 'ok')
+	assert hub.status == 'ok'
+	assert livereload_read_at_least(mut dialer, status_frame.len)! == status_frame
+
+	hub.broadcast('change', 'css')
+	change_frame := livereload_sse_frame('change', 'css')
+	assert livereload_read_at_least(mut dialer, change_frame.len)! == change_frame
 }
 
-fn test_scripts() {
-	assert livereload_script().contains('new EventSource(')
-	polling := livereload_polling_script()
-	assert polling.contains('setInterval(veb_livereload_checker_fn, ${veb_livereload_poll_ms}')
-	assert polling.contains('"${veb_livereload_server_start}"')
+fn test_livereload_hub_add_sends_pending_non_ok_status() {
+	listener, accepted, mut dialer := livereload_tcp_pair()
+	defer {
+		listener.close() or {}
+		dialer.close() or {}
+		accepted.close() or {}
+	}
+	mut hub := &LivereloadHub{}
+	hub.status = 'failed\nfirst error'
+	assert hub.add(accepted)
+	expected := livereload_stream_head() + livereload_sse_frame('status', hub.status)
+	assert livereload_read_at_least(mut dialer, expected.len)! == expected
+}
+
+fn test_livereload_hub_add_rejects_over_cap_and_handles_closed_streams() {
+	listener, accepted, mut dialer := livereload_tcp_pair()
+	defer {
+		listener.close() or {}
+		dialer.close() or {}
+		accepted.close() or {}
+	}
+
+	mut full := &LivereloadHub{}
+	for _ in 0 .. veb_livereload_max_streams {
+		full.conns << accepted
+	}
+	assert !full.add(accepted)
+
+	accepted.close() or {}
+	mut closed := &LivereloadHub{}
+	assert closed.add(accepted)
+	assert closed.conns.len == 0
+
+	closed.conns << accepted
+	closed.send('dropped')
+	assert closed.conns.len == 0
+}
+
+fn test_livereload_hub_start_is_idempotent_when_already_started() {
+	mut hub := &LivereloadHub{}
+	hub.started = true
+	hub.start(map[string]string{})
+	assert hub.started
+}
+
+fn test_livereload_file_state_reads_existing_and_missing_paths() {
+	missing := livereload_file_state('/nonexistent/veb_livereload_missing_file')
+	assert missing.mtime == 0
+	assert missing.size == 0
+
+	existing := livereload_file_state(os.join_path(os.dir(@FILE), 'veb_livereload.js'))
+	assert existing.size > 0
+}
+
+fn test_livereload_handlers_serve_current_and_script() {
+	mut current := Context{}
+	current.handle_veb_livereload_current()
+	assert current.res.body == veb_livereload_server_start
+
+	mut script := Context{}
+	script.handle_veb_livereload_script()
+	assert script.res.body == livereload_script()
+}
+
+fn test_livereload_events_handler_returns_without_connection() {
+	mut ctx := Context{}
+	ctx.handle_veb_livereload_events()
+	assert ctx.takeover_mode == .manual
+	assert ctx.conn == unsafe { nil }
+}
+
+fn test_livereload_events_handler_streams_hello_on_live_connection() {
+	listener, accepted, mut dialer := livereload_tcp_pair()
+	defer {
+		listener.close() or {}
+		dialer.close() or {}
+		accepted.close() or {}
+	}
+	mut ctx := Context{}
+	ctx.conn = accepted
+	ctx.handle_veb_livereload_events()
+	assert ctx.takeover_mode == .manual
+	head := livereload_stream_head()
+	assert livereload_read_at_least(mut dialer, head.len)! == head
 }

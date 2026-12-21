@@ -47,7 +47,7 @@ pub fn lookup_addr(addr string) ![]string {
 
 fn reverse_lookup_name(a Addr) !string {
 	buf := [ni_maxhost]char{}
-	rc := C.getnameinfo(voidptr(&a), a.len(), &buf[0], u32(buf.len), &char(unsafe { nil }),
+	rc := C.getnameinfo(voidptr(&a), a.len(), &buf[0], u32(buf.len), &char(nil),
 		0, C.NI_NAMEREQD)
 	wrap_getaddrinfo_error(rc)!
 	unsafe {

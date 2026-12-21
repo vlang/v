@@ -9,6 +9,10 @@ files write while they are being run, aggregates them, and prints a
 report. Directories are searched for coverage files automatically;
 individual coverage files can be given too.
 
+Line-counter rows must have three fields with numeric point and hit
+values. Malformed rows are skipped; -v reports the invalid row and its
+coverage file. Unreadable or invalid .json metadata files fail the run.
+
 Options:
   -h, --help              Show this help text.
   -P, --percentages       Show coverage percentage per file.
@@ -27,6 +31,8 @@ Options:
                           specified file path.
       --json <path>       Write the whole report as JSON to the
                           specified file path.
+      --fail-under <pct>  Exit non-zero if total line coverage is below
+                          this percentage (0-100) or if 0 points matched.
   -W, --write-tests       Write a test_ function for every uncovered
                           function, beside its source.
   -n, --dry-run           With --write-tests, print what would be written

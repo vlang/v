@@ -1,6 +1,6 @@
 module math
 
-// q_sqrt computes an approximation of the inverse square root (1 / √x) using a fast
+// q_rsqrt computes an approximation of the inverse square root (1 / √x) using a fast
 // inverse square root algorithm. This method is often used in applications
 // where performance is crucial, such as in computer graphics or physics
 // simulations.

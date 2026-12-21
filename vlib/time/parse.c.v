@@ -625,18 +625,18 @@ pub fn parse_rfc2822(s string) !Time {
 	if hms.len !in [2, 3] {
 		return error_invalid_time(9, 'time must be in the form of hh:mm or hh:mm:ss')
 	}
-	mut clock := [0, 0, 0]
+	mut hms_values := [0, 0, 0]
 	for i, part in hms {
-		clock[i] = rfc2822_number(part, 2, 2) or {
+		hms_values[i] = rfc2822_number(part, 2, 2) or {
 			return error_invalid_time(9, 'time must be in the form of hh:mm or hh:mm:ss')
 		}
 	}
-	validate_time_bounds(clock[0], clock[1], clock[2], 0) or {
+	validate_time_bounds(hms_values[0], hms_values[1], hms_values[2], 0) or {
 		return error_invalid_time(6, err.msg())
 	}
-	mut offset := 0
+	mut zone_offset := 0
 	if fields.len > 4 {
-		offset = rfc2822_zone_offset(fields[4]) or {
+		zone_offset = rfc2822_zone_offset(fields[4]) or {
 			return error_invalid_time(10, 'invalid time zone: ${fields[4]}')
 		}
 	}
@@ -644,9 +644,9 @@ pub fn parse_rfc2822(s string) !Time {
 		year:     year
 		month:    month + 1
 		day:      day
-		hour:     clock[0]
-		minute:   clock[1]
-		second:   clock[2]
+		hour:     hms_values[0]
+		minute:   hms_values[1]
+		second:   hms_values[2]
 		is_local: false
 	})!
 	if weekday != '' {
@@ -657,10 +657,10 @@ pub fn parse_rfc2822(s string) !Time {
 			return error_invalid_time(12, 'the day of the week does not match the date')
 		}
 	}
-	if offset == 0 {
+	if zone_offset == 0 {
 		return wall
 	}
-	return fixed_offset_time(wall, offset)
+	return fixed_offset_time(wall, zone_offset)
 }
 
 // strip_rfc2822_comments removes the comments at the end of `s`, such as `(CET)`,
@@ -739,8 +739,8 @@ fn rfc2822_zone_offset(zone string) ?int {
 		if minutes > 59 {
 			return none
 		}
-		offset := (hours * 60 + minutes) * seconds_per_minute
-		return if zone[0] == `-` { -offset } else { offset }
+		offset_seconds := (hours * 60 + minutes) * seconds_per_minute
+		return if zone[0] == `-` { -offset_seconds } else { offset_seconds }
 	}
 	hours := match zone.to_upper() {
 		'UT', 'GMT' { 0 }
@@ -843,7 +843,7 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 // iso8601_fraction_nanoseconds scales `fraction`, the value of the digits after
 // the `.` in `s`, to nanoseconds by the number of those digits.
 fn iso8601_fraction_nanoseconds(s string, fraction int) int {
-	mut nanosecond := fraction
+	mut fraction_ns := fraction
 	mut ndigits := 0
 	if mut pos := s.index('.') {
 		pos++
@@ -852,10 +852,10 @@ fn iso8601_fraction_nanoseconds(s string, fraction int) int {
 		}
 	}
 	for ndigits < 9 {
-		nanosecond *= 10
+		fraction_ns *= 10
 		ndigits++
 	}
-	return nanosecond
+	return fraction_ns
 }
 
 fn validate_timezone_offset(hours int, minutes int) ! {

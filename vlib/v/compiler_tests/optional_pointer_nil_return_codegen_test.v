@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_optional_pointer_nil_return_is_success_payload() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_optional_pointer_nil_return_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_optional_pointer_nil_return_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	bin := os.join_path(dir, 'v3_optional_pointer_nil_return_input')
+	bin := os.join_path(dir, 'v_optional_pointer_nil_return_input')
 	src := bin + '.v'
 	os.write_file(src, "struct T {
 	x int
@@ -26,6 +26,7 @@ fn maybe_defer(flag bool) ?&T {
 	return none
 }
 
+@[unsafe]
 fn result_maybe(flag bool) !&T {
 	if flag {
 		return unsafe { nil }
@@ -33,6 +34,7 @@ fn result_maybe(flag bool) !&T {
 	return error('no value')
 }
 
+@[unsafe]
 fn result_maybe_defer(flag bool) !&T {
 	defer {}
 	if flag {
@@ -49,9 +51,9 @@ fn check_question_unwrap() ? {
 }
 
 fn check_result_unwrap() ! {
-	r := result_maybe(true)!
+	r := unsafe { result_maybe(true)! }
 	assert r == unsafe { nil }
-	rd := result_maybe_defer(true)!
+	rd := unsafe { result_maybe_defer(true)! }
 	assert rd == unsafe { nil }
 }
 
@@ -62,14 +64,18 @@ fn main() {
 	assert b == unsafe { nil }
 	d := maybe_defer(false) or { unsafe { nil } }
 	assert d == unsafe { nil }
-	rb := result_maybe(false) or {
-		assert err.msg() == 'no value'
-		unsafe { nil }
+	rb := unsafe {
+		result_maybe(false) or {
+			assert err.msg() == 'no value'
+			nil
+		}
 	}
 	assert rb == unsafe { nil }
-	rbd := result_maybe_defer(false) or {
-		assert err.msg() == 'no value'
-		unsafe { nil }
+	rbd := unsafe {
+		result_maybe_defer(false) or {
+			assert err.msg() == 'no value'
+			nil
+		}
 	}
 	assert rbd == unsafe { nil }
 	println('ok')

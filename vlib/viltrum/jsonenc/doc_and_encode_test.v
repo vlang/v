@@ -1,0 +1,612 @@
+module jsonenc
+
+import x.json2
+import time
+import math
+import os
+import rand
+import strings
+import viltrum.jsondoc
+
+// Doc keeps views of unescaped strings, so keep s alive through the last use of the value.
+fn json_input(s string) []u8 {
+	return unsafe { s.str.vbytes(s.len) }
+}
+
+// The view is valid until the next write to out.
+fn json_output(out []u8) string {
+	return unsafe { reuse_data_as_string(out) }
+}
+
+struct RoundTrip {
+mut:
+	doc jsondoc.Doc
+	out []u8
+}
+
+fn (mut t RoundTrip) round_trip(src string) ?string {
+	root := t.doc.parse(json_input(src))?
+	t.out.clear()
+	t.out.ensure_cap(src.len)
+	encode_into(mut t.out, root)
+	return json_output(t.out)
+}
+
+// reorder reverses every array, then rotates it right by k (HttpArena's json profile):
+// that is each side of the cut at k mod n reversed in place.
+fn reorder(v jsondoc.Value, k i64) {
+	match v.kind() {
+		.array {
+			n := v.len()
+			for i in 0 .. n {
+				reorder(v.at(i), k)
+			}
+			if n > 1 {
+				r := int(k % i64(n))
+				reverse(v, 0, r)
+				reverse(v, r, n)
+			}
+		}
+		.object {
+			for i in 0 .. v.len() {
+				reorder(v.value(i), k)
+			}
+		}
+		else {}
+	}
+}
+
+fn reverse(v jsondoc.Value, from int, to int) {
+	mut i := from
+	mut j := to - 1
+	for i < j {
+		assert v.swap(i, j)
+		i++
+		j--
+	}
+}
+
+fn test_doc_round_trips_values_as_they_came() {
+	mut t := RoundTrip{}
+	assert t.round_trip('{"a":1,"b":[true,false,null],"c":"x","d":{},"e":[]}')? == '{"a":1,"b":[true,false,null],"c":"x","d":{},"e":[]}'
+	assert t.round_trip(' [ 1 ,\t2 ,\r\n 3 ] ')? == '[1,2,3]'
+	assert t.round_trip('[9007199254740991,-9007199254740991,0,-0,9223372036854775807,-9223372036854775808]')? == '[9007199254740991,-9007199254740991,0,0,9223372036854775807,-9223372036854775808]'
+	assert t.round_trip('[0.30000000000000004,2.5E-3,1.255E+2,1.0,1e5]')? == '[0.30000000000000004,0.0025,125.5,1.0,100000.0]'
+	assert t.round_trip('"x"')? == '"x"'
+	// exponents (printed with two digits by glibc, three by msvcrt) and past i64, a float
+	mut d := jsondoc.Doc{}
+	back := t.round_trip('[-1.5e-7,18446744073709551616,5e-324]')?
+	root := d.parse(json_input(back))?
+	assert root.at(0).as_f64() == -1.5e-7
+	assert root.at(1).kind() == .float
+	assert root.at(1).as_f64() == 18446744073709551616.0
+	assert root.at(2).as_f64() == 5e-324
+}
+
+fn test_doc_decodes_strings() {
+	mut t := RoundTrip{}
+	assert t.round_trip(r'["Arena","\"\\\/\b\f\n\r\t","é价","🚀","\u0000"]')? == '["Arena","\\"\\\\/\\b\\f\\n\\r\\t","é价","🚀","\\u0000"]'
+	assert t.round_trip(r'{"\\u0041":"\\u0041"}')? == r'{"\\u0041":"\\u0041"}'
+	mut d := jsondoc.Doc{}
+	root := d.parse(json_input('{"Name":1,"name":"\\u0041"}'))?
+	assert root.len() == 2
+	assert root.key(0) == 'Name'
+	assert root.get('name')?.as_string() == 'A'
+	assert root.get('NAME') == none
+}
+
+// string_node skips plain text eight bytes a turn, then goes byte by byte: an escape,
+// a closing quote or a control byte must be seen at every offset, before and after an
+// escape earlier in the same string.
+fn test_doc_strings_at_every_offset() {
+	mut d := jsondoc.Doc{}
+	escapes := {
+		r'\"':     '"'
+		r'\\':     '\\'
+		r'\t':     '\t'
+		r'\u00e9': 'é'
+	}
+	padding := []u8{len: 19, init: `z`}
+	mut src := []u8{cap: 32}
+	mut expected := []u8{cap: 24}
+	for lead in ['', r'\n']! {
+		src.clear()
+		src << json_input('["')
+		src << json_input(lead)
+		expected.clear()
+		if lead != '' {
+			expected << `\n`
+		}
+		for at in 0 .. 20 {
+			// Keep the prefix and replace only the escape and trailing bytes.
+			prefix_len := src.len
+			decoded_len := expected.len
+			z := padding[at..]
+			for esc, want in escapes {
+				src << json_input(esc)
+				src << z
+				src << json_input('"]')
+				expected << json_input(want)
+				expected << z
+				got := d.parse(src) or { panic('refused ${json_output(src)}') }
+				assert got.at(0).as_string() == json_output(expected)
+				src.trim(prefix_len)
+				expected.trim(decoded_len)
+			}
+			src << json_input('"]')
+			plain := d.parse(src) or { panic('refused plain') }
+			assert plain.at(0).as_string() == json_output(expected)
+			src.trim(prefix_len)
+			src << u8(1)
+			src << z
+			src << json_input('"]')
+			if _ := d.parse(src) {
+				assert false, 'took a control byte at ${at}'
+			}
+			src.trim(prefix_len)
+			src << `a`
+			expected << `a`
+		}
+	}
+}
+
+fn test_doc_refuses_what_is_not_json() {
+	mut d := jsondoc.Doc{}
+	for s in ['', ' ', '[1,]', '{"a":1,}', '[01]', '[1.]', '[.5]', '[1e]', '[-]', '[+1]', "['a']",
+		'[NaN]', '[Infinity]', '{"a" 1}', '{1:1}', '[1 2]', '[1', '{"a":[1,2}', '["a\tb"]', r'["\x"]',
+		r'["\u12"]', r'["\ud800"]', r'["\udc00"]', r'["\ud800A"]', '[tru]', '[1]x', '[1e999]',
+		'[] []', '\xef\xbb\xbf[]', '/* c */ []']! {
+		if _ := d.parse(json_input(s)) {
+			assert false, 'took ${s}'
+		}
+	}
+	deep := strings.repeat(`[`, 100000)
+	if _ := d.parse(json_input(deep)) {
+		assert false
+	}
+}
+
+fn test_doc_reorders_arrays_by_k() {
+	mut d := jsondoc.Doc{}
+	src := '{"version":4,"tags":["a","b","c","d"],"orders":[{"uid":482913077,"lines":[1,2,3]},{"uid":731004512,"lines":[]}]}'
+	root := d.parse(json_input(src))?
+	reorder(root, 2)
+	mut out := []u8{cap: src.len}
+	encode_into(mut out, root)
+	assert json_output(out) == '{"version":4,"tags":["b","a","d","c"],"orders":[{"uid":731004512,"lines":[]},{"uid":482913077,"lines":[2,1,3]}]}'
+	root1 := d.parse(json_input('[1,2,3,4]'))?
+	reorder(root1, 1)
+	out.clear()
+	encode_into(mut out, root1)
+	assert json_output(out) == '[1,4,3,2]'
+	// out of range, or not an array: nothing changes
+	assert !root1.swap(0, 4)
+	assert !root1.swap(-1, 0)
+	assert !root1.at(0).swap(0, 0)
+}
+
+const doc_seeds = [
+	r'{"a":[1,-2.5e-3,"xé🚀\n",{"b":null,"":[]}],"c":true,"d":false}',
+	r'[[[{}]],0,-0,123456789012345678901,1E+2,"\"\\\/"]',
+	'{"k":"v","n":[1,2,3,4,5,6,7,8,9]}',
+]
+const doc_tokens = ['[', ']', '{', '}', ',', ':', '"', '\\', '\\u', 'd83d', '-', '.', 'e', '0',
+	'1e999', 'true', 'null', ' ', '\x00', '\xff']
+
+// Use the same bounded generator as rand.intn for the small mutation ranges.
+@[inline]
+fn doc_draw(bound int) int {
+	return int(rand.u32n(u32(bound)) or { panic(err) })
+}
+
+// Mutated documents: the parser must neither crash nor take what it cannot write back;
+// what it takes is written as JSON it takes again and writes the same.
+fn test_doc_fuzz() {
+	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
+	rand.seed([u32(0x5eed), 0x7])
+	mut d := jsondoc.Doc{}
+	mut d2 := jsondoc.Doc{}
+	mut out := []u8{cap: 128}
+	mut again := []u8{cap: 128}
+	seeds := doc_seeds.map(json_input(it))
+	tokens := doc_tokens.map(json_input(it))
+	mut b := []u8{}
+	for _ in 0 .. iters {
+		b.clear()
+		b << seeds[doc_draw(seeds.len)]
+		for _ in 0 .. 1 + doc_draw(4) {
+			pos := doc_draw(b.len + 1)
+			match doc_draw(3) {
+				0 {
+					token := tokens[doc_draw(tokens.len)]
+					b.insert(pos, token)
+				}
+				1 {
+					if pos < b.len { b.delete(pos) }
+				}
+				else {
+					if pos < b.len { b[pos] = u8(doc_draw(256)) }
+				}
+			}
+		}
+		root := d.parse(b) or { continue }
+		out.clear()
+		encode_into(mut out, root)
+		root2 := d2.parse(out) or {
+			assert false, 'wrote what it does not take: ${out.bytestr()}'
+			continue
+		}
+		again.clear()
+		encode_into(mut again, root2)
+		assert again == out
+	}
+}
+
+// The float fast paths (Clinger's on reading, plain decimals on writing) against strtod,
+// on short decimals of every scale and on doubles from random bits.
+// On Linux only: msvcrt's printf and strtod, which the slow paths use, miss some
+// roundings (599771929095915e2 is a tie strtod rounds the wrong way).
+fn test_doc_floats_read_and_write_exactly() {
+	$if !linux {
+		return
+	}
+	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
+	rand.seed([u32(0x5eed), 0x8])
+	mut d := jsondoc.Doc{}
+	mut out := []u8{}
+	for n in 0 .. iters {
+		mut f := 0.0
+		if n % 2 == 0 {
+			digits := rand.u64n(1000000000000000) or { 0 }
+			scale := (rand.intn(60) or { 0 }) - 30
+			s := '${digits}e${scale}'
+			doc := d.parse('[${s}]'.bytes()) or { panic('not taken: ${s}') }
+			f = doc.at(0).as_f64()
+			assert f == C.strtod(&char(s.str), unsafe { nil }), s
+		} else {
+			f = math.f64_from_bits(rand.u64())
+			if math.is_nan(f) || math.is_inf(f, 0) {
+				continue
+			}
+		}
+		out.clear()
+		out << `[`
+		_ = write_doc_float(mut out, f)
+		out << `]`
+		back := d.parse(out) or { panic('wrote what it does not take: ${out.bytestr()}') }
+		assert back.at(0).kind() == .float, out.bytestr()
+		assert math.f64_bits(back.at(0).as_f64()) == math.f64_bits(f), out.bytestr()
+	}
+}
+
+fn test_doc_parses_again_without_growing() {
+	mut d := jsondoc.Doc{}
+	src := r'{"a":[1,2.5,"x\n",{"b":null}],"c":true}'.bytes()
+	mut out := []u8{cap: 256}
+	for _ in 0 .. 3 {
+		root := d.parse(src) or { panic('not taken') }
+		out.clear()
+		encode_into(mut out, root)
+	}
+	before := gc_heap_usage().bytes_since_gc
+	for _ in 0 .. 1000 {
+		root := d.parse(src) or { panic('not taken') }
+		out.clear()
+		encode_into(mut out, root)
+	}
+	assert gc_heap_usage().bytes_since_gc == before
+}
+
+struct Rating {
+	score int
+	count int
+}
+
+struct Item {
+	id       int
+	name     string
+	category string
+	price    int
+	quantity int
+	active   bool
+	tags     []string
+	rating   Rating
+	total    i64
+}
+
+struct Page {
+	items []Item
+	count int
+}
+
+fn encoded_bytes[T](v T) []u8 {
+	mut out := []u8{}
+	encode_into(mut out, v)
+	// Exercise the fast path with enough capacity for the entire encoding.
+	mut roomy := []u8{cap: out.len}
+	encode_into(mut roomy, v)
+	assert roomy == out
+	return out
+}
+
+fn check_encoding[T](v T, expected string) {
+	out := encoded_bytes(v)
+	// The comparison finishes before the output buffer goes out of scope.
+	actual := unsafe { reuse_data_as_string(out) }
+	assert actual == expected
+}
+
+fn sample() Page {
+	a := Item{
+		id:       1
+		name:     'Alpha Widget'
+		category: 'electronics'
+		price:    328
+		quantity: 15
+		active:   true
+		tags:     ['sale', 'new']
+		rating:   Rating{
+			score: 48
+			count: 53
+		}
+		total:    4920
+	}
+	b := Item{
+		id:       2
+		name:     'Pro Valve'
+		category: 'tools'
+		price:    347
+		quantity: 95
+		rating:   Rating{
+			score: 15
+			count: 259
+		}
+		total:    32965
+	}
+	return Page{
+		items: [a, b]
+		count: 2
+	}
+}
+
+fn test_matches_vlib_json_for_plain_data() {
+	p := sample()
+	check_encoding(p, json2.encode(p, escape_unicode: true))
+	check_encoding([1, 2, 3], '[1,2,3]')
+	check_encoding([]int{}, '[]')
+	check_encoding(true, 'true')
+	check_encoding(u64(18446744073709551615), '18446744073709551615')
+	check_encoding(i64(-9223372036854775807 - 1), '-9223372036854775808')
+}
+
+struct Event {
+	name string
+	at   time.Time
+}
+
+// time.Time holds a &Location on V master, which a field walk cannot encode (issue #107).
+fn test_time_matches_vlib_json() {
+	t := time.unix(1793323412)
+	check_encoding(t, '"2026-10-30T01:23:32.000Z"')
+	ev := Event{
+		name: 'deploy'
+		at:   t
+	}
+	check_encoding(ev, json2.encode(ev))
+	check_encoding([t], json2.encode([t]))
+	now := time.now()
+	check_encoding(now, json2.encode(now))
+}
+
+enum Level {
+	low
+	high
+}
+
+struct Mixed {
+	tags  map[string]int
+	ids   map[int]string
+	level Level
+	note  ?string
+	gone  ?int
+	next  &Rating = unsafe { nil }
+}
+
+// Maps, enums, options and pointers were a compile error before.
+fn test_maps_enums_options_pointers_match_vlib_json() {
+	m := Mixed{
+		tags:  {
+			'a"b': 1
+			'c':   2
+		}
+		ids:   {
+			7: 'x'
+		}
+		level: .high
+		note:  'hi'
+		next:  &Rating{
+			score: 3
+			count: 4
+		}
+	}
+	check_encoding(m, json2.encode(m))
+	check_encoding({
+		'msg': 'ok'
+	}, '{"msg":"ok"}')
+	check_encoding(Level.low, '"low"')
+	keys := {
+		u64(18446744073709551615): 1
+	}
+	check_encoding(keys, json2.encode(keys))
+	neg := {
+		-3: true
+	}
+	check_encoding(neg, json2.encode(neg))
+	runes := {
+		`é`: 1
+	}
+	check_encoding(runes, json2.encode(runes))
+	check_encoding(Mixed{}, json2.encode(Mixed{}))
+}
+
+enum Tone {
+	soft  @[json: 'SOFT']
+	loud
+}
+
+type Shape = Rating | Tone | int | string | []int
+
+interface Area {
+	area() int
+}
+
+struct Square {
+	side int
+}
+
+fn (s Square) area() int {
+	return s.side * s.side
+}
+
+struct Base {
+	id   int
+	kind string @[json: 'type']
+}
+
+struct Tagged {
+	Base
+	name   string @[json: 'full_name']
+	secret string @[skip]
+	hidden string @[json: '-']
+	blank  string @[omitempty]
+	zero   int    @[omitempty]
+	list   []int  @[omitempty]
+	opt    ?int   @[json: "o"]
+	must   ?int   @[json_null]
+	tone   Tone
+	shapes []Shape
+	shape  Shape = 0
+	area   Area  = Square{2}
+}
+
+// Field attributes, embedded structs, sum types and interfaces, as x.json2 writes them.
+fn test_attrs_embeds_sumtypes_match_vlib_json() {
+	t := Tagged{
+		id:     7
+		kind:   'k'
+		name:   'n'
+		secret: 's'
+		hidden: 'h'
+		opt:    3
+		shapes: [Shape(Rating{
+			score: 1
+			count: 2
+		}), Tone.soft, 5, 'x', [1, 2]]
+		shape:  Rating{}
+	}
+	check_encoding(t, json2.encode(t))
+	check_encoding(Tagged{}, json2.encode(Tagged{}))
+	check_encoding(Tone.soft, '"SOFT"')
+	check_encoding(Shape(4), '4')
+}
+
+struct WithRaw {
+	id   int
+	tags string @[raw]
+	note string @[json: 'n'; raw]
+}
+
+// A @[raw] string field holds JSON text, as vlib json decodes into one: written as it
+// is, null when empty.
+fn test_raw_fields_are_written_as_they_are() {
+	check_encoding(WithRaw{
+		id:   1
+		tags: '["a", "b"]'
+		note: '{"x":1}'
+	}, '{"id":1,"tags":["a", "b"],"n":{"x":1}}')
+	check_encoding(WithRaw{}, '{"id":0,"tags":null,"n":null}')
+}
+
+fn test_strings_are_escaped() {
+	check_encoding('plain', '"plain"')
+	check_encoding('q"b\\s/', '"q\\"b\\\\s/"')
+	check_encoding('a\nb\rc\td\x08e\x0cf', '"a\\nb\\rc\\td\\be\\ff"')
+	check_encoding('\x01\x1f', '"\\u0001\\u001f"')
+	check_encoding('café', '"café"')
+}
+
+// write_string checks eight bytes a turn, then the tail one by one: an escape must be
+// found at every offset, and bytes at or just past the edges of the tests must pass.
+fn test_escapes_are_found_at_every_offset() {
+	escapes := {
+		u8(`"`):  '\\"'
+		u8(`\\`): '\\\\'
+		u8(`\n`): '\\n'
+		u8(0x01): '\\u0001'
+		u8(0x1f): '\\u001f'
+	}
+	mut b := []u8{len: 20, init: `a`}
+	padding := []u8{len: b.len - 1, init: `a`}
+	mut expected := []u8{cap: 32}
+	for c, want in escapes {
+		for at in 0 .. b.len {
+			b[at] = c
+			expected.clear()
+			expected << `"`
+			expected << padding[..at]
+			expected << json_input(want)
+			expected << padding[at..]
+			expected << `"`
+			check_encoding(json_output(b), json_output(expected))
+			b[at] = `a`
+		}
+	}
+	clean := ' !#[]~\x7f' + 'é'.repeat(4) + '0123456789'
+	check_encoding(clean, '"' + clean + '"')
+}
+
+fn test_integers_at_every_digit_count() {
+	mut p := u64(1)
+	for _ in 0 .. 19 {
+		for v in [p - 1, p, p + 1]! {
+			check_encoding(v, v.str())
+		}
+		p *= 10
+	}
+	check_encoding(u64(0), '0')
+	check_encoding(i64(-9223372036854775807) - 1, '-9223372036854775808')
+}
+
+fn round_trip_float(f f64) f64 {
+	out := encoded_bytes(f)
+	return json_output(out).f64()
+}
+
+fn test_floats_round_trip() {
+	for f in [0.0, 1.5, -2.25, 0.1, 1e300, 123456.789]! {
+		assert round_trip_float(f) == f, f.str()
+	}
+	check_encoding(0.1, '0.1')
+	check_encoding(29.99, '29.99')
+	check_encoding(f32(0.1), '0.1')
+	third := 1.0 / 3.0
+	assert round_trip_float(third) == third
+	assert round_trip_float(1e300) == 1e300
+	check_encoding(math.nan(), 'null')
+	check_encoding(math.inf(1), 'null')
+}
+
+fn test_encoding_allocates_nothing() {
+	p := sample()
+	mut out := []u8{cap: 4096}
+	encode_into(mut out, p)
+	before := u64(gc_heap_usage().total_bytes)
+	for _ in 0 .. 10000 {
+		unsafe {
+			out.len = 0
+		}
+		encode_into(mut out, p)
+		encode_into(mut out, 3.25)
+	}
+	assert u64(gc_heap_usage().total_bytes) - before == 0
+}

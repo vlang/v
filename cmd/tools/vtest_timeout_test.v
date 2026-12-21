@@ -1,5 +1,6 @@
 import os
 import time
+import v.cmdexec
 
 const vexe = @VEXE
 const timeout_root = os.join_path(os.vtmp_dir(), 'vtest_timeout_${os.getpid()}')
@@ -30,16 +31,18 @@ fn test_hangs_with_a_child_process() {
 
 // A test that would pass if it were left alone for forty seconds: with a limit shorter than that
 // it is a timeout, however often it is run again.
-const slow_test_source = "import os
-import time
-
-fn test_passes_after_forty_seconds() {
-	mut runs := os.open_append(os.join_path(os.dir(@FILE), 'runs.txt'))!
-	runs.write_string('x')!
-	runs.close()
-	time.sleep(40 * time.second)
+// The non-Windows stats test includes compilation in its timeout. Keep the fixture
+// free of imports and mark each run so a slow compile cannot count as a timed-out test.
+const slow_test_source = "fn test_passes_after_forty_seconds() {
+	eprintln('starting long sleep')
+	C.sleep(40)
 }
 "
+
+fn testsuite_begin() {
+	// Keep other suites' vtest builds out of our timed runs.
+	os.setenv('VTOOLS_CACHE_DIR', os.join_path(timeout_root, 'tools'), true)
+}
 
 fn testsuite_end() {
 	os.rmdir_all(timeout_root) or {}
@@ -67,27 +70,22 @@ fn process_is_alive(pid int) bool {
 	}
 }
 
-fn run_v_test(args []string, env map[string]string) (os.Result, time.Duration) {
-	mut cmd_args := [vexe, '-silent', 'test']
-	cmd_args << args
-	os.setenv('VCOLORS', 'never', true)
-	os.setenv('VJOBS', '1', true)
-	os.unsetenv('VTEST_TIMEOUT')
-	os.unsetenv('VTEST_RETRY_TIMEOUT')
-	for key, value in env {
-		os.setenv(key, value, true)
-	}
-	defer {
-		os.unsetenv('VTEST_TIMEOUT')
-	}
-	sw := time.new_stopwatch()
-	result := os.exec(cmd_args)
-	return result, sw.elapsed()
+fn run_v_test(args []string, env_timeout string) os.Result {
+	return cmdexec.run_in_merged_with_env(vexe, ['-no-prod-options', '-silent', 'test', ...args], '', {
+		'VCOLORS':             'never'
+		'VJOBS':               '1'
+		'VTEST_ONLY_FN':       ''
+		'VTEST_TIMEOUT':       env_timeout
+		'VTEST_RETRY_TIMEOUT': ''
+	})
 }
 
 fn test_a_hanging_test_fails_by_name_within_the_limit() {
 	file := new_hanging_test('limit_option')
-	result, elapsed := run_v_test(['-timeout', '3', file], {})
+	// A cold build of the test runner counts against the elapsed time too.
+	sw := time.new_stopwatch()
+	result := run_v_test(['-timeout', '3', file], '')
+	elapsed := sw.elapsed()
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('FAIL'), result.output
 	assert result.output.contains('hang_test.v'), result.output
@@ -104,21 +102,23 @@ fn test_a_hanging_test_fails_by_name_within_the_limit() {
 	assert !process_is_alive(child_pid), 'the child ${child_pid} of the test is still running'
 }
 
-fn test_the_limit_can_come_from_the_environment() {
-	file := new_hanging_test('limit_env')
-	result, _ := run_v_test([file], {
-		'VTEST_TIMEOUT': '2'
-	})
-	assert result.exit_code == 1, result.output
-	assert result.output.contains('timed out after 2 s'), result.output
-}
-
 fn test_a_timeout_is_retried_only_when_asked_for() {
-	file := new_hanging_test('retry_timeouts')
-	result, _ := run_v_test(['-timeout', '2', '-retry-timeouts', file], {})
-	assert result.exit_code == 1, result.output
-	assert result.output.contains('timed out after 2 s'), result.output
-	runs := os.read_file(os.join_path(os.dir(file), 'runs.txt'))!
+	// Overlap the two waits. Only the first runner gets its limit from the environment.
+	env_file := new_hanging_test('limit_env')
+	retry_file := new_hanging_test('retry_timeouts')
+	env_worker := spawn run_v_test([env_file], '2')
+	retry_worker := spawn run_v_test(['-timeout', '2', '-retry-timeouts', retry_file], '')
+	env_result := env_worker.wait()
+	retry_result := retry_worker.wait()
+
+	assert env_result.exit_code == 1, env_result.output
+	assert env_result.output.contains('timed out after 2 s'), env_result.output
+	env_runs := os.read_file(os.join_path(os.dir(env_file), 'runs.txt'))!
+	assert env_runs == 'x', env_result.output
+
+	assert retry_result.exit_code == 1, retry_result.output
+	assert retry_result.output.contains('timed out after 2 s'), retry_result.output
+	runs := os.read_file(os.join_path(os.dir(retry_file), 'runs.txt'))!
 	assert runs.len > 1, 'with -retry-timeouts the test ran ${runs.len} time'
 }
 
@@ -129,35 +129,40 @@ fn test_a_stats_retry_is_under_the_limit_too() {
 	$if windows {
 		return
 	}
-	routes := {
-		'flags':       ['-timeout', '10', '-retry-timeouts']
-		'environment': []string{}
-	}
-	for route, flags in routes {
+	// Overlap the timeout waits, keeping the two retry settings local to each child.
+	limit := '5'
+	routes := ['flags', 'environment']
+	mut files := []string{}
+	for route in routes {
 		dir := os.join_path(timeout_root, 'stats_retry_${route}')
 		os.mkdir_all(dir)!
 		file := os.join_path(dir, 'slow_test.v')
 		os.write_file(file, slow_test_source)!
-		os.setenv('VCOLORS', 'never', true)
-		os.setenv('VJOBS', '1', true)
-		// the inner run is its own: not this file's function filter, not an outer limit
-		os.unsetenv('VTEST_ONLY_FN')
-		os.unsetenv('VTEST_TIMEOUT')
-		os.unsetenv('VTEST_RETRY_TIMEOUT')
-		if route == 'environment' {
-			os.setenv('VTEST_TIMEOUT', '10', true)
-			os.setenv('VTEST_RETRY_TIMEOUT', '1', true)
+		files << file
+	}
+	sw := time.new_stopwatch()
+	mut workers := []thread os.Result{}
+	for i, route in routes {
+		mut args := ['-no-prod-options', '-stats', '-silent', 'test']
+		if route == 'flags' {
+			args << ['-timeout', limit, '-retry-timeouts']
 		}
-		sw := time.new_stopwatch()
-		mut cmd_args := [vexe, '-stats', '-silent', 'test']
-		cmd_args << flags
-		cmd_args << file
-		result := os.exec(cmd_args)
+		args << files[i]
+		env := {
+			'VCOLORS':             'never'
+			'VJOBS':               '1'
+			'VTEST_ONLY_FN':       ''
+			'VTEST_TIMEOUT':       if route == 'environment' { limit } else { '' }
+			'VTEST_RETRY_TIMEOUT': if route == 'environment' { '1' } else { '' }
+		}
+		workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', env)
+	}
+	for i, result in workers.wait() {
+		route := routes[i]
 		seconds := sw.elapsed().seconds()
-		os.unsetenv('VTEST_TIMEOUT')
-		os.unsetenv('VTEST_RETRY_TIMEOUT')
 		assert result.exit_code == 1, '${route}, after ${seconds:.0f} s:\n${result.output}'
-		assert result.output.contains('timed out after 10 s'), '${route}:\n${result.output}'
+		assert result.output.contains('timed out after ${limit} s'), '${route}:\n${result.output}'
+		assert result.output.count('starting long sleep') == 2, '${route}:\n${result.output}'
 	}
 }
 
@@ -177,23 +182,31 @@ fn test_a_limited_run_gets_the_per_test_environment() {
 	$if windows {
 		return
 	}
-	for mode in ['', '-stats'] {
+	modes := ['', '-stats']
+	mut files := []string{}
+	for mode in modes {
 		dir := os.join_path(timeout_root, 'own_env${mode}')
 		os.mkdir_all(dir)!
 		file := os.join_path(dir, 'own_cache_test.v')
 		os.write_file(file, own_cache_test_source)!
-		os.setenv('VCOLORS', 'never', true)
-		os.setenv('VJOBS', '1', true)
-		os.unsetenv('VTEST_ONLY_FN')
-		os.unsetenv('VTEST_TIMEOUT')
-		mut cmd_args := [vexe]
+		files << file
+	}
+	mut workers := []thread os.Result{}
+	for i, mode in modes {
+		mut args := ['-no-prod-options']
 		if mode != '' {
-			cmd_args << mode
+			args << mode
 		}
-		cmd_args << ['-silent', 'test', '-timeout', '120', file]
-		result := os.exec(cmd_args)
-		assert result.exit_code == 0, 'mode `${mode}`:
-${result.output}'
+		args << ['-silent', 'test', '-timeout', '120', files[i]]
+		workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', {
+			'VCOLORS':       'never'
+			'VJOBS':         '1'
+			'VTEST_ONLY_FN': ''
+			'VTEST_TIMEOUT': ''
+		})
+	}
+	for i, result in workers.wait() {
+		assert result.exit_code == 0, 'mode `${modes[i]}`:\n${result.output}'
 	}
 }
 
@@ -218,44 +231,61 @@ fn test_fails_then_hangs_then_passes() {
 }
 "
 
+struct RetryCase {
+	mode   string
+	opt_in bool
+	file   string
+	limit  string
+}
+
 // A timeout is a timeout on whichever run it happens: when a retry of an ordinary failure runs
 // past the limit, the test fails by name there, and the retries left do not get to turn it into
 // a pass. With `-retry-timeouts` they do.
 fn test_a_retry_that_times_out_is_not_retried_either() {
+	mut cases := []RetryCase{}
 	for mode in ['', '-stats'] {
-		// with `-stats` the limit covers the compilation too
+		// With `-stats` the limit covers compilation too.
 		limit := if mode == '' { '3' } else { '15' }
 		for opt_in in [false, true] {
 			dir := os.join_path(timeout_root, 'fail_hang_pass${mode}_${opt_in}')
 			os.mkdir_all(dir)!
 			file := os.join_path(dir, 'fail_hang_pass_test.v')
 			os.write_file(file, fail_hang_pass_test_source)!
-			os.setenv('VCOLORS', 'never', true)
-			os.setenv('VJOBS', '1', true)
-			os.unsetenv('VTEST_ONLY_FN')
-			os.unsetenv('VTEST_TIMEOUT')
-			os.unsetenv('VTEST_RETRY_TIMEOUT')
-			mut cmd_args := [vexe]
-			if mode != '' {
-				cmd_args << mode
-			}
-			cmd_args << ['-silent', 'test', '-timeout', limit]
-			if opt_in {
-				cmd_args << '-retry-timeouts'
-			}
-			cmd_args << file
-			result := os.exec(cmd_args)
-			runs := os.read_file(os.join_path(dir, 'runs.txt'))!
-			what := 'mode `${mode}`, -retry-timeouts ${opt_in}, runs `${runs}`:\n${result.output}'
-			if opt_in {
-				assert result.exit_code == 0, what
-				assert runs == '012', what
-			} else {
-				assert result.exit_code == 1, what
-				assert result.output.contains('timed out after ${limit} s'), what
-				assert runs == '01', what
-				assert !result.output.contains('retrying 2/2'), what
-			}
+			cases << RetryCase{mode, opt_in, file, limit}
+		}
+	}
+	// Each mode and retry policy has its own attempt log, so their waits can overlap.
+	mut workers := []thread os.Result{}
+	for c in cases {
+		mut args := ['-no-prod-options']
+		if c.mode != '' {
+			args << c.mode
+		}
+		args << ['-silent', 'test', '-timeout', c.limit]
+		if c.opt_in {
+			args << '-retry-timeouts'
+		}
+		args << c.file
+		workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', {
+			'VCOLORS':             'never'
+			'VJOBS':               '1'
+			'VTEST_ONLY_FN':       ''
+			'VTEST_TIMEOUT':       ''
+			'VTEST_RETRY_TIMEOUT': ''
+		})
+	}
+	for i, result in workers.wait() {
+		c := cases[i]
+		runs := os.read_file(os.join_path(os.dir(c.file), 'runs.txt'))!
+		what := 'mode `${c.mode}`, -retry-timeouts ${c.opt_in}, runs `${runs}`:\n${result.output}'
+		if c.opt_in {
+			assert result.exit_code == 0, what
+			assert runs == '012', what
+		} else {
+			assert result.exit_code == 1, what
+			assert result.output.contains('timed out after ${c.limit} s'), what
+			assert runs == '01', what
+			assert !result.output.contains('retrying 2/2'), what
 		}
 	}
 }

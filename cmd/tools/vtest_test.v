@@ -125,7 +125,7 @@ fn test_vtest_accepts_windows_path_separators() {
 	}
 }
 
-fn test_strict_v3_flags_apply_only_to_top_level_test_compilation() {
+fn test_strict_v_flags_apply_only_to_top_level_test_compilation() {
 	$if !bsd && !linux {
 		// The embedded V3 compiler is currently available only on macOS, Linux, and BSD.
 		return
@@ -141,6 +141,71 @@ fn test_strict_v3_flags_apply_only_to_top_level_test_compilation() {
 	}
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('1 passed, 1 skipped, 2 total'), res.output
+}
+
+// VFLAGS itself is not leaked into test processes, but the flags the session
+// compiles with are exported as VTEST_VFLAGS, so a test that drives `@VEXE`
+// itself can pass the host C compiler choice explicitly. See #31589.
+fn test_vtest_vflags_exported_for_nested_builds() {
+	mut cc_name := ''
+	// The clang shipped with Windows targets the MSVC ABI, which V rejects for MinGW builds.
+	candidates := $if windows { ['gcc', 'tcc'] } $else { ['clang', 'gcc', 'cc'] }
+	for cand in candidates {
+		if _ := os.find_abs_path_of_executable(cand) {
+			cc_name = cand
+			break
+		}
+	}
+	if cc_name == '' {
+		return
+	}
+	dir := os.join_path(tpath, 'vtest_vflags')
+	os.mkdir_all(dir) or { panic(err) }
+	probe := [
+		'import os',
+		'',
+		'fn test_nested_build_uses_the_session_c_compiler() {',
+		"\texpected := os.getenv('PROBE_CC')",
+		"\tassert expected != ''",
+		"\tassert os.getenv('VFLAGS') == '', 'VFLAGS leaked into the test process'",
+		"\texports := os.split_args(os.getenv('VTEST_VFLAGS'))!",
+		"\tassert exports.contains('-cc'), 'VTEST_VFLAGS: [\${os.getenv('VTEST_VFLAGS')}]'",
+		"\tsrc := os.join_path(os.vtmp_dir(), 'vtest_vflags_probe_\${os.getpid()}.v')",
+		"\tos.write_file(src, 'fn main() {\\n\\tprintln(1)\\n}\\n')!",
+		'\tdefer {',
+		'\t\tos.rm(src) or {}',
+		"\t\tos.rm(src + '.exe') or {}",
+		'\t}',
+		'\tmut args := [@VEXE]',
+		'\targs << exports',
+		"\targs << ['-showcc', '-o', src + '.exe', src]",
+		'\tres := os.exec(args)',
+		'\tassert res.exit_code == 0, res.output',
+		"\tcc_line := res.output.split_into_lines().filter(it.contains(' > '))",
+		'\tassert cc_line.len > 0, res.output',
+		"\tassert cc_line[0].contains(expected), 'nested build ran: \${cc_line[0]}'",
+		'}',
+		'',
+	].join('\n')
+	os.write_file(os.join_path(dir, 'probe_test.v'), probe) or { panic(err) }
+	tool := vtest_fixture_executable()
+	old_vflags := os.getenv_opt('VFLAGS')
+	old_probe_cc := os.getenv_opt('PROBE_CC')
+	os.setenv('VFLAGS', '-cc ${cc_name}', true)
+	os.setenv('PROBE_CC', cc_name, true)
+	res := os.exec([tool, 'test', dir])
+	if value := old_vflags {
+		os.setenv('VFLAGS', value, true)
+	} else {
+		os.unsetenv('VFLAGS')
+	}
+	if value := old_probe_cc {
+		os.setenv('PROBE_CC', value, true)
+	} else {
+		os.unsetenv('PROBE_CC')
+	}
+	assert res.exit_code == 0, res.output
+	assert res.output.contains('1 passed, 1 total'), res.output
 }
 
 fn test_overlapping_arguments_run_each_file_once() {
@@ -379,11 +444,16 @@ fn test_with_stats_and_partial_failure() {
 	assert res.output.contains('To reproduce just failure'), res.output
 }
 
+// Each distinct flag set builds a separate vtest tool for just a few invocations.
+fn run_test_launcher(args []string) os.Result {
+	return os.exec([vexe, '-no-prod-options', ...args])
+}
+
 fn test_launcher_forwards_compiler_options_to_test_files() {
 	passing_dir := os.join_path(tpath, 'prefix_flags', 'passing')
 	// Exercise the compiler launcher, not the already-built vtest executable.
 	for target in [os.join_path(passing_dir, 'bug_test.v'), passing_dir] {
-		res := os.exec([vexe, '-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
+		res := run_test_launcher(['-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
 			'test_global', '${target}'])
 		assert res.exit_code == 0, res.output
 		assert res.output.contains('1 passed, 1 total'), res.output
@@ -392,7 +462,7 @@ fn test_launcher_forwards_compiler_options_to_test_files() {
 
 fn test_launcher_keeps_compiler_options_in_failure_reproduction() {
 	path := os.join_path(tpath, 'prefix_flags', 'failing', 'bug_test.v')
-	res := os.exec([vexe, '-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
+	res := run_test_launcher(['-enable-globals', '-d', 'vtest_prefix_flag', 'test', '-run-only',
 		'test_global', path])
 	assert res.exit_code == 1, res.output
 	assert res.output.contains('assert g_counter == 2'), res.output
@@ -457,8 +527,8 @@ fn test_compilation_completed() {
 	cflags := '-I"${include_dir}"'
 	os.setenv('VFLAGS', '-gc none -cc clang -g -cflags ${os.quoted_path(cflags)}', true)
 	for stats in [false, true] {
-		args := if stats { [vexe, '-stats', 'test', path] } else { [vexe, 'test', path] }
-		result := os.exec(args)
+		args := if stats { ['-stats', 'test', path] } else { ['test', path] }
+		result := run_test_launcher(args)
 		assert result.exit_code == 1, result.output
 		assert result.output.contains('VTEST_QUOTED_FLAGS_EXECUTED'), result.output
 		assert !result.output.contains('compilation failed'), result.output
@@ -498,8 +568,12 @@ fn test_a() {
 	assert true
 }
 ')!
+	// VTEST_TIMEOUT takes precedence over VTEST_RUN_TIMEOUT, and CI jobs export it,
+	// so set both. The timer starts after the batch has compiled.
+	timeout := '4'
 	environment := {
-		'VTEST_RUN_TIMEOUT': '8'
+		'VTEST_TIMEOUT':     timeout
+		'VTEST_RUN_TIMEOUT': timeout
 		'VTEST_STUCK_ONCE':  os.join_path(root, 'marker')
 		'VTEST_NO_BATCH':    '0'
 		'VTEST_BATCH_SIZE':  '16'
@@ -518,13 +592,13 @@ fn test_a() {
 			}
 		}
 	}
-	result := os.exec([vexe, 'test', root])
+	result := os.exec([vtest_fixture_executable(), 'test', root])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('2 passed, 2 total'), result.output
 	lines := result.output.split_into_lines()
 	named := lines.filter(it.contains('the batch of 2 test files failed'))
 	assert named.len == 1, result.output
 	assert named[0].contains('a_test.v') && named[0].contains('b_test.v'), result.output
-	assert result.output.contains('did not finish within 8'), result.output
+	assert result.output.contains('did not finish within ${timeout} seconds'), result.output
 	assert result.output.contains('waiting for something'), result.output
 }

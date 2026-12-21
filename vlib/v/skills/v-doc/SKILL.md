@@ -10,6 +10,7 @@ license: MIT
 
 Use a module name or a local directory. Add a declaration name to narrow the output.
 For example, use `v doc os File` to see the type and its methods.
+Use `v doc builtin array.filter` to read a method declared without a body.
 
 ```sh
 v doc os
@@ -33,6 +34,9 @@ v doc -m -os cross -f html -o docs/ src/
 
 Open the module's HTML page to browse its declarations. The links in
 `search_index.js` point to sections of those pages.
+
+In HTML output, use a block in a doc comment to highlight a note, tip, warning, info or danger.
+Start a line with `::: tip` and an optional title. Put `:::` on its own line after the body.
 
 ## Write and check comments
 

@@ -26,17 +26,17 @@ pub mut:
 }
 
 // is_empty checks if the linked list is empty
-pub fn (list DoublyLinkedList[T]) is_empty() bool {
+pub fn (list &DoublyLinkedList[T]) is_empty() bool {
 	return list.len == 0
 }
 
 // len returns the length of the linked list
-pub fn (list DoublyLinkedList[T]) len() int {
+pub fn (list &DoublyLinkedList[T]) len() int {
 	return list.len
 }
 
 // first returns the first element of the linked list
-pub fn (list DoublyLinkedList[T]) first() !T {
+pub fn (list &DoublyLinkedList[T]) first() !T {
 	if list.is_empty() {
 		return error('Linked list is empty')
 	}
@@ -44,7 +44,7 @@ pub fn (list DoublyLinkedList[T]) first() !T {
 }
 
 // last returns the last element of the linked list
-pub fn (list DoublyLinkedList[T]) last() !T {
+pub fn (list &DoublyLinkedList[T]) last() !T {
 	if list.is_empty() {
 		return error('Linked list is empty')
 	}
@@ -272,15 +272,15 @@ pub fn (mut list DoublyLinkedList[T]) delete(idx int) {
 }
 
 // str returns a string representation of the linked list
-pub fn (list DoublyLinkedList[T]) str() string {
+pub fn (list &DoublyLinkedList[T]) str() string {
 	return list.array().str()
 }
 
 // array returns a array representation of the linked list
-pub fn (list DoublyLinkedList[T]) array() []T {
+pub fn (list &DoublyLinkedList[T]) array() []T {
 	mut result_array := []T{cap: list.len}
 	mut node := list.head
-	for unsafe { node != 0 } {
+	for node != 0 {
 		result_array << node.data
 		node = node.next
 	}
@@ -290,14 +290,14 @@ pub fn (list DoublyLinkedList[T]) array() []T {
 // next implements the iter interface to use DoublyLinkedList with
 // V's `for x in list {` loop syntax.
 pub fn (mut list DoublyLinkedList[T]) next() ?T {
-	if list.iter == unsafe { nil } {
+	if list.iter == nil {
 		// initialize new iter object
 		list.iter = &DoublyListIter[T]{
 			node: list.head
 		}
 		return list.next()
 	}
-	if list.iter.node == unsafe { nil } {
+	if list.iter.node == nil {
 		list.iter = unsafe { nil }
 		return none
 	}
@@ -334,7 +334,7 @@ mut:
 // next returns *the next* element of the list, or `none` when the end of the list is reached.
 // It is called by V's `for x in iter{` on each iteration.
 pub fn (mut iter DoublyListIter[T]) next() ?T {
-	if iter.node == unsafe { nil } {
+	if iter.node == nil {
 		return none
 	}
 	res := iter.node.data
@@ -355,7 +355,7 @@ mut:
 // next returns *the previous* element of the list, or `none` when the start of the list is reached.
 // It is called by V's `for x in iter{` on each iteration.
 pub fn (mut iter DoublyListIterBack[T]) next() ?T {
-	if iter.node == unsafe { nil } {
+	if iter.node == nil {
 		return none
 	}
 	res := iter.node.data
