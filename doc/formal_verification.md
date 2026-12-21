@@ -521,8 +521,14 @@ Functions returning `?T` or `!T` can return an integer or Boolean payload. They 
 return `none` or `error('message')`, respectively. Handle a direct call with an `if` binding,
 an `or` block containing one fallback expression or return, or a matching `?` or `!` inside
 another fallible function. Only the failure path evaluates the fallback. Propagation checks
-deferred assertions on the failure exit. The verifier skips error inspection, fallible
-parameters and contracts on fallible functions.
+deferred assertions on the failure exit. In a handler or `else` branch, `err` is the callee's
+`IError`, an opaque value: `return err` fails, `err.msg()` is an abstract call and `'${err}'`
+runs its `str` method like an abstract call. `f() != none` of an option call is its success.
+The verifier skips fallible parameters and contracts on fallible functions.
+
+`a.filter(e)`, `a.any(e)`, `a.all(e)`, `a.count(e)` and `a.map(e)` with an expression over
+`it` check the expression once for an arbitrary element of the array's type, which covers every
+element; the result is a fresh Boolean, count or opaque array.
 
 ## Check an emitted C function
 
