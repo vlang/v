@@ -1132,8 +1132,8 @@ fn (g &Generator) has_range_parameter(function Function) bool {
 }
 
 // has_opaque_reference_argument reports whether a reference parameter
-// receives an unmodeled pointer, such as `s.str`, which only abstract calls
-// translate.
+// receives an unmodeled pointer, such as `s.str`, or an implicit address of a
+// value, which only abstract calls translate.
 fn (g &Generator) has_opaque_reference_argument(function Function, argument_ids []flat.NodeId, state State) bool {
 	for index, parameter in function.parameters {
 		if parameter.typ != .reference || index >= argument_ids.len { continue }
@@ -1144,6 +1144,14 @@ fn (g &Generator) has_opaque_reference_argument(function Function, argument_ids 
 		if argument.kind == .selector && argument.value in ['str', 'data'] {
 			return true
 		}
+		// V passes the address of a struct value without `&`, as in
+		// `c.ensure_active()` for a `&Conn` receiver.
+		if argument.kind == .prefix && argument.op == .amp { continue }
+		if argument.kind == .ident && argument.children_count == 0 {
+			binding := state.bindings[argument.value] or { continue }
+			if binding.value.typ == .reference { continue }
+		}
+		return true
 	}
 	return false
 }

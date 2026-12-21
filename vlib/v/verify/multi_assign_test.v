@@ -1,0 +1,98 @@
+module verify
+
+import os
+
+// Multiple assignment and implicit reference receivers of checked methods.
+
+fn multi_config() ?SolverConfig {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return none
+	}
+	return SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 10000
+	}
+}
+
+fn multi_statuses(program Program, name string, config SolverConfig) ![]Status {
+	mut result := []Status{}
+	for goal in program.obligations.filter(it.function_name == name
+		&& it.description.starts_with('assertion')) {
+		result << check(goal, config)!.status
+	}
+	return result
+}
+
+fn test_multiple_assignment_evaluates_values_first() ! {
+	config := multi_config() or { return }
+	program := generate_partial('multi.v', 'fn split(x int) (int, int) {
+	return x, 0
+}
+fn swap(a int, b int) {
+	mut x, mut y := a, b
+	x, y = y, x
+	assert x == b && y == a
+}
+fn shift(a int, b int, c int) {
+	mut x, mut y, mut z := a, b, c
+	x, y, z = y, z, x
+	assert x == b && y == c && z == a
+}
+fn halves(n int) {
+	mut q := 1
+	mut r := 1
+	k := n
+	q, r = split(n)
+	assert k == n
+}
+', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	for name in ['swap', 'shift', 'halves'] {
+		statuses := multi_statuses(program, name, config)!
+		assert statuses.len > 0 && statuses.all(it == .proved), name
+	}
+}
+
+fn test_multiple_assignment_and_implicit_receivers_are_not_trusted() ! {
+	config := multi_config() or { return }
+	for label, source in {
+		'results of a call':       'fn split(x int) (int, int) {
+	return x, 0
+}
+fn check(n int) {
+	mut q := 1
+	mut r := 1
+	q, r = split(n)
+	assert q == 1
+}
+'
+		'sequential reading':      'fn check(a int, b int) {
+	mut x, mut y := a, b
+	x, y = y, x
+	assert x == a || a == b
+}
+'
+		'implicit receiver write': 'fn C.vaudit_write(p voidptr)
+struct Conn {
+mut:
+	n int
+}
+fn (c &Conn) touch() {
+	C.vaudit_write(voidptr(c))
+}
+fn check(mut c Conn) {
+	before := c.n
+	c.touch()
+	assert c.n == before
+}
+'
+	} {
+		program := generate_partial('multi.c.v', source, 64)!
+		for status in multi_statuses(program, 'check', config)! {
+			assert status != .proved, label
+		}
+	}
+}
