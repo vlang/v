@@ -12,6 +12,7 @@ const opaque_signatures = SourceFile{
 	source:          'module builtin
 pub fn (x int) str() string { return "" }
 pub fn (c rune) to_upper() rune { return c }
+pub fn (b []u8) bytestr() string { return "" }
 pub fn read_text(path string) !string { return "" }
 pub fn open_handle(n int) ?Handle { return none }
 '
@@ -164,4 +165,15 @@ fn test_methods_of_runes() ! {
 }
 ')!
 	assert opaque_skip_reason(program, 'up') == ''
+}
+
+// A local array has no declared type name; methods of `[]u8` are found by its
+// element type.
+fn test_methods_of_local_byte_arrays() ! {
+	program := opaque_program('fn text() string {
+	buf := [u8(97), 98]
+	return buf.bytestr()
+}
+')!
+	assert opaque_skip_reason(program, 'text') == ''
 }

@@ -874,6 +874,17 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 		&& '${receiver.type_name}.${method}' in g.signatures {
 		return '${receiver.type_name}.${method}'
 	}
+	// A local array such as `mut buf := []u8{}` has no declared type name; a
+	// method of `[]u8` or `[]rune` is found by its element type.
+	if receiver.typ == .array && receiver.fixed_length < 0 && receiver.alias_name == '' {
+		mut elements := [receiver.element_type.name()]
+		if receiver.element_type == .unsigned { elements << 'rune' }
+		for element in elements {
+			if receiver.element_type != .opaque && '[]${element}.${method}' in g.signatures {
+				return '[]${element}.${method}'
+			}
+		}
+	}
 	type_name := match receiver.typ {
 		.text { 'string' }
 		.array { 'array' }
