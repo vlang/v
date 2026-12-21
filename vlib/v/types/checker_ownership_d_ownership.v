@@ -361,7 +361,7 @@ mut:
 	// storage whose elements the append moved into the destination. Lowering
 	// empties that source so its cleanup cannot release the transferred elements.
 	append_element_move_sources  map[int]string
-	for_in_borrows              map[int]bool
+	for_in_borrows               map[int]bool
 	multi_return_owned_slots     map[u64]bool
 	multi_return_clone_slots     map[u64]bool
 	pointer_index_aliases        map[string]string

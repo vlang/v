@@ -716,7 +716,6 @@ fn main() {
 	assert fail_alias.output.contains('cannot move `s` because it is borrowed by `r2`'), fail_alias.output
 }
 
-
 // test_ownership_dead_borrower_in_branch checks a write inside a branch: a
 // borrower read only before the write is dead at it. The check is
 // path-sensitive here: the branch that writes does not run the other branch's
