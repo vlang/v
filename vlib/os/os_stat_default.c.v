@@ -1,5 +1,7 @@
 module os
 
+fn C.fstat(fd i32, buf &C.stat) i32
+
 // stat returns a platform-agnostic Stat struct, containing metadata about the given file/folder path.
 // It returns a POSIX error, if it can not do so.
 // Note: symlinks are followed, and the resulting Stat for their target will be returned.
@@ -13,24 +15,69 @@ pub fn stat(path string) !Stat {
 		return fsys_stat_from_norm(stx)
 	}
 	$if !freestanding && !syscalls {
-		mut s := C.stat{}
-		unsafe {
-			res := C.stat(&char(path.str), &s)
-			if res != 0 {
-				return error_posix()
+		$if vlibc ? {
+			st, e := vlibc_stat(path)
+			if e != .enoerror {
+				return error_with_code(posix_get_error_msg(int(e)), int(e))
 			}
 			return Stat{
-				dev:   u64(s.st_dev)
-				inode: s.st_ino
-				nlink: s.st_nlink
-				mode:  s.st_mode
-				uid:   s.st_uid
-				gid:   s.st_gid
-				rdev:  u64(s.st_rdev)
-				size:  u64(s.st_size)
-				atime: s.st_atime
-				mtime: s.st_mtime
-				ctime: s.st_ctime
+				dev:   st.dev
+				inode: st.ino
+				mode:  st.mode
+				nlink: u64(st.nlink)
+				uid:   st.uid
+				gid:   st.gid
+				rdev:  st.rdev
+				size:  u64(st.size)
+				atime: st.atime
+				mtime: st.mtime
+				ctime: st.ctime
+			}
+		} $else {
+			mut s := C.stat{}
+			unsafe {
+				res := C.stat(&char(path.str), &s)
+				if res != 0 {
+					return error_posix()
+				}
+				return stat_from_c_stat(&s)
+			}
+		}
+	}
+}
+
+// stat_from_c_stat converts a C stat result into the platform agnostic Stat.
+fn stat_from_c_stat(s &C.stat) Stat {
+	return Stat{
+		dev:   u64(s.st_dev)
+		inode: s.st_ino
+		nlink: s.st_nlink
+		mode:  s.st_mode
+		uid:   s.st_uid
+		gid:   s.st_gid
+		rdev:  u64(s.st_rdev)
+		size:  u64(s.st_size)
+		atime: s.st_atime
+		mtime: s.st_mtime
+		ctime: s.st_ctime
+	}
+}
+
+// file_stat_fd returns the Stat of the open descriptor `fd` (fstat).
+fn file_stat_fd(fd int) !Stat {
+	$if freestanding || syscalls {
+		return error('File.stat() is not supported in freestanding builds')
+	}
+	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			return error('File.stat() is not supported in vlibc builds')
+		} $else {
+			mut s := C.stat{}
+			unsafe {
+				if C.fstat(fd, &s) != 0 {
+					return error_posix()
+				}
+				return stat_from_c_stat(&s)
 			}
 		}
 	}
@@ -47,24 +94,32 @@ pub fn lstat(path string) !Stat {
 		return fsys_stat_from_norm(stx)
 	}
 	$if !freestanding && !syscalls {
-		mut s := C.stat{}
-		unsafe {
-			res := C.lstat(&char(path.str), &s)
-			if res != 0 {
-				return error_posix()
+		$if vlibc ? {
+			st, e := vlibc_lstat(path)
+			if e != .enoerror {
+				return error_with_code(posix_get_error_msg(int(e)), int(e))
 			}
 			return Stat{
-				dev:   u64(s.st_dev)
-				inode: s.st_ino
-				nlink: s.st_nlink
-				mode:  s.st_mode
-				uid:   s.st_uid
-				gid:   s.st_gid
-				rdev:  u64(s.st_rdev)
-				size:  u64(s.st_size)
-				atime: s.st_atime
-				mtime: s.st_mtime
-				ctime: s.st_ctime
+				dev:   st.dev
+				inode: st.ino
+				mode:  st.mode
+				nlink: u64(st.nlink)
+				uid:   st.uid
+				gid:   st.gid
+				rdev:  st.rdev
+				size:  u64(st.size)
+				atime: st.atime
+				mtime: st.mtime
+				ctime: st.ctime
+			}
+		} $else {
+			mut s := C.stat{}
+			unsafe {
+				res := C.lstat(&char(path.str), &s)
+				if res != 0 {
+					return error_posix()
+				}
+				return stat_from_c_stat(&s)
 			}
 		}
 	}

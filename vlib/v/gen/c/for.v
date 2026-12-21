@@ -303,7 +303,7 @@ fn (mut g FlatGen) gen_for_in(node flat.Node) {
 			mut idx_var := ''
 			if has_index {
 				if idx_binding_name == '_' {
-					idx_var = '__for_idx_${g.tmp_count}'
+					idx_var = '__Fi_${g.tmp_count}'
 					g.tmp_count++
 				} else {
 					idx_var = g.c_loop_local_name(idx_binding_name)
@@ -542,8 +542,14 @@ fn (mut g FlatGen) gen_for_in(node flat.Node) {
 				} else {
 					g.write('${c_elem} ${elem_var} = ')
 				}
-				g.gen_expr(g.a.child(&node, 2))
-				g.writeln('[${idx_var}];')
+				if af.is_packed {
+					base := g.expr_to_string(container_id)
+					item := 'vbi_read_${raw_integer_name(af.elem_type)}(${base}, ${idx_var})'
+					g.writeln(width_pack(item, af.elem_type) + ';')
+				} else {
+					g.gen_expr(g.a.child(&node, 2))
+					g.writeln('[${idx_var}];')
+				}
 				elem_scope_type := if node.op == .amp {
 					types.Type(types.Pointer{
 						base_type: af.elem_type

@@ -149,10 +149,9 @@ fn test_macos_and_windows_targets_require_object_output() {
 	defer {
 		os.rm(path) or {}
 	}
-	vexe := os.quoted_path(@VEXE)
 	for target_os in ['macos', 'windows'] {
 		// Without `-o file.o`, the object would be handed to the host linker.
-		res := os.execute('${vexe} -b amd64 -os ${target_os} -arch amd64 ${os.quoted_path(path)}')
+		res := os.exec([@VEXE, '-b', 'amd64', '-os', target_os, '-arch', 'amd64', path])
 		assert res.exit_code != 0, res.output
 		assert res.output.contains('supports object output only for ${target_os}/amd64'), res.output
 	}

@@ -232,10 +232,10 @@ fn test_callback_payload_checks_symbolic_fixed_array_lengths() {
 	t := new_transformer(mut a, &tc, map[string]bool{})
 	int_type := types.Type(types.int_)
 	two := types.Type(types.Array{
-		elem_type: &types.Type(types.ArrayFixed{ elem_type: &types.Type(int_type), len_expr: 'two' })
+		elem_type: &types.Type(types.ArrayFixed{ elem_type: types.new_type_reference(int_type), len_expr: 'two' })
 	})
 	three := types.Type(types.Array{
-		elem_type: &types.Type(types.ArrayFixed{ elem_type: &types.Type(int_type), len_expr: 'three' })
+		elem_type: &types.Type(types.ArrayFixed{ elem_type: types.new_type_reference(int_type), len_expr: 'three' })
 	})
 	assert t.callback_payload_type_compatible(two, two, false)
 	assert !t.callback_payload_type_compatible(two, three, false)
@@ -246,8 +246,8 @@ fn test_callback_payload_checks_channel_mutability() {
 	mut tc := types.TypeChecker.new(&a)
 	t := new_transformer(mut a, &tc, map[string]bool{})
 	elem_type := types.Type(types.Pointer{ base_type: &types.Type(types.int_) })
-	mutable := types.Type(types.Channel{ elem_type: &types.Type(elem_type), is_mut: true })
-	read_only := types.Type(types.Channel{ elem_type: &types.Type(elem_type) })
+	mutable := types.Type(types.Channel{ elem_type: types.new_type_reference(elem_type), is_mut: true })
+	read_only := types.Type(types.Channel{ elem_type: types.new_type_reference(elem_type) })
 	assert t.callback_payload_type_compatible(mutable, mutable, false)
 	assert !t.callback_payload_type_compatible(mutable, read_only, false)
 }

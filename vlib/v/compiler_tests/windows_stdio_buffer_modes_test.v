@@ -1,7 +1,7 @@
 import os
 
 // V's C for clang and MinGW on Windows doesn't include <stdio.h>, so the
-// buffer modes for setvbuf come from manual_stdlib_c_headers.h. They must be the
+// buffer modes for setvbuf, and BUFSIZ, come from manual_stdlib_c_headers.h. They must be the
 // Microsoft C runtime's values: the UCRT rejects any others as an invalid
 // parameter, which ends a V DLL's host program while builtin_init runs
 // (vlang/v#32223).
@@ -20,6 +20,7 @@ typedef long long i64;
 _Static_assert(_IOFBF == 0x0000, "_IOFBF");
 _Static_assert(_IOLBF == 0x0040, "_IOLBF");
 _Static_assert(_IONBF == 0x0004, "_IONBF");
+_Static_assert(BUFSIZ == 512, "BUFSIZ");
 ')!
 	for target in ['aarch64-w64-mingw32', 'x86_64-w64-mingw32'] {
 		checked := os.exec([clang, '-target', target, '-std=gnu11', '-fsyntax-only', source])

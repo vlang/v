@@ -2,11 +2,7 @@ module wasm
 
 import os
 
-const module_prefix = wasm_header()
-
-fn wasm_header() []u8 {
-	return [u8(0x00), 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
-}
+const module_prefix = [u8(0x00), 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
 
 fn tleb_u32(mut b []u8, v u32) {
 	mut val := v
@@ -32,24 +28,26 @@ fn tsection(mut b []u8, id u8, payload []u8) {
 	b << payload
 }
 
+fn tsection_literal(mut b []u8, id u8, payload string) {
+	b << id
+	tname(mut b, payload) // same length-prefixed byte encoding as a name
+}
+
 // minimal_module builds a realistic module: custom section, two types, a
 // function and a memory import, two functions, table/memory/global sections,
 // two exports, a start function, one element segment, a data count, two code
 // bodies and one data segment. The data count section sits before code, as the
 // spec allows.
 fn minimal_module() []u8 {
-	mut b := wasm_header()
+	// Reserve 128 bytes of sections plus a byte for the trailing garbage test.
+	mut b := module_buffer(129)
 	// custom section "producers" with payload 1, 2, 3
 	mut custom := []u8{cap: 13}
 	tname(mut custom, 'producers')
-	custom << [u8(1), 2, 3]
+	custom << '\x01\x02\x03'.bytes()
 	tsection(mut b, 0, custom)
 	// type section: two empty function types
-	mut types := []u8{cap: 7}
-	tleb_u32(mut types, 2)
-	types << [u8(0x60), 0x00, 0x00]
-	types << [u8(0x60), 0x00, 0x00]
-	tsection(mut b, 1, types)
+	tsection_literal(mut b, 1, '\x02\x60\x00\x00\x60\x00\x00')
 	// imports: env.log (function type 0), env.memory (memory 1..2)
 	mut imports := []u8{cap: 26}
 	tleb_u32(mut imports, 2)
@@ -59,22 +57,18 @@ fn minimal_module() []u8 {
 	tleb_u32(mut imports, 0)
 	tname(mut imports, 'env')
 	tname(mut imports, 'memory')
-	imports << [u8(0x02), 0x01]
+	imports << '\x02\x01'.bytes()
 	tleb_u32(mut imports, 1)
 	tleb_u32(mut imports, 2)
 	tsection(mut b, 2, imports)
 	// functions: two defined functions of types 0 and 1
-	mut functions := []u8{cap: 3}
-	tleb_u32(mut functions, 2)
-	tleb_u32(mut functions, 0)
-	tleb_u32(mut functions, 1)
-	tsection(mut b, 3, functions)
+	tsection_literal(mut b, 3, '\x02\x00\x01')
 	// table: one funcref table, min 1
-	tsection(mut b, 4, [u8(0x01), 0x70, 0x00, 0x01])
+	tsection_literal(mut b, 4, '\x01\x70\x00\x01')
 	// memory: one memory, min 1
-	tsection(mut b, 5, [u8(0x01), 0x00, 0x01])
+	tsection_literal(mut b, 5, '\x01\x00\x01')
 	// global: one immutable i32 with an init expression
-	tsection(mut b, 6, [u8(0x01), 0x7F, 0x00, 0x41, 0x00, 0x0B])
+	tsection_literal(mut b, 6, '\x01\x7f\x00\x41\x00\x0b')
 	// exports: "run" (function 1), "mem" (memory 1)
 	mut exports := []u8{cap: 13}
 	tleb_u32(mut exports, 2)
@@ -86,21 +80,21 @@ fn minimal_module() []u8 {
 	tleb_u32(mut exports, 1)
 	tsection(mut b, 7, exports)
 	// start function 1
-	tsection(mut b, 8, [u8(0x01)])
+	tsection_literal(mut b, 8, '\x01')
 	// one active element segment
-	tsection(mut b, 9, [u8(0x01), 0x00, 0x41, 0x00, 0x0B, 0x01, 0x01])
+	tsection_literal(mut b, 9, '\x01\x00\x41\x00\x0b\x01\x01')
 	// data count says one data segment
-	tsection(mut b, 12, [u8(0x01)])
+	tsection_literal(mut b, 12, '\x01')
 	// two code bodies
 	mut code := []u8{cap: 9}
 	tleb_u32(mut code, 2)
 	tleb_u32(mut code, 4)
-	code << [u8(0x00), 0x41, 0x2A, 0x0B]
+	code << '\x00\x41\x2a\x0b'.bytes()
 	tleb_u32(mut code, 2)
-	code << [u8(0x00), 0x0B]
+	code << '\x00\x0b'.bytes()
 	tsection(mut b, 10, code)
 	// one active data segment "abc"
-	tsection(mut b, 11, [u8(0x01), 0x00, 0x41, 0x00, 0x0B, 0x03, `a`, `b`, `c`])
+	tsection_literal(mut b, 11, '\x01\x00\x41\x00\x0b\x03abc')
 	return b
 }
 
@@ -179,12 +173,8 @@ fn test_export_lookup() {
 
 fn test_custom_sections_may_repeat() {
 	mut b := module_buffer(8)
-	mut name := []u8{cap: 2}
-	for s in ['a', 'b']! {
-		name.clear()
-		tname(mut name, s)
-		tsection(mut b, 0, name)
-	}
+	tsection_literal(mut b, 0, '\x01a')
+	tsection_literal(mut b, 0, '\x01b')
 	m := parse_bytes(b)!
 	assert m.custom_sections.len == 2
 	assert m.custom_sections[0].name == 'a'
@@ -215,10 +205,10 @@ fn module_buffer(extra int) []u8 {
 	return b
 }
 
-fn single_section_module(id u8, payload []u8) []u8 {
+fn single_section_module(id u8, payload string) []u8 {
 	// These small sections have a one-byte ID and a one-byte LEB128 size.
 	mut b := module_buffer(2 + payload.len)
-	tsection(mut b, id, payload)
+	tsection_literal(mut b, id, payload)
 	return b
 }
 
@@ -230,124 +220,123 @@ fn test_rejects_truncated_section_header() {
 
 fn test_rejects_section_past_eof() {
 	mut b := module_buffer(3)
-	b << [u8(0x01), 0x05, 0x00]
+	b << '\x01\x05\x00'.bytes()
 	assert_bad(b)
 }
 
 fn test_rejects_duplicate_and_out_of_order_sections() {
-	empty_vector := [u8(0x00)]
+	empty_vector := '\x00'
 	mut dup := module_buffer(6)
-	tsection(mut dup, 1, empty_vector)
-	tsection(mut dup, 1, empty_vector)
+	tsection_literal(mut dup, 1, empty_vector)
+	tsection_literal(mut dup, 1, empty_vector)
 	assert_bad(dup)
 	mut out_of_order := module_buffer(6)
-	tsection(mut out_of_order, 7, empty_vector)
-	tsection(mut out_of_order, 1, empty_vector)
+	tsection_literal(mut out_of_order, 7, empty_vector)
+	tsection_literal(mut out_of_order, 1, empty_vector)
 	assert_bad(out_of_order)
 	mut late_data_count := module_buffer(6)
-	tsection(mut late_data_count, 10, empty_vector)
-	tsection(mut late_data_count, 12, empty_vector)
+	tsection_literal(mut late_data_count, 10, empty_vector)
+	tsection_literal(mut late_data_count, 12, empty_vector)
 	assert_bad(late_data_count)
 }
 
 fn test_rejects_leb_overflow() {
 	mut section_size := module_buffer(6)
-	section_size << [u8(0x01), 0x80, 0x80, 0x80, 0x80, 0x10]
+	section_size << '\x01\x80\x80\x80\x80\x10'.bytes()
 	assert_bad(section_size)
-	assert_bad(single_section_module(1, [u8(0x80), 0x80, 0x80, 0x80, 0x10]))
+	assert_bad(single_section_module(1, '\x80\x80\x80\x80\x10'))
 }
 
 fn test_rejects_invalid_utf8_name() {
-	assert_bad(single_section_module(0, [u8(0x02), 0xC3, 0x28]))
+	assert_bad(single_section_module(0, '\x02\xc3\x28'))
 }
 
 fn test_rejects_name_past_section() {
-	assert_bad(single_section_module(0, [u8(0x05), `a`]))
+	assert_bad(single_section_module(0, '\x05a'))
 }
 
 fn test_rejects_missing_custom_name() {
-	assert_bad(single_section_module(0, []))
+	assert_bad(single_section_module(0, ''))
 }
 
 fn test_rejects_trailing_garbage() {
-	mut unknown_id := minimal_module()
-	unknown_id << u8(0xFF)
-	assert_bad(unknown_id)
-	mut truncated := minimal_module()
-	truncated << u8(0x01)
-	assert_bad(truncated)
+	mut trailing := minimal_module()
+	trailing << u8(0xff) // unknown section ID
+	assert_bad(trailing)
+	trailing[trailing.len - 1] = 0x01 // type section missing its size
+	assert_bad(trailing)
 	mut empty_section := module_buffer(2)
-	empty_section << [u8(0x01), 0x00]
+	empty_section << '\x01\x00'.bytes()
 	assert_bad(empty_section) // type section without a count
 }
 
 fn test_rejects_count_larger_than_payload() {
-	assert_bad(single_section_module(1, [u8(0x05)]))
+	assert_bad(single_section_module(1, '\x05'))
+}
+
+// Reserve space for a code section after the type and function sections.
+fn module_with_function(code_size int) []u8 {
+	mut b := module_buffer(7 + code_size)
+	b << '\x01\x01\x01'.bytes() // type section, count 1
+	b << '\x03\x02\x01\x00'.bytes() // one function of type 0
+	return b
 }
 
 fn test_rejects_function_code_mismatch() {
-	mut without_code := module_buffer(7)
-	tsection(mut without_code, 1, [u8(0x01)])
-	tsection(mut without_code, 3, [u8(0x01), 0x00])
-	assert_bad(without_code)
-	mut wrong_code_count := module_buffer(10)
-	tsection(mut wrong_code_count, 1, [u8(0x01)])
-	tsection(mut wrong_code_count, 3, [u8(0x01), 0x00])
-	tsection(mut wrong_code_count, 10, [u8(0x00)])
-	assert_bad(wrong_code_count)
+	mut b := module_with_function(3)
+	assert_bad(b) // missing code section
+	b << '\x0a\x01\x00'.bytes() // code section with zero bodies
+	assert_bad(b)
 }
 
 fn test_rejects_body_size_past_section() {
-	mut b := module_buffer(12)
-	tsection(mut b, 1, [u8(0x01)])
-	tsection(mut b, 3, [u8(0x01), 0x00])
-	tsection(mut b, 10, [u8(0x01), 0x05, 0x00])
+	mut b := module_with_function(5)
+	b << '\x0a\x03\x01\x05\x00'.bytes() // one body claims five bytes, only one follows
 	assert_bad(b)
 }
 
 fn test_rejects_data_count_mismatch() {
 	mut b := module_buffer(6)
-	tsection(mut b, 12, [u8(0x02)])
-	tsection(mut b, 11, [u8(0x01)])
+	b << '\x0c\x01\x02'.bytes() // data count declares two segments
+	b << '\x0b\x01\x01'.bytes() // data section declares one
 	assert_bad(b)
 }
 
 fn test_rejects_out_of_range_indices() {
-	mut export_payload := []u8{cap: 5}
-	tleb_u32(mut export_payload, 1)
-	tname(mut export_payload, 'f')
-	export_payload << u8(0x00)
-	tleb_u32(mut export_payload, 0)
-	assert_bad(single_section_module(7, export_payload))
-	assert_bad(single_section_module(8, [u8(0x00)]))
-	mut func_type := module_buffer(7)
-	tsection(mut func_type, 1, [u8(0x01)])
-	tsection(mut func_type, 3, [u8(0x01), 0x05])
+	// Export function 0 as "f" without a function section.
+	assert_bad(single_section_module(7, '\x01\x01f\x00\x00'))
+	mut start := module_buffer(3)
+	start << '\x08\x01\x00'.bytes() // start function 0 without a function section
+	assert_bad(start)
+	mut func_type := module_with_function(0)
+	func_type[func_type.len - 1] = 5 // only type 0 is declared
 	assert_bad(func_type)
 }
 
 // import_only wraps a single import descriptor in a module.
-fn import_only(desc []u8) []u8 {
-	mut payload := []u8{cap: 5 + desc.len}
-	tleb_u32(mut payload, 1)
-	tname(mut payload, 'm')
-	tname(mut payload, 'f')
-	payload << desc
-	return single_section_module(2, payload)
+fn import_only(desc string) []u8 {
+	prefix := '\x01\x01m\x01f' // one import with module name m and field name f
+	payload_len := prefix.len + desc.len
+	mut b := module_buffer(2 + payload_len)
+	b << u8(2) // import section
+	tleb_u32(mut b, u32(payload_len))
+	b << prefix.bytes()
+	b << desc.bytes()
+	return b
 }
 
 fn test_rejects_bad_import_descriptors() {
-	assert_bad(import_only([u8(9)])) // unknown kind
-	assert_bad(import_only([u8(0), 0x00])) // function type without a type section
-	assert_bad(import_only([u8(1), 0x00, 0x00])) // bad table reference type
-	assert_bad(import_only([u8(2), 0x09])) // unsupported memory limits
-	assert_bad(import_only([u8(2), 0x01, 0x05, 0x03])) // max below min
-	assert_bad(import_only([u8(3), 0x00, 0x00])) // bad global value type
-	assert_bad(import_only([u8(3), 0x7F, 0x02])) // bad global mutability
+	assert_bad(import_only('\x09')) // unknown kind
+	assert_bad(import_only('\x00\x00')) // function type without a type section
+	assert_bad(import_only('\x01\x00\x00')) // bad table reference type
+	assert_bad(import_only('\x02\x09')) // unsupported memory limits
+	assert_bad(import_only('\x02\x01\x05\x03')) // max below min
+	assert_bad(import_only('\x03\x00\x00')) // bad global value type
+	assert_bad(import_only('\x03\x7f\x02')) // bad global mutability
 }
 
 fn test_rejects_trailing_bytes_in_sections() {
-	payload := [u8(0x00), 0x00]
+	payload := '\x00\x00'
 	assert_bad(single_section_module(8, payload))
 	assert_bad(single_section_module(7, payload))
 	assert_bad(single_section_module(2, payload))
@@ -356,15 +345,8 @@ fn test_rejects_trailing_bytes_in_sections() {
 
 fn test_rejects_duplicate_export_name() {
 	mut b := module_buffer(16)
-	tsection(mut b, 5, [u8(0x01), 0x00, 0x01])
-	mut exports := []u8{cap: 9}
-	tleb_u32(mut exports, 2)
-	tname(mut exports, 'm')
-	exports << u8(0x02)
-	tleb_u32(mut exports, 0)
-	tname(mut exports, 'm')
-	exports << u8(0x02)
-	tleb_u32(mut exports, 0)
-	tsection(mut b, 7, exports)
+	tsection_literal(mut b, 5, '\x01\x00\x01') // one memory, min 1
+	// Export memory 0 twice under the same name "m".
+	tsection_literal(mut b, 7, '\x02\x01m\x02\x00\x01m\x02\x00')
 	assert_bad(b)
 }

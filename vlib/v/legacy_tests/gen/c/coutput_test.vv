@@ -355,7 +355,7 @@ fn test_main_error_propagation_panic_branches_do_not_fall_through() {
 	ensure_compilation_succeeded(compilation, cmd)
 	if generated_c_uses_v_codegen(compilation.output) {
 		main_body := compilation.output.all_after('int main(int argc, char** argv) {').all_before('u8* malloc_noscan')
-		assert main_body.count('if (!__or_opt_') == 2
+		assert main_body.count('if (!__Oo_') == 2
 		assert main_body.count('v_panic(') == 2
 		lines := main_body.split_into_lines()
 		for i, line in lines {

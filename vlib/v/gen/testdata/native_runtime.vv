@@ -30,7 +30,16 @@ fn check_child(pid i32) {
 	mut status := i32(0)
 	if C.waitpid(pid, &status, 0) != pid || status != 0 { C.exit(10) }
 }
+fn v_filelock_lock() int {
+	return 3
+}
+
+fn v_filelock_unlock() int {
+	return 4
+}
+
 fn check_filelock() {
+	if v_filelock_lock() + v_filelock_unlock() != 7 { C.exit(13) }
 	C.alarm(5)
 	name := "/tmp/v-native-filelock-XXXXXX"
 	path := C.malloc(128)

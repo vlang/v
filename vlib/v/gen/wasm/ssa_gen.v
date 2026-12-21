@@ -810,6 +810,28 @@ fn (mut g SSAGen) emit_instruction(id int) ! {
 			g.cur.raw(ssa_wasm_binary(instr.op, g.wtype(instr.typ))!)
 			g.result(id)
 		}
+		.frem {
+			// WebAssembly has no float remainder instruction. Synthesize
+			// x - trunc(x / y) * y, the same sequence the arm64 and amd64
+			// backends emit. y == 0 yields NaN through the 0/0 and inf*0 steps,
+			// matching C fmod.
+			w := g.wtype(instr.typ)
+			lhs := g.temp(w)
+			rhs := g.temp(w)
+			g.value_as(ops[0], instr.typ)!
+			g.cur.local_set(lhs)
+			g.value_as(ops[1], instr.typ)!
+			g.cur.local_set(rhs)
+			g.cur.local_get(lhs)
+			g.cur.local_get(lhs)
+			g.cur.local_get(rhs)
+			g.cur.raw(if w == .f32 { u8(0x95) } else { u8(0xa3) }) // fdiv
+			g.cur.raw(if w == .f32 { u8(0x8f) } else { u8(0x9d) }) // trunc
+			g.cur.local_get(rhs)
+			g.cur.raw(if w == .f32 { u8(0x94) } else { u8(0xa2) }) // fmul
+			g.cur.raw(if w == .f32 { u8(0x93) } else { u8(0xa1) }) // fsub
+			g.result(id)
+		}
 		.lt, .gt, .le, .ge, .ult, .ugt, .ule, .uge, .eq, .ne {
 			typ := g.m.values[ops[0]].typ
 			g.value(ops[0])!
@@ -953,7 +975,7 @@ fn (g &SSAGen) intrinsic_name(value ssa.Value) ?string {
 	}
 	name := g.function_name(value).trim_string_left('C.')
 	if name in ['write', 'malloc', 'calloc', 'realloc', 'memcmp', 'free', 'memcpy', 'memmove',
-		'memset', 'exit', 'abort'] {
+		'memset', 'exit', 'abort', 'strlen'] {
 		return name
 	}
 	return none
@@ -1279,6 +1301,37 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 			// i32 against an i64 local.
 			if g.wtype(g.m.values[id].typ) == .i64 {
 				g.cur.raw(0xac) // i64.extend_i32_s, as coerce emits
+			}
+			g.result(id)
+		}
+		'strlen' {
+			// strlen(s) as a byte loop: the length up to the first NUL byte.
+			// SSA registers the C declaration with an i64 result on every
+			// target, so the i32 count is widened when the caller wants i64.
+			ptr := g.temp(.i32)
+			count := g.temp(.i32)
+			g.intrinsic_arg(ops[1])!
+			g.cur.local_set(ptr)
+			g.cur.i32_const(0)
+			g.cur.local_set(count)
+			g.cur.block_void()
+			g.cur.loop_void()
+			g.cur.local_get(ptr)
+			g.cur.local_get(count)
+			g.cur.raw(0x6a) // i32.add
+			g.cur.load(0x2d, 0, 0) // i32.load8_u
+			g.cur.raw(0x45) // i32.eqz
+			g.cur.br_if(1)
+			g.cur.local_get(count)
+			g.cur.i32_const(1)
+			g.cur.raw(0x6a)
+			g.cur.local_set(count)
+			g.cur.br(0)
+			g.cur.end()
+			g.cur.end()
+			g.cur.local_get(count)
+			if g.wtype(instr.typ) == .i64 {
+				g.cur.raw(0xad) // i64.extend_i32_u
 			}
 			g.result(id)
 		}

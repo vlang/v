@@ -191,8 +191,15 @@ pub fn (db DB) delete(table orm.Table, where orm.QueryData) ! {
 pub fn (db DB) last_id() int {
 	query := 'SELECT last_insert_id();'
 	id := db.query(query) or { return 0 }
+	defer {
+		unsafe { id.free() }
+	}
+	rows := id.rows()
+	if rows.len == 0 || rows[0].vals.len == 0 {
+		return 0
+	}
 
-	return id.rows()[0].vals[0].int()
+	return rows[0].vals[0].int()
 }
 
 // create is used internally by V's ORM for processing table creation queries (DDL)

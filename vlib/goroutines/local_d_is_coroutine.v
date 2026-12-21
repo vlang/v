@@ -26,6 +26,11 @@ fn init_local_scheduler() {
 		}
 		p:     &Processor{}
 	}
+	$if windows {
+		// execute() switches from g0 to a goroutine fiber, so the main thread must
+		// already be a fiber, and g0 must hold it to switch back on yield or exit.
+		local_scheduler.machine.g0.context = convert_thread_to_fiber()
+	}
 	local_scheduler.wake.init(0)
 }
 
@@ -45,6 +50,13 @@ pub fn try_spawn_local(start fn (voidptr) voidptr, arg voidptr) bool {
 pub fn in_local_coroutine() bool {
 	mp := get_current_m()
 	return mp != unsafe { nil } && mp.local
+}
+
+// in_local_scheduler reports whether the caller can yield to the local coroutine
+// scheduler: a local coroutine, or the main goroutine that drives it. Callers on
+// other OS threads get false and keep their blocking behavior.
+pub fn in_local_scheduler() bool {
+	return on_local_scheduler_thread()
 }
 
 // current_closure_lifetime_slot returns the active lifetime slot on the current

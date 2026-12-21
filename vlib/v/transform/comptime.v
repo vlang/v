@@ -193,7 +193,9 @@ struct AttributeSchemaFieldInfo {
 	name string
 	kind AttributeSchemaFieldKind
 	// type_id is the declared field type; for an enum field, the enum itself.
-	type_id u32
+	type_id       u32
+	has_default   bool
+	default_value string
 }
 
 // AttributeSchemaInfo is a struct registered with `@[attribute]`.
@@ -568,6 +570,18 @@ fn (t &Transformer) comptime_typeof_unaliased_type(raw_id u32) u32 {
 	return types.unalias_type(parsed).source_type_id()
 }
 
+// mark_comptime_for_iterations marks each block of an unrolled `$for`. The checker
+// records no drops for the body of a `$for`, so cgen must not use the drops that the
+// checker recorded for the statements after it.
+fn (mut t Transformer) mark_comptime_for_iterations(stmts []NodeId) []NodeId {
+	for sid in stmts {
+		if sid >= 0 && t.a.nodes[sid].kind == .block && t.a.nodes[sid].value == '' {
+			t.a.nodes[sid].value = comptime_for_iteration_block_value
+		}
+	}
+	return stmts
+}
+
 // expand_comptime_for unrolls the supported compile-time reflection loops into concrete
 // statements.
 fn (mut t Transformer) expand_comptime_for(id NodeId, node Node) []NodeId {
@@ -895,6 +909,23 @@ fn (t &Transformer) build_comptime_attribute_schemas() []AttributeSchemaInfo {
 		}
 		type_name := if !qualifies_names(mod_name) { name } else { '${mod_name}.${name}' }
 		struct_fields := t.tc.struct_fields_for_type(source_type_id(type_name))
+		// Collect the canonical default per field from the checker, which
+		// evaluated the default expression when the schemas were collected.
+		// Storing the root token here would lose operands, constant values,
+		// and qualified enum selections before the literal is rebuilt.
+		mut default_values := map[string]string{}
+		for i in 0 .. node.children_count {
+			field_node := t.a.child_node(&node, i)
+			if field_node.kind != .field_decl {
+				continue
+			}
+			if field_node.children_count == 0 {
+				continue
+			}
+			if value := t.tc.attribute_schema_field_default(mod_name, name, field_node.value) {
+				default_values[field_node.value] = value
+			}
+		}
 		// A lookup miss must not turn a schema with fields into an empty one.
 		mut supported := struct_fields.len > 0 || !t.a.children_of(&node).any(t.a.nodes[it].kind == .field_decl)
 		mut fields := []AttributeSchemaFieldInfo{cap: struct_fields.len}
@@ -907,9 +938,18 @@ fn (t &Transformer) build_comptime_attribute_schemas() []AttributeSchemaInfo {
 				break
 			}
 			fields << AttributeSchemaFieldInfo{
-				name:    field.name
-				kind:    kind
-				type_id: type_id
+				name:          field.name
+				kind:          kind
+				type_id:       type_id
+				has_default:   field.has_default
+				default_value: default_values[field.name]
+			}
+			// A default without a canonical literal cannot be rebuilt below;
+			// the checker rejects it in a full pipeline, and falling back to
+			// legacy keeps it from generating wrong code anywhere else.
+			if field.has_default && field.name !in default_values {
+				supported = false
+				break
 			}
 		}
 		schemas << AttributeSchemaInfo{
@@ -1132,6 +1172,14 @@ fn comptime_attribute_schema_instance(base string, schema AttributeSchemaInfo, d
 		}
 		bound_values[field_idx] = named[key][0]
 		bound[field_idx] = true
+	}
+	for i in 0 .. schema.fields.len {
+		if !bound[i] && schema.fields[i].has_default {
+			// Defaults were evaluated to canonical literals by the checker; bind
+			// them directly.
+			bound_values[i] = schema.fields[i].default_value
+			bound[i] = true
+		}
 	}
 	for b in bound {
 		if !b { return none }
@@ -1588,6 +1636,9 @@ fn (mut t Transformer) clone_attribute_subst_scoped(id NodeId, var_name string, 
 			// `VAttribute` members of the same name.
 			if attr.schema_narrowed {
 				if field_id := t.clone_attribute_schema_field(node.value, attr) { return field_id }
+				if t.attribute_schema_has_method(attr, node.value) {
+					return t.make_attribute_schema_method_selector(node.value, attr)
+				}
 			}
 			return match node.value {
 				'name' { t.make_string_literal(attr.name) }
@@ -1773,6 +1824,68 @@ fn (mut t Transformer) make_attribute_schema_field_literal(field AttributeSchema
 	}
 }
 
+// attribute_schema_has_method reports whether `method` is a method of the
+// schema's underlying struct type.
+fn (t &Transformer) attribute_schema_has_method(attr AttributeMeta, method string) bool {
+	if isnil(attr.schema) {
+		return false
+	}
+	schema := attr.schema
+	type_name := if schema.module in ['', 'main', 'builtin'] {
+		schema.name
+	} else {
+		'${schema.module}.${schema.name}'
+	}
+	type_id := flat.source_type_id(type_name)
+	if _ := t.tc.method_value_type(type_id, method) {
+		return true
+	}
+	return false
+}
+
+// make_attribute_schema_struct_literal emits a schema struct literal populated
+// with the bound values of `attr`, so a method call can use it as receiver.
+fn (mut t Transformer) make_attribute_schema_struct_literal(attr AttributeMeta) flat.NodeId {
+	schema := attr.schema
+	type_name := if schema.module in ['', 'main', 'builtin'] {
+		schema.name
+	} else {
+		'${schema.module}.${schema.name}'
+	}
+	type_id := flat.source_type_id(type_name)
+	mut field_inits := []flat.NodeId{}
+	for i, field in schema.fields {
+		val := if i < schema.values.len { schema.values[i] } else { '' }
+		init := t.make_named_field_init(field.name, t.make_attribute_schema_field_literal(field, val), field.type_id)
+		field_inits << init
+	}
+	start := t.a.children.len
+	for fi in field_inits {
+		t.a.children << fi
+	}
+	return t.a.add_node(flat.Node{
+		kind:           .struct_init
+		source_value:   type_id
+		typ:            type_id
+		children_start: start
+		children_count: flat.child_count(field_inits.len)
+	})
+}
+
+// make_attribute_schema_method_selector emits `Schema{...}.method` so the
+// enclosing call node can invoke it.
+fn (mut t Transformer) make_attribute_schema_method_selector(method string, attr AttributeMeta) flat.NodeId {
+	struct_lit := t.make_attribute_schema_struct_literal(attr)
+	start := t.a.children.len
+	t.a.children << struct_lit
+	return t.a.add_node(flat.Node{
+		kind:           .selector
+		value:          method
+		children_start: start
+		children_count: 1
+	})
+}
+
 // subst_attribute_schema_field_cond replaces the bound fields of a schema use
 // in a `$if` condition. A field named like a `VAttribute` member (`name`,
 // `arg`, `has_arg`, `kind`) is replaced only where the use is narrowed;
@@ -1933,8 +2046,13 @@ fn (mut t Transformer) clone_attribute_subst_children_with_value(node Node, var_
 			if is_selector(child) {
 				receiver := t.first_child_node(child)
 				if receiver.kind == .ident && receiver.value == var_name {
-					// A method callee keeps the VAttribute receiver even when a
-					// schema field has the same name as the method.
+					// A method callee on a schema uses the schema struct as
+					// receiver when the method exists on the schema; otherwise
+					// it keeps the VAttribute receiver (vlang/rfcs#35).
+					if attr.schema_narrowed && t.attribute_schema_has_method(attr, child.value) {
+						children << t.make_attribute_schema_method_selector(child.value, attr)
+						continue
+					}
 					children << t.clone_attribute_subst_children(child, var_name, attr, child_inner_vars, schemas)
 					continue
 				}
@@ -2714,7 +2832,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 					t.make_attribute_array_literal(method.attributes)
 				}
 				else {
-					t.clone_method_subst_children(node, var_name, method, inner_vars)
+					t.clone_method_subst_children(node, var_name, method, inner_vars) or { return none }
 				}
 			}
 		}
@@ -2743,7 +2861,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 			return t.clone_method_subst_scoped(t.child(node, branch_idx), var_name, method, inner_vars)
 		}
 	}
-	clone := t.clone_method_subst_children(node, var_name, method, inner_vars)
+	clone := t.clone_method_subst_children(node, var_name, method, inner_vars) or { return none }
 	if node.kind == .ident {
 		semantic_type := t.node_type(id)
 
@@ -2957,7 +3075,7 @@ fn (t &Transformer) comptime_method_name_expr_matches(id NodeId, var_name string
 	return false
 }
 
-fn (mut t Transformer) clone_method_subst_children(node Node, var_name string, method MethodMeta, inner_vars []string) NodeId {
+fn (mut t Transformer) clone_method_subst_children(node Node, var_name string, method MethodMeta, inner_vars []string) ?NodeId {
 	return t.clone_method_subst_children_with_value(node, var_name, method, inner_vars, node.value)
 }
 
@@ -3001,9 +3119,28 @@ fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id NodeId, par
 	return t.make_address(embedded, param_type_id)
 }
 
-fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) NodeId {
+// comptime_method_subst_child_is_optional reports whether child `i` of `node` may be
+// dropped when its method specialization yields nothing. Every statement slot is
+// optional: block children (which also hold `unsafe`/`defer`/`or`/`lock` bodies) and
+// the statements held directly by `for`, `for in`, `match` branches and closures. The
+// else branch of an `if`/`$if` (for example an elided `else if method.name == 'x' {}`)
+// is optional too. A missing expression operand makes the parent yield nothing.
+fn (t &Transformer) comptime_method_subst_child_is_optional(node Node, i int) bool {
+	return match node.kind {
+		.block, .fn_literal { true }
+		.if_expr { i >= 2 && i == int(node.children_count) - 1 }
+		.comptime_if { i >= 1 && i == int(node.children_count) - 1 }
+		.for_stmt { i >= 3 }
+		.for_in_stmt { i >= node.value.int() }
+		.match_branch { i >= if node.value_text() == 'else' { 0 } else { t.count_conds(node) } }
+		else { false }
+	}
+}
+
+fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) ?NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
+	mut skipped := false
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		child_node := t.a.node(child_id)
@@ -3013,7 +3150,15 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_nam
 		}
 		if child := t.clone_method_subst_scoped(child_id, var_name, method, child_inner_vars) {
 			children << child
+		} else if !t.comptime_method_subst_child_is_optional(node, i) {
+			skipped = true
 		}
+	}
+	if skipped {
+		// Rebuilding a parent without one of its required children (for example an
+		// infix operator with only its left operand) leaves a malformed AST that
+		// later stages cannot lower. Drop the whole expression instead.
+		return none
 	}
 	start := t.a.children.len
 	t.a.children << children
@@ -4267,14 +4412,16 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 	child_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		mut child_smartcasts := smartcast_names
-		if i == 1 && branch_smartcasts.len > 0 {
-			child_smartcasts = smartcast_names.clone()
+		child_smartcasts := if i == 1 && branch_smartcasts.len > 0 {
+			mut expanded_names := smartcast_names.clone()
 			for name in branch_smartcasts {
-				if name !in child_smartcasts {
-					child_smartcasts << name
+				if name !in expanded_names {
+					expanded_names << name
 				}
 			}
+			expanded_names
+		} else {
+			smartcast_names
 		}
 		if child := t.clone_variant_subst_with_smartcast(t.child(node, i), var_name, item, child_smartcasts, t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids.clone()), child_vars) {
 			children << child
@@ -5201,7 +5348,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 	// lowering runtime array work for operations whose result is already known
 	// for this unrolled field.
 	if node.kind == .call {
-		if contains := t.comptime_attrs_condition(id, var_name, fm.attrs) {
+		if contains := t.comptime_field_attrs_condition(id, var_name, fm) {
 			return t.make_bool_literal(contains)
 		}
 	}
@@ -5351,12 +5498,11 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 			return t.make_selector(receiver, fm.name, fm.comptime_typ)
 		}
 	}
-	// A normal `if !field.attrs.contains('skip')` inside a reflected field loop is
-	// compile-time data even though V exposes `attrs` as an array. Fold it before
+	// A test for a literal attribute name is compile-time data. Fold it before
 	// generic discovery so calls in a skipped field's branch do not instantiate
 	// serializers for types that can never be visited at runtime.
 	if node.kind == .if_expr && node.children_count >= 2 {
-		if taken := t.comptime_attrs_condition(t.first_child(node), var_name, fm.attrs) {
+		if taken := t.comptime_field_attrs_condition(t.first_child(node), var_name, fm) {
 			branch_idx := if taken { 1 } else { 2 }
 			if branch_idx >= node.children_count { return none }
 			return t.clone_field_subst_scoped(t.child(node, branch_idx), var_name, fm, inner_vars)
@@ -5458,6 +5604,45 @@ fn (mut t Transformer) clone_field_match_branch_body(branch Node, body_start int
 	}
 	t.close_comptime_field_scope(scope)
 	return t.make_block(body)
+}
+
+// comptime_field_attrs_condition folds a literal name check on field.attributes
+// and keeps supporting the legacy field.attrs.contains form.
+fn (t &Transformer) comptime_field_attrs_condition(id NodeId, var_name string, fm &FieldMeta) ?bool {
+	if !t.valid_node_id(id) { return none }
+	node := t.a.node(id)
+	if node.kind == .prefix && node.op == .not && node.children_count == 1 {
+		value := t.comptime_field_attrs_condition(t.first_child(node), var_name, fm)?
+		return !value
+	}
+	if node.kind != .call || node.children_count != 2 { return none }
+	callee := t.first_child_node(node)
+	if callee.kind != .selector || callee.children_count == 0 { return none }
+	if callee.value == 'contains' {
+		return t.comptime_attrs_condition(id, var_name, fm.attrs)
+	}
+	if callee.value != 'any' { return none }
+	attrs := t.first_child_node(callee)
+	if attrs.kind != .selector || attrs.value != 'attributes' || attrs.children_count != 1 {
+		return none
+	}
+	base := t.first_child_node(attrs)
+	if base.kind != .ident || base.value != var_name { return none }
+	// Only fold the exact predicate `it.name == 'literal'`. Other predicates
+	// must retain their normal evaluation and any side effects.
+	predicate := t.a.child_node(node, 1)
+	if predicate.kind != .infix || predicate.op != .eq || predicate.children_count != 2 {
+		return none
+	}
+	member := t.first_child_node(predicate)
+	needle := t.a.child_node(predicate, 1)
+	if member.kind != .selector || member.value != 'name' || member.children_count != 1
+		|| needle.kind != .string_literal {
+		return none
+	}
+	item := t.first_child_node(member)
+	if item.kind != .ident || item.value != 'it' { return none }
+	return fm.attribute_metas().any(it.name == needle.value)
 }
 
 // comptime_attrs_condition folds `[!]<var>.attrs.contains('lit')` for a field or method

@@ -981,7 +981,7 @@ fn test_cached_string_literal_table_preserves_explicit_initializers() {
 	g.cache_stable_symbols = true
 	g.intern_string('literal')
 	g.string_literals()
-	assert g.sb.str() == 'static const string _str_0 = {(u8*)"literal", 7, 1};\n\n'
+	assert g.sb.str() == 'static const string _s0 = {(u8*)"literal", 7, 1};\n\n'
 }
 
 // regular_string_literal_table returns a noncached literal table holding `entries`.
@@ -995,7 +995,7 @@ fn test_string_literal_table_uses_declaration_macros_in_regular_and_split_c_outp
 		g.cache_split = split
 		g.intern_string('literal')
 		g.string_literals()
-		assert g.sb.str() == regular_string_literal_table('_SL(_str_0, "literal", 7);\n')
+		assert g.sb.str() == regular_string_literal_table('_SL(_s0, "literal", 7);\n')
 	}
 }
 
@@ -1006,7 +1006,7 @@ fn test_cross_string_literal_declarations_preserve_byte_lengths() {
 		g.set_output_cross_c(true)
 		g.intern_string('a\x00b')
 		g.string_literals()
-		assert g.sb.str() == regular_string_literal_table('_SL(_str_0, "a\\000b", 3);\n')
+		assert g.sb.str() == regular_string_literal_table('_SL(_s0, "a\\000b", 3);\n')
 	}
 }
 
@@ -1028,9 +1028,9 @@ fn test_long_string_literal_table_entries_split_without_changing_bytes() {
 			}
 			joined := output.replace('"\n"', '')
 			if stable {
-				assert joined == 'static const string _str_0 = {(u8*)"${c_escape(value)}", ${value.len}, 1};\n\n'
+				assert joined == 'static const string _s0 = {(u8*)"${c_escape(value)}", ${value.len}, 1};\n\n'
 			} else {
-				assert joined == regular_string_literal_table('_SL(_str_0, "${c_escape(value)}", ${value.len});\n')
+				assert joined == regular_string_literal_table('_SL(_s0, "${c_escape(value)}", ${value.len});\n')
 			}
 		}
 	}
@@ -1053,13 +1053,13 @@ fn C._SL() int
 @[typedef]
 struct C.LiteralMembers {
 mut:
-	_str_0 int
-	_str_1 int
+	_s0 int
+	_s1 int
 }
 fn main() {
-	mut value := C.LiteralMembers{_str_0: 7, _str_1: 11}
-	value._str_0 += 1
-	println("member \${value._str_0}, \${value._str_1}")
+	mut value := C.LiteralMembers{_s0: 7, _s1: 11}
+	value._s0 += 1
+	println("member \${value._s0}, \${value._s1}")
 	result := C._SL()
 	println("binding: \${result}")
 }
@@ -1152,7 +1152,7 @@ fn test_ierror_interpolation_uses_dynamic_message_dispatch() {
 
 fn test_lowered_string_join_keeps_source_identifiers_out_of_its_temporary_namespace() {
 	mut a := flat.FlatAst.new()
-	name := '__internal_symbol_join_0'
+	name := '__j0'
 	part := a.add_node(flat.Node{
 		kind:  .ident
 		value: name

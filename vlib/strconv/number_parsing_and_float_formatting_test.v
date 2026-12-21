@@ -145,7 +145,8 @@ fn test_fixed_notation_of_exact_integers() {
 		assert strconv.f64_to_str_lnd1(x.f, 6) == x.digits + '.000000'
 		for neg in test_negative_flags {
 			f := if neg { -x.f } else { x.f }
-			sign := if neg { '-' } else { '' }
+			integer := if neg { '-' + x.digits } else { x.digits }
+			six_decimals := integer + '.000000'
 			// format_fl and format_fl_old take the sign from their parameters
 			p0 := strconv.BF_param{
 				len1:     0
@@ -155,13 +156,13 @@ fn test_fixed_notation_of_exact_integers() {
 				len1:     6
 				positive: !neg
 			}
-			assert strconv.format_fl(f, p0) == sign + x.digits
-			assert strconv.format_fl(f, p6) == sign + x.digits + '.000000'
-			assert strconv.format_fl_old(f, p0) == sign + x.digits
-			assert strconv.format_fl_old(f, p6) == sign + x.digits + '.000000'
-			assert unsafe { strconv.v_sprintf('%.0f', f) } == sign + x.digits
-			assert unsafe { strconv.v_sprintf('%.2f', f) } == sign + x.digits + '.00'
-			assert unsafe { strconv.v_sprintf('%f', f) } == sign + x.digits + '.000000'
+			assert strconv.format_fl(f, p0) == integer
+			assert strconv.format_fl(f, p6) == six_decimals
+			assert strconv.format_fl_old(f, p0) == integer
+			assert strconv.format_fl_old(f, p6) == six_decimals
+			assert unsafe { strconv.v_sprintf('%.0f', f) } == integer
+			assert unsafe { strconv.v_sprintf('%.2f', f) } == integer + '.00'
+			assert unsafe { strconv.v_sprintf('%f', f) } == six_decimals
 		}
 	}
 	assert strconv.f64_to_str_lnd1(-1e23, 2) == '-99999999999999991611392.00'
@@ -669,7 +670,7 @@ fn test_atou_common_check() {
 		'-_16', // Start with underscore after sign.
 		'123_', // End with underscore
 		'+12_3_', // Sign with trailing underscore
-	]
+	]!
 
 	for v in ko {
 		if r := strconv.atou(v) {
@@ -703,7 +704,7 @@ fn test_atou_common() {
 		StrUint{'2147483647', 2147483647},
 		StrUint{'+4294967295', 4294967295}, // max u32 bits
 		StrUint{'+18446744073709551615', 18446744073709551615}, // max u64 bits
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
@@ -717,7 +718,7 @@ fn test_atou_common() {
 		'++A', // double sign.
 		'1__0', // 2 consecutive underscore
 		'+18446744073709551616', // u64 overflow by 1.
-	]
+	]!
 
 	for v in ko {
 		if r := strconv.atou_common(v, max_u64) {
@@ -758,7 +759,7 @@ fn test_atou8() {
 	ko := [
 		'256', // Overflow by one
 		'+65535', // overflow of superior type.
-	]
+	]!
 
 	for v in ko {
 		if r := strconv.atou8(v) {
@@ -800,7 +801,7 @@ fn test_atou16() {
 	ko := [
 		'65536', // Overflow by one
 		'+4294967295', // overflow of superior type.
-	]
+	]!
 
 	for v in ko {
 		if r := strconv.atou16(v) {
@@ -845,7 +846,7 @@ fn test_atou() {
 	ko := [
 		'4294967296', // Overflow by one
 		'+18446744073709551615', // overflow of superior type.
-	]
+	]!
 
 	for v in ko {
 		if r := strconv.atou(v) {
@@ -889,7 +890,7 @@ fn test_atou32() {
 	ko := [
 		'4294967296', // Overflow by one
 		'+18446744073709551615', // overflow of superior type.
-	]
+	]!
 
 	for v in ko {
 		if r := strconv.atou32(v) {
@@ -934,7 +935,7 @@ fn test_atou64() {
 		'18446744073709551616', // Overflow by one
 		'+184467440214748364773709551615', // Large overflow .
 		'430943843908439083411', // Overflow that wraps without falling under oldx (issue #27102).
-	]
+	]!
 
 	for v in ko {
 		if r := strconv.atou64(v) {

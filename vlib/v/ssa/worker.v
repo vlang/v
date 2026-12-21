@@ -118,8 +118,9 @@ mut:
 // because every body is still to come.
 fn (m &Module) new_worker_module() &Module {
 	mut wts := TypeStore{
-		types: []Type{cap: m.type_store.types.len + 1024}
-		cache: m.type_store.cache.clone()
+		types:                []Type{cap: m.type_store.types.len + 1024}
+		cache:                m.type_store.cache.clone()
+		has_compact_integers: m.type_store.has_compact_integers
 	}
 	for t in m.type_store.types {
 		wts.types << t
@@ -225,6 +226,13 @@ fn (main &Builder) fork_function_worker(tc &types.TypeChecker) &Builder {
 	w.defer_body_ids = []flat.NodeId{}
 	w.defer_active_slots = map[flat.NodeId]ValueID{}
 	w.defer_body_enabled = map[flat.NodeId]bool{}
+	w.defer_registrations = []flat.NodeId{}
+	w.defer_scope_markers = []int{}
+	w.panic_cleanup_block = no_panic_cleanup_block
+	w.panic_cleanup_defers = 0
+	w.panic_unwinding_slot = no_panic_slot
+	w.panic_message_slot = no_panic_slot
+	w.defer_emission_depth = 0
 	w.loop_targets = []LoopTargets{}
 	w.break_targets = []BlockID{}
 	w.continue_targets = []BlockID{}
@@ -620,8 +628,14 @@ fn (mut b Builder) intern_worker_type(mut worker FunctionWorker, local TypeID, m
 }
 
 fn (mut b Builder) intern_structural_type(mut worker FunctionWorker, t Type, mut anonymous_types map[string]TypeID) TypeID {
+	if t.integer_bits > 64 {
+		return b.m.type_store.multi_integer_type(int(t.integer_bits), t.is_unsigned)
+	}
 	match t.kind {
 		.int_t {
+			if t.integer_bits > 0 {
+				return b.m.type_store.compact_integer_type(int(t.integer_bits), t.is_unsigned)
+			}
 			return if t.is_unsigned {
 				b.m.type_store.get_uint(t.width)
 			} else {

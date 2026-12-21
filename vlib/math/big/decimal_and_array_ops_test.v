@@ -1,6 +1,7 @@
 module big
 
 import rand
+import strings
 
 fn test_divide_digit_array_03() {
 	a := [u64(0), 4]
@@ -373,7 +374,8 @@ fn decimal_magnitude(value Integer) string {
 		current = quotient
 	}
 	chunks << (current.digits[0] or { u64(0) }).str()
-	return chunks.reverse().join('')
+	chunks.reverse_in_place()
+	return chunks.join('')
 }
 
 fn check_decimal_pair_text(value Integer, expected string) {
@@ -389,11 +391,11 @@ fn check_decimal_text(value Integer, expected string) {
 
 // A positive power of two ends in 2, 4, 6 or 8, so neither neighbor
 // needs a carry or borrow beyond the last decimal digit.
-fn power_of_two_boundary_texts(power Integer) []string {
+fn power_of_two_boundary_texts(power Integer) [3]string {
 	text := decimal_magnitude(power)
 	prefix := text[..text.len - 1]
 	last := text[text.len - 1]
-	return [prefix + (last - 1).ascii_str(), text, prefix + (last + 1).ascii_str()]
+	return [prefix + (last - 1).ascii_str(), text, prefix + (last + 1).ascii_str()]!
 }
 
 const decimal_boundary_exponents = [0, 1, 8, 9, 10, 17, 18, 19, 20, 99, 100, 143, 144, 145, 287,
@@ -403,12 +405,12 @@ const decimal_boundary_limbs = [1, 2, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 69,
 
 fn test_decimal_boundaries() {
 	check_decimal_text(zero_int, '0')
-	ten := integer_from_int(10)
 	for exp in decimal_boundary_exponents {
-		power := ten.pow(u32(exp))
+		power := c10.pow(u32(exp))
 		// The three decimal strings follow directly from the exponent.
-		zeros := '0'.repeat(exp)
-		check_decimal_pair_text(power - one_int, if exp == 0 { '0' } else { '9'.repeat(exp) })
+		zeros := strings.repeat(`0`, exp)
+		nines := if exp == 0 { '0' } else { strings.repeat(`9`, exp) }
+		check_decimal_pair_text(power - one_int, nines)
 		check_decimal_pair_text(power, '1' + zeros)
 		check_decimal_pair_text(power + one_int, if exp == 0 { '2' } else { '1' + zeros[1..] + '1' })
 	}
@@ -471,13 +473,12 @@ fn test_decimal_other_radices() {
 const decimal_split_exponents = [144, 288, 576, 1152, 2304]!
 
 fn test_decimal_split_boundaries() {
-	ten := integer_from_int(10)
 	for exp in decimal_split_exponents {
-		power := ten.pow(u32(exp))
+		power := c10.pow(u32(exp))
 		remainders := [zero_int, one_int, power - one_int]!
 		// Multiplication by 10^exp leaves exactly exp digits for the remainder.
-		zeros := '0'.repeat(exp)
-		suffixes := [zeros, zeros[1..] + '1', '9'.repeat(exp)]!
+		zeros := strings.repeat(`0`, exp)
+		suffixes := [zeros, zeros[1..] + '1', strings.repeat(`9`, exp)]!
 		for limbs in [1, 2, power.digits.len - 1, power.digits.len]! {
 			q := one_int.left_shift(u32(limbs * digit_bits))
 			prefixes := power_of_two_boundary_texts(q)
@@ -542,7 +543,7 @@ fn test_decimal_parse_boundaries() {
 	mut next_magnitude := one_int
 	for size in decimal_parse_sizes {
 		// Use powers of ten as the reference for these patterned inputs.
-		zeros := '0'.repeat(size)
+		zeros := strings.repeat(`0`, size)
 		power := '1' + zeros[1..]
 		// Adjacent sizes share a power of ten.
 		magnitude := if size == previous_size + 1 { next_magnitude } else { ten.pow(u32(size - 1)) }
@@ -550,7 +551,7 @@ fn test_decimal_parse_boundaries() {
 		previous_size = size
 		magnitudes := [zero_int, next_magnitude - one_int, magnitude, next_magnitude + one_int]!
 		first_prefix := if size < 10_000 { 0 } else { 2 }
-		for i, text in [zeros, '9'.repeat(size), power, power + '1']! {
+		for i, text in [zeros, strings.repeat(`9`, size), power, power + '1']! {
 			for j in first_prefix .. decimal_sign_prefixes.len {
 				prefix := decimal_sign_prefixes[j]
 				input := if prefix == '' { text } else { prefix + text }

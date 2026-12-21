@@ -25,6 +25,11 @@ const v = os.to_slash(os.find_abs_path_of_executable('v') or {
 
 fn testsuite_begin() {
 	unbuffer_stdout()
+	// Keep the manual formatter and the one invoked by Git on the same unoptimized build.
+	flags := os.getenv('VFLAGS')
+	if '-no-prod-options' !in flags.fields() {
+		os.setenv('VFLAGS', (flags + ' -no-prod-options').trim_space(), true)
+	}
 	eprintln('>>>>>> preparing tfolder: ${tfolder}')
 	full_remove(tfolder) or {}
 	os.mkdir_all(tfolder) or { panic('> could not create ${tfolder}, err: ${err}') }

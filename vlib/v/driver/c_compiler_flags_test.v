@@ -53,6 +53,15 @@ fn test_v_platform_c_compiler() {
 	assert v_platform_c_compiler('macos') == 'cc'
 }
 
+fn test_v_linux_amd64_host_passes_m32_to_the_default_compiler_for_x86() {
+	$if linux && amd64 {
+		target := pref.target_from('linux', 'x86')!
+		assert c_compiler_target_args(target, 'cc', false, '')! == ['-m32']
+		// An explicitly selected compiler keeps its own target defaults.
+		assert c_compiler_target_args(target, 'i386-linux-gnu-gcc', true, '')! == []string{}
+	}
+}
+
 fn test_clang_lifetime_workaround_recognizes_the_compiler_banner() {
 	for banner in ['clang version 14.0.6', 'Ubuntu clang version 14.0.0-1ubuntu1.1',
 		'Debian clang version 14.0.6', 'Apple clang version 14.0.3 (clang-1403.0.22.14.1)'] {
@@ -72,31 +81,36 @@ fn test_clang_lifetime_workaround_reaches_native_builds_and_c_projects() {
 	root := os.join_path(os.vtmp_dir(), 'v_clang_lifetime_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	wrapper := os.join_path(root, 'clang-wrapper')
 	source := os.join_path(root, 'main.v')
-	program := os.join_path(root, 'program')
 	os.write_file(source, "fn main() { assert ' hello '.trim_space() == 'hello' }\n")!
-	for version in ['14.0.6', '19.1.7'] {
+	versions := ['14.0.6', '19.1.7']
+	for version in versions {
+		wrapper := os.join_path(root, 'clang-wrapper-${version}')
 		os.write_file(wrapper, '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "clang version ${version}"\n  exit 0\nfi\nexec ${os.quoted_path(clang)} "$@"\n')!
 		os.chmod(wrapper, 0o700)!
+	}
+	mut builds := []thread os.Result{}
+	mut exports := []thread os.Result{}
+	for version in versions {
+		wrapper := os.join_path(root, 'clang-wrapper-${version}')
+		program := os.join_path(root, 'program_${version}')
+		project := os.join_path(root, 'project_${version}')
 		args := ['-nocache', '-gc', 'none', '-cc', wrapper, '-cflags', '-O2', '-showcc']
-		mut build_args := args.clone()
-		build_args << ['-o', program, source]
-		built := cmdexec.run_in(@VEXE, build_args, root)
+		builds << spawn cmdexec.run_in(@VEXE, [...args, '-o', program, source], root)
+		exports << spawn cmdexec.run_in(@VEXE, [...args, '-generate-c-project', project, '-o',
+			program + '.c', source], root)
+	}
+	build_results := builds.wait()
+	export_results := exports.wait()
+	for i, version in versions {
+		program := os.join_path(root, 'program_${version}')
+		project := os.join_path(root, 'project_${version}')
+		built := build_results[i]
 		assert built.exit_code == 0, built.output
 		assert built.output.contains('-disable-lifetime-markers') == (version == '14.0.6'), built.output
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output
-		project := os.join_path(root, 'project_${version}')
-		mut export_args := args.clone()
-		export_args << [
-			'-generate-c-project',
-			project,
-			'-o',
-			os.join_path(root, 'program.c'),
-			source,
-		]
-		exported := cmdexec.run_in(@VEXE, export_args, root)
+		exported := export_results[i]
 		assert exported.exit_code == 0, exported.output
 		makefile := os.read_file(os.join_path(project, 'Makefile'))!
 		assert makefile.contains('-disable-lifetime-markers') == (version == '14.0.6'), makefile

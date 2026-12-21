@@ -71,6 +71,32 @@ fn test_elf_section_relative_symbols_preserve_binding_and_relocation_indices() {
 	assert binary.little_endian_u64(data[rela_offset + 8..rela_offset + 16]) == ((u64(3) << 32) | 283)
 }
 
+fn test_elf_data_symbols_use_the_data_alignment() {
+	path := os.join_path(os.vtmp_dir(), 'arm64_elf_data_align_${os.getpid()}.o')
+	defer { os.rm(path) or {} }
+	mut object := MachOObject.new()
+	// text + str is 8 mod 16, the case where an 8-aligned data base skews by 8.
+	object.text_data = []u8{len: 16}
+	object.str_data = []u8{len: 8}
+	object.data_data = []u8{len: 16}
+	// gen_post_pass has added the 16-byte-aligned Mach-O data base (32).
+	object.add_symbol('_local_data', 32, false, 3)
+	object.add_symbol('_global_data', 40, true, 3)
+	object.write_elf(path)!
+	data := os.read_bytes(path)!
+	section_headers := int(binary.little_endian_u64(data[40..48]))
+	symtab_header := section_headers + 4 * 64
+	symtab_offset := int(binary.little_endian_u64(data[symtab_header + 24..symtab_header + 32]))
+	// ELF writes locals first: null, _local_data, _global_data.
+	for i, expected_value in [u64(0), 8] {
+		symbol := symtab_offset + (i + 1) * 24
+		assert binary.little_endian_u64(data[symbol + 8..symbol + 16]) == expected_value
+	}
+	// .data is the second section and must advertise its 16-byte alignment.
+	data_header := section_headers + 2 * 64
+	assert binary.little_endian_u64(data[data_header + 48..data_header + 56]) == 16
+}
+
 fn test_elf_propagates_file_write_errors() {
 	path := os.join_path(os.vtmp_dir(), 'arm64_elf_missing_${os.getpid()}', 'object.o')
 	assert !os.exists(os.dir(path))

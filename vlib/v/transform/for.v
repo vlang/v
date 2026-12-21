@@ -3,6 +3,8 @@ module transform
 import v.flat { NodeId, Node, Op, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
+const for_idx_temp_prefix = 'Fi'
+
 struct IteratorForInInfo {
 	elem_type   u32
 	next_method string
@@ -171,11 +173,10 @@ fn (mut t Transformer) unsigned_inclusive_for_post_body(cond_id NodeId, post_id 
 	loop_type := t.for_loop_var_unsigned_type(loop_node.value)
 
 	if loop_type == 0 { return none }
-	if (post_expr.op == .inc && cond.op != .le) || (post_expr.op == .dec && cond.op != .ge) {
-		return none
-	}
-	lhs := t.child_value(cond, 0)
-	if lhs.kind != .ident || lhs.value != loop_node.value { return none }
+	if cond.op !in [.le, .ge] { return none }
+	counter_on_left := (cond.op == .le) == (post_expr.op == .inc)
+	counter := t.child_value(cond, if counter_on_left { 0 } else { 1 })
+	if counter.kind != .ident || counter.value != loop_node.value { return none }
 	new_cond := t.transform_and_chain_smartcasts(cond_id)
 	mut cond_prefix := []NodeId{}
 	t.drain_pending(mut cond_prefix)
@@ -1061,7 +1062,7 @@ fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeI
 	prefix << t.make_decl_assign_typed(pos_name, t.make_int_literal(0), flat.source_type_int)
 	escaping_index := has_index && t.guard_value_needs_heap_storage(key.value, flat.source_type_int)
 	idx_name := if has_index && (key.value == '_' || escaping_index) {
-		t.new_temp('for_idx')
+		t.new_temp(for_idx_temp_prefix)
 	} else {
 		key.value
 	}
@@ -1115,7 +1116,7 @@ fn (mut t Transformer) lower_iterator_for_in(id NodeId, node Node, key_id NodeId
 	prefix << t.make_decl_assign_typed(iter_name, iter_expr, iter_type_id)
 	escaping_index := has_index && t.guard_value_needs_heap_storage(key.value, flat.source_type_int)
 	idx_name := if has_index && (key.value == '_' || escaping_index) {
-		t.new_temp('for_idx')
+		t.new_temp(for_idx_temp_prefix)
 	} else {
 		key.value
 	}
@@ -1287,7 +1288,8 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		flat.source_type_unknown,
 	]
 		&& for_iter_type_is_container(container_type)
-		&& (actual_iter_type == 0 || for_iter_type_has_generic_placeholder(iter_type_id))
+		&& (actual_iter_type == 0 || for_iter_type_has_generic_placeholder(iter_type_id)
+			|| for_iter_type_has_unknown(iter_type_id))
 		&& !(t.is_fixed_array_type(iter_type_id) && !t.is_fixed_array_type(container_type)) {
 		actual_iter_type = container_type
 	}
@@ -1325,7 +1327,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 	mut idx_name := key.value
 	escaping_index := has_index && t.guard_value_needs_heap_storage(key.value, flat.source_type_int)
 	if !has_index || key.value == '_' || escaping_index {
-		idx_name = t.new_temp('for_idx')
+		idx_name = t.new_temp(for_idx_temp_prefix)
 	}
 	mut elem_name := key.value
 	if has_index {
@@ -1508,7 +1510,7 @@ fn (mut t Transformer) fixed_array_map_index_for_in_container(container_id NodeI
 	if !t.is_fixed_array_type(info.value_type) { return none }
 	map_expr := t.stable_expr_for_reuse(info.base_id)
 	t.drain_pending(mut prefix)
-	key_name := t.new_temp('map_key')
+	key_name := t.new_temp(map_key_temp_prefix)
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	t.drain_pending(mut prefix)
 	prefix << t.make_decl_assign_typed(key_name, key_expr, info.key_storage_type)
@@ -1734,6 +1736,30 @@ fn for_iter_type_has_generic_placeholder(iter_type_id u32) bool {
 	}
 	if shape.has(.leading_bracket) {
 		return syntax.first_bracket_closed() && for_iter_type_has_generic_placeholder(syntax.first_bracket_base())
+	}
+	return false
+}
+
+// for_iter_type_has_unknown reports whether the iterable type still carries an
+// unresolved element type, as `[]unknown` does in a generic body before the
+// container's concrete type is known. Such a type is a placeholder too: the
+// loop binding must follow the concrete container, not the stale `unknown`.
+fn for_iter_type_has_unknown(iter_type_id u32) bool {
+	clean := transform_trimmed_type_id(iter_type_id)
+	if clean == 0 { return false }
+	if clean == flat.source_type_unknown { return true }
+	shape := source_type_shape(clean)
+	syntax := source_type_syntax(clean)
+	if shape.has(.pointer) || shape.has(.array_type) {
+		return for_iter_type_has_unknown(syntax.raw_base())
+	}
+	if shape.has(.map_type) {
+		return syntax.first_bracket_closed()
+			&& (for_iter_type_has_unknown(syntax.first_bracket_raw_inner())
+				|| for_iter_type_has_unknown(syntax.first_bracket_base()))
+	}
+	if shape.has(.leading_bracket) {
+		return syntax.first_bracket_closed() && for_iter_type_has_unknown(syntax.first_bracket_base())
 	}
 	return false
 }

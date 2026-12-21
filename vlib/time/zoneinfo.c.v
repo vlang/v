@@ -559,7 +559,8 @@ fn parse_posix_name(text string, start int) !(string, int) {
 		if pos >= text.len {
 			return error('unterminated POSIX time zone name')
 		}
-		return text[start + 1..pos], pos + 1
+		// substr returns an independent copy, so the caller owns the name.
+		return text.substr(start + 1, pos), pos + 1
 	}
 	mut pos := start
 	for pos < text.len && ((text[pos] >= `A` && text[pos] <= `Z`)
@@ -569,7 +570,8 @@ fn parse_posix_name(text string, start int) !(string, int) {
 	if pos == start {
 		return error('missing POSIX time zone name')
 	}
-	return text[start..pos], pos
+	// substr returns an independent copy, so the caller owns the name.
+	return text.substr(start, pos), pos
 }
 
 fn parse_posix_offset(text string, start int) !(int, int) {

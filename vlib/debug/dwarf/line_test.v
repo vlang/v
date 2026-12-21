@@ -1,35 +1,39 @@
 module dwarf
 
+import encoding.binary
+
+// Minimum instruction length, max operations, default is_stmt, line base (-5),
+// line range, opcode base, then twelve standard opcode lengths.
+const line_program_parameters = [u8(1), 1, 1, 0xfb, 14, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const max_u64_uleb128 = [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]
+
+const set_address_4000 = [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+const set_address_5000 = [u8(0), 9, 2, 0x00, 0x50, 0, 0, 0, 0, 0, 0]
+const end_sequence_bytes = [u8(0), 1, 1]
+const copy_and_end_sequence = [u8(1), 0, 1, 1]
+
+// Reserve space for the full unit. The caller fills in the unit length.
+fn v4_line_header(capacity int) []u8 {
+	mut b := []u8{len: 10, cap: capacity}
+	b[4] = 4 // version
+	header_start := b.len
+	b << line_program_parameters
+	// Directory table and one file with directory index 1, time 0 and size 0.
+	b << 'src\x00\x00'.bytes()
+	b << 'main.c\x00\x01\x00\x00\x00'.bytes()
+	b[6] = u8(b.len - header_start)
+	return b
+}
+
+// Advance line by 9, copy, advance PC by 4, copy.
+const v4_line_rows = [u8(3), 9, 1, 2, 4, 1]
+
 fn line_fixture() []u8 {
-	mut b := []u8{}
-	// unit_length = 60 (patched below by construction)
-	b << [u8(60), 0, 0, 0]
-	// version 4
-	b << [u8(4), 0]
-	// header_length = 34
-	b << [u8(34), 0, 0, 0]
-	// min_inst_len, max_ops, default_is_stmt, line_base(-5), range(14), opcode_base(13)
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	// std opcode lengths x12
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
-	// dirs: "src", end
-	b << 'src'.bytes()
-	b << [u8(0), 0]
-	// files: "main.c", dir 1, time 0, len 0, end
-	b << 'main.c'.bytes()
-	b << [u8(0), 1, 0, 0, 0]
-	// program: set_address 0x4000
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
-	// advance_line +9
-	b << [u8(3), 9]
-	// copy
-	b << u8(1)
-	// advance_pc +4, copy
-	b << [u8(2), 4, 1]
-	// end_sequence
-	b << [u8(0), 1, 1]
+	mut b := v4_line_header(64)
+	b[0] = 60 // unit length excluding the four-byte length field
+	b << set_address_4000
+	b << v4_line_rows
+	b << end_sequence_bytes
 	return b
 }
 
@@ -50,8 +54,7 @@ fn test_line_table() {
 }
 
 fn test_line_tables_plural() {
-	mut both := line_fixture()
-	both << line_fixture()
+	both := line_fixture().repeat(2)
 	ts := parse_line_tables(both, 8, [], [])!
 	assert ts.len == 2
 	assert ts[0].rows.len == 3
@@ -77,16 +80,13 @@ fn test_line_truncated() {
 }
 
 fn test_ranges() {
-	mut b := []u8{}
-	// (0x100, 0x200)
-	b << [u8(0), 1, 0, 0, 0, 0, 0, 0]
-	b << [u8(0), 2, 0, 0, 0, 0, 0, 0]
-	// base selection (all ones, 0x4000)
-	b << [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-	b << [u8(0), 0x40, 0, 0, 0, 0, 0, 0]
-	// terminator
-	b << [u8(0), 0, 0, 0, 0, 0, 0, 0]
-	b << [u8(0), 0, 0, 0, 0, 0, 0, 0]
+	// Three pairs of 64-bit addresses. Leave the terminating pair zeroed.
+	mut b := []u8{len: 48}
+	binary.little_endian_put_u64_at(mut b, 0x100, 0)
+	binary.little_endian_put_u64_at(mut b, 0x200, 8)
+	// Base address selection entry.
+	binary.little_endian_put_u64_at(mut b, 0xffffffffffffffff, 16)
+	binary.little_endian_put_u64_at(mut b, 0x4000, 24)
 	rs := parse_ranges(b, 8)!
 	assert rs.len == 2
 	assert rs[0].begin == 0x100 && rs[0].end == 0x200
@@ -128,13 +128,8 @@ fn test_loc_branch_displacements_are_signed() {
 }
 
 fn test_line_truncated_header_params() {
-	mut c := []u8{}
-	c << [u8(0), 0, 0, 0]
-	c << [u8(4), 0]
-	c << [u8(2), 0, 0, 0]
-	c << [u8(1), 1]
-	unit_len := c.len - 4
-	c[0] = u8(unit_len)
+	// DWARF 4 unit of length 8 with only two bytes of header parameters.
+	c := [u8(8), 0, 0, 0, 4, 0, 2, 0, 0, 0, 1, 1]
 	if _ := parse_line_table(c, 8, [], []) {
 		assert false, 'expected truncated params error'
 	} else {
@@ -143,25 +138,7 @@ fn test_line_truncated_header_params() {
 }
 
 fn test_line_truncated_extended_leb() {
-	mut b := []u8{}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(4), 0]
-	header_len_pos := b.len
-	b << [u8(0), 0, 0, 0]
-	header_start := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
-	b << 'src'.bytes()
-	b << [u8(0), 0]
-	b << 'main.c'.bytes()
-	b << [u8(0), 1, 0, 0, 0]
-	header_len := b.len - header_start
-	b[header_len_pos] = u8(header_len)
-	b[header_len_pos + 1] = u8(header_len >> 8)
-	b[header_len_pos + 2] = u8(header_len >> 16)
-	b[header_len_pos + 3] = u8(header_len >> 24)
+	mut b := v4_line_header(46)
 	b << [u8(0), 0x80]
 	unit_len := b.len - 4
 	b[0] = u8(unit_len)
@@ -185,35 +162,13 @@ fn test_line_rejects_multi_op() {
 }
 
 fn test_line_define_file() {
-	mut b := []u8{}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(4), 0]
-	header_len_pos := b.len
-	b << [u8(0), 0, 0, 0]
-	header_start := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
-	b << 'src'.bytes()
-	b << [u8(0), 0]
-	b << 'main.c'.bytes()
-	b << [u8(0), 1, 0, 0, 0]
-	header_len := b.len - header_start
-	b[header_len_pos] = u8(header_len)
-	b[header_len_pos + 1] = u8(header_len >> 8)
-	b[header_len_pos + 2] = u8(header_len >> 16)
-	b[header_len_pos + 3] = u8(header_len >> 24)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
-	b << [u8(0), 16, 3]
-	b << 'generated.c'.bytes()
-	b << u8(0)
-	b << u8(1)
-	b << u8(0)
-	b << u8(0)
-	b << [u8(4), 2]
-	b << u8(1)
-	b << [u8(0), 1, 1]
+	mut b := v4_line_header(79)
+	b << set_address_4000
+	// Define generated.c in directory 1 with time and size zero.
+	b << '\x00\x10\x03generated.c\x00\x01\x00\x00'.bytes()
+	// Set file 2 and copy.
+	b << '\x04\x02\x01'.bytes()
+	b << end_sequence_bytes
 	unit_len := b.len - 4
 	b[0] = u8(unit_len)
 	b[1] = u8(unit_len >> 8)
@@ -224,54 +179,37 @@ fn test_line_define_file() {
 	assert t.rows[0].file == 'generated.c'
 }
 
+// Leave space for the unit and header lengths until the program is complete.
+fn v5_line_header(capacity int) []u8 {
+	mut b := []u8{len: 12, cap: capacity}
+	b[4] = 5 // version
+	b[6] = 8 // address size
+	b << line_program_parameters
+	return b
+}
+
+// Two inline directory paths, then the file path and directory index formats.
+const v5_dirs_and_file_formats = [u8(1), 1, 0x08, 2, `d`, `0`, 0, `d`, `1`, 0, 2, 1, 0x08, 2, 0x0f]
+
+// Set file 0 and copy, then set file 1 and copy.
+const v5_two_file_rows = [u8(4), 0, 1, 4, 1, 1]
+
+fn finish_v5_line_unit(mut b []u8, program_start int) {
+	binary.little_endian_put_u32_at(mut b, u32(b.len - 4), 0)
+	binary.little_endian_put_u32_at(mut b, u32(program_start - 12), 8)
+}
+
 fn v5_zero_based_fixture() []u8 {
-	mut b := []u8{}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(5), 0]
-	b << [u8(8), 0]
-	header_len_pos := b.len
-	b << [u8(0), 0, 0, 0]
-	header_start := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
-	b << u8(1)
-	b << u8(1)
-	b << u8(0x08)
+	mut b := v5_line_header(76)
+	b << v5_dirs_and_file_formats
 	b << u8(2)
-	b << 'd0'.bytes()
-	b << u8(0)
-	b << 'd1'.bytes()
-	b << u8(0)
-	b << u8(2)
-	b << u8(1)
-	b << u8(0x08)
-	b << u8(2)
-	b << u8(0x0f)
-	b << u8(2)
-	b << 'a.c'.bytes()
-	b << u8(0)
-	b << u8(0)
-	b << 'b.c'.bytes()
-	b << u8(0)
-	b << u8(1)
-	header_len := b.len - header_start
-	b[header_len_pos] = u8(header_len)
-	b[header_len_pos + 1] = u8(header_len >> 8)
-	b[header_len_pos + 2] = u8(header_len >> 16)
-	b[header_len_pos + 3] = u8(header_len >> 24)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
-	b << [u8(4), 0]
-	b << u8(1)
-	b << [u8(4), 1]
-	b << u8(1)
-	b << [u8(0), 1, 1]
-	unit_len := b.len - 4
-	b[0] = u8(unit_len)
-	b[1] = u8(unit_len >> 8)
-	b[2] = u8(unit_len >> 16)
-	b[3] = u8(unit_len >> 24)
+	b << 'a.c\x00\x00'.bytes()
+	b << 'b.c\x00\x01'.bytes()
+	program_start := b.len
+	b << set_address_4000
+	b << v5_two_file_rows
+	b << end_sequence_bytes
+	finish_v5_line_unit(mut b, program_start)
 	return b
 }
 
@@ -288,34 +226,15 @@ fn test_line_v5_zero_based() {
 	assert t.rows[1].file == 'b.c'
 }
 
+// One DW_FORM_line_strp directory path with an invalid line-string offset.
+const v5_bad_directory_offset = [u8(1), 1, 0x1f, 1, 0xff, 0xff, 0xff, 0xff]
+
 fn test_line_v5_bad_strp_offset() {
-	mut d := []u8{}
-	d << [u8(0), 0, 0, 0]
-	d << [u8(5), 0]
-	d << [u8(8), 0]
-	hlpos := d.len
-	d << [u8(0), 0, 0, 0]
-	hstart := d.len
-	d << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		d << u8(0)
-	}
-	d << u8(1)
-	d << u8(1)
-	d << u8(0x1f)
-	d << u8(1)
-	d << [u8(0xff), 0xff, 0xff, 0xff]
-	hlen := d.len - hstart
-	d[hlpos] = u8(hlen)
-	d[hlpos + 1] = u8(hlen >> 8)
-	d[hlpos + 2] = u8(hlen >> 16)
-	d[hlpos + 3] = u8(hlen >> 24)
-	d << [u8(0), 1, 1]
-	ulen := d.len - 4
-	d[0] = u8(ulen)
-	d[1] = u8(ulen >> 8)
-	d[2] = u8(ulen >> 16)
-	d[3] = u8(ulen >> 24)
+	mut d := v5_line_header(41)
+	d << v5_bad_directory_offset
+	program_start := d.len
+	d << end_sequence_bytes
+	finish_v5_line_unit(mut d, program_start)
 	if _ := parse_line_table(d, 8, [], []) {
 		assert false, 'expected bad strp offset error'
 	} else {
@@ -353,68 +272,23 @@ fn test_loc_call_ref_is_4_bytes() {
 	}
 }
 
-fn v5_two_file_header(mut b []u8) (int, int) {
-	b << [u8(0), 0, 0, 0]
-	b << [u8(5), 0]
-	b << [u8(8), 0]
-	hlpos := b.len
-	b << [u8(0), 0, 0, 0]
-	hstart := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
-	b << u8(1)
-	b << u8(1)
-	b << u8(0x08)
+fn v5_two_file_header(capacity int) []u8 {
+	mut b := v5_line_header(capacity)
+	b << v5_dirs_and_file_formats
 	b << u8(2)
-	b << 'd0'.bytes()
-	b << u8(0)
-	b << 'd1'.bytes()
-	b << u8(0)
-	b << u8(2)
-	b << u8(1)
-	b << u8(0x08)
-	b << u8(2)
-	b << u8(0x0f)
-	b << u8(2)
-	b << 'main.c'.bytes()
-	b << u8(0)
-	b << u8(0)
-	b << 'helper.h'.bytes()
-	b << u8(0)
-	b << u8(1)
-	return hlpos, hstart
-}
-
-fn finish_line_unit(mut b []u8, hlpos int, hstart int) {
-	hlen := b.len - hstart
-	b[hlpos] = u8(hlen)
-	b[hlpos + 1] = u8(hlen >> 8)
-	b[hlpos + 2] = u8(hlen >> 16)
-	b[hlpos + 3] = u8(hlen >> 24)
-	ulen := b.len - 4
-	b[0] = u8(ulen)
-	b[1] = u8(ulen >> 8)
-	b[2] = u8(ulen >> 16)
-	b[3] = u8(ulen >> 24)
+	b << 'main.c\x00\x00'.bytes()
+	b << 'helper.h\x00\x01'.bytes()
+	return b
 }
 
 fn test_line_v5_initial_file_is_one() {
-	mut b := []u8{}
-	hlpos, hstart := v5_two_file_header(mut b)
-	finish_line_unit(mut b, hlpos, hstart)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
-	b << u8(1)
-	b << [u8(0), 1, 1]
-	b << [u8(0), 9, 2, 0x00, 0x50, 0, 0, 0, 0, 0, 0]
-	b << u8(1)
-	b << [u8(0), 1, 1]
-	ulen := b.len - 4
-	b[0] = u8(ulen)
-	b[1] = u8(ulen >> 8)
-	b[2] = u8(ulen >> 16)
-	b[3] = u8(ulen >> 24)
+	mut b := v5_two_file_header(94)
+	program_start := b.len
+	b << set_address_4000
+	b << copy_and_end_sequence
+	b << set_address_5000
+	b << copy_and_end_sequence
+	finish_v5_line_unit(mut b, program_start)
 	t := parse_line_table(b, 8, [], [])!
 	assert t.rows.len == 4
 	assert t.rows[0].file == 'helper.h'
@@ -426,121 +300,57 @@ fn test_line_v5_initial_file_is_one() {
 }
 
 fn test_line_v5_huge_set_file_is_unknown() {
-	mut b := []u8{}
-	hlpos, hstart := v5_two_file_header(mut b)
-	finish_line_unit(mut b, hlpos, hstart)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+	mut b := v5_two_file_header(90)
+	program_start := b.len
+	b << set_address_4000
 	b << u8(4)
-	for _ in 0 .. 9 {
-		b << u8(0xff)
-	}
-	b << u8(0x01)
-	b << u8(1)
-	b << [u8(0), 1, 1]
-	ulen := b.len - 4
-	b[0] = u8(ulen)
-	b[1] = u8(ulen >> 8)
-	b[2] = u8(ulen >> 16)
-	b[3] = u8(ulen >> 24)
+	b << max_u64_uleb128
+	b << copy_and_end_sequence
+	finish_v5_line_unit(mut b, program_start)
 	t := parse_line_table(b, 8, [], [])!
 	assert t.rows.len == 2
 	assert t.rows[0].file == ''
 }
 
 fn test_line_v5_huge_dir_index_is_unknown() {
-	mut b := []u8{}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(5), 0]
-	b << [u8(8), 0]
-	hlpos := b.len
-	b << [u8(0), 0, 0, 0]
-	hstart := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
+	mut b := v5_line_header(74)
+	b << v5_dirs_and_file_formats
 	b << u8(1)
-	b << u8(1)
-	b << u8(0x08)
-	b << u8(2)
-	b << 'd0'.bytes()
-	b << u8(0)
-	b << 'd1'.bytes()
-	b << u8(0)
-	b << u8(2)
-	b << u8(1)
-	b << u8(0x08)
-	b << u8(2)
-	b << u8(0x0f)
-	b << u8(1)
-	b << 'a.c'.bytes()
-	b << u8(0)
-	for _ in 0 .. 9 {
-		b << u8(0xff)
-	}
-	b << u8(0x01)
-	finish_line_unit(mut b, hlpos, hstart)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
-	b << [u8(0), 1, 1]
-	ulen := b.len - 4
-	b[0] = u8(ulen)
-	b[1] = u8(ulen >> 8)
-	b[2] = u8(ulen >> 16)
-	b[3] = u8(ulen >> 24)
+	b << 'a.c\x00'.bytes()
+	b << max_u64_uleb128
+	program_start := b.len
+	b << set_address_4000
+	b << end_sequence_bytes
+	finish_v5_line_unit(mut b, program_start)
 	t := parse_line_table(b, 8, [], [])!
 	assert t.files.len == 1
 	assert t.files[0].name == 'a.c'
 	assert t.files[0].dir == ''
 }
 
+// One inline directory path, then file formats for path, directory index and MD5.
+const v5_md5_formats = [u8(1), 1, 0x08, 1, `d`, `0`, 0, 3, 1, 0x08, 2, 0x0f, 5, 0x1e]
+
+const first_file_md5 = []u8{len: 16, init: u8(index)}
+
+const second_file_md5 = []u8{len: 16, init: u8(0xf0 + index)}
+
 // v5_md5_fixture is a v5 line table whose file entries carry a
 // DW_LNCT_MD5 column in DW_FORM_data16, as clang always emits.
 fn v5_md5_fixture() []u8 {
-	mut b := []u8{}
-	b << [u8(0), 0, 0, 0]
-	b << [u8(5), 0]
-	b << [u8(8), 0]
-	header_len_pos := b.len
-	b << [u8(0), 0, 0, 0]
-	header_start := b.len
-	b << [u8(1), 1, 1, 0xfb, 14, 13]
-	for _ in 0 .. 12 {
-		b << u8(0)
-	}
-	// directory formats: path/string
-	b << u8(1)
-	b << [u8(1), 0x08]
-	// one directory: "d0"
-	b << u8(1)
-	b << 'd0'.bytes()
-	b << u8(0)
-	// file formats: path/string, directory_index/udata, MD5/data16
-	b << u8(3)
-	b << [u8(1), 0x08, 2, 0x0f, 5, 0x1e]
+	mut b := v5_line_header(107)
+	b << v5_md5_formats
 	// two files, each with a 16-byte checksum
 	b << u8(2)
-	b << 'a.c'.bytes()
-	b << [u8(0), 0]
-	for i in 0 .. 16 {
-		b << u8(i)
-	}
-	b << 'b.h'.bytes()
-	b << [u8(0), 0]
-	for i in 0 .. 16 {
-		b << u8(0xf0 + i)
-	}
-	header_len := b.len - header_start
-	b[header_len_pos] = u8(header_len)
-	b[header_len_pos + 1] = u8(header_len >> 8)
-	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
-	b << [u8(4), 0]
-	b << u8(1)
-	b << [u8(4), 1]
-	b << u8(1)
-	b << [u8(0), 1, 1]
-	unit_len := b.len - 4
-	b[0] = u8(unit_len)
-	b[1] = u8(unit_len >> 8)
+	b << 'a.c\x00\x00'.bytes()
+	b << first_file_md5
+	b << 'b.h\x00\x00'.bytes()
+	b << second_file_md5
+	program_start := b.len
+	b << set_address_4000
+	b << v5_two_file_rows
+	b << end_sequence_bytes
+	finish_v5_line_unit(mut b, program_start)
 	return b
 }
 

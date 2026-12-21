@@ -128,4 +128,9 @@ fn main() {
 	// including source identifiers that spell the generated static separator.
 	result := cmdexec.run(@VEXE, ['-nocache', '-b', 'c', '-gc', 'none', 'run', source])
 	assert result.exit_code == 0, result.output
+	// Serial collection registers each signature before the next declaration
+	// reads its own: a source name must not take the static method's alias.
+	serial := cmdexec.run(@VEXE, ['-nocache', '-no-parallel', '-b', 'c', '-gc', 'none', 'run',
+		source])
+	assert serial.exit_code == 0, serial.output
 }

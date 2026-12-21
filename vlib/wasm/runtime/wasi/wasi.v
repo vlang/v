@@ -1,6 +1,7 @@
 // Minimal WASI Preview 1 host services for command-line WebAssembly programs.
 module wasi
 
+import crypto.rand
 import os
 import wasm.runtime
 
@@ -81,6 +82,18 @@ fn proc_exit(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
 	return Exit{ status: int(u32(args[0].bits)) }
 }
 
+fn random_get(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
+	buf := u32(args[0].bits)
+	len := u32(args[1].bits)
+	if len == 0 {
+		return [runtime.Value.i32(0)]
+	}
+	mut bytes := []u8{len: int(len)}
+	rand.read(mut bytes) or { return [runtime.Value.i32(29)] }
+	vm.write_memory(buf, bytes)!
+	return [runtime.Value.i32(0)]
+}
+
 fn empty_sizes(mut vm runtime.Instance, args []runtime.Value) ![]runtime.Value {
 	put_u32(mut vm, u32(args[0].bits), 0)!
 	put_u32(mut vm, u32(args[1].bits), 0)!
@@ -110,6 +123,7 @@ pub fn imports(args []string) []runtime.HostFunction {
 		host('fd_write', [.i32, .i32, .i32, .i32], [.i32], fd_write),
 		host('fd_read', [.i32, .i32, .i32, .i32], [.i32], fd_read),
 		host('proc_exit', [.i32], [], proc_exit),
+		host('random_get', [.i32, .i32], [.i32], random_get),
 		host('environ_sizes_get', [.i32, .i32], [.i32], empty_sizes),
 		host('environ_get', [.i32, .i32], [.i32], empty_get),
 		host('args_sizes_get', [.i32, .i32], [.i32], fn [guest_args] (mut vm runtime.Instance, values []runtime.Value) ![]runtime.Value {

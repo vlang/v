@@ -1,11 +1,15 @@
 module math
 
+@[noalloc; nosuspend]
 fn C.cos(x f64) f64
 
+@[noalloc; nosuspend]
 fn C.sin(x f64) f64
 
+@[noalloc; nosuspend]
 fn C.cosf(x f32) f32
 
+@[noalloc; nosuspend]
 fn C.sinf(x f32) f32
 
 // cos calculates cosine in radians (float64)
