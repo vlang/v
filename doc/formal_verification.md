@@ -630,8 +630,10 @@ of a struct, whose `str` method can run any code; each loop iteration starts ove
 overloads, `in` on opaque arrays or maps of struct elements, reads of missing struct values and
 `str` methods run like abstract calls, and so does a comparison of opaque values that are not
 both pointers. `p + i` and `p - i` of an opaque pointer are opaque pointers again; a write
-through them reaches only memory that already escaped. A literal or `[]T{len: n}` is skipped
-when a default it creates, also inside nested, embedded or generic field types, can run code.
+through them reaches only memory that already escaped. A struct literal whose omitted fields
+have defaults that run code, also inside nested, embedded or generic field types, runs that code
+like an abstract call before and after its explicit initializers; `[]T{len: n}` with such
+defaults is skipped.
 Union fields and promoted fields of embedded structs stay unread; an enum field is a fresh
 value of its backing type, which can lie outside the members, and an opaque field of an opaque
 value is opaque. Methods of opaque values and struct fields, such as `b.timer.stop()` or
@@ -752,15 +754,15 @@ since C compares in the constant's own type. A constant of an imported module, a
 `@METHOD`, `@MOD`, `@STRUCT`, `@FILE`, `@LINE`, `@COLUMN`, `@FILE_LINE`, `@LOCATION` and `@DIR`
 are strings of unknown bytes.
 A read of a `__global` with a declared type is a fresh value each time, since any thread or
-call can change it. A C global or macro such as `C.stdout` is an opaque value, and a cast
-such as `int(C.EOF)` is
-a fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a fresh `u32`, and
-an opaque parameter of a checked callee accepts any value, such as `none`, after checking it.
+call can change it. A method with a `mut` receiver on an unmodeled global, as
+`default_rng.u32()`, is an abstract call that can write any memory the caller exposed. A C
+global or macro such as `C.stdout` is an opaque value, and a cast such as `int(C.EOF)` is a
+fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a fresh `u32`, and an
+opaque parameter of a checked callee accepts any value, such as `none`, after checking it.
 `a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a mutable local array
-fresh elements of the same length, and `a.sorted()` and `a.reverse()` return such an array;
-a comparison that can call code runs like an abstract call, and a `sort_with_compare`
-comparator must be a named function. An enum shorthand argument such
-as `.not_found` takes the enum of the
+fresh elements of the same length, and `a.sorted()` and `a.reverse()` return such an array; a
+comparison that can call code runs like an abstract call, and a `sort_with_compare` comparator
+must be a named function. An enum shorthand argument such as `.not_found` takes the enum of the
 parameter, and `x in [a, b]` compares `x` with each element.
 
 A method call on an opaque value or field, such as `c.mu.lock()` or `sb.write_string(s)`,

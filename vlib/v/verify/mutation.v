@@ -248,9 +248,19 @@ fn is_append(node &flat.Node) bool {
 fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	owner := g.a.child_node(node, 0)
 	if _ := g.opaque_operand(g.a.child(node, 0), state) {
-		// Appending to an unmodeled array, such as a field `s.items`, only
-		// writes unmodeled memory. The appended value is no longer modeled.
+		// Appending to an unmodeled array, such as a field `s.items`, writes
+		// unmodeled memory, which can be an escaped local or the caller's
+		// array behind a pointer. The appended value is no longer modeled.
 		g.forget_value(g.a.child(node, 1), mut state)!
+		// A field of a modeled local struct, as `c.subs << x`, is memory of its
+		// own; any other unmodeled array can be reached through pointers.
+		owner_node := g.a.node(g.a.child(node, 0))
+		in_record := owner_node.kind == .selector && owner_node.children_count == 1
+			&& g.record_path(g.a.child(owner_node, 0), state) != none
+		if !in_record {
+			g.check_local_effect(node)!
+			g.unseen_effect(node, true, mut state)!
+		}
 		return
 	}
 	array := g.mutable_array(owner, state)!
