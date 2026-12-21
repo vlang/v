@@ -580,6 +580,18 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		.block, .match_branch {
 			return node.children_count > 0 && tc.ownership_value_has_independent_storage(tc.a.child(&node, node.children_count - 1), expected, visiting, depth + 1)
 		}
+		.or_expr {
+			// `f() or { fallback }`, `f()!` and `f()?` give the value of the call, or of the
+			// fallback when it does not return or panic.
+			if node.children_count == 0
+				|| !tc.ownership_value_has_independent_storage(tc.a.child(&node, 0), expected, visiting, depth + 1) {
+				return false
+			}
+			if node.value in ['!', '?'] || node.children_count < 2 { return true }
+			fallback := tc.a.child(&node, 1)
+			return tc.stmt_definitely_returns(fallback)
+				|| tc.ownership_value_has_independent_storage(fallback, expected, visiting, depth + 1)
+		}
 		.if_expr, .match_stmt {
 			if node.children_count < if node.kind == .if_expr { 3 } else { 2 } { return false }
 			for i in 1 .. node.children_count {
