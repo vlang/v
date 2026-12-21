@@ -4123,7 +4123,7 @@ fn (mut t Transformer) snapshot_expr_for_reuse(id NodeId) NodeId {
 	// earlier call operands; those declarations must remain in the surrounding
 	// scope where the eventual call can refer to them.
 	outer_pending := t.take_pending()
-	expr := if _ := t.generated_variant_access_type(id) {
+	mut expr := if _ := t.generated_variant_access_type(id) {
 		id
 	} else if borrowed_pointer_value {
 		// Mutable pointer-valued iteration stores a pointer to the entry slot.
@@ -4138,9 +4138,23 @@ fn (mut t Transformer) snapshot_expr_for_reuse(id NodeId) NodeId {
 	t.pending_stmts = outer_pending
 	t.pending_stmts << expr_pending
 	if t.is_pure_constant_expr(expr) || t.is_ordering_snapshot_temp(expr) { return expr }
+	// A pointer to a sum type that is smart-cast to a variant (`e := &es[i]; match e {
+	// Aa { f(e, g()!) } }`) is transformed to the variant field (`e->Aa`), which is a
+	// value. The snapshot holds its address, so that it is still a pointer, to the variant.
+	mut variant_pointer_type := u32(0)
+	if preserve_pointer_value && !borrowed_pointer_value && t.node_value(expr).kind == .selector {
+		variant_type := t.node_type(expr)
+		if variant_type != 0 && !is_pointer_type(variant_type) {
+			variant_pointer_type = pointer_to(variant_type)
+			expr = t.make_prefix(.amp, expr)
+			t.annotate(expr, variant_pointer_type)
+		}
+	}
 	tmp_name := t.new_temp('order_snapshot')
 	mut tmp_typ := (if borrowed_pointer_value {
 		raw_base(pointer_type)
+	} else if variant_pointer_type != 0 {
+		variant_pointer_type
 	} else if preserve_pointer_value {
 		pointer_type
 	} else {
