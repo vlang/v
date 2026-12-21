@@ -10108,7 +10108,8 @@ fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key
 	loop_body << value_decl
 	sep_cond := t.make_infix(.gt, t.make_ident(idx_name), t.make_int_literal(0))
 	sep_stmt := t.append_string(result_name, t.make_string_literal(', '))
-	loop_body << t.make_if(sep_cond, t.make_block([sep_stmt]), t.make_empty())
+	loop_body << t.make_if_with_skip_ownership_drops(sep_cond, t.make_block([sep_stmt]),
+		t.make_empty())
 	key_str := t.map_str_loop_piece(key_name, key_type_id, key_kind, 0)
 	t.drain_pending(mut loop_body)
 	loop_body << t.append_string(result_name, key_str)
