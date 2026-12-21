@@ -147,6 +147,7 @@ fn test_checked_unsafe_disables_the_scalar_store_fast_path() {
 	assert !checked.contains('__internal_symbol_scalar_store(i64,'), 'checked store kept the raw fast path'
 	assert unchecked.contains('__internal_symbol_scalar_store(i64,'), 'unchecked store lost its fast path'
 }
+
 const field_access_prelude = '
 struct FieldFoo {
 mut:
