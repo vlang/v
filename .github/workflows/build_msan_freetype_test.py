@@ -21,7 +21,7 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
             "freetype": "https://download.savannah.gnu.org/releases/freetype/",
         }
         payload = b"MemorySanitizer source archive fixture"
-        prefix_size = 1 if resume_behavior == "idle" else 12
+        prefix_size = 1 if resume_behavior in ("idle", "trickle") else 12
         requests = []
         mirrors = []
         release = threading.Event()
@@ -54,6 +54,14 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
                     if resume_behavior == "idle":
                         self.wfile.flush()
                         release.wait(12)
+                    elif resume_behavior == "trickle":
+                        try:
+                            for byte in payload[prefix_size:]:
+                                if release.wait(0.2):
+                                    break
+                                self.wfile.write(bytes([byte]))
+                        except (BrokenPipeError, ConnectionResetError):
+                            pass
                     self.close_connection = True
                     return
                 if offset and resume_behavior == "reject-range":
@@ -95,11 +103,11 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
                 recipe.write_text(source)
                 helper = Path(__file__).with_name("fetch_msan_source.sh")
                 helper_source = helper.read_text()
-                if resume_behavior == "idle":
+                if resume_behavior in ("idle", "trickle"):
                     # Exercise curl's low-speed timeout without waiting for the production limit.
-                    timeout_option = "--speed-limit 1 --speed-time 15"
+                    timeout_option = "--speed-time 15"
                     self.assertIn(timeout_option, helper_source)
-                    helper_source = helper_source.replace(timeout_option, "--speed-limit 1 --speed-time 1")
+                    helper_source = helper_source.replace(timeout_option, "--speed-time 1")
                 (root / helper.name).write_text(helper_source)
                 cache = root / "archives"
                 archive = cache / library
@@ -153,6 +161,15 @@ class MemorySanitizerSourceDownloadTests(unittest.TestCase):
             resume_behavior="resume", expected_mirrors=["primary", "alternate"])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(requests, [None, "bytes=12-"])
+        self.assertEqual(archived, b"MemorySanitizer source archive fixture")
+
+    def test_freetype_switches_away_from_a_trickling_mirror(self):
+        result, requests, archived = self.download(
+            resume_behavior="trickle", expected_mirrors=["primary", "alternate"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Operation too slow", result.stderr)
+        self.assertIsNone(requests[0])
+        self.assertRegex(requests[1], r"^bytes=[1-9][0-9]*-$")
         self.assertEqual(archived, b"MemorySanitizer source archive fixture")
 
     def test_freetype_retries_the_alternate_without_a_rejected_range(self):

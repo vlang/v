@@ -63,6 +63,7 @@ fn native_linux_constant(name string) ?i64 {
 		'RAND_MAX' { return i64(2147483647) }
 		'FIONREAD' { return i64(21531) }
 		'SIGSTOP' { return i64(19) }
+		'BRKINT' { return i64(2) }
 		'SIG_ERR' { return i64(-1) }
 		'WNOHANG' { return i64(1) }
 		'TIOCGWINSZ' { return i64(0x5413) }
@@ -89,7 +90,7 @@ fn native_darwin_constant(name string) ?i64 {
 		}
 		'O_RDWR', 'W_OK', 'PROT_WRITE', 'MAP_PRIVATE', 'SEEK_END', 'RTLD_NOW',
 		'ENOENT', 'PTHREAD_CREATE_DETACHED', 'PTHREAD_PROCESS_PRIVATE', 'STDERR_FILENO', 'F_SETFD',
-		'_IONBF', 'memory_order_acquire' {
+		'_IONBF', 'memory_order_acquire', 'BRKINT' {
 			i64(2)
 		}
 		'O_ACCMODE', 'ESRCH', 'memory_order_release' { i64(3) }
@@ -105,7 +106,7 @@ fn native_darwin_constant(name string) ?i64 {
 		'ENOMEM' { i64(12) }
 		'EACCES' { i64(13) }
 		'O_SHLOCK' { i64(16) }
-		'EEXIST' { i64(17) }
+		'EEXIST', 'SIGSTOP' { i64(17) }
 		'ENOTDIR' { i64(20) }
 		'EINVAL' { i64(22) }
 		'_SC_PAGESIZE', '_SC_PAGE_SIZE' { i64(29) }

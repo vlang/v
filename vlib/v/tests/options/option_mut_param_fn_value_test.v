@@ -115,7 +115,7 @@ fn test_fn_type_aliases_and_values() {
 	by_name := {
 		'named': PointFn(named)
 	}
-	by_name['named'](mut pt)
+	unsafe { by_name['named'](mut pt) }
 	assert point_of(pt).x == 25
 	s := Service{
 		step: 1000

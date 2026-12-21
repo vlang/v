@@ -21,30 +21,30 @@ mut:
 
 // is_empty checks if the linked list is empty
 @[inline]
-pub fn (list LinkedList[T]) is_empty() bool {
+pub fn (list &LinkedList[T]) is_empty() bool {
 	return list.len == 0
 }
 
 // len returns the length of the linked list
 @[inline]
-pub fn (list LinkedList[T]) len() int {
+pub fn (list &LinkedList[T]) len() int {
 	return list.len
 }
 
 // first returns the first element of the linked list
 @[inline]
-pub fn (list LinkedList[T]) first() !T {
+pub fn (list &LinkedList[T]) first() !T {
 	return if !list.is_empty() { list.head.data } else { error('Linked list is empty') }
 }
 
 // last returns the last element of the linked list
 @[inline]
-pub fn (list LinkedList[T]) last() !T {
+pub fn (list &LinkedList[T]) last() !T {
 	return if !list.is_empty() { list.tail.data } else { error('Linked list is empty') }
 }
 
 // index returns the element at the given index of the linked list
-pub fn (list LinkedList[T]) index(idx int) !T {
+pub fn (list &LinkedList[T]) index(idx int) !T {
 	if list.is_empty() {
 		return error('Linked list is empty')
 	}
@@ -86,7 +86,7 @@ pub fn (mut list LinkedList[T]) pop() !T {
 		return error('Linked list is empty')
 	}
 	mut node := list.head
-	mut to_return := unsafe { node.data }
+	mut to_return := node.data
 	if isnil(node.next) {
 		// first node case
 		// set to null
@@ -96,7 +96,7 @@ pub fn (mut list LinkedList[T]) pop() !T {
 		for !isnil(node.next.next) {
 			node = node.next
 		}
-		to_return = unsafe { node.next.data }
+		to_return = node.next.data
 		// set to null
 		node.next = unsafe { nil }
 		list.tail = node
@@ -162,12 +162,12 @@ pub fn (mut list LinkedList[T]) prepend(item T) {
 }
 
 // str returns a string representation of the linked list
-pub fn (list LinkedList[T]) str() string {
+pub fn (list &LinkedList[T]) str() string {
 	return list.array().str()
 }
 
 // array returns a array representation of the linked list
-pub fn (list LinkedList[T]) array() []T {
+pub fn (list &LinkedList[T]) array() []T {
 	mut result_array := []T{cap: list.len}
 	mut node := list.head
 	for !isnil(node) {
@@ -219,7 +219,7 @@ pub fn (mut iter ListIter[T]) next() ?T {
 	if isnil(iter.node) {
 		return none
 	}
-	res := unsafe { iter.node.data }
+	res := iter.node.data
 	iter.node = iter.node.next
 	return res
 }

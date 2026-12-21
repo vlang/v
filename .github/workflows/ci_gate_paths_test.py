@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Focused regression checks for CI push path selectors and gated callers."""
+from concurrent.futures import CancelledError
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import textwrap
 from threading import Barrier, Event
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 import ci_gate_paths as gate
 
 
@@ -22,6 +25,27 @@ class GatePathsTests(unittest.TestCase):
         gate.validate(list(self.entries.values()))
         self.assertEqual(len(self.entries), 54)
         self.assertEqual(sum(bool(e.get("inline")) for e in self.entries.values()), 8)
+
+    def test_standalone_push_workflows_must_list_literal_non_master_branches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow = Path(directory) / "standalone.yml"
+            entries = list(self.entries.values())
+            with patch.object(Path, "glob", return_value=[workflow]):
+                workflow.write_text("on:\n  push:\n    branches: [dev, ci-investigation]\n")
+                gate.validate(entries)
+                for filter_ in ("", "    branches: [master]\n", "    branches: [dev, master]\n",
+                                "    branches: ['mas*']\n", "    branches-ignore: [dev]\n"):
+                    with self.subTest(branch_filter=filter_):
+                        workflow.write_text("on:\n  push:\n" + filter_)
+                        with self.assertRaisesRegex(ValueError, "ungated master-push workflow"):
+                            gate.validate(entries)
+
+    def test_posix_capture_runs_on_dev_and_cancels_superseded_runs(self):
+        workflow = (gate.ROOT / "posix_capture_abi_ci.yml").read_text(encoding="utf-8")
+        self.assertIn("  push:\n    branches: [dev]\n", workflow)
+        self.assertIn("  workflow_dispatch:\n", workflow)
+        self.assertIn("group: posix-capture-abi-${{ github.ref == 'refs/heads/master' "
+                      "&& github.sha || github.ref }}\n  cancel-in-progress: true\n", workflow)
 
     def test_vc_generation_runs_on_every_master_push(self):
         for paths in ([], ["README.md"], [".github/workflows/linux_ci.yml"]):
@@ -183,6 +207,7 @@ test "$name" != "$FAILED_COMMAND"
     def test_memory_sanitizer_helpers_select_sanitizers(self):
         for path in (
             ".github/actions/cache-msan-apt/action.yml",
+            ".github/actions/save-msan-library-cache/action.yml",
             ".github/workflows/ci_gate_filters/part3.json",
             ".github/workflows/ci_gate_paths.py",
             ".github/workflows/ci_master_portability.yml",
@@ -195,7 +220,7 @@ test "$name" != "$FAILED_COMMAND"
             with self.subTest(helper=path):
                 self.assertTrue(gate.should_run([path], self.entries["sanitized_ci.yml"]))
 
-    def test_master_lanes_have_independent_bounded_queues(self):
+    def test_master_lanes_keep_the_active_and_latest_pending_runs(self):
         linux = gate.CALLER.read_text(encoding="utf-8")
         wrapper = gate.LANE_WORKFLOWS["portability"]
         portability = wrapper.read_text(encoding="utf-8")
@@ -203,7 +228,7 @@ test "$name" != "$FAILED_COMMAND"
             self.assertIn("  push:\n    branches: [master]\n", source)
         linux_queue = linux.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("|| 'ci-master-linux' }}", linux_queue)
-        self.assertIn("  cancel-in-progress: false\n  queue: max", linux_queue)
+        self.assertIn("  cancel-in-progress: false\n  queue: single", linux_queue)
         self.assertNotIn("\nconcurrency:\n", portability)
         jobs = self.caller_jobs(wrapper)
         self.assertEqual(set(jobs), {"portability", "memory-sanitizer"})
@@ -212,7 +237,7 @@ test "$name" != "$FAILED_COMMAND"
             with self.subTest(job=name):
                 self.assertIsNone(self.dependencies(jobs[name]))
                 self.assertIn(f"      group: {group}\n"
-                              "      cancel-in-progress: false\n      queue: max\n", jobs[name])
+                              "      cancel-in-progress: false\n      queue: single\n", jobs[name])
         self.assertIn("uses: ./.github/workflows/ci_master.yml", jobs["portability"])
         self.assertIn("portability: true", jobs["portability"])
         self.assertIn("uses: ./.github/workflows/sanitized_ci.yml", jobs["memory-sanitizer"])
@@ -245,12 +270,13 @@ test "$name" != "$FAILED_COMMAND"
         self.assertIn("name: *msan_compiler_artifact\n", tests)
         self.assertIn("test \"$(git rev-parse 'HEAD^{commit}')\" = \"$GITHUB_SHA\"", tests)
         self.assertIn(
-            "name: sanitize-memory-clang-${{ startsWith(matrix.shard, 'examples-') && matrix.shard "
-            "|| format('compiler (shard {0})', matrix.shard) }}\n",
+            "name: sanitize-memory-clang-${{ matrix.shard == 'examples' && matrix.shard "
+            "|| format('compiler (shard {0}/2)', matrix.shard) }}\n",
             tests,
         )
         shards = re.search(r"^        shard: \[([^\]]+)\]$", tests, re.M)[1].split(", ")
-        suffixes = [shard if shard.startswith("examples-") else f"compiler (shard {shard})" for shard in shards]
+        self.assertEqual(shards, ["0", "1", "examples"])
+        suffixes = ["examples", *(f"compiler (shard {shard}/2)" for shard in shards[:-1])]
         self.assertEqual(gate.MSAN_TEST_JOBS,
                          {f"memory-sanitizer / sanitize-memory-clang-{suffix}" for suffix in suffixes})
         self.assertNotIn("record-msan-tested", jobs)
@@ -373,7 +399,7 @@ exit "$SELECTOR_STATUS"
         self.assertIn("    runs-on: ${{ inputs.portability && 'ubuntu-22.04' || 'ubuntu-slim' }}\n", job)
         self.assertIn("name: vprod-linux-x64-${{ github.sha }}\n", job)
         self.assertIn("use-prebuilt: 'false'\n", job)
-        self.assertIn("make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'\n", job)
+        self.assertIn("make-args: '-j4 CC=clang BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'\n", job)
         self.assertIn("V_CI_VPROD_PARALLEL_CC: '1'\n", job)
         self.assertIn("VJOBS: '3'\n", job)
         self.assertIn("./v -o vprod-selfcheck cmd/v\n", job)
@@ -603,7 +629,7 @@ exit "$SELECTOR_STATUS"
                 {"jobs": self.successful_msan_jobs(f"{4:040x}")},
         }
         ancestor = lambda commit, _after: commit != f"{9:040x}"
-        with patch.object(api, "get", side_effect=responses.__getitem__):
+        with patch.object(api, "get", side_effect=lambda path, **_: responses[path]):
             self.assertEqual(gate.msan_tested_base(api, "after", 10, ancestor), f"{4:040x}")
             responses["actions/runs/4"]["head_sha"] = f"{3:040x}"
             self.assertIsNone(gate.msan_tested_base(api, "after", 10, ancestor))
@@ -628,7 +654,7 @@ exit "$SELECTOR_STATUS"
             with self.subTest(prefetched=artifacts is not None):
                 requests = Barrier(2, timeout=5)
 
-                def get(path):
+                def get(path, *, cancel=None, missing_ok=False):
                     if path.startswith("actions/runs/"):
                         requests.wait()
                     return responses[path]
@@ -650,8 +676,9 @@ exit "$SELECTOR_STATUS"
         repository = {"full_name": "vlang/v"}
         requests = Barrier(3, timeout=5)
         older_returned = Event()
+        obsolete_cancelled = Event()
 
-        def get(path):
+        def get(path, *, cancel=None, missing_ok=False):
             _, _, number, *suffix = path.split("/")
             number = int(number)
             sha = f"{number:040x}"
@@ -659,6 +686,9 @@ exit "$SELECTOR_STATUS"
                 return {"jobs": self.successful_msan_jobs(sha) if number in (9, 8) else []}
             if number in (9, 8, 7):
                 requests.wait()
+            if number == 7 and cancel.wait(2):
+                obsolete_cancelled.set()
+                raise CancelledError()
             if number == 9:
                 self.assertTrue(older_returned.wait(5))
             if number == 8:
@@ -672,6 +702,139 @@ exit "$SELECTOR_STATUS"
             self.assertEqual(gate.msan_tested_base(api, "after", 11, lambda c, a: True, artifacts),
                              f"{9:040x}")
         self.assertEqual(request.call_count, 8)
+        self.assertTrue(obsolete_cancelled.is_set())
+
+    def test_memory_sanitizer_does_not_retry_cancelled_requests(self):
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        cancel = Event()
+
+        def obsolete_request(*_args, **_kwargs):
+            cancel.set()
+            raise TimeoutError("fixture timeout")
+
+        with patch.object(gate, "urlopen", side_effect=obsolete_request) as request:
+            with self.assertRaises(CancelledError):
+                api.get("actions/runs/7", cancel=cancel)
+            request.assert_called_once()
+        with patch.object(gate, "urlopen", side_effect=TimeoutError("fixture timeout")) as request:
+            with self.assertRaises(RuntimeError):
+                api.get("actions/runs/7", cancel=Event())
+            self.assertEqual(request.call_count, 3)
+
+    def test_memory_sanitizer_stops_checking_jobs_for_rejected_runs(self):
+        artifacts = [
+            {"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+             "workflow_run": {"id": number, "head_branch": "master", "head_sha": f"{number:040x}"}}
+            for number in (10, 9)
+        ]
+        rejected_jobs_started = Event()
+        rejected_jobs_cancelled = Event()
+        repository = {"full_name": "vlang/v"}
+
+        def get(path, *, cancel=None, missing_ok=False):
+            _, _, number, *suffix = path.split("/")
+            number = int(number)
+            sha = f"{number:040x}"
+            if suffix:
+                if number == 10:
+                    rejected_jobs_started.set()
+                    if cancel.wait(2):
+                        rejected_jobs_cancelled.set()
+                        raise CancelledError()
+                    return {"jobs": []}
+                self.assertTrue(rejected_jobs_cancelled.wait(2))
+                return {"jobs": self.successful_msan_jobs(sha)}
+            if number == 10:
+                self.assertTrue(rejected_jobs_started.wait(2))
+            return {"path": str(gate.LANE_WORKFLOWS["portability"]),
+                    "event": "workflow_dispatch" if number == 10 else "push",
+                    "head_branch": "master", "head_sha": sha,
+                    "repository": repository, "head_repository": repository}
+
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        with patch.object(api, "get", side_effect=get):
+            self.assertEqual(gate.msan_tested_base(api, "after", 11, lambda *_: True, artifacts),
+                             f"{9:040x}")
+
+    def test_memory_sanitizer_stops_reading_metadata_for_failed_jobs(self):
+        artifacts = [
+            {"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+             "workflow_run": {"id": number, "head_branch": "master", "head_sha": f"{number:040x}"}}
+            for number in (10, 9)
+        ]
+        slow_metadata_started = Event()
+        slow_metadata_cancelled = Event()
+        repository = {"full_name": "vlang/v"}
+
+        def get(path, *, cancel=None, missing_ok=False):
+            _, _, number, *suffix = path.split("/")
+            number = int(number)
+            sha = f"{number:040x}"
+            if suffix:
+                jobs = self.successful_msan_jobs(sha)
+                if number == 10:
+                    self.assertTrue(slow_metadata_started.wait(2))
+                    jobs[0]["conclusion"] = "failure"
+                return {"jobs": jobs}
+            if number == 10:
+                slow_metadata_started.set()
+                self.assertTrue(cancel.wait(2))
+                slow_metadata_cancelled.set()
+                raise CancelledError()
+            self.assertTrue(slow_metadata_cancelled.wait(2))
+            return {"path": str(gate.LANE_WORKFLOWS["portability"]), "event": "push",
+                    "head_branch": "master", "head_sha": sha,
+                    "repository": repository, "head_repository": repository}
+
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        with patch.object(api, "get", side_effect=get):
+            self.assertEqual(gate.msan_tested_base(api, "after", 11, lambda *_: True, artifacts),
+                             f"{9:040x}")
+        self.assertTrue(slow_metadata_cancelled.is_set())
+
+    def test_memory_sanitizer_looks_past_missing_runs_or_jobs(self):
+        repository = {"full_name": "vlang/v"}
+        artifacts = [
+            {"name": gate.MSAN_COMPILER_ARTIFACT, "expired": False,
+             "workflow_run": {"id": number, "head_branch": "master", "head_sha": f"{number:040x}"}}
+            for number in (10, 9)
+        ]
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        for endpoint in ("actions/runs/10", "actions/runs/10/jobs?filter=latest&per_page=100&page=1"):
+            for has_baseline in (False, True):
+                requests = []
+                error_body = BytesIO(b"{}")
+
+                def response(request, *, timeout):
+                    path = request.full_url.split("/repos/vlang/v/", 1)[1]
+                    requests.append(path)
+                    if path == endpoint:
+                        raise HTTPError(request.full_url, 404, "Not Found", None, error_body)
+                    _, _, number, *suffix = path.split("/")
+                    sha = f"{int(number):040x}"
+                    if suffix:
+                        payload = {"jobs": self.successful_msan_jobs(sha)}
+                    else:
+                        payload = {"path": str(gate.LANE_WORKFLOWS["portability"]), "event": "push",
+                                   "head_branch": "master", "head_sha": sha,
+                                   "repository": repository, "head_repository": repository}
+                    return StringIO(json.dumps(payload))
+
+                with self.subTest(endpoint=endpoint, has_baseline=has_baseline), \
+                        patch.object(gate, "urlopen", side_effect=response):
+                    candidates = artifacts if has_baseline else artifacts[:1]
+                    base = gate.msan_tested_base(api, "after", 11, lambda *_: True, candidates)
+                    self.assertEqual(base, f"{9:040x}" if has_baseline else None)
+                    self.assertEqual(requests.count(endpoint), 1)
+                    self.assertTrue(error_body.closed)
+
+    def test_missing_ok_keeps_retrying_server_errors(self):
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        error = HTTPError("https://api.github.com", 503, "Service Unavailable", None, None)
+        with patch.object(gate, "urlopen", side_effect=error) as request:
+            with self.assertRaises(RuntimeError):
+                api.get("actions/runs/10", missing_ok=True)
+            self.assertEqual(request.call_count, 3)
 
     def test_memory_sanitizer_retries_an_unavailable_artifact_prefetch(self):
         listing = f"actions/artifacts?name={gate.MSAN_COMPILER_ARTIFACT}&per_page={gate.MAX_RUNS}"
@@ -703,7 +866,38 @@ exit "$SELECTOR_STATUS"
         first_page = [{"name": "portability / unrelated matrix job"}] * 99 + jobs[:1]
         with patch.object(api, "get", side_effect=[{"jobs": first_page}, {"jobs": jobs[1:]}]) as get:
             self.assertTrue(gate.msan_shards_passed(api, 100, sha))
-            get.assert_called_with("actions/runs/100/jobs?filter=latest&per_page=100&page=2")
+            get.assert_called_with("actions/runs/100/jobs?filter=latest&per_page=100&page=2",
+                                   cancel=None, missing_ok=True)
+
+    def test_memory_sanitizer_accepts_complete_historical_job_matrices(self):
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        sha = "a" * 40
+        examples = self.successful_msan_jobs(sha)[-1]
+        self.assertEqual(examples["name"], gate.MSAN_EXAMPLES_JOB)
+        old_compilers = [dict(examples, name=name) for name in sorted(gate.MSAN_LEGACY_COMPILER_JOBS)]
+        paired_compilers = [dict(examples, name=name) for name in sorted(gate.MSAN_PAIRED_COMPILER_JOBS)]
+        old_examples = [dict(examples, name=name) for name in sorted(gate.MSAN_LEGACY_EXAMPLE_JOBS)]
+        cases = (
+            (old_compilers + [examples], True),
+            (paired_compilers + [examples], True),
+            (paired_compilers[:-1] + [examples], False),
+            (paired_compilers[:-1] + self.successful_msan_jobs(sha)[:1] + [examples], False),
+            (old_compilers + old_examples, True),
+            (old_compilers[:-1] + [examples], False),
+            (old_compilers + old_examples[:1], False),
+            (old_compilers + [old_examples[0], dict(old_examples[1], conclusion="failure")], False),
+        )
+        for jobs, passed in cases:
+            with self.subTest(jobs=jobs), patch.object(api, "get", return_value={"jobs": jobs}):
+                self.assertEqual(gate.msan_shards_passed(api, 100, sha), passed)
+
+    def test_memory_sanitizer_requires_both_compiler_shards(self):
+        api = gate.GitHubAPI("fixture-token", "vlang/v")
+        sha = "a" * 40
+        jobs = self.successful_msan_jobs(sha)
+        self.assertIn(jobs[0]["name"], gate.MSAN_COMPILER_JOBS)
+        with patch.object(api, "get", return_value={"jobs": jobs[1:]}):
+            self.assertFalse(gate.msan_shards_passed(api, 100, sha))
 
     def test_memory_sanitizer_expands_history_for_a_passing_candidate(self):
         sha = "a" * 40
@@ -726,7 +920,7 @@ exit "$SELECTOR_STATUS"
                     "actions/runs/20/jobs?filter=latest&per_page=100&page=1": {"jobs": jobs},
                 }
                 api = gate.GitHubAPI("fixture-token", "vlang/v")
-                with patch.object(api, "get", side_effect=responses.__getitem__):
+                with patch.object(api, "get", side_effect=lambda path, **_: responses[path]):
                     base = gate.msan_tested_base(api, "after", 21, ancestor, artifacts,
                                                  expand_history=expand)
                 self.assertEqual(base, sha if passing and (recent or fetched) else None)

@@ -100,6 +100,49 @@ pub fn (mut m MultiReader) read(mut buf []u8) !int {
 	return Eof{}
 }
 
+// StringReader reads the bytes of a string and reports Eof once they are
+// exhausted (Go's strings.Reader, read-only direction).
+pub struct StringReader {
+mut:
+	s   string
+	pos int
+}
+
+// new_string_reader returns a StringReader that reads from s.
+pub fn new_string_reader(s string) StringReader {
+	return StringReader{
+		s: s
+	}
+}
+
+// read implements Reader for StringReader. It copies up to buf.len unread
+// bytes into buf and returns Eof when no bytes remain.
+pub fn (mut r StringReader) read(mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if r.pos >= r.s.len {
+		return Eof{}
+	}
+	n := if buf.len < r.s.len - r.pos { buf.len } else { r.s.len - r.pos }
+	for i in 0 .. n {
+		buf[i] = r.s[r.pos + i]
+	}
+	r.pos += n
+	return n
+}
+
+// len returns the number of unread bytes.
+pub fn (r StringReader) len() int {
+	return r.s.len - r.pos
+}
+
+// reset makes r read from s, starting at its first byte.
+pub fn (mut r StringReader) reset(s string) {
+	r.s = s
+	r.pos = 0
+}
+
 // SectionReader reads a fixed window of an underlying reader and then
 // reports Eof, without the RandomReader tracking of Go's io.SectionReader
 // (read-only direction).
@@ -151,6 +194,35 @@ pub fn read_byte(mut r Reader) !u8 {
 
 // read_full fills buf completely from r, returning Eof when the stream ends
 // before buf is full. A successful zero-byte read returns a no-progress error.
+// read_at_least reads at least `min` bytes from `r` into `buf`, returning the
+// number of bytes read. It returns an error if fewer than `min` bytes were
+// available. Mirrors Go's io.ReadAtLeast.
+pub fn read_at_least(mut r Reader, mut buf []u8, min int) !int {
+	if min < 0 || min > buf.len {
+		return error('io: invalid min read size')
+	}
+	mut n := 0
+	for n < min {
+		remaining := buf.len - n
+		mut view := unsafe { buf[n..] }
+		read := r.read(mut view) or {
+			if n >= min {
+				return n
+			}
+			return err
+		}
+		validate_reader_count(read, remaining)!
+		if read == 0 {
+			if n >= min {
+				return n
+			}
+			return error('io: unexpected EOF')
+		}
+		n += read
+	}
+	return n
+}
+
 pub fn read_full(mut r Reader, mut buf []u8) ! {
 	mut n := 0
 	for n < buf.len {

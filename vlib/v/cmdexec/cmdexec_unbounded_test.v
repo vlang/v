@@ -2,6 +2,7 @@ module cmdexec
 
 import os
 import os.filelock
+import strings
 import time
 
 #include <stdlib.h>
@@ -59,7 +60,7 @@ fn testsuite_begin() {
 			exit(1)
 		}
 		if entry == 'merged'
-			&& result.output != 'e'.repeat(unbounded_pipe_bytes) + 'o'.repeat(unbounded_pipe_bytes) {
+			&& result.output != strings.repeat(`e`, unbounded_pipe_bytes) + strings.repeat(`o`, unbounded_pipe_bytes) {
 			eprintln('merged output changed the writer order')
 			exit(1)
 		}
@@ -102,9 +103,9 @@ fn testsuite_begin() {
 		mut lifetime := filelock.new_file(lock_path)
 		lifetime.acquire() or { panic(err) }
 		lifetime.release()
-		eprint('e'.repeat(unbounded_pipe_bytes))
+		eprint(strings.repeat(`e`, unbounded_pipe_bytes))
 		flush_stderr()
-		print('o'.repeat(unbounded_pipe_bytes))
+		print(strings.repeat(`o`, unbounded_pipe_bytes))
 		flush_stdout()
 		exit(0)
 	}

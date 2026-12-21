@@ -1,0 +1,130 @@
+import arena
+
+// A read after the owning arena epoch was reset is reported.
+@[unsafe]
+fn read_after_reset() {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	a.pop()
+	a.reset()
+	unsafe { println(p[0]) }
+}
+
+// A read after the owning arena epoch was freed is reported.
+@[unsafe]
+fn read_after_free() {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	a.pop()
+	a.free()
+	unsafe { println(p[0]) }
+}
+
+// A read after the owning prealloc scope ended is reported.
+@[unsafe]
+fn read_after_prealloc_scope_end() {
+	scope := prealloc_scope_begin()
+	p := malloc(16)
+	prealloc_scope_end(scope)
+	unsafe { println(p[0]) }
+}
+
+// A read after temp_end is reported, while a read before it is fine.
+@[unsafe]
+fn read_after_temp_end() {
+	mut a := arena.new()
+	a.push()
+	t := a.temp_begin()
+	p := malloc(16)
+	unsafe { println(p[0]) }
+	a.temp_end(t)
+	unsafe { println(p[0]) }
+	a.pop()
+	a.reset()
+}
+
+// Reads before a reset, and after a pop that keeps the memory, are fine.
+@[unsafe]
+fn read_before_reset_and_after_pop() {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	unsafe { println(p[0]) }
+	a.pop()
+	unsafe { println(p[0]) }
+	a.reset()
+}
+
+// A name re-declared in a new epoch is fresh.
+@[unsafe]
+fn redeclared_after_reset() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	if cond {
+		p := malloc(16)
+		unsafe { println(p[0]) }
+	}
+	a.pop()
+	a.reset()
+	cond = false
+	a.push()
+	if cond {
+		p := malloc(16)
+		unsafe { println(p[0]) }
+	}
+	a.pop()
+	a.reset()
+}
+
+// The common loop pattern push; work; reset stays clean.
+@[unsafe]
+fn loop_push_work_reset() {
+	mut a := arena.new()
+	for _ in 0 .. 2 {
+		a.push()
+		p := malloc(16)
+		unsafe { println(p[0]) }
+		a.pop()
+		a.reset()
+	}
+}
+
+// Reassigning a heap value after the reset ends the tracking of the name.
+@[unsafe]
+fn reassigned_after_reset() {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	a.pop()
+	a.reset()
+	p = malloc(16)
+	unsafe { println(p[0]) }
+}
+
+// Lifetime queries inspect the address without reading the memory.
+@[unsafe]
+fn lifetime_query_after_reset() {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	a.pop()
+	a.reset()
+	println(a.owns(p))
+}
+
+fn main() {
+	unsafe {
+		read_after_reset()
+		read_after_free()
+		read_after_prealloc_scope_end()
+		read_after_temp_end()
+		read_before_reset_and_after_pop()
+		redeclared_after_reset()
+		loop_push_work_reset()
+		reassigned_after_reset()
+		lifetime_query_after_reset()
+	}
+}

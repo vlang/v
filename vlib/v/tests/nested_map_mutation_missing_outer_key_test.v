@@ -191,6 +191,42 @@ fn test_field_assign_into_an_existing_empty_inner_map() {
 	assert points['a'].len == 1
 }
 
+fn test_field_updates_insert_missing_outer_keys() {
+	mut points := map[string]map[string]NestedMapPoint{}
+	points['a']['b'].x = 3
+	points['c']['d'].x++
+	points['e']['f'].y += 4
+	points['g']['h'].y -= 2
+	assert points.str() == "{'a': {'b': NestedMapPoint{\n    x: 3\n    y: 0\n}}, 'c': {'d': NestedMapPoint{\n    x: 1\n    y: 0\n}}, 'e': {'f': NestedMapPoint{\n    x: 0\n    y: 4\n}}, 'g': {'h': NestedMapPoint{\n    x: 0\n    y: -2\n}}}"
+	mut keyed := map[int]map[u8]NestedMapPoint{}
+	keyed[7][1].x = 5
+	keyed[7][2].x++
+	keyed[8][3].y += 6
+	assert keyed[7][1].x == 5
+	assert keyed[7][2].x == 1
+	assert keyed[8][3].y == 6
+	assert keyed.len == 2
+	mut deep := map[string]map[string]map[string]NestedMapPoint{}
+	deep['a']['b']['c'].x++
+	deep['a']['d']['e'].y += 2
+	assert deep['a']['b']['c'].x == 1
+	assert deep['a']['d']['e'].y == 2
+	assert deep.len == 1
+	assert deep['a'].len == 2
+}
+
+fn test_field_assign_grows_an_existing_inner_map() {
+	mut points := map[string]map[string]NestedMapPoint{}
+	for i in 0 .. 100 {
+		points['a']['k${i}'].x = i
+	}
+	assert points.len == 1
+	assert points['a'].len == 100
+	for i in 0 .. 100 {
+		assert points['a']['k${i}'].x == i
+	}
+}
+
 fn replace_point_outer_rhs(mut m map[string]map[string]NestedMapPoint) int {
 	m['a'] = map[string]NestedMapPoint{
 		'fresh': NestedMapPoint{
@@ -229,10 +265,13 @@ fn test_field_assign_after_rhs_changes_outer_map() {
 	assert grown.len == 2001
 	mut missing := map[string]map[string]NestedMapPoint{}
 	missing['a']['b'].x = 4
-	assert missing.len == 0
+	assert missing['a']['b'].x == 4
+	assert missing.len == 1
 	mut deep_missing := map[string]map[string]map[string]NestedMapPoint{}
 	deep_missing['a']['b']['c'].x = 4
-	assert deep_missing.len == 0
+	assert deep_missing['a']['b']['c'].x == 4
+	assert deep_missing.len == 1
+	assert deep_missing['a'].len == 1
 	mut deep_replaced := map[string]map[string]map[string]NestedMapPoint{}
 	deep_replaced['a']['b']['old'].x = 1
 	deep_replaced['a']['b']['c'].x = replace_deep_point_outer_rhs(mut deep_replaced)
@@ -506,8 +545,14 @@ fn test_nested_append_releases_staged_owned_rhs() {
 	assert words['a']['b'] == ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta']
 	mut rows := map[string]map[string][][]int{}
 	rows['a']['b'] << make_nested_append_row()
+	assert rows['a']['b'] == [[3, 4]]
 	rows['a']['b'] << [5, 6]
 	assert rows['a']['b'] == [[3, 4], [5, 6]]
+	row := [7, 8]
+	rows['a']['b'] << row
+	assert rows['a']['b'] == [[3, 4], [5, 6], [7, 8]]
+	rows['a']['b'] << [9, 10]
+	assert rows['a']['b'] == [[3, 4], [5, 6], [7, 8], [9, 10]]
 }
 
 // An array literal appended as one element is moved into the destination, so the
@@ -562,4 +607,47 @@ fn test_nested_append_clones_borrowed_fixed_array_projection() {
 	holder.words[0] = 'source-changed'.clone()
 	assert holder.words == ['source-changed', 'fixed-b']!
 	assert nested['a']['b'] == [['fixed-a', 'fixed-b']!]
+}
+
+fn grow_point_outer_key(mut m map[string]map[string]NestedMapPoint) string {
+	for i in 0 .. 2000 {
+		m['g${i}'] = map[string]NestedMapPoint{}
+	}
+	return 'b'
+}
+
+fn delete_point_outer_key(mut m map[string]map[string]NestedMapPoint) string {
+	m.delete('a')
+	return 'b'
+}
+
+// The inner key of `m[k1][k2].field += v` runs before the inner map is looked up,
+// so a key that grows or deletes from the outer map cannot leave a dangling slot.
+fn test_field_compound_assign_after_key_changes_outer_map() {
+	mut grown := map[string]map[string]NestedMapPoint{}
+	grown['a'] = {
+		'b': NestedMapPoint{
+			x: 1
+		}
+	}
+	grown['a'][grow_point_outer_key(mut grown)].x += 2
+	assert grown['a']['b'].x == 3
+	assert grown.len == 2001
+	mut missing := map[string]map[string]NestedMapPoint{}
+	missing['a'][grow_point_outer_key(mut missing)].x += 4
+	assert missing['a']['b'].x == 4
+	assert missing.len == 2001
+	mut deleted := map[string]map[string]NestedMapPoint{}
+	deleted['a'] = {
+		'b': NestedMapPoint{
+			x: 1
+		}
+	}
+	deleted['a'][delete_point_outer_key(mut deleted)].x += 5
+	assert deleted['a']['b'].x == 5
+	assert deleted.len == 1
+	mut deleted_missing := map[string]map[string]NestedMapPoint{}
+	deleted_missing['a'][delete_point_outer_key(mut deleted_missing)].y -= 6
+	assert deleted_missing['a']['b'].y == -6
+	assert deleted_missing.len == 1
 }

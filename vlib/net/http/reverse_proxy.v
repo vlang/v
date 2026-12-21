@@ -20,12 +20,12 @@ pub mut:
 	// target is the upstream base URL to which requests will be proxied.
 	target urllib.URL
 	// director, if non-nil, modifies the outbound request before forwarding.
-	director DirectorFn = unsafe { nil }
+	director DirectorFn = nil
 	// modify_response, if non-nil, inspects or alters the response returned from upstream.
-	modify_response ModifyResponseFn = unsafe { nil }
+	modify_response ModifyResponseFn = nil
 	// error_handler produces an HTTP response when forwarding fails.
 	// Defaults to default_reverse_proxy_error_handler (502 Bad Gateway).
-	error_handler ErrorHandlerFn = unsafe { nil }
+	error_handler ErrorHandlerFn = nil
 	// preserve_host controls whether the incoming Host header is forwarded unchanged (true),
 	// or rewritten to target.host (false, default).
 	preserve_host bool
@@ -86,7 +86,7 @@ pub fn new_reverse_proxy(config ReverseProxyConfig) !&ReverseProxy {
 pub fn (mut rp ReverseProxy) handle(req Request) Response {
 	mut out_req := req
 	return rp.proxy(mut out_req) or {
-		handler := if rp.config.error_handler != unsafe { nil } {
+		handler := if rp.config.error_handler != nil {
 			rp.config.error_handler
 		} else {
 			default_reverse_proxy_error_handler
@@ -163,7 +163,7 @@ pub fn (rp &ReverseProxy) proxy(mut req Request) !Response {
 	req.raw_response_body = true
 
 	// Run custom director hook if configured
-	if rp.config.director != unsafe { nil } {
+	if rp.config.director != nil {
 		rp.config.director(mut req)
 	}
 	// Request bodies are already decoded, and the director may have changed them.
@@ -176,13 +176,24 @@ pub fn (rp &ReverseProxy) proxy(mut req Request) !Response {
 	// Forward request to upstream
 	mut resp := req.do()!
 
+	// V's response parser always decodes a chunked upstream body, so the body
+	// forwarded below is the *decoded* one. A Content-Length the upstream sent
+	// alongside `Transfer-Encoding: chunked` describes the encoded body, and
+	// re-framing the decoded body with it makes the downstream framing claim a
+	// length the body does not have (RFC 7230 §3.3.2: when both are present,
+	// the Transfer-Encoding overrides the Content-Length and the received
+	// Content-Length must be removed; Go's transport deletes the header the
+	// same way before an httputil.ReverseProxy ever sees it).
+	if has_header_token(resp.header.get(.transfer_encoding) or { '' }, 'chunked') {
+		resp.header.delete(.content_length)
+	}
 	// Strip hop-by-hop headers from upstream response
 	clean_hop_by_hop_headers(mut resp.header)
 	// The upstream protocol does not determine the downstream status line.
 	resp.set_version(if incoming_version == .v1_0 { Version.v1_0 } else { Version.v1_1 })
 
 	// Run custom response modifier if configured
-	if rp.config.modify_response != unsafe { nil } {
+	if rp.config.modify_response != nil {
 		original_length := resp.body.len
 		rp.config.modify_response(mut resp)!
 		// Let the server frame the possibly modified body with its current length.

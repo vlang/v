@@ -15,6 +15,11 @@ import compress.szip
 import hash.crc32
 import os
 
+fn literal_bytes(text string) []u8 {
+	// These tests only read the bytes of static string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // EntrySpec is one archive entry to write.
 struct EntrySpec {
 	name    string
@@ -29,7 +34,7 @@ const entry_specs = [
 	},
 	EntrySpec{
 		name:    'b.bin'
-		payload: 'x'.repeat(300).bytes()
+		payload: []u8{len: 300, init: `x`}
 	},
 	EntrySpec{
 		name:    'c.empty'
@@ -48,12 +53,23 @@ const entry_specs = [
 // crc32_check_value is the published CRC-32/ISO-HDLC check value for the
 // ASCII string "123456789". It anchors the whole family of crc32 assertions.
 const crc32_check_value = u32(0xcbf43926)
+const entry_fixture_root = os.join_path(os.temp_dir(), 'vcov_szip_${os.getpid()}_entries')
+const entry_fixture_path = os.join_path(entry_fixture_root, 'entries.zip')
 
-fn scratch(name string) string {
-	root := os.join_path(os.temp_dir(), 'vcov_szip_${os.getpid()}_${name}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic('cannot create ${root}: ${err}') }
-	return root
+fn testsuite_begin() {
+	if os.exists(entry_fixture_root) {
+		os.rmdir_all(entry_fixture_root) or { panic(err) }
+	}
+	os.mkdir_all(entry_fixture_root) or { panic(err) }
+	make_archive(entry_fixture_path)
+}
+
+fn testsuite_end() {
+	os.rmdir_all(entry_fixture_root) or {}
+}
+
+fn open_entry_fixture() &szip.Zip {
+	return szip.open(entry_fixture_path, .no_compression, .read_only) or { panic(err) }
 }
 
 // make_archive writes entry_specs into `path` in a fresh archive.
@@ -88,18 +104,11 @@ fn specs_by_name() map[string]EntrySpec {
 }
 
 fn test_crc32_check_value_matches_the_published_one() {
-	assert crc32.sum('123456789'.bytes()) == crc32_check_value
+	assert crc32.sum(literal_bytes('123456789')) == crc32_check_value
 }
 
 fn test_write_entry_then_read_entry_roundtrip() {
-	root := scratch('roundtrip')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	archive := os.join_path(root, 'rt.zip')
-	make_archive(archive)
-
-	mut z := szip.open(archive, .no_compression, .read_only) or { panic(err) }
+	mut z := open_entry_fixture()
 	total := z.total() or { panic(err) }
 	assert total == entry_specs.len
 
@@ -127,15 +136,8 @@ fn test_write_entry_then_read_entry_roundtrip() {
 }
 
 fn test_crc32_matches_hash_crc32_for_every_entry() {
-	root := scratch('crc')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	archive := os.join_path(root, 'crc.zip')
-	make_archive(archive)
-
 	by_name := specs_by_name()
-	mut z := szip.open(archive, .no_compression, .read_only) or { panic(err) }
+	mut z := open_entry_fixture()
 	total := z.total() or { panic(err) }
 	for i in 0 .. total {
 		z.open_entry_by_index(i) or { panic(err) }
@@ -148,14 +150,7 @@ fn test_crc32_matches_hash_crc32_for_every_entry() {
 }
 
 fn test_empty_entry_has_zero_size_and_crc() {
-	root := scratch('empty')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	archive := os.join_path(root, 'e.zip')
-	make_archive(archive)
-
-	mut z := szip.open(archive, .no_compression, .read_only) or { panic(err) }
+	mut z := open_entry_fixture()
 	z.open_entry('c.empty') or { panic(err) }
 	assert z.size() == 0
 	assert z.crc32() == 0
@@ -165,14 +160,7 @@ fn test_empty_entry_has_zero_size_and_crc() {
 }
 
 fn test_directory_entry_is_reported_as_a_directory() {
-	root := scratch('dir')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	archive := os.join_path(root, 'd.zip')
-	make_archive(archive)
-
-	mut z := szip.open(archive, .no_compression, .read_only) or { panic(err) }
+	mut z := open_entry_fixture()
 	z.open_entry('sub/') or { panic(err) }
 	assert z.is_dir() or { panic(err) }
 	assert z.size() == 0
@@ -187,33 +175,24 @@ fn test_directory_entry_is_reported_as_a_directory() {
 }
 
 fn test_open_entry_by_name_in_read_mode() {
-	root := scratch('byname')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	archive := os.join_path(root, 'n.zip')
-	make_archive(archive)
-
-	mut z := szip.open(archive, .no_compression, .read_only) or { panic(err) }
+	mut z := open_entry_fixture()
 	z.open_entry('b.bin') or { panic(err) }
 	assert z.name() == 'b.bin'
 	assert z.size() == 300
-	assert z.crc32() == crc32.sum('x'.repeat(300).bytes())
-	assert read_entry_bytes(mut z) == 'x'.repeat(300).bytes()
+	expected := []u8{len: 300, init: `x`}
+	assert z.crc32() == crc32.sum(expected)
+	assert read_entry_bytes(mut z) == expected
 	z.close_entry()
 	z.close()
 }
 
 fn test_create_entry_from_a_file_on_disk() {
-	root := scratch('create')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	archive := os.join_path(root, 'c.zip')
-	make_archive(archive)
+	archive := os.join_path(entry_fixture_root, 'c.zip')
+	os.cp(entry_fixture_path, archive) or { panic(err) }
 
-	source := os.join_path(root, 'source.dat')
-	os.write_file(source, 'created from a file') or { panic(err) }
+	source := os.join_path(entry_fixture_root, 'source.dat')
+	text := 'created from a file'
+	os.write_file(source, text) or { panic(err) }
 
 	mut z := szip.open(archive, .no_compression, .append) or { panic(err) }
 	z.open_entry('from_file.txt') or { panic(err) }
@@ -226,26 +205,18 @@ fn test_create_entry_from_a_file_on_disk() {
 	assert total == entry_specs.len + 1
 
 	r.open_entry('from_file.txt') or { panic(err) }
-	assert r.size() == u64('created from a file'.len)
-	assert r.crc32() == crc32.sum('created from a file'.bytes())
-	assert read_entry_bytes(mut r) == 'created from a file'.bytes()
+	expected := literal_bytes(text)
+	assert r.size() == u64(expected.len)
+	assert r.crc32() == crc32.sum(expected)
+	assert read_entry_bytes(mut r) == expected
 	r.close_entry()
 	r.close()
 }
 
 fn test_extract_entry_to_a_file() {
-	root := scratch('extract')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	archive := os.join_path(root, 'x.zip')
-	make_archive(archive)
+	target := os.join_path(entry_fixture_root, 'extracted.txt')
 
-	out_dir := os.join_path(root, 'out')
-	os.mkdir_all(out_dir) or { panic(err) }
-	target := os.join_path(out_dir, 'extracted.txt')
-
-	mut z := szip.open(archive, .no_compression, .read_only) or { panic(err) }
+	mut z := open_entry_fixture()
 	z.open_entry('a.txt') or { panic(err) }
 	z.extract_entry(target) or { panic(err) }
 	z.close_entry()
@@ -256,16 +227,13 @@ fn test_extract_entry_to_a_file() {
 }
 
 fn test_append_mode_adds_an_entry_after_the_existing_ones() {
-	root := scratch('append')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	archive := os.join_path(root, 'a.zip')
-	make_archive(archive)
+	archive := os.join_path(entry_fixture_root, 'a.zip')
+	os.cp(entry_fixture_path, archive) or { panic(err) }
 
 	mut z := szip.open(archive, .no_compression, .append) or { panic(err) }
 	z.open_entry('zzz.txt') or { panic(err) }
-	z.write_entry('appended'.bytes()) or { panic(err) }
+	payload := literal_bytes('appended')
+	z.write_entry(payload) or { panic(err) }
 	z.close_entry()
 	z.close()
 
@@ -277,20 +245,13 @@ fn test_append_mode_adds_an_entry_after_the_existing_ones() {
 	assert r.name() == 'zzz.txt'
 	idx := r.index() or { panic(err) }
 	assert idx == total - 1
-	assert read_entry_bytes(mut r) == 'appended'.bytes()
+	assert read_entry_bytes(mut r) == payload
 	r.close_entry()
 	r.close()
 }
 
 fn test_write_entry_accepts_a_leading_0xff_byte() {
-	root := scratch('ff')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	archive := os.join_path(root, 'f.zip')
-	make_archive(archive)
-
-	mut z := szip.open(archive, .no_compression, .read_only) or { panic(err) }
+	mut z := open_entry_fixture()
 	z.open_entry('d.bin') or { panic(err) }
 	got := read_entry_bytes(mut z)
 	assert got == [u8(0xff), 0x00, 0xff]
@@ -308,14 +269,7 @@ fn test_open_rejects_an_empty_archive_name() {
 }
 
 fn test_open_entry_with_an_unknown_name_returns_an_error() {
-	root := scratch('unknown')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	archive := os.join_path(root, 'u.zip')
-	make_archive(archive)
-
-	mut z := szip.open(archive, .no_compression, .read_only) or { panic(err) }
+	mut z := open_entry_fixture()
 	defer { z.close() }
 	if _ := z.open_entry('missing.txt') {
 		assert false, 'an unknown archive entry must not open'

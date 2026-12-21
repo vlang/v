@@ -58,7 +58,7 @@ fn line_of(source string, text string) int {
 }
 
 fn write_receiver_source(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_explicit_receiver_type_args_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_explicit_receiver_type_args_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	path := os.join_path(dir, 'main.v')
 	os.write_file(path, source) or { panic(err) }

@@ -42,17 +42,18 @@ fn make_response_writer_state[A]() voidptr {
 	return &ResponseWriterState{}
 }
 
-const http_500_response = 'HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'.bytes()
-const http_400_response = 'HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'.bytes()
+const http_400_response = 'HTTP/1.1 400 Bad Request\r\nContent-Length: 15\r\nConnection: close\r\n\r\n400 Bad Request'.bytes()
 const http_431_response = 'HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'.bytes()
 
 // request_head_error_response returns the raw response for a request head that
-// `http.parse_request_head_str` rejected.
+// `http.parse_request_head_str` rejected: 431 when the head exceeds its byte
+// limit, 400 for any other parse failure. A malformed request line is a client
+// error, never an internal one, so only limit errors avoid the 400.
 fn request_head_error_response(err IError) []u8 {
 	if err is http.HeaderLimitError || err is http.RequestHeaderLimitError {
 		return http_431_response
 	}
-	return http_500_response
+	return http_400_response
 }
 
 // The va_scope_* helpers wrap V's -prealloc request-arena API so the append
@@ -69,7 +70,7 @@ fn va_scope_begin() voidptr {
 @[inline]
 fn va_scope_leave(arena voidptr) {
 	$if prealloc {
-		if arena != unsafe { nil } {
+		if arena != nil {
 			unsafe { prealloc_scope_leave(arena) }
 		}
 	}
@@ -78,7 +79,7 @@ fn va_scope_leave(arena voidptr) {
 @[inline]
 fn va_scope_free_after(arena voidptr) {
 	$if prealloc {
-		if arena != unsafe { nil } {
+		if arena != nil {
 			unsafe { prealloc_scope_free_after(arena) }
 		}
 	}
@@ -87,7 +88,7 @@ fn va_scope_free_after(arena voidptr) {
 @[inline]
 fn va_scope_end(arena voidptr) {
 	$if prealloc {
-		if arena != unsafe { nil } {
+		if arena != nil {
 			unsafe { prealloc_scope_end(arena) }
 		}
 	}
@@ -96,7 +97,7 @@ fn va_scope_end(arena voidptr) {
 @[inline]
 fn va_scope_abandon(arena voidptr) {
 	$if prealloc {
-		if arena != unsafe { nil } {
+		if arena != nil {
 			unsafe { prealloc_scope_abandon(arena) }
 		}
 	}
@@ -166,9 +167,9 @@ pub fn run_new[A, X](mut global_app A, params RunParams) ! {
 		// so callers using `<-app.started` actually see the server ready.
 		handle.wait_till_running() or {}
 		global_app.before_accept_loop()
-		server_thread.wait() or { panic(err) }
+		server_thread.wait()!
 	} $else {
-		server.run() or { panic(err) }
+		server.run()!
 	}
 }
 
@@ -198,6 +199,11 @@ fn listening_process_ids(port int) []int {
 }
 
 fn prompt_to_kill_processes_listening_on_port(port int) {
+	// Never prompt when stdin is not a terminal: services, CI, and tests
+	// would otherwise block forever waiting for an answer nobody can give.
+	if os.is_atty(0) <= 0 {
+		return
+	}
 	pids := listening_process_ids(port)
 	if pids.len == 0 {
 		return
@@ -227,12 +233,12 @@ fn prompt_to_kill_processes_listening_on_port(port int) {
 fn parallel_append_handler[A, X](req fasthttp.HttpRequest, mut out []u8, worker_state voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
 	mut writer_storage := unsafe { &Context(nil) }
 	mut writer_state := unsafe { &ResponseWriterState(worker_state) }
-	if response_writer_state_enabled[A]() && writer_state != unsafe { nil } && !writer_state.busy {
+	if response_writer_state_enabled[A]() && writer_state != nil && !writer_state.busy {
 		writer_state.busy = true
 		writer_storage = &writer_state.context
 	}
 	defer {
-		if writer_storage != unsafe { nil } {
+		if writer_storage != nil {
 			// Drop every request reference, including on errors and takeover returns.
 			// The slot is fully initialized again before use by the next request.
 			unsafe { vmemset(writer_storage, 0, int(sizeof(Context))) }
@@ -367,7 +373,7 @@ fn handle_request_and_route_with_writer[A, X](mut app A, req http.Request, _clie
 		unsafe { prealloc_scope_checkpoint(c'veb parsed host') }
 	}
 	mut ctx := unsafe { &Context(writer_storage) }
-	if ctx == unsafe { nil } {
+	if ctx == nil {
 		// Keep the original constructor/ownership contract on every fallback path.
 		ctx = &Context{
 			req:                   req
@@ -401,28 +407,23 @@ fn handle_request_and_route_with_writer[A, X](mut app A, req http.Request, _clie
 	}
 	$if A is StaticApp {
 		ctx.custom_mime_types_ref = unsafe { &app.static_mime_types }
-		if serve_if_static[X](static_handler_config(app.static_files, app.static_mime_types,
-			app.static_hosts, app.static_prefixes, app.enable_static_gzip, app.enable_static_zstd,
-			app.enable_static_compression, app.static_compression_max_size,
-			app.static_compression_mime_types, app.enable_markdown_negotiation), mut user_context,
-			url, host)
-		{
-			// Preserve the handled context on the heap before the stack-local user context goes away.
-			ctx.preserve_for_response_writer(mut user_context.Context)
-			return ctx
-		}
 	}
 	$if trace_prealloc ? {
 		unsafe { prealloc_scope_checkpoint(c'veb pre-route static checked') }
 	}
-	// Match controller paths first
+	// Match controller paths first, unless the main app serves this path
+	// statically: app static files take precedence over controllers, and are
+	// served from dispatch_route below, after the global middleware runs.
 	$if A is ControllerInterface {
-		if completed_context := handle_controllers[X](params.controllers_sorted, ctx, mut url, host) {
-			mut armed := unsafe { &Context(completed_context) }
-			if !params.defer_after_timer {
-				armed.spawn_after_timer_if_armed()
+		if !app_serves_static_file(&app, req.header.get(.accept) or { '' }, url.path, host) {
+			if completed_context := handle_controllers[X](params.controllers_sorted, ctx, mut url,
+				host) {
+				mut armed := unsafe { &Context(completed_context) }
+				if !params.defer_after_timer {
+					armed.spawn_after_timer_if_armed()
+				}
+				return completed_context
 			}
-			return completed_context
 		}
 	}
 	// Create a new user context and pass veb's context
@@ -432,7 +433,7 @@ fn handle_request_and_route_with_writer[A, X](mut app A, req http.Request, _clie
 	}
 	// Preserve the handled context on the heap before the stack-local user context goes away.
 	ctx.preserve_for_response_writer(mut user_context.Context)
-	if ctx.deferred && writer_storage != unsafe { nil } {
+	if ctx.deferred && writer_storage != nil {
 		// The timer outlives this dispatch and subsequent worker-slot reuse.
 		mut deferred_context := &Context{}
 		unsafe { *deferred_context = *ctx }

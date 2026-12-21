@@ -4,10 +4,10 @@ import os
 import v.cmdexec
 import v.modulecache
 
-// v3_tcc_compile_input_args returns the arguments of a TinyCC compile-and-link
+// v_tcc_compile_input_args returns the arguments of a TinyCC compile-and-link
 // command that decide its include search and compilation: everything but the output,
 // the inputs and the options of the link.
-fn v3_tcc_compile_input_args(tcc_args []string, source_name string) []string {
+fn v_tcc_compile_input_args(tcc_args []string, source_name string) []string {
 	mut args := []string{cap: tcc_args.len}
 	mut i := 0
 	for i < tcc_args.len {
@@ -20,7 +20,7 @@ fn v3_tcc_compile_input_args(tcc_args []string, source_name string) []string {
 		}
 		if clean == source_name || clean in ['-c', '-shared', '-rdynamic', '-static']
 			|| clean.starts_with('-l') || clean.starts_with('-L') || clean.starts_with('-Wl,')
-			|| clean.starts_with('-bt') || (!clean.starts_with('-') && v3_path_is_link_input(clean)) {
+			|| clean.starts_with('-bt') || (!clean.starts_with('-') && v_path_is_link_input(clean)) {
 			continue
 		}
 		args << arg
@@ -28,11 +28,11 @@ fn v3_tcc_compile_input_args(tcc_args []string, source_name string) []string {
 	return args
 }
 
-// v3_tcc_include_dirs returns the directories that `args` make TinyCC search for
+// v_tcc_include_dirs returns the directories that `args` make TinyCC search for
 // an included file, each kind in the order it is given: those of `-I`, which it
 // searches first, those of `-isystem`, which come after the ones of the
 // environment, and its own headers, which come after all of these.
-fn v3_tcc_include_dirs(args []string) ([]string, []string, []string) {
+fn v_tcc_include_dirs(args []string) ([]string, []string, []string) {
 	mut first := []string{}
 	mut system := []string{}
 	mut own := []string{}
@@ -70,17 +70,17 @@ fn v3_tcc_include_dirs(args []string) ([]string, []string, []string) {
 	return first, system, own
 }
 
-// v3_tcc_default_include_dirs returns the absolute directories that TinyCC searches
+// v_tcc_default_include_dirs returns the absolute directories that TinyCC searches
 // for an included file without being told to. Those that it gives relative to the
 // directory it runs in are below the directory of one build, where nothing is.
 // What it answers follows from the compiler, its `-B` and C_INCLUDE_PATH: the
 // answer is kept in the module cache for those.
-fn v3_tcc_default_include_dirs(manager &modulecache.Manager, tcc_path string, tcc_args []string, cc_dir string) []string {
+fn v_tcc_default_include_dirs(manager &modulecache.Manager, tcc_path string, tcc_args []string, cc_dir string) []string {
 	mut args := tcc_args.filter(it.trim_space().starts_with('-B'))
 	record := os.join_path_single(manager.dir, 'tcc_include_dirs_${c_hash_bytes(u64(1469598103934665603), [
 		'v3-tcc-include-dirs-1',
 		os.real_path(tcc_path),
-		v3_cache_file_identity(tcc_path),
+		v_cache_file_identity(tcc_path),
 		args.join('\n'),
 		os.getenv('C_INCLUDE_PATH'),
 	].join('\x00').bytes()).hex()}')
@@ -116,9 +116,9 @@ fn v3_tcc_default_include_dirs(manager &modulecache.Manager, tcc_path string, tc
 	return dirs
 }
 
-// v3_has_include_names returns the names that `source` asks `__has_include` and
+// v_has_include_names returns the names that `source` asks `__has_include` and
 // `__has_include_next` about.
-fn v3_has_include_names(source string) []string {
+fn v_has_include_names(source string) []string {
 	mut names := []string{}
 	mut pos := 0
 	for {
@@ -159,9 +159,9 @@ fn v3_has_include_names(source string) []string {
 	return names
 }
 
-// v3_environment_dirs returns the directories that the variable `name` of the
+// v_environment_dirs returns the directories that the variable `name` of the
 // environment lists, as CPATH and C_INCLUDE_PATH do for a C compiler.
-fn v3_environment_dirs(name string) []string {
+fn v_environment_dirs(name string) []string {
 	mut dirs := []string{}
 	for dir in os.getenv(name).split(os.path_delimiter) {
 		if dir.len > 0 && dir !in dirs {
@@ -171,9 +171,9 @@ fn v3_environment_dirs(name string) []string {
 	return dirs
 }
 
-// v3_tcc_absolute_include_dirs returns `dirs` as TinyCC reads them when it runs in
+// v_tcc_absolute_include_dirs returns `dirs` as TinyCC reads them when it runs in
 // `build_dir`: a relative one is below that directory.
-fn v3_tcc_absolute_include_dirs(dirs []string, build_dir string) []string {
+fn v_tcc_absolute_include_dirs(dirs []string, build_dir string) []string {
 	mut absolute := []string{cap: dirs.len}
 	for dir in dirs {
 		path := if os.is_abs_path(dir) { dir } else { os.norm_path(os.join_path(build_dir, dir)) }
@@ -184,18 +184,18 @@ fn v3_tcc_absolute_include_dirs(dirs []string, build_dir string) []string {
 	return absolute
 }
 
-// v3_tcc_include_search returns where TinyCC looks for an included file when it
+// v_tcc_include_search returns where TinyCC looks for an included file when it
 // runs with `args` in `cc_dir`, in the order in which it searches: the directories
 // of `-I`, those of CPATH, those of `-isystem`, those of C_INCLUDE_PATH, its own
 // headers, and the ones of the system, which it tells when it is asked.
-fn v3_tcc_include_search(manager &modulecache.Manager, tcc_path string, args []string, cc_dir string) V3IncludeSearch {
-	mut dirs, system_dirs, own_dirs := v3_tcc_include_dirs(args)
-	dirs << v3_environment_dirs('CPATH')
+fn v_tcc_include_search(manager &modulecache.Manager, tcc_path string, args []string, cc_dir string) V3IncludeSearch {
+	mut dirs, system_dirs, own_dirs := v_tcc_include_dirs(args)
+	dirs << v_environment_dirs('CPATH')
 	dirs << system_dirs
-	dirs << v3_environment_dirs('C_INCLUDE_PATH')
+	dirs << v_environment_dirs('C_INCLUDE_PATH')
 	dirs << own_dirs
-	dirs << v3_tcc_default_include_dirs(manager, tcc_path, args, cc_dir)
+	dirs << v_tcc_default_include_dirs(manager, tcc_path, args, cc_dir)
 	return V3IncludeSearch{
-		dirs: v3_tcc_absolute_include_dirs(dirs, cc_dir)
+		dirs: v_tcc_absolute_include_dirs(dirs, cc_dir)
 	}
 }

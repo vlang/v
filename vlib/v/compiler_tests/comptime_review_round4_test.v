@@ -3,8 +3,8 @@ import os
 import v.cmdexec
 import v.tempname
 
-const v3_bin = @VEXE
-const round4_fixture_dir = os.join_path(os.vtmp_dir(), 'v3_round4_${tempname.unique_token()}')
+const v_bin = @VEXE
+const round4_fixture_dir = os.join_path(os.vtmp_dir(), 'v_round4_${tempname.unique_token()}')
 
 fn testsuite_begin() {
 	os.mkdir(round4_fixture_dir) or { panic(err) }
@@ -21,7 +21,7 @@ fn run_round4_compiler(compiler string, args []string) os.Result {
 }
 
 fn round4_tmp_path(name string) string {
-	return os.join_path(round4_fixture_dir, 'v3_round4_${name}')
+	return os.join_path(round4_fixture_dir, 'v_round4_${name}')
 }
 
 fn round4_write_file(root string, rel string, src string) {
@@ -77,7 +77,7 @@ fn round4_check_rejections(name string, cases []Round4Rejection) {
 			case.source)
 	}
 	round4_write_file(root, 'main.v', 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')
-	result := run_round4_compiler(v3_bin, [root, '-json-errors', '-b', 'c', '-o',
+	result := run_round4_compiler(v_bin, [root, '-json-errors', '-b', 'c', '-o',
 		os.join_path(root, 'program')])
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation failed'), result.output
@@ -152,7 +152,7 @@ fn round4_check_main_runtime(name string, cases []Round4RuntimeCase, extra_files
 }
 
 fn round4_check_runtime_outputs(name string, cases []Round4RuntimeCase, files map[string]string) {
-	bin_path := round4_compile_good_project(v3_bin, name, files, '')
+	bin_path := round4_compile_good_project(v_bin, name, files, '')
 	for case in cases {
 		out := round4_run_binary(case.name, bin_path, case.name)
 		assert out == case.expected, '${case.name}: expected ${case.expected}\n${out}'
@@ -1007,7 +1007,7 @@ fn main() {
 	}
 }
 ', 'cannot use `int` as argument 1 to `takes_string`; expected `string`'},
-		Round4Rejection{'bad_attribute_metadata_call_arg_type', "@[route: '/']
+		Round4Rejection{'bad_attribute_metadata_call_arg_type', "@[comment: '/']
 struct App {}
 
 fn takes_bool(value bool) {}
@@ -1041,7 +1041,7 @@ fn main() {
 	}
 }
 ', 'unknown function: missing_param_loop_fn'},
-		Round4Rejection{'attribute_loop_static_body_error', '@[route]
+		Round4Rejection{'attribute_loop_static_body_error', '@[get]
 struct App {}
 
 fn main() {
@@ -1090,12 +1090,12 @@ fn main() {
 	}
 }
 ', 'unknown function: missing_selected_param_fn'},
-		Round4Rejection{'attribute_loop_selected_branch_error', '@[route]
+		Round4Rejection{'attribute_loop_selected_branch_error', '@[get]
 struct App {}
 
 fn main() {
 	$for attr in App.attributes {
-		$if attr.name == "route" {
+		$if attr.name == "get" {
 			missing_selected_attribute_fn()
 		}
 	}
@@ -1127,7 +1127,7 @@ fn main() {
 	}
 }
 ', 'unknown function: missing_selected_string_param_fn'},
-		Round4Rejection{'attribute_loop_selected_arg_branch_error', "@[route: '/path']
+		Round4Rejection{'attribute_loop_selected_arg_branch_error', "@[comment: '/path']
 struct App {}
 
 fn main() {
@@ -1255,7 +1255,7 @@ fn main() {
 }
 ', 'unknown identifier `methd`'},
 		Round4Rejection{'escaped_attribute_selected_guard', [
-			"@[label: 'O\\'Reilly']",
+			"@[comment: 'O\\'Reilly']",
 			'fn handler() {}',
 			'',
 			'fn main() {',
@@ -1617,10 +1617,10 @@ pub fn consume(item string) {
 '
 		'routes/routes.v': 'module routes
 
-@[endpoint]
+@["endpoint"]
 pub fn handler() {}
 
-@[group]
+@["group"]
 pub struct Controller {}
 '
 	})
@@ -1709,7 +1709,7 @@ fn main() {
 
 import localmod
 
-@[main_attr]
+@["main_attr"]
 fn target(foreign int) {
 	_ = foreign
 }
@@ -1766,7 +1766,7 @@ pub fn values() string {
 '
 		'localmod/localmod.v': 'module localmod
 
-@[module_attr]
+@["module_attr"]
 pub fn target(local string) {
 	_ = local
 }
@@ -2031,7 +2031,7 @@ fn main() {
 }
 
 fn test_cross_module_dynamic_field_selector_uses_qualified_type() {
-	out := round4_run_good_project(v3_bin, 'cross_module_dynamic_field_selector_type', {
+	out := round4_run_good_project(v_bin, 'cross_module_dynamic_field_selector_type', {
 		'v.mod':     "Module { name: 'cross_module_dynamic_field_selector_type' }\n"
 		'pkg/pkg.v': 'module pkg
 
@@ -2071,7 +2071,7 @@ fn main() {
 }
 
 fn test_selective_imported_enum_alias_resolves_underlying_enum() {
-	out := round4_run_good_project(v3_bin, 'selective_enum_alias', {
+	out := round4_run_good_project(v_bin, 'selective_enum_alias', {
 		'v.mod':           "Module { name: 'selective_enum_alias' }\n"
 		'colors/colors.v': 'module colors
 
@@ -2310,7 +2310,7 @@ fn main() {
 ', 'return|param|signature'},
 		Round4RuntimeCase{
 			name:     'quoted_attribute_kind'
-			source:   "@['route'; plain]
+			source:   "@['route'; get]
 struct Tagged {}
 
 fn describe_attribute(attr VAttribute) string {
@@ -2325,7 +2325,7 @@ fn main() {
 	println(rows.join('|'))
 }
 "
-			expected: 'route:string:false|plain:plain:false'
+			expected: 'route:string:false|get:plain:false'
 		},
 		Round4RuntimeCase{
 			name:     'string_attribute_names_with_colons'
@@ -2351,8 +2351,8 @@ fn main() {
 		},
 		Round4RuntimeCase{
 			name:     'quoted_param_attribute_guards'
-			source:   "@[route]
-@[timeout: 5]
+			source:   "@[get]
+@[max: 5]
 struct GuardAttrs {}
 
 fn inspect(target string, other int) {
@@ -2368,18 +2368,18 @@ fn main() {
 		}
 	}
 	\$for attr in GuardAttrs.attributes {
-		\$if attr.name == 'route' || 'attr.has_arg' == 'true' {
+		\$if attr.name == 'get' || 'attr.has_arg' == 'true' {
 			rows << attr.name
 		}
 	}
 	println(rows.join('|'))
 }
 "
-			expected: 'target|route'
+			expected: 'target|get'
 		},
 		Round4RuntimeCase{
 			name:     'raw_string_attribute_argument'
-			source:   "@[route: r'/path']
+			source:   "@[comment: r'/path']
 fn handler() {}
 
 fn main() {
@@ -2390,11 +2390,11 @@ fn main() {
 	println(rows.join('|'))
 }
 "
-			expected: 'route:/path'
+			expected: 'comment:/path'
 		},
 		Round4RuntimeCase{
 			name:     'attribute_guard_escaped_argument'
-			source:   '@[label: "O\'Reilly"]
+			source:   '@[comment: "O\'Reilly"]
 fn handler() {}
 
 fn main() {
@@ -2532,10 +2532,10 @@ fn main() {
 		},
 		Round4RuntimeCase{
 			name:     'nested_param_attribute_shadowing'
-			source:   "@[outer]
+			source:   "@['outer']
 struct OuterAttrs {}
 
-@[inner]
+@['inner']
 struct InnerAttrs {}
 
 fn outer(first string) {
@@ -2621,7 +2621,7 @@ fn main() {
 		},
 		Round4RuntimeCase{
 			name:     'nested_attribute_method_guard'
-			source:   "@[route]
+			source:   "@[get]
 struct Routes {}
 
 struct App {}
@@ -2638,7 +2638,7 @@ fn main() {
 	mut rows := []string{}
 	\$for attr in Routes.attributes {
 		\$for method in App.methods {
-			\$if attr.name == 'route' && method.name == 'index' {
+			\$if attr.name == 'get' && method.name == 'index' {
 				rows << attr.name + ':' + method.name
 			}
 		}
@@ -2646,7 +2646,7 @@ fn main() {
 	println(rows.join('|'))
 }
 "
-			expected: 'route:index'
+			expected: 'get:index'
 		},
 		Round4RuntimeCase{
 			name:     'nested_param_field_guard'
@@ -2688,10 +2688,10 @@ fn test_comptime_source_locations_and_attributes() {
 		}
 	}
 	attribute_arguments := [
-		"@[quote: 'O\\'Reilly']",
-		"@[line: 'a\\n']",
-		"@[hex: '\\x41']",
-		"@[unicode: '\\u03bb']",
+		"@[comment: 'O\\'Reilly']",
+		"@[name: 'a\\n']",
+		"@[description: '\\x41']",
+		"@[example: '\\u03bb']",
 		"@[raw: r'a\\n']",
 		'fn handler() {}',
 		'',
@@ -2783,7 +2783,7 @@ fn main() {
 ", 'file|dir|line|file-line|vexe|vexeroot|vmodroot|location|match'},
 		Round4RuntimeCase{'comptime_line_pseudo_token_positions', comptime_line_pseudo_token_positions_source('comptime_line_pseudo_token_positions'), 'if-line|if-file-line|match-line|match-file-line'},
 		Round4RuntimeCase{'attribute_line_pseudo_token_positions', attribute_line_pseudo_token_positions_source('attribute_line_pseudo_token_positions'), 'line|file-line'},
-		Round4RuntimeCase{'normal_string_attribute_arguments', attribute_arguments, "quote:O'Reilly|line:a<nl>|hex:A|unicode:λ|raw:a\\n"},
+		Round4RuntimeCase{'normal_string_attribute_arguments', attribute_arguments, "comment:O'Reilly|name:a<nl>|description:A|example:λ|raw:a\\n"},
 	], map[string]string{})
 }
 
@@ -2850,7 +2850,7 @@ fn test_comptime_pseudo_values_and_define_shadowing() {
 		Round4RuntimeCase{'define_builtin_cached_local', "fn main() {
 	d := false
 	_ = d
-	\$if \$d('v3_parser_cached_d_regression', true) {
+	\$if \$d('v_parser_cached_d_regression', true) {
 		println('ok')
 	} \$else {
 		println('wrong')
@@ -2874,7 +2874,7 @@ fn test_comptime_pseudo_values_and_define_shadowing() {
 }
 
 fn test_raw_string_comptime_match_literals_are_normalized() {
-	out := round4_run_good(v3_bin, 'raw_string_comptime_match_literals', "fn main() {
+	out := round4_run_good(v_bin, 'raw_string_comptime_match_literals', "fn main() {
 	\$match r'abc' {
 		'abc' { println('subject') }
 		\$else { println('wrong-subject') }
@@ -2962,7 +2962,7 @@ fn main() {
 }
 
 fn test_vmod_file_comptime_condition_without_project_is_compile_error() {
-	round4_run_bad(v3_bin, 'vmod_file_comptime_condition_without_project', "fn main() {
+	round4_run_bad(v_bin, 'vmod_file_comptime_condition_without_project', "fn main() {
 	\$if @VMOD_FILE == '' {}
 }
 ",
@@ -2970,7 +2970,7 @@ fn test_vmod_file_comptime_condition_without_project_is_compile_error() {
 }
 
 fn test_comptime_const_values_persist_across_module_files_without_leaking() {
-	out := round4_run_good_project(v3_bin, 'comptime_const_values_across_files', {
+	out := round4_run_good_project(v_bin, 'comptime_const_values_across_files', {
 		'v.mod':      "Module { name: 'comptime_const_values_across_files' }\n"
 		'a_consts.v': "module main
 
@@ -3118,7 +3118,7 @@ fn C.HeaderSoaItem_SOA_free(&C.HeaderSoaItem_SOA)
 }
 
 fn test_generic_reflection_compile_error_waits_for_selected_branch() {
-	round4_run_bad(v3_bin, 'generic_reflection_selected_compile_error', "struct App {}
+	round4_run_bad(v_bin, 'generic_reflection_selected_compile_error', "struct App {}
 
 fn (app App) present() {
 	_ = app
@@ -3143,7 +3143,7 @@ fn test_deferred_reflection_branch_pruning() {
 	round4_check_runtime('deferred_reflection_branch_pruning', [
 		Round4RuntimeCase{
 			name:     'deferred_loop_unselected_metadata_branches'
-			source:   '@[route]
+			source:   '@[get]
 struct App {}
 
 fn (app App) run() {
@@ -3180,11 +3180,11 @@ fn main() {
 	println(rows.join("|"))
 }
 '
-			expected: 'run|value|route'
+			expected: 'run|value|get'
 		},
 		Round4RuntimeCase{
 			name:     'deferred_loop_unselected_non_name_metadata_branches'
-			source:   '@[route]
+			source:   '@[get]
 struct App {}
 
 fn (app App) run() {
@@ -3221,7 +3221,7 @@ fn main() {
 	println(rows.join("|"))
 }
 '
-			expected: 'run|value|route'
+			expected: 'run|value|get'
 		},
 		Round4RuntimeCase{'generic_reflection_unselected_compile_error', "struct App {}
 
@@ -3275,7 +3275,7 @@ fn main() {
 }
 ', 'ok'},
 	])
-	imported_out := round4_run_good_project(v3_bin, 'empty_imported_deferred_reflection_loops', {
+	imported_out := round4_run_good_project(v_bin, 'empty_imported_deferred_reflection_loops', {
 		'v.mod':            "Module { name: 'empty_imported_deferred_reflection_loops' }\n"
 		'pkg/pkg.v':        'module pkg
 

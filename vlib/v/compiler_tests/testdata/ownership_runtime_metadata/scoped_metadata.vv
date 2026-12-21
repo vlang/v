@@ -27,6 +27,15 @@ fn test_ownership_observation_views_keep_parent_state_private() {
 		assert voidptr(lookup.ownership) == voidptr(isolated.ownership)
 		assert voidptr(child.storage_query_probe) == voidptr(isolated.storage_query_probe)
 		assert voidptr(lookup.storage_query_probe) == voidptr(isolated.storage_query_probe)
+		// Program-wide summaries stay shared with the suspended parent until the
+		// observation records a fact; every writer first takes private copies.
+		assert isolated.ownership.shared_summaries == ownership_summary_maps
+		mut observed := lookup.ownership
+		// A writer copies only the maps it writes.
+		observed.own_summary_maps(ownership_summary_fns)
+		assert isolated.ownership.shared_summaries == ownership_summary_maps & ~ownership_summary_fns
+		observed.own_summaries()
+		assert isolated.ownership.shared_summaries == 0
 		// Borrow retained descriptors so writes exercise the cloned backing storage.
 		mut loans := unsafe { lookup.ownership.borrowed_vars['source'] }
 		mut via := unsafe { lookup.ownership.ownership_fn_return_param_descs['main.alias'][0].via }
@@ -110,7 +119,7 @@ fn test_ownership_results_survive_batch_arena_release() {
 		assert !unsafe { prealloc_scope_owns(scope, dst.drop_at_fn_exit['drop_fn'][0].name.str) }
 		assert !unsafe { prealloc_scope_owns(scope, dst.drop_at_fn_exit['drop_fn'].data) }
 		assert !unsafe { prealloc_scope_owns(scope, dst.ownership_fn_return_param_descs['param_desc'][0].via.data) }
-		literal_type := dst.ownership_fn_literal_ret_types['literal']
+		literal_type := dst.ownership_fn_literal_ret_types['literal'] or { panic('missing literal type') }
 		assert literal_type is FnType
 		if literal_type is FnType {
 			assert !unsafe { prealloc_scope_owns(scope, literal_type.FnTypeDataRef) }
@@ -130,7 +139,8 @@ fn test_ownership_results_survive_batch_arena_release() {
 		assert dst.ownership_fn_return_param_descs['param_desc'][0].source_suffix == '.source'
 		assert dst.ownership_fn_return_param_descs['param_desc'][0].via == ['callee']
 		assert dst.ownership_fn_param_descs['param'][0].type_name == flat.source_type_id('string')
-		assert dst.ownership_fn_literal_ret_types['literal'].name() == 'fn(ScopedItem) string'
+		retained_type := dst.ownership_fn_literal_ret_types['literal'] or { panic('lost literal type') }
+		assert retained_type.name() == 'fn(ScopedItem) string'
 		assert dst.drop_at_fn_exit['drop_fn'][0].name == 'local'
 	}
 }

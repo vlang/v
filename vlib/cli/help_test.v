@@ -240,3 +240,165 @@ fn test_help_message_long_flag_before_automatic_help_abbreviation() {
 	assert help.contains('  -h  --help                 Print help information\n')
 	assert help.contains('      --man                  Print the auto-generated manpage\n')
 }
+
+fn test_manpage() {
+	mut cmd := Command{
+		name:        'command'
+		description: 'description'
+		commands:    [
+			Command{
+				name:        'sub'
+				description: 'subcommand'
+			},
+			Command{
+				name:        'sub2'
+				description: 'another subcommand'
+			},
+		]
+		flags:       [
+			Flag{
+				flag:        .string
+				name:        'str'
+				description: 'str flag'
+			},
+			Flag{
+				flag:        .bool
+				name:        'bool'
+				description: 'bool flag'
+				abbrev:      'b'
+			},
+			Flag{
+				flag:     .string
+				name:     'required'
+				abbrev:   'r'
+				required: true
+			},
+		]
+	}
+	cmd.setup()
+	assert cmd.manpage().after_char(`\n`) == r'.Dt COMMAND 1
+.Os
+.Sh NAME
+.Nm command
+.Nd description
+.Sh SYNOPSIS
+.Nm command
+.Op Fl str Ar string
+.Op Fl b
+.Op Fl r Ar string
+.Nm command
+.Ar subcommand
+.Sh DESCRIPTION
+description
+.Pp
+The options are as follows:
+.Bl -tag -width indent
+.It Fl str
+str flag
+.It Fl b Fl bool
+bool flag
+.It Fl r Fl required
+.El
+.Pp
+The subcommands are as follows:
+.Bl -tag -width indent
+.It Cm sub
+subcommand
+.It Cm sub2
+another subcommand
+.El
+.Sh SEE ALSO
+.Xr command-sub 1 ,
+.Xr command-sub2 1
+'
+
+	cmd.posix_mode = true
+	assert cmd.manpage().after_char(`\n`) == r'.Dt COMMAND 1
+.Os
+.Sh NAME
+.Nm command
+.Nd description
+.Sh SYNOPSIS
+.Nm command
+.Op Fl -str Ar string
+.Op Fl b
+.Op Fl r Ar string
+.Nm command
+.Ar subcommand
+.Sh DESCRIPTION
+description
+.Pp
+The options are as follows:
+.Bl -tag -width indent
+.It Fl -str
+str flag
+.It Fl b Fl -bool
+bool flag
+.It Fl r Fl -required
+.El
+.Pp
+The subcommands are as follows:
+.Bl -tag -width indent
+.It Cm sub
+subcommand
+.It Cm sub2
+another subcommand
+.El
+.Sh SEE ALSO
+.Xr command-sub 1 ,
+.Xr command-sub2 1
+'
+}
+
+fn test_resolve_sub_command_walks_parents() {
+	mut root := Command{
+		name: 'root'
+	}
+	root.add_command(Command{
+		name:    'target'
+		version: '2.0.0'
+	})
+	mut child := Command{
+		name: 'child'
+	}
+	child.parent = unsafe { &root }
+	mut grandchild := Command{
+		name: 'grandchild'
+	}
+	grandchild.parent = unsafe { &child }
+	if sub := grandchild.resolve_sub_command('target') {
+		assert sub.name == 'target'
+		assert sub.version == '2.0.0'
+	} else {
+		assert false
+	}
+	if _ := grandchild.resolve_sub_command('missing') {
+		assert false
+	}
+}
+
+fn test_resolve_sub_command_checks_own_commands_first() {
+	mut root := Command{
+		name: 'root'
+	}
+	root.add_command(Command{
+		name: 'sibling'
+	})
+	mut cmd := Command{
+		name: 'cmd'
+	}
+	cmd.add_command(Command{
+		name: 'own'
+	})
+	cmd.parent = unsafe { &root }
+	if sub := cmd.resolve_sub_command('own') {
+		assert sub.name == 'own'
+	} else {
+		assert false
+	}
+	if sub := cmd.resolve_sub_command('sibling') {
+		assert sub.name == 'sibling'
+	} else {
+		assert false
+	}
+}

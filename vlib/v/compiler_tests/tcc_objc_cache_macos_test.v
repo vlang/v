@@ -12,6 +12,12 @@ struct NativeInterfaceCase {
 	expression   string
 }
 
+fn native_bridge_compile_commands(output string) []string {
+	return output.split_into_lines().map(it.trim_space()).filter(it.starts_with('> ')
+		&& !it.starts_with('> mv ') && !it.starts_with('> ad-hoc sign ')
+		&& !it.starts_with('> codesign '))
+}
+
 fn test_macos_tcc_stats_keeps_native_bridge_on_cold_and_warm_builds() ! {
 	$if !macos {
 		return
@@ -34,7 +40,7 @@ fn test_macos_tcc_stats_keeps_native_bridge_on_cold_and_warm_builds() ! {
 		assert build.exit_code == 0, '${attempt}: ${build.output}'
 		assert build.output.contains('checker summary: 0 V errors'), build.output
 		assert !build.output.contains('falling back'), build.output
-		commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> '))
+		commands := native_bridge_compile_commands(build.output)
 		assert commands.len > 0 && commands.last().contains('tcc.exe'), build.output
 		run := cmdexec.run(exe, [])
 		assert run.exit_code == 0, run.output
@@ -206,7 +212,7 @@ fn test_macos_tcc_cached_native_interfaces_preserve_native_compiler_abi() ! {
 			build := cmdexec.run('env', args)
 			assert build.exit_code == 0, '${case.name}/${attempt}: ${build.output}'
 			if attempt > 0 {
-				commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> '))
+				commands := native_bridge_compile_commands(build.output)
 				assert commands.len > 0 && commands.last().contains('tcc.exe'), build.output
 			}
 			if attempt == 2 {
@@ -234,6 +240,18 @@ fn test_macos_tcc_links_cached_objc_dependencies_and_invalidates_nested_headers(
 	os.write_file(os.join_path(project, 'localutil', 'local.v'), 'module localutil\npub fn value() int { return 42 }\n')!
 	dependency_root := os.join_path(root, 'deps')
 	dependency := os.join_path(dependency_root, 'bridgeutil')
+	// Exercise gg's shared Objective-C state without importing the renderer,
+	// which exceeds the cold native bridge's source graph limit.
+	mono := os.join_path(dependency_root, 'mono')
+	os.mkdir_all(mono)!
+	os.write_file(os.join_path(mono, 'mono.c.v'), 'module mono
+#flag darwin -framework Cocoa
+#flag darwin -framework CoreGraphics
+#include "@VEXEROOT/vlib/gg/gg_darwin_force_mono.m"
+fn C.gg_set_force_mono(on int)
+fn C.gg_get_force_mono() int
+pub fn set(on int) { C.gg_set_force_mono(on) }
+')!
 	os.mkdir_all(dependency)!
 	os.write_file(os.join_path(dependency, 'private.h'), 'static int shared_calls;\nstatic int bridge_dependency_count(void) { return ++shared_calls; }\nstatic int bridge_dependency_tag(int n) { return n; }\n')!
 	os.write_file(os.join_path(dependency, 'native.c.v'), 'module bridgeutil\n#include "@DIR/private.h"\nfn C.bridge_dependency_count() int\nfn C.bridge_dependency_tag(n int) int\npub fn count() int { return C.bridge_dependency_count() }\npub fn native_number[T](n T) int { return C.bridge_dependency_tag(int(n)) }\n')!
@@ -254,7 +272,7 @@ fn test_macos_tcc_links_cached_objc_dependencies_and_invalidates_nested_headers(
 	os.write_file(os.join_path(project, 'half.h'), '#pragma once\n#include <stdint.h>\n#include <string.h>\n_Static_assert(__FLT16_MANT_DIG__ == 11, "binary16");\nstatic inline uint16_t bridge_half(double number) { _Float16 value = (_Float16)number; uint16_t bits; memcpy(&bits, &value, sizeof(bits)); return bits; }\n')!
 	os.write_file(os.join_path(project, 'native.m'), '#include <Foundation/Foundation.h>\n#include "value.h"\n#include "binding.h"\n#import "callback.h"\n#include "half.h"\n#if defined(__aarch64__)\n#include <arm_neon.h>\n#endif\ntypedef unsigned int NativeNumber;\nstatic NativeNumber bridge_number(NativeNumber n) { return n + 1; }\nstatic int bridge_answer(void) { static int calls; return NATIVE_ANSWER + (int)[@"v" length] + calls++; }\nint bridge_public(void) { return bridge_answer(); }\nstatic int bridge_negative(int n) { return -n; }\nstatic NSString* bridge_text(void) { return @"v"; }\n')!
 	source := os.join_path(project, 'main.c.v')
-	os.write_file(source, 'import os\nimport macos\nimport bridgeutil\nimport localutil\nimport gg\n#flag darwin -fobjc-arc\n#flag -D__TINYC__\n#flag darwin -framework Foundation\n#flag "${archive}"\n#include "@DIR/native.m"\nfn C.bridge_answer() int\nfn C.bridge_public() int\nfn C.bridge_negative(n int) int\nfn C.bridge_text() voidptr\nfn C.bridge_archive(n int) int\nfn C.bridge_unused() int\nfn C.bridge_number(n u32) u32\nfn C.bridge_half(n f64) u16\nfn C.bridge_callback(callback fn (u32) u32, n u32) u32\nfn callback(n u32) u32 { return n + 1 }\nfn next(n int) ?int { if n == 3 { return none }; return n }\nfn main() { assert @CCOMPILER == "tinyc"; pool := macos.autorelease_pool_new(); defer { macos.release(pool) }; assert macos.utf8_string(macos.nsstring("v")) == "v"; assert bridgeutil.number(bridgeutil.value()) == 42; assert localutil.value() == 42; assert bridgeutil.native_number(42) == 42; assert bridgeutil.count() == 1; assert C.bridge_dependency_count() == 2; gg.gg_set_force_mono(1); assert C.gg_get_force_mono() == 1; println(C.bridge_answer()); println(C.bridge_public()); println(C.bridge_negative(7)); println(os.args.len > 0); assert C.bridge_archive(41) == 42; assert C.bridge_number(41) == 42; assert C.bridge_half(1.5) == 0x3e00; assert C.bridge_callback(callback, 41) == 42; assert !isnil(C.bridge_text()); mut n := 0; for n < 5 && (next(n) or { break }) < 5 { n++ }; assert n == 3 }\n')!
+	os.write_file(source, 'import os\nimport macos\nimport bridgeutil\nimport localutil\nimport mono\n#flag darwin -fobjc-arc\n#flag -D__TINYC__\n#flag darwin -framework Foundation\n#flag "${archive}"\n#include "@DIR/native.m"\nfn C.bridge_answer() int\nfn C.bridge_public() int\nfn C.bridge_negative(n int) int\nfn C.bridge_text() voidptr\nfn C.bridge_archive(n int) int\nfn C.bridge_unused() int\nfn C.bridge_number(n u32) u32\nfn C.bridge_half(n f64) u16\nfn C.bridge_callback(callback fn (u32) u32, n u32) u32\nfn callback(n u32) u32 { return n + 1 }\nfn next(n int) ?int { if n == 3 { return none }; return n }\nfn main() { assert @CCOMPILER == "tinyc"; pool := macos.autorelease_pool_new(); defer { macos.release(pool) }; assert macos.utf8_string(macos.nsstring("v")) == "v"; assert bridgeutil.number(bridgeutil.value()) == 42; assert localutil.value() == 42; assert bridgeutil.native_number(42) == 42; assert bridgeutil.count() == 1; assert C.bridge_dependency_count() == 2; mono.set(1); assert C.gg_get_force_mono() == 1; println(C.bridge_answer()); println(C.bridge_public()); println(C.bridge_negative(7)); println(os.args.len > 0); assert C.bridge_archive(41) == 42; assert C.bridge_number(41) == 42; assert C.bridge_half(1.5) == 0x3e00; assert C.bridge_callback(callback, 41) == 42; assert !isnil(C.bridge_text()); mut n := 0; for n < 5 && (next(n) or { break }) < 5 { n++ }; assert n == 3 }\n')!
 	saved_cache := os.getenv_opt('V3CACHE')
 	saved_flags := os.getenv_opt('VFLAGS')
 	os.setenv('V3CACHE', os.join_path(root, 'cache'), true)
@@ -276,7 +294,7 @@ fn test_macos_tcc_links_cached_objc_dependencies_and_invalidates_nested_headers(
 		args << ['-o', exe, source]
 		build := cmdexec.run(@VEXE, args)
 		assert build.exit_code == 0, build.output
-		commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> '))
+		commands := native_bridge_compile_commands(build.output)
 		assert commands.len > 0, build.output
 		assert commands.last().contains('tcc.exe') && commands.last().contains('main.c'), build.output
 		if attempt == 1 {
@@ -290,8 +308,8 @@ fn test_macos_tcc_links_cached_objc_dependencies_and_invalidates_nested_headers(
 			43
 		}}\n-7\ntrue', run.output
 	}
-	uncached := cmdexec.run('env', [@VEXE, '-cc', 'tcc', '-nocache', '-no-retry-compilation', '-o',
-		os.join_path(root, 'uncached'), source])
+	uncached := cmdexec.run('env', [@VEXE, '-cc', 'tcc', '-nocache', '-no-retry-compilation', '-path',
+		'@vlib|${dependency_root}', '-o', os.join_path(root, 'uncached'), source])
 	assert uncached.exit_code != 0, uncached.output
 }
 
@@ -322,7 +340,7 @@ fn test_macos_tcc_cached_c_objects_do_not_require_objc_headers() ! {
 			'V3CACHE=' + os.join_path(root, 'cache'), @VEXE, '-cc', 'tcc', '-no-retry-compilation',
 			'-showcc', '-show-c-output', '-o', exe, source])
 		assert build.exit_code == 0, build.output
-		commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> '))
+		commands := native_bridge_compile_commands(build.output)
 		assert commands.len > 0 && commands.last().contains('tcc.exe'), build.output
 		if attempt == 1 {
 			assert !build.output.contains('Caching module '), build.output
@@ -360,7 +378,7 @@ fn test_macos_tcc_cached_external_module_invalidates_embedded_resource_metadata(
 			'-no-retry-compilation', '-showcc', '-show-c-output', '-path', '@vlib|${dependency_root}',
 			'-o', exe, source])
 		assert build.exit_code == 0, build.output
-		commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> '))
+		commands := native_bridge_compile_commands(build.output)
 		assert commands.len > 0 && commands.last().contains('tcc.exe'), build.output
 		if attempt in [1, 3] {
 			assert !build.output.contains('Caching module '), build.output

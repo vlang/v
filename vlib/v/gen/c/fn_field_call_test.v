@@ -14,13 +14,13 @@ fn fn_field_call_test_output(pointer_storage bool, pointer_type bool, pointer_fi
 
 	value_type := types.Type(types.Struct{ name_id: flat.source_type_id('FnFieldHolder') })
 	base_type := if pointer_type {
-		types.Type(types.Pointer{ base_type: &types.Type(value_type) })
+		types.Type(types.Pointer{ base_type: types.new_type_reference(value_type) })
 	} else {
 		value_type
 	}
 	callback_type := types.Type(tc.fn_type([types.Type(types.int_)], &types.Type(types.int_), []bool{}))
 	field_type := if pointer_field {
-		types.Type(types.Pointer{ base_type: &types.Type(callback_type) })
+		types.Type(types.Pointer{ base_type: types.new_type_reference(callback_type) })
 	} else {
 		callback_type
 	}
@@ -28,7 +28,7 @@ fn fn_field_call_test_output(pointer_storage bool, pointer_type bool, pointer_fi
 		name: 'callback'
 		typ:  field_type
 	}]
-	owner := tc.cur_scope.insert_with_owner('receiver', base_type)
+	owner := tc.cur_scope.insert_with_owner_id(flat.source_type_id('receiver'), 'receiver', base_type)
 	g.declare_local_c_type(owner, if pointer_storage { 'FnFieldHolder*' } else { 'FnFieldHolder' })
 
 	base_id := a.add_node(flat.Node{

@@ -613,6 +613,7 @@ fn (re &RE) get_char_class(pc int) string {
 	return unsafe { tos_clone(buf_ptr) }
 }
 
+@[direct_array_access]
 fn (re &RE) check_char_class(pc int, ch rune) bool {
 	mut cc_i := re.prog[pc].cc_index
 	for cc_i >= 0 && cc_i < re.cc.len && re.cc[cc_i].cc_type != cc_end {
@@ -1090,7 +1091,12 @@ fn (mut re RE) impl_compile(in_txt string) (int, int) {
 	mut group_stack_txt_index := []int{len: re.group_max_nested, init: -1}
 	mut group_stack_index := -1
 
-	re.query = in_txt // save the query string
+	$if ownership ? {
+		// The RE keeps the query for diagnostics; it must not share the caller's storage.
+		re.query = in_txt.clone()
+	} $else {
+		re.query = in_txt // save the query string
+	}
 
 	i = 0
 	for i < in_txt.len {

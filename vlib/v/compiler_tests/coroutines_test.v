@@ -62,8 +62,10 @@ fn main() {
 	co.sleep(0)
 	co.sleep(0)
 	assert done.len == 2
-	assert <-done == 7
-	assert <-done == 42
+	first := <-done
+	second := <-done
+	assert first == 7
+	assert second == 42
 
 	go delayed(done)
 	co.sleep(0)
@@ -71,14 +73,17 @@ fn main() {
 	co.sleep(20 * time.millisecond)
 	co.sleep(0)
 	assert done.len == 1
-	assert <-done == 3
+	delayed_value := <-done
+	assert delayed_value == 3
 
 	joinable := go thread_id()
-	assert joinable.wait() != owner
+	joined := joinable.wait()
+	assert joined != owner
 	native_done := chan u64{cap: 1}
 	parent := spawn native_go(native_done)
 	parent.wait()
-	assert <-native_done != owner
+	native_id := <-native_done
+	assert native_id != owner
 
 	input := goroutines.chan_make(int(sizeof(int)), 0)
 	go receive_from_thread(input, done)
@@ -88,7 +93,8 @@ fn main() {
 	worker.wait()
 	co.sleep(0)
 	assert done.len == 1
-	assert <-done == 99
+	from_thread := <-done
+	assert from_thread == 99
 }
 '
 
@@ -184,14 +190,213 @@ fn main() {
 }
 '
 
+const coroutine_socket_program = '
+import coroutines as co
+import net
+import time
+
+fn server_thread(gate chan bool, ready chan string) {
+	mut l := net.listen_tcp(.ip, "127.0.0.1:0") or {
+		ready <- "err:" + err.code().str()
+		return
+	}
+	addr := l.addr() or {
+		ready <- "err:" + err.code().str()
+		return
+	}
+	ready <- addr.str()
+	mut conn := l.accept() or { return }
+	_ := <-gate
+	conn.write_string("hello-from-server") or { return }
+	conn.close() or {}
+	l.close() or {}
+}
+
+fn ticker(ticks chan int) {
+	mut n := 0
+	for _ in 0 .. 100000 {
+		co.sleep(1 * time.millisecond)
+		ticks <- n
+		n++
+	}
+}
+
+fn reader(conn &net.TcpConn, started chan bool, done chan string) {
+	started <- true
+	mut buf := []u8{len: 64}
+	n := conn.read(mut buf) or {
+		done <- "err:" + err.code().str()
+		return
+	}
+	done <- buf[..n].bytestr()
+}
+
+fn timeout_reader(conn &net.TcpConn, started chan bool, done chan int) {
+	started <- true
+	mut buf := []u8{len: 64}
+	n := conn.read(mut buf) or {
+		done <- err.code()
+		return
+	}
+	_ = n
+	done <- -1
+}
+
+fn acceptor(mut l net.TcpListener, ready chan bool) {
+	mut conn := l.accept() or { return }
+	ready <- true
+	conn.set_read_timeout(10 * time.second)
+	mut buf := []u8{len: 64}
+	conn.read(mut buf) or {
+		conn.close() or {}
+		return
+	}
+	conn.close() or {}
+}
+
+fn udp_sender(gate chan bool, addr string) {
+	_ := <-gate
+	mut conn := net.dial_udp(addr) or { return }
+	conn.write_string("udp-hello") or { return }
+	conn.close() or {}
+}
+
+fn udp_reader(mut conn net.UdpConn, started chan bool, done chan string) {
+	started <- true
+	mut buf := []u8{len: 64}
+	n, _ := conn.read(mut buf) or {
+		done <- "err:" + err.code().str()
+		return
+	}
+	done <- buf[..n].bytestr()
+}
+
+fn main() {
+	gate := chan bool{cap: 1}
+	ready := chan string{cap: 1}
+	server := spawn server_thread(gate, ready)
+	for _ in 0 .. 1000 {
+		co.sleep(1 * time.millisecond)
+		if ready.len > 0 {
+			break
+		}
+	}
+	assert ready.len > 0
+	addr := <-ready
+	mut conn := net.dial_tcp(addr) or { panic(err) }
+	conn.set_read_timeout(5 * time.second)
+	started := chan bool{cap: 1}
+	done := chan string{cap: 1}
+	ticks := chan int{cap: 100000}
+	go reader(conn, started, done)
+	go ticker(ticks)
+	for _ in 0 .. 1000 {
+		co.sleep(1 * time.millisecond)
+		if started.len > 0 {
+			break
+		}
+	}
+	assert started.len > 0
+	for _ in 0 .. 2000 {
+		co.sleep(1 * time.millisecond)
+		if ticks.len >= 3 {
+			break
+		}
+	}
+	assert ticks.len >= 3
+	assert done.len == 0
+	gate <- true
+	for _ in 0 .. 2000 {
+		co.sleep(1 * time.millisecond)
+		if done.len > 0 {
+			break
+		}
+	}
+	assert done.len > 0
+	payload := <-done
+	assert payload == "hello-from-server"
+	server.wait()
+	conn.close() or {}
+
+	mut l2 := net.listen_tcp(.ip, "127.0.0.1:0") or { panic(err) }
+	addr2 := l2.addr() or { panic(err) }
+	acc_ready := chan bool{cap: 1}
+	spawn acceptor(mut l2, acc_ready)
+	mut conn2 := net.dial_tcp(addr2.str()) or { panic(err) }
+	conn2.set_read_timeout(150 * time.millisecond)
+	for _ in 0 .. 1000 {
+		co.sleep(1 * time.millisecond)
+		if acc_ready.len > 0 {
+			break
+		}
+	}
+	assert acc_ready.len > 0
+	before := ticks.len
+	started2 := chan bool{cap: 1}
+	done2 := chan int{cap: 1}
+	go timeout_reader(conn2, started2, done2)
+	for _ in 0 .. 3000 {
+		co.sleep(1 * time.millisecond)
+		if done2.len > 0 {
+			break
+		}
+	}
+	assert done2.len > 0
+	assert started2.len > 0
+	code := <-done2
+	assert code == net.err_timed_out_code
+	assert ticks.len > before
+	conn2.close() or {}
+	l2.close() or {}
+
+	mut udp := net.listen_udp("127.0.0.1:0") or { panic(err) }
+	udp.set_read_timeout(5 * time.second)
+	udp_addr := udp.sock.address() or { panic(err) }
+	gate2 := chan bool{cap: 1}
+	spawn udp_sender(gate2, udp_addr.str())
+	udp_before := ticks.len
+	udp_started := chan bool{cap: 1}
+	udp_done := chan string{cap: 1}
+	go udp_reader(mut udp, udp_started, udp_done)
+	for _ in 0 .. 1000 {
+		co.sleep(1 * time.millisecond)
+		if udp_started.len > 0 {
+			break
+		}
+	}
+	assert udp_started.len > 0
+	for _ in 0 .. 2000 {
+		co.sleep(1 * time.millisecond)
+		if ticks.len >= udp_before + 3 {
+			break
+		}
+	}
+	assert ticks.len >= udp_before + 3
+	assert udp_done.len == 0
+	gate2 <- true
+	for _ in 0 .. 2000 {
+		co.sleep(1 * time.millisecond)
+		if udp_done.len > 0 {
+			break
+		}
+	}
+	assert udp_done.len > 0
+	udp_payload := <-udp_done
+	assert udp_payload == "udp-hello"
+	udp.close() or {}
+	println("socket coroutine ok")
+}
+'
+
 fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
-	$if macos || linux {
+	$if macos || linux || windows {
 		dir := os.join_path(os.vtmp_dir(), 'native_coroutines_${os.getpid()}')
 		os.mkdir_all(dir)!
 		defer { os.rmdir_all(dir) or {} }
 		program := os.join_path(dir, 'main.v')
 		os.write_file(program, coroutine_program)!
-		args := [@VEXE, '-cc', 'cc', '-use-coroutines', 'run', program]
+		cc := $if windows { @CCOMPILER } $else { 'cc' }
+		args := [@VEXE, '-cc', cc, '-use-coroutines', 'run', program]
 		run := os.exec(args)
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'ran no-arg coroutine', run.output
@@ -213,7 +418,7 @@ fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
 }
 
 fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
-	$if macos || linux {
+	$if macos || linux || windows {
 		dir := os.join_path(os.vtmp_dir(), 'native_coroutine_codegen_${os.getpid()}')
 		os.mkdir_all(dir)!
 		defer { os.rmdir_all(dir) or {} }
@@ -233,5 +438,20 @@ fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 		prealloc_code := os.read_file(generated)!
 		assert !prealloc_code.contains('__v_coroutine_spawn(')
 		assert prealloc_code.contains('__v_thread_spawn_detached(work_thread_wrapper_detached, (void*)(NULL), NULL)')
+	}
+}
+
+fn test_coroutine_sockets_do_not_stall_siblings() ! {
+	$if macos || linux || windows {
+		dir := os.join_path(os.vtmp_dir(), 'native_coroutine_sockets_${os.getpid()}')
+		os.mkdir_all(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		program := os.join_path(dir, 'main.v')
+		os.write_file(program, coroutine_socket_program)!
+		cc := $if windows { @CCOMPILER } $else { 'cc' }
+		args := [@VEXE, '-cc', cc, '-use-coroutines', 'run', program]
+		run := os.exec(args)
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'socket coroutine ok', run.output
 	}
 }

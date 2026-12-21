@@ -60,6 +60,11 @@ jobs:
           ./v retry -- sudo apt install imagemagick openimageio-tools libgl1-mesa-dev libgl1-mesa-dri xvfb libxcursor-dev libxi-dev libxrandr-dev freeglut3-dev xsel xclip libx11-dev libx11-xcb-dev libegl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev wayland-protocols
           ./v retry -- ./v download https://raw.githubusercontent.com/tremby/imgur.sh/c98345d/imgur.sh
           ./v retry -- git clone https://github.com/Larpon/gg-regression-images gg-regression-images
+          # Use the text.shape rendering until the upstream fontstash reference is updated.
+          raven=gg-regression-images/examples/gg/raven_text_rendering_5.png
+          if [ "$(git hash-object "$raven")" = "77d77f464b3a916a3cb538755b90cf547553fa16" ]; then
+            cp .github/gg/raven_text_rendering_5.png "$raven"
+          fi
           chmod +x ./imgur.sh
 
       - name: Check Wayland pipe descriptor ABI
@@ -147,6 +152,18 @@ jobs:
             -s "-screen 0 1280x1024x24 -fbdir /var/tmp/" \
             timeout --signal=TERM --kill-after=15s 10m \
             ./v gret -t ./gg-regression-images/vgret.v_examples.toml -v ./gg-sample_images ./gg-regression-images
+
+      - name: Keep the failed screenshots
+        if: steps.compare.outcome != 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: gg-regression-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.VTMP }}/fail.png
+            ${{ env.VTMP }}/diff.png
+            gg-sample_images/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload regression to imgur
         if: steps.compare.outcome != 'success'

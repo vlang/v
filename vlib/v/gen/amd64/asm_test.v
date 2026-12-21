@@ -2,6 +2,71 @@ module amd64
 
 import v.ssa
 
+fn test_amd64_known_shift_counts_skip_runtime_guard() {
+	for i, op in [ssa.OpCode.shl, .ashr, .lshr] {
+		for count in ['17', '63', '-1', '64', '9223372036854775808'] {
+			mut m := ssa.Module.new()
+			typ := m.type_store.get_int(64)
+			lhs := m.add_value(.argument, typ, 'value', 0)
+			rhs := m.get_or_add_const(typ, count)
+			result := m.add_value(.instruction, typ, '', 0)
+			mut g := Gen.new(m)
+			g.reg_map[lhs] = int(rdi)
+			g.reg_map[result] = int(rax)
+
+			g.gen_integer_shift(op, lhs, rhs, result)
+
+			if count in ['17', '63'] {
+				modrm := [u8(0xe0), 0xf8, 0xe8][i]
+				assert g.elf.text_data == [u8(0x48), 0x89, 0xf8, 0x48, 0xc1, modrm, u8(count.int())]
+			} else {
+				assert g.elf.text_data == [u8(0x31), 0xc0]
+			}
+		}
+	}
+}
+
+fn test_amd64_immediate_left_shift_wraps_to_byte_width() {
+	mut m := ssa.Module.new()
+	count_type := m.type_store.get_int(64)
+	rhs := m.get_or_add_const(count_type, '7')
+	for unsigned in [false, true] {
+		typ := if unsigned { m.type_store.get_uint(8) } else { m.type_store.get_int(8) }
+		lhs := m.add_value(.argument, typ, 'value', 0)
+		result := m.add_value(.instruction, typ, '', 0)
+		mut g := Gen.new(m)
+		g.reg_map[lhs] = int(rdi)
+		g.reg_map[result] = int(rax)
+
+		g.gen_integer_shift(.shl, lhs, rhs, result)
+
+		// mov rax, rdi; shl rax, 7; movsx/movzx rax, al
+		extend := if unsigned { u8(0xb6) } else { u8(0xbe) }
+		assert g.elf.text_data == [u8(0x48), 0x89, 0xf8, 0x48, 0xc1, 0xe0, 7, 0x48, 0x0f, extend,
+			0xc0]
+	}
+}
+
+fn test_amd64_runtime_arithmetic_shift_zeros_oversized_counts() {
+	mut m := ssa.Module.new()
+	typ := m.type_store.get_int(64)
+	lhs := m.add_value(.argument, typ, 'value', 0)
+	rhs := m.add_value(.argument, typ, 'count', 1)
+	result := m.add_value(.instruction, typ, '', 0)
+	mut g := Gen.new(m)
+	g.reg_map[lhs] = int(rdi)
+	g.reg_map[rhs] = int(rsi)
+	g.reg_map[result] = int(rax)
+
+	g.gen_integer_shift(.ashr, lhs, rhs, result)
+
+	code := g.elf.text_data
+	// jae skips the regular shift to reach xor eax, eax.
+	assert code[11..17] == [u8(0x0f), 0x83, 14, 0, 0, 0]
+	// sar rax, cl; jmp past xor eax, eax.
+	assert code[23..] == [u8(0x48), 0xd3, 0xf8, 0xe9, 2, 0, 0, 0, 0x31, 0xc0]
+}
+
 fn test_amd64_prologue_and_stack_encodings() {
 	mut g := Gen.new(ssa.Module.new())
 	asm_endbr64(mut g)
@@ -194,4 +259,62 @@ fn test_amd64_inline_asm_immediate_widths() {
 		0xff,
 		0xff,
 	]
+}
+
+fn test_amd64_narrow_left_shift_canonicalizes_its_result() {
+	for unsigned in [false, true] {
+		mut m := ssa.Module.new()
+		typ := if unsigned { m.type_store.get_uint(8) } else { m.type_store.get_int(8) }
+		lhs := m.add_value(.argument, typ, 'value', 0)
+		rhs := m.add_value(.argument, m.type_store.get_int(64), 'count', 1)
+		result := m.add_value(.instruction, typ, '', 0)
+		mut g := Gen.new(m)
+		g.reg_map[lhs] = int(rdi)
+		g.reg_map[rhs] = int(rsi)
+		g.reg_map[result] = int(rax)
+
+		g.gen_integer_shift(.shl, lhs, rhs, result)
+
+		// The in-range path left-shifts, then sign- or zero-extends AL.
+		data := g.elf.text_data
+		code := data[data.len - 14..data.len - 7]
+		extend := if unsigned { u8(0xb6) } else { u8(0xbe) }
+		assert code == [u8(0x48), 0xd3, 0xe0, 0x48, 0x0f, extend, 0xc0]
+	}
+}
+
+fn test_amd64_out_of_range_arithmetic_shift_returns_zero() {
+	mut m := ssa.Module.new()
+	typ := m.type_store.get_int(64)
+	lhs := m.add_value(.argument, typ, 'value', 0)
+	rhs := m.add_value(.argument, typ, 'count', 1)
+	result := m.add_value(.instruction, typ, '', 0)
+	mut g := Gen.new(m)
+	g.reg_map[lhs] = int(rdi)
+	g.reg_map[rhs] = int(rsi)
+	g.reg_map[result] = int(rax)
+
+	g.gen_integer_shift(.ashr, lhs, rhs, result)
+
+	data := g.elf.text_data
+	// The out-of-range path ends by clearing EAX.
+	assert data[data.len - 2..] == [u8(0x31), 0xc0]
+}
+
+// min_i64 / -1 does not fit in a signed 64-bit quotient, so x86 idiv traps
+// (#DE, SIGFPE) while V and the C backend wrap the quotient and give 0 for the
+// remainder. The guard negates (or zeroes) instead of dividing by -1.
+fn test_amd64_signed_division_guards_the_min_int_overflow() {
+	expected := {
+		ssa.OpCode.sdiv: [u8(0x48), 0x83, 0xF9, 0xFF, 0x0F, 0x85, 0x08, 0x00, 0x00, 0x00, 0x48,
+			0xF7, 0xD8, 0xE9, 0x05, 0x00, 0x00, 0x00, 0x48, 0x99, 0x48, 0xF7, 0xF9]
+		ssa.OpCode.srem: [u8(0x48), 0x83, 0xF9, 0xFF, 0x0F, 0x85, 0x07, 0x00, 0x00, 0x00, 0x31,
+			0xC0, 0xE9, 0x08, 0x00, 0x00, 0x00, 0x48, 0x99, 0x48, 0xF7, 0xF9, 0x48, 0x89, 0xD0]
+	}
+	for op, bytes in expected {
+		mut m := ssa.Module.new()
+		mut g := Gen.new(m)
+		g.gen_signed_division_overflow_guard(op)
+		assert g.elf.text_data == bytes, '${op}: ${g.elf.text_data}'
+	}
 }

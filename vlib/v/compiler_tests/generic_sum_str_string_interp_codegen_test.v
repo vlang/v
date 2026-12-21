@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_generic_sum_str_is_used_for_string_interpolation() {
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_sum_str_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_sum_str_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v3_generic_sum_str_input')
+	bin := os.join_path(root, 'v_generic_sum_str_input')
 	src := bin + '.v'
 	os.write_file(src, "type Maybe[T] = Empty | Some[T]
 
@@ -46,12 +46,12 @@ fn main() {
 }
 
 fn test_monomorphization_synthesizes_late_auto_str_helpers() {
-	root := os.join_path(os.vtmp_dir(), 'v3_late_auto_str_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_late_auto_str_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	vlib_dir := os.dir(os.dir(os.dir(@FILE)))
-	src := os.join_path(vlib_dir, 'toml', 'tests', 'reflect_test.v')
-	bin := os.join_path(root, 'v3_late_auto_str_test')
+	src := os.join_path(vlib_dir, 'toml', 'tests', 'encode_and_decode_test.v')
+	bin := os.join_path(root, 'v_late_auto_str_test')
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output

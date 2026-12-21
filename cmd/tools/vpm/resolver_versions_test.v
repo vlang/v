@@ -1,10 +1,12 @@
 module main
 
 import semver
+import v.util.version
+import v.vmod
 
-fn vd(version string, deps ...string) VersionedDeps {
+fn vd(package_version string, deps ...string) VersionedDeps {
 	return VersionedDeps{
-		version: version
+		version: package_version
 		deps:    deps
 	}
 }
@@ -456,4 +458,135 @@ fn resolve_with_backtracking(candidates map[string][]VersionedDeps, constraints 
 // search instead of independently accepting incompatible dependency versions.
 fn resolve_with_pubgrub(candidates map[string][]VersionedDeps, constraints map[string][]Constraint) !map[string]string {
 	return resolve_with_backtracking(candidates, constraints)!
+}
+
+fn test_release_policy_compares_instants_and_validates_durations() {
+	assert release_cutoff_unix('2026-06-02T00:00:00+02:00')! < release_cutoff_unix('2026-06-01T23:00:00Z')!
+	assert release_cutoff_unix('2026-06-01')! == release_cutoff_unix('2026-06-01T00:00:00Z')!
+	assert release_age_seconds('2d')! == 172800
+	assert release_age_seconds('3h')! == 10800
+	assert release_age_seconds('5m')! == 300
+	assert release_age_seconds('4')! == 14400
+	assert release_age_seconds('0h')! == 0
+	for value in ['', '-1d', '1s', '1.5h', 'invalid', '9223372036854775807d'] {
+		mut failed := false
+		release_age_seconds(value) or { failed = true }
+		assert failed, value
+	}
+	for value in ['', 'invalid', '2026-01-01Tinvalid'] {
+		mut failed := false
+		release_cutoff_unix(value) or { failed = true }
+		assert failed, value
+	}
+}
+
+fn test_registry_qualified_lock_keys_keep_registry_identity() {
+	assert lockfile_module_key('pkg@registry-one:1.0.0') == 'pkg@registry-one:1.0.0'
+	assert lockfile_module_key('pkg@registry-one:1.0.0') != lockfile_module_key('pkg@registry-two:1.0.0')
+	assert lockfile_module_key('pkg@v1.0.0') == 'pkg'
+	assert lockfile_module_key('git@example.com:owner/pkg.git@v1.0.0') == 'git@example.com:owner/pkg.git'
+}
+
+fn manifest_with_min_v(min_v string) vmod.Manifest {
+	return vmod.decode("Module {\n\tname: 'example'\n\tmin_v: '${min_v}'\n}\n") or {
+		panic('could not build a manifest with min_v: ' + err.msg())
+	}
+}
+
+fn test_min_v_violation_accepts_a_manifest_without_one() {
+	manifest := vmod.decode("Module {\n\tname: 'example'\n}\n") or { panic(err) }
+	if viol := min_v_violation(manifest, 'example') {
+		assert false, 'a manifest without min_v must be accepted, got ${viol}'
+	}
+}
+
+fn test_min_v_violation_accepts_this_compiler_and_anything_older() {
+	if viol := min_v_violation(manifest_with_min_v(version.v_version), 'example') {
+		assert false, 'min_v equal to the running compiler must be accepted, got ${viol}'
+	}
+	if viol := min_v_violation(manifest_with_min_v('0.0.1'), 'example') {
+		assert false, 'a min_v below the running compiler must be accepted, got ${viol}'
+	}
+}
+
+fn test_min_v_violation_refuses_a_newer_compiler() {
+	// A refusal here is the whole point of min_v, so assert on the error itself
+	// rather than on the absence of an error.
+	viol := min_v_violation(manifest_with_min_v('99.0.0'), 'example') or {
+		assert false, 'min_v 99.0.0 must be refused by compiler ${version.v_version}, got none'
+		return
+	}
+	assert viol.module_name == 'example'
+	assert viol.required == '99.0.0'
+	assert viol.installed == version.v_version
+	msg := viol.msg()
+	assert msg.contains('example'), msg
+	assert msg.contains('99.0.0'), msg
+	assert msg.contains(version.v_version), msg
+}
+
+fn test_min_v_violation_refuses_a_malformed_value() {
+	// A module author who cannot spell their own requirement must not be installed:
+	// the alternative is a module on disk that nothing can check later.
+	if viol := min_v_violation(manifest_with_min_v('not-a-version'), 'example') {
+		assert viol.required == 'not-a-version'
+		return
+	}
+	assert false, 'a malformed min_v must be refused, got none'
+}
+
+fn test_min_v_violation_compares_numerically_not_lexically() {
+	// 0.5.10 is newer than 0.5.2 even though the string sorts lower, so a compiler at
+	// 0.5.2 has to be refused by min_v 0.5.10. Build the pair from the running
+	// compiler's own patch level so the test asserts nothing about a fixed version.
+	running := semver.from(version.v_version) or { panic(err) }
+	newer := semver.build(running.major, running.minor, running.patch + 1)
+	older := if running.patch > 0 {
+		semver.build(running.major, running.minor, running.patch - 1)
+	} else {
+		semver.build(running.major, running.minor - 1, 0)
+	}
+	if viol := min_v_violation(manifest_with_min_v('${newer.major}.${newer.minor}.${newer.patch}'),
+		'example')
+	{
+		assert viol.required == newer.str()
+	} else {
+		assert false, 'min_v ${newer.str()} must refuse compiler ${version.v_version}'
+	}
+	if viol := min_v_violation(manifest_with_min_v('${older.major}.${older.minor}.${older.patch}'),
+		'example')
+	{
+		assert false, 'min_v ${older.str()} is below ${version.v_version} and must be accepted, got ${viol}'
+	}
+}
+
+fn test_min_v_violation_refuses_a_prerelease_of_the_next_patch() {
+	// A prerelease of a newer line is not something the current compiler satisfies.
+	running := semver.from(version.v_version) or { panic(err) }
+	newer := semver.build(running.major, running.minor, running.patch + 1)
+	if viol := min_v_violation(manifest_with_min_v('${newer.major}.${newer.minor}.${newer.patch}-beta.1'),
+		'example')
+	{
+		return
+	}
+	assert false, 'min_v ${newer.str()}-beta.1 must refuse compiler ${version.v_version}'
+}
+
+fn test_min_v_violation_ignores_an_empty_value() {
+	// `min_v: ''` is what a template renders; refusing to install over it would be
+	// worse than not checking.
+	if viol := min_v_violation(manifest_with_min_v(''), 'example') {
+		assert false, 'an empty min_v must be ignored, not refused, got ${viol}'
+	}
+}
+
+fn test_check_min_v_raises_the_violation() {
+	check_min_v(manifest_with_min_v('99.0.0'), 'example') or { return }
+	assert false, 'check_min_v must refuse min_v 99.0.0, got no error'
+}
+
+fn test_check_min_v_is_silent_when_satisfied() {
+	check_min_v(manifest_with_min_v(version.v_version), 'example') or {
+		panic('check_min_v must accept min_v ${version.v_version}: ' + err.msg())
+	}
 }

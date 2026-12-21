@@ -4,6 +4,7 @@ import os
 import v.flat
 import v.parser
 import v.pref
+import v.token
 import v.types { unalias_type }
 
 fn test_codegen_generic_inference_retains_source_ids_and_first_binding() {
@@ -81,7 +82,7 @@ fn test_type_references_thread_through_containers() {
 		name_id: flat.source_type_id('thread')
 	})
 	thread_array := types.Type(types.Array{
-		elem_type: &types.Type(thread_type)
+		elem_type: types.new_type_reference(thread_type)
 	})
 	assert type_references_thread(thread_type)
 	assert type_references_thread(thread_array)
@@ -89,7 +90,7 @@ fn test_type_references_thread_through_containers() {
 		name_id: flat.source_type_id('thread dep.Result')
 	}))
 	assert type_references_thread(types.Type(types.Pointer{
-		base_type: &types.Type(thread_array)
+		base_type: types.new_type_reference(thread_array)
 	}))
 	assert !type_references_thread(types.Type(types.Array{
 		elem_type: &types.Type(types.int_)
@@ -392,7 +393,7 @@ fn test_specialized_generic_struct_default_value_preserves_field_defaults() {
 	assert string_default_value_text.contains('.ch = sync__new_channel_st((u32)(1), (u32)(sizeof(string)))'), string_default_value_text
 	assert string_default_value_text.contains('.size = sizeof(string)'), string_default_value_text
 	string_sid := g.intern_string('string')
-	assert string_default_value_text.contains('.name = _str_${string_sid}'), string_default_value_text
+	assert string_default_value_text.contains('.name = _s${string_sid}'), string_default_value_text
 	// The specialization context is restored after the defaults were emitted.
 	assert g.struct_default_generic_params.len == 0
 	assert g.struct_default_generic_args_text().len == 0
@@ -510,10 +511,58 @@ fn test_optional_scan_lanes_preserve_declaration_and_unresolved_call_types() {
 	assert split.multi_return_types_ready
 }
 
+fn test_unresolved_call_wrappers_use_the_call_site_type_scope() {
+	mut ast := flat.FlatAst.new()
+	mut files := token.FileSet.new()
+	ast.source_files[1] = files.add_file('left.v', 4)
+	ast.source_files[2] = files.add_file('right.v', 4)
+	for module_name in ['left', 'right'] {
+		ast.add_node(flat.Node{ kind: .file, value: '${module_name}.v' })
+		ast.add_node(flat.Node{ kind: .module_decl, value: module_name })
+		ast.add_node(flat.Node{ kind: .sizeof_expr, value: '?&OnlySizeof' })
+	}
+	wrapped := flat.source_type_id('?&Item')
+	ast.add_node(flat.Node{ kind: .call, typ: wrapped, pos: token.new_pos(1, 1) })
+	ast.add_node(flat.Node{ kind: .call, typ: wrapped, pos: token.new_pos(2, 1) })
+	for file_id in [1, 2, 1, 2] {
+		child := ast.add_node(flat.Node{ kind: .ident, pos: token.new_pos(file_id, 1) })
+		start := ast.begin_children()
+		ast.add_child(child)
+		ast.add_node(flat.Node{
+			kind:           .call
+			typ:            flat.source_type_id('!&Item')
+			children_start: start
+			children_count: 1
+		})
+	}
+	mut tc := types.TypeChecker.new(&ast)
+	tc.file_modules['left.v'] = 'left'
+	tc.file_modules['right.v'] = 'right'
+	tc.structs[flat.source_type_id('left.Item')] = []types.StructField{}
+	tc.structs[flat.source_type_id('right.Item')] = []types.StructField{}
+	tc.structs[flat.source_type_id('left.OnlySizeof')] = []types.StructField{}
+	tc.structs[flat.source_type_id('right.OnlySizeof')] = []types.StructField{}
+	tc.cur_file = 'right.v'
+	tc.cur_module = 'right'
+	mut g := FlatGen.new()
+	g.a = &ast
+	g.tc = &tc
+	g.collect_unresolved_call_optional_types()
+	assert g.needed_optional_types.contains('__v_option_left__Itemptr')
+	assert g.needed_optional_types.contains('__v_option_right__Itemptr')
+	assert g.needed_optional_types.contains('__v_result_left__Itemptr')
+	assert g.needed_optional_types.contains('__v_result_right__Itemptr')
+	assert g.needed_optional_types.contains('__v_option_left__OnlySizeofptr')
+	assert g.needed_optional_types.contains('__v_option_right__OnlySizeofptr')
+	assert g.needed_optional_types.keys().last() == '__v_option_right__OnlySizeofptr'
+	assert tc.cur_file == 'right.v'
+	assert tc.cur_module == 'right'
+}
+
 fn test_void_pointer_predicate_preserves_alias_and_named_type_rules() {
 	void_alias := types.Type(types.Alias{ name_id: flat.source_type_id('Nothing'), base_type: &types.Type(types.void_) })
 	for typ in [types.Type(types.voidptr_),
-		types.Type(types.Pointer{ base_type: &types.Type(void_alias) }),
+		types.Type(types.Pointer{ base_type: types.new_type_reference(void_alias) }),
 		types.Type(types.Alias{ name_id: flat.source_type_id('Opaque'), base_type: &types.Type(types.voidptr_) }),
 		types.Type(types.Alias{ name_id: flat.source_type_voidptr, base_type: &types.Type(types.int_) }),
 		types.Type(types.Struct{ name_id: flat.source_type_voidptr }),
@@ -532,7 +581,7 @@ fn test_void_pointer_predicate_preserves_alias_and_named_type_rules() {
 }
 
 fn test_enum_autostr_emission_follows_used_function_filter() {
-	test_dir := os.join_path(os.vtmp_dir(), 'v3_enum_autostr_used_${os.getpid()}')
+	test_dir := os.join_path(os.vtmp_dir(), 'v_enum_autostr_used_${os.getpid()}')
 	os.rmdir_all(test_dir) or {}
 	os.mkdir_all(test_dir) or { panic(err) }
 	defer {
@@ -648,7 +697,7 @@ fn test_optional_payload_qualifies_concrete_generic_struct() {
 		elem_type: &types.Type(types.int_)
 	})) == 'Array'
 	result_type := types.Type(types.ResultType{
-		base_type: &types.Type(value_type)
+		base_type: types.new_type_reference(value_type)
 	})
 	assert g.optional_type_name(result_type) == '__v_result_json2__StructKeyDecodeResult_TestEchoArgs'
 	assert flat.source_type_name(g.needed_optional_types.value_id('__v_result_json2__StructKeyDecodeResult_TestEchoArgs')) == 'json2__StructKeyDecodeResult_TestEchoArgs'
@@ -680,7 +729,7 @@ fn test_value_type_qualifies_concrete_generic_struct() {
 		name_id: flat.source_type_id('QueryBuilder_User')
 	})
 	pointer_type := types.Type(types.Pointer{
-		base_type: &types.Type(value_type)
+		base_type: types.new_type_reference(value_type)
 	})
 	assert g.value_c_type(value_type) == 'orm__QueryBuilder_User'
 	assert g.value_c_type(pointer_type) == 'orm__QueryBuilder_User*'
@@ -863,7 +912,7 @@ fn test_optional_payload_qualifies_interface() {
 	})
 	assert g.optional_payload_c_type(value_type) == 'firebird__Value'
 	result_type := types.Type(types.ResultType{
-		base_type: &types.Type(value_type)
+		base_type: types.new_type_reference(value_type)
 	})
 	assert g.optional_type_name(result_type) == '__v_result_firebird__Value'
 }
@@ -882,7 +931,7 @@ fn test_optional_payload_keeps_concrete_c_type_with_interface_collision() {
 	assert g.value_c_type(value_type) == 'Value'
 	assert g.optional_payload_c_type(value_type) == 'Value'
 	result_type := types.Type(types.ResultType{
-		base_type: &types.Type(value_type)
+		base_type: types.new_type_reference(value_type)
 	})
 	assert g.optional_type_name(result_type) == '__v_result_Value'
 }
@@ -894,7 +943,7 @@ fn test_c_alias_value_type_preserves_the_system_typedef() {
 		base_type: &types.Type(types.u32_)
 	})
 	assert g.value_c_type(c_alias) == 'DWORD'
-	assert g.value_c_type(types.Type(types.Pointer{ base_type: &types.Type(c_alias) })) == 'DWORD*'
+	assert g.value_c_type(types.Type(types.Pointer{ base_type: types.new_type_reference(c_alias) })) == 'DWORD*'
 }
 
 fn test_optional_typedef_keeps_qualified_interface_with_struct_collision() {
@@ -1181,14 +1230,14 @@ fn test_array_equality_depth_follows_the_resolved_element_type() {
 	mut elem_type := types.Type(types.int_)
 	for _ in 0 .. 8 {
 		elem_type = types.Type(types.Array{
-			elem_type: &types.Type(elem_type)
+			elem_type: types.new_type_reference(elem_type)
 		})
 	}
 	assert array_equality_depth_from_elem_type(elem_type) == 9
 }
 
 fn test_enum_decls_resets_checker_module_at_file_boundary() {
-	test_dir := os.join_path(os.vtmp_dir(), 'v3_enum_decls_module_reset_${os.getpid()}')
+	test_dir := os.join_path(os.vtmp_dir(), 'v_enum_decls_module_reset_${os.getpid()}')
 	os.rmdir_all(test_dir) or {}
 	os.mkdir_all(test_dir) or { panic(err) }
 	defer {
@@ -1333,7 +1382,7 @@ fn test_unalias_type_traverses_without_a_depth_limit() {
 	for i in 0 .. 2048 {
 		alias := types.Alias{
 			name_id:   flat.source_type_id('Alias${i}')
-			base_type: &types.Type(typ)
+			base_type: types.new_type_reference(typ)
 		}
 		typ = types.Type(alias)
 	}

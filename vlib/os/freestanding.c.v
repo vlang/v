@@ -13,23 +13,26 @@ module os
 // it also handles sizeless /proc and /sys files that a size-based read would
 // truncate.
 $if freestanding || syscalls {
+	@[manualfree]
 	fn fsys_read_file(path string) ![]u8 {
 		fd, e := bf_openat(path.str, u64(o_rdonly), u64(0))
 		if e != 0 {
-			return error_with_code('read_file failed: errno ${e}', e)
+			return error_with_code('read_file failed: ${posix_get_error_msg(e)}', e)
 		}
 		defer {
 			bf_close(fd)
 		}
 		mut data := []u8{cap: 4096}
 		mut chunk := []u8{len: 4096}
+		defer { unsafe { chunk.free() } }
 		for {
 			nr, re := bf_read(fd, chunk.data, chunk.len)
 			if re == 4 { // EINTR
 				continue
 			}
 			if re != 0 {
-				return error_with_code('read_file failed: errno ${re}', re)
+				unsafe { data.free() }
+				return error_with_code('read_file failed: ${posix_get_error_msg(re)}', re)
 			}
 			if nr == 0 {
 				break
@@ -46,7 +49,7 @@ $if freestanding || syscalls {
 		// As with create(), the kernel applies the process umask to new files.
 		fd, e := bf_openat(path.str, u64(o_wronly | o_create | o_trunc), u64(0o666))
 		if e != 0 {
-			return error_with_code('write_file failed: errno ${e}', e)
+			return error_with_code('write_file failed: ${posix_get_error_msg(e)}', e)
 		}
 		defer {
 			bf_close(fd)
@@ -59,7 +62,7 @@ $if freestanding || syscalls {
 				continue
 			}
 			if we != 0 {
-				return error_with_code('write_file failed: errno ${we}', we)
+				return error_with_code('write_file failed: ${posix_get_error_msg(we)}', we)
 			}
 			if nw == 0 {
 				return error_with_code('write_file failed: 0 bytes written', 0)
@@ -75,14 +78,14 @@ $if freestanding || syscalls {
 	fn fsys_ls(path string) ![]string {
 		fd, e := bf_openat_dir(path.str)
 		if e != 0 {
-			return error_with_code('ls() couldnt open dir "${path}": errno ${e}', e)
+			return error_with_code('ls() couldnt open dir "${path}": ${posix_get_error_msg(e)}', e)
 		}
 		defer {
 			bf_close(fd)
 		}
 		bf_entries, e2 := bf_readdir(fd)
 		if e2 != 0 {
-			return error_with_code('ls() failed: errno ${e2}', e2)
+			return error_with_code('ls() failed: ${posix_get_error_msg(e2)}', e2)
 		}
 		return bf_entries
 	}
@@ -98,14 +101,13 @@ $if freestanding || syscalls {
 		return bf_truncate(path, len)
 	}
 
-	// fsys_getenv returns the value and whether the variable named `key` is
-	// present in the process environment. Linux rides the kernel's
-	// /proc/self/environ snapshot (a NUL-separated `KEY=VALUE` block) through
-	// the plain file-read route, which the C and native backends lower with
-	// the same syscalls — no pointer-chain walk of the envp block, which the
-	// native backend lowers differently than the C backend. The other
-	// platforms keep the bf walk.
+	// fsys_getenv reads the live V environment on the supported freestanding C
+	// targets. Other Linux backends retain their /proc startup snapshot because
+	// the experimental native backend lowers argv pointer walks differently.
 	fn fsys_getenv(key string) (string, bool) {
+		$if freestanding && (linux || (macos && amd64)) && !native {
+			return fsys_environment_get(key)
+		}
 		$if linux {
 			return fsys_proc_env_find(key)
 		}
@@ -130,7 +132,7 @@ $if freestanding || syscalls {
 				}
 				n++
 			}
-			if eq >= 0 && (eq - i) == key.len && n > (eq + 1) {
+			if eq > i && (eq - i) == key.len {
 				mut same := true
 				for k in 0 .. key.len {
 					if content[i + k] != key[k] {
@@ -150,10 +152,17 @@ $if freestanding || syscalls {
 
 	// fsys_proc_environ_map returns every `KEY=VALUE` entry of
 	// /proc/self/environ as a map.
+	@[manualfree]
 	fn fsys_proc_environ_map() map[string]string {
 		mut res := map[string]string{}
 		content := fsys_read_file('/proc/self/environ') or { return res }
 		text := content.bytestr()
+		defer {
+			unsafe {
+				text.free()
+				content.free()
+			}
+		}
 		mut i := 0
 		for i < text.len {
 			mut eq := -1
@@ -164,10 +173,11 @@ $if freestanding || syscalls {
 				}
 				n++
 			}
-			if eq >= 0 && eq > i && n > (eq + 1) {
+			if eq > i {
 				key := text[i..eq].clone()
 				val := text[eq + 1..n].clone()
 				res[key] = val
+				unsafe { key.free() }
 			}
 			i = n + 1
 		}
@@ -239,39 +249,6 @@ $if freestanding || syscalls {
 			mtime: stx.mtime
 			ctime: stx.ctime
 		}
-	}
-
-	// fsys_real_path makes `fpath` absolute and resolves `.` and `..` lexically.
-	// It does not chase symlinks: there is no realpath syscall, and Zig's
-	// O_PATH-open + /proc/self/fd read depends on procfs, which is not portable.
-	fn fsys_real_path(fpath string) string {
-		if fpath.len == 0 {
-			return '.'
-		}
-		mut comps := []string{cap: 24}
-		if !fpath.starts_with('/') {
-			for p in getwd().split('/') {
-				if p != '' {
-					comps << p
-				}
-			}
-		}
-		for p in fpath.split('/') {
-			if p == '' || p == '.' {
-				continue
-			}
-			if p == '..' {
-				if comps.len > 0 {
-					comps.pop()
-				}
-				continue
-			}
-			comps << p
-		}
-		if comps.len == 0 {
-			return '/'
-		}
-		return '/' + comps.join('/')
 	}
 
 	// fsys_ioctl issues `request` on `fd` (FIONREAD) through the bf surface.

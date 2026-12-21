@@ -1,11 +1,13 @@
 module module_cache_fixture
 
 import os
+import time
 
 // Helpers of the module_cache*_test.v files. Each of those is a test program of its own, so
 // that the test runner can run them at the same time.
 
 const module_cache_vlib_dir = os.dir(os.dir(os.dir(os.dir(@FILE))))
+const fixture_mtime = time.utc().unix() - 3600
 
 // module_cache_vtmp_path returns the temporary folder of this test program.
 pub fn module_cache_vtmp_path() string {
@@ -19,11 +21,15 @@ pub fn module_cache_compiler() string {
 	return @VEXE
 }
 
-// write_module_cache_file writes `source` to the file `relative_path` of the project `root`.
+// write_module_cache_file writes a fixture with a distinct timestamp that predates
+// the next build marker, including when an edit keeps the file size unchanged.
 pub fn write_module_cache_file(root string, relative_path string, source string) {
 	path := os.join_path(root, relative_path)
 	os.mkdir_all(os.dir(path)) or { panic(err) }
+	previous_mtime := os.file_last_mod_unix(path)
+	mtime := if previous_mtime >= fixture_mtime { previous_mtime + 1 } else { fixture_mtime }
 	os.write_file(path, source) or { panic(err) }
+	os.utime(path, mtime, mtime) or { panic(err) }
 }
 
 // create_module_cache_vroot makes `root` a V root whose standard library is the one of this tree.
@@ -68,13 +74,13 @@ pub fn create_module_cache_shipped_project(name string) string {
 }
 
 // compile_module_cache_project compiles a program with the module cache in `cache_dir`.
-pub fn compile_module_cache_project(v3_bin string, cache_dir string, main_file string, output string) {
-	compile_module_cache_project_with_flags(v3_bin, cache_dir, main_file, output, [])
+pub fn compile_module_cache_project(v_bin string, cache_dir string, main_file string, output string) {
+	compile_module_cache_project_with_flags(v_bin, cache_dir, main_file, output, [])
 }
 
 // compile_module_cache_project_with_flags is compile_module_cache_project with more flags.
-pub fn compile_module_cache_project_with_flags(v3_bin string, cache_dir string, main_file string, output string, flags []string) {
-	mut args := ['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+pub fn compile_module_cache_project_with_flags(v_bin string, cache_dir string, main_file string, output string, flags []string) {
+	mut args := ['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 		'-enable-globals']
 	args << flags
 	args << ['-o', output, main_file]
@@ -86,9 +92,9 @@ pub fn compile_module_cache_project_with_flags(v3_bin string, cache_dir string, 
 
 // run_cached_module_cache_project compiles and runs a program with the module cache in
 // `cache_dir`, and returns its output.
-pub fn run_cached_module_cache_project(v3_bin string, cache_dir string, main_file string) string {
+pub fn run_cached_module_cache_project(v_bin string, cache_dir string, main_file string) string {
 	result :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-silent', '-no-memory-limit', 'run', main_file])
 	if result.exit_code != 0 {
 		panic(result.output)

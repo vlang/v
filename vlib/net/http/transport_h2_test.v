@@ -15,18 +15,28 @@ module http
 // the client-side stream limit and legitimately redial, making accept counts
 // nondeterministic. The scripted server advertises a high limit instead, and
 // can inject a GOAWAY mid-session, which serve_h2_conn cannot.
+import bytes
 import net
 import net.mbedtls
 import net.ssl
 import sync
 import time
 
-const h2t_cert_path = @VEXEROOT +
-	'/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/server.crt'
-const h2t_key_path = @VEXEROOT +
-	'/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/server.key'
+const header_terminator = '\r\n\r\n'.bytes()
+const pool_client_preface = h2_client_preface.bytes()
+const drop_request_prefix = 'GET /drop HTTP/1.1\r\n'.bytes()
+
+const h2t_cert = $embed_file('../websocket/tests/autobahn/fuzzing_server_wss/config/server.crt').to_string()
+const h2t_key = $embed_file('../websocket/tests/autobahn/fuzzing_server_wss/config/server.key').to_string()
 
 const h2t_body = 'h2 pool hello'
+const h2t_body_bytes = h2t_body.bytes()
+const h2t_response_headers = [H2HeaderField{':status', '200'},
+	H2HeaderField{'content-length', h2t_body.len.str()}]
+const h2t_settings = H2Frame(H2SettingsFrame{
+	settings: [H2Setting{h2_settings_max_concurrent_streams, 100}]
+}).encode()
+const h2t_settings_ack = H2Frame(H2SettingsFrame{ ack: true }).encode()
 
 struct H2ResponseGate {
 	stream_id u32
@@ -50,9 +60,8 @@ struct H2PoolSrv {
 mut:
 	mu      &sync.Mutex = sync.new_mutex()
 	accepts int
-	// conns_done counts serve threads that have exited — the observable proof
-	// that a client-side teardown actually closed the socket.
-	conns_done int
+	// Only the idle flush test waits for server-side teardown.
+	conn_done ?chan bool
 	// goaway_after_first: send GOAWAY(last_stream_id = first stream) on each
 	// connection right before responding to its first request, so the pooled
 	// client connection is retired while otherwise fully healthy.
@@ -80,45 +89,37 @@ fn (mut s H2PoolSrv) accept_count() int {
 	return s.accepts
 }
 
-fn (mut s H2PoolSrv) bump_done() {
-	s.mu.lock()
-	s.conns_done++
-	s.mu.unlock()
-}
-
-fn (mut s H2PoolSrv) done_count() int {
-	s.mu.lock()
-	defer {
-		s.mu.unlock()
-	}
-	return s.conns_done
-}
-
 // H2PoolSrvConn buffers reads from one server-side connection so h2 frames can
 // be consumed at frame granularity (mirrors H2Conn.fill_at_least/read_frame).
 struct H2PoolSrvConn {
 mut:
-	rbuf []u8
+	rbuf    []u8
+	offset  int
+	scratch []u8 = []u8{len: 16384}
 }
 
 fn (mut st H2PoolSrvConn) fill(mut conn mbedtls.SSLConn, n int) ! {
-	for st.rbuf.len < n {
-		mut tmp := []u8{len: 16384}
-		got := conn.read(mut tmp)!
+	if st.offset == st.rbuf.len {
+		st.rbuf.clear()
+		st.offset = 0
+	}
+	for st.rbuf.len - st.offset < n {
+		got := conn.read(mut st.scratch)!
 		if got <= 0 {
 			return error('closed')
 		}
-		st.rbuf << tmp[..got]
+		st.rbuf << st.scratch[..got]
 	}
 }
 
 fn (mut st H2PoolSrvConn) read_frame(mut conn mbedtls.SSLConn) !H2Frame {
 	st.fill(mut conn, h2_frame_header_len)!
-	header := h2_parse_frame_header(st.rbuf)!
+	header := h2_parse_frame_header(st.rbuf[st.offset..])!
 	total := h2_frame_header_len + int(header.length)
 	st.fill(mut conn, total)!
-	frame := h2_parse_frame(header, st.rbuf[h2_frame_header_len..total])!
-	st.rbuf = st.rbuf[total..].clone()
+	end := st.offset + total
+	frame := h2_parse_frame(header, st.rbuf[st.offset + h2_frame_header_len..end])!
+	st.offset = end
 	return frame
 }
 
@@ -136,24 +137,22 @@ fn h2_pool_srv_write(mut conn mbedtls.SSLConn, data []u8) ! {
 fn h2_pool_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 	defer {
 		conn.shutdown() or {}
-		s.bump_done()
+		if done := s.conn_done {
+			done <- true
+		}
 	}
 	// Bound every read so a wedged connection fails the test's assertions
 	// instead of hanging the test binary.
 	conn.set_read_timeout(10 * time.second)
 	// Server connection preface: a SETTINGS frame (RFC 9113 §3.4), advertising
 	// a stream limit high enough that concurrent pooled requests never hit it.
-	h2_pool_srv_write(mut conn, H2Frame(H2SettingsFrame{
-		settings: [
-			H2Setting{h2_settings_max_concurrent_streams, 100},
-		]
-	}).encode()) or { return }
+	h2_pool_srv_write(mut conn, h2t_settings) or { return }
 	mut st := H2PoolSrvConn{}
 	st.fill(mut conn, h2_client_preface.len) or { return }
-	if st.rbuf[..h2_client_preface.len].bytestr() != h2_client_preface {
+	if !bytes.has_prefix(st.rbuf, pool_client_preface) {
 		return
 	}
-	st.rbuf = st.rbuf[h2_client_preface.len..].clone()
+	st.offset = h2_client_preface.len
 	mut enc := H2HpackEncoder{}
 	mut first_stream := u32(0)
 	for {
@@ -161,9 +160,7 @@ fn h2_pool_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 		match frame {
 			H2SettingsFrame {
 				if !frame.ack {
-					h2_pool_srv_write(mut conn, H2Frame(H2SettingsFrame{
-						ack: true
-					}).encode()) or { return }
+					h2_pool_srv_write(mut conn, h2t_settings_ack) or { return }
 				}
 			}
 			H2PingFrame {
@@ -200,10 +197,7 @@ fn h2_pool_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 						_ := <-gate.release
 					}
 				}
-				block := enc.encode([
-					H2HeaderField{':status', '200'},
-					H2HeaderField{'content-length', h2t_body.len.str()},
-				])
+				block := enc.encode(h2t_response_headers)
 				h2_pool_srv_write(mut conn, H2Frame(H2HeadersFrame{
 					stream_id:   sid
 					fragment:    block
@@ -211,7 +205,7 @@ fn h2_pool_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 				}).encode()) or { return }
 				h2_pool_srv_write(mut conn, H2Frame(H2DataFrame{
 					stream_id:  sid
-					data:       h2t_body.bytes()
+					data:       h2t_body_bytes
 					end_stream: true
 				}).encode()) or { return }
 			}
@@ -234,18 +228,24 @@ fn h2_pool_srv_loop(mut s H2PoolSrv, mut listener mbedtls.SSLListener) {
 	}
 }
 
+fn h2t_listener(alpn []string) !(int, &mbedtls.SSLListener) {
+	mut probe := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := probe.addr()!.port()!
+	probe.close()!
+	listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
+		cert:                   h2t_cert
+		cert_key:               h2t_key
+		in_memory_verification: true
+		validate:               false
+		alpn_protocols:         alpn
+	}, family: .ip)!
+	return port, listener
+}
+
 // start_h2_pool_srv starts a loopback TLS listener that only offers `h2` via
 // ALPN and drives the scripted h2 server on each accepted connection.
 fn start_h2_pool_srv(mut s H2PoolSrv) !(int, &mbedtls.SSLListener, thread) {
-	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
-	port := port_listener.addr()!.port()!
-	port_listener.close() or {}
-	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-		cert:           h2t_cert_path
-		cert_key:       h2t_key_path
-		validate:       false
-		alpn_protocols: ['h2']
-	})!
+	port, mut listener := h2t_listener(['h2'])!
 	th := spawn h2_pool_srv_loop(mut s, mut listener)
 	return port, listener, th
 }
@@ -298,15 +298,20 @@ fn h2t_h1only_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 		conn.shutdown() or {}
 	}
 	conn.set_read_timeout(10 * time.second)
+	mut buf := []u8{len: 4096}
+	mut sofar := []u8{}
 	for {
-		mut buf := []u8{len: 4096}
-		mut sofar := []u8{}
-		for !sofar.bytestr().contains('\r\n\r\n') {
+		sofar.clear()
+		for !bytes.contains(sofar, header_terminator) {
 			n := conn.read(mut buf) or { return }
 			if n <= 0 {
 				return
 			}
 			sofar << buf[..n]
+		}
+		if bytes.has_prefix(sofar, drop_request_prefix) {
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no') or {}
+			return
 		}
 		if s.hold_h1_responses {
 			s.h1_requests <- true
@@ -333,16 +338,33 @@ fn h2t_h1only_srv_loop(mut s H2PoolSrv, mut listener mbedtls.SSLListener) {
 // (unlike start_h2_pool_srv's `h2`-only listener), so a client's ALPN probe
 // dial always resolves to plain http/1.1.
 fn start_h2t_h1only_srv(mut s H2PoolSrv) !(int, &mbedtls.SSLListener, thread) {
-	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
-	port := port_listener.addr()!.port()!
-	port_listener.close() or {}
-	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-		cert:     h2t_cert_path
-		cert_key: h2t_key_path
-		validate: false
-	})!
+	port, mut listener := h2t_listener([]string{})!
 	th := spawn h2t_h1only_srv_loop(mut s, mut listener)
 	return port, listener, th
+}
+
+fn test_h2_fallback_h1_does_not_replay_when_retries_are_disabled() ! {
+	mut server := &H2PoolSrv{}
+	port, mut listener, th := start_h2t_h1only_srv(mut server)!
+	defer { stop_h2_pool_srv(mut listener, th) }
+	mut transport := new_transport()
+	defer { transport.close_idle() }
+	req := prepare(
+		url:          'https://127.0.0.1:${port}/drop'
+		validate:     false
+		enable_http2: true
+		max_retries:  0
+	)!
+	assert transport.round_trip(req, .get, 'https', '127.0.0.1', port, '/warm', '', req.header)!.status_code == 200
+	key := transport_pool_key(req, 'https', '127.0.0.1', port)
+	raw := req.build_request_headers_opts(.get, '127.0.0.1', port, 443, '/drop', '', req.header,
+		false)!
+	transport.h2_use_h1_pool_or_dial(req, key, raw, .get, '127.0.0.1', port, '/drop', '',
+		req.header) or {
+		assert server.accept_count() == 1
+		return
+	}
+	assert false, 'expected the truncated HTTP/1.1 response to fail'
 }
 
 // Concurrent first requests to a fresh h1-only origin must not be
@@ -367,7 +389,7 @@ fn test_h2_pool_alpn_fallback_avoids_hol_blocking() {
 		assert false, 'server: ${err}'
 		return
 	}
-	mut workers := []thread int{}
+	mut workers := []thread int{cap: 4}
 	for i in 0 .. 4 {
 		workers << spawn h2t_fetch_worker(port, '/w${i}')
 	}
@@ -389,7 +411,7 @@ fn test_h2_pool_alpn_fallback_avoids_hol_blocking() {
 	// Release every response even on failure so workers can finish and the
 	// listener can be shut down before reporting the concurrency assertion.
 	srv.h1_release.close()
-	mut statuses := []int{}
+	mut statuses := []int{cap: workers.len}
 	for w in workers {
 		statuses << w.wait()
 	}
@@ -418,7 +440,7 @@ fn vpah_serve_one(mut conn mbedtls.SSLConn) {
 	conn.set_read_timeout(10 * time.second)
 	mut buf := []u8{len: 4096}
 	mut sofar := []u8{}
-	for !sofar.bytestr().contains('\r\n\r\n') {
+	for !bytes.contains(sofar, header_terminator) {
 		n := conn.read(mut buf) or { return }
 		if n <= 0 {
 			return
@@ -431,23 +453,7 @@ fn vpah_serve_one(mut conn mbedtls.SSLConn) {
 }
 
 fn test_h2_pool_alpn_fallback_completes_request() {
-	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0') or {
-		assert false, 'port: ${err}'
-		return
-	}
-	port := port_listener.addr() or {
-		assert false, 'addr: ${err}'
-		return
-	}.port() or {
-		assert false, 'addr.port: ${err}'
-		return
-	}
-	port_listener.close() or {}
-	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-		cert:     h2t_cert_path
-		cert_key: h2t_key_path
-		validate: false
-	}) or {
+	port, mut listener := h2t_listener([]string{}) or {
 		assert false, 'listener: ${err}'
 		return
 	}
@@ -490,21 +496,26 @@ fn test_h2_pool_respects_request_read_timeout() {
 		assert false, 'server: ${err}'
 		return
 	}
+	defer {
+		stop_h2_pool_srv(mut listener, th)
+	}
+	// The response watchdog starts after the request is sent. The peer
+	// stays silent for the full three-second assertion window.
+	read_timeout := 10 * time.millisecond
 	sw := time.new_stopwatch()
 	resp := fetch(
 		url:          'https://127.0.0.1:${port}/slow'
 		validate:     false
 		enable_http2: true
-		read_timeout: 300 * time.millisecond
+		read_timeout: read_timeout
 	) or {
 		elapsed := sw.elapsed()
+		assert err.code() == net.err_timed_out_code, 'expected a read timeout, got ${err}'
 		assert elapsed < respond_delay, 'expected the read_timeout to fire before the stalled server responds, took ${elapsed}'
-		stop_h2_pool_srv(mut listener, th)
 		return
 	}
 	elapsed := sw.elapsed()
-	stop_h2_pool_srv(mut listener, th)
-	assert false, 'expected the stalled response to time out around 300ms, got status ${resp.status_code} after ${elapsed}'
+	assert false, 'expected the stalled response to time out around ${read_timeout}, got status ${resp.status_code} after ${elapsed}'
 }
 
 // Concurrent first requests to a fresh h2 origin must share one ALPN-probing
@@ -516,7 +527,7 @@ fn test_h2_pool_dial_dedup_race() {
 		assert false, 'server: ${err}'
 		return
 	}
-	mut workers := []thread int{}
+	mut workers := []thread int{cap: 8}
 	for i in 0 .. 8 {
 		workers << spawn h2t_fetch_worker(port, '/race${i}')
 	}
@@ -1186,7 +1197,8 @@ fn test_h2_pool_close_idle_release_is_idempotent() ! {
 // down — proven by the server-side serve thread exiting, not merely by the
 // call returning — and leave the pool usable for subsequent requests.
 fn test_h2_pool_close_idle_flushes() {
-	mut srv := &H2PoolSrv{}
+	done := chan bool{cap: 2}
+	mut srv := &H2PoolSrv{ conn_done: done }
 	port, mut listener, th := start_h2_pool_srv(mut srv) or {
 		assert false, 'server: ${err}'
 		return
@@ -1201,12 +1213,12 @@ fn test_h2_pool_close_idle_flushes() {
 	// The flush closes the client-side transport, which must unblock the
 	// server's read and let its serve thread exit.
 	mut flushed := false
-	for _ in 0 .. 200 {
-		if srv.done_count() == 1 {
+	select {
+		_ := <-done {
 			flushed = true
-			break
 		}
-		time.sleep(10 * time.millisecond)
+		2 * time.second {
+		}
 	}
 	assert flushed, 'server serve thread did not exit after close_idle_connections()'
 	// The pool must remain functional afterwards: a fresh dial, not an error.
@@ -1313,14 +1325,7 @@ fn test_h2_pooled_transport_stores_conn_by_pointer() {
 }
 
 fn test_h2_pooled_transport_idle_reader_allows_write_and_close() ! {
-	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
-	port := port_listener.addr()!.port()!
-	port_listener.close()!
-	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-		cert:     h2t_cert_path
-		cert_key: h2t_key_path
-		validate: false
-	})!
+	port, mut listener := h2t_listener([]string{})!
 	defer {
 		listener.shutdown() or {}
 	}
@@ -1394,23 +1399,7 @@ fn test_h2_pooled_transport_idle_reader_allows_write_and_close() ! {
 // forever past the harness timeout — is the property under test.
 fn test_h2_pooled_transport_concurrent_read_write_close() {
 	for round in 0 .. 3 {
-		mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0') or {
-			assert false, 'port: ${err}'
-			return
-		}
-		port := port_listener.addr() or {
-			assert false, 'addr: ${err}'
-			return
-		}.port() or {
-			assert false, 'port: ${err}'
-			return
-		}
-		port_listener.close() or {}
-		mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-			cert:     h2t_cert_path
-			cert_key: h2t_key_path
-			validate: false
-		}) or {
+		port, mut listener := h2t_listener([]string{}) or {
 			assert false, 'listener: ${err}'
 			return
 		}
@@ -1447,41 +1436,11 @@ fn test_h2_pooled_transport_concurrent_read_write_close() {
 	}
 }
 
-// write() must not fail a stalled write against h2_pooled_io_timeout (50ms):
-// conn.write() (write_ptr in both TLS backends) reuses the SAME `duration`
-// field that set_read_timeout() configures for its own internal
-// WANT_READ/WANT_WRITE retry loop, so without widening it for the span of the
-// call, a peer that merely stops draining mid-write — still connected, not
-// closed — would fail almost immediately instead of getting the intended
-// h2_pooled_write_stall_limit (30s) budget (Codex P2, vlang/v#27643
-// pullrequestreview-4628439062, discussion 3522170277).
-//
-// The client socket is forced non-blocking and its send buffer shrunk so the
-// local kernel buffer (and the peer's un-drained TCP receive window) fill in
-// a few KB, deterministically, instead of the ~200KB+ a default-size, still
-// blocking socket needs (client sockets in this codebase are never switched
-// to non-blocking mode outside this test — see dial()/connect() in
-// vlib/net/mbedtls and vlib/net/openssl — so on a real pooled connection
-// mbedtls_ssl_write's own WANT_WRITE branch never fires in the first place;
-// forcing it here isolates the reused-duration defect on its own terms).
+// A stalled write uses the connection's write timeout, independently of the
+// short h2_pooled_io_timeout needed by the background reader. Shrink the send
+// buffer so backpressure occurs promptly while the peer stays connected.
 fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
-	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0') or {
-		assert false, 'port: ${err}'
-		return
-	}
-	port := port_listener.addr() or {
-		assert false, 'addr: ${err}'
-		return
-	}.port() or {
-		assert false, 'addr.port: ${err}'
-		return
-	}
-	port_listener.close() or {}
-	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
-		cert:     h2t_cert_path
-		cert_key: h2t_key_path
-		validate: false
-	}) or {
+	port, mut listener := h2t_listener([]string{}) or {
 		assert false, 'listener: ${err}'
 		return
 	}
@@ -1516,25 +1475,24 @@ fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 	mut pt := new_h2_pooled_transport(mut sconn)
 	payload := []u8{len: 512 * 1024, init: u8(0xab)}
 
+	started := chan bool{cap: 1}
 	write_done := chan bool{cap: 1}
-	writer := spawn fn [mut pt, payload, write_done] () {
+	writer := spawn fn [mut pt, payload, started, write_done] () {
+		started <- true
 		pt.write(payload) or {}
 		write_done <- true
 	}()
 
-	// On buggy code (write() reusing h2_pooled_io_timeout for its own
-	// internal retry budget) the write has always already failed by ~65ms —
-	// see the standalone repro this test is derived from — even though the
-	// connection is perfectly healthy and has not been closed. A comfortable
-	// multiple of that interval must still find the write in flight: that is
-	// only possible if it is retrying against something much longer than
-	// 50ms.
+	// A write still in progress after several read-poll intervals proves the
+	// short reader timeout has not replaced its separate write budget.
+	_ = <-started
+	stall_window := 3 * h2_pooled_io_timeout
 	mut returned_early := false
 	select {
 		_ := <-write_done {
 			returned_early = true
 		}
-		250 * time.millisecond {
+		stall_window {
 			// still in flight, as expected on fixed code
 		}
 	}
@@ -1544,5 +1502,5 @@ fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 	pt.close()
 	writer.wait()
 	th.wait()
-	assert !returned_early, 'write() returned within 250ms while the peer was still connected'
+	assert !returned_early, 'write() returned within ${stall_window} while the peer was still connected'
 }

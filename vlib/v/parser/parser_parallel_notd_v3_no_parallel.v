@@ -230,6 +230,7 @@ fn (p &Parser) timing_profile(message string) {
 // Returns each file's first node id in p.a and whether threads were used.
 @[direct_array_access]
 pub fn (mut p Parser) parse_files_dispatch(paths []string, allow_parallel bool) ([]int, bool) {
+	first_file := p.a.file_node_ids.len
 	previous_paths := p.parse_batch_paths
 	p.parse_batch_paths = paths.clone()
 	p.reset_translated_sizeof_declarations()
@@ -239,6 +240,7 @@ pub fn (mut p Parser) parse_files_dispatch(paths []string, allow_parallel bool) 
 	if !isnil(p.speculated_batch) {
 		if starts := p.merge_speculated_batch(paths) {
 			p.drop_batch_preloads()
+			p.lower_modules(first_file)
 			return starts, true
 		}
 	}
@@ -567,6 +569,7 @@ pub fn (mut p Parser) parse_files_dispatch(paths []string, allow_parallel bool) 
 	// worker without a scope, whose buffers moved to the master AST.
 	p.batch_sources = unsafe { nil }
 	for ci in 0 .. n_own_chunks {
+		p.retain_kept_batch_sources(mut batch, bounds[ci], bounds[ci + 1])
 		if args[ci].scope != unsafe { nil } {
 			batch.release(bounds[ci], bounds[ci + 1])
 		} else {
@@ -606,6 +609,7 @@ pub fn (mut p Parser) parse_files_dispatch(paths []string, allow_parallel bool) 
 	p.batch_scan_flags = if isnil(p.file_scan_hook) { []u8{} } else { scan_flags }
 	ahead := if next_paths.len > 0 { ', ahead: ${next_paths.len}' } else { '' }
 	p.timing_profile('  [ttime]   pp dispatch      ${f64(pdsw.elapsed().microseconds()) / 1000.0:7.2f} ms (files: ${paths.len}${ahead})')
+	p.lower_modules(first_file)
 	return starts, any_started
 }
 
@@ -819,6 +823,8 @@ fn (mut p Parser) merge_speculated_batch(paths []string) ?[]int {
 		}
 	}
 	for ci in 0 .. thread_count {
+		p.retain_kept_batch_sources(mut spec.batch, spec.batch_start + spec.bounds[ci],
+			spec.batch_start + spec.bounds[ci + 1])
 		if spec.args[ci].scope != unsafe { nil } {
 			spec.batch.release(spec.batch_start + spec.bounds[ci], spec.batch_start +
 				spec.bounds[ci + 1])
@@ -1746,7 +1752,8 @@ fn parse_merge_copy_thread(arg voidptr) voidptr {
 		// which the thread releases when the pool stops after C generation, while the
 		// tree still names the payload.
 		if node.generic_params().len > 0 || node.enum_backing_type_id() != 0
-			|| node.debugger_value_type_ids().len > 0 || node.has_lowered_type_metadata() {
+			|| node.debugger_value_type_ids().len > 0 || node.has_lowered_type_metadata()
+			|| (node.kind == .type_decl && node.integer_range() != '') {
 			all_hit = false
 		}
 		if !all_hit {

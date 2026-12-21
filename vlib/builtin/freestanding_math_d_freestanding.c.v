@@ -7,11 +7,22 @@ module builtin
 // into this file. linux_bare/exports_d_freestanding.v carries the Linux C
 // backend's set, and a freestanding macOS program still links libSystem.
 
-$if freestanding && ((native && linux) || (!i386 && (freebsd || netbsd || dragonfly || solaris))) {
+$if freestanding && !v_bare_libc ?&& ((native && linux) || (!i386 && (freebsd || netbsd || dragonfly || solaris))) {
+	import strconv
+
+	// Construct IEEE 754 values without triggering a floating-point
+	// exception or emitting a literal division by zero in C.
+	@[inline]
+	fn bf_from_bits(bits u64) f64 {
+		return unsafe { strconv.Float64u{ u: bits }.f }
+	}
+
 	@[export: 'fabs']
 	@[markused]
 	fn bf_fabs(x f64) f64 {
-		return if x < 0 { -x } else { x }
+		// Clear just the sign, including on zero and NaNs.
+		bits := unsafe { strconv.Float64u{ f: x }.u }
+		return bf_from_bits(bits & 0x7fffffffffffffff)
 	}
 
 	@[export: 'floor']
@@ -35,14 +46,14 @@ $if freestanding && ((native && linux) || (!i386 && (freebsd || netbsd || dragon
 			return 1
 		}
 		if x != x || y != y {
-			return f64(0) / 0
+			return bf_from_bits(0x7ff8000000000000)
 		}
 		if x == 0 {
-			return if y < 0 { f64(1) / 0 } else { 0 }
+			return if y < 0 { bf_from_bits(strconv.double_plus_infinity) } else { 0 }
 		}
 		y_is_int := bf_floor(y) == y
 		if x < 0 && !y_is_int {
-			return f64(0) / 0
+			return bf_from_bits(0x7ff8000000000000)
 		}
 		if y_is_int && y >= -2147483647 && y <= 2147483647 {
 			mut acc := 1.0
@@ -72,10 +83,10 @@ $if freestanding && ((native && linux) || (!i386 && (freebsd || netbsd || dragon
 	// bf_ln is the natural logarithm through the atanh series on [0.5, 2).
 	fn bf_ln(x f64) f64 {
 		if x == 0 {
-			return f64(-1) / 0
+			return bf_from_bits(strconv.double_minus_infinity)
 		}
 		if x < 0 || x != x {
-			return f64(0) / 0
+			return bf_from_bits(0x7ff8000000000000)
 		}
 		if x > 1.7976931348623157e308 {
 			return x
@@ -111,7 +122,7 @@ $if freestanding && ((native && linux) || (!i386 && (freebsd || netbsd || dragon
 			return 0
 		}
 		if x > 709.782712893384 {
-			return f64(1) / 0
+			return bf_from_bits(strconv.double_plus_infinity)
 		}
 		k := int(x / 0.6931471805599453)
 		r := x - f64(k) * 0.6931471805599453
@@ -135,7 +146,7 @@ $if freestanding && ((native && linux) || (!i386 && (freebsd || netbsd || dragon
 	}
 }
 
-$if freestanding && native && linux {
+$if freestanding && !v_bare_libc ?&& native && linux {
 	// posix_memalign returns `size` bytes at an address that is a multiple of
 	// `alignment`, a power of two and a multiple of the pointer size. Alignments up to
 	// the plain allocator's own alignment come from it; larger ones take the aligned path.

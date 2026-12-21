@@ -307,7 +307,7 @@ fn aead128_process_ad(mut s State, ad []u8) {
 		for ad_length >= aead128_block_size {
 			// Each associated data block 𝐴𝑖 (0 ≤ 𝑖 ≤ 𝑚) is absorbed into the first 128 bits of
 			// state as S[0∶127] ← S[0∶127] ⊕ 𝐴𝑖,
-			block := unsafe { ad[ad_idx..ad_idx + aead128_block_size] }
+			block := ad[ad_idx..ad_idx + aead128_block_size]
 			s.e0 ^= binary.little_endian_u64(block[0..8])
 			s.e1 ^= binary.little_endian_u64(block[8..16])
 
@@ -319,11 +319,11 @@ fn aead128_process_ad(mut s State, ad []u8) {
 		}
 		// process partial block if it exists
 		if ad_length >= 8 {
-			first_block := unsafe { ad[ad_idx..ad_idx + 8] }
+			first_block := ad[ad_idx..ad_idx + 8]
 			s.e0 ^= binary.little_endian_u64(first_block)
 
 			// Is there more bytes to process on?
-			last_block := unsafe { ad[ad_idx + 8..] }
+			last_block := ad[ad_idx + 8..]
 			s.e1 ^= pad(last_block.len)
 			if last_block.len > 0 {
 				s.e1 ^= u64_from_partial_bytes(last_block)
@@ -332,7 +332,7 @@ fn aead128_process_ad(mut s State, ad []u8) {
 			ad_length -= first_block.len + last_block.len
 			ad_idx += first_block.len + last_block.len
 		} else {
-			last_block := unsafe { ad[ad_idx..] }
+			last_block := ad[ad_idx..]
 			s.e0 ^= pad(last_block.len)
 			if last_block.len > 0 {
 				s.e0 ^= u64_from_partial_bytes(last_block)
@@ -354,7 +354,7 @@ fn aead128_process_msg(mut out []u8, mut s State, msg []u8) int {
 	mut mlen := msg.len
 	mut midx := 0
 	for mlen >= aead128_block_size {
-		block := unsafe { msg[midx..midx + aead128_block_size] }
+		block := msg[midx..midx + aead128_block_size]
 		s.e0 ^= binary.little_endian_u64(block[0..8])
 		s.e1 ^= binary.little_endian_u64(block[8..16])
 		// stores
@@ -377,7 +377,7 @@ fn aead128_process_msg(mut out []u8, mut s State, msg []u8) int {
 		store_bytes(mut out[pos + 8..], s.e1, mlen - 8)
 		s.e1 ^= pad(mlen - 8)
 	} else {
-		last_block := unsafe { msg[midx..] }
+		last_block := msg[midx..]
 		s.e0 ^= load_bytes(last_block, last_block.len)
 		store_bytes(mut out[pos..], s.e0, last_block.len)
 		s.e0 ^= pad(last_block.len)
@@ -397,7 +397,7 @@ fn aead128_partial_dec(mut out []u8, mut s State, cmsg []u8) {
 	mut pos := 0
 	// assert out.len == cmsg.len
 	for cmsg_len >= aead128_block_size {
-		block := unsafe { cmsg[pos..pos + aead128_block_size] }
+		block := cmsg[pos..pos + aead128_block_size]
 		c0 := binary.little_endian_u64(block[0..8])
 		c1 := binary.little_endian_u64(block[8..16])
 
@@ -418,7 +418,7 @@ fn aead128_partial_dec(mut out []u8, mut s State, cmsg []u8) {
 		c0 := binary.little_endian_u64(first_block)
 		binary.little_endian_put_u64(mut out[pos..pos + 8], c0 ^ s.e0)
 
-		last_block := unsafe { cmsg[pos + 8..] }
+		last_block := cmsg[pos + 8..]
 		c1 := load_bytes(last_block, last_block.len)
 		store_bytes(mut out[pos + 8..], c1 ^ s.e1, last_block.len)
 
@@ -427,7 +427,7 @@ fn aead128_partial_dec(mut out []u8, mut s State, cmsg []u8) {
 		s.e1 |= c1
 		s.e1 ^= pad(last_block.len)
 	} else {
-		last_block := unsafe { cmsg[pos..] }
+		last_block := cmsg[pos..]
 		c0 := load_bytes(last_block, last_block.len)
 		store_bytes(mut out[pos..], s.e0 ^ c0, last_block.len)
 		s.e0 = clear_bytes(s.e0, last_block.len)

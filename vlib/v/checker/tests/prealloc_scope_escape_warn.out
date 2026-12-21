@@ -1,0 +1,14 @@
+vlib/v/checker/tests/prealloc_scope_escape_warn.vv:8:9: warning: `p` was allocated in a prealloc/arena scope that `prealloc_scope_end` invalidated; clone/copy it before resetting or freeing the scope
+    6 |     p := malloc(64)
+    7 |     prealloc_scope_end(scope)
+    8 |     return p
+      |            ^
+    9 | }
+   10 |
+vlib/v/checker/tests/prealloc_scope_escape_warn.vv:17:9: warning: `p` was allocated in a prealloc/arena scope and may outlive it; clone/copy it before the scope ends
+   15 |     p := malloc(16)
+   16 |     a.pop()
+   17 |     return p
+      |            ^
+   18 | }
+   19 |

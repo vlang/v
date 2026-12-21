@@ -4,5 +4,5 @@ import goroutines
 
 @[inline]
 fn coroutine_closure_lifetime_slot() &voidptr {
-	return goroutines.current_closure_lifetime_slot()
+	return unsafe { goroutines.current_closure_lifetime_slot() }
 }

@@ -36,22 +36,32 @@ import mcp
 import os
 
 const usage = 'Usage: v mcp serve [options]\n' +
+	'       v mcp fs [options]\n' +
 	'       v mcp tools\n' +
+	'       v mcp mount|ls|cat|search|call [options] (--http URL | --stdio -- CMD ARGS...)\n' +
 	'       v mcp install [client] [--project] [--print]\n' +
 	'       v mcp uninstall [client|--all] [--project]\n' +
 	'\n' +
 	'Options:\n' +
 	'  --http <addr>    serve over Streamable HTTP instead of stdio\n' +
 	'  --root <dir>     resolve relative paths against <dir> (default: cwd)\n' +
+	'  --protocol-version <rev>\n' +
+	'                   preferred revision: 2026-07-28 or 2025-11-25 (default)\n' +
 	'  --read-only      register no tool that writes a file\n' +
+	'  --compact        expose only v_check and v_stdlib_doc\n' +
 	'  --instructions   print the model instructions and exit\n' +
-	'  -h, --help       show this help and exit\n'
+	'  -h, --help       show this help and exit\n' +
+	'\n' +
+	'Mount commands read one MCP server as a filesystem; run\n' +
+	'`v mcp mount --help` for their options.\n'
 
 fn main() {
 	// `v mcp ...` reaches this program as `argv = ['mcp', 'serve', ...]`, the same
 	// shape every other `cmd/tools` program sees. A leading `--` is dropped so the
-	// binary also works when run directly.
-	passed := os.args[1..].filter(it != '--')
+	// binary also works when run directly; later `--` tokens belong to a child
+	// command (`--stdio -- CMD`) and are kept.
+	raw := os.args[1..]
+	passed := if raw.len > 0 && raw[0] == '--' { raw[1..] } else { raw }
 	args := if passed.len > 0 && passed[0] == 'mcp' { passed[1..] } else { passed }
 	if args.len == 0 || args[0] in ['-h', '--help', 'help'] {
 		print(usage)
@@ -60,6 +70,24 @@ fn main() {
 	match args[0] {
 		'serve' {
 			serve(args[1..])
+		}
+		'fs' {
+			fs_command(args[1..])
+		}
+		'mount' {
+			mount_command(args[1..])
+		}
+		'ls' {
+			ls_command(args[1..])
+		}
+		'cat' {
+			cat_command(args[1..])
+		}
+		'search' {
+			search_command(args[1..])
+		}
+		'call' {
+			call_command(args[1..])
 		}
 		'tools' {
 			list_tools()
@@ -83,10 +111,23 @@ fn serve(args []string) {
 	mut http_addr := ''
 	mut root := os.getwd()
 	mut read_only := false
+	mut compact := false
 	mut show_instructions := false
+	mut protocol_version := ''
 	mut i := 0
 	for i < args.len {
 		match args[i] {
+			'--protocol-version' {
+				i++
+				if i >= args.len {
+					fail('--protocol-version needs a revision, for example 2026-07-28')
+				}
+				protocol_version = args[i]
+				if protocol_version !in [mcp.protocol_version_2025_11_25,
+					mcp.protocol_version_2026_07_28] {
+					fail('unsupported protocol version `${protocol_version}`; use ${mcp.protocol_version_2025_11_25} or ${mcp.protocol_version_2026_07_28}')
+				}
+			}
 			'--http' {
 				i++
 				if i >= args.len {
@@ -104,6 +145,9 @@ fn serve(args []string) {
 			'--read-only' {
 				read_only = true
 			}
+			'--compact' {
+				compact = true
+			}
 			'--instructions' {
 				show_instructions = true
 			}
@@ -113,12 +157,16 @@ fn serve(args []string) {
 		}
 		i++
 	}
-	ws := new_workspace(find_vroot(os.executable()) or { @VEXEROOT }, root, read_only)
+	workspace := new_workspace(find_vroot(os.executable()) or { @VEXEROOT }, root, read_only)
+	ws := Workspace{
+		...workspace
+		compact: compact
+	}
 	if show_instructions {
 		print(instructions(ws))
 		return
 	}
-	mut server := mcp.new_server(server_config(ws))
+	mut server := mcp.new_server(server_config(ws, protocol_version))
 	register_all(mut server, ws) or { fail(err.msg()) }
 	register_resources(mut server, ws) or { fail(err.msg()) }
 	if http_addr != '' {
@@ -133,16 +181,20 @@ fn serve(args []string) {
 //
 // The instructions are what a client shows its model, so they are the same text
 // `v mcp serve --instructions` prints.
-fn server_config(ws &Workspace) mcp.ServerConfig {
+fn server_config(ws &Workspace, protocol_version string) mcp.ServerConfig {
+	preferred := if protocol_version != '' { protocol_version } else { mcp.protocol_version }
 	return mcp.ServerConfig{
-		name:           server_name
-		version:        server_version
-		title:          'V language server'
-		description:    'The V compiler, exposed as tools: the AST, the declarations, the
+		name:                  server_name
+		version:               server_version
+		title:                 'V language server'
+		description:           'The V compiler, exposed as tools: the AST, the declarations, the
 diagnostics, the standard library documentation and the bundled agent skills.'
-		website_url:    'https://vlang.io'
-		instructions:   instructions(ws)
-		enable_logging: false
+		website_url:           'https://vlang.io'
+		instructions:          instructions(ws)
+		protocol_version:      preferred
+		enable_logging:        false
+		enable_skills:         true
+		enable_directory_read: true
 	}
 }
 
