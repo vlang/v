@@ -117,3 +117,37 @@ fn main() {
 		assert result.exit_code != 0 && result.output.contains('outside integer range'), result.output
 	}
 }
+
+fn test_dynamic_range_array_transfers() ! {
+	dir := os.join_path(os.vtmp_dir(), 'range_batch_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'main.v')
+	source := 'type Slot = int in 1..8
+fn batch(mut calls []int) []int {
+ calls[0]++
+ return [1, 2]
+}
+fn first(values []Slot) int { return int(values[0]) }
+fn main() {
+ mut calls := [0]
+ mut slots := []Slot{}
+ slots << batch(mut calls)
+ values := [3, 4]
+ slots << values
+ assert calls[0] == 1
+ assert slots.len == 4
+ assert first(slots) == 1
+}'
+	os.write_file(path, source)!
+	ok := os.exec([@VEXE, 'run', path])
+	assert ok.exit_code == 0, ok.output
+	for invalid in [source.replace('[1, 2]', '[1, 9]'), source.replace('[3, 4]', '[9, 4]'),
+		source.replace('slots << values', 'slots = [Slot(2), Slot(3)]\n slots = values.clone()').replace('[3, 4]', '[9, 4]'),
+		source.replace('slots << values', 'println(first(values))').replace('[3, 4]', '[9, 4]'),
+		source.replace(') []int {', ') []Slot {').replace('return [1, 2]', 'return [1, 9]')] {
+		os.write_file(path, invalid)!
+		bad := os.exec([@VEXE, 'run', path])
+		assert bad.exit_code != 0 && bad.output.contains('outside integer range'), '${invalid}\n${bad.output}'
+	}
+}

@@ -63,8 +63,14 @@ fn main() {
 }
 ```
 
-Bulk copies, writes through references and implicit values such as missing map keys
-can bypass checks. Check the verifier's coverage for indirect calls and aggregate storage.
+Appending a dynamic array checks all source elements before writing to the destination.
+The source expression runs once. Reassigning a dynamic range array, returning one and
+entering a function with a named range array parameter also check every element.
+These checks take time proportional to the number of elements.
+
+Copies through library functions, writes through aliases and implicit values such as
+missing map keys can bypass checks.
+Check the verifier's coverage for indirect calls and aggregate storage.
 
 ## Specify a function
 

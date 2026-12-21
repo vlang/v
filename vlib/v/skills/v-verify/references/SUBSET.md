@@ -14,7 +14,8 @@ Use qualified public ranges such as `u.Percent(n)` with imported functions.
 Limit range proofs to `int` aliases and direct scalar uses. Avoid
 indirect calls, aggregate storage and writes through references.
 The compiler checks direct indexed writes such as `slots[0] = n` for `mut slots := []Slot{}`
-with a range element type. Check the verifier report separately for proof coverage.
+with a range element type. Appending an array also checks its elements at runtime.
+Check the verifier report separately for proof coverage.
 
 For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
 on a `Percent` parameter at function entry. It checks that arguments and conversions
