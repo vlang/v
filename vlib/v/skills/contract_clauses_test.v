@@ -2,7 +2,7 @@ module main
 
 import os
 
-// Each command has its own input. Join all workers before checking results or removing files.
+// Inputs stay read-only while commands run. Join all workers before checking results or removing files.
 fn run_contract_examples(commands [][]string) []os.Result {
 	mut workers := []thread os.Result{}
 	for args in commands {
@@ -101,18 +101,22 @@ fn main() {
 	invalid := os.join_path(dir, 'invalid.v')
 	os.write_file(src, source)!
 	os.write_file(invalid, source.replace('value: 9', 'value: 10'))!
-	results := run_contract_examples([['-check', free_path], ['-nocache', 'run', src],
-		['-nocache', 'run', invalid]])
+	mut commands := [['-check', free_path], ['-nocache', 'run', src], ['-nocache', 'run', invalid]]
+	solver := os.find_abs_path_of_executable('z3') or { '' }
+	if solver != '' {
+		for path in [src, invalid] {
+			commands << ['-no-prod-options', 'verify', '--solver', solver, path]
+		}
+	}
+	results := run_contract_examples(commands)
 	assert results[0].exit_code == 0, results[0].output
 	valid_run := results[1]
 	invalid_run := results[2]
 	assert valid_run.exit_code == 0, valid_run.output
 	assert invalid_run.exit_code != 0 && invalid_run.output.contains('requires contract failed'), invalid_run.output
-	if solver := os.find_abs_path_of_executable('z3') {
-		verify := ['-no-prod-options', 'verify', '--solver', solver]
-		proofs := run_contract_examples([[...verify, src], [...verify, invalid]])
-		valid_proof := proofs[0]
-		invalid_proof := proofs[1]
+	if solver != '' {
+		valid_proof := results[3]
+		invalid_proof := results[4]
 		assert valid_proof.exit_code == 0, valid_proof.output
 		assert valid_proof.output.contains('precondition of'), valid_proof.output
 		assert invalid_proof.exit_code == 1, invalid_proof.output
