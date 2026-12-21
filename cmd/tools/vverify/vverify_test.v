@@ -42,22 +42,27 @@ fn test_cli_rejects_unsupported_and_invalid_v_before_running_solver() {
 	defer {
 		os.rmdir_all(directory) or {}
 	}
-	path := os.join_path(directory, 'invalid.v')
-	os.write_file(path, 'fn check(x int) { for { assert x > 0 } }')!
-	unsupported := verify_command(['--solver', 'no-such-verification-solver', path])
+	loop_path := os.join_path(directory, 'loop.v')
+	invalid_path := os.join_path(directory, 'invalid.v')
+	identity_path := os.join_path(directory, 'identity.v')
+	os.write_file(loop_path, 'fn check(x int) { for { assert x > 0 } }')!
+	// This belongs to the modeled scalar syntax, but violates V's main signature.
+	// It must fail the full compiler check before a solver can claim a proof.
+	os.write_file(invalid_path, 'fn main(x int) { assert x == x }')!
+	os.write_file(identity_path, 'fn check(x int) int { return x }')!
+	args := ['--solver', 'no-such-verification-solver']
+	loop_worker := spawn verify_command([...args, loop_path])
+	invalid_worker := spawn verify_command([...args, invalid_path])
+	empty := verify_command([...args, identity_path])
+	unsupported := loop_worker.wait()
+	invalid := invalid_worker.wait()
 	assert unsupported.exit_code == 3, unsupported.output
 	assert unsupported.output.contains('unsupported'), unsupported.output
 	assert !unsupported.output.contains('cannot find Z3'), unsupported.output
-	// This belongs to the modeled scalar syntax, but violates V's main signature.
-	// It must fail the full compiler check before a solver can claim a proof.
-	os.write_file(path, 'fn main(x int) { assert x == x }')!
-	invalid := verify_command(['--solver', 'no-such-verification-solver', path])
 	assert invalid.exit_code == 2, invalid.output
 	assert invalid.output.contains('type checking failed'), invalid.output
 	assert !invalid.output.contains('cannot find Z3'), invalid.output
-	os.write_file(path, 'fn check(x int) int { return x }')!
 	// A safe identity has no arithmetic or functional properties to send to a solver.
-	empty := verify_command(['--solver', 'no-such-verification-solver', path])
 	assert empty.exit_code == 0, empty.output
 	assert empty.output.contains('0 proved, 0 disproved, 0 unknown; 1 functions checked'), empty.output
 }
@@ -97,18 +102,22 @@ pub fn choose(x int, y int) int {
 	assert os.read_file(path)! == original
 	// Rechecking a snapshot must not load this malformed sibling file.
 	os.write_file(os.join_path(directory, 'broken.v'), 'this is not valid V code @@@')!
-	isolated := verify_command(['--solver', solver, path])
-	assert isolated.exit_code == 0, isolated.output
-	os.write_file(path, 'module properties
+	counterexample := os.join_path(directory, 'increasing with spaces.v')
+	os.write_file(counterexample, 'module properties
 pub fn increasing(x int) { assert x + 1 > x }
 ')!
-	failure := verify_command(['--solver', solver, path])
+	isolated_worker := spawn verify_command(['--solver', solver, path])
+	missing_worker := spawn verify_command(['--solver', os.join_path(directory, 'missing-solver'),
+		counterexample])
+	failure := verify_command(['--solver', solver, counterexample])
+	isolated := isolated_worker.wait()
+	missing := missing_worker.wait()
+	assert isolated.exit_code == 0, isolated.output
 	assert failure.exit_code == 1, failure.output
 	assert failure.output.contains('can fail'), failure.output
 	assert failure.output.contains('in `increasing`'), failure.output
 	assert failure.output.contains('counterexample:'), failure.output
 	assert failure.output.contains('x = '), failure.output
-	missing := verify_command(['--solver', os.join_path(directory, 'missing-solver'), path])
 	assert missing.exit_code == 2, missing.output
 	assert missing.output.contains('cannot find Z3'), missing.output
 }
