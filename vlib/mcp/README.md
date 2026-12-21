@@ -821,8 +821,9 @@ v run examples/mcp/conformance_server.v 127.0.0.1:3000
 npx @modelcontextprotocol/conformance server --url http://127.0.0.1:3000/mcp
 ```
 
-It passes the whole active 2026-07-28 suite. With `--suite all`, the tasks
-extension and `x-mcp-header` checks fail, as neither is implemented. With
+It passes the whole active 2026-07-28 suite. With `--suite all`, it also passes
+the Tasks extension checks, and only the `x-mcp-header` ones fail, as that is not
+implemented. With
 `--spec-version 2025-11-25`, only `tools-call-with-logging` fails: a 2025-11-25
 POST answer is not streamed, so the logs of the tool are queued for the GET
 stream, which the client reads after the check has stopped waiting for them.

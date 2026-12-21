@@ -31,6 +31,7 @@ fn main() {
 		name:           'v-mcp-conformance-server'
 		version:        '1.0.0'
 		enable_logging: true
+		enable_tasks:   true
 	)
 	register_tools(mut server)!
 	register_resources(mut server)!
@@ -38,6 +39,7 @@ fn main() {
 	register_mrtr_fixtures(mut server)!
 	register_stateless_diagnostics(mut server)!
 	register_session_fixtures(mut server)!
+	register_task_fixtures(mut server)!
 	println('MCP conformance server on http://${addr}/mcp')
 	server.serve_http(addr)!
 }
@@ -652,5 +654,118 @@ fn register_session_fixtures(mut server mcp.Server) ! {
 	}, fn [srv] (ctx mcp.Context, _ string) !mcp.ToolResult {
 		return elicitation_tool(srv, ctx, 'Please select options from the enum fields',
 			sep1330_properties, [], 'Elicitation completed')
+	})!
+}
+
+fn task_tool(name string, description string, support string, input_schema string) mcp.Tool {
+	return mcp.Tool{
+		name:         name
+		description:  description
+		input_schema: input_schema
+		execution:    mcp.ToolExecution{
+			task_support: support
+		}
+	}
+}
+
+// number_argument reads a numeric argument, or 0 when it is missing.
+fn number_argument(arguments string, name string) f64 {
+	args := (json.decode[json.Any](arguments) or { json.Any(json.null) }).as_map()
+	value := args[name] or { return 0 }
+	return value.f64()
+}
+
+// sleep_unless_cancelled waits `duration`, or less when the task is cancelled.
+fn sleep_unless_cancelled(ctx mcp.Context, duration time.Duration) {
+	deadline := time.now().add(duration)
+	for time.now() < deadline && !ctx.is_cancelled() {
+		time.sleep(20 * time.millisecond)
+	}
+}
+
+// register_task_fixtures exposes the tools of the `tasks-*` scenarios, which
+// check the Tasks extension (SEP-2663).
+fn register_task_fixtures(mut server mcp.Server) ! {
+	server.add_tool(mcp.Tool{
+		name:         'greet'
+		description:  'Tasks: a tool that never runs as a task'
+		input_schema: string_argument_schema('name', 'Who to greet')
+	}, fn (_ mcp.Context, arguments string) !mcp.ToolResult {
+		return mcp.tool_text_result('Hello, ${string_argument(arguments, 'name')}!')
+	})!
+	server.add_tool(task_tool('slow_compute', 'Tasks: sleeps `seconds` inside a task', 'optional',
+		'{"type":"object","properties":{"seconds":{"type":"number"},"label":{"type":"string"}}}'),
+		fn (ctx mcp.Context, arguments string) !mcp.ToolResult {
+			seconds := number_argument(arguments, 'seconds')
+			label := string_argument(arguments, 'label')
+			if seconds <= 0 {
+				// Instant work needs no task.
+				return mcp.tool_text_result('Computed ${label} at once')
+			}
+			if ctx.can_run_as_task() {
+				return ctx.run_as_task()
+			}
+			sleep_unless_cancelled(ctx, time.Duration(seconds * f64(time.second)))
+			return mcp.tool_text_result('Computed ${label} in ${seconds}s')
+		})!
+	server.add_tool(task_tool('failing_job', 'Tasks: a task that ends with a tool error', 'required',
+		empty_object_schema), fn (ctx mcp.Context, _ string) !mcp.ToolResult {
+		if ctx.can_run_as_task() {
+			return ctx.run_as_task()
+		}
+		sleep_unless_cancelled(ctx, 200 * time.millisecond)
+		return mcp.ToolResult{
+			content:  content(mcp.text_content('The job failed'))
+			is_error: true
+		}
+	})!
+	server.add_tool(task_tool('protocol_error_job', 'Tasks: a task that fails with a JSON-RPC error',
+		'optional', empty_object_schema), fn (ctx mcp.Context, _ string) !mcp.ToolResult {
+		if ctx.can_run_as_task() {
+			return ctx.run_as_task()
+		}
+		return mcp.ResponseError{
+			code:    mcp.internal_error.code
+			message: 'The job crashed'
+		}
+	})!
+	server.add_tool(task_tool('confirm_delete', 'Tasks: a task that asks for a confirmation',
+		'optional', string_argument_schema('filename', 'The file to delete')), fn (ctx mcp.Context, arguments string) !mcp.ToolResult {
+		if ctx.can_run_as_task() {
+			return ctx.run_as_task()
+		}
+		filename := string_argument(arguments, 'filename')
+		answer := ctx.take_elicit_result('confirm') or {
+			return requires({
+				'confirm': elicit_request('Delete ${filename}?', 'confirm', 'boolean')
+			}, '')
+		}
+		verb := if answer.action == 'accept' { 'Deleted' } else { 'Kept' }
+		return mcp.tool_text_result('${verb} ${filename}')
+	})!
+	server.add_tool(task_tool('multi_input', 'Tasks: a task that asks for two inputs at once',
+		'optional', empty_object_schema), fn (ctx mcp.Context, _ string) !mcp.ToolResult {
+		if ctx.can_run_as_task() {
+			return ctx.run_as_task()
+		}
+		if ctx.take_elicit_result('first') == none || ctx.take_elicit_result('second') == none {
+			return requires({
+				'first':  elicit_request('First input', 'name', 'string')
+				'second': elicit_request('Second input', 'name', 'string')
+			}, '')
+		}
+		return mcp.tool_text_result('Got ${input_text(ctx, 'first', 'name')} and ${input_text(ctx, 'second', 'name')}')
+	})!
+	server.add_tool(task_tool('test_tool_with_task', 'Tasks: asks for a name through MRTR, then runs as a task',
+		'required', empty_object_schema), fn (ctx mcp.Context, _ string) !mcp.ToolResult {
+		if ctx.take_elicit_result('user_name') == none {
+			return requires({
+				'user_name': elicit_request('What is your name?', 'name', 'string')
+			}, '')
+		}
+		if ctx.can_run_as_task() {
+			return ctx.run_as_task()
+		}
+		return mcp.tool_text_result('Hello, ${input_text(ctx, 'user_name', 'name')}!')
 	})!
 }
