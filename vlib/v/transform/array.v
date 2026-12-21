@@ -6681,6 +6681,15 @@ fn (mut t Transformer) lower_array_sorted_call(node Node, fn_node Node, base_typ
 	if node.children_count > 2 || !is_array_type(clean_base_type_id) {
 		return none
 	}
+	if !isnil(t.tc) {
+		elem := t.tc.parse_type(raw_base(clean_base_type_id))
+		if bad_type := t.tc.ownership_default_clone_missing_method(elem) {
+			if t.validating_generic_spec {
+				t.record_monomorph_error('cannot clone sorted array elements: `${bad_type}` requires ownership destruction but has no `clone()` method')
+			}
+			return t.make_empty()
+		}
+	}
 	base_id := t.first_child(fn_node)
 	clone_name := t.new_temp('sorted')
 	clone_call := t.make_array_clone_call(base_id, clean_base_type_id)
@@ -6716,10 +6725,19 @@ fn (mut t Transformer) lower_array_sorted_with_compare_call(node Node, fn_node N
 	if node.children_count != 2 || !is_array_type(clean_base_type_id) {
 		return none
 	}
+	elem_type := raw_base(clean_base_type_id)
+	if !isnil(t.tc) {
+		elem := t.tc.parse_type(elem_type)
+		if bad_type := t.tc.ownership_default_clone_missing_method(elem) {
+			if t.validating_generic_spec {
+				t.record_monomorph_error('cannot clone sorted_with_compare array elements: `${bad_type}` requires ownership destruction but has no `clone()` method')
+			}
+			return t.make_empty()
+		}
+	}
 	base_id := t.first_child(fn_node)
 	clone_name := t.new_temp('sorted')
 	clone_call := t.make_array_clone_call(base_id, clean_base_type_id)
-	elem_type := raw_base(clean_base_type_id)
 	cmp := t.stable_array_compare_fn(t.child(node, 1), elem_type)
 	t.set_var_type(clone_name, clean_base_type_id)
 	t.pending_stmts << t.make_decl_assign_typed(clone_name, clone_call, clean_base_type_id)
