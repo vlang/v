@@ -761,3 +761,41 @@ fn test_const_args_require_a_target() {
 		assert err.msg().contains('target')
 	}
 }
+
+const struct_const_source = 'module main
+
+struct Config {
+	route string
+	limit int
+}
+
+const cfg = Config{
+	route: "/health"
+	limit: 1024
+}
+
+fn handle(req string) string {
+	if req != cfg.route {
+		return "miss"
+	}
+	if cfg.limit > 2000 {
+		return "big"
+	}
+	return "ok"
+}
+'
+
+fn test_struct_const_fields_are_bound() {
+	mut a := parse_source(struct_const_source)
+	mut config := collect_partial_eval_config(a)
+	assert config.consts['main.cfg.route'].value == '/health'
+	assert config.consts['main.cfg.limit'].value == '1024'
+	configure_partial_eval(mut config, ['main.handle'], ['cfg']) or { panic(err) }
+	res := partial_eval(mut a, config)
+	assert res.pruned_branches == 1
+	assert res.folded_idents == 2
+	literals := all_string_literals(a)
+	assert 'big' !in literals
+	assert 'miss' in literals
+	assert 'ok' in literals
+}
