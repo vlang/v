@@ -9,11 +9,25 @@ $if (linux || (macos && amd64)) && !native && !i386 {
 
 	// bf_realtime_now returns Unix seconds, nanoseconds, and a positive BF error.
 	// It reads the kernel calendar clock without changing either errno cell.
+	$if macos {
+		// The macOS clocks sit in their own top-level guard: portable C keeps
+		// this branch for every target, and a multi-return call in a nested
+		// guard would be generated without a type.
+		fn bf_realtime_stamp() (i64, i64, int) {
+			seconds, nanos, code := mac_clock_realtime_native()
+			return seconds, nanos, bf_errno_code(unsafe { VlibcErrno(code) })
+		}
+
+		fn bf_monotonic_stamp() (u64, int) {
+			nanos, code := mac_clock_uptime_native()
+			return nanos, bf_errno_code(unsafe { VlibcErrno(code) })
+		}
+	}
+
 	@[no_profile; no_trace]
 	pub fn bf_realtime_now() (i64, i64, int) {
 		$if macos {
-			seconds, nanos, code := mac_clock_realtime_native()
-			return seconds, nanos, bf_errno_code(unsafe { VlibcErrno(code) })
+			return bf_realtime_stamp()
 		} $else {
 			mut stamp := FSysClockStamp{}
 			code := i64(sys_call2(bf_nr_clock_gettime, 0, u64(&stamp)))
@@ -27,8 +41,7 @@ $if (linux || (macos && amd64)) && !native && !i386 {
 	@[no_profile; no_trace]
 	pub fn bf_monotonic_now() (u64, int) {
 		$if macos {
-			nanos, code := mac_clock_uptime_native()
-			return nanos, bf_errno_code(unsafe { VlibcErrno(code) })
+			return bf_monotonic_stamp()
 		} $else {
 			mut stamp := FSysClockStamp{}
 			code := i64(sys_call2(bf_nr_clock_gettime, 1, u64(&stamp)))
