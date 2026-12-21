@@ -236,55 +236,61 @@ fn test_fails_then_hangs_then_passes() {
 }
 "
 
+struct RetryCase {
+	mode   string
+	opt_in bool
+	file   string
+	limit  string
+}
+
 // A timeout is a timeout on whichever run it happens: when a retry of an ordinary failure runs
 // past the limit, the test fails by name there, and the retries left do not get to turn it into
 // a pass. With `-retry-timeouts` they do.
 fn test_a_retry_that_times_out_is_not_retried_either() {
+	mut cases := []RetryCase{}
 	for mode in ['', '-stats'] {
-		// with `-stats` the limit covers the compilation too
+		// With `-stats` the limit covers compilation too.
 		limit := if mode == '' { '3' } else { '15' }
-		// Run the two retry policies together, with separate attempt logs.
-		policies := [false, true]
-		mut files := []string{}
-		for opt_in in policies {
+		for opt_in in [false, true] {
 			dir := os.join_path(timeout_root, 'fail_hang_pass${mode}_${opt_in}')
 			os.mkdir_all(dir)!
 			file := os.join_path(dir, 'fail_hang_pass_test.v')
 			os.write_file(file, fail_hang_pass_test_source)!
-			files << file
+			cases << RetryCase{mode, opt_in, file, limit}
 		}
-		mut workers := []thread os.Result{}
-		for i, opt_in in policies {
-			mut args := ['-no-prod-options']
-			if mode != '' {
-				args << mode
-			}
-			args << ['-silent', 'test', '-timeout', limit]
-			if opt_in {
-				args << '-retry-timeouts'
-			}
-			args << files[i]
-			workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', {
-				'VCOLORS':             'never'
-				'VJOBS':               '1'
-				'VTEST_ONLY_FN':       ''
-				'VTEST_TIMEOUT':       ''
-				'VTEST_RETRY_TIMEOUT': ''
-			})
+	}
+	// Each mode and retry policy has its own attempt log, so their waits can overlap.
+	mut workers := []thread os.Result{}
+	for c in cases {
+		mut args := ['-no-prod-options']
+		if c.mode != '' {
+			args << c.mode
 		}
-		for i, result in workers.wait() {
-			opt_in := policies[i]
-			runs := os.read_file(os.join_path(os.dir(files[i]), 'runs.txt'))!
-			what := 'mode `${mode}`, -retry-timeouts ${opt_in}, runs `${runs}`:\n${result.output}'
-			if opt_in {
-				assert result.exit_code == 0, what
-				assert runs == '012', what
-			} else {
-				assert result.exit_code == 1, what
-				assert result.output.contains('timed out after ${limit} s'), what
-				assert runs == '01', what
-				assert !result.output.contains('retrying 2/2'), what
-			}
+		args << ['-silent', 'test', '-timeout', c.limit]
+		if c.opt_in {
+			args << '-retry-timeouts'
+		}
+		args << c.file
+		workers << spawn cmdexec.run_in_merged_with_env(vexe, args, '', {
+			'VCOLORS':             'never'
+			'VJOBS':               '1'
+			'VTEST_ONLY_FN':       ''
+			'VTEST_TIMEOUT':       ''
+			'VTEST_RETRY_TIMEOUT': ''
+		})
+	}
+	for i, result in workers.wait() {
+		c := cases[i]
+		runs := os.read_file(os.join_path(os.dir(c.file), 'runs.txt'))!
+		what := 'mode `${c.mode}`, -retry-timeouts ${c.opt_in}, runs `${runs}`:\n${result.output}'
+		if c.opt_in {
+			assert result.exit_code == 0, what
+			assert runs == '012', what
+		} else {
+			assert result.exit_code == 1, what
+			assert result.output.contains('timed out after ${c.limit} s'), what
+			assert runs == '01', what
+			assert !result.output.contains('retrying 2/2'), what
 		}
 	}
 }
