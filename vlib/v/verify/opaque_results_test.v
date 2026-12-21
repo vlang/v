@@ -48,8 +48,8 @@ fn reads(n int) bool {
 	return h == h
 }
 ')!
-	assert opaque_skip_reason(program, 'reads').contains('outside the verification model')
-	for name in ['build', 'wrap', 'use'] {
+	// A comparison of two unmodeled values is an unknown Boolean.
+	for name in ['build', 'wrap', 'use', 'reads'] {
 		assert opaque_skip_reason(program, name) == '', name
 	}
 	assert program.obligations.any(it.function_name == 'build' && it.description.contains('assert'))
