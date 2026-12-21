@@ -247,7 +247,7 @@ fn main() {
 		}
 		assert main_lines.len > 0, generated
 		main_body := main_lines.join('\n')
-		assert !main_body.contains('v_free(__internal_symbol_join_'), main_body
+		assert !main_body.contains('v_free(__j'), main_body
 	}
 }
 

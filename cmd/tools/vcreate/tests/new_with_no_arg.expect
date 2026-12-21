@@ -2,11 +2,10 @@
 
 set timeout 10
 
-# Pass v_root as arg, since we chdir into a temp directory during testing and create a project there.
-set v_root [lindex $argv 0]
+set v_exe [lindex $argv 0]
 set project_name [lindex $argv 1]
 
-spawn $v_root/v new
+spawn $v_exe new
 
 expect "Input your project name: " { send "$project_name\r" } timeout { exit 1 }
 expect "Input your project description: " { send "My Awesome V Project.\r" } timeout { exit 1 }

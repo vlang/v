@@ -935,8 +935,8 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 
 	outer_pending := t.take_pending()
 	map_expr := t.stable_expr_for_reuse(info.base_id)
-	key_name := t.new_temp('map_key')
-	ptr_name := t.new_temp('map_ptr')
+	key_name := t.new_temp(map_key_temp_prefix)
+	ptr_name := t.new_temp(map_ptr_temp_prefix)
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut result := []NodeId{}
 	t.drain_pending(mut result)

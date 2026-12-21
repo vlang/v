@@ -77,3 +77,77 @@ fn test_unbalanced_parentheses_are_rejected() {
 		pcre.compile(pattern) or { assert false, '${pattern}: ${err}' }
 	}
 }
+
+// Exhausting max_stack_depth returns StackOverflowError on checked APIs rather
+// than silently backtracking into a false negative or an incomplete branch.
+fn test_stack_exhaustion_reports_error_on_checked_apis() ! {
+	mut re := pcre.compile('^(a)*b$')!
+	re.max_stack_depth = 16
+
+	// Genuine non-match that fits in the stack returns (Match{}, false) with no error.
+	_, no_match := re.find_checked('aac')!
+	assert !no_match
+
+	// Input that exceeds max_stack_depth fails closed with StackOverflowError.
+	if _, _ := re.find_checked('aaaaab') {
+		assert false, 'expected StackOverflowError from find_checked'
+	} else {
+		assert err is pcre.StackOverflowError
+		if err is pcre.StackOverflowError {
+			assert err.max_stack_depth == 16
+		}
+		assert err.msg().contains('max_stack_depth=16')
+	}
+
+	if _, _ := re.find_from_checked('aaaaab', 0) {
+		assert false, 'expected StackOverflowError from find_from_checked'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+
+	if _, _ := re.fullmatch_checked('aaaaab') {
+		assert false, 'expected StackOverflowError from fullmatch_checked'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+
+	if _ := re.find_all_checked('aaaaab') {
+		assert false, 'expected StackOverflowError from find_all_checked'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+
+	// Raising max_stack_depth allows the same input to match cleanly.
+	re.max_stack_depth = 64
+	m, matched := re.find_checked('aaaaab')!
+	assert matched
+	assert m.text == 'aaaaab'
+	fm, fmatched := re.fullmatch_checked('aaaaab')!
+	assert fmatched
+	assert fm.text == 'aaaaab'
+	all := re.find_all_checked('aaaaab')!
+	assert all.len == 1 && all[0].text == 'aaaaab'
+
+	// Overflow inside a branch must fail closed on checked APIs rather than falling back to an alternate branch.
+	mut alt := pcre.compile('^(a)*b|a')!
+	alt.max_stack_depth = 16
+	if _, _ := alt.find_checked('aaaaab') {
+		assert false, 'expected StackOverflowError instead of silent fallback to alternate branch'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+
+	// Unchecked legacy APIs keep existing backtracking behavior for backward compatibility.
+	legacy := pcre.compile('k(a)*b')!
+	legacy_text := 'k' + 'a'.repeat(600) + 'c kab'
+	legacy_match := legacy.find(legacy_text) or {
+		assert false, 'expected legacy find to keep matching later occurrence'
+		return
+	}
+	assert legacy_match.text == 'kab'
+	if _, _ := legacy.find_checked(legacy_text) {
+		assert false, 'expected find_checked to report StackOverflowError on the first attempt'
+	} else {
+		assert err is pcre.StackOverflowError
+	}
+}

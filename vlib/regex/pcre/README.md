@@ -100,16 +100,21 @@ Supports backreferences like `$1`, `$2`.
 fn (r Regex) replace(text string, repl string) string
 ```
 
-### `max_stack_depth` (configuration field)
+### `max_stack_depth` (configuration field) and checked matching
 Controls the maximum backtracking depth for the VM.
 Each frame saves the position and instruction pointer plus two integers per capture.
 Unbounded repetitions stop after an empty iteration. The VM reserves extra space for
 their saved positions so they do not reduce the number of available frames.
 Default is `2048`. Increase this value if complex patterns return `none` prematurely due to
 deep backtracking; decrease it to limit memory usage.
+
+To fail closed instead of silently backtracking when `max_stack_depth` is reached, use the
+checked variants (`find_checked`, `find_from_checked`, `fullmatch_checked`, `find_all_checked`),
+which return `StackOverflowError`:
 ```v ignore
-r := pcre.compile(pattern)!
+mut r := pcre.compile(pattern)!
 r.max_stack_depth = 4096
+m, matched := r.find_checked(text)!
 ```
 
 ---

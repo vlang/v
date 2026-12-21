@@ -14,8 +14,9 @@ struct XMLInput {
 	source  string
 	options XMLStringOptions
 mut:
-	stream   &io.Reader = unsafe { nil }
-	position int
+	stream                &io.Reader = unsafe { nil }
+	position              int
+	expanded_entity_bytes int
 }
 
 @[inline]

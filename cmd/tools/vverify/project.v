@@ -6,11 +6,10 @@ import v.pref
 import v.verify
 
 struct VerificationProject {
-	experimental_ranges bool
-	sources             []verify.SourceFile
-	root_modules        []string
-	module_directories  map[string]string
-	import_directories  map[string]string
+	sources            []verify.SourceFile
+	root_modules       []string
+	module_directories map[string]string
+	import_directories map[string]string
 }
 
 // inputs returns the project's own sources, without signature-only files.
@@ -132,7 +131,7 @@ fn load_verification_project(paths []string) !VerificationProject {
 			}
 		}
 	}
-	return VerificationProject{false, sources, root_modules, module_directories, import_directories}
+	return VerificationProject{sources, root_modules, module_directories, import_directories}
 }
 
 fn check_project_sources(project VerificationProject) ! {
@@ -198,7 +197,7 @@ fn compile_project_snapshot(project VerificationProject, backend_function string
 		} else {
 			root_paths[module_name]
 		}
-		output = compile_snapshot(root, directory, search_paths, copied, backend_function, project.experimental_ranges)!
+		output = compile_snapshot(root, directory, search_paths, copied, backend_function)!
 		if backend_function != '' { break }
 	}
 	for input in in_place {
