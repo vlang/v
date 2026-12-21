@@ -802,11 +802,11 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 			if t.expr_is_overloaded_index_result(id) { return false }
 			base_id := t.first_child(node)
 			base_expr_type := t.fixed_array_borrow_type(base_id) or { return false }
-			raw_base := types.unalias_type(base_expr_type)
-			base_type := types.unalias_type(types.unwrap_all_pointers(raw_base))
+			source_base_type := types.unalias_type(base_expr_type)
+			base_type := types.unalias_type(types.unwrap_all_pointers(source_base_type))
 			// `p[i]` on a pointer parameter (unsafe indexing): a scalar element of its referent
 			base := t.a.node(base_id)
-			pointer_element := escape_type_is_pointer(raw_base) && base.kind == .ident
+			pointer_element := escape_type_is_pointer(source_base_type) && base.kind == .ident
 				&& base.value == param && escape_type_is_scalar_value(base_type)
 			if !pointer_element && base_type !is types.Array && base_type !is types.ArrayFixed
 				&& base_type !is types.Map && base_type !is types.String {

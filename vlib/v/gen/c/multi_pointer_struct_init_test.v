@@ -337,8 +337,8 @@ fn (mut probe ComptimeGuardRuntime) run(input string, flags []string, environmen
 fn comptime_router_body_with_literal_values(code string, body string) string {
 	mut literals := map[string]string{}
 	for line in code.split_into_lines() {
-		is_macro := line.starts_with('_SL(_str_')
-		if !is_macro && !line.starts_with('static const string _str_') { continue }
+		is_macro := line.starts_with('_SL(_s')
+		if !is_macro && !line.starts_with('static const string _s') { continue }
 		name := if is_macro {
 			line.all_after('_SL(').all_before(', ')
 		} else {
@@ -354,11 +354,11 @@ fn comptime_router_body_with_literal_values(code string, body string) string {
 	mut resolved := ''
 	mut i := 0
 	for i < body.len {
-		if body[i..].starts_with('_str_')
+		if body[i..].starts_with('_s')
 			&& (i == 0 || !(body[i - 1].is_letter() || body[i - 1].is_digit() || body[i - 1] == `_`)) {
-			mut end := i + 5
+			mut end := i + 2
 			for end < body.len && body[end].is_digit() { end++ }
-			if end > i + 5 {
+			if end > i + 2 {
 				name := body[i..end]
 				assert name in literals, name
 				resolved += literals[name]
@@ -379,12 +379,12 @@ fn test_comptime_router_comparison_preserves_literal_contents() {
 		prefix := if macro { '_SL(' } else { 'static const string ' }
 		separator := if macro { ', ' } else { ' = ' }
 		suffix := if macro { ');' } else { ';' }
-		first := comptime_router_body_with_literal_values('${prefix}_str_1${separator}${users}${suffix}',
-			'string path = _str_1;')
-		renumbered := comptime_router_body_with_literal_values('${prefix}_str_10${separator}${users}${suffix}',
-			'string path = _str_10;')
-		changed := comptime_router_body_with_literal_values('${prefix}_str_10${separator}${posts}${suffix}',
-			'string path = _str_10;')
+		first := comptime_router_body_with_literal_values('${prefix}_s1${separator}${users}${suffix}',
+			'string path = _s1;')
+		renumbered := comptime_router_body_with_literal_values('${prefix}_s10${separator}${users}${suffix}',
+			'string path = _s10;')
+		changed := comptime_router_body_with_literal_values('${prefix}_s10${separator}${posts}${suffix}',
+			'string path = _s10;')
 		assert first == renumbered
 		assert first != changed
 	}

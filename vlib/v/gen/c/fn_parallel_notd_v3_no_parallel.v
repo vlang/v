@@ -4571,13 +4571,13 @@ fn remap_scoped_worker_string_symbols(source string, remap map[int]int, user_c_s
 				i++
 			}
 			identifier := source[start..i]
-			if cache_numbered_string_symbol(identifier) && !user_c_symbols[identifier] {
+			if c_name_is_string_literal_symbol(identifier) && !user_c_symbols[identifier] {
 				mut local_id := 0
-				for digit in identifier[5..].bytes() {
+				for digit in identifier[2..].bytes() {
 					local_id = local_id * 10 + int(digit - `0`)
 				}
 				if global_id := remap[local_id] {
-					out.write_string('_str_${global_id}')
+					out.write_string('_s${global_id}')
 					continue
 				}
 			}

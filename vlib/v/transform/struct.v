@@ -836,6 +836,13 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 	}
 	mut missing_defaults := map[string]NodeId{}
 	resolved_node_type := t.normalize_type_alias(node.source_value_id())
+	// A union's members share their storage. Defaults of the other members
+	// would be emitted after the provided one and overwrite it in C.
+	if provided.len > 0
+		&& (t.type_is_union(node.source_value_id()) || t.type_is_union(resolved_node_type)) {
+		t.pending_stmts << prelude
+		return id
+	}
 	syntax := source_type_syntax(resolved_node_type)
 	mut lower_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
 	for field in info.fields {

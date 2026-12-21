@@ -183,3 +183,56 @@ fn test_min_v_rejection_for_registered_and_direct_repositories() {
 		assert !os.exists(os.join_path(store, 'publisher', 'pkg'))
 	}
 }
+
+fn test_registered_manifest_with_subdirs_must_parse_before_install() {
+	repo := override_repo('manifest-source')!
+	override_project('manifest-project', [], [])!
+	store := os.join_path(override_test_root, 'manifest-store')
+	test_utils.set_test_env(store)
+	os.mkdir_all(os.join_path(repo, 'core'))!
+	os.write_file(os.join_path(repo, 'core', 'pkg.v'), 'module pkg\npub fn answer() int { return 42 }\n')!
+	os.write_file('main.v', 'module main\nimport publisher.pkg\nfn main() { assert pkg.answer() == 42 }\n')!
+	for value in ['invalid', 'true'] {
+		os.write_file(os.join_path(repo, 'v.mod'), "Module {\r\nname: 'pkg'\r\nsubdirs: ['core']\r\nvalue_semantics: ${value}\r\n}\r\n")!
+		override_git(repo, ['add', 'v.mod', 'core/pkg.v'])
+		override_git(repo, ['commit', '-m', value])
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+		address := listener.addr()!.str()
+		server := spawn override_metadata_once(mut listener, repo)
+		result := os.exec([override_vpm_exe, '--server-url', 'http://${address}', 'install',
+			'publisher.pkg'])
+		server.wait()
+		listener.close()!
+		assert !result.output.contains('missing a manifest'), result.output
+		if value == 'invalid' {
+			assert result.exit_code != 0, result.output
+			assert result.output.contains('value_semantics'), result.output
+			assert !os.exists(os.join_path(store, 'publisher', 'pkg'))
+		} else {
+			assert result.exit_code == 0, result.output
+			cmd_ok_args(@LOCATION, [@VEXE, 'run', '.'])
+		}
+	}
+}
+
+fn test_registered_release_with_invalid_default_branch_manifest() {
+	repo := override_repo('release-source')!
+	revision := override_tag(repo, 'pkg', 'v1.0.0', '0.0.1', [], [])!
+	os.write_file(os.join_path(repo, 'v.mod'), "Module { name: 'pkg' value_semantics: invalid }")!
+	override_git(repo, ['commit', '-am', 'break default branch manifest'])
+	override_project('release-project', [], [])!
+	for index, version in ['^1.0.0', revision] {
+		store := os.join_path(override_test_root, 'release-store-${index}')
+		test_utils.set_test_env(store)
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+		address := listener.addr()!.str()
+		server := spawn override_metadata_once(mut listener, repo)
+		result := os.exec([override_vpm_exe, '--server-url', 'http://${address}', 'install',
+			'publisher.pkg@${version}'])
+		server.wait()
+		listener.close()!
+		assert result.exit_code == 0, result.output
+		assert !result.output.contains('missing a manifest'), result.output
+		assert override_git(os.join_path(store, 'publisher', 'pkg'), ['rev-parse', 'HEAD']) == revision
+	}
+}

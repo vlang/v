@@ -1,11 +1,11 @@
 import os
 
-fn former_handler(signal os.Signal) {
+fn former_handler(_ os.Signal) {
 	println('former_handler')
 	exit(0)
 }
 
-fn default_handler(signal os.Signal) {
+fn default_handler(_ os.Signal) {
 	println('default_handler')
 	exit(0)
 }

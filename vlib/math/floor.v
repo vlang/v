@@ -23,27 +23,16 @@ pub fn floor(x f64) f64 {
 
 // floorf returns the greatest integer value less than or equal to x.
 //
+// It delegates to floor: every f32 is exactly representable as f64, and the
+// integral result is again exactly representable as f32, so the wider
+// computation changes nothing.
+//
 // special cases are:
-// - `floor(±0) = ±0`
-// - `floor(±inf) = ±inf`
-// - `floor(nan) = nan`
+// - `floorf(±0) = ±0`
+// - `floorf(±inf) = ±inf`
+// - `floorf(nan) = nan`
 pub fn floorf(x f32) f32 {
-	// TODO
 	return f32(floor(f64(x)))
-	/*
-	if x == 0 || is_nan(x) || is_inf(x, 0) {
-		return x
-	}
-	if x < 0 {
-		mut d, fract := modf(-x)
-		if fract != 0.0 {
-			d = d + 1
-		}
-		return -d
-	}
-	d, _ := modf(x)
-	return d
-	*/
 }
 
 // ceil returns the least integer value greater than or equal to x.

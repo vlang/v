@@ -1,10 +1,21 @@
 module math
 
+@[noalloc; nosuspend]
 fn C.log(x f64) f64
+
+@[noalloc; nosuspend]
 fn C.log2(x f64) f64
+
+@[noalloc; nosuspend]
 fn C.log10(x f64) f64
+
+@[noalloc; nosuspend]
 fn C.log1p(x f64) f64
+
+@[noalloc; nosuspend]
 fn C.logb(x f64) f64
+
+@[noalloc; nosuspend]
 fn C.logf(x f32) f32
 
 // log returns the natural logarithm of x (float64)

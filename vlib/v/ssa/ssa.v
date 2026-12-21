@@ -539,7 +539,11 @@ pub struct Module {
 pub mut:
 	name string
 	// errors contains unsupported source expressions encountered during SSA construction.
-	errors     []string
+	errors []string
+	// fallbacks collects the optimizer passes that declined to optimize
+	// something, for the driver's -stats / -v report. Notes only: passes never
+	// read it back.
+	fallbacks  FallbackLog
 	target     TargetData
 	track_uses bool = true
 	type_store TypeStore

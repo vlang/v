@@ -119,7 +119,7 @@ fn test_ownership_results_survive_batch_arena_release() {
 		assert !unsafe { prealloc_scope_owns(scope, dst.drop_at_fn_exit['drop_fn'][0].name.str) }
 		assert !unsafe { prealloc_scope_owns(scope, dst.drop_at_fn_exit['drop_fn'].data) }
 		assert !unsafe { prealloc_scope_owns(scope, dst.ownership_fn_return_param_descs['param_desc'][0].via.data) }
-		literal_type := dst.ownership_fn_literal_ret_types['literal']
+		literal_type := dst.ownership_fn_literal_ret_types['literal'] or { panic('missing literal type') }
 		assert literal_type is FnType
 		if literal_type is FnType {
 			assert !unsafe { prealloc_scope_owns(scope, literal_type.FnTypeDataRef) }
@@ -139,7 +139,8 @@ fn test_ownership_results_survive_batch_arena_release() {
 		assert dst.ownership_fn_return_param_descs['param_desc'][0].source_suffix == '.source'
 		assert dst.ownership_fn_return_param_descs['param_desc'][0].via == ['callee']
 		assert dst.ownership_fn_param_descs['param'][0].type_name == flat.source_type_id('string')
-		assert dst.ownership_fn_literal_ret_types['literal'].name() == 'fn(ScopedItem) string'
+		retained_type := dst.ownership_fn_literal_ret_types['literal'] or { panic('lost literal type') }
+		assert retained_type.name() == 'fn(ScopedItem) string'
 		assert dst.drop_at_fn_exit['drop_fn'][0].name == 'local'
 	}
 }

@@ -19,6 +19,8 @@ compiler itself, so its answer is the one a build would give.
 }
 ```
 
+For just `v_check` and `v_stdlib_doc`, use `v mcp serve --compact`.
+
 Use `skills/list` to discover the compiler's bundled skills. Read their files
 through the resource URIs described in `references/TOOLS.md`.
 

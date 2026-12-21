@@ -46,9 +46,9 @@ fn test_match_lowering_estimate_counts_the_branches_of_every_match_in_the_span()
 		hi)
 }
 
-// A worker region is a share of the append pool by cost. The pool has about 5/3
-// of the child links of the AST, and lowering a branch of a dense `return match`
-// (4 nodes) appends 7 child links, so the cost has to count more than the nodes.
+// The cost spreads the functions over the workers. This takes a cost of 1 as 5/3 child links.
+// Lowering a branch of a dense `return match` (4 nodes) appends 7, so the cost has to count more
+// than the nodes.
 fn test_match_lowering_estimate_covers_the_growth_of_a_dense_return_match() {
 	nodes_per_branch := 4
 	child_links_appended_per_branch := 7

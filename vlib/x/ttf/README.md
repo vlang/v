@@ -188,7 +188,7 @@ But Vwill prevail for sure, V is the way!!
 	// declare the bitmap struct
 	mut bmp := ttf.BitMap{
 		tf:       &ttf_font
-		buf:      malloc(bmp_size)
+		buf:      unsafe { malloc(bmp_size) }
 		buf_size: bmp_size
 		width:    bmp_width
 		height:   bmp_height

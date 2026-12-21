@@ -30,14 +30,10 @@ fn test_read_all() {
 }
 
 fn test_read_all_huge() {
-	text := '123'.repeat(1_000)
-	block := text.bytes()
+	block := copy_fixture_bytes('123').repeat(1_000)
 	data := block.repeat(100)
-	// The conversions allocate separate buffers, and only data is read below.
-	unsafe {
-		text.free()
-		block.free()
-	}
+	// Repeating the block creates an independent buffer.
+	unsafe { block.free() }
 	defer {
 		// Keep the input alive for the read and byte comparison.
 		unsafe { data.free() }
@@ -108,7 +104,7 @@ fn test_stringreadertest2() {
 fn check_all_lines(line string) {
 	lines_per_block := 1_000
 	block_count := 100
-	block := line.repeat(lines_per_block).bytes()
+	block := copy_fixture_bytes(line).repeat(lines_per_block)
 	data := block.repeat(block_count)
 	// Repeating the block creates an independent buffer.
 	unsafe { block.free() }
@@ -732,30 +728,52 @@ fn (mut s TestStringReader) read(mut buf []u8) !int {
 	return read
 }
 
-fn read_one_byte_at_a_time(data []u8, capacity int, mut buf []u8, mut res []u8) {
+fn matches_one_byte_at_a_time(data []u8, capacity int, mut buf []u8) bool {
 	mut stream := new_buffered_reader(reader: TestStringReader{ data: data }, cap: capacity)
 
 	mut i := 0
 	for {
 		z := stream.read(mut buf) or { break }
-		res << buf[0]
+		if z != 1 || i >= data.len || buf[0] != data[i] {
+			return false
+		}
 		$if debug {
 			println('capacity: ${capacity}, i: ${i}, buf: ${buf} | z: ${z}')
 		}
 		i++
 	}
+	return i == data.len
+}
+
+fn check_reader_capacities(inputs [][]u8, start int, end int) []bool {
+	mut buf := [1]u8{}
+	mut results := []bool{cap: (end - start) * inputs.len}
+	for capacity in start .. end {
+		for input in inputs {
+			results << matches_one_byte_at_a_time(input, capacity, mut buf)
+		}
+	}
+	return results
 }
 
 // test_reading_from_a_string checks byte-by-byte reads across a range of buffer capacities.
 pub fn test_reading_from_a_string() {
-	inputs := ['a', 'ab', 'abc', 'abcde', 'x'.repeat(1000)].map(it.bytes())
-	mut buf := []u8{len: 1}
-	mut res := []u8{cap: inputs.last().len}
-	for capacity in 1 .. 1000 {
-		for input in inputs {
-			res.clear()
-			read_one_byte_at_a_time(input, capacity, mut buf, mut res)
-			assert res == input, 'capacity ${capacity}, input of ${input.len} bytes'
+	inputs := [copy_fixture_bytes('a'), copy_fixture_bytes('ab'), copy_fixture_bytes('abc'),
+		copy_fixture_bytes('abcde'), []u8{len: 1000, init: `x`}]!
+	// Keep each reader local to its worker and report assertions in capacity order.
+	mut workers := []thread []bool{cap: 4}
+	for start := 1; start < 1000; start += 250 {
+		end := if start + 250 < 1000 { start + 250 } else { 1000 }
+		workers << spawn check_reader_capacities(inputs[..], start, end)
+	}
+	mut capacity := 1
+	for worker in workers {
+		results := worker.wait()
+		for i, ok in results {
+			assert ok, 'capacity ${capacity}, input of ${inputs[i % inputs.len].len} bytes'
+			if (i + 1) % inputs.len == 0 {
+				capacity++
+			}
 		}
 	}
 }
@@ -764,7 +782,10 @@ pub fn test_reading_from_a_string() {
 pub fn test_buffered_reader_readline() {
 	text := 'hello\nworld'
 	want := text.split_into_lines()
-	mut stream := new_buffered_reader(reader: TestStringReader{ data: text.bytes() }, cap: 32)
+	mut stream := new_buffered_reader(
+		reader: TestStringReader{ data: copy_fixture_bytes(text) }
+		cap:    32
+	)
 	mut i := 0
 	for {
 		line := stream.read_line() or {
@@ -1157,7 +1178,7 @@ fn (mut w TestErrorWriter) write(buf []u8) !int {
 
 // Distinct bytes make a read from the wrong offset visible.
 const reader_input = [u8(0), 255, 1, 128, 2, 127, 3, 126, 4, 125, 5, 124, 6, 123, 7, 122]
-const short_reader_input = 'abc'.bytes()
+const short_reader_input = copy_fixture_bytes('abc')
 
 struct ArrayReader {
 	a []u8
@@ -1188,7 +1209,7 @@ fn new_array_buffered_reader(a []u8, cap ?int) &BufferedReader {
 fn test_read_basic() {
 	data := reader_input
 	mut br := new_array_buffered_reader(data)
-	mut res := []u8{len: 16}
+	mut res := [16]u8{}
 	r := br.read(mut res)!
 	assert r == 16
 	for i, _ in res {
@@ -1199,7 +1220,7 @@ fn test_read_basic() {
 fn test_empty() {
 	data := []u8{}
 	mut br := new_array_buffered_reader(data, 32)
-	mut res := []u8{len: 16}
+	mut res := [16]u8{}
 	br.read(mut res) or { assert err is Eof }
 }
 
@@ -1211,7 +1232,7 @@ fn test_peek_basic() {
 		assert data[i] == p[i]
 	}
 
-	mut read := []u8{len: 2}
+	mut read := [2]u8{}
 	br.read(mut read)!
 
 	p = br.peek(4)!
@@ -1227,7 +1248,7 @@ fn test_peek_does_not_advance_offset() {
 	for i, _ in p {
 		assert data[i] == p[i]
 	}
-	mut res := []u8{len: 8}
+	mut res := [8]u8{}
 	r := br.read(mut res)!
 	assert r == 8
 	for i, _ in res {
@@ -1241,13 +1262,13 @@ fn test_buffered_counts_only_unread_bytes_already_in_memory() {
 	assert reader.buffered() == 0
 	assert reader.peek(2)! == expected_bytes('ab')
 	assert reader.buffered() == 4
-	mut buf := []u8{len: 2}
+	mut buf := [2]u8{}
 	assert reader.read(mut buf)! == 2
 	assert reader.buffered() == 2
 	assert reader.read(mut buf)! == 2
 	assert reader.buffered() == 0
 	assert reader.read(mut buf)! == 2
-	assert buf == expected_bytes('ef')
+	assert buf[..] == expected_bytes('ef')
 }
 
 fn test_peek_refill_buffer() {
@@ -1258,7 +1279,7 @@ fn test_peek_refill_buffer() {
 		assert data[i] == p[i]
 	}
 
-	mut read := []u8{len: 4}
+	mut read := [4]u8{}
 	br.read(mut read)!
 
 	p = br.peek(4)!
@@ -1270,7 +1291,7 @@ fn test_peek_refill_buffer() {
 fn test_peek_reaches_eof() {
 	data := reader_input[..8]
 	mut br := new_array_buffered_reader(data, 6)
-	mut res := []u8{len: 4}
+	mut res := [4]u8{}
 	br.read(mut res)!
 
 	p := br.peek(4)! // offset now at 4, buffer has 2 bytes, need to read source for more
@@ -2192,12 +2213,32 @@ fn test_pipe_write_waits_for_every_byte() {
 	done := chan PipeWriteResult{cap: 1}
 	spawn pipe_test_write(w, copy_fixture_bytes('abcdef'), started, done)
 	_ = <-started
-	pipe_test_expect_waiting(done)
-	mut prefix := []u8{len: 2}
+	// The writer releases the state lock when it waits for the first read.
+	watch := time.new_stopwatch()
+	for {
+		r.state.mu.lock()
+		pending := r.state.buf.len
+		r.state.mu.unlock()
+		if pending > 0 {
+			break
+		}
+		select {
+			result := <-done {
+				assert false, 'write returned before its bytes were read: ${result}'
+				return
+			}
+			time.millisecond {
+			}
+		}
+		if watch.elapsed() >= 5 * time.second {
+			panic('pipe writer did not publish its bytes')
+		}
+	}
+	mut prefix := [2]u8{}
 	assert r.read(mut prefix)! == 2
-	assert prefix == expected_bytes('ab')
+	assert prefix[..] == expected_bytes('ab')
 	pipe_test_expect_waiting(done)
-	mut suffix := []u8{len: 8}
+	mut suffix := [8]u8{}
 	assert r.read(mut suffix)! == 4
 	assert suffix[..4] == expected_bytes('cdef')
 	assert pipe_test_wait_write(done) == PipeWriteResult{ count: 6 }
@@ -2220,7 +2261,7 @@ fn test_pipe_writer_first_close_error_reaches_readers() {
 	w.close_with_error(error('first writer error'))
 	w.close_with_error(error('second writer error'))
 	w.close()
-	mut buf := []u8{len: 1}
+	mut buf := [1]u8{}
 	if _ := r.read(mut buf) {
 		assert false
 	} else {
@@ -2232,7 +2273,7 @@ fn test_pipe_writer_close_preserves_eof() {
 	r, w := pipe()
 	w.close()
 	w.close_with_error(error('later'))
-	mut buf := []u8{len: 1}
+	mut buf := [1]u8{}
 	if _ := r.read(mut buf) {
 		assert false
 	} else {
@@ -2244,12 +2285,12 @@ fn test_pipe_reader_close_releases_active_and_queued_writers() {
 	r, w := pipe()
 	started := chan bool{cap: 2}
 	done := chan PipeWriteResult{cap: 2}
-	spawn pipe_test_write(w, 'abcd'.bytes(), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('abcd'), started, done)
 	_ = <-started
-	mut prefix := []u8{len: 1}
+	mut prefix := [1]u8{}
 	assert r.read(mut prefix)! == 1
 	assert prefix[0] == `a`
-	spawn pipe_test_write(w, 'ef'.bytes(), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('ef'), started, done)
 	_ = <-started
 	r.close_with_error(error('reader stopped'))
 	for _ in 0 .. 2 {
@@ -2268,7 +2309,7 @@ fn test_pipe_writer_close_releases_partial_write() {
 	done := chan PipeWriteResult{cap: 1}
 	spawn pipe_test_write(w, copy_fixture_bytes('abcd'), started, done)
 	_ = <-started
-	mut prefix := []u8{len: 1}
+	mut prefix := [1]u8{}
 	assert r.read(mut prefix)! == 1
 	w.close_with_error(error('writer stopped'))
 	assert pipe_test_wait_write(done).message == 'io: pipe closed'
@@ -2281,7 +2322,7 @@ fn test_pipe_writer_close_releases_partial_write() {
 
 fn pipe_test_read_until_close(r &PipeReader, started chan bool, done chan string) {
 	started <- true
-	mut buf := []u8{len: 1}
+	mut buf := [1]u8{}
 	if _ := r.read(mut buf) {
 		done <- 'unexpected data'
 	} else {
@@ -2329,15 +2370,15 @@ fn test_pipe_parallel_writes_do_not_interleave() {
 	defer { r.close() }
 	started := chan bool{cap: 2}
 	done := chan PipeWriteResult{cap: 2}
-	spawn pipe_test_write(w, 'ABCD'.bytes(), started, done)
-	spawn pipe_test_write(w, 'wxyz'.bytes(), started, done)
-	mut all := []u8{}
-	mut byte := []u8{len: 1}
-	for _ in 0 .. 8 {
+	spawn pipe_test_write(w, copy_fixture_bytes('ABCD'), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('wxyz'), started, done)
+	mut all := [8]u8{}
+	mut byte := [1]u8{}
+	for i in 0 .. all.len {
 		assert r.read(mut byte)! == 1
-		all << byte[0]
+		all[i] = byte[0]
 	}
-	assert all.bytestr() in ['ABCDwxyz', 'wxyzABCD']
+	assert all[..].bytestr() in ['ABCDwxyz', 'wxyzABCD']
 	for _ in 0 .. 2 {
 		assert pipe_test_wait_write(done) == PipeWriteResult{ count: 4 }
 	}
@@ -2503,7 +2544,7 @@ fn (mut r GrowThenZeroReader) read(mut buf []u8) !int {
 fn test_read_any_grows_buffer_and_stops_on_zero_read() {
 	// 10250 bytes: the first read fills the initial 10240 byte buffer, so
 	// read_any has to grow it before the trailing bytes can be read.
-	data := 'ab'.repeat(5_125).bytes()
+	data := copy_fixture_bytes('ab').repeat(5_125)
 	mut r := GrowThenZeroReader{
 		data: data
 	}

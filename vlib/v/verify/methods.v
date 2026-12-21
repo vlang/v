@@ -29,6 +29,12 @@ fn (mut g Generator) resolve_calls(name string) ! {
 				break
 			}
 		}
+		for id in g.a.children_of(g.a.node(function.node)) {
+			clause := g.a.node(id)
+			if clause.kind == .fn_contract && clause.value == 'decreases' {
+				measure = g.a.child_node(clause, 0).value
+			}
+		}
 		if measure == '' {
 			return g.failure(g.a.node(function.node), 'recursion requires an ordinary function with an integer parameter')
 		}
@@ -89,7 +95,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		if callee.kind == .index {
 			name, typ := g.generic_target(callee)!
 			target = name
-			if typ !in generic_calls[name] { generic_calls[name] << typ }
+			if typ != .void && typ !in generic_calls[name] { generic_calls[name] << typ }
 		} else if callee.kind == .selector && callee.children_count == 1
 			&& g.a.child_node(callee, 0).kind == .ident && g.a.child_node(callee, 0).value == 'C'
 			&& 'C' !in locals {
@@ -137,8 +143,16 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			return g.functions[members[0]].result_record
 		}
-		if callee.kind != .index && g.functions[target].template_name != '' {
-			return g.failure(node, 'generic calls require an explicit scalar type argument')
+		// A call through a local or parameter, such as `predicate(x)`, names
+		// no declared function.
+		// A function of the same name is still a dependency: locals here are not
+		// scoped, so the local can be one of an inner block.
+		if callee.kind == .ident && callee.value in locals && target !in g.functions
+			&& target !in g.signatures && target !in g.override_groups {
+			for child in g.a.children_of(node)[1..] {
+				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+			}
+			return ''
 		}
 		if !scalar_cast_name(target) && target !in calls { calls << target }
 		for child in g.a.children_of(node)[1..] {
