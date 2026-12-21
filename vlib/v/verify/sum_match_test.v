@@ -169,3 +169,51 @@ fn other() int {
 		assert status != .proved
 	}
 }
+
+fn test_string_matches_and_generic_comparisons() ! {
+	config := sum_match_config() or { return }
+	program := generate_partial('strings.v', "fn level(tag string) int {
+	n := match tag {
+		'debug' { 1 }
+		'info', 'notice' { 2 }
+		else { 0 }
+	}
+	if tag == 'info' {
+		assert n == 2
+	}
+	if tag.len > 6 {
+		assert n == 0
+	}
+	return n
+}
+fn wrong(tag string) {
+	n := match tag {
+		'a' { 1 }
+		else { 0 }
+	}
+	assert n == 1
+}
+struct Item[T] {
+	value T
+}
+fn find[T](items []Item[T], value T, k int) {
+	kk := k
+	for item in items {
+		if item.value == value {
+			return
+		}
+	}
+	assert kk == k
+}
+", 64)!
+	for name in ['level', 'wrong', 'find'] {
+		assert program.skipped.all(it.function_name != name), program.skipped.str()
+	}
+	for name in ['level', 'find'] {
+		statuses := sum_match_statuses(program, name, config)!
+		assert statuses.len > 0 && statuses.all(it == .proved), name
+	}
+	for status in sum_match_statuses(program, 'wrong', config)! {
+		assert status != .proved
+	}
+}

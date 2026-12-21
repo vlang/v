@@ -370,8 +370,14 @@ fn (mut g Generator) pointer_infix(node &flat.Node, mut state State) !Value {
 	}
 	if node.op !in [.plus, .minus, .eq, .ne, .lt, .le, .gt, .ge] { return skip }
 	left := g.opaque_operand(g.a.child(node, 0), state) or { return skip }
-	if !left.pointer { return skip }
 	right_id := g.a.child(node, 1)
+	if !left.pointer {
+		// Two unmodeled values, as generic `T` operands, compare to an
+		// unknown result; `binary` runs a possible overload as unseen code.
+		if node.op in [.plus, .minus] { return skip }
+		right := g.opaque_operand(right_id, state) or { return skip }
+		return g.binary(node, node.op, left, right, mut state)
+	}
 	if node.op in [.plus, .minus] {
 		if _ := g.opaque_operand(right_id, state) {
 			return skip

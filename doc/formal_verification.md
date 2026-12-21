@@ -848,6 +848,9 @@ must have `int` or `bool` results of the same type in every arm. The verifier re
 nonliteral patterns, aggregate patterns, and matches with more than 64 arms. Unsupported
 syntax in any arm still skips the function.
 
+A `match` over a string compares it with string literal patterns, as `==` does, and needs a
+final `else` arm.
+
 A `match` over an immutable local of an unmodeled type, such as a sum type, can run any arm;
 V checks that the arms cover every variant. In an arm of one type, the local is that variant,
 as V smart-casts it: a builtin scalar or string of unknown value, or an unmodeled value of the
