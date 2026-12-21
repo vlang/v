@@ -473,9 +473,10 @@ pub fn run() int {
 	source.writeln('\tprintln(total)\n}')
 	v_file := os.join_path(test_dir, 'main.v')
 	os.write_file(v_file, source.str()) or { panic(err) }
-	for jobs in ['1', '2', '8'] {
+	worker_counts := ['1', '2', '8']
+	mut builds := []thread os.Result{}
+	for jobs in worker_counts {
 		binary := os.join_path(test_dir, 'main_${jobs}')
-		c_file := '${binary}.c'
 		// The executable build retains C for the eight-worker storage check.
 		mut args := ['-nocache']
 		if jobs == '8' {
@@ -490,11 +491,15 @@ pub fn run() int {
 			}
 			args << ['-b', 'c', '-o', binary, 'run', v_file]
 		} else {
-			args << ['-o', c_file, v_file]
+			args << ['-o', '${binary}.c', v_file]
 		}
-		built := cmdexec.run_in_merged_with_env(@VEXE, args, test_dir, {
+		builds << spawn cmdexec.run_in_merged_with_env(@VEXE, args, test_dir, {
 			'VJOBS': jobs
 		})
+	}
+	for i, built in builds.wait() {
+		jobs := worker_counts[i]
+		c_file := os.join_path(test_dir, 'main_${jobs}.c')
 		assert built.exit_code == 0, 'VJOBS=${jobs}: ${built.output}'
 		if jobs == '8' {
 			assert built.output.trim_space().split_into_lines() == ['2', '3139'], built.output
@@ -542,9 +547,10 @@ fn main() {
 	assert index_only_names.len == 2
 }
 ') or { panic(err) }
-	for jobs in ['1', '8'] {
+	worker_counts := ['1', '8']
+	mut builds := []thread os.Result{}
+	for jobs in worker_counts {
 		binary := os.join_path(test_dir, 'main_${jobs}')
-		c_file := '${binary}.c'
 		mut args := ['-nocache', '-gc', 'none']
 		if jobs == '8' {
 			$if linux && glibc ? {
@@ -555,11 +561,15 @@ fn main() {
 			// Selecting the backend retains the C used by the executable build.
 			args << ['-b', 'c', '-o', binary, 'run', v_file]
 		} else {
-			args << ['-o', c_file, v_file]
+			args << ['-o', '${binary}.c', v_file]
 		}
-		built := cmdexec.run_in_merged_with_env(@VEXE, args, test_dir, {
+		builds << spawn cmdexec.run_in_merged_with_env(@VEXE, args, test_dir, {
 			'VJOBS': jobs
 		})
+	}
+	for i, built in builds.wait() {
+		jobs := worker_counts[i]
+		c_file := os.join_path(test_dir, 'main_${jobs}.c')
 		assert built.exit_code == 0, 'VJOBS=${jobs}: ${built.output}'
 		code := os.read_file(c_file) or { panic(err) }
 		for name in ['append_names', 'prepend_names', 'insert_names'] {
