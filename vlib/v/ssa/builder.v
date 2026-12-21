@@ -146,6 +146,7 @@ mut:
 	sum_type_variants        flat.SourceTypeListBindings
 	sum_type_canonical       flat.SourceTypeBindings
 	enum_types               map[u32]bool
+	enum_backing_types       map[u32]u32
 	flag_enum_types          map[u32]bool
 	enum_values              map[string]int
 	enum_member_values       map[string]int
@@ -354,6 +355,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 		sum_type_variants:        flat.SourceTypeListBindings{}
 		sum_type_canonical:       flat.SourceTypeBindings{}
 		enum_types:               map[u32]bool{}
+		enum_backing_types:       map[u32]u32{}
 		flag_enum_types:          map[u32]bool{}
 		enum_values:              map[string]int{}
 		enum_member_values:       map[string]int{}
@@ -1007,7 +1009,7 @@ fn (mut b Builder) ssa_type_from_checker_type(typ types.Type) TypeID {
 		return b.option_type_id_with_payload(typ.base_type.source_type_id(), payload, true)
 	}
 	if typ is types.Enum {
-		return b.i32_type
+		return b.enum_ssa_type(typ.name_id)
 	}
 	if typ is types.MultiReturn {
 		return b.register_multi_return_type(typ)
@@ -1185,6 +1187,7 @@ fn (mut b Builder) register_enum_values(node flat.Node, module_name string) {
 	}
 	for enum_name in enum_names {
 		b.enum_types[enum_name] = true
+		b.enum_backing_types[enum_name] = node.enum_backing_type_id()
 		if is_flag_enum {
 			b.flag_enum_types[enum_name] = true
 		}
@@ -21009,7 +21012,7 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 		return b.map_type
 	}
 	if b.is_enum_type_name(name_id) {
-		return b.i32_type
+		return b.enum_ssa_type(name_id)
 	}
 	if canonical_source_id := b.canonical_sum_type_name(name_id) {
 		if typ := b.registered_struct_type(canonical_source_id) {
@@ -21022,7 +21025,7 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 		qualified_name := flat.source_type_composition_two(.qualified,
 			flat.source_type_id(b.cur_module), short_name)
 		if qualified_name in b.enum_types {
-			return b.i32_type
+			return b.enum_ssa_type(qualified_name)
 		}
 		if typ := b.struct_types[qualified_name] {
 			return typ
@@ -21219,6 +21222,31 @@ fn (b &Builder) is_enum_type_name(name_id u32) bool {
 		return false
 	}
 	return flat.source_type_syntax(name_id).first_dot_suffix() in b.enum_types
+}
+
+// enum_backing_type_id returns the declared backing type of an enum name, or 0
+// for an enum without `as` and for names that are not enums.
+fn (b &Builder) enum_backing_type_id(name_id u32) u32 {
+	if name_id in b.enum_backing_types {
+		return b.enum_backing_types[name_id]
+	}
+	short := flat.source_type_syntax(name_id).first_dot_suffix()
+	if short in b.enum_backing_types {
+		return b.enum_backing_types[short]
+	}
+	return 0
+}
+
+// enum_ssa_type lowers an enum to the SSA type of its declared backing type.
+// Without `as` the enum keeps the i32 storage the native backend has always
+// used, but `enum E as u32` must stay unsigned: a 0x8000_0000 member
+// sign-extended out of i32 no longer equals its own constant.
+fn (mut b Builder) enum_ssa_type(name_id u32) TypeID {
+	backing := b.enum_backing_type_id(name_id)
+	if backing != 0 {
+		return b.resolve_type(backing)
+	}
+	return b.i32_type
 }
 
 fn (b &Builder) enum_autostr_fn_name(type_name_id u32) ?string {
