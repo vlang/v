@@ -1053,6 +1053,11 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 // escaped_header reports whether the address of a whole array local, which
 // exposes its length, was passed to an abstract call.
 fn (g &Generator) escaped_header(name string) bool {
+	// A `mut` array parameter is the caller's array, whose header any code
+	// holding a pointer to it can change, as `p << x` does.
+	if entry := g.entry_bindings[name] {
+		if entry.is_mut && entry.value.typ == .array { return true }
+	}
 	return g.escaped_headers[name]
 }
 

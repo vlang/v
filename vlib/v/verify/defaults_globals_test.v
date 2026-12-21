@@ -84,3 +84,51 @@ fn test_default_code_and_global_receivers_are_unseen_calls() ! {
 		}
 	}
 }
+
+const defaults_audit_cases = {
+	'alias of a struct with computed defaults': 'fn C.vaudit_touch(p voidptr)
+fn poke() voidptr
+struct Inner {
+	p voidptr = poke()
+}
+type Handle = Inner
+struct S {
+	h Handle
+	n int = 3
+}
+fn check(mut a []int) {
+	if a.len == 0 {
+		return
+	}
+	old := a[0]
+	_ := S{}
+	assert a[0] == old
+}
+'
+	'append through an unmodeled pointer':      'fn check(mut a []int, h voidptr) {
+	old := a.len
+	unsafe {
+		mut p := &[]int(h)
+		p << 5
+	}
+	assert a.len == old
+}
+'
+	'length of a mut array after unseen code':  'fn grow()
+fn check(mut a []int) {
+	old := a.len
+	grow()
+	assert a.len == old
+}
+'
+}
+
+fn test_default_and_append_audit_cases_are_not_proved() ! {
+	config := defaults_config() or { return }
+	for label, source in defaults_audit_cases {
+		program := generate_partial('audit.c.v', source, 64)!
+		for status in defaults_statuses(program, 'check', config)! {
+			assert status != .proved, label
+		}
+	}
+}

@@ -771,7 +771,12 @@ fn (g &Generator) type_runs_code(module_name string, text string, depth int) boo
 	}
 	key := g.type_name_in(module_name, name)
 	base := key.all_before('[')
-	if base in g.enums || base in g.aliases || base in g.interfaces { return false }
+	if base in g.enums || base in g.interfaces { return false }
+	// An alias, as `type Handle = Inner`, has the defaults of its target.
+	if base in g.aliases {
+		alias_file, _ := g.node_source(g.a.node(g.alias_nodes[base]))
+		return g.type_runs_code(g.modules[alias_file], g.aliases[base], depth + 1)
+	}
 	decl_id := g.struct_nodes[base] or { return true }
 	decl := g.a.node(decl_id)
 	file, _ := g.node_source(decl)
