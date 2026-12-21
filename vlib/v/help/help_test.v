@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 import v.cmdexec
 
@@ -50,8 +51,12 @@ fn test_all_topics() {
 	for topic in expected.keys() {
 		assert topic in topics, 'missing help topic ${topic}'
 	}
-	for topic in topics {
-		res := run_tool_help('help', topic)
+	// Some topics build a tool on first use. Limit concurrent builds while checking every topic.
+	results := parallel.amap(topics, fn (topic string) os.Result {
+		return run_tool_help('help', topic)
+	}, workers: 4)
+	for i, topic in topics {
+		res := results[i]
 		assert res.exit_code == 0, res.output
 		assert res.output != ''
 		for text in expected[topic] {
