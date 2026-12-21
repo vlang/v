@@ -96,7 +96,6 @@ fn run_autofree_program(v_bin string, name string, code string) os.Result {
 	exe := out + $if windows { '.exe' } $else { '' }
 	return os.exec([exe])
 }
-}
 
 fn run_ownership_check_c_only(v_bin string, name string, code string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
