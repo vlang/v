@@ -96,3 +96,46 @@ fn check(mut c Conn) {
 		}
 	}
 }
+
+const multi_audit_cases = {
+	'multiple assignment in an invariant loop': "fn check(n int) {
+	mut i := 0
+	mut a := 1
+	mut b := 2
+	for i < n {
+		assert i >= 0, 'invariant'
+		a, b = 5, 6
+		i = i + 1
+	}
+	assert a == 1
+}
+"
+	'value passed to an alias of a reference':  'fn C.memset(p voidptr, c int, n usize) voidptr
+struct Conn {
+mut:
+	n int
+}
+type ConnRef = &Conn
+fn zero(c ConnRef) {
+	unsafe { C.memset(voidptr(c), 0, 8) }
+}
+fn check() {
+	mut c := Conn{
+		n: 1
+	}
+	zero(c)
+	assert c.n == 1
+}
+'
+}
+
+fn test_multiple_assignment_audit_cases_are_not_proved() ! {
+	config := multi_config() or { return }
+	for label, source in multi_audit_cases {
+		program := generate_partial('audit.c.v', source, 64)!
+		statuses := multi_statuses(program, 'check', config)!
+		for status in statuses {
+			assert status != .proved, label
+		}
+	}
+}

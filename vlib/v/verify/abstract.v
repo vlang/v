@@ -264,10 +264,28 @@ fn (g &Generator) can_abstract(name string) bool {
 	return !signature.ambiguous && name !in g.override_groups
 }
 
+// resolved_type_text follows aliases, as `type ConnRef = &Conn`, to the type
+// they name.
+fn (g &Generator) resolved_type_text(module_name string, text string) string {
+	mut current := text
+	mut current_module := module_name
+	for _ in 0 .. 8 {
+		if current.starts_with('&') { return current }
+		key := g.type_name_in(current_module, current)
+		target := g.aliases[key] or { return current }
+		alias_file, _ := g.node_source(g.a.node(g.alias_nodes[key]))
+		current_module = g.modules[alias_file]
+		current = target
+	}
+	return current
+}
+
 // implicit_address reports whether V passes the address of a local, or of
 // a place inside one, to the reference parameter without an explicit `&`.
-fn (g &Generator) implicit_address(parameter SignatureParameter, id flat.NodeId, state State) bool {
-	if parameter.is_mut || !parameter.typ.starts_with('&') { return false }
+fn (g &Generator) implicit_address(parameter SignatureParameter, module_name string, id flat.NodeId, state State) bool {
+	if parameter.is_mut || !g.resolved_type_text(module_name, parameter.typ).starts_with('&') {
+		return false
+	}
 	argument := g.a.node(id)
 	if argument.kind !in [.ident, .selector, .index, .paren] { return false }
 	root := g.address_root(id) or { return false }
@@ -448,7 +466,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		}
 		// V passes the address of a struct value to a `&T` parameter or
 		// receiver, as in `c.add()` for `fn (c &Counter) add()`.
-		implicit := g.implicit_address(parameter, argument_id, state)
+		implicit := g.implicit_address(parameter, signature.module_name, argument_id, state)
 		if implicit || (argument.kind == .prefix && argument.op == .amp
 			&& argument.children_count == 1) {
 			// `&x`, `&x.f` or `&x.items[i]`: the operand is checked like a read,
