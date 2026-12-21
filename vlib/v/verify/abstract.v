@@ -939,7 +939,12 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	// The receiver was evaluated above; pass the remaining arguments only.
 	signature := g.signatures[target]
-	if signature.parameters.len == 0 || signature.parameters[0].is_mut {
+	// A `__global` of an unmodeled type, as `default_rng.u32()` on a
+	// `&PRNG`, is read afresh at every use, so writes to it change nothing the
+	// proof models; it can point to any memory the caller exposed.
+	unmodeled_global := receiver.kind == .ident && receiver.children_count == 0
+		&& receiver.value !in state.bindings && g.global_kind(receiver, receiver.value) == 'opaque'
+	if signature.parameters.len == 0 || (signature.parameters[0].is_mut && !unmodeled_global) {
 		return g.failure(callee, 'a mut receiver of an abstract call must be a local variable')
 	}
 	if signature.parameters[0].typ.starts_with('&') {
@@ -948,7 +953,7 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 			return g.failure(callee, 'a reference receiver of an abstract call must be a local variable')
 		}
 	}
-	g.receiver_carries_pointers = g.carries_pointers(value)
+	g.receiver_carries_pointers = g.carries_pointers(value) || unmodeled_global
 		|| signature.parameters[0].typ.starts_with('&')
 	return g.abstract_call_with(node, target, Signature{
 		...signature
