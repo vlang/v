@@ -165,5 +165,26 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 			writes['${g.a.child_node(lhs, 0).value}.${lhs.value}'] = true
 		}
 	}
+	// `a, b = x, y` lists its targets at even positions, and `a, b = f()` as
+	// the first child and the children after the call.
+	count := node.value.int()
+	if node.kind == .assign && count >= 2 && node.value == count.str() {
+		children := g.a.children_of(node)
+		targets := if children.len == count + 1 {
+			mut ids := [children[0]]
+			ids << children[2..]
+			ids
+		} else {
+			mut ids := []flat.NodeId{}
+			for i := 0; i < children.len; i += 2 {
+				ids << children[i]
+			}
+			ids
+		}
+		for target in targets {
+			lhs := g.a.node(target)
+			if lhs.kind == .ident { writes[lhs.value] = true }
+		}
+	}
 	for child in g.a.children_of(node) { g.loop_writes(child, mut writes) }
 }

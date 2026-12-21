@@ -2910,7 +2910,13 @@ fn (mut t Transformer) stable_array_expr_for_membership(id NodeId, raw_type_id u
 	// `transform_value_operand` is a no-op for the common non-branch containers.
 	mut expr := t.transform_value_operand(id)
 	if t.membership_container_is_pointer_array(raw_type_id) {
-		expr = t.make_prefix(.mul, expr)
+		// A `mut` map/array loop binding is stored as a pointer, but reading it
+		// as a value already dereferences that storage. Only add the read when
+		// the transformed operand still is the pointer itself.
+		expr_type := t.node_type(expr)
+		if expr_type == 0 || is_pointer_type(expr_type) {
+			expr = t.make_prefix(.mul, expr)
+		}
 	}
 	mut storage_type := clean_type_id
 	transformed_type := t.membership_container_type(t.node_type(expr))

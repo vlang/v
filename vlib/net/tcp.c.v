@@ -61,6 +61,13 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 	addrs := resolve_addrs_fuzzy(address, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${address} in dial_tcp')
 	}
+	// The resolved addresses are only needed to open the connection; the
+	// connection itself keeps no reference to them.
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
+	}
 
 	// Keep track of dialing errors that take place
 	mut errs := []IError{}
@@ -92,7 +99,8 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 
 	// Once we've failed now try and explain why we failed to connect
 	// to any of these addresses
-	return dial_error(addrs, errs, 'dial_tcp failed for address ${address}')
+	derr := dial_error(addrs, errs, 'dial_tcp failed for address ${address}')
+	return derr
 }
 
 // dial_tcp_with_bind will bind the given local address `laddr` and dial.
@@ -101,6 +109,13 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
 	addrs := resolve_addrs_fuzzy(saddr, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${saddr} in dial_tcp_with_bind')
+	}
+	// The resolved addresses are only needed to open the connection; the
+	// connection itself keeps no reference to them.
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
 	}
 
 	// Keep track of dialing errors that take place
@@ -136,7 +151,8 @@ pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
 		return conn
 	}
 	// failed
-	return dial_error(addrs, errs, 'dial_tcp_with_bind failed for address ${saddr}')
+	derr := dial_error(addrs, errs, 'dial_tcp_with_bind failed for address ${saddr}')
+	return derr
 }
 
 // dial_error produces the error that a dial returns, when every candidate
@@ -498,7 +514,14 @@ fn listen_tcp_with_family(family AddrFamily, saddr string, options ListenOptions
 	addrs := resolve_addrs(saddr, family, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${saddr}')
 	}
-	return listen_tcp_with_addresses(addrs, saddr, options)
+	// The listener keeps no reference to the resolved addresses.
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
+	}
+	res := listen_tcp_with_addresses(addrs, saddr, options)!
+	return res
 }
 
 fn listen_tcp_with_addresses(addrs []Addr, saddr string, options ListenOptions) !&TcpListener {
@@ -526,11 +549,17 @@ fn listen_tcp_addr(addr Addr, saddr string, options ListenOptions) !&TcpListener
 			s.close() or {}
 		}
 	}
-	s.set_dualstack(options.dualstack) or {}
+	if addr.family() == .ip6 {
+		s.set_dualstack(options.dualstack) or {}
+	}
 
 	// cast to the correct type
 	alen := addr.len()
-	socket_error_message(C.bind(s.handle, voidptr(&addr), alen), 'binding to ${saddr} failed')!
+	bind_res := C.bind(s.handle, voidptr(&addr), alen)
+	if bind_res < 0 {
+		// Format the message only on the error path; it is unused otherwise.
+		socket_error_message(bind_res, 'binding to ${saddr} failed')!
+	}
 	mut res := C.listen(s.handle, options.backlog)
 	if res == 0 {
 		keep_socket = true
@@ -704,10 +733,12 @@ fn tcp_socket_from_handle(sockfd int) !TcpSocket {
 		eprintln('    tcp_socket_from_handle | s.handle: ${s.handle:6}')
 	}
 
-	s.set_dualstack(true) or {
-		// Not ipv6, we dont care
-	}
 	addr := addr_from_socket_handle(sockfd)!
+	if addr.family() == .ip6 {
+		// IPV6_V6ONLY is only valid on an IPv6 socket; calling it on an IPv4
+		// one just allocates an error that nobody can use.
+		s.set_dualstack(true) or {}
+	}
 	s.set_default_options(addr.family())!
 	$if net_nonblocking_sockets ? {
 		// Accepted sockets do not inherit O_NONBLOCK on Linux.
@@ -780,6 +811,11 @@ fn (mut s TcpSocket) set_default_options(af AddrFamily) ! {
 pub fn (mut s TcpSocket) bind(addr string) ! {
 	addrs := resolve_addrs(addr, AddrFamily.ip, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${addr}')
+	}
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
 	}
 
 	// TODO(logic to pick here)

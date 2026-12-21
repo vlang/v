@@ -1122,6 +1122,7 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 fn (mut g Gen) gen_block_body(blk_id int) {
 	blk := g.m.blocks[blk_id]
 	block_start := g.text_words.len
+	g.current_instr_start = block_start
 	g.last_spill_end = 0
 	g.last_extension = 0
 	mut address := 0
@@ -5146,6 +5147,22 @@ fn (mut g Gen) emit_store_pair_fp(first int, second int, off int) {
 	}
 }
 
+// emit_frame_page reuses a page address across consecutive scalar accesses
+// in one instruction. Stop at any other operation or a load into the base.
+fn (mut g Gen) emit_frame_page(base Reg, page u32) {
+	add := asm_add_imm_lsl12(base, sp, page)
+	end := g.text_words.len
+	for i := end - 1; i >= g.current_instr_start && i >= end - 8; i-- {
+		word := g.text_words[i]
+		if word == add { return }
+		if word & 0xff8003e0 != (u32(0xf9000000) | (u32(base) << 5))
+			|| (word & (1 << 22) != 0 && word & 31 == u32(base)) {
+			break
+		}
+	}
+	g.emit32(add)
+}
+
 // emit_store_fp emits emit store fp output for arm64.
 fn (mut g Gen) emit_store_fp(reg int, offset int) {
 	// Locals live below fp but above the adjusted sp. Address them from sp when
@@ -5158,7 +5175,7 @@ fn (mut g Gen) emit_store_fp(reg int, offset int) {
 	}
 	if offset < -256 && sp_offset >= 32768 && sp_offset < 0x1000000 && sp_offset % 8 == 0 {
 		scratch := if reg == 11 { Reg(12) } else { Reg(11) }
-		g.emit32(asm_add_imm_lsl12(scratch, sp, u32(sp_offset >> 12)))
+		g.emit_frame_page(scratch, u32(sp_offset >> 12))
 		g.emit32(asm_str_imm(Reg(reg), scratch, u32((sp_offset & 0xFFF) / 8)))
 		return
 	}
@@ -5198,7 +5215,7 @@ fn (mut g Gen) emit_load_fp(reg int, offset int) {
 	}
 	if offset < -256 && sp_offset >= 32768 && sp_offset < 0x1000000 && sp_offset % 8 == 0 {
 		scratch := if reg == 11 { Reg(12) } else { Reg(11) }
-		g.emit32(asm_add_imm_lsl12(scratch, sp, u32(sp_offset >> 12)))
+		g.emit_frame_page(scratch, u32(sp_offset >> 12))
 		g.emit32(asm_ldr_imm(Reg(reg), scratch, u32((sp_offset & 0xFFF) / 8)))
 		return
 	}

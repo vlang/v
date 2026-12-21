@@ -10,7 +10,7 @@ fn test_array_map_callback_uses_its_own_it_scope() {
 }
 
 struct MapperHolder {
-	callback fn (int) int
+	callback fn (int) int @[required]
 }
 
 fn double_value(value int) int {

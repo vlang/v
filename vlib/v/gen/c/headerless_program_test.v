@@ -348,6 +348,18 @@ fn assert_self_c_compiler_owned_includes(code string) {
 	}
 }
 
+fn headerless_portable_self_c(root string) !string {
+	// Windows checks the Linux snapshot because its native C needs SDK headers.
+	// On Linux the target syntax checks also use this snapshot.
+	$if linux || windows {
+		return headerless_linux_bootstrap_c()
+	} $else {
+		portable := os.join_path(root, 'portable.c')
+		generate_headerless_self_c(portable, ['-cross'])!
+		return portable
+	}
+}
+
 fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	$if !(macos || linux || windows || freebsd || openbsd || dragonfly || android || termux || ios) || freestanding {
 		return
@@ -356,7 +368,14 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	c_file := os.join_path(root, 'v.c')
-	generate_headerless_self_c(c_file, ['-gc', 'none', '-prealloc', '-compile-backend', 'fastc'])!
+	native_job := spawn generate_headerless_self_c(c_file, ['-gc', 'none', '-prealloc',
+		'-compile-backend', 'fastc'])
+	portable_file := headerless_portable_self_c(root) or {
+		// Join the writer before the temporary directory is removed.
+		native_job.wait()!
+		panic(err)
+	}
+	native_job.wait()!
 	native := os.read_file(c_file)!
 	assert native.len > 0
 	// Windows host C is not headerless: builtin_windows.c.v and other Windows modules
@@ -367,15 +386,6 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 		assert_self_c_compiler_owned_includes(native)
 	}
 
-	// On Windows explicitly target Linux so the strict portable-header contract
-	// is tested too, rather than applying it to the SDK-backed Windows snapshot.
-	// On Linux the compiler snapshot is also used by the target syntax checks.
-	portable_file := $if linux || windows {
-		headerless_linux_bootstrap_c()!
-	} $else {
-		generate_headerless_self_c(c_file, ['-cross'])!
-		c_file
-	}
 	portable := os.read_file(portable_file)!
 	assert_self_c_directory_bindings(portable)
 	// Portable snapshots also carry a header-based variant for 32-bit hosts.
@@ -487,14 +497,14 @@ fn test_linux_generated_self_c_compiles_for_bootstrap_targets() {
 fn test_compiler_source_checks_for_32_bit_hosts() {
 	// A 32-bit host builds cmd/v with every backend, so an `int` literal that only
 	// fits 64 bits stops its `make` at v1 -> v2.
-	for os_name, arch in {
-		'linux':   'arm32'
-		'freebsd': 'x86'
-	} {
-		checked := run_headerless_target_v(['-nocache', '-os', os_name, '-arch', arch, '-check',
-			os.join_path(@VEXEROOT, 'cmd', 'v')])
-		assert checked.exit_code == 0, '${os_name}/${arch}: ${checked.output}'
-	}
+	source := os.join_path(@VEXEROOT, 'cmd', 'v')
+	linux_job := spawn run_headerless_target_v(['-nocache', '-os', 'linux', '-arch', 'arm32', '-check',
+		source])
+	freebsd := run_headerless_target_v(['-nocache', '-os', 'freebsd', '-arch', 'x86', '-check',
+		source])
+	linux := linux_job.wait()
+	assert linux.exit_code == 0, 'linux/arm32: ${linux.output}'
+	assert freebsd.exit_code == 0, 'freebsd/x86: ${freebsd.output}'
 }
 
 fn test_headerless_standard_modules_and_native_helpers() {
@@ -557,12 +567,20 @@ fn test_cached_member_name_does_not_register_a_program_cleanup_hook() {
 	root := os.join_path(os.vtmp_dir(), 'cached_cleanup_member_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	for gc in ['none', 'boehm'] {
-		for message in ['first', 'second', 'second'] {
+	// Keep a stable source path per GC and finish both runs before each rewrite.
+	modes := ['none', 'boehm']
+	for message in ['first', 'second', 'second'] {
+		for gc in modes {
+			source := os.join_path(root, 'main_${gc}.v')
 			os.write_file(source, '@[translated]\nmodule main\nstruct Holder { _vcleanup int }\nfn main() { value := Holder{_vcleanup: 42}; println(value._vcleanup); println("${message}") }\n')!
-			run := run_headerless_host_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation', 'run',
-				source])
+		}
+		mut runs := []thread os.Result{}
+		for gc in modes {
+			source := os.join_path(root, 'main_${gc}.v')
+			runs << spawn run_headerless_host_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation',
+				'run', source])
+		}
+		for run in runs.wait() {
 			assert run.exit_code == 0, run.output
 			assert run.output == '42\n${message}\n', run.output
 		}

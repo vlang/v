@@ -122,13 +122,14 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		state.path = g.path_and(state.path, '(bvsge ${length} (_ bv0 ${g.word_bits}))')
 	}
 	return Value{
-		term:         symbol
-		typ:          parameter.typ
-		element_type: parameter.element_type
-		length:       length
-		fixed_length: parameter.fixed_length
-		type_name:    parameter.type_name
-		alias_name:   parameter.alias_name
+		term:           symbol
+		typ:            parameter.typ
+		element_type:   parameter.element_type
+		length:         length
+		fixed_length:   parameter.fixed_length
+		type_name:      parameter.type_name
+		alias_name:     parameter.alias_name
+		element_bounds: g.array_range(g.a.node(parameter.node))
 	}
 }
 
@@ -138,6 +139,9 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	}
 	if owner := g.opaque_operand(g.a.child(node, 0), state) {
 		return g.opaque_selector(node, owner, mut state)
+	}
+	if constant := g.imported_constant(node, state) {
+		return constant
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
 	if (node.value == 'str' && value.typ == .text) || (node.value == 'data' && value.typ == .array) {
@@ -253,6 +257,12 @@ fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits strin
 	}
 	result := g.define(value.element_at(index_bits), value.element_type)
 	if value.element_type.is_float() { return result }
+	// Only the original, guarded SMT array has this fact. Stores and havoc
+	// produce different terms. Array cells outside the logical length are free.
+	if fact := g.array_ranges[value.term] {
+		condition := g.integer_bounds_condition(fact.bounds, result.term)
+		g.definitions << '(assert (=> (bvult ${index_bits} ${fact.length}) ${condition}))'
+	}
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
 	return result
 }
@@ -301,17 +311,30 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 		term = '(store ${term} (_ bv${index} ${g.word_bits}) ${converted.term})'
 	}
 	g.definitions << '(define-fun ${symbol} () ${g.array_sort(element)} ${term})'
+	mut bounds := ''
+	if !fixed && element == .integer {
+		first := g.a.node(children[0])
+		if first.kind == .cast_expr {
+			if decl := g.alias_nodes[g.alias_key(first, first.value_text())] {
+				bounds = g.a.node(decl).integer_range()
+			}
+		}
+	}
 	return Value{
-		term:         symbol
-		typ:          .array
-		element_type: element
-		length:       '(_ bv${values.len} ${g.word_bits})'
-		fixed_length: if fixed { values.len } else { -1 }
+		element_bounds: bounds
+		term:           symbol
+		typ:            .array
+		element_type:   element
+		length:         '(_ bv${values.len} ${g.word_bits})'
+		fixed_length:   if fixed { values.len } else { -1 }
 	}
 }
 
 fn (mut g Generator) string_literal(node &flat.Node) !Value {
 	source := g.source_text(node)
+	if source in string_pseudo_variables {
+		return g.fresh_text(source)
+	}
 	if source.len == 0 || (source[0] != u8(39) && source[0] != u8(34)) {
 		return g.failure(node, 'prefixed string literals are unsupported')
 	}
@@ -338,6 +361,32 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
 	file := g.node_files[int(node.pos.id)] or { g.file }
 	scope := if file in g.constant_scopes { g.constant_scopes[file] } else { g.constants }
+	return g.constant_in(node, name, scope)
+}
+
+// imported_constant resolves `time.second` to the constant `second` of the
+// imported module `time`, evaluated in its own module.
+fn (mut g Generator) imported_constant(node &flat.Node, state State) ?Value {
+	if node.children_count != 1 { return none }
+	owner := g.a.child_node(node, 0)
+	if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
+		return none
+	}
+	file := g.node_files[int(node.pos.id)] or { g.file }
+	module_name := g.file_imports[file][owner.value] or { return none }
+	if module_name !in g.module_constants || node.value !in g.module_constants[module_name] {
+		return none
+	}
+	// A blocked name, such as a global or a constant with attributes, has no
+	// initializer to read; the fallbacks of `constant_in` would read the
+	// importing module's declarations. Deferred validation replays lookups in
+	// the current file's scope only.
+	id := g.module_constants[module_name][node.value]
+	if int(id) < 0 || int(id) >= g.a.nodes.len || g.validating_defer { return none }
+	return g.constant_in(node, node.value, g.module_constants[module_name]) or { return none }
+}
+
+fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]flat.NodeId) !Value {
 	id := scope[name] or { return g.builtin_bound(node, name) }
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
 		if value := g.global_read(node, name) { return value }
