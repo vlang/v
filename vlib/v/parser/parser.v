@@ -15786,6 +15786,15 @@ fn (mut p Parser) struct_init(name_id u32) flat.NodeId {
 			p.next()
 			continue
 		}
+		if p.tok in [.rsbr, .rpar] {
+			// A closer of an enclosing expression cannot start a field. Without
+			// this the empty positional value was silently dropped and the
+			// misplaced token was never reported.
+			p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
+				p.tok_pos, p.tok_end)
+			p.next()
+			continue
+		}
 		if p.tok == .ellipsis {
 			p.record_diagnostic_span('unexpected token `...`, expecting name', p.tok_pos,
 				p.tok_end)

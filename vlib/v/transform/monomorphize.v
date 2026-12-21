@@ -7100,6 +7100,7 @@ fn (mut t Transformer) specialized_method_receiver_arg(receiver NodeId, decl Gen
 // ident-lowered form (receiver already an explicit child).
 fn (mut t Transformer) rewrite_method_level_generic_call(id NodeId, node Node, decl GenericFnDecl, args_ids []u32) {
 	old_params := t.active_generic_params
+	pending_start := t.pending_stmts.len
 	t.clear_node_type_memo()
 	t.active_generic_params = t.generic_fn_param_names(decl.node, decl.module)
 	concrete_args_source_ids := t.canonical_generic_specialization_args(args_ids)
@@ -7202,7 +7203,20 @@ fn (mut t Transformer) rewrite_method_level_generic_call(id NodeId, node Node, d
 		typ:            ret_typ
 	}
 	rewritten.set_call_type_args(concrete_args_source_ids)
-	t.set_node(int(id), rewritten)
+	if t.pending_stmts.len > pending_start {
+		// Packing the trailing `field: value` args transformed their values, so
+		// their statements are pending. This rewrite runs after the caller's body
+		// was transformed, so nothing else will place them: keep them in a block
+		// in front of the call.
+		call_id := t.a.add_node(rewritten)
+		mut block_stmts := t.pending_stmts[pending_start..].clone()
+		t.pending_stmts.trim(pending_start)
+		block_stmts << call_id
+		block_id := t.make_block(block_stmts)
+		t.set_node(int(id), t.a.nodes[int(block_id)])
+	} else {
+		t.set_node(int(id), rewritten)
+	}
 	t.clear_resolved_call(id)
 }
 
