@@ -33,6 +33,9 @@ const v_bare_file_end = u32(2)
 const v_bare_movefile_replace_existing = u32(1)
 const v_bare_invalid_handle_value = voidptr(-1)
 
+// Process snapshot flags (tlhelp32.h).
+const v_bare_th32cs_snap_process = u32(0x2)
+
 // Memory.
 fn C.VirtualFree(addr voidptr, size uint, free_type u32) int
 
@@ -72,3 +75,30 @@ fn C.GetFileInformationByHandle(handle voidptr, information voidptr) i32
 fn C.DeviceIoControl(handle voidptr, code u32, in_buffer voidptr, in_size u32, out_buffer voidptr, out_size u32, returned &u32, overlapped voidptr) int
 fn C.SetFileAttributesW(file_name &u16, attributes u32) int
 fn C.PeekNamedPipe(pipe voidptr, buffer voidptr, buffer_size u32, read &u32, available &u32, left &u32) bool
+
+// VWinProcessEntry32 matches PROCESSENTRY32W. The ULONG_PTR field is a
+// pointer so its width follows the target (4 bytes on x86, 8 on x64).
+struct VWinProcessEntry32 {
+	entry_size          u32
+	usage               u32
+	process_id          u32
+	default_heap_id     voidptr
+	module_id           u32
+	thread_count        u32
+	parent_process_id   u32
+	priority_class_base i32
+	flags               u32
+	exe_file            [260]u16
+}
+
+// Process snapshot (tlhelp32.h). <windows.h> does not declare these, so
+// @[c_extern] asks the C backend for the prototypes instead of assuming an
+// included header owns them.
+@[c_extern]
+fn C.CreateToolhelp32Snapshot(flags u32, process_id u32) voidptr
+
+@[c_extern]
+fn C.Process32FirstW(snapshot voidptr, entry &VWinProcessEntry32) int
+
+@[c_extern]
+fn C.Process32NextW(snapshot voidptr, entry &VWinProcessEntry32) int

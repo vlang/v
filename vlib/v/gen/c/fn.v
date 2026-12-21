@@ -20103,6 +20103,7 @@ const c_winapi_extern_symbols = {
 	'ReleaseSRWLockExclusive':         true
 	'ReleaseSRWLockShared':            true
 	'SetFileTime':                     true
+	'SystemTimeToFileTime':            true
 	'SystemTimeToTzSpecificLocalTime': true
 	'UpdateResourceW':                 true
 	'VirtualQuery':                    true
@@ -20201,6 +20202,7 @@ const c_winapi_extern_symbols = {
 	'GetShortPathNameW':               true
 	'GetStdHandle':                    true
 	'GetSystemMetrics':                true
+	'GetSystemTime':                   true
 	'GetSystemTimeAsFileTime':         true
 	'GetTempFileNameW':                true
 	'GetTempPathW':                    true
@@ -20318,7 +20320,10 @@ const c_winsock2_extern_symbols = {
 // windows.h, because a supported SDK header can omit them (see GetTickCount64 above).
 // Their prototype still needs the WINAPI calling convention.
 const c_winapi_unlisted_symbols = {
-	'GetTickCount64': true
+	'CreateToolhelp32Snapshot': true
+	'GetTickCount64':           true
+	'Process32FirstW':          true
+	'Process32NextW':           true
 }
 
 // c_is_winapi_calling_convention_symbol reports whether V's prototype of `cfn`

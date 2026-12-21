@@ -441,6 +441,34 @@ $if freestanding && windows {
 		return int(C.GetCurrentProcessId())
 	}
 
+	// bf_getppid returns the parent process id from a Toolhelp32 process
+	// snapshot, or 0 when the snapshot or the entry cannot be read.
+	pub fn bf_getppid() int {
+		pid := C.GetCurrentProcessId()
+		snapshot := C.CreateToolhelp32Snapshot(v_bare_th32cs_snap_process, pid)
+		if snapshot == v_bare_invalid_handle_value || snapshot == unsafe { nil } {
+			return 0
+		}
+		defer {
+			C.CloseHandle(snapshot)
+		}
+		mut entry := VWinProcessEntry32{
+			entry_size: u32(sizeof(VWinProcessEntry32))
+		}
+		if C.Process32FirstW(snapshot, &entry) == 0 {
+			return 0
+		}
+		for {
+			if entry.process_id == pid {
+				return int(entry.parent_process_id)
+			}
+			entry.entry_size = u32(sizeof(VWinProcessEntry32))
+			if C.Process32NextW(snapshot, &entry) == 0 {
+				return 0
+			}
+		}
+	}
+
 	pub fn bf_gettid() u64 {
 		return u64(C.GetCurrentThreadId())
 	}

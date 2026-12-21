@@ -97,7 +97,8 @@ fn main() {
 	os.rename(os.join_path(dir, 'to_rename'), renamed)!
 	println('renamed: \${os.is_dir(renamed)}')
 	println('pid: \${os.getpid() > 0}')
-	println('ppid: \${os.getppid() >= 0}')
+	println('ppid: \${os.getppid() > 0}')
+	println('ppid differs: \${os.getppid() != os.getpid()}')
 	println('size: \${os.file_size(os.join_path(dir, 'alpha.txt'))}')
 	println('unix: \${time.unix_now() > 1}')
 	println('ticks: \${time.ticks() > 0}')
@@ -123,8 +124,9 @@ fn main() {
 	assert lines[7] == 'renamed: true', run.output
 	assert lines[8] == 'pid: true', run.output
 	assert lines[9] == 'ppid: true', run.output
-	assert lines[10] == 'size: 5', run.output
-	assert lines[11] == 'unix: true', run.output
-	assert lines[12] == 'ticks: true', run.output
-	assert lines[13] == 'removed: true', run.output
+	assert lines[10] == 'ppid differs: true', run.output
+	assert lines[11] == 'size: 5', run.output
+	assert lines[12] == 'unix: true', run.output
+	assert lines[13] == 'ticks: true', run.output
+	assert lines[14] == 'removed: true', run.output
 }

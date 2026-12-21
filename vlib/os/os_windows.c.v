@@ -1875,9 +1875,15 @@ pub fn getpid() int {
 	}
 }
 
+// getppid returns the parent process id on the freestanding runtime. The
+// hosted Windows build has no parent id to report and keeps returning 0.
 @[inline]
 pub fn getppid() int {
-	return 0
+	$if freestanding {
+		return bf_getppid()
+	} $else {
+		return 0
+	}
 }
 
 @[inline]
