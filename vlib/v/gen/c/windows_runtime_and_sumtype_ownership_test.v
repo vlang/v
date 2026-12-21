@@ -1241,18 +1241,29 @@ fn test_program_links_its_own_c_functions_named_like_win32_apis() {
 		// <windows.h> is part of every Windows translation unit and owns these names.
 		return
 	}
-	root := winapi_names_project('linked')!
-	defer { os.rmdir_all(root) or {} }
+	// Each build writes its own winapi_names.o.
+	native_root := winapi_names_project('linked_native')!
+	defer { os.rmdir_all(native_root) or {} }
+	cross_root := winapi_names_project('linked_cross')!
+	defer { os.rmdir_all(cross_root) or {} }
+	roots := [native_root, cross_root]
+	modes := ['native', 'cross']
+	mut builds := []thread os.Result{}
 	// Portable output must also keep these program-owned declarations outside
 	// Windows guards, or compiling the generated C loses their prototypes.
-	for mode in ['native', 'cross'] {
+	for i, mode in modes {
+		root := roots[i]
 		executable := os.join_path(root, 'program_${mode}')
 		mut args := ['-nocache', '-gc', 'none']
 		if mode == 'cross' {
 			args << '-cross'
 		}
 		args << ['-o', executable, os.join_path(root, 'main.v')]
-		build := winapi_names_compile(args)
+		builds << spawn winapi_names_compile(args)
+	}
+	for i, build in builds.wait() {
+		mode := modes[i]
+		executable := os.join_path(roots[i], 'program_${mode}')
 		assert build.exit_code == 0, '${mode}: ${build.output}'
 		run := os.exec([executable])
 		assert run.exit_code == 0, '${mode}: ${run.output}'
@@ -1494,17 +1505,23 @@ fn test_windows_stack_overflow_header_and_spawned_program_compile() ! {
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'main.v')
-	c_source := os.join_path(dir, 'main.c')
 	os.write_file(source, 'fn recurse(n int) int { if n == 0 { return 0 }; return 1 + recurse(n - 1) }
 fn main() { worker := spawn recurse(10000000); println(worker.wait()) }
 ')!
-	for enabled in [true, false] {
+	variants := [true, false]
+	mut builds := []thread os.Result{}
+	for enabled in variants {
+		c_source := os.join_path(dir, 'main_${enabled}.c')
 		mut flags := ['-nocache', '-os', 'windows', '-gc', 'none']
 		if !enabled {
 			flags << ['-d', 'no_segfault_handler']
 		}
 		flags << ['-o', c_source, source]
-		generated_result := run_windows_stack_probe(flags)
+		builds << spawn run_windows_stack_probe(flags)
+	}
+	for i, generated_result in builds.wait() {
+		enabled := variants[i]
+		c_source := os.join_path(dir, 'main_${enabled}.c')
 		assert generated_result.exit_code == 0, generated_result.output
 		generated := os.read_file(c_source)!
 		assert generated.contains('v_windows_set_stack_guarantee();') == enabled
