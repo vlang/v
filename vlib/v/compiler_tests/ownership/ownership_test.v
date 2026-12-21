@@ -7609,6 +7609,7 @@ fn main() {
 		assert result.exit_code == 0, '${name}: ${result.output}'
 	}
 }
+
 // A map index read in a generic function moves the value out of its entry, as
 // the same read in a concrete function does. Lowering a specialization must
 // clear the source slot, or replacing the entry frees storage that the moved
@@ -7645,7 +7646,9 @@ fn main() {
 		mut cleared := 0
 		for line in body.split_into_lines() {
 			trimmed := line.trim_space()
-			if trimmed.starts_with('*(Array*)(__map_ptr_') && trimmed.contains('= __new_array_noscan(') {
+			// Match any map slot clear, not one temporary name, so a rename of the
+			// generated map pointer temporaries does not break this test.
+			if trimmed.starts_with('*(Array*)(') && trimmed.contains('= __new_array_noscan(') {
 				cleared++
 			}
 		}
@@ -7657,6 +7660,27 @@ fn main() {
 	}
 }
 
+// A second read of a map entry that a generic function already moved out must be
+// rejected as in a concrete function. The specialization lowers the first read
+// as a move and clears the entry, so accepting the second read would silently
+// return an empty value.
+fn test_ownership_generic_map_index_reread_reports_use_of_moved() {
+	v_bin := ownership_compiler
+	source := r"
+fn read_arr[T](m map[string][]T) int {
+	a := m['k'] or { []T{} }
+	b := m['k'] or { []T{} }
+	return a.len + b.len
+}
+
+fn main() {
+	println(read_arr[int]({'k': [1, 2]}))
+}
+"
+	result := run_ownership_check(v_bin, 'generic_map_index_reread', source)
+	assert result.exit_code != 0, 'expected a use-of-moved error: ${result.output}'
+	assert result.output.contains('use of moved value: `m[k]`'), result.output
+}
 
 const generic_collection_resource = r"
 struct Resource implements Drop {

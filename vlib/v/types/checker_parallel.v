@@ -3804,7 +3804,8 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 			|| tc.concrete_value_error_is_reliable(err, fn_idx)
 			|| tc.is_container_layout_error(err.msg)
 			|| tc.is_container_type_error(err.msg)
-			|| is_concrete_ownership_error(err) {
+			|| is_concrete_ownership_error(err)
+			|| is_concrete_index_move_error(err) {
 			kept << err
 		} else if is_unsafe_call_diagnostic(err)
 			&& !tc.errors[..errors_start].any(it.file == err.file && it.pos == err.pos
@@ -3956,6 +3957,20 @@ fn (tc &TypeChecker) is_concrete_ordering_error(err TypeError, fn_idx int) bool 
 fn is_concrete_ownership_error(err TypeError) bool {
 	return err.msg.contains('requires ownership destruction but has no `clone()` method')
 		&& !err.msg.contains('`voidptr`')
+}
+
+// is_concrete_index_move_error reports whether `err` is a use of a collection
+// entry, such as `m[k]`, that an earlier index read of the clone moved out. The
+// clone lowers that read as a move and clears the entry, as a non-generic
+// function does, so a later read would silently see an empty value instead of
+// the entry. A type the clone did not resolve is named `voidptr` and is left out.
+fn is_concrete_index_move_error(err TypeError) bool {
+	prefix := 'use of moved value: `'
+	if !err.msg.starts_with(prefix) || err.msg.contains('`voidptr`') {
+		return false
+	}
+	name := err.msg[prefix.len..].all_before('`')
+	return name.contains('[')
 }
 
 // is_concrete_call_arg_error reports whether `err` says that an argument of a
