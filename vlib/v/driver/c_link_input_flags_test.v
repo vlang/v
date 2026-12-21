@@ -2730,7 +2730,7 @@ fn test_alloc_fastpaths_header_keeps_ordinary_module_caching() {
 	header := os.real_path(os.join_path(@VEXEROOT, 'vlib', 'builtin', 'alloc_fastpaths.h'))
 	assert header in inputs.module_inputs['builtin']
 	assert !inputs.native_paths[header]
-	closure := v3_native_input_closure(&inputs)
+	closure := v_native_input_closure(&inputs)
 	assert closure.unassignable == ''
 	assert header in closure.inputs['builtin']
 }
