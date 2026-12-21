@@ -230,6 +230,9 @@ still use their separate object cache.
 libraries. A `clang` that builds for MinGW on Windows can pass the program to the linker for that
 only through `lld`: when it would link with MinGW's GNU `ld`, V adds `-fuse-ld=lld`, and when
 `clang` finds no `lld`, it links without `-flto`.
+An explicit `-flto` from `-cflags`, `-ldflags` or `#flag` is honored even where `-prod` does not
+add it, and the last LTO option of one list wins, as it does for the C compiler. Pass
+`-cflags -fno-lto` or `-ldflags -fno-lto` to keep the `-prod` optimizations without LTO.
 
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;

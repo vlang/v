@@ -5778,6 +5778,28 @@ fn v_has_explicit_lto_flag(flags []string) bool {
 	return flags.any(it == '-flto' || it.starts_with('-flto=') || it == '-fno-lto')
 }
 
+// v_lto_flags_request_lto reports whether the last LTO option of `flags` turns
+// LTO on: a later -fno-lto wins over an earlier -flto, as it does for the C compiler.
+fn v_lto_flags_request_lto(flags []string) bool {
+	mut requested := false
+	for flag in flags {
+		if flag == '-fno-lto' {
+			requested = false
+		} else if flag == '-flto' || flag.starts_with('-flto=') {
+			requested = true
+		}
+	}
+	return requested
+}
+
+// v_plan_links_lto reports whether the C command that `plan` describes asks for
+// an LTO link, reading the flags on both sides of the inputs in command order.
+fn v_plan_links_lto(plan V3CCompilerFlagPlan) bool {
+	mut flags := plan.before_inputs.clone()
+	flags << plan.after_inputs
+	return v_lto_flags_request_lto(flags)
+}
+
 fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	omit_libc := options.no_system_libc || (options.is_freestanding && !options.freestanding_with_libc)
 	mut before_inputs := options.environment_c_flags.clone()
@@ -5799,7 +5821,15 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	// clang 15 and older instrument struct copies as calls of the C library's `memcpy`,
 	// which link time optimization turns back into plain loads and stores, so the race
 	// detector would miss every race on a string, array or struct value.
-	lto := '-flto' in optimization_flags && !options.is_o && !omit_libc && !options.race
+	// LTO is a request, not only a -prod default: an explicit -flto from
+	// -cflags, -ldflags or #flag needs the same linker selection as the
+	// automatic one. Within one flag source the last option wins, as it does
+	// for the C compiler.
+	lto_requested := '-flto' in optimization_flags
+		|| v_lto_flags_request_lto(options.environment_c_flags)
+		|| v_lto_flags_request_lto(options.dependencies)
+		|| v_lto_flags_request_lto(options.link_ld_flags)
+	lto := lto_requested && !options.is_o && !omit_libc && !options.race
 		&& options.lto_link != .without_lto
 	before_inputs << optimization_flags.filter(it != '-flto' || lto)
 	if lto && options.lto_link == .lld {
@@ -19771,7 +19801,9 @@ pub fn run(args []string) {
 		}
 		mut c_flag_plan := v_c_compiler_flag_plan(c_flag_options)
 		if effective_c_compiler == 'clang' && prefs.normalized_target_os() == 'windows'
-			&& !c_only && !output_cross_c && '-flto' in c_flag_plan.before_inputs {
+			&& !c_only && !output_cross_c
+			&& (v_plan_links_lto(c_flag_plan)
+				|| v_lto_flags_request_lto(c_flag_options.dependencies)) {
 			// Only a clang that targets MinGW is probed, and only for a `-flto` link.
 			lto_link := v_windows_clang_lto_link(c_compiler, c_flag_options, cc_dir)
 			if lto_link != .default_linker {
