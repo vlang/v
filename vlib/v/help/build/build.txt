@@ -176,6 +176,14 @@ NB: the build flags are shared with the run command too:
     with different optimisation options passed to the C compiler, like `-O2` instead of
     the default ones, which can be beneficial for working with older or newer buggy compilers.
 
+  -no-lto
+    Keep the rest of -prod, but do not add the automatic -flto (nor the -flto=thin of a
+    parallel self-host build on Apple Silicon). The -prod optimization level stays (-O3,
+    or -O2 for very large generated units), and an explicit -flto from -cflags, -ldflags
+    or `#flag` still applies. Combine it with an explicit level when needed:
+       `v -prod -O2 -no-lto program.v`
+    Without -prod it changes nothing: there is no automatic LTO flag to remove.
+
   -O0 | -O1 | -O2 | -O3 | -Os | -Oz
     Pass an explicit C optimization level to the C compiler: `-O0` disables most
     optimizations (fastest C compile, slowest program), `-O3` enables aggressive

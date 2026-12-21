@@ -2888,6 +2888,79 @@ fn test_v_parallel_selfhost_thin_lto() {
 	}
 }
 
+fn test_v_no_lto_keeps_prod_optimization_without_automatic_lto() {
+	// -no-lto drops only the automatic -flto of -prod: the level and the other
+	// production flags stay.
+	plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		is_prod:     true
+		no_lto:      true
+		target_os:   'linux'
+		target_arch: 'amd64'
+		c_compiler:  'cc'
+	})
+	assert '-O3' in plan.before_inputs, plan.before_inputs.str()
+	assert '-flto' !in plan.before_inputs, plan.before_inputs.str()
+}
+
+fn test_v_no_lto_keeps_an_explicit_lto_request() {
+	// -no-lto suppresses the automatic flag only: an explicit -flto from
+	// -cflags, #flag or -ldflags is user intent and still applies.
+	base := V3CCompilerFlagOptions{
+		is_prod:     true
+		no_lto:      true
+		target_os:   'linux'
+		target_arch: 'amd64'
+		c_compiler:  'cc'
+	}
+	from_cflags := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		...base
+		environment_c_flags: ['-flto']
+	})
+	assert '-flto' in from_cflags.before_inputs, from_cflags.before_inputs.str()
+	from_hash_flag := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		...base
+		dependencies: ['-flto']
+	})
+	assert '-flto' in from_hash_flag.after_inputs, from_hash_flag.after_inputs.str()
+	from_ldflags := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		...base
+		link_ld_flags: ['-flto']
+	})
+	assert '-flto' in from_ldflags.after_inputs, from_ldflags.after_inputs.str()
+}
+
+fn test_v_no_lto_with_explicit_opt_level() {
+	// An explicit level replaces the -prod default; -no-lto still drops LTO.
+	plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		is_prod:     true
+		no_lto:      true
+		c_opt_level: '2'
+		target_os:   'linux'
+		target_arch: 'amd64'
+		c_compiler:  'cc'
+	})
+	assert '-O2' in plan.before_inputs, plan.before_inputs.str()
+	assert '-O3' !in plan.before_inputs, plan.before_inputs.str()
+	assert '-flto' !in plan.before_inputs, plan.before_inputs.str()
+}
+
+fn test_v_no_lto_skips_parallel_selfhost_thin_lto() {
+	selfhost := V3CCompilerFlagOptions{
+		parallel_selfhost: true
+		parallel_cc:       true
+		c_compiler:        'clang'
+		target_os:         'macos'
+		target_arch:       'arm64'
+		is_prod:           true
+	}
+	assert '-flto=thin' in v_c_compiler_flag_plan(selfhost).before_inputs
+	no_lto := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		...selfhost
+		no_lto: true
+	})
+	assert '-flto=thin' !in no_lto.before_inputs, no_lto.before_inputs.str()
+}
+
 fn test_v_explicit_opt_level_skips_flto_where_prod_does() {
 	// The -flto exclusions (shared objects, tcc) apply to explicit levels too:
 	// -O selects the level, it does not re-enable what -prod disables.

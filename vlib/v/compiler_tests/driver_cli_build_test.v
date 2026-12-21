@@ -1725,6 +1725,12 @@ fn test_driver_cli_opt_level_flags() {
 			OptLevelProbe{'prod', ['-prod', '-O1'], ['-O1', '-flto'], ['-O3', '-O2']},
 			// -no-prod-options drops automatic flags but keeps the explicit level.
 			OptLevelProbe{'explicit', ['-prod', '-no-prod-options', '-Oz'], ['-Oz'], ['-O3', '-flto']},
+			// -no-lto drops only the automatic LTO: the -prod level stays.
+			OptLevelProbe{'no_lto', ['-prod', '-no-lto'], ['-O3'], ['-flto']},
+			// An explicit -O level composes with -no-lto: the level stays, LTO does not.
+			OptLevelProbe{'no_lto_explicit', ['-prod', '-O2', '-no-lto'], ['-O2'], ['-O3', '-flto']},
+			// An explicit -flto from -cflags still wins over -no-lto.
+			OptLevelProbe{'no_lto_cflags', ['-prod', '-no-lto', '-cflags', '-flto'], ['-O3', '-flto'], []},
 		]
 		// The same level through -cflags agrees with the explicit one: a real
 		// build succeeds. (showcc with a deliberately failing -cc cannot be
