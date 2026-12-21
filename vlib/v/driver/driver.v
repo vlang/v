@@ -18420,6 +18420,12 @@ pub fn run(args []string) {
 		}
 	}
 	mut newly_cached_module_count := 0
+	if prefs.checked_unsafe && 'checked_unsafe_allow_asm' !in prefs.user_defines {
+		if msg := checked_unsafe_asm_error(a) {
+			eprintln(msg)
+			exit(1)
+		}
+	}
 	if backend == 'amd64' {
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
 			eprintln(msg)
@@ -26183,6 +26189,20 @@ fn backend_node_location(a &flat.FlatAst, node flat.Node) string {
 		return '${source_pos}: '
 	}
 	return ''
+}
+
+// checked_unsafe_asm_error reports the first inline asm statement in the
+// program's own code. -checked-unsafe cannot check asm operands, so the mode
+// rejects it instead of silently trusting it; imported modules keep using it,
+// like the C code they can call.
+fn checked_unsafe_asm_error(a &flat.FlatAst) ?string {
+	for idx, node in a.nodes {
+		if idx < a.user_code_start || node.kind != .asm_stmt {
+			continue
+		}
+		return '${backend_node_location(a, node)}error: inline assembly is not allowed with -checked-unsafe (use -d checked_unsafe_allow_asm to allow it)'
+	}
+	return none
 }
 
 fn backend_fn_location(a &flat.FlatAst, node flat.Node) string {
