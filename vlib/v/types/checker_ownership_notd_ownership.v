@@ -309,6 +309,11 @@ pub fn (mut tc TypeChecker) ownership_independent_literal(_ flat.NodeId, _ u32) 
 	return false
 }
 
+// ownership_call_literal_borrows_elements requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_call_literal_borrows_elements(_ flat.NodeId, _ Type) bool {
+	return false
+}
+
 // ownership_call_array_literal_borrows_elements requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_call_array_literal_borrows_elements(_ flat.NodeId, _ Type) bool {
 	return false
