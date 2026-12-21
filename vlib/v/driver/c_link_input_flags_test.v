@@ -1606,11 +1606,7 @@ fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'fn main() { println("linked") }')!
-	mut executable := os.join_path(root, 'program')
-	$if windows {
-		executable += '.exe'
-	}
-	assert shown_path(executable) != executable, 'the path has nothing to quote: ${executable}'
+	suffix := $if windows { '.exe' } $else { '' }
 	mut toolchains := [[]string{}]
 	$if !windows {
 		toolchains << ['-b', 'fastc']
@@ -1621,12 +1617,21 @@ fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
 		}
 	}
 	mut ran := []string{}
-	for toolchain in toolchains {
+	flags := ['-showcc', '-v']
+	for index, toolchain in toolchains {
 		name := if toolchain.len == 0 { 'the C backend' } else { toolchain.join(' ') }
-		for flag in ['-showcc', '-v'] {
-			os.rm(executable) or {}
-			result := os.exec([@VEXE, ...toolchain, flag, '-gc', 'none', '-nocache', '-o', executable,
-				source])
+		mut jobs := []thread os.Result{}
+		mut outputs := []string{}
+		for flag in flags {
+			executable := os.join_path(root, 'program_${index}${flag}${suffix}')
+			outputs << executable
+			jobs << spawn os.exec([@VEXE, ...toolchain, flag, '-gc', 'none', '-nocache', '-o',
+				executable, source])
+		}
+		results := jobs.wait()
+		for i, flag in flags {
+			result := results[i]
+			executable := outputs[i]
 			if result.exit_code != 0 && toolchain.len > 0 {
 				why := fastc_unavailable(result.output)
 				if why != '' {
@@ -1636,6 +1641,7 @@ fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
 			}
 			assert result.exit_code == 0, '${name} ${flag}:\n${result.output}'
 			lines := result.output.split_into_lines()
+			assert shown_path(executable) != executable, 'the path has nothing to quote: ${executable}'
 			mv_lines := move_lines_to(result.output, executable)
 			assert mv_lines.len == 1, '${name} ${flag}: expected one move line, got ${mv_lines}\n${result.output}'
 			// It comes after the line of the compiler that made the file.
@@ -1654,18 +1660,17 @@ fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
 	os.mkdir_all(plain_root)!
 	plain_source := os.join_path(plain_root, 'main.v')
 	os.write_file(plain_source, 'fn main() { println("linked") }')!
-	working_dir := os.getwd()
-	os.chdir(plain_root)!
-	plain_name := $if windows { 'plain_program.exe' } $else { 'plain_program' }
-	plain := os.exec([@VEXE, '-showcc', '-gc', 'none', '-nocache', '-o', plain_name, 'main.v'])
-	os.chdir(working_dir)!
+	plain_name := 'plain_program' + suffix
+	plain_job := spawn cmdexec.run_in_merged(@VEXE, ['-showcc', '-gc', 'none', '-nocache', '-o',
+		plain_name, 'main.v'], plain_root)
+	executable := os.join_path(root, 'quiet' + suffix)
+	quiet := os.exec([@VEXE, '-gc', 'none', '-nocache', '-o', executable, source])
+	plain := plain_job.wait()
 	assert plain.exit_code == 0, plain.output
 	plain_moves := plain.output.split_into_lines().filter(it.starts_with('  > mv ')
 		&& it.ends_with(' ${plain_name}'))
 	assert plain_moves.len == 1, plain.output
 	// Without the flags the build says nothing of it.
-	os.rm(executable) or {}
-	quiet := os.exec([@VEXE, '-gc', 'none', '-nocache', '-o', executable, source])
 	assert quiet.exit_code == 0, quiet.output
 	assert !quiet.output.contains('  > '), quiet.output
 }
