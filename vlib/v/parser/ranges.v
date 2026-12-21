@@ -116,12 +116,14 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 	}
 	if n.kind == .infix && n.op == .left_shift && types.len == 2 && types[0].starts_with('[]') {
 		element := range_element(types[0])
-		if element in file.bounds && !types[1].starts_with('[') {
+		if element in file.bounds {
 			rhs := *p.a.child_node(n, 1)
 			if rhs.kind == .array_literal {
-				p.check_range_container(rhs, types[0], file)
-			} else {
+				if types[1] != types[0] { p.check_range_container(rhs, types[0], file) }
+			} else if rhs.kind == .int_literal || types[1] == element {
 				p.checked_operand(n, 1, element, file.bounds[element], true)
+			} else {
+				p.check_range_input(n, 1, file.bounds[element])
 			}
 		}
 	}
@@ -153,6 +155,12 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 	if n.kind in [.assign, .selector_assign, .index_assign] {
 		// Multiple assignments alternate targets and values.
 		for i := 0; i + 1 < types.len; i += 2 {
+			if types[i].starts_with('[]') {
+				if bounds := file.bounds[range_element(types[i])] {
+					p.check_range_input(n, i + 1, bounds)
+				}
+				continue
+			}
 			bounds := file.bounds[types[i]] or { continue }
 			if n.op !in [.assign, .none] {
 				p.module_error('use a simple assignment for a range subtype', n.pos)
@@ -163,6 +171,9 @@ fn (mut p Parser) range_expr(id flat.NodeId, file &RangeFile, mut locals map[str
 	}
 	if n.kind == .postfix && types.len > 0 && types[0] in file.bounds {
 		p.module_error('use a simple assignment for a range subtype', n.pos)
+	}
+	if n.kind == .return_stmt && n.children_count == 1 && result.starts_with('[]') {
+		if bounds := file.bounds[range_element(result)] { p.check_range_input(n, 0, bounds) }
 	}
 	if n.kind == .return_stmt && n.children_count == 1 && result in file.bounds {
 		p.checked_operand(n, 0, result, file.bounds[result], true)
@@ -232,6 +243,20 @@ fn (mut p Parser) range_number(site flat.Node, text string) flat.NodeId {
 	literal := p.add_node(flat.Node{ kind: .int_literal, value: text.trim_left('-'), pos: site.pos })
 	if !text.starts_with('-') { return literal }
 	return p.add_node(flat.Node{ kind: .prefix, op: .minus, children_start: p.add_child(literal), children_count: 1, pos: site.pos })
+}
+
+// Array append accepts both one item and an array. Resolve that distinction
+// during generic specialization, after the type of the source is known.
+fn (mut p Parser) check_range_input(parent flat.Node, index int, bounds string) {
+	if p.prefs.is_fmt { return }
+	slot := parent.children_start + index
+	value := p.a.children[slot]
+	site := *p.a.node(value)
+	helper := p.add_node(flat.Node{ kind: .ident, value: 'v_checked_range_input', pos: site.pos })
+	args := [helper, value, p.range_number(site, bounds.all_before('..')),
+		p.range_number(site, bounds.all_after('..'))]
+	call := p.add_node(flat.Node{ kind: .call, children_start: p.add_children(args), children_count: 4, pos: site.pos })
+	p.a.children[slot] = call
 }
 
 fn (mut p Parser) checked_operand(parent flat.Node, index int, name string, bounds string, wrap bool) {
@@ -356,9 +381,13 @@ fn (mut p Parser) guard_range_parameters(id flat.NodeId, n flat.Node, file &Rang
 		}
 		if param.kind != .param { break }
 		offset++
-		bounds := file.bounds[param.typ_text()] or { continue }
+		typ := param.typ_text().trim_left('&')
+		array := typ.starts_with('[]')
+		name := if array { range_element(typ) } else { param.typ_text() }
+		bounds := file.bounds[name] or { continue }
 		if param.value in ['', '_'] { continue }
-		helper := p.add_node(flat.Node{ kind: .ident, value: 'v_checked_range', pos: param.pos })
+		helper_name := if array { 'v_checked_range_input' } else { 'v_checked_range' }
+		helper := p.add_node(flat.Node{ kind: .ident, value: helper_name, pos: param.pos })
 		value := p.add_node(flat.Node{ kind: .ident, value: param.value, pos: param.pos })
 		args := [helper, value, p.range_number(param, bounds.all_before('..')),
 			p.range_number(param, bounds.all_after('..'))]

@@ -131,3 +131,20 @@ fn main() {
 	bad := os.exec([@VEXE, '-check', root])
 	assert bad.exit_code != 0 && bad.output.contains('outside u.Slot range'), bad.output
 }
+
+fn test_range_batch_in_imported_module() ! {
+	root := os.join_path(os.vtmp_dir(), 'range_batch_import_${os.getpid()}')
+	lib := os.join_path(root, 'units')
+	os.mkdir_all(lib)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(lib, 'units.v'), 'module units\npub type Slot = int in 1..8')!
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+import units as u
+fn main() {
+ mut slots := []u.Slot{}
+ values := [1, 9]
+ slots << values
+}')!
+	bad := os.exec([@VEXE, 'run', root])
+	assert bad.exit_code != 0 && bad.output.contains('outside integer range 1..8'), bad.output
+}
