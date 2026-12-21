@@ -11695,7 +11695,7 @@ fn (mut tc TypeChecker) ownership_bind_mut_for_in_var(key_id flat.NodeId, val_id
 	// C generation clones string map keys even when the value is borrowed mutably.
 	if clean is Map && has_val && clean.key_type is String {
 		key_name := tc.ownership_lhs_name(key_id)
-		tc.ownership_bind_for_in_var_from_storage(key_name, '', key_id, true)
+		tc.ownership_bind_for_in_var_from_storage(key_name, '', key_id, true, false)
 	}
 	target_id := if has_val { val_id } else { key_id }
 	target_name := tc.ownership_lhs_name(target_id)
