@@ -17,6 +17,29 @@ Generate client-ready API specifications with [typed OpenAPI documents](OPENAPI.
 - **Graceful shutdown** support in the `new_veb` backend.
 - **Easy to deploy** just one binary file that also includes all templates. No need to install any
   dependencies.
+- **Static files from any `io.fs` filesystem**, including `$embed_dir` trees.
+
+## Static files from an embedded tree
+
+`app.handle_static_fs(filesystem, root)` mounts any `io.fs` filesystem at `/`,
+and `app.mount_static_fs_at(filesystem, '/assets')` mounts it under a prefix.
+`app.serve_static_fs(url, filesystem, path)` maps one URL to one file.
+
+```v
+import v.embed_file
+
+const web = $embed_dir('web/dist')
+
+fn main() {
+	mut app := App{}
+	app.handle_static_fs(web, true) or { panic(err) }
+	app.run()
+}
+```
+
+Disk-backed `handle_static` keeps working; when a URL is registered in both,
+the disk entry wins. A filesystem has no directory name, so `handle_static_fs`
+with `root = false` is rejected: use `mount_static_fs_at` to choose a prefix.
 
 ## Quick Start
 

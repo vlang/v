@@ -570,11 +570,11 @@ fn handle_route[A, X](mut app A, mut user_context X, url urllib.URL, host string
 			// Both pointers retain the types used by this controller's route table.
 			app := unsafe { &A(app_ptr) }
 			mut user_context := unsafe { &X(context_ptr) }
-			sh := static_handler_config(app.static_files, app.static_mime_types,
-				app.static_hosts, app.static_prefixes, app.enable_static_gzip,
-				app.enable_static_zstd, app.enable_static_compression,
-				app.static_compression_max_size, app.static_compression_mime_types,
-				app.enable_markdown_negotiation)
+			sh := static_handler_config(app.static_files, app.static_fs_files,
+				app.static_mime_types, app.static_hosts, app.static_prefixes,
+				app.enable_static_gzip, app.enable_static_zstd,
+				app.enable_static_compression, app.static_compression_max_size,
+				app.static_compression_mime_types, app.enable_markdown_negotiation)
 			return serve_static_route[X](sh, mut user_context, url, host)
 		}
 	}
@@ -597,8 +597,8 @@ fn handle_route[A, X](mut app A, mut user_context X, url urllib.URL, host string
 // Keep static serving reachable only when an app actually implements StaticApp.
 fn serve_static_route[X](sh StaticHandler, mut user_context X, url urllib.URL, host string) bool {
 	is_root_path := url.path.len == 0 || url.path == '/'
-	if is_root_path && !sh.enable_markdown_negotiation && sh.static_files['/'] == ''
-		&& sh.static_files['/index.html'] == '' && sh.static_files['/index.htm'] == '' {
+	if is_root_path && !sh.enable_markdown_negotiation && !sh.has_static_file('/')
+		&& !sh.has_static_file('/index.html') && !sh.has_static_file('/index.htm') {
 		return false
 	}
 	return serve_if_static[X](sh, mut user_context, url, host)
@@ -1095,10 +1095,13 @@ fn route_matches(url_words []string, route_words []string) ?[]string {
 
 // StaticFileResolution is the static file and mime type a request path maps
 // to. resolve_static_file computes it without serving anything, so callers
-// can peek whether a request targets a static file.
+// can peek whether a request targets a static file. `fs_file` is set instead
+// of `file_path` when the file comes from an `io.fs` filesystem.
 struct StaticFileResolution {
+mut:
 	file_path string
 	mime_type string
+	fs_file   ?StaticFSFile
 }
 
 // resolve_static_file maps a request path to the static file and mime type
@@ -1107,9 +1110,8 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 	// TODO: handle url parameters properly - for now, ignore them
 	mut asked_path := path
 	if !static_handler.enable_markdown_negotiation && asked_path == '/'
-		&& static_handler.static_files['/'] == ''
-		&& static_handler.static_files['/index.html'] == ''
-		&& static_handler.static_files['/index.htm'] == '' {
+		&& !static_handler.has_static_file('/') && !static_handler.has_static_file('/index.html')
+		&& !static_handler.has_static_file('/index.htm') {
 		return none
 	}
 	if !static_handler.enable_markdown_negotiation
@@ -1128,7 +1130,7 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 			]
 
 			for variant in markdown_variants {
-				if static_handler.static_files[variant] != '' {
+				if static_handler.has_static_file(variant) {
 					asked_path = variant
 					break
 				}
@@ -1145,36 +1147,47 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 		// Check for markdown index first if Accept header requests it and feature is enabled
 		if static_handler.enable_markdown_negotiation {
 			if accept_header.contains('text/markdown')
-				&& static_handler.static_files[asked_path + 'index.html.md'] != '' {
+				&& static_handler.has_static_file(asked_path + 'index.html.md') {
 				asked_path += 'index.html.md'
-			} else if static_handler.static_files[asked_path + 'index.html'] != '' {
+			} else if static_handler.has_static_file(asked_path + 'index.html') {
 				asked_path += 'index.html'
-			} else if static_handler.static_files[asked_path + 'index.htm'] != '' {
+			} else if static_handler.has_static_file(asked_path + 'index.htm') {
 				asked_path += 'index.htm'
 			}
-		} else if static_handler.static_files[asked_path + 'index.html'] != '' {
+		} else if static_handler.has_static_file(asked_path + 'index.html') {
 			asked_path += 'index.html'
-		} else if static_handler.static_files[asked_path + 'index.htm'] != '' {
+		} else if static_handler.has_static_file(asked_path + 'index.htm') {
 			asked_path += 'index.htm'
 		}
 	}
-	static_file := static_handler.static_files[asked_path] or { return none }
+	mut resolution := StaticFileResolution{}
+	mut source_path := ''
+	if static_file := static_handler.static_files[asked_path] {
+		if static_file == '' {
+			return none
+		}
+		resolution.file_path = static_file
+		source_path = static_file
+	} else if fs_file := static_handler.static_fs_files[asked_path] {
+		resolution.fs_file = fs_file
+		source_path = fs_file.path
+	} else {
+		return none
+	}
 
 	// StaticHandler ensures that the mime type exists on either the App or in veb
-	ext := os.file_ext(static_file).to_lower()
+	ext := os.file_ext(source_path).to_lower()
 	mut mime_type := static_handler.static_mime_types[ext] or { mime_types[ext] }
 
 	static_host := static_handler.static_hosts[asked_path] or { '' }
-	if static_file == '' || mime_type == '' {
+	if mime_type == '' {
 		return none
 	}
 	if static_host != '' && static_host != host {
 		return none
 	}
-	return StaticFileResolution{
-		file_path: static_file
-		mime_type: mime_type
-	}
+	resolution.mime_type = mime_type
+	return resolution
 }
 
 // app_serves_static_file reports whether the main app maps a static file for
@@ -1184,10 +1197,11 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 // consulting it first would hide them.
 fn app_serves_static_file[A](app &A, accept_header string, path string, host string) bool {
 	$if A is StaticApp {
-		sh := static_handler_config(app.static_files, app.static_mime_types,
-			app.static_hosts, app.static_prefixes, app.enable_static_gzip, app.enable_static_zstd,
-			app.enable_static_compression, app.static_compression_max_size,
-			app.static_compression_mime_types, app.enable_markdown_negotiation)
+		sh := static_handler_config(app.static_files, app.static_fs_files,
+			app.static_mime_types, app.static_hosts, app.static_prefixes,
+			app.enable_static_gzip, app.enable_static_zstd, app.enable_static_compression,
+			app.static_compression_max_size, app.static_compression_mime_types,
+			app.enable_markdown_negotiation)
 		if resolve_static_file(sh, accept_header, path, host) != none {
 			return true
 		}
@@ -1217,6 +1231,10 @@ fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, hos
 			1048576 // Default: 1MB
 		}, app.static_compression_mime_types)
 
+	if fs_file := resolved.fs_file {
+		user_context.send_fs_file(resolved.mime_type, fs_file.filesystem, fs_file.path)
+		return true
+	}
 	user_context.send_file(resolved.mime_type, resolved.file_path)
 	return true
 }
@@ -1240,9 +1258,10 @@ fn (sh StaticHandler) may_contain_static_path(path string) bool {
 	return false
 }
 
-fn static_handler_config(static_files map[string]string, static_mime_types map[string]string, static_hosts map[string]string, static_prefixes []string, enable_static_gzip bool, enable_static_zstd bool, enable_static_compression bool, static_compression_max_size int, static_compression_mime_types []string, enable_markdown_negotiation bool) StaticHandler {
+fn static_handler_config(static_files map[string]string, static_fs_files map[string]StaticFSFile, static_mime_types map[string]string, static_hosts map[string]string, static_prefixes []string, enable_static_gzip bool, enable_static_zstd bool, enable_static_compression bool, static_compression_max_size int, static_compression_mime_types []string, enable_markdown_negotiation bool) StaticHandler {
 	return StaticHandler{
 		static_files:                  static_files
+		static_fs_files:               static_fs_files
 		static_mime_types:             static_mime_types
 		static_hosts:                  static_hosts
 		static_prefixes:               static_prefixes
