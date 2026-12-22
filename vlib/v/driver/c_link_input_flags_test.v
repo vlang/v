@@ -225,10 +225,10 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 		outputs << output
 		commands << plan.compiler_args(output, [], [])
 	}
-	// Each output has an independent sequence of compile and link steps.
-	mut jobs := [][][]string{}
-	for args in commands {
-		jobs << [[compiler, ...args]]
+	// Queue the V builds ahead of the shorter direct compiler jobs.
+	mut jobs := trailing_native_language_jobs(os.join_path(root, 'ldflags'), compiler, ext)!
+	for i, args in commands {
+		jobs << [[compiler, ...args], [outputs[i]]]
 	}
 	if archiver := os.find_abs_path_of_executable('ar') {
 		output := os.join_path(root, 'main' + ext)
@@ -241,11 +241,11 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 			dependencies:        ['-xnone', library]
 		})
 		// Start the longer archive job first so it overlaps the direct builds.
-		outputs.prepend(output)
 		jobs.prepend([
 			[compiler, '-c', '-o', object, c_source],
 			[archiver, 'rcs', library, object],
 			[compiler, ...plan.compiler_args(output, [cpp_source], [])],
+			[output],
 		])
 	}
 	builds := parallel.amap(jobs, fn (steps [][]string) []os.Result {
@@ -258,51 +258,32 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 			}
 		}
 		return results
-	}, workers: 3)
-	for i, results in builds {
+	}, workers: 4)
+	for results in builds {
 		for result in results {
 			assert result.exit_code == 0, result.output
 		}
-		ran := cmdexec.run(outputs[i], [])
-		assert ran.exit_code == 0, ran.output
 	}
 }
 
-fn test_trailing_native_language_reaches_sources_passed_through_ldflags() {
-	compiler := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'cc' }) or {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'v_trailing_language_${os.getpid()}_${time.now().unix_nano()}')
+// The trailing -x language in -cflags must reach sources passed through -ldflags.
+fn trailing_native_language_jobs(root string, compiler string, ext string) ![][][]string {
 	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or { panic(err) }
-	}
-	if !link_test_compiles_cpp(compiler, root) {
-		return
-	}
 	source := os.join_path(root, 'main.v')
 	cpp_source := os.join_path(root, 'template.c')
 	c_source := os.join_path(root, 'plain.c')
 	os.write_file(source, 'fn main() {}\n')!
 	os.write_file(cpp_source, 'template<int N> int answer() { return N; }\nextern "C" int template_answer(void) { return answer<42>(); }\n')!
 	os.write_file(c_source, 'int class(void) { return 42; }\n')!
-	vexe := @VEXE
 	args := link_fixture_compiler_args(compiler)
-	mut builds := []thread os.Result{}
-	mut outputs := []string{}
+	mut jobs := [][][]string{}
 	for i, flags in [['-x c++', cpp_source], ['-xc++', cpp_source], ['-x c++ -x none', c_source],
 		['-xc++ -xnone', c_source]] {
-		output := os.join_path(root, 'main_${i}' + $if windows { '.exe' } $else { '' })
-		outputs << output
-		builds << spawn cmdexec.run(vexe, ['-no-std', ...args, '-cflags', flags[0], '-ldflags',
-			os.quoted_path(flags[1]), '-o', output, source])
+		output := os.join_path(root, 'main_${i}' + ext)
+		jobs << [[@VEXE, '-no-std', ...args, '-cflags', flags[0], '-ldflags', os.quoted_path(flags[1]),
+			'-o', output, source], [output]]
 	}
-	for i, built in builds.wait() {
-		output := outputs[i]
-		assert built.exit_code == 0, built.output
-		ran := cmdexec.run(output, [])
-		assert ran.exit_code == 0, ran.output
-	}
+	return jobs
 }
 
 fn test_joined_compile_flags_are_not_native_input_files() {
