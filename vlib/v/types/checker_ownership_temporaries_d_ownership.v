@@ -1015,6 +1015,19 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 					return node.value != 'init'
 						|| !tc.ownership_type_reaches_reference(tc.resolve_type(owner), mut seen)
 				}
+				if node.value.len == 0 {
+					// A positional field, as in `T{a[i], b}`, has the type of the field at
+					// its position, as check_struct_init_shape matches them.
+					owner_node := tc.a.node(owner)
+					fields := tc.struct_fields_for_init(tc.resolve_type(owner).source_type_id())
+					for i in 0 .. owner_node.children_count {
+						if tc.a.child(owner_node, i) == parent {
+							return i < fields.len
+								&& !tc.ownership_type_reaches_reference(fields[i].typ, mut seen)
+						}
+					}
+					return false
+				}
 				field := tc.struct_field_type_name(tc.resolve_type(owner).source_type_id(), node.value) or {
 					return false
 				}
