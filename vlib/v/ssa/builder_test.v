@@ -1465,3 +1465,62 @@ fn main() {
 	assert m.errors.len > 0, 'a one-operand infix must be reported, not lowered silently'
 	assert m.errors[0].contains('malformed infix'), m.errors[0]
 }
+
+// test_interface_dispatch_default_stays_in_its_own_function validates this v3
+// regression case: the default arm of a generated interface dispatch must
+// emit into the dispatch entry block. A helper built through `cur_block` (the
+// default array, for instance) otherwise lands in whatever function was last
+// built, and the returned `ret` uses a value its own function does not define.
+fn test_interface_dispatch_default_stays_in_its_own_function() {
+	path := os.join_path(os.vtmp_dir(), 'ssa_interface_default_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	os.write_file(path, 'interface Reader {
+	read() []u8
+}
+
+fn take_reader(r Reader) []u8 {
+	return r.read()
+}
+
+fn main() {}
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	tc.annotate_types()
+	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
+		target: TargetData{ ptr_size: 4 }
+	})
+	mut checked := 0
+	for f in m.funcs {
+		if !f.blocks.any(m.blocks[it].name == 'interface_dispatch') {
+			continue
+		}
+		checked++
+		mut defined := map[int]bool{}
+		for param in f.params {
+			defined[int(param)] = true
+		}
+		for block_id in f.blocks {
+			for value_id in m.blocks[block_id].instrs {
+				defined[int(value_id)] = true
+			}
+		}
+		for block_id in f.blocks {
+			for value_id in m.blocks[block_id].instrs {
+				instr := m.instrs[m.values[value_id].index]
+				for operand_id in instr.operands {
+					if m.values[operand_id].kind != .instruction {
+						continue
+					}
+					assert int(operand_id) in defined, '${f.name}: operand ${operand_id} is defined in another function'
+				}
+			}
+		}
+	}
+	assert checked > 0
+}
