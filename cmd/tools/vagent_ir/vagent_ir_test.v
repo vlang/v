@@ -204,6 +204,23 @@ fn main() {
 }
 '
 
+fn test_contracts_are_checked_when_a_solver_is_available() {
+	// Solving is slow and needs a solver, so the case is opt-in. It was
+	// validated with z3 5.1.0 on the implementation machine.
+	if os.getenv('VAGENT_IR_SOLVER') == '' || os.exec(['z3', '--version']).exit_code != 0 {
+		eprintln('skipping the contract test: set VAGENT_IR_SOLVER and put z3 on PATH')
+		return
+	}
+	candidate := os.join_path(os.real_path(os.dir(@FILE)), 'testdata', 'contracts.v')
+	report := verify_programs_with_options(candidate, candidate, [TestCase{}], VerifyOptions{
+		contracts: true
+	}) or {
+		panic(err)
+	}
+	assert report.contracts.requested
+	assert report.contracts.ok, report.contracts.output
+}
+
 fn test_stdin_cases_are_compared() {
 	original := write_program('stdin_original.v', stdin_echo_source)
 	candidate := write_program('stdin_candidate.v', stdin_echo_source)

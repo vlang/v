@@ -28,12 +28,28 @@ pub:
 	candidate_code int
 }
 
+// ContractOutcome records an optional `v verify` run on the candidate.
+pub struct ContractOutcome {
+pub:
+	requested bool
+	ok        bool
+	exit_code int
+	output    string
+}
+
+// VerifyOptions selects the optional stages of the sandbox.
+pub struct VerifyOptions {
+pub:
+	contracts bool
+}
+
 // VerifyReport is the machine-readable result of the sandbox.
 pub struct VerifyReport {
 pub:
 	original  string
 	candidate string
 	checked   bool
+	contracts ContractOutcome
 pub mut:
 	cases  []CaseOutcome
 	passed int
@@ -257,6 +273,24 @@ fn corpus_from_ir(ir_path string, limit int) ![]TestCase {
 
 // verify_programs compiles both programs and compares them case by case.
 fn verify_programs(original string, candidate string, cases []TestCase) !VerifyReport {
+	return verify_programs_with_options(original, candidate, cases, VerifyOptions{})
+}
+
+// verify_contracts runs the existing V verifier on the candidate. An exit code
+// of 3 means the verifier could not decide, and is not a success.
+fn verify_contracts(candidate string) ContractOutcome {
+	vexe := os.getenv_opt('VEXE') or { @VEXE }
+	res := os.exec([vexe, 'verify', candidate])
+	return ContractOutcome{
+		requested: true
+		ok:        res.exit_code == 0
+		exit_code: res.exit_code
+		output:    res.output
+	}
+}
+
+// verify_programs_with_options adds the optional contract check to the sandbox.
+fn verify_programs_with_options(original string, candidate string, cases []TestCase, options VerifyOptions) !VerifyReport {
 	vexe := os.getenv_opt('VEXE') or { @VEXE }
 	work := os.join_path(os.vtmp_dir(), 'vagent_verify_${os.getpid()}')
 	os.mkdir_all(work)!
@@ -277,10 +311,16 @@ fn verify_programs(original string, candidate string, cases []TestCase) !VerifyR
 	if candidate_build.exit_code != 0 {
 		return error('the candidate does not compile:\n${candidate_build.output}')
 	}
+	contracts := if options.contracts {
+		verify_contracts(candidate)
+	} else {
+		ContractOutcome{}
+	}
 	mut report := VerifyReport{
 		original:  original
 		candidate: candidate
 		checked:   true
+		contracts: contracts
 	}
 	for tc in cases {
 		original_run := run_program(original_exe, tc.args, tc.stdin)
@@ -317,6 +357,7 @@ fn cmd_verify(args []string) {
 	fuzz := fp.int('fuzz', 0, 0, 'append this many deterministic random cases')
 	seed := fp.int('seed', 0, 0, 'seed for --fuzz')
 	do_mutate := fp.bool('mutate', 0, false, 'append mutated versions of every seed case')
+	do_contracts := fp.bool('contracts', 0, false, 'also run v verify on the candidate')
 	json_output := fp.bool('json', 0, false, 'print the full report as JSON')
 	fp.limit_free_args_to_at_least(0) or {}
 	if original == '' || candidate == '' {
@@ -343,7 +384,9 @@ fn cmd_verify(args []string) {
 		seeds := cases.clone()
 		cases << mutate_cases(seeds)
 	}
-	report := verify_programs(original, candidate, cases) or {
+	report := verify_programs_with_options(original, candidate, cases, VerifyOptions{
+		contracts: do_contracts
+	}) or {
 		eprintln('verify: ${err.msg()}')
 		exit(1)
 	}
@@ -351,6 +394,16 @@ fn cmd_verify(args []string) {
 		println(json2.encode(report, prettify: true, escape_unicode: true))
 	} else {
 		println('verify: ${report.passed} passed, ${report.failed} failed')
+		if report.contracts.requested {
+			println('verify: contracts ${if report.contracts.ok {
+				'proved'
+			} else {
+				'not proved (exit ${report.contracts.exit_code})'
+			}}')
+			if !report.contracts.ok && report.contracts.output.trim_space() != '' {
+				println(report.contracts.output.trim_space())
+			}
+		}
 		for outcome in report.cases {
 			if outcome.ok {
 				continue

@@ -15,7 +15,7 @@ mut:
 	process    os.Process
 	buffer     string
 	next_id    int = 1
-	timeout_ms int = 20000
+	timeout_ms int = 120000
 }
 
 // McpTool is one tool advertised by the server.
