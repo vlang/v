@@ -1,3 +1,4 @@
+import arrays.parallel
 import json2
 import os
 import v.cmdexec
@@ -82,11 +83,33 @@ fn check_ownership_string_view_rejections(root string, declarations string, case
 	}
 }
 
+fn compile_string_views(root string, serial_code string, parallel_code string, run_fixture bool) ![]os.Result {
+	// The fallback check belongs to a different compiler mode in each test.
+	mut commands := [][]string{}
+	for mode in storage_modes {
+		output := storage_executable(root, mode)
+		source := output + '.v'
+		os.write_file(source, if mode == '' { parallel_code } else { serial_code })!
+		mut args := [...ownership_string_view_args, '-cc', 'clang']
+		if mode != '' {
+			args << mode
+		}
+		args << ['-o', output]
+		if run_fixture {
+			args << 'run'
+		}
+		args << source
+		commands << args
+	}
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 2)
+}
+
 fn test_ownership_string_views_and_returned_fallbacks_preserve_storage() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_string_views_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	views := 'import os
 import encoding.utf8
 
@@ -184,14 +207,13 @@ fn main() {
 	CHECK_FALLBACK
 }
 '
-	for mode in [['-no-parallel'], []string{}] {
-		// The default-mode fixtures exercise their original string cleanup separately.
-		serial := mode.len > 0
-		check := if serial { '\tcheck_cloned_returned_fallback()\n' } else { '' }
-		extra := if serial { ownership_string_returned_fallback_check } else { '' }
-		os.write_file(source, views.replace('\tCHECK_FALLBACK\n', check) + extra)!
-		out := os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-cc', 'clang', ...mode,
-			'run', source])
+	serial_views := views.replace('\tCHECK_FALLBACK\n', '\tcheck_cloned_returned_fallback()\n') +
+		ownership_string_returned_fallback_check
+	parallel_views := views.replace('\tCHECK_FALLBACK\n', '')
+	results := compile_string_views(root, serial_views, parallel_views, true)!
+	for i, out in results {
+		mode := storage_modes[i]
+		serial := mode != ''
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		expected := if serial { ['ok', 'fallback'] } else { ['ok'] }
 		assert out.output.trim_space().split_into_lines() == expected, out.output
@@ -244,7 +266,6 @@ fn test_ownership_string_call_boundaries_and_fallback_preserve_storage() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_string_view_mixed_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	declarations := 'fn identity(value string) string { return value }
 fn read(value string) (int, voidptr) {
 	return value.len, unsafe { voidptr(value.str) }
@@ -329,23 +350,17 @@ fn main() {
 	check_owned_last()
 }
 '
-	for mode in [['-no-parallel'], []string{}] {
-		serial := mode.len > 0
-		code := if serial {
-			fixture
-		} else {
-			fixture.replace_once('fn main() {\n', 'fn main() {
+	parallel_fixture := fixture.replace_once('fn main() {\n', 'fn main() {
 	if arguments().len > 1 {
 		check_cloned_returned_fallback()
 		return
 	}
 ') + ownership_string_returned_fallback_check
-		}
-		os.write_file(source, code)!
-		name := if serial { 'program_serial' } else { 'program_parallel' }
-		executable := os.join_path(root, name + $if windows { '.exe' } $else { '' })
-		build := os.exec([...ownership_string_view_args, '-cc', 'clang', ...mode, '-o', executable,
-			source])
+	builds := compile_string_views(root, fixture, parallel_fixture, false)!
+	for i, build in builds {
+		mode := storage_modes[i]
+		serial := mode != ''
+		executable := storage_executable(root, mode)
 		assert build.exit_code == 0, '${mode}: ${build.output}'
 		out := os.exec([executable])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
@@ -520,6 +535,13 @@ fn main() {
 }
 '
 
+const storage_modes = ['-no-parallel', '']
+
+fn storage_executable(root string, mode string) string {
+	name := if mode == '' { 'program_parallel' } else { 'program_serial' }
+	return os.join_path(root, name + $if windows { '.exe' } $else { '' })
+}
+
 fn test_uncloneable_borrowed_projection_copies_are_rejected() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	v_src := os.join_path(os.dir(@FILE), '../v.v')
@@ -542,12 +564,16 @@ fn test_uncloneable_borrowed_projection_copies_are_rejected() {
 		'\tif copied := holder.value {': 'cannot copy borrowed `?Resource` value'
 	}
 	reason := ': `Resource` requires ownership destruction but has no compatible `clone()` method; implement `IClone` or use a pointer'
-	for mode in ['-no-parallel', ''] {
-		out := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-ownership', '-d', 'ownership',
-			'-nocolor', ...(os.split_args(mode) or { panic(err) }), 'run', source], '', {
+	results := parallel.amap(storage_modes, fn [root, source, compiler] (mode string) os.Result {
+		output := storage_executable(root, mode)
+		return cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-ownership', '-d', 'ownership',
+			'-nocolor', ...(os.split_args(mode) or { panic(err) }), '-o', output, 'run', source], '', {
 			'VFLAGS':               ''
 			'VTOOLS_CACHE_VERBOSE': ''
 		})
+	}, workers: 2)
+	for i, out in results {
+		mode := storage_modes[i]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		diagnostics := out.output.split_into_lines()
 		for statement, message in expected {
@@ -615,10 +641,13 @@ fn main() {
 	}
 }
 ")!
-	for mode in ['-no-parallel', ''] {
-		name := if mode == '' { 'program_parallel' } else { 'program_serial' }
-		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
-		compile := compile_borrowed_projection_fixture(compiler, mode, root, output)
+	results := parallel.amap(storage_modes, fn [root, compiler] (mode string) os.Result {
+		output := storage_executable(root, mode)
+		return compile_borrowed_projection_fixture(compiler, mode, root, output)
+	}, workers: 2)
+	for i, compile in results {
+		mode := storage_modes[i]
+		output := storage_executable(root, mode)
 		assert compile.exit_code == 0, '${mode}: ${compile.output}'
 		contexts := os.exec([output, 'contexts'])
 		assert contexts.exit_code == 0, '${mode}: ${contexts.output}'
@@ -721,8 +750,14 @@ fn main() {
 	assert owner == "abcdef"
 }
 ')!
-	for mode in ['-no-parallel', ''] {
-		out := os.execute('${os.quoted_path(@VEXE)} -no-retry-compilation -no-memory-limit -nocache -ownership -gc none -cc clang -d trace_free ${mode} run ${os.quoted_path(source)}')
+	results := parallel.amap(storage_modes, fn [root, source] (mode string) os.Result {
+		output := storage_executable(root, mode)
+		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-ownership',
+			'-gc', 'none', '-cc', 'clang', '-d', 'trace_free',
+			...(os.split_args(mode) or { panic(err) }), '-o', output, 'run', source])
+	}, workers: 2)
+	for i, out in results {
+		mode := storage_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'loops':        3
@@ -764,6 +799,16 @@ fn string_range_move_fixture(name string, creation string) string {
 '
 }
 
+fn check_string_range_modes(source string) []os.Result {
+	return parallel.amap(storage_modes, fn [source] (mode string) os.Result {
+		mut args := string_range_move_args.clone()
+		if mode != '' {
+			args << mode
+		}
+		return os.exec([...args, '-check', source])
+	}, workers: 2)
+}
+
 fn test_ownership_allocating_string_ranges_transfer_ownership() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_string_range_moves_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -778,8 +823,8 @@ fn test_ownership_allocating_string_ranges_transfer_ownership() {
 	for creation in creations {
 		os.write_file(source, string_range_move_declarations +
 			string_range_move_fixture('main', creation))!
-		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([...string_range_move_args, ...mode, '-check', source])
+		for i, out in check_string_range_modes(source) {
+			mode := storage_modes[i]
 			assert out.exit_code != 0, '${creation} ${mode}: ${out.output}'
 			assert out.output.contains(string_range_move_error), '${creation} ${mode}: ${out.output}'
 		}
@@ -796,14 +841,20 @@ fn check_string_range_moves_batched(root string, creations []string) ! {
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n' +
 		string_range_move_declarations + 'fn main() {\n${calls.join('\n')}\n}\n')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([...string_range_move_args, ...mode, '-check', root])
+	for mode_index, out in check_string_range_modes(root) {
+		mode := storage_modes[mode_index]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		diagnostics := out.output.split_into_lines().filter(it.contains('error: ${string_range_move_error}'))
 		for i, creation in creations {
 			assert diagnostics.any(it.contains('range_case_${i}.v:')), '${creation} ${mode}: ${out.output}'
 		}
 	}
+}
+
+fn check_string_storage_modes(source string, flags ...string) []os.Result {
+	return parallel.amap(storage_modes, fn [source, flags] (mode string) os.Result {
+		return run_owned_string_storage(source, mode, '-check', ...flags)
+	}, workers: 2)
 }
 
 fn test_ownership_stack_string_receiver_views_keep_local_storage_diagnostics() {
@@ -836,8 +887,7 @@ fn escaped_holder() Holder {
 		source := os.join_path(root, 'main.v')
 		for _, fixture in fixtures {
 			os.write_file(source, fixture + 'fn main() {}\n')!
-			for mode in ['-no-parallel', ''] {
-				result := run_owned_string_storage(source, mode, '-check')
+			for result in check_string_storage_modes(source) {
 				assert result.exit_code != 0, result.output
 				assert result.output.contains(expected), result.output
 			}
@@ -848,8 +898,7 @@ fn escaped_holder() Holder {
 	for file, fixture in fixtures {
 		os.write_file(os.join_path(root, file), fixture)!
 	}
-	for mode in ['-no-parallel', ''] {
-		result := run_owned_string_storage(root, mode, '-check', '-nocolor')
+	for result in check_string_storage_modes(root, '-nocolor') {
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines()
 		for file, _ in fixtures {
@@ -891,8 +940,12 @@ fn main() {
  println('ok')
 }
 ")!
-	for mode in ['-no-parallel', ''] {
-		result := run_owned_string_storage(source, mode, 'run')
+	results := parallel.amap(storage_modes, fn [root, source] (mode string) os.Result {
+		output := storage_executable(root, mode)
+		return run_owned_string_storage(source, mode, 'run', '-o', output)
+	}, workers: 2)
+	for i, result in results {
+		mode := storage_modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		assert result.output.trim_space() == 'ok', result.output
 	}

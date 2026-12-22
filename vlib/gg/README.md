@@ -17,6 +17,10 @@ Text drawing temporarily selects the font shader and restores the previously sel
 pipeline afterward, including for translucent text. On Android, resizing or rotating the window
 recomputes `Context.scale` to fit the configured design dimensions to the new framebuffer.
 
+Use `ft.add_font_file(path)` to load a font before drawing text with `TextCfg.family` set to
+that path. It returns the font ID or `none` if loading fails. Reusing the same path keeps the
+same ID and any fallback fonts added to `ft.font_sets[id]` for the lifetime of that `gg.FT`.
+
 Drawing coordinates use logical pixels. Configured line lengths, thicknesses, dash spacing,
 and ellipse radii scale with `Context.scale`, including rotated ellipses. A configured line
 starts at its first endpoint and clips its final dash at the second endpoint. On macOS,

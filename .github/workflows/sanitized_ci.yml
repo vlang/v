@@ -472,6 +472,8 @@ jobs:
         id: msan_library_tests
         shell: bash
         env:
+          # Instrumented RSA key generation can exceed five minutes.
+          VTEST_TIMEOUT: '600'
           V3CACHE: ${{ runner.temp }}/msan-test-cache
           NATIVE_OBJECT_CACHE_MATCHED_KEY: ${{ steps.msan_native_objects.outputs.cache-matched-key }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" bash .github/workflows/run_with_native_object_cache.sh ./v -cflags -fsanitize=memory -ldflags -fuse-ld=lld-18 -silent test-self -msan-compiler vlib
