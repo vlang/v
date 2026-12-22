@@ -13750,12 +13750,6 @@ pub fn run(args []string) {
 			exit(1)
 		}
 	}
-	if checked_unsafe && is_native_ssa_backend(backend) {
-		// The `checked_unsafe` define selects builtin's checked allocator, which
-		// calls C lock helpers that the native backends do not link. They keep
-		// only the SSA index bounds checks (`prefs.checked_unsafe`).
-		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
-	}
 	if compiler_errors.json_output() {
 		// The details of a diagnostic are text, whatever `-color` asked for.
 		ansi.set_colors_enabled(false)
@@ -14671,12 +14665,6 @@ pub fn run(args []string) {
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.checked_unsafe = checked_unsafe
-	if checked_unsafe && backend in ['amd64', 'arm64'] {
-		// The native backends currently implement the bounds-check half of the
-		// mode. Say so instead of letting a hardening build believe that the
-		// allocator and pointer checks are active.
-		eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only; manual memory and pointer checks are not enforced yet')
-	}
 	prefs.enable_globals = enable_globals_compat
 	// Older bootstrap compilers still require the stdlib's compatibility headers.
 	if backend != 'fastc' {
@@ -14697,6 +14685,23 @@ pub fn run(args []string) {
 		}
 		// Keep the signal-context ABI out of portable compiler snapshots.
 		record_user_define(mut user_defines, mut compile_values, 'no_segfault_handler')
+	}
+	if checked_unsafe && is_native_ssa_backend(backend)
+		&& user_defines.any(it in ['gcboehm', 'vgc', 'prealloc', 'freestanding']) {
+		// The `checked_unsafe` define selects builtin's checked allocator, which
+		// replaces libc's heap only: like the C backend, builds with a collector,
+		// an arena or a freestanding runtime keep their own allocator. The SSA
+		// index bounds checks (`prefs.checked_unsafe`) stay active.
+		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
+	}
+	if checked_unsafe && is_native_ssa_backend(backend) {
+		// Say which half of the mode is missing instead of letting a hardening
+		// build believe that all checks are active.
+		if 'checked_unsafe' in user_defines {
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds and manual memory checks; pointer access checks are not enforced yet')
+		} else {
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory and pointer checks are not enforced')
+		}
 	}
 	prefs.user_defines = user_defines
 	prefs.compile_values = compile_values.clone()
