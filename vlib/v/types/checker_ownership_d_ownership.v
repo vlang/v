@@ -19646,8 +19646,12 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 // prescan has no types yet, so it takes the declared return type.
 fn (tc &TypeChecker) ownership_fresh_string_branch_call(id flat.NodeId, typ Type) bool {
 	if typ !is Unknown && !tc.ownership_type_is_string(typ) { return false }
-	name := tc.ownership_call_name(id)
+	mut name := tc.ownership_call_name(id)
 	if name == '' { return false }
+	// The prescan can give the name without its module, such as `object_id` in a module.
+	if local_name := tc.local_bare_fn_key(name) {
+		name = local_name
+	}
 	return_type := tc.fn_ret_types[name] or { return false }
 	if unalias_type(return_type) !is String { return false }
 	return tc.ownership_fn_returns_fresh_string(name)
