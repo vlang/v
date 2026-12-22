@@ -2026,3 +2026,42 @@ fn test_slice_loop_bounds_that_write_are_rejected() ! {
 	program := generate_partial('slice_bound.v', slice_bound_effect_source, 64)!
 	assert program.skipped.any(it.function_name == 'check')
 }
+
+const embedded_field_source = 'struct Options {
+	pretty bool
+	depth  int
+}
+struct Enc {
+	Options
+	out []u8
+}
+fn C.get_enc() &Enc
+fn depth_of() int {
+	e := C.get_enc()
+	if e.pretty {
+		return e.depth
+	}
+	return 0
+}
+fn whole() bool {
+	e := C.get_enc()
+	o := e.Options
+	_ = o
+	return e.pretty
+}
+fn check() {
+	e := C.get_enc()
+	assert e.depth == 0
+}
+'
+
+// Fields of an embedded struct are promoted, as in V, and the embedded value
+// itself is read by its type name; both are unknown.
+fn test_fields_of_embedded_structs_of_unmodeled_values() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('embedded.c.v', embedded_field_source, 64)!
+	for name in ['depth_of', 'whole', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
