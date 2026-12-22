@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 import v.cmdexec
 import v.gen.c.naming
@@ -39,17 +40,21 @@ fn test_ordinary_v_v_file_has_the_same_checker_errors_as_app_v() {
 	os.write_file(app_file, source)!
 	os.write_file(v_file, source)!
 	args := building_v_diagnostic_args()
-	for mode in ['-check', '-o ${os.quoted_path(os.join_path(dir, 'invalid'))}'] {
-		app := os.exec([@VEXE, ...args, ...(os.split_args(mode) or { panic(err) }), app_file])
-		v := os.exec([@VEXE, ...args, ...(os.split_args(mode) or { panic(err) }), v_file])
+	for check_only in [true, false] {
+		mode := fn [dir, check_only] (name string) []string {
+			return if check_only { ['-check'] } else { ['-o', os.join_path(dir, name)] }
+		}
+		app_job := spawn os.exec([@VEXE, ...args, ...mode('invalid_app'), app_file])
+		v_job := spawn os.exec([@VEXE, ...args, ...mode('invalid_v'), v_file])
+		forced := os.exec([@VEXE, ...args, '-building-v', ...mode('invalid_forced'), v_file])
+		app := app_job.wait()
+		v := v_job.wait()
 		assert app.exit_code != 0, app.output
 		assert v.exit_code != 0, v.output
 		assert app.output.contains('field `name` of struct `Foo` is immutable'), app.output
 		assert app.output.contains('`f` is immutable'), app.output
 		assert diagnostics_without_input_path(app.output, app_file) == diagnostics_without_input_path(v.output,
 			v_file), v.output
-		forced := os.exec([@VEXE, ...args, '-building-v', ...(os.split_args(mode) or { panic(err) }),
-			v_file])
 		assert forced.exit_code != 0, forced.output
 		assert forced.output.contains('field `name` of struct `Foo` is immutable'), forced.output
 		assert forced.output.contains('`f` is immutable'), forced.output
@@ -152,6 +157,8 @@ fn test_test_files_without_active_functions_report_located_errors() {
 		},
 		MissingTestFunctionInput{ name: 'helper', source: 'module main\n\nfn helper() {}\n', line: 3 },
 	]
+	mut commands := [][]string{}
+	mut locations := []string{}
 	// Alternate the parser mode for the unconditional inputs. The excluded
 	// function exercises compile-time selection in both modes.
 	for index, input in inputs {
@@ -164,14 +171,16 @@ fn test_test_files_without_active_functions_report_located_errors() {
 				flags << '-no-parallel'
 			}
 			output := os.join_path(root, '${input.name}_${serial}')
-			result := os.exec([@VEXE, ...build_flags, ...flags, '-o', output, path])
-			assert result.exit_code == 1, result.output
+			commands << [@VEXE, ...build_flags, ...flags, '-o', output, path]
 			// Diagnostics show the real path with the host's path separator.
-			location := '${os.real_path(path)}:${input.line}:1: error: '
-			assert result.output.contains(location + missing_test_function_message), result.output
-			assert result.output.count(missing_test_function_message) == 1, result.output
-			assert !result.output.contains('V panic:'), result.output
+			locations << '${os.real_path(path)}:${input.line}:1: error: '
 		}
+	}
+	for i, result in parallel.amap(commands, os.exec, workers: 4) {
+		assert result.exit_code == 1, result.output
+		assert result.output.contains(locations[i] + missing_test_function_message), result.output
+		assert result.output.count(missing_test_function_message) == 1, result.output
+		assert !result.output.contains('V panic:'), result.output
 	}
 }
 
@@ -208,26 +217,31 @@ fn test_result() ! {
 	}
 }
 ')!
+	invalid_parameters := os.join_path(root, 'invalid_parameters_test.v')
+	invalid_return := os.join_path(root, 'invalid_return_test.v')
+	os.write_file(invalid_parameters, 'module main\n\nfn test_bad_parameters(value int) {}\n')!
+	os.write_file(invalid_return, 'module main\n\nfn test_bad_return() int { return 1 }\n')!
+	mut builds := []thread os.Result{}
+	mut outputs := []string{}
 	for serial in [false, true] {
 		mut flags := []string{}
 		if serial {
 			flags << '-no-parallel'
 		}
 		output := os.join_path(root, 'active_${serial}')
-		build := os.exec([@VEXE, ...build_flags, ...flags, '-d', 'missing_test_function_enabled',
+		outputs << output
+		builds << spawn os.exec([@VEXE, ...build_flags, ...flags, '-d', 'missing_test_function_enabled',
 			'-o', output, active, filtered])
+	}
+	result := os.exec([@VEXE, ...build_flags, '-check', invalid_parameters, invalid_return])
+	for i, build in builds.wait() {
 		assert build.exit_code == 0, build.output
-		run := os.exec([output])
+		run := os.exec([outputs[i]])
 		assert run.exit_code == 0, run.output
 		for marker in ['plain executed', 'option executed', 'result executed', 'enabled executed'] {
 			assert run.output.contains(marker), run.output
 		}
 	}
-	invalid_parameters := os.join_path(root, 'invalid_parameters_test.v')
-	invalid_return := os.join_path(root, 'invalid_return_test.v')
-	os.write_file(invalid_parameters, 'module main\n\nfn test_bad_parameters(value int) {}\n')!
-	os.write_file(invalid_return, 'module main\n\nfn test_bad_return() int { return 1 }\n')!
-	result := os.exec([@VEXE, ...build_flags, '-check', invalid_parameters, invalid_return])
 	assert result.exit_code == 1, result.output
 	for path, diagnostic in {
 		invalid_parameters: 'test functions should take 0 parameters'
