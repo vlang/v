@@ -7608,14 +7608,37 @@ fn (mut tc TypeChecker) ownership_prescan_owned_local_string_field(id flat.NodeI
 			return false
 		}
 	}
+	if tc.ownership_return_moves_other_field(base.value, base_type.source_type_id(), ret) {
+		return false
+	}
 	field_type := tc.struct_field_type(base_type.source_type_id(), node.value) or { return false }
 	return unalias_type(field_type) is String
 }
 
-// ownership_return_has_unreturned_fields reports whether the struct local of the returned
+// ownership_return_moves_other_field reports whether the return `ret` gives a field of the
+// struct local `base_name` that needs freeing but is not a string, such as `mix.items` in
+// `return mix.items, mix.name`. That moves the whole local, so its strings are not copied, and
+// marking only their slots as owned would keep the caller from freeing the array.
+fn (mut tc TypeChecker) ownership_return_moves_other_field(base_name string, type_id u32, ret flat.Node) bool {
+	prefix := base_name + '.'
+	for i in 0 .. ret.children_count {
+		slot_name := tc.ownership_expr_ident_name(tc.a.child(&ret, i))
+		if !slot_name.starts_with(prefix) { continue }
+		field_type := tc.struct_field_type(type_id, slot_name[prefix.len..]) or { continue }
+		if unalias_type(field_type) !is String
+			&& tc.ownership_type_requires_destruction(field_type) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_return_copies_local_fields reports whether the struct local of the returned
 // field `expr_id` has a field to free that the return `return_id` does not give, such as
-// `name.catalog` for `return name.schema, name.entity`.
-fn (mut tc TypeChecker) ownership_return_has_unreturned_fields(base_name string, expr_id flat.NodeId, return_id flat.NodeId) bool {
+// `name.catalog` for `return name.schema, name.entity`, or gives more than once, such as
+// `return name.schema, name.schema`. One move of the local cannot give two slots their own
+// strings, so each slot is a copy then.
+fn (mut tc TypeChecker) ownership_return_copies_local_fields(base_name string, expr_id flat.NodeId, return_id flat.NodeId) bool {
 	field_id := tc.ownership_unwrap_expr(expr_id)
 	if !tc.valid_node_id(field_id) || !tc.valid_node_id(return_id) {
 		return false
@@ -7633,11 +7656,13 @@ fn (mut tc TypeChecker) ownership_return_has_unreturned_fields(base_name string,
 	for i in 0 .. ret.children_count {
 		returned << tc.ownership_expr_ident_name(tc.a.child(ret, i))
 	}
-	if base_name in returned {
+	if base_name in returned
+		|| tc.ownership_return_moves_other_field(base_name, base_type.source_type_id(), *ret) {
 		return false
 	}
 	for field in tc.struct_fields_for_type(base_type.source_type_id()) {
-		if '${base_name}.${field.name}' !in returned
+		field_name := '${base_name}.${field.name}'
+		if returned.count(it == field_name) != 1
 			&& tc.ownership_type_requires_destruction(field.typ) {
 			return true
 		}
@@ -17800,10 +17825,11 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 				for slot_idx in tc.ownership_return_slot_indices(expr_id, i, '') {
 					tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
 				}
-				// When the local has other fields to free that the return does not give,
-				// a returned string field is a copy and the function frees the local.
+				// When the local has other fields to free that the return does not give, or
+				// the return gives a field twice, a returned string field is a copy and the
+				// function frees the local.
 				if unalias_type(tc.resolve_type(expr_id)) is String
-					&& tc.ownership_return_has_unreturned_fields(base_name, expr_id, id) {
+					&& tc.ownership_return_copies_local_fields(base_name, expr_id, id) {
 					st.borrowed_projection_actions[int(expr_id)] = .clone_value
 					st.borrowed_projection_actions[int(tc.ownership_unwrap_expr(expr_id))] = .clone_value
 					continue
