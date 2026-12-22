@@ -174,8 +174,15 @@ fn test_windows_c_compiler_target_inference_and_explicit_overrides() {
 			source := os.join_path(root, '${tc.name}.v')
 			output := os.join_path(root, '${tc.name}.c')
 			os.write_file(source, windows_c_target_source(tc.arch))!
-			workers << spawn cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-cc', compiler,
-				'-gc', 'none', ...tc.args, '-o', output, source], '', {
+			// Only the i686 implementation and portable output cases need C generation.
+			mut args := ['-os', 'windows', '-cc', compiler, '-gc', 'none', ...tc.args]
+			if tc.name in ['i686', 'portable'] {
+				args << ['-o', output]
+			} else {
+				args << '-check'
+			}
+			args << source
+			workers << spawn cmdexec.run_in_merged_with_env(@VEXE, args, '', {
 				'VFLAGS':  ''
 				'CFLAGS':  tc.cflags
 				'LDFLAGS': ''

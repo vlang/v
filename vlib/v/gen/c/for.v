@@ -493,7 +493,7 @@ fn (mut g FlatGen) gen_for_in(node flat.Node) {
 				g.indent++
 				// The loop condition proves the index is in bounds. Reread data on each
 				// iteration because the body can grow or replace the array.
-				if g.force_bounds_checking {
+				if g.force_bounds_checking || g.checked_unsafe {
 					if node.op == .amp {
 						g.writeln('${c_elem}* ${elem_var} = (${c_elem}*)array_get(${container_str}, ${idx_var});')
 					} else {

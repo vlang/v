@@ -563,7 +563,7 @@ fn main() {
 		}
 	assert define_index < stack_size_index
 
-	x86_c := pr_27962_generate_c(root, 'runtime_x86_stack', 'fn main() {}\n', '-arch i386')
+	x86_c := pr_27962_generate_c(root, 'runtime_x86_stack', 'fn main() { println(42) }\n', '-arch i386')
 	assert x86_c.contains('#define V_THREAD_STACK_SIZE 2097152'), x86_c
 
 	windows_c := pr_27962_generate_c(root, 'runtime_windows', runtime_source,

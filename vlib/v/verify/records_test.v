@@ -103,10 +103,10 @@ fn computed() int {
 }
 ', 64)!
 	// Reading a declared scalar field of an unmodeled struct gives a fresh
-	// value, but union fields and promoted fields stay rejected.
-	for name in ['bits', 'embedded'] {
-		assert program.skipped.any(it.function_name == name), name
-	}
+	// value, also a field promoted from an embedded struct; union fields stay
+	// rejected.
+	assert program.skipped.any(it.function_name == 'bits')
+	assert program.skipped.all(it.function_name != 'embedded')
 	// A literal with a computed default runs it as unseen code; the field it
 	// computes is not assumed to keep its zero value.
 	assert program.skipped.all(it.function_name != 'computed'), program.skipped.str()

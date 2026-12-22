@@ -241,7 +241,7 @@ mut:
 
 struct Pattern {
 	pattern []u8
-	handler fn (mut m Vm)
+	handler fn (mut m Vm) @[required]
 }
 
 fn new_pattern(pattern string, handler fn (mut m Vm)) Pattern {

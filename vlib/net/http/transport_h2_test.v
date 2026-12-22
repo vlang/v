@@ -1504,3 +1504,12 @@ fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 	th.wait()
 	assert !returned_early, 'write() returned within ${stall_window} while the peer was still connected'
 }
+
+// The H2 pooled reader treats read timeouts as benign poll wake-ups. It must
+// recognize them by the net timeout code, whatever the transport's wording.
+fn test_is_transport_timeout_error_accepts_net_timeout_code() {
+	assert is_transport_timeout_error(error_with_code('read deadline exceeded',
+		net.err_timed_out_code))
+	assert is_transport_timeout_error(error('net: read timed out'))
+	assert !is_transport_timeout_error(error_with_code('connection reset', 104))
+}

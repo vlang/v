@@ -160,9 +160,14 @@ fn (mut g Generator) loop_jump(node &flat.Node, mut state State) ! {
 		|| g.in_value_branch {
 		return g.failure(node, 'loop jumps are supported only in expanded loops')
 	}
-	jumped := State{
+	mut jumped := State{
 		bindings: state.bindings.clone()
 		path:     state.path
+	}
+	for i := g.err_scopes.len - 1; i >= 0; i-- {
+		scope := g.err_scopes[i]
+		if scope.loops < g.loop_frames.len { break }
+		restore_err(mut jumped, scope.had, scope.outer)
 	}
 	index := g.loop_frames.len - 1
 	if node.kind == .break_stmt {

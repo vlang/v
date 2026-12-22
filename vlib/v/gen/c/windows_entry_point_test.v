@@ -288,7 +288,7 @@ fn test_windows_msvc_builds_a_program_without_its_own_headers() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'bare.v')
-	os.write_file(source, 'fn main() {}\n')!
+	os.write_file(source, 'fn main() { println(42) }\n')!
 	// Build first: an installed but unusable Visual Studio is reported by the
 	// driver before any C is compiled, and is a reason to skip, not to fail.
 	exe := os.join_path(root, 'bare.exe')
@@ -830,14 +830,22 @@ fn test_headerless_coverage_and_profile_write_reports_without_imports() ! {
 	source := os.join_path(root, 'program.v')
 	os.write_file(source, 'fn answer() int { return 6 * 7 }\nfn main() { assert answer() == 42 }\n')!
 	compiler := coverage_runtime_args(cc)
-	for keep_unused in [false, true] {
+	variants := [false, true]
+	mut runs := []thread os.Result{}
+	for keep_unused in variants {
 		coverage := os.join_path(root, 'coverage_${keep_unused}')
 		mut args := [...compiler, '-coverage', coverage]
 		if keep_unused {
 			args << '-no-skip-unused'
 		}
-		args << ['run', source]
-		ran := os.exec(args)
+		args << ['-o', os.join_path(root, 'program_${keep_unused}'), 'run', source]
+		runs << spawn os.exec(args)
+	}
+	profile := os.join_path(root, 'profile.txt')
+	profile_run := os.exec([...compiler, '-profile', profile, '-o', os.join_path(root, 'profiled'),
+		'run', source])
+	for i, ran in runs.wait() {
+		coverage := os.join_path(root, 'coverage_${variants[i]}')
 		assert ran.exit_code == 0, ran.output
 		counters := os.ls(coverage)!.filter(it.ends_with('.csv'))
 		assert counters.len == 1, counters.str()
@@ -845,9 +853,7 @@ fn test_headerless_coverage_and_profile_write_reports_without_imports() ! {
 		assert contents.contains('meta,point,hits\n'), contents
 		assert contents.split_into_lines().filter(!it.starts_with('#')).len > 1, contents
 	}
-	profile := os.join_path(root, 'profile.txt')
-	ran := os.exec([...compiler, '-profile', profile, 'run', source])
-	assert ran.exit_code == 0, ran.output
+	assert profile_run.exit_code == 0, profile_run.output
 	report := os.read_file(profile)!
 	assert report.contains('main__answer'), report
 }
@@ -877,15 +883,26 @@ fn test_no_profile_attribute_omits_only_annotated_functions() ! {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.cp(os.join_path(@VEXEROOT, 'vlib/v/gen/c/testdata/no_profile.vv'), source)!
-	for selected in ['', 'main__ignored', 'main__main'] {
-		report := os.join_path(root, 'profile.txt')
+	selections := ['', 'main__ignored', 'main__main']
+	mut runs := []thread os.Result{}
+	for i, selected in selections {
+		report := os.join_path(root, 'profile_${i}.txt')
 		mut args := [@VEXE, '-cc', cc, '-gc', 'none', '-nocache', '-no-retry-compilation', '-profile',
 			report]
 		if selected != '' {
 			args << ['-profile-fns', selected]
 		}
-		args << ['run', source]
-		ran := os.exec(args)
+		args << ['-o', os.join_path(root, 'program_${i}'), 'run', source]
+		runs << spawn os.exec(args)
+	}
+	// Explicit returns in excluded functions must not use a preceding function's
+	// profiling locals; inspect the actual attribute-to-body codegen path too.
+	generated_path := os.join_path(root, 'profile.c')
+	generated := os.exec([@VEXE, '-gc', 'none', '-no-retry-compilation', '-profile', '-', '-o',
+		generated_path, source])
+	for i, ran in runs.wait() {
+		selected := selections[i]
+		report := os.join_path(root, 'profile_${i}.txt')
 		assert ran.exit_code == 0, ran.output
 		contents := os.read_file(report)!
 		assert !contents.contains('main__ignored'), contents
@@ -902,11 +919,6 @@ fn test_no_profile_attribute_omits_only_annotated_functions() ! {
 			assert !contents.contains('main__observed_after'), contents
 		}
 	}
-	// Explicit returns in excluded functions must not use a preceding function's
-	// profiling locals; inspect the actual attribute-to-body codegen path too.
-	generated_path := os.join_path(root, 'profile.c')
-	generated := os.exec([@VEXE, '-gc', 'none', '-no-retry-compilation', '-profile', '-', '-o',
-		generated_path, source])
 	assert generated.exit_code == 0, generated.output
 	code := os.read_file(generated_path)!
 	for symbol in ['ignored(', 'Worker__ignored_method(', 'ignored_generic_T_v_int('] {
