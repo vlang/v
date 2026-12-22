@@ -99,15 +99,19 @@ fn v_gc_is_disabled(building_v bool, cross_output bool, target_os string, target
 }
 
 // v_gc_is_disabled_for_output is v_gc_is_disabled for a build whose output is
-// `c_source_output` C source (`-o out.c`, `-cross` or `-os cross`) rather than an
+// `c_source_output` C source (`-o out.c`, `-o -`, `-cross` or `-os cross`) rather than an
 // executable. That C is compiled later, by the user, on the target, so the reason
 // to leave out a host collector does not apply: an explicit Boehm `-gc` mode is
 // kept, and the C compiler on the target supplies the collector. The compiler
 // itself is still built without one. The default mode still leaves the
-// collector out, so the C keeps compiling without libgc.
+// collector out of C for another target, so the C keeps compiling without libgc.
 fn v_gc_is_disabled_for_output(building_v bool, cross_output bool, c_source_output bool, target_os string, target_arch string, backend string, gc_mode string) bool {
 	if !building_v && c_source_output && backend == 'c' && gc_mode.starts_with('boehm') {
 		return false
+	}
+	if c_source_output && gc_mode == ''
+		&& v_gc_cross_builds_bundled_boehm(target_os, target_arch, backend, gc_mode) {
+		return true
 	}
 	return v_gc_is_disabled(building_v, cross_output, target_os, target_arch, backend,
 		gc_mode)
@@ -155,9 +159,9 @@ fn v_gc_cross_target_diagnostic(target_os string, target_arch string, gc_mode st
 	target := '${pref.normalized_os(target_os.trim_space().to_lower())}/${pref.normalized_arch(target_arch.trim_space().to_lower())}'
 	host_target := '${host.os}/${host.arch}'
 	if gc_mode != '' {
-		return 'error: `-gc ${gc_mode}` cannot keep the Boehm GC when cross-compiling ${target} on ${host_target}: V builds the bundled collector for the host target only, so the binary would run without a garbage collector. Build natively for the target, or pass `-gc none` to build without one.'
+		return 'error: `-gc ${gc_mode}` cannot keep the Boehm GC when cross-compiling ${target} on ${host_target}: V builds the collector for the host target only, except for linux/amd64 on macOS, so the binary would run without a garbage collector. Build natively for the target, or pass `-gc none` to build without one.'
 	}
-	return 'warning: cross-compiling ${target} on ${host_target} without a garbage collector: Boehm GC is built for the host target only. Build natively for the target to keep it, or pass `-gc none` to silence this warning.'
+	return 'warning: cross-compiling ${target} on ${host_target} without a garbage collector: Boehm GC is built for the host target only, except for linux/amd64 on macOS. Build natively for the target to keep it, or pass `-gc none` to silence this warning.'
 }
 
 fn apply_v_gc_mode(gc_mode string, disable_gc bool, mut user_defines []string, mut compile_values map[string]string) ! {

@@ -119,10 +119,10 @@ v -gc none -prod build.c.v  # no GC, for a static binary
 Portable C program output (`-cross`) omits Boehm by default. To keep Boehm in
 the generated source, add `-gc boehm` (see [the regression test](../../cross_gc_test.v)).
 
-A cross-compiled executable cannot keep Boehm: V builds the collector for the
-host target only. An explicit `-gc boehm` or other Boehm mode is rejected; the
-default prints a warning and runs without a collector. Build natively for the
-target to keep the GC.
+A cross-compiled executable cannot keep Boehm, except for Linux amd64 executables
+built on macOS, for which V compiles its bundled collector. For every other target,
+an explicit `-gc boehm` or other Boehm mode is rejected, and the default prints a
+warning and runs without a collector. Build natively for the target to keep the GC.
 
 `-gc none` removes the collector entirely, which means no cycles, no finalisers
 and no freeing of unreachable memory. It is a real constraint, not a switch to

@@ -12958,6 +12958,7 @@ pub fn run(args []string) {
 	mut target_libc_headers := false
 	mut force_bounds_checking := false
 	mut checked_unsafe := false
+	mut hide_warnings := false
 	mut print_v_files := false
 	mut print_watched_files := false
 	mut only_check_syntax := false
@@ -13617,11 +13618,13 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-W' {
 			warns_are_errors = true
+			hide_warnings = false
 			i++
 		} else if args[i] == '-w' {
 			// Per-test flags are appended after suite-wide flags, so `-w` must
 			// neutralize an earlier `-W` for tests with known warnings.
 			warns_are_errors = false
+			hide_warnings = true
 			i++
 		} else if args[i] == '-N' {
 			notes_are_errors = true
@@ -14045,20 +14048,18 @@ pub fn run(args []string) {
 		target_arch = v_windows_c_compiler_target_arch(c_compiler, target_arch,
 			environment_c_flags, user_c_flags)
 	}
+	// The collector depends on the target, so an implicit architecture, such as
+	// Linux amd64 on Apple Silicon, must be known before the collector is selected.
+	compatibility_host := pref.host_target()
+	target_arch = v_target_arch_for_request(compatibility_host, target_os, target_arch,
+		target_arch_explicit, c_compiler_explicit)
 	// Compiler bootstraps use the arena. A hosted C self-build can explicitly
 	// opt out of the arena and select Boehm for large imported graphs.
 	compiler_without_gc := building_v && !v_compiler_requests_boehm(backend, gc_mode, no_prealloc)
-	c_source_output := cross_output || output_file.ends_with('.c')
+	c_source_output := cross_output || output_file == '-' || output_file.ends_with('.c')
 		|| pref.normalized_os(target_os.trim_space().to_lower()) == 'cross'
 	disable_gc := v_configure_runtime_gc(compiler_without_gc, cross_output, c_source_output,
 		target_os, target_arch, backend, gc_mode, mut user_defines, mut compile_values)
-	if !building_v && !c_source_output && !check_only && !only_check_syntax
-		&& v_gc_cross_target_drops_boehm(target_os, target_arch, backend, gc_mode) {
-		eprintln(v_gc_cross_target_diagnostic(target_os, target_arch, gc_mode))
-		if gc_mode != '' {
-			exit(1)
-		}
-	}
 	if 'no_system_libc' in user_defines {
 		// Cached hosted artifacts may include system startup or collector objects.
 		no_cache = true
@@ -14132,9 +14133,6 @@ pub fn run(args []string) {
 		&& pref.normalized_os(target_os.trim_space().to_lower()) == 'wasm32_emscripten' {
 		target_arch = 'wasm32'
 	}
-	compatibility_host := pref.host_target()
-	target_arch = v_target_arch_for_request(compatibility_host, target_os, target_arch,
-		target_arch_explicit, c_compiler_explicit)
 	if backend == 'arm64' && !target_arch_explicit {
 		// The native arm64 backend emits only arm64 code, so an implicit
 		// architecture follows it: `$if arm64` and arm64 asm blocks must be
@@ -14175,6 +14173,19 @@ pub fn run(args []string) {
 	target := pref.target_from(target_os, target_arch) or {
 		eprintln(err.msg())
 		exit(1)
+	}
+	builds_executable := !c_source_output && !check_only && !only_check_syntax && !print_v_files
+		&& !print_watched_files
+	if !building_v && builds_executable
+		&& v_gc_cross_target_drops_boehm(target.os, target.arch, backend, gc_mode) {
+		if gc_mode != '' {
+			eprintln(v_gc_cross_target_diagnostic(target.os, target.arch, gc_mode))
+			exit(1)
+		}
+		// A freestanding build has no collector by default on its own target either.
+		if !hide_warnings && 'freestanding' !in user_defines {
+			eprintln(v_gc_cross_target_diagnostic(target.os, target.arch, gc_mode))
+		}
 	}
 	if 'is_coroutine' in user_defines
 		&& (backend != 'c' || target != compatibility_host || target.os !in ['macos', 'linux',

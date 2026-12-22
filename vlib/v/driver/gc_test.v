@@ -75,7 +75,8 @@ fn test_v_self_build_requires_explicit_boehm_and_no_prealloc() {
 
 fn test_v_gc_cross_target_drops_boehm() {
 	host := pref.host_target()
-	cross_os := if host.os == 'linux' { 'windows' } else { 'linux' }
+	// Linux is not used as the cross target: macOS keeps the collector for Linux amd64.
+	cross_os := if host.os == 'windows' { 'linux' } else { 'windows' }
 	cross_arch := if host.arch == 'amd64' { 'arm64' } else { 'amd64' }
 	assert !v_gc_cross_target_drops_boehm(host.os, host.arch, 'c', '')
 	assert !v_gc_cross_target_drops_boehm(host.os, host.arch, 'c', 'boehm')
@@ -109,7 +110,8 @@ fn test_v_gc_cross_target_diagnostic() {
 
 fn test_v_gc_is_disabled_for_cross_compilation() {
 	host := pref.host_target()
-	cross_os := if host.os == 'linux' { 'macos' } else { 'linux' }
+	// Linux is not used as the cross target: macOS keeps the collector for Linux amd64.
+	cross_os := if host.os == 'windows' { 'linux' } else { 'windows' }
 	cross_arch := if host.arch == 'amd64' { 'arm64' } else { 'amd64' }
 	for mode in ['', 'boehm', 'boehm_incr'] {
 		assert !v_gc_is_disabled(false, false, host.os, host.arch, 'c', mode)
@@ -142,6 +144,9 @@ fn test_v_gc_keeps_an_explicit_boehm_mode_for_c_source_output() {
 	for mode in ['', 'none'] {
 		assert v_gc_is_disabled_for_output(false, true, true, host.os, host.arch, 'c', mode)
 		assert v_gc_is_disabled_for_output(false, false, true, 'cross', host.arch, 'c', mode)
+	}
+	if host.os != 'linux' || host.arch != 'amd64' {
+		assert v_gc_is_disabled_for_output(false, false, true, 'linux', 'amd64', 'c', '')
 	}
 }
 

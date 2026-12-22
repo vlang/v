@@ -12492,9 +12492,10 @@ println(f()) // prints 45
 
 Cross compilation is supported for Windows, Linux and FreeBSD.
 
-Cross-compiled executables run without Boehm GC: V builds the collector for the
-host target only. An explicit Boehm `-gc` mode is rejected, and the default
-prints a warning. Build natively for the target to keep the collector.
+Cross-compiled executables run without Boehm GC, except for Linux amd64 executables built
+on macOS, for which V compiles its bundled collector. For every other target, an explicit
+Boehm `-gc` mode is rejected, and the default prints a warning. Build natively for the target
+to keep the collector.
 
 To cross compile your project simply run:
 
