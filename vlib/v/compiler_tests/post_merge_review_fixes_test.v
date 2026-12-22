@@ -9699,7 +9699,8 @@ fn main() {
 	// Only the warm build depends on the first cached build.
 	uncached := spawn compile_good_project(v_bin, 'inline_uncached', '-nocache', files, 'main.v')
 	cached_output := run_good_cached_project(v_bin, 'inline_cached', files, 'main.v')
-	assert run_compiled_project('inline_uncached', uncached.wait()).run_output == 'ok'
+	uncached_output := run_compiled_project('inline_uncached', uncached.wait()).run_output
+	assert uncached_output == 'ok'
 	assert cached_output == 'ok'
 	root := '${tmp_test_path('inline_cached')}_project'
 	warm_bin := tmp_test_path('inline_cached_warm')
