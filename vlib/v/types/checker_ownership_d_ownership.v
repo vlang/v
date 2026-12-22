@@ -272,6 +272,7 @@ mut:
 	thread_handles            map[string]flat.NodeId
 	ownership_fns             map[string]bool
 	fresh_array_returns       map[string]bool // function and source file -> all returns are fresh arrays/maps
+	prescan_fn_is_manualfree  bool            // the function that the return prescan reads is @[manualfree]
 	fresh_string_returns      map[string]bool // function -> all returns are new strings or literals
 	// option_string_returns holds the functions whose returns are all new strings only when the
 	// `?string` calls count as well, or the calls that the prescan cannot type yet, such as the
@@ -4851,6 +4852,9 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 				}
 				continue
 			}
+			// A function literal that the prescan reaches from this function is in its body.
+			r.ownership_state().prescan_fn_is_manualfree = node.skip_ownership_drops()
+				|| r.declaration_has_attribute(flat.NodeId(item.idx), 'manualfree')
 			r.ownership_prescan_fn_return_node(item.name, node, scan_sum_storage)
 			if r.ownership_return_item_changed
 				|| r.ownership_return_prescan_fn_state_count(item.name) != item_before {
@@ -5156,7 +5160,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 			// storage that nothing else keeps.
 			elems_need_proof = tc.ownership_type_requires_destruction(typ.elem_type)
 			if elems_need_proof && !tc.ownership_prescan_array_starts_empty(rhs)
-				&& !tc.ownership_prescan_fresh_array_element(rhs, map[string]Type{}) {
+				&& !tc.ownership_prescan_fresh_array_element(rhs, local_types) {
 				return false
 			}
 			declared = true
@@ -5307,6 +5311,12 @@ fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh(fn_node flat.Node, n
 // or a struct update of a loop or guard binding, whose base the update clones.
 fn (mut tc TypeChecker) ownership_prescan_appended_value_is_fresh(id flat.NodeId, loop_values []string, loop_types map[string]Type) bool {
 	if tc.ownership_prescan_is_projection(id, loop_types) {
+		return true
+	}
+	// Like a literal, an append clones a variable or takes an owned local. Appending an
+	// array variable adds its elements instead.
+	if unalias_type(loop_types[tc.ownership_expr_ident_name(id)] or { Type(Unknown{}) }) !is Array
+		&& tc.ownership_prescan_literal_copies_var(id, loop_types) {
 		return true
 	}
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
@@ -6452,6 +6462,49 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string_in(id flat.NodeId, wrappe
 	return false
 }
 
+// ownership_prescan_literal_copies_var reports whether an array literal gets its own copy
+// of the variable that `id` names, or of the value of each branch of an `if`. The literal
+// clones a value, or takes an owned local that it does not use again. A `@[manualfree]`
+// body can share the value instead.
+fn (mut tc TypeChecker) ownership_prescan_literal_copies_var(id flat.NodeId, local_types map[string]Type) bool {
+	if tc.ownership_state().prescan_fn_is_manualfree {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	node := tc.a.node(clean_id)
+	if node.kind == .if_expr {
+		if node.children_count < 3 {
+			return false
+		}
+		then_tail := tc.branch_tail_expr_id(tc.a.child(node, 1))
+		else_id := tc.a.child(node, 2)
+		else_tail := if tc.valid_node_id(else_id) && tc.a.node(else_id).kind == .if_expr {
+			else_id
+		} else {
+			tc.branch_tail_expr_id(else_id)
+		}
+		return tc.valid_node_id(then_tail) && tc.valid_node_id(else_tail)
+			&& tc.ownership_prescan_literal_element_is_fresh(then_tail, local_types)
+			&& tc.ownership_prescan_literal_element_is_fresh(else_tail, local_types)
+	}
+	if node.kind != .ident || node.value.len == 0 {
+		return false
+	}
+	typ := local_types[node.value] or { return false }
+	clean := unalias_type(typ)
+	if clean is Unknown || clean is Pointer || clean is SumType || clean is Interface {
+		return false
+	}
+	return tc.ownership_default_clone_missing_method(typ) == none
+}
+
+// ownership_prescan_literal_element_is_fresh reports an element of an array literal that
+// the array owns alone: a variable that the literal copies, or a new value.
+fn (mut tc TypeChecker) ownership_prescan_literal_element_is_fresh(id flat.NodeId, local_types map[string]Type) bool {
+	return tc.ownership_prescan_literal_copies_var(id, local_types)
+		|| tc.ownership_prescan_fresh_array_element(id, local_types)
+}
+
 fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, local_types map[string]Type) bool {
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
 	if node.kind == .array_init {
@@ -6495,7 +6548,7 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 					return false
 				}
 			}
-			if !tc.ownership_prescan_fresh_array_element(elem_id, local_types) {
+			if !tc.ownership_prescan_literal_element_is_fresh(elem_id, local_types) {
 				return false
 			}
 		}
