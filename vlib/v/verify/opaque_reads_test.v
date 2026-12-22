@@ -2099,3 +2099,30 @@ fn test_fallible_calls_with_mut_arguments() ! {
 	}
 	assert statuses(program, 'check', config)!.any(it != .proved)
 }
+
+const fallible_invariant_source = 'struct Span {
+mut:
+	lo int
+	hi int
+} invariant lo >= 0 && hi >= lo && hi - lo < 3
+fn (mut s Span) width() !int {
+	a := [0, 1, 2]
+	return a[s.hi - s.lo]
+}
+fn check() int {
+	mut s := Span{
+		lo: 0
+		hi: 1
+	}
+	s.hi = 10
+	x := s.width() or { 0 }
+	return x
+}
+'
+
+// The callee's proof assumes a struct invariant of its arguments, which only
+// an expanded call checks, so such a fallible call is not abstract.
+fn test_fallible_calls_with_invariant_arguments_are_not_abstract() ! {
+	program := generate_partial('fallible_invariant.v', fallible_invariant_source, 64)!
+	assert program.skipped.any(it.function_name == 'check')
+}
