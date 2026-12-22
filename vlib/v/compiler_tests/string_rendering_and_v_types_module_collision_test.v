@@ -3,19 +3,24 @@ import os
 import v.cmdexec
 import v.tempname
 
-fn bytes_lowering_function(source string, name string) string {
+struct StringFixtureC {
+	source  string
+	headers []string
+}
+
+fn (c StringFixtureC) body(name string) string {
 	marker := '${name}('
-	for line in source.split_into_lines() {
-		if line.len > 0 && !line[0].is_space() && line.contains(marker) && line.ends_with(' {') {
-			return source.all_after(line).all_before('\n}')
+	for line in c.headers {
+		if line.contains(marker) {
+			return c.source.all_after(line).all_before('\n}')
 		}
 	}
 	panic('missing generated function ${name}')
 }
 
-fn build_string_fixtures(root string, source string, modes []string) []string {
+fn build_string_fixtures(root string, source string, modes []string) !([]string, StringFixtureC) {
 	mut binaries := []string{cap: modes.len}
-	mut commands := [][]string{cap: modes.len}
+	mut commands := [][]string{cap: modes.len + 1}
 	for i, mode in modes {
 		binary := os.join_path(root, 'program_${i}' + $if windows { '.exe' } $else { '' })
 		binaries << binary
@@ -29,13 +34,19 @@ fn build_string_fixtures(root string, source string, modes []string) []string {
 		args << ['-o', binary, source]
 		commands << args
 	}
+	generated := os.join_path(root, 'main.c')
+	commands << [@VEXE, '-nocache', '-o', generated, source]
 	results := parallel.amap(commands, fn (args []string) os.Result {
 		return os.exec(args)
 	}, workers: 4)
-	for i, result in results {
+	for i, result in results[..modes.len] {
 		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
 	}
-	return binaries
+	codegen := results.last()
+	assert codegen.exit_code == 0, codegen.output
+	c := os.read_file(generated)!
+	headers := c.split_into_lines().filter(it.len > 0 && !it[0].is_space() && it.ends_with(' {'))
+	return binaries, StringFixtureC{ source: c, headers: headers }
 }
 
 fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
@@ -44,22 +55,18 @@ fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.cp(os.join_path(os.dir(@FILE), 'testdata', 'string_bytes_lowering.vv'), source)!
-	generated := os.join_path(root, 'main.c')
-	codegen := os.exec([@VEXE, '-nocache', '-o', generated, source])
-	assert codegen.exit_code == 0, codegen.output
-	c := os.read_file(generated)!
+	modes := ['', '-prod', '-autofree']
+	binaries, c := build_string_fixtures(root, source, modes)!
 	for name in ['byte_sum', 'byte_find', 'byte_control', 'literal_loop', 'small_set', 'large_set',
 		'not_set', 'empty_set', 'contains_set', 'wide_small', 'wide_large'] {
-		body := bytes_lowering_function(c, name)
+		body := c.body(name)
 		assert !body.contains('string__bytes('), '${name}: ${body}'
 	}
-	assert bytes_lowering_function(c, 'large_set').contains('string__contains_u8(')
+	assert c.body('large_set').contains('string__contains_u8(')
 	for name in ['snapshot_loop', 'callback_loop', 'mutable_loop', 'scalar_alias_loop',
 		'local_alias_loop', 'unsafe_function_loop'] {
-		assert bytes_lowering_function(c, name).contains('string__bytes('), name
+		assert c.body(name).contains('string__bytes('), name
 	}
-	modes := ['', '-prod', '-autofree']
-	binaries := build_string_fixtures(root, source, modes)
 	for i, mode in modes {
 		binary := binaries[i]
 		ran := os.exec([binary])
@@ -68,59 +75,52 @@ fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
 	}
 }
 
-fn slice_consumer_function(source string, name string) string {
-	for line in source.split_into_lines() {
-		if line.len > 0 && !line[0].is_space() && line.contains('${name}(') && line.ends_with(' {') {
-			return source.all_after(line).all_before('\n}')
-		}
-	}
-	panic('missing generated function ${name}')
-}
-
 fn test_immediate_string_slice_consumers() {
 	root := os.join_path(os.vtmp_dir(), 'string_slice_consumers_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.cp(os.join_path(os.dir(@FILE), 'testdata', 'string_slice_consumers.vv'), source)!
-	generated := os.join_path(root, 'main.c')
-	codegen := os.exec([@VEXE, '-nocache', '-o', generated, source])
-	assert codegen.exit_code == 0, codegen.output
-	c := os.read_file(generated)!
+	modes := ['', '-prod', '-autofree', '-gc none']
+	binaries, c := build_string_fixtures(root, source, modes)!
 	for name in ['slice_equal', 'slice_reversed', 'slice_unequal', 'slice_open', 'slice_empty',
 		'slice_unicode', 'emit_range', 'emit_open', 'copy_range', 'discarded_copy', 'ordered_equal',
 		'ordered_write', 'ordered_copy', 'guarded_equal', 'guarded_or', 'snapshot_header'] {
-		body := slice_consumer_function(c, name)
+		body := c.body(name)
 		assert body.contains('string__substr_borrowed('), '${name}: ${body}'
 		assert !body.contains('string__substr('), '${name}: ${body}'
 	}
 	// Nested copies keep their owning snapshot and original position.
 	for name in ['nested_copy', 'copy_after_read'] {
-		body := slice_consumer_function(c, name)
+		body := c.body(name)
 		assert body.contains('string__substr('), '${name}: ${body}'
 		assert !body.contains('string__substr_borrowed('), '${name}: ${body}'
 	}
-	assert slice_consumer_function(c, 'emit_range').contains('write_string_borrowed(')
+	assert c.body('emit_range').contains('write_string_borrowed(')
 	// Rewritten propagation expressions lack the source ancestry needed by the
 	// immediate-consumer proof and deliberately retain the ordinary slice.
 	for name in ['saved_slice', 'stored_slice', 'compare_variable', 'retained_slice', 'deferred_slice',
 		'propagated_bound', 'custom_builder'] {
-		assert slice_consumer_function(c, name).contains('string__substr('), name
+		assert c.body(name).contains('string__substr('), name
 	}
-	modes := ['', '-prod', '-autofree', '-gc none']
-	binaries := build_string_fixtures(root, source, modes)
 	for i, mode in modes {
 		binary := binaries[i]
 		run_args := if mode == '-autofree' { [binary, 'ownership'] } else { [binary] }
 		ran := os.exec(run_args)
 		assert ran.exit_code == 0 && ran.output.trim_space() == 'ok', '${mode}: ${ran.output}'
+		mut invalid_commands := [][]string{}
 		for consumer in ['equal', 'write', 'copy'] {
 			for bounds in [['-1', '2'], ['0', '4'], ['2', '1'], ['4', '4'], ['0', '-1']] {
-				invalid := os.exec([binary, consumer, ...bounds])
-				assert invalid.exit_code != 0, '${mode} ${consumer} ${bounds}: ${invalid.output}'
-				assert invalid.output.contains('out of bounds'), invalid.output
-				assert !invalid.output.contains('after-invalid-range'), invalid.output
+				invalid_commands << [binary, consumer, ...bounds]
 			}
+		}
+		invalid_results := parallel.amap(invalid_commands, fn (args []string) os.Result {
+			return os.exec(args)
+		}, workers: 4)
+		for j, invalid in invalid_results {
+			assert invalid.exit_code != 0, '${mode} ${invalid_commands[j]}: ${invalid.output}'
+			assert invalid.output.contains('out of bounds'), invalid.output
+			assert !invalid.output.contains('after-invalid-range'), invalid.output
 		}
 		empty := os.exec([binary, 'empty', '4', '4'])
 		assert empty.exit_code != 0 && empty.output.contains('out of bounds'), empty.output
