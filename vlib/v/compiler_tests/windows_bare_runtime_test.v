@@ -205,3 +205,36 @@ fn test_windows_freestanding_gui_subsystem_runs() {
 	run := os.exec([executable])
 	assert run.exit_code == 5, run.output
 }
+
+// Process creation over CreateProcessW: the bare runtime starts a child,
+// inherits its anonymous pipes and reads the exit code back.
+fn test_windows_freestanding_process_runs() {
+	$if !windows {
+		return
+	}
+	$if !amd64 {
+		return
+	}
+	cc := os.find_abs_path_of_executable('gcc') or { return }
+	root := os.join_path(os.vtmp_dir(), 'windows_bare_process_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, "import os
+
+fn main() {
+	result := os.exec(['cmd', '/c', 'echo bare-process'])
+	println(result.output.trim_space())
+	println(result.exit_code)
+	failed := os.exec(['cmd', '/c', 'exit 3'])
+	println(failed.exit_code)
+}
+")!
+	executable := os.join_path(root, 'main.exe')
+	build := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-freestanding', '-cc', cc, '-o',
+		executable, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec([executable])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['bare-process', '0', '3'], run.output
+}

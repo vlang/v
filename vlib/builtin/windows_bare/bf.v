@@ -152,7 +152,7 @@ $if freestanding && windows {
 	pub fn bf_pipe(fds &int) int {
 		mut read_handle := voidptr(0)
 		mut write_handle := voidptr(0)
-		if C.CreatePipe(&read_handle, &write_handle, unsafe { nil }, 0) == 0 {
+		if !C.CreatePipe(&read_handle, &write_handle, unsafe { nil }, 0) {
 			return bf_win_error()
 		}
 		unsafe {
