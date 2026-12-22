@@ -1,6 +1,34 @@
 // Helpers for vlib/builtin/gc_stop_threads_internal_vgc_test.c.v: what V code cannot do by itself.
 #include <stdint.h>
 
+// Like a C library that starts a worker when it is loaded, a constructor starts a thread before
+// vgc_init has run. vgc_test_ctor_thread_result returns 1 when that thread ran, or when this C
+// compiler has no constructors.
+static volatile int vgc_test_ctor_thread_ran;
+#if defined(__GNUC__) || defined(__clang__) || defined(__TINYC__)
+#define VGC_TEST_HAS_CTOR 1
+#if defined(_WIN32)
+static DWORD WINAPI vgc_test_ctor_thread(void* arg) { (void)arg; vgc_test_ctor_thread_ran = 1; return 0; }
+__attribute__((constructor)) static void vgc_test_start_thread_in_ctor(void) {
+	HANDLE thread = CreateThread(NULL, 0, vgc_test_ctor_thread, NULL, 0, NULL);
+	if (thread != NULL) {
+		WaitForSingleObject(thread, INFINITE);
+		CloseHandle(thread);
+	}
+}
+#else
+#include <pthread.h>
+static void* vgc_test_ctor_thread(void* arg) { vgc_test_ctor_thread_ran = 1; return arg; }
+__attribute__((constructor)) static void vgc_test_start_thread_in_ctor(void) {
+	pthread_t thread;
+	if (pthread_create(&thread, NULL, vgc_test_ctor_thread, NULL) == 0) pthread_join(thread, NULL);
+}
+#endif
+#else
+#define VGC_TEST_HAS_CTOR 0
+#endif
+static int vgc_test_ctor_thread_result(void) { return VGC_TEST_HAS_CTOR ? vgc_test_ctor_thread_ran : 1; }
+
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__) && (defined(__x86_64__) || defined(__aarch64__))
 #define VGC_TEST_HAS_REGISTERS 1
 #else
@@ -211,10 +239,27 @@ static void vgc_test_count_signals(void) {}
 static int vgc_test_signal_counted_thread(void) { return 0; }
 static int vgc_test_blocked_at_exit(void) { return 1; }
 static int vgc_test_run_on_signal_stack(void (*f)(void)) { (void)f; return 0; }
+static int vgc_test_cancel_and_spin(uint32_t* started, uint32_t* go) {
+	vgc_atomic_store_u32(started, 1);
+	while (vgc_atomic_load_u32(go) == 0) {}
+	return 1;
+}
 #else
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+// vgc_test_cancel_and_spin asks for the calling thread to be cancelled, sets *started and spins
+// until *go is set. The request is deferred, and the loop has no point where a cancel acts, so
+// the thread reaches the end and returns 1 unless something it did not call acted on it. It then
+// disables cancelling, so that the request cannot end the thread inside vgc later.
+static int vgc_test_cancel_and_spin(uint32_t* started, uint32_t* go) {
+	pthread_cancel(pthread_self());
+	vgc_atomic_store_u32(started, 1);
+	while (vgc_atomic_load_u32(go) == 0) {}
+	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
+	return 1;
+}
+
 // vgc_test_block_stop_signal blocks or unblocks the signal that vgc stops threads with.
 static void vgc_test_block_stop_signal(int block) {
 #if defined(__APPLE__)

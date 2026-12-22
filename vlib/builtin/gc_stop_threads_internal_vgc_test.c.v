@@ -26,6 +26,8 @@ fn C.vgc_test_forget_xstate() int
 fn C.vgc_test_read_byte(fd int, started &u32) int
 fn C.vgc_test_block_stop_signal(block int)
 fn C.vgc_test_run_on_signal_stack(f fn ()) int
+fn C.vgc_test_ctor_thread_result() int
+fn C.vgc_test_cancel_and_spin(started &u32, go &u32) int
 
 fn test_a_collection_that_cannot_stop_a_thread_frees_nothing() {
 	$if vgc ? {
@@ -269,6 +271,29 @@ fn test_a_thread_does_not_inherit_a_blocked_stop_signal() {
 		t.wait()
 		assert vgc_heap.gc_skipped == skipped
 		assert vgc_heap.gc_cycle == cycles + 1
+	}
+}
+
+fn test_a_collection_returns_after_the_threads_that_stopped_by_themselves_saw_its_end() {
+	$if vgc ? {
+		// Where a signal stops it, the thread waits in the handler, and sleeps between its looks at
+		// the flag once the collection takes long enough: here a few megabytes to mark.
+		mut keep := [][]u8{}
+		for _ in 0 .. 4000 {
+			keep << []u8{len: 1024}
+		}
+		mut gate := &VgcStopGate{}
+		t := spawn vgc_test_block(mut gate)
+		vgc_test_wait_for(&gate.inside)
+		mut still_waiting := u32(0)
+		for _ in 0 .. 10 {
+			gc_collect()
+			still_waiting += C.vgc_atomic_load_u32(&vgc_heap.gc_waiting)
+		}
+		C.vgc_atomic_store_u32(&gate.go, 1)
+		t.wait()
+		assert still_waiting == 0
+		assert keep.len == 4000
 	}
 }
 
@@ -794,6 +819,22 @@ fn test_a_forked_child_has_only_the_thread_that_forked() {
 	}
 }
 
+fn test_a_forked_child_does_not_wait_for_a_thread_of_the_parent() {
+	$if vgc ?&& !windows {
+		// As a thread of the parent that was looking at the flag when the fork came: it is counted,
+		// and does not exist in the child.
+		C.vgc_atomic_add_u32(&vgc_heap.gc_waiting, 1)
+		pid := C.fork()
+		if pid == 0 {
+			C._exit(int(C.vgc_atomic_load_u32(&vgc_heap.gc_waiting)))
+		}
+		C.vgc_atomic_add_u32(&vgc_heap.gc_waiting, u32(0xffffffff))
+		mut status := i32(-1)
+		assert C.waitpid(pid, &status, 0) == pid
+		assert (status >> 8) == 0
+	}
+}
+
 // A panic or a crash inside vgc starts a program that prints the backtrace. The thread can hold any
 // of vgc's locks then.
 fn test_a_fork_inside_vgc_does_not_wait_for_a_lock_that_the_thread_holds() {
@@ -882,5 +923,65 @@ fn test_a_collection_does_not_end_a_read() {
 		assert got == 1
 		C.close(fds[0])
 		C.close(fds[1])
+	}
+}
+
+fn test_a_thread_that_a_constructor_starts_before_vgc_init_runs() {
+	$if vgc ? {
+		// The constructor's pthread_create sets up the heap: without that, the program crashes
+		// before main.
+		assert C.vgc_test_ctor_thread_result() == 1
+	}
+}
+
+// vgc_test_leave_while_stopping is inside vgc when the collection starts and leaves it then. With
+// the stop signal blocked, vgc_leave is the only place where it can stop on Linux and BSD.
+fn vgc_test_leave_while_stopping(mut gate VgcStopGate) {
+	C.vgc_test_block_stop_signal(1)
+	idx := vgc_enter()
+	C.vgc_atomic_store_u32(&gate.inside, 1)
+	vgc_test_wait_for(&vgc_heap.gc_stop_flag)
+	vgc_leave(idx)
+	// The signal stays blocked until the collection is over: a pending one would stop the thread.
+	for C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) != 0 {
+		C.vgc_backoff(64)
+	}
+	C.vgc_test_block_stop_signal(0)
+}
+
+fn test_a_thread_that_leaves_vgc_during_a_stop_stops_there() {
+	$if vgc ? {
+		mut gate := &VgcStopGate{}
+		t := spawn vgc_test_leave_while_stopping(mut gate)
+		vgc_test_wait_for(&gate.inside)
+		skipped := vgc_heap.gc_skipped
+		cycles := vgc_heap.gc_cycle
+		gc_collect()
+		t.wait()
+		assert vgc_heap.gc_skipped == skipped
+		assert vgc_heap.gc_cycle == cycles + 1
+	}
+}
+
+fn vgc_test_spin_with_a_cancel_request(mut gate VgcStopGate) int {
+	return C.vgc_test_cancel_and_spin(&gate.inside, &gate.go)
+}
+
+fn test_a_cancel_request_does_not_act_while_the_thread_is_stopped() {
+	$if vgc ? {
+		// A thread inside vgc keeps the collection waiting for about a second, while the other one
+		// waits in the stop signal's handler.
+		mut inside := &VgcStopGate{}
+		holder := spawn vgc_test_stay_inside(mut inside)
+		vgc_test_wait_for(&inside.inside)
+		mut gate := &VgcStopGate{}
+		t := spawn vgc_test_spin_with_a_cancel_request(mut gate)
+		vgc_test_wait_for(&gate.inside)
+		gc_collect()
+		C.vgc_atomic_store_u32(&inside.go, 1)
+		holder.wait()
+		C.vgc_atomic_store_u32(&gate.go, 1)
+		finished := t.wait()
+		assert finished == 1
 	}
 }

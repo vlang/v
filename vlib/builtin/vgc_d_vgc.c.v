@@ -75,6 +75,8 @@ fn C.vgc_create_pthread(thread voidptr, attr voidptr, start voidptr) i32
 fn C.vgc_win_last_error() u32
 fn C.vgc_win_set_last_error(code u32)
 fn C.vgc_create_win_thread(security voidptr, stack_size voidptr, start voidptr, flags voidptr, id voidptr) voidptr
+fn C.vgc_cancel_off() int
+fn C.vgc_cancel_restore(state int)
 
 // ============================================================
 // Constants (translated from Go's runtime constants)
@@ -333,6 +335,7 @@ mut:
 	gc_mark_done    u32 // atomic: main drained its queue; workers may exit when empty
 	gc_stop_flag    u32 // atomic: tells threads to stop for GC
 	gc_stop_epoch   u32 // atomic: numbers the stop-the-world requests, skipping 0
+	gc_waiting      u32 // atomic: the threads in vgc_safepoint_wait
 	gc_skipped      u64 // collections given up, because a thread did not stop
 	gc_workers_up   u32 // atomic: mark workers that run and wait for gc_worker_go
 	gc_worker_go    u32 // atomic: 0 = wait, 1 = mark, 2 = quit
@@ -355,6 +358,8 @@ mut:
 	gc_objs_scanned  u64 // objects actually scanned (precise or conservative)
 	// Default GC trigger: collect when heap doubles (GOGC=100 equivalent)
 	gc_percent int // like Go's GOGC, default 100
+	// 0 before vgc_init, 1 while it sets up the heap, 2 after. Atomic.
+	init_state u32
 }
 
 // Global heap instance.
@@ -383,9 +388,16 @@ __global vgc_arena_hi = uint(0)
 @[markused]
 pub fn vgc_init() {
 	C.vgc_init_size_tables()
-	if vgc_heap.caches != unsafe { nil } {
-		// This copy of vgc is in a library, and the loader gave it the heap of the program that
-		// loads it (see VGC_STATE in vgc_platform.h). Threads can already use it.
+	mut expected := u32(0)
+	if !C.vgc_atomic_cas_u32(&vgc_heap.init_state, &expected, 1) {
+		// The heap is set up already, or another thread is setting it up: this copy of vgc is in a
+		// library, and the loader gave it the heap of the program that loads it (see VGC_STATE in
+		// vgc_platform.h), or a C constructor allocated or started a thread before main.
+		mut round := 0
+		for C.vgc_atomic_load_u32(&vgc_heap.init_state) != 2 {
+			round++
+			C.vgc_backoff(round)
+		}
 		vgc_leave(vgc_enter())
 		return
 	}
@@ -401,6 +413,7 @@ pub fn vgc_init() {
 	vgc_heap.ndata = C.vgc_data_ranges(&vgc_heap.data_lo[0], &vgc_heap.data_hi[0], 16)
 	C.vgc_set_thread_exit_hook(vgc_on_thread_exit)
 	C.vgc_init_threads(vgc_on_suspend_signal, vgc_before_fork, vgc_after_fork, vgc_after_fork_in_child)
+	C.vgc_atomic_store_u32(&vgc_heap.init_state, 2)
 	// Register the main thread
 	vgc_leave(vgc_enter())
 }
@@ -413,6 +426,12 @@ pub fn vgc_init() {
 // inside vgc then (in_vgc is 1): the caller ends that with vgc_leave. The slot is complete before
 // it is marked as registered, because a collection can start as soon as cache_lock is free.
 fn vgc_register_thread() int {
+	if C.vgc_atomic_load_u32(&vgc_heap.init_state) != 2 {
+		// A C constructor allocates or starts a thread before main has called vgc_init. Nothing in
+		// vgc_init allocates, so this does not come back here while the heap is set up.
+		vgc_init()
+		return vgc_enter()
+	}
 	sp := uint(C.vgc_get_sp())
 	mut stack_lo := uint(0)
 	mut stack_hi := uint(0)
@@ -852,6 +871,8 @@ fn vgc_after_fork_in_child() {
 	}
 	// The thread that won the race for a collection waits for cache_lock, and is not here.
 	C.vgc_atomic_store_u32(&vgc_heap.gc_phase, vgc_phase_off)
+	// A thread of the parent that was just looking at the flag is counted, and is not here either.
+	C.vgc_atomic_store_u32(&vgc_heap.gc_waiting, 0)
 	vgc_after_fork()
 }
 
@@ -1890,6 +1911,13 @@ fn vgc_safepoint_wait(arg voidptr, regs voidptr) {
 	// collector stores the epoch before it sets the flag, so a waiter that read the epoch of
 	// the previous request sees the new one below and acknowledges it too: a collection that
 	// starts right after the last one ended still waits for this thread.
+	cancel_state := C.vgc_cancel_off()
+	// Counted before the acknowledgement, so that vgc_resume_threads sees this thread.
+	C.vgc_atomic_add_u32(&vgc_heap.gc_waiting, 1)
+	defer {
+		C.vgc_atomic_add_u32(&vgc_heap.gc_waiting, u32(0xffffffff))
+		C.vgc_cancel_restore(cancel_state)
+	}
 	for {
 		epoch := C.vgc_atomic_load_u32(&vgc_heap.gc_stop_epoch)
 		if C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) == 0 {

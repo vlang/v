@@ -688,6 +688,24 @@ static inline uint64_t vgc_now_ns(void) {
 #endif
 }
 
+// vgc_cancel_off keeps a pending pthread_cancel from acting while a thread waits for a collection,
+// and returns what vgc_cancel_restore needs. The waits sleep, and a sleep is where a cancel acts:
+// in the stop signal's handler, the thread would end at whatever instruction the signal
+// interrupted, and anywhere while the collector scans its stack. pthread_setcancelstate is not
+// async-signal-safe by POSIX; the Boehm collector calls it in its handler the same way.
+#ifdef _WIN32
+static inline int vgc_cancel_off(void) { return 0; }
+static inline void vgc_cancel_restore(int state) { (void)state; }
+#else
+#include <pthread.h>
+static inline int vgc_cancel_off(void) {
+    int state = 0;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &state);
+    return state;
+}
+static inline void vgc_cancel_restore(int state) { pthread_setcancelstate(state, NULL); }
+#endif
+
 // vgc_backoff waits a little before the next attempt of a wait loop; `round` counts the
 // attempts, from 1. It spins at first, then gives the CPU to other threads, and from round 64
 // on, sleeps for about 50 microseconds per round on POSIX, so that a thread waiting for a
@@ -843,9 +861,10 @@ void vgc_thread_started(void* block, void** start, void** arg);
       return NULL;
   }
   // vgc_block_signals keeps the program's signal handlers from running on the calling thread while
-  // it collects or holds cache_lock: a handler that allocates or collects would wait for its own
-  // thread. The signals of a fault stay open: a fault in the collector has to reach the program's
-  // handler.
+  // it stops the other threads, or holds cache_lock outside a collection: a handler that allocates
+  // or collects would wait for its own thread. A collector takes cache_lock with signals open; it
+  // is inside vgc then, where a handler's collection or fork returns at once. The signals of a
+  // fault stay open: a fault in the collector has to reach the program's handler.
   static void vgc_block_signals(sigset_t* before) {
       sigset_t set;
       sigfillset(&set);
@@ -964,7 +983,9 @@ typedef void (*vgc_scan_fn)(void*, void*, void*);
   static vgc_initialize_context_fn vgc_initialize_context;
   static vgc_set_xstate_mask_fn vgc_set_xstate_mask;
   // The mutex has a name with the id and the start time of the process, so that all the copies of
-  // vgc in the process get the same one, and another process cannot create it in advance.
+  // vgc in the process get the same one, and a process that ran before with the same id does not
+  // share it. Another process of the same user in the same session can open it, as it can open the
+  // process itself.
   static HANDLE vgc_stop_mutex;
   static inline void vgc_begin_stop(void) {
       if (vgc_stop_mutex != NULL) WaitForSingleObject(vgc_stop_mutex, INFINITE);
@@ -1150,6 +1171,7 @@ typedef void (*vgc_scan_fn)(void*, void*, void*);
       i--;
   #endif
       if (i == 0) return SIGXCPU;
+      i--;
   #if defined(SIGRTMIN) && defined(SIGRTMAX)
       if (SIGRTMAX - i >= SIGRTMIN) return SIGRTMAX - i;
   #endif

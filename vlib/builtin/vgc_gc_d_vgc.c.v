@@ -140,7 +140,9 @@ fn vgc_stop_threads(self_idx int, epoch u32) bool {
 	return true
 }
 
-// vgc_resume_threads lets every thread run on.
+// vgc_resume_threads lets every thread run on. It returns once the threads that stopped by themselves
+// have seen it, or after vgc_stop_limit_ns: they sleep between their looks at the flag, and a
+// collection that started before a thread looked again would keep that thread stopped.
 fn vgc_resume_threads() {
 	C.vgc_atomic_store_u32(&vgc_heap.gc_stop_flag, 0)
 	for i in 0 .. vgc_heap.ncaches {
@@ -149,6 +151,20 @@ fn vgc_resume_threads() {
 			cache.suspended = false
 			C.vgc_resume_thread(cache.thread_id)
 		}
+	}
+	mut deadline := u64(0)
+	mut round := 0
+	for C.vgc_atomic_load_u32(&vgc_heap.gc_waiting) != 0 {
+		round++
+		if round >= 16 {
+			now := C.vgc_now_ns()
+			if deadline == 0 {
+				deadline = now + vgc_stop_limit_ns
+			} else if now >= deadline {
+				break
+			}
+		}
+		C.vgc_backoff(round)
 	}
 	C.vgc_end_stop()
 }

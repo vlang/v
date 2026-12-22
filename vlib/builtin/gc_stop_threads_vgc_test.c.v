@@ -51,8 +51,17 @@ fn new_stop_shared(n int) &StopShared {
 @[noinline]
 fn collect_and_reuse(rounds int) {
 	mut sum := 0
-	for _ in 0 .. rounds {
+	for round in 0 .. rounds {
+		sw := time.new_stopwatch()
 		gc_collect()
+		// It takes milliseconds. A thread that stopped by itself runs on when it sees that the
+		// collection ended; it must not take the second after which vgc gives up waiting for it.
+		assert sw.elapsed() < 500 * time.millisecond
+		if round > 0 {
+			// The last round allocated more than 2 MB. A collection that ran counts from 0 again; one
+			// that could not stop a thread frees nothing and keeps counting.
+			assert gc_heap_usage().bytes_since_gc < 1024 * 1024
+		}
 		mut head := make_stop_node(reused_value)
 		for _ in 0 .. 50_000 {
 			mut n := make_stop_node(reused_value)
@@ -306,6 +315,52 @@ fn test_a_collection_does_not_end_a_sleep() {
 		}
 		slept := t.wait()
 		assert slept >= 299 * time.millisecond
+	}
+}
+
+struct CollectLoop {
+mut:
+	done      u64
+	timed_out u64
+}
+
+// collect_until_done collects again and again, for at most 10 seconds.
+fn collect_until_done(mut c CollectLoop) {
+	sw := time.new_stopwatch()
+	for stdatomic.load_u64(&c.done) == 0 {
+		gc_collect()
+		if sw.elapsed() > 10 * time.second {
+			stdatomic.store_u64(&c.timed_out, 1)
+			return
+		}
+	}
+}
+
+fn test_a_thread_runs_between_collections_that_follow_each_other() {
+	$if vgc ? {
+		// vgc used to keep a stopped thread waiting for as long as the next collection started at
+		// once, here until the other thread gave up after 10 seconds.
+		// Collections of 32 MB take long enough that the waiting thread sleeps between its looks.
+		mut ballast := [][]u8{}
+		for _ in 0 .. 512 {
+			ballast << []u8{len: 64 * 1024, init: 7}
+		}
+		mut keep := []&StopNode{}
+		for i in 0 .. 20000 {
+			keep << make_stop_node(i)
+		}
+		mut c := &CollectLoop{}
+		t := spawn collect_until_done(mut c)
+		time.sleep(50 * time.millisecond)
+		for _ in 0 .. 20 {
+			keep << make_stop_node(kept_value)
+			gc_collect()
+		}
+		stdatomic.store_u64(&c.done, 1)
+		t.wait()
+		assert stdatomic.load_u64(&c.timed_out) == 0
+		assert count_lost(&keep[20000], 20) == 0
+		assert ballast.len == 512
 	}
 }
 
