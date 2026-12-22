@@ -20,6 +20,18 @@ fn (mut g Generator) text_value(node &flat.Node, body string, length string, kno
 	return Value{ term: symbol, typ: .text, element_type: .unsigned8, length: length, fixed_length: known, text_parts: parts }
 }
 
+// text_of_length returns a string of unknown bytes and a known length.
+fn (mut g Generator) text_of_length(length string) Value {
+	g.uses_arrays = true
+	return Value{
+		typ:          .text
+		element_type: .unsigned8
+		term:         g.fresh_array(.unsigned8)
+		length:       length
+		fixed_length: -1
+	}
+}
+
 fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, right Value, mut state State) !Value {
 	if op == .plus {
 		length := g.grown_length(node, left.length, right.length, true, mut state)

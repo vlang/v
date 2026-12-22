@@ -75,7 +75,8 @@ fn type_key(module_name string, text string) string {
 	} else {
 		name.all_before('[')
 	}
-	if name == '' || base.contains('.') || module_name in ['', 'main', 'builtin'] {
+	if name == '' || base.contains('.') || base.starts_with(unresolved_type) || module_name in ['',
+		'main', 'builtin'] {
 		return name
 	}
 	return '${module_name}.${name}'
@@ -220,10 +221,12 @@ fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
 	}
 }
 
-// check_array_result_sharing rejects a call whose dynamic array result can share
-// storage with a mutable local array argument. A later write through either
-// name would change the other, which fresh results do not model.
-fn (g &Generator) check_array_result_sharing(node &flat.Node, argument_ids []flat.NodeId, state State) ! {
+// check_array_result_sharing reports whether a call's dynamic array result can
+// share storage with a mutable local array argument. A later write to the local
+// then gives the result fresh contents; the result itself cannot be written,
+// since V code can only bind it to an immutable name here.
+fn (mut g Generator) check_array_result_sharing(node &flat.Node, argument_ids []flat.NodeId, state State) !bool {
+	mut shares := false
 	for id in argument_ids {
 		argument := g.a.node(id)
 		// `a`, `&a[0]` or `s.items` can point into a mutable local.
@@ -236,15 +239,128 @@ fn (g &Generator) check_array_result_sharing(node &flat.Node, argument_ids []fla
 		binding := state.bindings[root] or { continue }
 		if binding.is_mut && ((binding.value.typ == .array && binding.value.fixed_length < 0)
 			|| (binding.value.typ == .record && operand != id)) {
-			return g.failure(node, 'an array or string result can share storage with the mutable `${root}`')
+			g.share_local(node, root)!
+			// Unseen code that receives the result can write the local through it.
+			g.escaped[root] = true
+			shares = true
+		}
+	}
+	return shares
+}
+
+// holds_buffer reports whether a value is, or has a field that is, a dynamic
+// array or a string, whose bytes can belong to another local.
+fn (g &Generator) holds_buffer(value Value) bool {
+	return match value.typ {
+		.text { true }
+		.array { value.fixed_length < 0 }
+		.record { g.record_leaves(value.record_name, '', 0).any(it.field.typ == .text) }
+		else { false }
+	}
+}
+
+// share_local records that a call result can share memory with a local that
+// the function can write directly.
+fn (mut g Generator) share_local(node &flat.Node, name string) ! {
+	if g.in_induction || g.in_value_branch || g.in_contract || g.constant_stack.len > 0 {
+		return g.failure(node, 'an array or string result can share storage with the mutable `${name}`')
+	}
+	g.shares_locals = true
+}
+
+// writes_local_memory reports whether a statement itself writes a local that
+// another value can share memory with.
+fn (g &Generator) writes_local_memory(node &flat.Node, state State) bool {
+	mut targets := []flat.NodeId{}
+	match node.kind {
+		.index_assign, .selector_assign, .asm_stmt { return true }
+		.assign, .decl_assign {
+			for index, child in g.a.children_of(node) {
+				if index % 2 == 0 || node.value != '' { targets << child }
+			}
+		}
+		.expr_stmt {
+			if node.children_count != 1 { return false }
+			expr := g.a.child_node(node, 0)
+			if is_append(expr) { return true }
+			if expr.kind != .postfix || expr.children_count != 1 { return false }
+			targets << g.a.child(expr, 0)
+		}
+		else {
+			return false
+		}
+	}
+	for target in targets {
+		root := g.address_root(target) or { return true }
+		if g.a.node(target).kind != .ident { return true }
+		binding := state.bindings[root] or { continue }
+		if node.kind != .decl_assign && (binding.value.typ in [.record, .reference]
+			|| g.escaped[root]) {
+			return true
+		}
+	}
+	return false
+}
+
+// is_shared_view reports whether a local can be a view of memory that the
+// function writes directly. V code only binds a call result that is a dynamic
+// array to an immutable name; a mutable array local owns its buffer.
+fn (g &Generator) is_shared_view(binding Binding) bool {
+	return g.shares_locals && !binding.is_mut && binding.value.typ == .array
+		&& binding.value.fixed_length < 0
+}
+
+// refresh_shared gives fresh contents to every string and every array view,
+// after a direct write to a local whose memory they can share. Lengths are
+// copies, which the write cannot change.
+fn (mut g Generator) refresh_shared(node &flat.Node, mut state State) ! {
+	// An invariant loop refreshes the shared values at its head too.
+	if !g.in_induction || g.in_value_branch || g.in_contract || g.constant_stack.len > 0 {
+		g.check_local_effect(node)!
+	}
+	// `s.name = x` sets the field itself, whose bytes are those of `x`.
+	mut assigned := ''
+	mut assigned_root := ''
+	if node.kind == .selector_assign && node.children_count > 0 {
+		assigned = g.field_key(g.a.child(node, 0)) or { '' }
+		assigned_root = g.address_root(g.a.child(node, 0)) or { '' }
+	}
+	for name, binding in state.bindings.clone() {
+		value := binding.value
+		if value.typ == .text || (value.typ == .array && g.escaped_terms[value.term])
+			|| g.is_shared_view(binding) {
+			fresh := g.loop_sequence('${name} after write', value, false, mut state)
+			if g.escaped_terms[value.term] { g.escaped_terms[fresh.term] = true }
+			state.bindings[name] = Binding{
+				...binding
+				value: Value{
+					...value
+					term:         fresh.term
+					fixed_length: -1
+				}
+			}
+		} else if value.typ == .record {
+			mut fields := value.fields.clone()
+			for leaf in g.record_leaves(value.record_name, '', 0) {
+				if leaf.field.typ != .text || (name == assigned_root && leaf.key == assigned) {
+					continue
+				}
+				fields[leaf.key] = g.fresh_array(.unsigned8)
+			}
+			state.bindings[name] = Binding{
+				...binding
+				value: Value{
+					...value
+					fields: fields
+				}
+			}
 		}
 	}
 }
 
 // share_result records that an array or string result of a call can share
 // memory with its arguments or with escaped locals. Later unseen calls give it
-// fresh values, but direct writes to a mutable escaped local would not, so
-// such locals rule the call out.
+// fresh values, and so do direct writes to a mutable escaped local.
 fn (mut g Generator) share_result(node &flat.Node, result Value, state State) ! {
 	// Elements of an unmodeled type, as in `[]string`, read as fresh values,
 	// and the length is a copy, so sharing their buffer changes no proof.
@@ -260,7 +376,7 @@ fn (mut g Generator) share_result(node &flat.Node, result Value, state State) ! 
 	for name, binding in state.bindings {
 		if (g.escaped[name] || parameters[name]) && binding.is_mut
 			&& binding.value.typ in [.array, .record] {
-			return g.failure(node, 'an array or string result can share storage with the mutable escaped `${name}`')
+			g.share_local(node, name)!
 		}
 	}
 	if result.term != '' { g.escaped_terms[result.term] = true }
@@ -441,9 +557,8 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	// `?[]int` and `!string` payloads share storage like plain results.
 	shared_result := !copies_receiver(name, signature)
 		&& results.any(it.trim_left('?!').starts_with('[]') || it.trim_left('?!') == 'string')
-	if shared_result {
-		g.check_array_result_sharing(node, matched.map(g.unwrap_value(it.id)), state)!
-	}
+	shares_argument := shared_result
+		&& g.check_array_result_sharing(node, matched.map(g.unwrap_value(it.id)), state)!
 	g.current_calls_unseen = true
 	g.memory_write()
 	defer {
@@ -468,7 +583,11 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	// from. An untyped literal can take its type from another argument.
 	mut inferred := Value{}
 	mut has_inferred := false
+	operands := matched.map(it.id)
+	active := operands.len > 1 && operands.any(g.can_change(it))
+	mut marks := [g.order_mark(active, state)]
 	for index, pair in matched {
+		if active && index > 0 { marks << g.order_mark(true, state) }
 		parameter := pair.parameter
 		argument_id := g.unwrap_value(pair.id)
 		argument := g.a.node(argument_id)
@@ -500,11 +619,22 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			// `&x`, `&x.f` or `&x.items[i]`: the operand is checked like a read,
 			// and the local it points into gets a fresh value after the call.
 			operand_id := if implicit { argument_id } else { g.a.child(argument, 0) }
-			root := g.address_root(operand_id) or {
+			mut root := g.address_root(operand_id) or {
 				return g.failure(argument, 'an address argument must point into a local variable')
 			}
-			binding := state.bindings[root] or {
+			mut binding := state.bindings[root] or {
 				return g.failure(argument, 'an address argument must point into a local variable')
+			}
+			if binding.value.typ == .reference && g.a.node(operand_id).kind == .selector {
+				// `&r.x` points into the object behind the reference `r`.
+				root = binding.value.target
+				binding = state.bindings[root] or {
+					return g.failure(argument, 'reference target is out of scope')
+				}
+				if binding.value.typ != .record || g.has_invariant(binding.value.record_name) {
+					return g.failure(argument, 'abstract calls cannot receive this reference')
+				}
+				writes_references = true
 			}
 			if binding.value.typ in [.reference, .channel, .worker, .dictionary] {
 				return g.failure(argument, 'abstract calls cannot receive maps, handles or references')
@@ -649,6 +779,13 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		// carry a pointer that an earlier call kept.
 		if g.carries_pointers(value) { receives_opaque = true }
 	}
+	if active {
+		// The result does not use the values, but an argument such as `a[i]` has
+		// checks that must hold whichever argument C evaluates first.
+		marks << g.order_mark(true, state)
+		g.check_operand_order(operands.map(if g.can_panic(it) { it } else { flat.empty_node }),
+			marks, state)!
+	}
 	if results.len > 1 {
 		mut outputs := []Value{}
 		for typ in results {
@@ -659,8 +796,12 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			} else {
 				g.abstract_value(node, name, typ, mut state)!
 			}
-			if shared_result && (receives_opaque || writes_references || changed.len > 0
+			if shared_result && (shares_argument || receives_opaque || writes_references || changed.len > 0
 				|| changed_fields.len > 0) {
+				g.share_result(node, output, state)!
+			}
+			if output.typ == .record && g.holds_buffer(output) {
+				g.check_array_result_sharing(node, matched.map(g.unwrap_value(it.id)), state)!
 				g.share_result(node, output, state)!
 			}
 			outputs << output
@@ -683,8 +824,12 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	} else {
 		g.abstract_value(node, name, signature.result, mut state)!
 	}
-	if results.len == 1 && shared_result && (receives_opaque || writes_references
+	if results.len == 1 && shared_result && (shares_argument || receives_opaque || writes_references
 		|| changed.len > 0 || changed_fields.len > 0) {
+		g.share_result(node, result, state)!
+	}
+	if result.typ == .record && g.holds_buffer(result) {
+		g.check_array_result_sharing(node, matched.map(g.unwrap_value(it.id)), state)!
 		g.share_result(node, result, state)!
 	}
 	// Only the call's own effects trust `builtin`; its arguments were done.
@@ -1337,6 +1482,11 @@ fn (g &Generator) escaped_header(name string) bool {
 // argument, every local exposed to unseen code. Arrays that share a buffer,
 // such as `c := b`, keep sharing one fresh value.
 fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_length map[string]bool, receives_opaque bool, writes_references bool, mut state State) ! {
+	// `builtin` code that receives no pointers only uses memory of its own.
+	if g.unseen_builtin && !receives_opaque && !writes_references && written.len == 0 {
+		return
+	}
+	g.memory_effects++
 	mut changed := written.clone()
 	mut keep := keep_length.clone()
 	// Unseen code can write through a pointer that an earlier call kept, so
@@ -1344,7 +1494,8 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 	// exposed to every unseen call.
 	for binding_name, binding in state.bindings {
 		if (g.escaped[binding_name] || (binding.value.term != ''
-			&& g.escaped_terms[binding.value.term])) && binding_name !in changed {
+			&& (g.escaped_terms[binding.value.term]
+				|| g.is_shared_view(binding)))) && binding_name !in changed {
 			g.check_local_effect(node)!
 			changed << binding_name
 			if binding.value.typ in [.array, .text] && binding.value.fixed_length < 0 {
@@ -1448,6 +1599,8 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 		}
 		for name in sharing {
 			before := state.bindings[name]
+			// The refreshed value still shares its memory.
+			if g.escaped_terms[before.value.term] { g.escaped_terms[fresh.term] = true }
 			state.bindings[name] = Binding{
 				is_mut: before.is_mut
 				value:  Value{
@@ -1463,6 +1616,8 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 			value:  fresh
 		}
 	}
+	// The callee can write a local that a string or an array view shares.
+	if g.shares_locals { g.refresh_shared(node, mut state)! }
 }
 
 // carries_pointers reports whether a value can hold a pointer that the verifier

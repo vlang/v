@@ -39,6 +39,9 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 			}
 		}
 	}
+	if g.return_mode == '!' && expr.kind == .none_expr {
+		return g.failure(node, 'a result function cannot return `none`')
+	}
 	if g.return_mode == '!' && !(expr.kind == .call && expr.children_count > 0
 		&& g.a.child_node(expr, 0).value in state.bindings) && g.returns_error(expr) {
 		// `return error('... ${x}')` or `return my_error(x)`: the call is
@@ -69,7 +72,9 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		mut outputs := []Value{}
 		called := g.call_with_results(expr, mut state, false, false, mut outputs)!
 		present := if called.present != '' { called.present } else { g.payload_presence(called) }
-		payload := if called.present != '' && g.return_type in [.void, .opaque] {
+		payload := if present == 'false' {
+			g.absent(g.return_type)
+		} else if called.present != '' && g.return_type in [.void, .opaque] {
 			Value{
 				typ: g.return_type
 			}
@@ -84,8 +89,16 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 	} else {
 		g.expression(id, mut state)!
 	}
+	present := g.payload_presence(value)
+	if present == 'false' {
+		if g.return_mode != '!' {
+			return g.failure(node, 'an option function cannot return an error')
+		}
+		g.check_return(node, g.absent(g.return_type), state)!
+		return
+	}
 	payload := g.convert_value(node, value, g.return_type, '')!
-	g.check_return(node, Value{ ...payload, present: g.payload_presence(value) }, state)!
+	g.check_return(node, Value{ ...payload, present: present }, state)!
 }
 
 // payload_presence tells whether returning `value` from a fallible function is
@@ -93,7 +106,16 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 // implements it, or an option that is `none`, so only a value of exactly the
 // payload type is known to succeed.
 fn (mut g Generator) payload_presence(value Value) string {
-	if g.return_type != .opaque { return 'true' }
+	if g.return_type != .opaque {
+		// `return Eof{}` in a function that returns a scalar, a string, an array
+		// or nothing: a struct can only be the error.
+		if value.typ == .record { return 'false' }
+		if g.return_type == .void && g.return_mode == '!' && value.typ != .void { return 'false' }
+		if value.typ != .opaque { return 'true' }
+		name := value.type_name.trim_left('&')
+		if name == 'IError' || name.all_before('[') in g.struct_nodes { return 'false' }
+		return g.fresh_scalar('the return value is not an error', .boolean).term
+	}
 	name := if value.typ == .record {
 		value.record_name
 	} else if value.typ == .opaque {
@@ -156,6 +178,14 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 	return g.failure(node, 'expected a fallible call or map lookup')
 }
 
+// ErrScope is what `err` named outside a failure handler, and how many loops
+// were open there: a jump out of the handler sees that `err` again.
+struct ErrScope {
+	had   bool
+	outer Binding
+	loops int
+}
+
 fn restore_err(mut state State, had bool, outer Binding) {
 	if had { state.bindings['err'] = outer } else { state.bindings.delete('err') }
 }
@@ -180,6 +210,8 @@ fn (g &Generator) reject_error_access(id flat.NodeId) ! {
 
 fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 	if node.children_count != 2 { return g.failure(node, 'unsupported failure handler') }
+	discarded := g.discards_payload
+	g.discards_payload = false
 	source := g.a.child_node(node, 0)
 	value := g.outcome(g.a.child(node, 0), mut state)!
 	payload := Value{ ...value, present: '' }
@@ -196,34 +228,43 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 		state.path = success.path
 		return payload
 	}
-	if handler.kind != .block || (handler.children_count != 1 && payload.typ != .void) {
-		return g.failure(handler, 'expected one fallback expression or return')
+	if handler.kind != .block || (handler.children_count == 0 && payload.typ != .void && !discarded) {
+		return g.failure(handler, 'expected a fallback expression or return')
 	}
 	// The implicit `err` is the callee's `IError`, an unmodeled value; it
 	// shadows a local `err` only inside the handler.
 	outer_err := failed.bindings['err'] or { Binding{} }
 	had_err := 'err' in failed.bindings
+	g.err_scopes << ErrScope{ had: had_err, outer: outer_err, loops: g.loop_frames.len }
+	defer { g.err_scopes.delete_last() }
 	failed.bindings['err'] = Binding{
 		value: error_value()
 	}
-	if payload.typ == .void {
-		// A handler of a call without a payload is a statement block.
+	if payload.typ == .void || (discarded && !g.ends_in_value(handler)) {
+		// A handler of a call without a payload is a statement block, and so is
+		// one of a statement `f() or { ... }` that does not end in a value.
 		g.statements(g.a.children_of(handler), mut failed)!
 		restore_err(mut failed, had_err, outer_err)
 		g.merge_states(node, value.present, success, failed, mut state)!
 		return Value{ typ: .void }
 	}
-	if g.a.child_node(handler, 0).kind == .return_stmt {
+	if g.never_continues(handler, failed) {
+		// `return`, `break`, `continue`, `panic(...)` and `exit(...)`.
 		g.statement(g.a.child(node, 1), mut failed)!
+		if failed.path != 'false' {
+			return g.failure(handler, 'expected a fallback expression or return')
+		}
 		state.path = success.path
 		return payload
 	}
 	if payload.typ == .opaque {
 		// The fallback must itself be an unmodeled value, such as a forwarded one.
-		inner := g.a.child_node(handler, 0)
+		count := int(handler.children_count)
+		inner := g.a.child_node(handler, count - 1)
 		if inner.kind != .expr_stmt || inner.children_count != 1 {
 			return g.failure(handler, 'expected an unmodeled fallback value')
 		}
+		g.statements(g.a.children_of(handler)[..count - 1], mut failed)!
 		g.forwarded_opaque(g.a.child(inner, 0), failed) or {
 			fallback := g.expression(g.a.child(inner, 0), mut failed)!
 			if fallback.typ != .opaque {
@@ -261,4 +302,24 @@ fn (g &Generator) returns_error(node &flat.Node) bool {
 	}
 	signature := g.signatures[target] or { return false }
 	return !signature.ambiguous && signature.result == 'IError'
+}
+
+// never_continues reports whether a handler block ends by leaving it.
+fn (g &Generator) never_continues(handler &flat.Node, state State) bool {
+	last := g.a.child_node(handler, int(handler.children_count) - 1)
+	if last.kind in [.return_stmt, .break_stmt, .continue_stmt] { return true }
+	if last.kind != .expr_stmt || last.children_count != 1 { return false }
+	call := g.a.child_node(last, 0)
+	return g.is_builtin_panic(call, 'panic' in state.bindings) || g.is_builtin_exit(call, 'exit' in state.bindings)
+}
+
+// ends_in_value reports whether a handler block ends in an expression that
+// cannot be a statement.
+fn (g &Generator) ends_in_value(handler &flat.Node) bool {
+	if handler.children_count == 0 { return false }
+	last := g.a.child_node(handler, int(handler.children_count) - 1)
+	if last.kind != .expr_stmt || last.children_count != 1 { return false }
+	expr := g.a.child_node(last, 0)
+	return expr.kind !in [.call, .postfix, .or_expr]
+		&& !(expr.kind == .infix && expr.op in [.left_shift, .arrow])
 }
