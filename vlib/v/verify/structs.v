@@ -328,7 +328,7 @@ fn (mut g Generator) symbolic_record(record_name string, name string) Value {
 	return Value{ typ: .record, record_name: record_name, fields: fields }
 }
 
-fn (g &Generator) convert_value(node &flat.Node, value Value, target Scalar, record_name string) !Value {
+fn (mut g Generator) convert_value(node &flat.Node, value Value, target Scalar, record_name string) !Value {
 	// An unmodeled destination forgets the value, which is always sound.
 	if target == .opaque { return Value{ typ: .opaque } }
 	if target == .record && record_name in g.interfaces {
@@ -365,7 +365,12 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	runs_code := g.omitted_fields_run_code(name, explicit)
 	if runs_code { g.unseen_effect(node, true, mut state)! }
 	mut initialized := map[string]bool{}
+	start := g.order_mark(children.any(g.can_change(it)) || runs_code, state)
+	active := children.len > 1 && children.any(g.can_change(it))
+		&& !g.writes_fields_in_order(name, names)
+	mut marks := [g.order_mark(active, state)]
 	for index, id in children {
+		if active && index > 0 { marks << g.order_mark(true, state) }
 		init := g.a.node(id)
 		field_name := names[index]
 		if init.kind != .field_init || init.children_count != 1 || field_name in initialized
@@ -382,8 +387,12 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		g.set_field(init, mut fields, field_name, field, value)!
 		initialized[field_name] = true
 	}
+	if active {
+		marks << g.order_mark(true, state)
+		g.check_operand_order(children, marks, state)!
+	}
 	if runs_code { g.unseen_effect(node, true, mut state)! }
-	result := Value{ typ: .record, record_name: name, fields: fields }
+	result := g.reread_buffers(Value{ typ: .record, record_name: name, fields: fields }, start, state)
 	g.record_invariant(node, result, mut state, false)!
 	return result
 }
@@ -412,8 +421,10 @@ fn (g &Generator) initialized_fields(record string, inits []flat.NodeId) []strin
 fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 	if node.children_count == 0 { return g.failure(node, 'unsupported struct update') }
 	children := g.a.children_of(node)
+	start := g.order_mark(children.any(g.can_change(it)), state)
 	file, _ := g.node_source(node)
 	type_name := g.type_name_in(g.modules[file], node.value_text())
+	// V copies the base first and then sets the fields in source order.
 	base := if opaque := g.opaque_operand(children[0], state) {
 		opaque
 	} else {
@@ -464,6 +475,7 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 		...result
 		fields: fields
 	}
+	result = g.reread_buffers(result, start, state)
 	if result.typ == .record { g.record_invariant(node, result, mut state, false)! }
 	return result
 }
@@ -557,8 +569,15 @@ fn (mut g Generator) store_field(name string, value Value, field string, term st
 
 fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state State) ! {
 	name := g.field_owner(node, lhs, state)!
-	rhs := g.expression(g.a.child(node, 1), mut state)!
-	value, old := g.mutable_field(lhs, name, state)!
+	rhs_id := g.a.child(node, 1)
+	active := node.op != .assign && g.can_change(rhs_id)
+	mark := g.order_mark(active, state)
+	rhs := g.expression(rhs_id, mut state)!
+	value, mut old := g.mutable_field(lhs, name, state)!
+	if active {
+		// `s.x += f(mut s)` can read `s.x` on either side of the call.
+		old = g.settle_operand(g.a.child(node, 0), old, g.effects_since(mark, state), state)!
+	}
 	if old.typ in [.record, .array, .text] {
 		if node.op != .assign {
 			return g.failure(node, 'compound assignment to a struct or array field')

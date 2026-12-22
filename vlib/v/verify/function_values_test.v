@@ -139,5 +139,8 @@ fn test_function_value_audit_cases_are_not_proved() ! {
 	assert r[0] == x
 }
 ', 64)!
-	assert shared.skipped.any(it.function_name == 'check'), shared.skipped.str()
+	assert shared.skipped.len == 0, shared.skipped.str()
+	for goal in shared.obligations.filter(it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status != .proved, goal.description
+	}
 }

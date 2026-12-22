@@ -460,9 +460,21 @@ Indexed writes have the same bounds checks as reads. Compound updates also check
 safety. Start a mutable dynamic array with an array literal of scalars, an initializer such as
 `[]int{len: n, cap: m, init: v}`, or a dynamic array's `.clone()`. A length or capacity must
 not be negative, and `init` may not use `index` or call functions; `[N]T{init: v}` fills a
-fixed array. Reassignment follows the same rules. Dynamic arrays support appending one
-element with `<<`. Fixed arrays
-support element updates and copies of the same shape.
+fixed array. Reassignment follows the same rules. Fixed arrays support element updates and
+copies of the same shape.
+
+`a << x` appends one element, and `a << b` every element of an array `b`. The new length is
+exact. The contents stay known when `b` has at most 16 elements and a known length; otherwise
+the elements of `a` become unknown. When the types do not decide whether `x` is one element or
+an array of them, as for the result of a generic call, the function is skipped.
+
+V evaluates the right side of `a[i] = f(mut a)` and `a << f(mut a)` before it stores, so the
+index is checked against the length after the call. C leaves the order of other operands open:
+in `p.x + f(mut p)`, `a[f(mut a)]` or `g(p.x, f(mut p))` one compiler reads `p.x` before the
+call and another one after it. Such an operand has an unknown value when a call in another
+operand can change it, and the function is skipped when the operand has checks of its own.
+The same holds for a struct literal that lists its fields in another order than their
+declaration.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
 length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
@@ -474,7 +486,7 @@ A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds ar
 negative, in order and at most the length, and reads the same bytes.
 
 The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
-It skips shared mutable array storage, array slices, string byte writes, and sequence
+It skips mutable names for one array, array slices, string byte writes, and sequence
 mutation inside value branches. Allocation and capacity management are outside the proof.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
@@ -519,12 +531,14 @@ invariant loops are unsupported.
 
 Functions returning `?T` or `!T` can return an integer or Boolean payload. They can also return
 `none` or `error('message')`, respectively. Handle a direct call with an `if` binding, an `or`
-block containing one fallback expression or return, or a matching `?` or `!` inside another
-fallible function. Only the failure path evaluates the fallback. Propagation checks deferred
-assertions on the failure exit. In a handler or `else` branch, `err` is the callee's `IError`,
-an opaque value: `return err` in a `!T` function fails, `err.msg()` is an abstract call and
-`'${err}'` runs its `str` method like an abstract call. `f() != none` of an option call is its
-success. The verifier skips fallible parameters and contracts on fallible functions.
+block, or a matching `?` or `!` inside another fallible function. An `or` block can run
+statements before its fallback expression, and can end in `return`, `break`, `continue`,
+`panic(...)` or `exit(...)` instead. Only the failure path evaluates the fallback. Propagation
+checks deferred assertions on the failure exit. In a handler or `else` branch, `err` is the
+callee's `IError`, an opaque value: `return err` in a `!T` function fails, `err.msg()` is an
+abstract call and `'${err}'` runs its `str` method like an abstract call. `f() != none` of an
+option call is its success. The verifier skips fallible parameters and contracts on fallible
+functions.
 
 `a.filter(e)`, `a.any(e)`, `a.all(e)`, `a.count(e)` and `a.map(e)` with an expression over
 `it` check the expression once for an arbitrary element of the array's type, which covers every
@@ -688,8 +702,9 @@ value.
 
 A `!` or `?` function without a payload, or with an opaque or string payload, is checked like
 a scalar one: `return` or reaching the end succeeds, and `return none` or returning a call
-of a function that returns `IError`, such as `error('${x} failed')`, fails. `return f(x)` of
-another `?` or `!` call forwards its success or failure. A returned string
+of a function that returns `IError`, such as `error('${x} failed')`, fails. So does returning
+a struct, as in `return io.Eof{}`, from a `!` function with a scalar, string, array or no
+payload. `return f(x)` of another `?` or `!` call forwards its success or failure. A returned string
 is checked and then opaque to callers. Calls are
 expanded as before. Handlers of such calls can be statement blocks, and
 `f()!` and `f() or { ... }` can be statements. A propagated call fails the current function
@@ -778,6 +793,7 @@ field and write through it, and any callee can hand a pointer to C code.
   `builtin`, such as `s.contains(t)`, are trusted not to write strings.
 - An address argument such as `&x`, `&s.field` or `&s.items[i]` is checked like a read, and
   the local behind it gets a fresh value; `&a` of a whole array also refreshes its length.
+  `&r.field` of a reference `r` refreshes the target of `r`.
 - The target of a reference argument gets a fresh value, and so does every other reference
   target, which can be the same local.
 - An opaque argument, such as a `voidptr`, a struct with unmodeled fields or an array of
@@ -785,9 +801,13 @@ field and write through it, and any callee can hand a pointer to C code.
   or local whose memory an earlier call received; all of them get fresh values.
 - Arrays that share a buffer, as after `c := b`, get the same fresh value.
 - Local maps, channel and thread handles cannot be passed.
-- An array or string result cannot share storage with a mutable local, such as an argument
-  `buf` or `&buf[0]`. A result of a call with such arguments gets a fresh value with the
-  locals it can alias.
+- An array or string result can share storage with a mutable local, such as an argument
+  `buf` or `&buf[0]`. Later unseen calls and every later write to a local array or struct
+  give such results, and all strings, unknown contents of the same length. Inside a loop with
+  an invariant, such a call is skipped.
+  A `defer` that writes memory also makes the contents of a returned array or string unknown.
+  A string that a function receives beside a `mut` parameter can be such a view too, so its
+  bytes, but not its length, are unknown after a direct write.
 
 A local escapes when a call receives its address or buffer, or when a cast or an opaque
 field takes it, and so does `s` after `s.str` or `a` after `a.data`. Code that is not seen can
@@ -845,8 +865,10 @@ One C function can be declared with different V types, for example in `$if` bran
 declarations are merged when they have the same number of parameters: a parameter is `mut`
 if any declaration says so, and a result whose declared types disagree is opaque. A value
 converted to an unmodeled type, such as a struct payload of a `!T` result, becomes opaque,
-and `unsafe { nil }` is an opaque pointer. V widens `f32` arguments to `f64` parameters
-exactly.
+and `unsafe { nil }` is an opaque pointer. An opaque value converted to a number or `bool`,
+such as `x = C.errno`, is an unknown value of that type. V widens `f32` arguments to `f64`
+parameters exactly, and an integer literal such as the `0` in `return 0` converts to a float
+that represents it exactly.
 
 Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
 Safety additionally requires the count to be nonnegative and less than the operand width.
@@ -1065,7 +1087,9 @@ that the host target cannot compile are not translated. `@BACKEND == 'c'` is tru
 `@BACKEND != 'c'` is false, because the proof models the C backend. Other compile-time
 comparisons are unsupported. An `$if` with an `$else` is also accepted as a value, as in
 `flags := $if debug { 1 } $else { 0 }`: an undecided one can have the value of either
-branch, and both branches must have the same type.
+branch, and both branches must have the same type. When a function returns only inside `$if`
+blocks, as in `$if foo ? { return 1 }` and `$if !foo ? { return 2 }`, one goal checks that
+they cover every build.
 
 Code under a flag can call functions of a file that this build leaves out, such as
 `impl_d_flag.v`. `v verify` reads only the signatures of these files. A call to such a

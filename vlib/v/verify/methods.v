@@ -140,7 +140,8 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		if target == 'error' && target !in g.functions && target !in locals && is_literal_error(g.a, node) {
 			return ''
 		}
-		if g.is_builtin_panic(node, callee.value in locals) {
+		if g.is_builtin_panic(node, callee.value in locals)
+			|| g.is_builtin_exit(node, callee.value in locals) {
 			for child in g.a.children_of(node)[1..] {
 				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 			}
@@ -245,7 +246,20 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.capture_inline_exit(state.path, Value{ typ: .void, present: present })
 	}
 	state.path = g.inline_exit.path
-	return g.inline_exit.value
+	result := if function.body.any(g.a.node(it).kind == .defer_stmt) {
+		g.rewritten_buffers(g.inline_exit.value)
+	} else {
+		g.inline_exit.value
+	}
+	if result.typ == .opaque && result.type_name == ''
+		&& !is_pointer_type(g.a.node(function.node).typ_text().trim_left('?!')) {
+		// The payload keeps the declared type, not that of one returned value.
+		return Value{
+			...result
+			type_name: g.return_payload
+		}
+	}
+	return result
 }
 
 fn (mut g Generator) capture_inline_exit(path string, value Value) {
