@@ -71,6 +71,7 @@ const ownership_reading_string_methods = [
 	'string.is_title',
 	'string.is_upper',
 	'string.last_index_u8',
+	'string.len_utf8',
 	'string.rsplit',
 	'string.rsplit_any',
 	'string.rsplit_nth',

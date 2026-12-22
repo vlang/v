@@ -74,6 +74,14 @@ fn main() {
 		assert upper == 'X3' && lower == 'qx3'
 	}
 	eprintln('END interpolated')
+	eprintln('BEGIN utf8')
+	mut width := 0
+	for _ in 0 .. 2 {
+		width += line[2..].len_utf8()
+		width += line.to_upper().len_utf8()
+	}
+	eprintln('END utf8')
+	assert width == 140
 	println('ok')
 }
 "
@@ -96,7 +104,7 @@ fn test_autofree_string_method_receiver() {
 			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', 'run', source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['slice', 'call', 'chain', 'runes', 'interpolated'] {
+		for name in ['slice', 'call', 'chain', 'runes', 'interpolated', 'utf8'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan')).len
