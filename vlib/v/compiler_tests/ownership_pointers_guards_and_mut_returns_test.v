@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import os
 import v.cmdexec
 import v.tempname
@@ -422,6 +423,12 @@ fn test_ownership_if_guard_rejects_dereferenced_nonoptional_value() {
 	assert out.output.contains('expression should either return an Option or a Result'), out.output
 }
 
+fn run_ownership_commands(commands [][]string) []os.Result {
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+}
+
 fn test_generic_alias_call_returns_reject_unknown_members() {
 	root := os.join_path(os.vtmp_dir(), 'generic_alias_missing_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -433,19 +440,22 @@ fn new_span() Span { return Span(3) }
 fn invalid[T](value T) f64 { _ = value; span := new_span(); return span.missing_method() }
 fn main() { _ = invalid(1) }
 ')!
-	for ownership in ['', '-ownership'] {
+	mut commands := [][]string{}
+	for ownership in [[]string{}, ['-ownership']] {
 		compiler := if ownership.len > 0 {
 			os.getenv_opt('VTEST_OWNERSHIP_COMPILER') or { @VEXE }
 		} else {
 			@VEXE
 		}
-		for parallel in ['', '-no-parallel'] {
-			flags := '-no-memory-limit -nocache -gc none ${ownership} ${parallel}'
-			check := os.execute('${os.quoted_path(compiler)} ${flags} -check ${os.quoted_path(source)}')
-			assert check.exit_code != 0, '${flags}: ${check.output}'
-			assert check.output.contains('unknown method or field:'), check.output
-			assert check.output.contains('.missing_method`'), check.output
+		for mode in [[]string{}, ['-no-parallel']] {
+			commands << [compiler, '-no-memory-limit', '-nocache', '-gc', 'none', ...ownership,
+				...mode, '-check', source]
 		}
+	}
+	for i, check in run_ownership_commands(commands) {
+		assert check.exit_code != 0, '${commands[i]}: ${check.output}'
+		assert check.output.contains('unknown method or field:'), check.output
+		assert check.output.contains('.missing_method`'), check.output
 	}
 }
 
@@ -967,14 +977,19 @@ fn check_borrowed_string_iteration() {
  assert pattern == "[abc]"
 }
 ')!
+	mut commands := [][]string{}
+	mut outputs := []string{}
 	for mode in [['-no-parallel'], []string{}] {
 		for ownership in [[]string{}, ['-ownership', '-d', 'ownership']] {
 			output := os.join_path(root, 'program_${mode.len}_${ownership.len}')
-			compile := os.exec([@VEXE, '-no-memory-limit', '-nocache', '-cc', 'clang', ...mode,
-				...ownership, '-o', output, root])
-			assert compile.exit_code == 0, '${mode} ${ownership}: ${compile.output}'
-			run := os.exec([output])
-			assert run.exit_code == 0, '${mode} ${ownership}: ${run.output}'
+			outputs << output
+			commands << [@VEXE, '-no-memory-limit', '-nocache', '-cc', 'clang', ...mode, ...ownership,
+				'-o', output, root]
 		}
+	}
+	for i, compile in run_ownership_commands(commands) {
+		assert compile.exit_code == 0, '${commands[i]}: ${compile.output}'
+		run := os.exec([outputs[i]])
+		assert run.exit_code == 0, '${commands[i]}: ${run.output}'
 	}
 }
