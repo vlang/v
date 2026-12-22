@@ -545,9 +545,9 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	// arguments are not destructured.
 	wanted := g.abstract_outputs_wanted
 	g.abstract_outputs_wanted = false
-	results := if wanted && signature.result.starts_with('(')
-		&& signature.result.ends_with(')') {
-		split_type_arguments(signature.result[1..signature.result.len - 1])
+	declared := if wanted { signature.result.trim_left('?!') } else { signature.result }
+	results := if wanted && declared.starts_with('(') && declared.ends_with(')') {
+		split_type_arguments(declared[1..declared.len - 1])
 	} else {
 		[signature.result]
 	}
@@ -619,6 +619,12 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			// `&x`, `&x.f` or `&x.items[i]`: the operand is checked like a read,
 			// and the local it points into gets a fresh value after the call.
 			operand_id := if implicit { argument_id } else { g.a.child(argument, 0) }
+			if g.is_global_address(operand_id, state) {
+				// Every read of a global gives a fresh value, so a write through
+				// the pointer changes nothing that the proof knows.
+				receives_opaque = true
+				continue
+			}
 			mut root := g.address_root(operand_id) or {
 				return g.failure(argument, 'an address argument must point into a local variable')
 			}
@@ -807,6 +813,9 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			outputs << output
 		}
 		g.abstract_outputs = outputs
+		if declared != signature.result {
+			g.abstract_present = g.fresh_scalar('${name} succeeded', .boolean).term
+		}
 	}
 	result := if results.len > 1 {
 		Value{

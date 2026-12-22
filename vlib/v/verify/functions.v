@@ -522,7 +522,7 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 		}
 	}
 	mut post := State{
-		bindings: g.entry_bindings.clone()
+		bindings: g.exit_parameters(after)
 		path:     after.path
 	}
 	if value.typ != .void { post.bindings['result'] = Binding{ value: g.stored_value(returned) } }
@@ -552,6 +552,21 @@ fn (g &Generator) parameters_share_memory(function Function, state State) bool {
 	return false
 }
 
+// exit_parameters returns the parameters as a postcondition sees them. V
+// evaluates it on exit: an immutable array or string parameter still has its
+// length, but code can have written the caller's buffer behind it.
+fn (g &Generator) exit_parameters(after State) map[string]Binding {
+	mut bindings := g.entry_bindings.clone()
+	for name, entry in g.entry_bindings {
+		if entry.is_mut { continue }
+		current := after.bindings[name] or { continue }
+		if current.value.typ == entry.value.typ && entry.value.typ in [.array, .text, .record] {
+			bindings[name] = current
+		}
+	}
+	return bindings
+}
+
 // rewritten_buffers forgets the contents, but not the lengths, of a dynamic
 // array, a string or the string fields of a struct.
 fn (mut g Generator) rewritten_buffers(value Value) Value {
@@ -576,6 +591,7 @@ fn (mut g Generator) rewritten_buffers(value Value) Value {
 
 fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
 	mut bindings := g.entry_bindings.clone()
+	slots := g.return_bindings.map(it.name)
 	if node.children_count == 1 && g.a.child_node(node, 0).kind == .call {
 		// Forward every slot of a multiple-return call.
 		mut outputs := []Value{}
@@ -590,6 +606,9 @@ fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
 			bindings[slot.name] = Binding{ value: outputs[i] }
 		}
 		after := g.run_defers(state)!
+		for name, binding in g.exit_parameters(after) {
+			if name !in slots { bindings[name] = binding }
+		}
 		mut post := State{ bindings: bindings, path: after.path }
 		g.check_postconditions(node, mut post)!
 		return
@@ -610,6 +629,9 @@ fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
 	}
 	// Capture every slot before running user defers.
 	after := g.run_defers(state)!
+	for name, binding in g.exit_parameters(after) {
+		if name !in slots { bindings[name] = binding }
+	}
 	mut post := State{ bindings: bindings, path: after.path }
 	g.check_postconditions(node, mut post)!
 }
@@ -644,7 +666,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if g.constant_stack.len > 0 {
 		return g.failure(node, 'calls inside constant initializers are unsupported')
 	}
-	callee := g.a.child_node(node, 0)
+	callee_id := g.callee_id(node)
+	callee := g.a.node(callee_id)
+	instantiated := callee_id != g.a.child(node, 0)
 	mut argument_ids := []flat.NodeId{}
 	mut target := callee.value
 	mut concrete := Scalar.void
@@ -661,18 +685,23 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 				}
 			}
 		}
-		target = g.method_targets[int(g.a.child(node, 0))] or {
+		target = g.method_targets[int(callee_id)] or {
 			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1 {
 				value := g.expression(g.a.child(callee, 0), mut state)!
 				if value.typ == .array && value.fixed_length < 0 && !g.alias_defines_method('clone') {
-					return value
+					// The clone has a buffer of its own: arrays with one term
+					// share their buffer.
+					return Value{
+						...value
+						term: g.array_term(value.element_type, value.term)
+					}
 				}
 				// A string clone has the same bytes in a new buffer.
 				if value.typ == .text && !g.alias_defines_method('clone') {
 					return value
 				}
 			}
-			if method := g.abstract_methods[int(g.a.child(node, 0))] {
+			if method := g.abstract_methods[int(callee_id)] {
 				return g.abstract_method_call(node, callee, method, named || worker, mut state)
 			}
 			return g.failure(node, 'unresolved method')
@@ -691,6 +720,12 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	argument_ids << g.a.children_of(node)[1..]
 	argument_ids = argument_ids.map(g.unwrap_value(it))
 	for id in argument_ids { g.check_forwarded_arrays(id, state)! }
+	if instantiated {
+		if named || worker || !g.can_abstract(target) {
+			return g.failure(node, 'unsupported generic method call')
+		}
+		return g.abstract_call(node, target, argument_ids, mut state)
+	}
 	if callee.kind == .index && concrete == .void {
 		// An explicit instantiation other than a scalar one uses the generic
 		// signature only, whose type parameters are unmodeled.
@@ -707,7 +742,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		&& concrete == .void && g.can_abstract(target)
 		&& (g.has_element_address_argument(g.functions[target], argument_ids)
 			|| g.has_opaque_reference_argument(g.functions[target], argument_ids, state))
-		&& !g.has_checked_parameter(g.functions[target])) {
+		&& !g.has_checked_parameter(g.functions[target])) || (named && target in g.functions
+		&& g.functions[target].return_mode != '' && g.functions[target].return_bindings.len == 0
+		&& g.can_abstract(target) && !g.has_checked_parameter(g.functions[target])) {
 		// A skipped template is called through its generic signature, even
 		// with a scalar type argument.
 		if worker {
@@ -905,7 +942,23 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	// body, or C code it reaches, can write through them.
 	if function.return_mode != '' || (expand && (function.result_type != .void
 		|| reference_targets.len > 0) && !container_result) {
-		mut value := g.inline_result(function, mut contract)!
+		saved_obligations := g.obligations.len
+		saved_steps := g.range_steps_left
+		// A body that cannot be expanded here, as when it exceeds a budget, is
+		// described by its signature only.
+		describable := function.return_mode != '' && !named && !worker && concrete == .void
+			&& !is_group && g.can_abstract(target) && !g.has_checked_parameter(function)
+			&& !argument_ids.any(g.can_change(it))
+		if describable && g.unexpandable[target] {
+			return g.abstract_call(node, target, argument_ids, mut state)
+		}
+		mut value := g.inline_result(function, mut contract) or {
+			if !describable { return err }
+			g.unexpandable[target] = true
+			g.obligations = g.obligations[..saved_obligations].clone()
+			g.range_steps_left = saved_steps
+			return g.abstract_call(node, target, argument_ids, mut state)
+		}
 		if value.typ == .opaque && value.present != '' && value.type_name == 'string' {
 			// The caller sees a string of unknown bytes, which can be a view of
 			// memory that the arguments reach.

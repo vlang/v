@@ -274,10 +274,24 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				return
 			}
 			else {
-				return g.failure(node, 'unsupported indexed write to an unmodeled value')
+				if !unmodeled.pointer {
+					return g.failure(node, 'unsupported indexed write to an unmodeled value')
+				}
+				// `p[i] = v` writes raw memory in `unsafe` code; V does not check
+				// the index.
+				index := g.expression(g.a.child(lhs, 1), mut state)!
+				if !index.typ.is_integer() {
+					return g.failure(node, 'an element index must be an integer')
+				}
 			}
 		}
+		active := g.can_change(g.a.child(node, 1))
+		mark := g.order_mark(active, state)
 		g.unmodeled_write(node, mut state)!
+		// `p[10 / x] = f(mut x)` can evaluate the index on either side of the call.
+		if active {
+			g.check_order(g.a.child(lhs, 1), g.order_effects(mark, g.written_value), state)!
+		}
 		return
 	}
 	if owner.kind == .selector && owner.children_count == 1 {

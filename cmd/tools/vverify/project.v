@@ -1,5 +1,6 @@
 module main
 
+import json2
 import os
 import rand
 import v.pref
@@ -152,6 +153,14 @@ fn load_verification_project(paths []string) !VerificationProject {
 			}
 		}
 	}
+	if builtin_directory != '' && builtin_directory == builtin_root(vlib_directory())
+		&& builtin_directory in root_directories {
+		errors := builtin_type_errors(builtin_directory)!
+		sources = sources.map(verify.SourceFile{
+			...it
+			type_errors: errors[it.file]
+		})
+	}
 	return VerificationProject{sources, root_modules, module_directories, import_directories}
 }
 
@@ -213,6 +222,13 @@ fn compile_project_snapshot(project VerificationProject, backend_function string
 	search_paths << '@vmodules'
 	mut output := ''
 	for module_name in project.root_modules {
+		if project.module_directories[module_name] == builtin_root(vlib) {
+			// `builtin_type_errors` checked it when the project was loaded.
+			if backend_function != '' {
+				return error('the C backend check does not support `builtin`')
+			}
+			continue
+		}
 		root := if in_place_roots[module_name] {
 			project.module_directories[module_name]
 		} else {
@@ -228,6 +244,58 @@ fn compile_project_snapshot(project VerificationProject, backend_function string
 		}
 	}
 	return output
+}
+
+fn builtin_root(vlib string) string {
+	return if vlib == '' { '' } else { os.join_path(vlib, 'builtin') }
+}
+
+struct CheckerDiagnostic {
+	file     string
+	line     int
+	severity string
+	message  string
+}
+
+// builtin_type_errors type-checks `builtin` as a program of its own, since every
+// other program already contains it, and returns the errors by file. V accepts
+// more in `builtin` than in a program, so rules about names, attributes and
+// `unsafe` blocks, which do not change what the code does, are left out.
+fn builtin_type_errors(directory string) !map[string][]verify.SourceError {
+	workdir := os.join_path(os.temp_dir(), 'v_verify_builtin_${os.getpid()}_${rand.uuid_v4()}')
+	os.mkdir(workdir, mode: 0o700)!
+	defer { os.rmdir_all(workdir) or {} }
+	code, output, _ := run_compiler(['-no-builtin', '-enable-globals', '-json-errors', '-message-limit',
+		'1000000', '-b', 'c', '-shared', '-no-skip-unused', '-check', directory],
+		workdir, false)!
+	mut errors := map[string][]verify.SourceError{}
+	mut found := 0
+	for line in output.split_into_lines() {
+		if !line.starts_with('{') { continue }
+		diagnostic := json2.decode[CheckerDiagnostic](line)!
+		if diagnostic.severity != 'error' { continue }
+		found++
+		if is_builtin_privilege(diagnostic.message) { continue }
+		file := os.real_path(os.join_path(directory, os.file_name(diagnostic.file)))
+		errors[file] << verify.SourceError{
+			line:    diagnostic.line
+			message: diagnostic.message
+		}
+	}
+	if code != 0 && found == 0 { return error('V type checking failed:\n${output}') }
+	return errors
+}
+
+// is_builtin_privilege reports whether an error is about something that only
+// `builtin` may do. The verifier itself rejects implicit narrowing conversions.
+fn is_builtin_privilege(message string) bool {
+	for prefix in ['struct name `', 'function name `', 'unknown attribute `',
+		'cannot use `u64` as `int` in argument', 'cannot use `u32` as `int` in argument'] {
+		if message.starts_with(prefix) { return true }
+	}
+	return message.contains('only allowed in `unsafe` blocks')
+		|| message.contains('must be called from an `unsafe` block')
+		|| message.contains('outside `unsafe`')
 }
 
 // vlib_directory returns the `vlib` directory of the compiler that checks the

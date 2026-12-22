@@ -200,6 +200,8 @@ mut:
 	written_value OrderMark
 	// The outer `err` of each failure handler being translated.
 	err_scopes []ErrScope
+	// Fallible callees whose body could not be expanded at some call.
+	unexpandable map[string]bool
 	// Set once a call result can share memory with a local that the function
 	// can write directly. Such a write then refreshes shared results.
 	shares_locals bool
@@ -239,6 +241,7 @@ mut:
 	// `__global` declarations by module and name.
 	global_decls      map[string]map[string]flat.NodeId
 	constant_values   map[string]Value
+	constant_leaks    &ConstantLeaks = unsafe { nil }
 	constant_stack    []string
 	function_name     string
 	return_mode       string
@@ -269,8 +272,11 @@ mut:
 	abstract_outputs_wanted bool
 	// Locals checked with `x is T` in the current function, which V can
 	// smart-cast to a variant with methods of its own.
-	smart_cast_roots     map[string]bool
-	abstract_outputs     []Value
+	smart_cast_roots map[string]bool
+	abstract_outputs []Value
+	// Whether a destructured call of a `!(A, B)` or `?(A, B)` function
+	// succeeded; empty for other calls.
+	abstract_present     string
 	deferred             []DeferredBlock
 	in_defer             bool
 	validating_defer     bool
@@ -642,6 +648,10 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 					g.append_element(expr, mut state)!
 					return
 				}
+				if expr.kind == .lock_expr {
+					g.lock_block(expr, mut state)!
+					return
+				}
 				if expr.kind == .postfix && expr.op in [.inc, .dec] {
 					g.increment(expr, mut state)!
 					return
@@ -677,6 +687,24 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 			return g.failure(node, 'unsupported verification statement `${node.kind}`')
 		}
 	}
+}
+
+// lock_block translates `lock x { ... }` and `rlock x { ... }`. The shared
+// objects are not modeled, and other threads can have changed them, and what
+// they point to, before the lock was taken.
+fn (mut g Generator) lock_block(node &flat.Node, mut state State) ! {
+	if node.children_count < 1 { return g.failure(node, 'unsupported lock block') }
+	children := g.a.children_of(node)
+	for id in children[..children.len - 1] {
+		g.opaque_operand(id, state) or {
+			return g.failure(node, 'a lock requires an unmodeled shared object')
+		}
+	}
+	body := children.last()
+	if g.a.node(body).kind != .block { return g.failure(node, 'unsupported lock block') }
+	g.unseen_effect(node, true, mut state)!
+	g.statement(body, mut state)!
+	g.memory_write()
 }
 
 fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
@@ -715,6 +743,14 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			g.expression(rhs, mut state)!
 		}
 		return
+	}
+	if lhs.kind == .prefix && lhs.op == .mul && lhs.children_count == 1 && node.op == .assign {
+		if pointer := g.opaque_operand(g.a.child(lhs, 0), state) {
+			if pointer.pointer {
+				g.unmodeled_write(node, mut state)!
+				return
+			}
+		}
 	}
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
@@ -814,6 +850,16 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 		targets << children[2..]
 		mut outputs := []Value{}
 		g.call_with_results(g.a.node(children[1]), mut state, true, false, mut outputs)!
+		if outputs.len != count {
+			return g.failure(node, 'multiple assignment has the wrong number of values')
+		}
+		values = outputs.clone()
+	} else if children.len == count + 1 && g.a.node(children[1]).kind == .or_expr {
+		// `a, b := f()!` and `a, b := f() or { return }`.
+		targets << children[0]
+		targets << children[2..]
+		mut outputs := []Value{}
+		g.destructure_outcome(g.a.node(children[1]), mut state, mut outputs)!
 		if outputs.len != count {
 			return g.failure(node, 'multiple assignment has the wrong number of values')
 		}

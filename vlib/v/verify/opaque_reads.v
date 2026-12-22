@@ -337,6 +337,7 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		operand_id := g.a.child(node, 0)
+		if g.is_global_address(operand_id, state) { return address }
 		root := g.address_root(operand_id) or {
 			return g.failure(node, 'an address must point into a local variable')
 		}
@@ -347,6 +348,10 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 			return g.failure(node, 'unsupported address of a map or handle')
 		}
 		if binding.value.typ == .reference {
+			if g.a.node(g.unwrap_value(operand_id)).kind == .ident {
+				// A write through `&r` could point `r` to another object.
+				return g.failure(node, 'the address of a reference is unsupported')
+			}
 			g.escaped[binding.value.target] = true
 			return address
 		}
@@ -853,7 +858,9 @@ fn replace_type_names(text string, from []string, to string) string {
 // resolves import aliases: in a file with `import foo as bar`, `bar.Node` is
 // `foo.Node`. An alias with different meanings across the module's files makes
 // the type unresolvable.
-fn (g &Generator) type_name_in(module_name string, raw string) string {
+fn (g &Generator) type_name_in(module_name string, declared string) string {
+	// A `shared` object has the fields and methods of its type.
+	raw := declared.trim_string_left('shared ')
 	text := if g.current_generics.len > 0 {
 		own_type_names(raw, g.current_generics)
 	} else {
@@ -1071,6 +1078,21 @@ fn (g &Generator) global_kind(node &flat.Node, name string) string {
 	if text == '' { return '' }
 	if text == 'string' || text in snapshot_element_names { return 'modeled' }
 	return 'opaque'
+}
+
+// is_global_address reports whether `id`, the operand of `&`, is a `__global`
+// or a field of one. An element of a global needs a bounds check.
+fn (g &Generator) is_global_address(id flat.NodeId, state State) bool {
+	mut node := g.a.node(id)
+	for node.kind in [.selector, .paren] && node.children_count == 1 {
+		node = g.a.child_node(node, 0)
+	}
+	if node.kind != .ident || node.children_count != 0 || node.value in state.bindings {
+		return false
+	}
+	file, _ := g.node_source(node)
+	declaration := g.global_decls[g.modules[file]][node.value] or { return false }
+	return declaration != flat.empty_node
 }
 
 // writes_unmodeled_memory reports whether `lhs`, a field selection, writes a
