@@ -380,12 +380,18 @@ fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visit
 	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
 	key := ownership_temporary_generic_result_key(flat.NodeId(decl.idx), tc.resolve_type(id).source_type_id())
 	if proof := tc.ownership.temporary_generic_results[key] { return proof }
-	if proof := tc.ownership.temporary_summaries[decl.idx] { return proof.independent_result }
+	if proof := tc.ownership.temporary_summaries[decl.idx] {
+		// The summary of a generic `!T` or `?T` result says nothing about this call's type.
+		if tc.ownership.temporaries_ready || !tc.ownership_result_payload_is_unknown(proof.result_type) {
+			return proof.independent_result
+		}
+	}
 	// Recurse only during summary construction, while all bodies are intact.
 	if tc.ownership.temporaries_ready || visiting.len == 0 { return false }
 	result := tc.fn_ret_types[name] or { return false }
 	mut result_type := result.source_type_id()
-	if tc.type_text_has_generic_placeholder(result_type) {
+	if tc.type_text_has_generic_placeholder(result_type)
+		|| tc.ownership_result_payload_is_unknown(result_type) {
 		// A generic callee such as `arc.new[T]` is proven for the concrete
 		// result type of this call, not for its placeholder signature.
 		result_type = tc.resolve_type(id).source_type_id()
@@ -421,6 +427,27 @@ fn (tc &TypeChecker) ownership_independent_clone(id flat.NodeId, typ Type) bool 
 	}
 	mut seen := map[u32]bool{}
 	return tc.ownership_copy_has_independent_storage(typ, mut seen)
+}
+
+// ownership_result_payload_is_unknown reports whether `typ` is an option or result of an
+// unknown type, as the signature of a generic function that returns `!T` or `?T` has.
+fn (tc &TypeChecker) ownership_result_payload_is_unknown(typ u32) bool {
+	if typ == 0 { return false }
+	result := unalias_type(tc.parse_type(typ))
+	return (result is OptionType || result is ResultType)
+		&& unalias_type(unwrap_option_or_result(result)) is Unknown
+}
+
+// ownership_proof_is_in_generic_body reports whether the innermost declaration of a
+// return proof is generic. The checker marks a borrowed value to be cloned in the
+// template, but an instance can lose that mark and return the borrowed value itself.
+fn (tc &TypeChecker) ownership_proof_is_in_generic_body(visiting []flat.NodeId) bool {
+	if visiting.len == 0 { return false }
+	for param in tc.infer_decl_generic_param_ids(*tc.a.node(visiting.last())) {
+		// A lifetime parameter makes no instances.
+		if !flat.source_type_name(param).starts_with('^') { return true }
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, expected u32, visiting []flat.NodeId, depth int) bool {
@@ -461,10 +488,13 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 				flat.source_type_syntax(expected).raw_base(), visiting, depth + 1))
 		}
 		typ = unalias_type(tc.parse_type(flat.source_type_syntax(expected).raw_base()))
+		// The payload of a generic signature can still own storage in an instance.
+		if typ is Unknown { return false }
 		// Unwrapping a borrowed optional interface clones the concrete payload.
 		// The fallback and every implementation must also be independent.
 		if typ is Interface && node.kind == .or_expr && node.children_count == 2
-			&& tc.ownership_expr_is_borrowed_projection(tc.a.child(&node, 0)) {
+			&& tc.ownership_expr_is_borrowed_projection(tc.a.child(&node, 0))
+			&& !tc.ownership_proof_is_in_generic_body(visiting) {
 			impls := tc.interface_impl_names(typ.source_type_id())
 			if impls.len == 0 { return false }
 			for impl in impls {
@@ -491,7 +521,8 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	}
 	if !tc.ownership_type_requires_destruction(typ) { return true }
 	// typ is the payload of an option or result.
-	if node.kind in [.ident, .selector, .index] && tc.ownership_independent_clone(id, typ) {
+	if node.kind in [.ident, .selector, .index] && tc.ownership_independent_clone(id, typ)
+		&& !tc.ownership_proof_is_in_generic_body(visiting) {
 		return true
 	}
 	match node.kind {
@@ -589,6 +620,18 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		}
 		.block, .match_branch {
 			return node.children_count > 0 && tc.ownership_value_has_independent_storage(tc.a.child(&node, node.children_count - 1), expected, visiting, depth + 1)
+		}
+		.or_expr {
+			// `f() or { fallback }`, `f()!` and `f()?` give the value of the call, or of the
+			// fallback when it does not return or panic.
+			if node.children_count == 0
+				|| !tc.ownership_value_has_independent_storage(tc.a.child(&node, 0), expected, visiting, depth + 1) {
+				return false
+			}
+			if node.value in ['!', '?'] || node.children_count < 2 { return true }
+			fallback := tc.a.child(&node, 1)
+			return tc.stmt_definitely_returns(fallback)
+				|| tc.ownership_value_has_independent_storage(fallback, expected, visiting, depth + 1)
 		}
 		.if_expr, .match_stmt {
 			if node.children_count < if node.kind == .if_expr { 3 } else { 2 } { return false }
