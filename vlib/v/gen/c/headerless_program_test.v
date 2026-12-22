@@ -213,28 +213,30 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 	root := os.join_path(os.vtmp_dir(), 'bsd_executable_headers_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.c.v')
 	targets := ['freebsd', 'openbsd']
 	program := 'import os\nfn main() {\n executable := os.executable()\n assert os.is_file(executable)\n assert os.real_path(executable) == os.real_path(os.args[0])\n}\n'
-	for with_explicit_header in [false, true] {
-		os.write_file(source, if with_explicit_header {
-			'#include <time.h>\n' + program
-		} else {
-			program
-		})!
-		mut builds := []thread os.Result{}
+	// Separate inputs let both BSD targets build both variants concurrently.
+	standalone := os.join_path(root, 'standalone.c.v')
+	with_header := os.join_path(root, 'with_header.c.v')
+	os.write_file(standalone, program)!
+	os.write_file(with_header, '#include <time.h>\n' + program)!
+	sources := [standalone, with_header]
+	mut builds := []thread os.Result{}
+	for source in sources {
 		for target in targets {
-			c_file := os.join_path(root, '${target}.c')
 			builds << spawn run_headerless_target_v(['-nocache', '-gc', 'none', '-os', target,
-				'-o', c_file, source])
+				'-o', '${source}.${target}.c', source])
 		}
-		for i, generated in builds.wait() {
-			target := targets[i]
-			c_file := os.join_path(root, '${target}.c')
+	}
+	results := builds.wait()
+	for i, source in sources {
+		for j, target in targets {
+			generated := results[i * targets.len + j]
+			c_file := '${source}.${target}.c'
 			assert generated.exit_code == 0, generated.output
 			code := os.read_file(c_file)!
 			assert code.contains('sysctl('), target
-			if with_explicit_header {
+			if source == with_header {
 				assert code.contains('#include <sys/sysctl.h>'), '${target}: native headers own sysctl declarations'
 			} else {
 				assert !code.contains('#include <sys/sysctl.h>'), '${target}: standalone builds provide the core ABI'
