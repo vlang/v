@@ -28,8 +28,8 @@ mut:
 	tags        map[string][]string
 	retractions map[string][]string
 	candidates  map[string]Module
-	// checkouts holds the clones made to read a release's retractions, by candidate key,
-	// so that choosing that release as a candidate does not clone it again.
+	// Reuse checkouts from registered source discovery and retraction checks
+	// when evaluating the corresponding candidate.
 	checkouts   map[string]string
 	exact_refs  map[string][]string
 	paths       []string
@@ -199,7 +199,14 @@ fn (mut r Resolver) source(raw string, mut selector VpmInstallServerSelector) !s
 		r.aliases[ident] = id
 		if id !in r.sources {
 			r.sources[id] = m
-			r.candidates[id + '\0' + m.version + '\0'] = m
+			key := id + '\0' + m.version + '\0'
+			if m.is_external {
+				r.candidates[key] = m
+			} else {
+				// The registry supplies the name. Only a selected checkout needs
+				// a readable manifest, which can differ from the default branch.
+				r.checkouts[key] = m.tmp_path
+			}
 		}
 		return id
 	}
@@ -236,6 +243,11 @@ fn (mut r Resolver) version_retractions(id string) ![]string {
 	// Clone the latest release where `candidate` would, since it is usually the
 	// release chosen next.
 	key := id + '\0' + latest + '\0'
+	if checkout := r.checkouts[key] {
+		ranges := checkout_retractions(checkout, url, latest)!
+		r.retractions[id] = ranges
+		return ranges
+	}
 	if key in r.candidates {
 		// Its checkout already exists and belongs to that candidate.
 		ranges := latest_version_retractions(url, r.version_tags(id)!)!
@@ -322,7 +334,6 @@ fn (mut r Resolver) candidate(id string, version string, revision string) !Modul
 	}
 	mut path := ''
 	if checkout := r.checkouts[key] {
-		// `version_retractions` already cloned this release (git, at the tag).
 		path = checkout
 		r.checkouts.delete(key)
 	} else {
@@ -333,10 +344,15 @@ fn (mut r Resolver) candidate(id string, version string, revision string) !Modul
 	if revision != '' || is_git_commit_hash(version) {
 		vcs.checkout(path, if revision == '' { version } else { revision })!
 	}
-	manifest := vmod.from_file(os.join_path(path, 'v.mod')) or {
+	manifest_path := os.join_path(path, 'v.mod')
+	manifest := vmod.from_file(manifest_path) or {
 		if m.is_external {
 			return error('`${m.url}@${version}` has no valid v.mod: ${err.msg()}')
 		}
+		if os.exists(manifest_path) {
+			return error('invalid `v.mod` for `${m.name}${at_version(version)}`: ${err.msg()}')
+		}
+		m.warn_missing_manifest(err.msg())
 		vmod.Manifest{}
 	}
 	if m.is_external && direct_install_mod_path('', manifest.name) != direct_install_mod_path('', m.manifest.name) {

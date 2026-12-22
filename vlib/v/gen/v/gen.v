@@ -4554,7 +4554,7 @@ fn (mut g Gen) struct_decl(id flat.NodeId) {
 	if fields.len > 0 && g.a.node(fields.last()).kind == .fn_contract {
 		clause := g.a.node(fields.last())
 		g.struct_fields(fields[..fields.len - 1], g.struct_body_start(n), clause.pos.offset, compact, true)
-		g.write(' invariant ')
+		g.write(' ${clause.typ_text()} ')
 		g.expr(g.a.child(clause, 0))
 		g.writeln('')
 	} else {

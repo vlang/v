@@ -64,50 +64,44 @@ fn reference_append_path_component(mut sb strings.Builder, component string, tri
 
 @[direct_array_access]
 fn reference_normalize_path_in_builder(mut sb strings.Builder) {
-	mut fs := `\\`
-	mut rs := `/`
+	// Compact in one pass, keeping the first separator in each run of // or /./.
+	sep := os.path_separator[0]
+	mut write := 0
 	$if windows {
-		fs = `/`
-		rs = `\\`
+		// Preserve a two-separator UNC or device prefix outside normalization.
+		if sb.len >= 2 && sb[0] in [`/`, `\\`] && sb[1] in [`/`, `\\`]
+			&& (sb.len == 2 || sb[2] !in [`/`, `\\`]) {
+			sb[0] = sep
+			sb[1] = sep
+			write = 2
+		}
 	}
-	for idx in 0 .. sb.len {
-		unsafe {
-			if sb[idx] == fs {
-				sb[idx] = rs
+	mut after_separator := false
+	for read := write; read < sb.len; read++ {
+		ch := sb[read]
+		if ch == `/` || ch == `\\` {
+			if after_separator {
+				continue
 			}
-		}
-	}
-	mut idx := 0
-	$if windows {
-		// Preserve the two separators introducing a UNC or device path.
-		if sb.len >= 2 && sb[0] == rs && sb[1] == rs && (sb.len == 2 || sb[2] != rs) {
-			idx = 2
-		}
-	}
-	for idx < sb.len {
-		if idx + 2 < sb.len && sb[idx] == rs && sb[idx + 1] == `.` && sb[idx + 2] == rs {
-			unsafe {
-				// let `/foo/./bar.txt` become `/foo/bar.txt` in place
-				for j := idx + 1; j < sb.len - 2; j++ {
-					sb[j] = sb[j + 2]
-				}
-				sb.len -= 2
+			sb[write] = sep
+			after_separator = true
+		} else {
+			if after_separator && ch == `.` && read + 1 < sb.len && sb[read + 1] in [
+				`/`,
+				`\\`,
+			] {
+				continue
 			}
-			continue
+			sb[write] = ch
+			after_separator = false
 		}
-		if idx + 1 < sb.len && sb[idx] == rs && sb[idx + 1] == rs {
-			unsafe {
-				// let `/foo//bar.txt` become `/foo/bar.txt` in place
-				for j := idx + 1; j < sb.len - 1; j++ {
-					sb[j] = sb[j + 1]
-				}
-				sb.len -= 1
-			}
-			continue
-		}
-		idx++
+		write++
 	}
+	sb.go_back_to(write)
 }
+
+// All draw bounds in the two path generators are below 16.
+const path_draw_masks = []u32{len: 16, init: (u32(1) << (bits.len_32(u32(index)) + 1)) - 1}
 
 struct PathGenerator {
 mut:
@@ -118,7 +112,7 @@ mut:
 // so the local generator reproduces the same seeded path pairs.
 @[inline]
 fn (mut gen PathGenerator) draw(bound int) int {
-	mask := (u32(1) << (bits.len_32(u32(bound)) + 1)) - 1
+	mask := path_draw_masks[bound]
 	for {
 		value := int(gen.rng.u32() & mask)
 		if value < bound {
@@ -129,11 +123,15 @@ fn (mut gen PathGenerator) draw(bound int) int {
 
 // path_of_special_bytes is a text of up to `max` of the bytes that
 // os.join_path_single treats in a way of their own, and of two letters.
+@[direct_array_access]
 fn (mut gen PathGenerator) path_of_special_bytes(mut sb strings.Builder, max int) {
 	alphabet := 'ab../\\:'
 	sb.clear()
-	for _ in 0 .. gen.draw(max + 1) {
-		sb.write_u8(alphabet[gen.draw(alphabet.len)])
+	length := gen.draw(max + 1)
+	// Reserve once and initialize every byte before the builder is read.
+	unsafe { sb.grow_len(length) }
+	for i in 0 .. length {
+		sb[i] = alphabet[gen.draw(alphabet.len)]
 	}
 }
 

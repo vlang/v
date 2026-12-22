@@ -461,3 +461,15 @@ fn test_aes_gcm_aead_contract() ! {
 		assert false, 'missing additional data must fail authentication'
 	}
 }
+
+fn test_aes_gcm_free_releases_state() ! {
+	key_bytes := [16]u8{}
+	key := unsafe { (&key_bytes[0]).vbytes(key_bytes.len) }
+	nonce_bytes := [12]u8{}
+	nonce := unsafe { (&nonce_bytes[0]).vbytes(nonce_bytes.len) }
+	mut g := new_aes_gcm(key)!
+	plaintext := 'vlang'.bytes()
+	out := g.encrypt(plaintext, nonce, []u8{})!
+	assert g.decrypt(out, nonce, []u8{})! == plaintext
+	unsafe { g.free() }
+}

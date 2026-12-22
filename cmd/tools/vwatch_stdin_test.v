@@ -234,7 +234,7 @@ fn main() {
 		process.use_pgroup = true
 		mut args := [vwatch_stdin_vexe]
 		if watch {
-			args << ['watch', '--only-watch=*.v']
+			args << ['-no-prod-options', 'watch', '--only-watch=*.v']
 		}
 		args << ['run', source_path, marker_path]
 		command := args.map(os.quoted_path(it)).join(' ')

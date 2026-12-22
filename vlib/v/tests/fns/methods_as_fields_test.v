@@ -97,7 +97,7 @@ fn test_methods_as_fields_ref() {
 }
 
 struct GG_Ctx {
-	frame_fn fn (voidptr) int
+	frame_fn fn (voidptr) int @[required]
 }
 
 @[heap]

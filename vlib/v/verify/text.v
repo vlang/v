@@ -78,6 +78,8 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 			continue
 		}
 		value := g.expression(expr_id, mut state)!
+		// A `str` method assumes the struct's invariant.
+		if value.typ == .record { g.record_invariant(child, value, mut state, false)! }
 		if value.typ in [.channel, .worker, .reference, .dictionary] {
 			return g.failure(child, 'interpolating maps, handles or references is unsupported')
 		}
@@ -106,6 +108,10 @@ fn (mut g Generator) unsafe_value(node &flat.Node, mut state State) !Value {
 	if children.len == 1 {
 		only := g.a.node(children[0])
 		if only.kind == .expr_stmt && only.children_count == 1 {
+			// `unsafe { p }` of an unmodeled local forwards it, like `p`.
+			if forwarded := g.forwarded_opaque(g.a.child(only, 0), state) {
+				return forwarded
+			}
 			return g.expression(g.a.child(only, 0), mut state)
 		}
 	}

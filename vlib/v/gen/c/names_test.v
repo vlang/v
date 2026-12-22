@@ -212,6 +212,16 @@ fn test_cached_cname_fast_paths_match_canonical_naming() {
 	}
 }
 
+fn test_join_temporaries_are_reserved_in_cached_and_uncached_names() {
+	mut g := FlatGen.new()
+	for name in ['__j0', '__j10_number_2', '__j1_result'] {
+		assert c_name(name) != name
+		assert g.cname(name) == c_name(name)
+		assert g.cname('C.' + name) == name
+	}
+	assert g.cname('__join') == '__join'
+}
+
 fn test_cached_cname_classifier_preserves_special_names_and_bytes() {
 	mut g := FlatGen.new()
 	for name in ['', '.', '9name', 'a..b', 'a__b.c', '__internal_symbol_x', '__internal_symbol_x.y',
@@ -544,6 +554,11 @@ fn aligned_struct_decl_c(ccompiler string, attrs string, union_decl bool) string
 	g.register_struct_decl_info_at(int(node_id), name, name, 'main', '/project/main.v', '/project/main.v', a.nodes[int(node_id)])
 	g.emit_struct(name)
 	return g.sb.str()
+}
+
+fn test_aligned_struct_decls_preserve_tinyc_alignment_with_glibc() {
+	tcc := aligned_struct_decl_c('tcc', 'aligned=64', false)
+	assert tcc.contains('} __attribute((aligned(64)));'), tcc
 }
 
 fn test_aligned_struct_decls_use_the_msvc_alignment_spelling() {

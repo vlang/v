@@ -212,11 +212,10 @@ fn test_generic_codegen_after_scoped_transform_with_two_workers() {
 
 const lmsr_vexe = @VEXE
 
-// A worker of the parallel transform appends into a fixed share of the AST, sized
-// by the cost of its functions. Lowering a function that is one dense `match`
-// appends more than its node count, so two of them overflowed their regions:
-// "array with the flag `.nogrow` cannot grow in size".
-fn test_dense_matches_fit_their_transform_regions() {
+// Lowering a function that is one dense `match` appends more than its node count. The workers of a
+// program once appended into fixed shares of the AST, sized by cost, and two such functions overflowed
+// theirs: "array with the flag `.nogrow` cannot grow in size".
+fn test_dense_matches_build_in_parallel() {
 	pid := os.getpid()
 	src := os.join_path(os.temp_dir(), 'v_large_match_shared_region_${pid}.v')
 	out := os.join_path(os.temp_dir(), 'v_large_match_shared_region_program_${pid}')
