@@ -24,7 +24,7 @@ fn main() {
 }
 "
 
-fn skill_assert_notices(flags []string) []string {
+fn test_assert_skill_claim_in_default_and_prod_builds() {
 	root := os.join_path(os.vtmp_dir(), 'skill_assert_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -32,22 +32,19 @@ fn skill_assert_notices(flags []string) []string {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, skill_assert_source.trim_left('\n')) or { panic(err) }
-	result := os.exec([@VEXE, ...flags, '-check', source])
-	assert result.exit_code == 0, result.output
-	return result.output.split_into_lines().filter(it.contains('notice: assert contains'))
-}
-
-fn test_assert_skill_claim_in_every_build() {
-	notices := skill_assert_notices([])
+	prod_check := spawn os.exec([@VEXE, '-prod', '-check', source])
+	ordinary := os.exec([@VEXE, '-check', source])
+	prod := prod_check.wait()
+	assert ordinary.exit_code == 0, ordinary.output
+	notices := ordinary.output.split_into_lines().filter(it.contains('notice: assert contains'))
 	assert notices.len == 1, notices.join('\n')
 	assert notices[0].contains('a channel receive')
 	assert notices[0].contains(':9:'), notices[0]
-}
 
-fn test_assert_skill_claim_under_prod() {
-	notices := skill_assert_notices(['-prod'])
-	assert notices.len == 3, notices.join('\n')
-	assert notices[0].contains('a channel receive')
-	assert notices[1].contains('a call that modifies its receiver')
-	assert notices[2].contains('a call with a `mut` argument')
+	assert prod.exit_code == 0, prod.output
+	prod_notices := prod.output.split_into_lines().filter(it.contains('notice: assert contains'))
+	assert prod_notices.len == 3, prod_notices.join('\n')
+	assert prod_notices[0].contains('a channel receive')
+	assert prod_notices[1].contains('a call that modifies its receiver')
+	assert prod_notices[2].contains('a call with a `mut` argument')
 }

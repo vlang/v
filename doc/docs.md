@@ -2302,6 +2302,7 @@ You can only modify their elements in place.
 Assigning a fixed size array to a new variable copies its elements. For example, given an
 immutable `a` of type `[4]u16`, you can change `b[0]` after `mut b := a` without changing `a[0]`.
 Elements that contain references can still share the data they point to.
+Equality compares floating-point elements by value, so positive and negative zero compare equal.
 
 A type alias for a fixed size array accepts the same `init:` field as the underlying type.
 
@@ -11729,6 +11730,19 @@ and hardening builds. It composes with `-gc none` and with sanitizer flags
 (`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
 affect `C.` calls, which stay outside V's bounds information.
 
+With the C backend and `-gc none`, the mode also checks manual memory
+management: V allocations are tracked, so double frees, invalid frees and
+use-after-free accesses panic instead of corrupting memory, and indexing also
+validates the final address against the tracked allocation, so a corrupted or
+torn array or string header cannot turn the length check into an out-of-bounds
+access. The native backends (`-b amd64`, `-b arm64`) currently keep the index
+bounds checks only and print a warning about the checks that are not enforced
+there yet.
+
+Pointer field accesses (`p.field`) are validated against the tracked allocation
+too, so reading or writing a field after `free` panics instead of touching stale
+memory.
+
 > [!NOTE]
 > This is work in progress.
 
@@ -12477,6 +12491,11 @@ println(f()) // prints 45
 ## Cross compilation
 
 Cross compilation is supported for Windows, Linux and FreeBSD.
+
+Cross-compiled executables run without Boehm GC, except for Linux amd64 executables built
+on macOS, for which V compiles its bundled collector. For every other target, an explicit
+Boehm `-gc` mode is rejected, and the default prints a warning. Build natively for the target
+to keep the collector.
 
 To cross compile your project simply run:
 

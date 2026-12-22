@@ -35,6 +35,22 @@ pub fn maxof[T]() T {
 	}
 }
 
+// checked_cast returns `x` converted to the integer type `U`, or `none` if
+// `x` is outside the range of `U`, where a plain `U(x)` cast would silently
+// wrap or truncate. Only integer types up to 64 bits are supported.
+@[inline]
+pub fn checked_cast[T, U](x T) ?U {
+	$if (T is i8 || T is i16 || T is i32 || T is i64 || T is int || T is u8 || T is u16 || T is u32 || T is u64) && (U is i8 || U is i16 || U is i32 || U is i64 || U is int || U is u8 || U is u16 || U is u32 || U is u64) {
+	} $else {
+		$compile_error('math: checked_cast only supports integer types up to 64 bits')
+	}
+	v := i128(x)
+	if v < i128(minof[U]()) || v > i128(maxof[U]()) {
+		return none
+	}
+	return U(x)
+}
+
 // minof returns the minimum value of the type `T`
 @[inline]
 pub fn minof[T]() T {

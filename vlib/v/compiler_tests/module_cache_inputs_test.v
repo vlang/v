@@ -180,13 +180,13 @@ fn test_module_cache_string_symbol_rewrite_preserves_literal_bytes() {
 	write_module_cache_file(root, 'main.v', "module main
 
 fn main() {
-	println('_str_0')
+	println('_s0')
 }
 ")
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'out')
 	compile_module_cache_project(v_bin, cache_dir, main_file, output)
-	assert run_module_cache_binary(output) == '_str_0'
+	assert run_module_cache_binary(output) == '_s0'
 }
 
 fn test_opaque_headers_bypass_object_cache_when_c_flags_change() {

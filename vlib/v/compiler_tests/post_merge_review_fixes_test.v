@@ -1,3 +1,4 @@
+import arrays.parallel
 import json2
 import os
 import v.cmdexec
@@ -71,6 +72,24 @@ fn run_good_with_c(v_bin string, name string, src string) (string, string) {
 	return out, c_source
 }
 
+struct ReviewFlagCase {
+	name     string
+	flags    string
+	expected string
+}
+
+fn check_review_flag_cases(v_bin string, source string, cases []ReviewFlagCase) {
+	builds := parallel.amap(cases, fn [v_bin, source] (variant ReviewFlagCase) os.Result {
+		return compile_review_project(v_bin, variant.name, variant.flags, {
+			'main.v': source
+		}, 'main.v')
+	}, workers: 2)
+	for i, variant in cases {
+		result := run_compiled_project(variant.name, builds[i])
+		assert result.run_output == variant.expected, variant.name
+	}
+}
+
 fn run_good_with_flags(v_bin string, name string, flags string, src string) string {
 	good_src := '${tmp_test_path(name)}.v'
 	os.write_file(good_src, src) or { panic(err) }
@@ -125,12 +144,20 @@ fn gen_c(v_bin string, name string, src string) string {
 }
 
 fn gen_c_with_flags(v_bin string, name string, flags string, src string) string {
+	return read_generated_c(name, compile_to_c(v_bin, name, flags, src))
+}
+
+fn compile_to_c(v_bin string, name string, flags string, src string) os.Result {
 	src_path := '${tmp_test_path(name)}.v'
 	os.write_file(src_path, src) or { panic(err) }
 	c_path := '${tmp_test_path(name)}.c'
 	os.rm(c_path) or {}
-	compile := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), src_path, '-b', 'c',
-		'-o', c_path])
+	return os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), src_path, '-b', 'c', '-o',
+		c_path])
+}
+
+fn read_generated_c(name string, compile os.Result) string {
+	c_path := '${tmp_test_path(name)}.c'
 	assert compile.exit_code == 0, '${name}: ${compile.output}'
 	assert os.exists(c_path)
 	return os.read_file(c_path) or { panic(err) }
@@ -317,6 +344,11 @@ fn run_good_project_with_flags(v_bin string, name string, flags string, files ma
 }
 
 fn run_good_project_result(v_bin string, name string, flags string, files map[string]string, input string) GoodProjectRun {
+	compile := compile_review_project(v_bin, name, flags, files, input)
+	return run_compiled_project(name, compile)
+}
+
+fn compile_review_project(v_bin string, name string, flags string, files map[string]string, input string) os.Result {
 	root := '${tmp_test_path(name)}_project'
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
@@ -327,8 +359,12 @@ fn run_good_project_result(v_bin string, name string, flags string, files map[st
 	}
 	input_path := if input.len == 0 { root } else { os.join_path(root, input) }
 	good_bin := tmp_test_path(name)
-	compile := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), input_path, '-b', 'c',
+	return os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), input_path, '-b', 'c',
 		'-o', good_bin])
+}
+
+fn run_compiled_project(name string, compile os.Result) GoodProjectRun {
+	good_bin := tmp_test_path(name)
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 	run := os.exec([good_bin])
@@ -361,21 +397,7 @@ fn run_good_project_relative_input(v_bin string, name string, flags string, file
 	return run.output.trim_space()
 }
 
-fn run_bad_project(v_bin string, name string, files map[string]string, inputs []string, expected string) {
-	root := '${tmp_test_path(name)}_project'
-	if os.exists(root) {
-		os.rmdir_all(root) or { panic(err) }
-	}
-	os.mkdir_all(root) or { panic(err) }
-	for rel, src in files {
-		write_project_file(root, rel, src)
-	}
-	mut input_paths := []string{cap: inputs.len}
-	for input in inputs {
-		input_paths << os.join_path(root, input)
-	}
-	bad_bin := tmp_test_path(name)
-	compile := os.exec([v_bin, ...input_paths, '-b', 'c', '-o', bad_bin])
+fn check_bad_project(name string, compile os.Result, expected string) {
 	assert compile.exit_code != 0, '${name}: ${compile.output}'
 	assert compile.output.contains(expected), '${name}: ${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
@@ -383,7 +405,7 @@ fn run_bad_project(v_bin string, name string, files map[string]string, inputs []
 
 fn test_compiler_vexe_env_uses_running_executable() {
 	v_bin := build_v3()
-	c_source := gen_c(v_bin, 'compiler_vexe_env', 'fn main() {}')
+	c_source := gen_c(v_bin, 'compiler_vexe_env', 'fn main() { println(42) }')
 	assert !c_source.contains('v_vexe_target')
 	assert !c_source.contains('fopen(v_src')
 	assert !c_source.contains('v_checkout_vexe')
@@ -421,13 +443,19 @@ fn test_filelock_helpers_are_inlined_in_generated_c() {
 	fd_type := $if windows { 'voidptr' } $else { 'i32' }
 	lock_int_type := $if windows { 'int' } $else { 'i32' }
 	invalid_handle := $if windows { 'voidptr(-1)' } $else { 'i32(-1)' }
-	c_source := gen_c(v_bin, 'filelock_helpers_inline', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_unlock(${invalid_handle}, u64(0), u64(0))\n}\n')
+	// Build the three independent fixtures concurrently, keeping assertions on the test thread.
+	helpers_name := 'filelock_helpers_inline'
+	status_name := 'filelock_custom_prefix_decl'
+	helpers_build := spawn compile_to_c(v_bin, helpers_name, '', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_unlock(${invalid_handle}, u64(0), u64(0))\n}\n')
+	status_build := spawn compile_to_c(v_bin, status_name, '', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_status() int\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_status()\n}\n')
+	out := run_good(v_bin, 'filelock_user_names_not_helpers', 'fn v_filelock_lock() int {\n\treturn 3\n}\n\nfn v_filelock_unlock() int {\n\treturn 4\n}\n\nfn main() {\n\tprintln(int_str(v_filelock_lock() + v_filelock_unlock()))\n}\n')
+	c_source := read_generated_c(helpers_name, helpers_build.wait())
+	status_source := read_generated_c(status_name, status_build.wait())
 	assert !c_source.contains('filelock_helpers.h')
 	assert c_source.contains('static inline int v_filelock_lock(')
 	assert c_source.contains('static inline int v_filelock_unlock(')
 	assert c_source.contains('#ifndef V_OS_FILELOCK_HELPERS_H')
 	assert !c_source.contains('v_filelock_status')
-	status_source := gen_c(v_bin, 'filelock_custom_prefix_decl', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_status() int\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_status()\n}\n')
 	// A user function with the helpers' prefix keeps its own declaration. A Windows
 	// unit includes the SDK headers, so cgen leaves bodyless C functions of a file
 	// without `#include` or `#flag` to them and writes no prototype on that target.
@@ -436,7 +464,6 @@ fn test_filelock_helpers_are_inlined_in_generated_c() {
 	} $else {
 		assert status_source.contains('int v_filelock_status(')
 	}
-	out := run_good(v_bin, 'filelock_user_names_not_helpers', 'fn v_filelock_lock() int {\n\treturn 3\n}\n\nfn v_filelock_unlock() int {\n\treturn 4\n}\n\nfn main() {\n\tprintln(int_str(v_filelock_lock() + v_filelock_unlock()))\n}\n')
 	assert out == '7'
 }
 
@@ -3476,26 +3503,32 @@ fn main() {
 
 fn test_comptime_if_threads_expression_is_deferred() {
 	v_bin := build_v3()
-	without_spawn := run_good(v_bin, 'comptime_threads_expr_without_spawn', 'fn main() {
+	mut projects := []NativeReviewProject{}
+	projects << NativeReviewProject{'comptime_threads_expr_without_spawn', '7', {
+		'main.v': 'fn main() {
 	value := $if threads { 41 } $else { 7 }
 	println(int_str(value))
 }
-')
-	assert without_spawn == '7'
-	with_spawn := run_good(v_bin, 'comptime_threads_expr_with_spawn', 'fn work() {}
+'
+	}}
+	projects << NativeReviewProject{'comptime_threads_expr_with_spawn', '41', {
+		'main.v': 'fn work() {}
 
 fn main() {
 	value := $if threads { 41 } $else { 7 }
 	spawn work()
 	println(int_str(value))
 }
-')
-	assert with_spawn == '41'
+'
+	}}
+	check_native_review_projects(v_bin, '', projects)
 }
 
 fn test_comptime_if_threads_does_not_count_spawns_in_its_own_branches() {
 	v_bin := build_v3()
-	statement_out := run_good(v_bin, 'threads_statement_spawn_does_not_self_enable', 'fn work() {}
+	mut projects := []NativeReviewProject{}
+	projects << NativeReviewProject{'threads_statement_spawn_does_not_self_enable', 'single\n7', {
+		'main.v': 'fn work() {}
 
 fn main() {
 	$if threads {
@@ -3507,10 +3540,11 @@ fn main() {
 	value := $if threads { 41 } $else { 7 }
 	println(int_str(value))
 }
-')
-	assert statement_out == 'single\n7'
+'
+	}}
 
-	top_level_out := run_good(v_bin, 'threads_top_level_spawn_does_not_self_enable', '$if threads {
+	projects << NativeReviewProject{'threads_top_level_spawn_does_not_self_enable', '7', {
+		'main.v': '$if threads {
 	fn selected_value() int {
 		spawn work()
 		return 41
@@ -3526,15 +3560,15 @@ fn work() {}
 fn main() {
 	println(int_str(selected_value()))
 }
-')
-	assert top_level_out == '7'
+'
+	}}
 
-	import_out := run_good_project(v_bin, 'threads_import_spawn_does_not_self_enable', {
+	projects << NativeReviewProject{'threads_import_spawn_does_not_self_enable', 'single', {
 		'v.mod':           "Module { name: 'threads_import_spawn_does_not_self_enable' }\n"
 		'worker/worker.v': 'module worker\n\n$if threads {\n\tpub fn mode() string {\n\t\tspawn work()\n\t\treturn "threads"\n\t}\n} $else {\n\tpub fn mode() string {\n\t\treturn "single"\n\t}\n}\n\nfn work() {}\n'
 		'main.v':          'module main\n\nimport worker\n\nfn main() {\n\tprintln(worker.mode())\n}\n'
-	}, 'main.v')
-	assert import_out == 'single'
+	}}
+	check_native_review_projects(v_bin, '', projects)
 }
 
 fn test_comptime_if_threads_counts_spawns_in_non_builtin_threads_conditions() {
@@ -3633,10 +3667,10 @@ fn main() {
 	println(int_str(top_level_value()))
 }
 '
-	without_define := run_good(v_bin, 'comptime_custom_threads_default', source)
-	assert without_define == 'optional disabled\n7\ndefine enabled\n41\n7'
-	with_define := run_good_with_flags(v_bin, 'comptime_custom_threads_enabled', '-d threads', source)
-	assert with_define == 'optional enabled\n41\ndefine enabled\n41\n41'
+	check_review_flag_cases(v_bin, source, [
+		ReviewFlagCase{'comptime_custom_threads_default', '', 'optional disabled\n7\ndefine enabled\n41\n7'},
+		ReviewFlagCase{'comptime_custom_threads_enabled', '-d threads', 'optional enabled\n41\ndefine enabled\n41\n41'},
+	])
 }
 
 fn test_top_level_comptime_if_threads_prunes_inactive_declarations_before_collect() {
@@ -3663,18 +3697,18 @@ fn main() {
 
 fn test_comptime_if_threads_counts_spawns_in_imported_modules() {
 	v_bin := build_v3()
-	out := run_good_project(v_bin, 'threads_spawn_in_imported_module', {
+	mut projects := []NativeReviewProject{}
+	projects << NativeReviewProject{'threads_spawn_in_imported_module', 'threads', {
 		'v.mod':           "Module { name: 'threads_spawn_in_imported_module' }\n"
 		'worker/worker.v': 'module worker\n\nfn work() {}\n\npub fn start() {\n\tspawn work()\n}\n'
 		'main.v':          'module main\n\nimport worker\n\nfn main() {\n\tworker.start()\n\tmode := $if threads { "threads" } $else { "single" }\n\tprintln(mode)\n}\n'
-	}, 'main.v')
-	assert out == 'threads'
-	nested_out := run_good_project(v_bin, 'threads_spawn_in_nested_imported_module', {
+	}}
+	projects << NativeReviewProject{'threads_spawn_in_nested_imported_module', 'threads', {
 		'v.mod':         "Module { name: 'threads_spawn_in_nested_imported_module' }\n"
 		'foo/bar/bar.v': 'module bar\n\nfn work() {}\n\npub fn start() {\n\tspawn work()\n}\n'
 		'main.v':        'module main\n\nimport foo.bar\n\nfn main() {\n\tbar.start()\n\tmode := $if threads { "threads" } $else { "single" }\n\tprintln(mode)\n}\n'
-	}, 'main.v')
-	assert nested_out == 'threads'
+	}}
+	check_native_review_projects(v_bin, '', projects)
 }
 
 fn test_select_receive_assignment_does_not_invalidate_sibling_smartcasts() {
@@ -3822,8 +3856,10 @@ fn main() {
 	println("ok")
 }
 '
-	assert run_good_with_flags(v_bin, 'empty_array_headers_prealloc', '-gc none -prealloc -nocache', source) == 'ok'
-	assert run_good_with_flags(v_bin, 'empty_array_headers_malloc', '-gc none -no-prealloc -nocache', source) == 'ok'
+	check_review_flag_cases(v_bin, source, [
+		ReviewFlagCase{'empty_array_headers_prealloc', '-gc none -prealloc -nocache', 'ok'},
+		ReviewFlagCase{'empty_array_headers_malloc', '-gc none -no-prealloc -nocache', 'ok'},
+	])
 }
 
 fn test_or_staging_does_not_construct_unused_defaults() {
@@ -4641,14 +4677,19 @@ fn test_runtime_inits_run_before_module_init() {
 
 fn test_unimported_main_types_are_not_visible_in_modules() {
 	v_bin := build_v3()
-	run_bad_project(v_bin, 'unimported_plain_main_type', {
+	plain_name := 'unimported_plain_main_type'
+	plain_build := spawn compile_review_project(v_bin, plain_name, '', {
 		'main.v':      'module main\n\nimport moda\n\nstruct Foo {}\n\nfn main() {\n\t_ = moda.make()\n}\n'
 		'moda/moda.v': 'module moda\n\npub struct Holder {\n\tvalue Foo\n}\n\npub fn make() Holder {\n\treturn Holder{}\n}\n'
-	}, ['main.v'], 'unknown type `Foo`')
-	run_bad_project(v_bin, 'unimported_generic_main_type', {
+	}, 'main.v')
+	generic_name := 'unimported_generic_main_type'
+	generic_build := compile_review_project(v_bin, generic_name, '', {
 		'main.v':      'module main\n\nimport moda\n\nstruct Box[T] {}\n\nfn main() {\n\t_ = moda.make()\n}\n'
 		'moda/moda.v': 'module moda\n\npub struct Holder {\n\tvalue Box[int]\n}\n\npub fn make() Holder {\n\treturn Holder{}\n}\n'
-	}, ['main.v'], 'unknown type `Box`')
+	}, 'main.v')
+	plain_result := plain_build.wait()
+	check_bad_project(plain_name, plain_result, 'unknown type `Foo`')
+	check_bad_project(generic_name, generic_build, 'unknown type `Box`')
 }
 
 fn test_enum_helper_folding_tracks_local_declarations() {
@@ -5242,7 +5283,13 @@ fn make_alias() &Bare {
 		}
 	}
 	'
+	// Keep standalone C generation separate because executable builds can lower aligned locals differently.
+	run_name := 'bare_aligned_attribute_cgen'
+	build := spawn compile_review_project(v_bin, run_name, '', {
+		'main.v': source
+	}, 'main.v')
 	c_source := gen_c(v_bin, 'bare_aligned_attribute_metadata', source)
+	out := run_compiled_project(run_name, build.wait()).run_output
 	assert c_source.contains('__attribute__((aligned))')
 	assert !c_source.contains('aligned(aligned)')
 	assert c_source.contains('_aligned_malloc((size_t)sz, alignment)')
@@ -5264,7 +5311,6 @@ fn make_alias() &Bare {
 	assert make_direct_body.contains('v_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), V_ALIGNOF(main__Bare))'), make_direct_body
 	assert !c_source.contains('V_ALIGNOF(Bare)')
 	assert c_source.contains('v_aligned_memdup(&__assoc_')
-	out := run_good(v_bin, 'bare_aligned_attribute_cgen', source)
 	assert out == '29'
 }
 
@@ -5839,7 +5885,7 @@ fn free_strings() {
 
 	join_body := c_fn_body(c_source, 'string fixture_6__concat_path(string dir, string name) {')
 	assert !join_body.contains('string__plus(string__plus(dir,'), join_body
-	assert join_body.contains(', __internal_symbol_join_'), join_body
+	assert join_body.contains(', __j'), join_body
 }
 
 const overloaded_index_getter_source = 'struct Dict {
@@ -6519,46 +6565,49 @@ fn test_imported_call_rejections() {
 
 fn test_late_resolution_and_promoted_init_regressions() {
 	v_bin := build_v3()
-	fixed_c_struct_eq_out := run_good_project(v_bin, 'fixed_array_c_struct_equality', {
+	mut projects := []NativeReviewProject{}
+	projects << NativeReviewProject{'fixed_array_c_struct_equality', 'true', {
 		'v.mod':  "Module { name: 'fixed_array_c_struct_equality' }\n"
 		'shim.h': 'struct v_lowercase_tag { int value; };\n'
 		'main.v': 'module main\n\n#include "shim.h"\n\nfn main() {\n\tleft := [2]C.v_lowercase_tag{}\n\tright := [2]C.v_lowercase_tag{}\n\tprintln(left == right)\n}\n'
-	}, 'main.v')
-	assert fixed_c_struct_eq_out == 'true'
-	include_out := run_good_project(v_bin, 'quoted_source_include_from_include_dir', {
+	}}
+	projects << NativeReviewProject{'quoted_source_include_from_include_dir', '42', {
 		'v.mod':          "Module { name: 'quoted_source_include_from_include_dir' }\n"
 		'include/shim.c': 'int answer_from_shim(void) { return 42; }\n'
 		'main.v':         'module main\n\n#flag -I @DIR/include\n#include "shim.c"\n\nfn C.answer_from_shim() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_shim()))\n}\n'
-	}, 'main.v')
-	assert include_out == '42'
-	guarded_include_out := run_good_project(v_bin, 'guarded_quoted_source_include', {
+	}}
+	projects << NativeReviewProject{'guarded_quoted_source_include', '94\n5', {
 		'v.mod':         "Module { name: 'guarded_quoted_source_include' }\n"
 		'packed.c':      'typedef struct { char first; int second; } V3ReviewPacked;\nint v_review_packed_size(void) { return sizeof(V3ReviewPacked); }\n'
 		'shim.c':        'int answer_from_guarded_shim(void) { return V3_GUARDED_SHIM_VALUE; }\n'
 		'toplevel.c':    'int answer_from_toplevel_shim(void) { return V3_TOPLEVEL_SHIM_VALUE; }\n'
 		'specialized.c': '#if V3_SOURCE_VARIANT == 1\nint answer_from_source_variant_one(void) { return 1; }\n#elif V3_SOURCE_VARIANT == 2\nint answer_from_source_variant_two(void) { return 2; }\n#endif\n'
 		'main.v':        'module main\n\n#define V3_TOPLEVEL_SHIM_VALUE 46\n#include "toplevel.c"\n#undef V3_TOPLEVEL_SHIM_VALUE\n\n#define V3_GUARDED_SOURCE\n#ifdef V3_GUARDED_SOURCE\n#define V3_GUARDED_SHIM_VALUE 45\n#include "shim.c"\n#undef V3_GUARDED_SHIM_VALUE\n#endif\n\n#define V3_SOURCE_VARIANT 1\n#include "specialized.c"\n#undef V3_SOURCE_VARIANT\n#define V3_SOURCE_VARIANT 2\n#include "specialized.c"\n#undef V3_SOURCE_VARIANT\n\n#pragma pack(push, 1)\n#include "packed.c"\n#pragma pack(pop)\n\nfn C.answer_from_guarded_shim() int\nfn C.answer_from_toplevel_shim() int\nfn C.answer_from_source_variant_one() int\nfn C.answer_from_source_variant_two() int\nfn C.v_review_packed_size() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_guarded_shim() + C.answer_from_toplevel_shim() + C.answer_from_source_variant_one() + C.answer_from_source_variant_two()))\n\tprintln(int_str(C.v_review_packed_size()))\n}\n'
-	}, 'main.v')
-	assert guarded_include_out == '94\n5'
-	guarded_header_before_source_out := run_good_project(v_bin, 'guarded_header_before_source_include', {
+	}}
+	projects << NativeReviewProject{'guarded_header_before_source_include', '50', {
 		'v.mod':   "Module { name: 'guarded_header_before_source_include' }\n"
 		'types.h': 'typedef struct { int value; } V3GuardedHeaderType;\n'
 		'impl.c':  'V3GuardedHeaderType v_make_guarded_header_type(void) { return (V3GuardedHeaderType){50}; }\nint v_guarded_header_type_value(V3GuardedHeaderType value) { return value.value; }\n'
 		'main.v':  'module main\n\n#define V3_USE_GUARDED_HEADER\n#ifdef V3_USE_GUARDED_HEADER\n#include "types.h"\n#include "impl.c"\n#endif\n\nstruct GuardedHeaderHolder {\n\tvalue C.V3GuardedHeaderType\n}\n\nfn C.v_make_guarded_header_type() C.V3GuardedHeaderType\nfn C.v_guarded_header_type_value(C.V3GuardedHeaderType) int\n\nfn main() {\n\tholder := GuardedHeaderHolder{\n\t\tvalue: C.v_make_guarded_header_type()\n\t}\n\tprintln(int_str(C.v_guarded_header_type_value(holder.value)))\n}\n'
-	}, 'main.v')
-	assert guarded_header_before_source_out == '50'
-	source_type_out := run_good_project(v_bin, 'source_include_type_before_v_declaration', {
+	}}
+	projects << NativeReviewProject{'source_include_type_before_v_declaration', '51', {
 		'v.mod':  "Module { name: 'source_include_type_before_v_declaration' }\n"
 		'shim.c': 'typedef struct { int value; } V3SourceType;\nint v_source_type_value(V3SourceType value) { return value.value; }\n'
 		'main.v': 'module main\n\n#include "shim.c"\n\n@[typedef]\nstruct C.V3SourceType {\n\tvalue int\n}\n\nstruct SourceTypeHolder {\n\tvalue C.V3SourceType\n}\n\nfn C.v_source_type_value(C.V3SourceType) int\n\nfn main() {\n\tholder := SourceTypeHolder{\n\t\tvalue: C.V3SourceType{\n\t\t\tvalue: 51\n\t\t}\n\t}\n\tprintln(int_str(C.v_source_type_value(holder.value)))\n}\n'
-	}, 'main.v')
-	assert source_type_out == '51'
-	inactive_objective_c_out := run_good_project(v_bin, 'inactive_objective_c_source', {
+	}}
+	projects << NativeReviewProject{'inactive_objective_c_source', '60', {
 		'v.mod':      "Module { name: 'inactive_objective_c_source' }\n"
 		'disabled.m': '#error inactive Objective-C source must not be compiled\n'
 		'main.v':     'module main\n\n#ifdef V3_NEVER_DEFINED\n#include "disabled.m"\n#endif\n\nfn main() {\n\tprintln(int_str(60))\n}\n'
-	}, 'main.v')
-	assert inactive_objective_c_out == '60'
+	}}
+	projects << NativeReviewProject{'inactive_defined_objective_c_guard', '63', {
+		'v.mod':      "Module { name: 'inactive_defined_objective_c_guard' }\n"
+		'disabled.m': '#error defined() guarded Objective-C source must not be compiled\n'
+		'main.v':     'module main\n\n#if defined(V3_NEVER_DEFINED_FOR_OBJECTIVE_C)\n#include "disabled.m"\n#endif\n\n#if 0\n#elif 0\n#include "disabled.m"\n#endif\n\n#if 1\n#elif 0\n#else\n#include "disabled.m"\n#endif\n\n#ifdef __OBJC__\n#error inactive guards must not enable Objective-C\n#endif\n\nfn main() {\n\tprintln(int_str(63))\n}\n'
+	}}
+	check_native_review_projects(v_bin, '', projects)
+
+	// This case also checks the compiler output for an unwanted source context.
 	inactive_objective_cpp := run_good_project_result(v_bin, 'inactive_objective_cpp_source', '', {
 		'v.mod':        "Module { name: 'inactive_objective_cpp_source' }\n"
 		'disabled.mm':  '#error inactive Objective-C++ source must not be compiled\n'
@@ -6567,13 +6616,6 @@ fn test_late_resolution_and_promoted_init_regressions() {
 	}, 'main.v')
 	assert inactive_objective_cpp.run_output == '65'
 	assert !inactive_objective_cpp.compile_output.contains('v_native_source_context_'), inactive_objective_cpp.compile_output
-
-	inactive_defined_guard_out := run_good_project(v_bin, 'inactive_defined_objective_c_guard', {
-		'v.mod':      "Module { name: 'inactive_defined_objective_c_guard' }\n"
-		'disabled.m': '#error defined() guarded Objective-C source must not be compiled\n'
-		'main.v':     'module main\n\n#if defined(V3_NEVER_DEFINED_FOR_OBJECTIVE_C)\n#include "disabled.m"\n#endif\n\n#if 0\n#elif 0\n#include "disabled.m"\n#endif\n\n#if 1\n#elif 0\n#else\n#include "disabled.m"\n#endif\n\n#ifdef __OBJC__\n#error inactive guards must not enable Objective-C\n#endif\n\nfn main() {\n\tprintln(int_str(63))\n}\n'
-	}, 'main.v')
-	assert inactive_defined_guard_out == '63'
 }
 
 fn supports_review_objective_c_projects() bool {
@@ -6590,91 +6632,111 @@ fn supports_review_objective_c_projects() bool {
 	}
 }
 
+// Explicit operator calls require the C++ runtime even when the optimizer
+// could elide a new-expression followed by delete.
+fn review_cpp_runtime_source(symbol string, value int) string {
+	return '#include <new>
+extern "C" int ${symbol}(void) {
+	void *p = ::operator new(${value}, std::nothrow);
+	if (!p) return -1;
+	::operator delete(p);
+	return ${value};
+}
+'
+}
+
+struct NativeReviewProject {
+	name     string
+	expected string
+	files    map[string]string
+}
+
+fn check_native_review_projects(v_bin string, flags string, projects []NativeReviewProject) {
+	// Each project has a separate directory and executable. Keep assertions on the test thread.
+	builds := parallel.amap(projects, fn [v_bin, flags] (project NativeReviewProject) os.Result {
+		return compile_review_project(v_bin, project.name, flags, project.files, 'main.v')
+	}, workers: 4)
+	for i, project in projects {
+		result := run_compiled_project(project.name, builds[i])
+		assert result.run_output == project.expected, project.name
+	}
+}
+
 fn test_review_objective_c_source_and_link_modes() {
 	if !supports_review_objective_c_projects() {
 		return
 	}
 	v_bin := build_v3()
-	objective_c_type_out := run_good_project_with_flags(v_bin, 'objective_c_type_provider', '-cc clang', {
+	mut projects := []NativeReviewProject{}
+	projects << NativeReviewProject{'objective_c_type_provider', '56', {
 		'v.mod':  "Module { name: 'objective_c_type_provider' }\n"
 		'shim.m': 'typedef struct { int value; } V3ObjectiveCType;\nint v_objective_c_type_value(V3ObjectiveCType value) { return value.value; }\n'
 		'main.v': 'module main\n\n#include "shim.m"\n\n@[typedef]\nstruct C.V3ObjectiveCType {\n\tvalue int\n}\n\nstruct ObjectiveCTypeHolder {\n\tvalue C.V3ObjectiveCType\n}\n\nfn C.v_objective_c_type_value(C.V3ObjectiveCType) int\n\nfn main() {\n\tholder := ObjectiveCTypeHolder{\n\t\tvalue: C.V3ObjectiveCType{\n\t\t\tvalue: 56\n\t\t}\n\t}\n\tprintln(int_str(C.v_objective_c_type_value(holder.value)))\n}\n'
-	}, 'main.v')
-	assert objective_c_type_out == '56'
-	objective_c_typedef_out := run_good_project_with_flags(v_bin, 'objective_c_typedef_provider', '-cc clang', {
+	}}
+	projects << NativeReviewProject{'objective_c_typedef_provider', '66', {
 		'v.mod':  "Module { name: 'objective_c_typedef_provider' }\n"
 		'shim.m': 'typedef enum { V3_KIND_ZERO = 0 } V3Kind;\ntypedef unsigned long V3Plain;\n'
 		'main.v': 'module main\n\n#include "shim.m"\n\nstruct ObjectiveCTypedefHolder {\n\tkind C.V3Kind\n\tvalue C.V3Plain\n}\n\nfn main() {\n\t_ := ObjectiveCTypedefHolder{}\n\tprintln(int_str(66))\n}\n'
-	}, 'main.v')
-	assert objective_c_typedef_out == '66'
-	objective_c_sum_typedef_out := run_good_project_with_flags(v_bin, 'objective_c_sum_typedef_provider', '-cc clang', {
+	}}
+	projects << NativeReviewProject{'objective_c_sum_typedef_provider', '67', {
 		'v.mod':  "Module { name: 'objective_c_sum_typedef_provider' }\n"
 		'shim.m': 'typedef struct { int value; } V3Obj;\n'
 		'main.v': 'module main\n\n#include "shim.m"\n\ntype ObjectiveCSumValue = C.V3Obj | int\n\nfn main() {\n\t_ := ObjectiveCSumValue(67)\n\tprintln(int_str(67))\n}\n'
-	}, 'main.v')
-	assert objective_c_sum_typedef_out == '67'
-	objective_cpp_out := run_good_project_with_flags(v_bin, 'objective_cpp_source_include', '-cc clang', {
+	}}
+	projects << NativeReviewProject{'objective_cpp_source_include', '46', {
 		'v.mod':   "Module { name: 'objective_cpp_source_include' }\n"
-		'shim.cc': '#include <string>\nextern "C" int answer_from_cpp(void) { std::string answer(2, \'x\'); return int(answer.size()); }\n'
+		'shim.cc': review_cpp_runtime_source('answer_from_cpp', 2)
 		'shim.m':  'int answer_from_objective_c(void) { return 1; }\n'
 		'shim.mm': 'extern "C" int answer_from_objective_cpp(void) { auto answer = []() { return new int(43); }; auto value = answer(); int result = *value; delete value; return result; }\n'
 		'main.v':  'module main\n\n#flag @VMODROOT/shim.o\n#include "shim.m"\n#include "shim.mm"\n\n@[c_extern]\nfn C.answer_from_cpp() int\nfn C.answer_from_objective_c() int\n@[c_extern]\nfn C.answer_from_objective_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_cpp() + C.answer_from_objective_c() + C.answer_from_objective_cpp()))\n}\n'
-	}, 'main.v')
-	assert objective_cpp_out == '46'
-	objective_cpp_object_fallback_out := run_good_project_with_flags(v_bin, 'objective_cpp_object_fallback', '-cc clang', {
+	}}
+	projects << NativeReviewProject{'objective_cpp_object_fallback', '49', {
 		'v.mod':   "Module { name: 'objective_cpp_object_fallback' }\n"
-		'shim.mm': '#include <string>\nextern "C" int answer_from_objective_cpp_object(void) { std::string answer(49, \'x\'); return int(answer.size()); }\n'
+		'shim.mm': review_cpp_runtime_source('answer_from_objective_cpp_object', 49)
 		'main.v':  'module main\n\n#flag @VMODROOT/shim.o\n\n@[c_extern]\nfn C.answer_from_objective_cpp_object() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_objective_cpp_object()))\n}\n'
-	}, 'main.v')
-	assert objective_cpp_object_fallback_out == '49'
-	objective_c_object_fallback_out := run_good_project_with_flags(v_bin, 'objective_c_object_fallback', '-cc clang', {
+	}}
+	projects << NativeReviewProject{'objective_c_object_fallback', '64', {
 		'v.mod':  "Module { name: 'objective_c_object_fallback' }\n"
 		'shim.m': 'int answer_from_objective_c_object(void) { return 64; }\n'
 		'main.v': 'module main\n\n#flag @VMODROOT/shim.o\n\nfn C.answer_from_objective_c_object() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_objective_c_object()))\n}\n'
-	}, 'main.v')
-	assert objective_c_object_fallback_out == '64'
-	objective_cpp_after_guarded_header_out := run_good_project_with_flags(v_bin, 'objective_cpp_after_guarded_header', '-cc clang', {
+	}}
+	projects << NativeReviewProject{'objective_cpp_after_guarded_header', '48', {
 		'v.mod':   "Module { name: 'objective_cpp_after_guarded_header' }\n"
 		'shim.h':  '#ifndef V3_REVIEW_SHIM_H\n#define V3_REVIEW_SHIM_H\ntypedef int v_review_header_int;\n#endif\n'
 		'shim.mm': 'extern "C" int answer_after_guarded_header(void) { v_review_header_int value = 48; auto answer = [value]() { return value; }; return answer(); }\n'
 		'main.v':  'module main\n\n#include "shim.h"\n#include "shim.mm"\n\n@[c_extern]\nfn C.answer_after_guarded_header() int\n\nfn main() {\n\tprintln(int_str(C.answer_after_guarded_header()))\n}\n'
-	}, 'main.v')
-	assert objective_cpp_after_guarded_header_out == '48'
-	guarded_objective_cpp_out := run_good_project_with_flags(v_bin, 'guarded_objective_cpp_source_include', '-cc clang', {
+	}}
+	projects << NativeReviewProject{'guarded_objective_cpp_source_include', '47', {
 		'v.mod':          "Module { name: 'guarded_objective_cpp_source_include' }\n"
 		'disabled.m':     '#error disabled Objective-C source must not be compiled\n'
 		'disabled.mm':    '#error disabled Objective-C++ source must not be compiled\n'
 		'defs.h':         'typedef int v_intervening_header_type;\n'
 		'macro_value.mm': '#ifndef V3_OBJECTIVE_CPP_VALUE\n#error missing include macro context\n#endif\nextern "C" int answer_from_macro_objective_cpp(void) { auto answer = []() { return V3_OBJECTIVE_CPP_VALUE; }; return answer(); }\n'
 		'main.v':         'module main\n\n#ifdef V3_NEVER_DEFINED\n#include "disabled.mm"\n#endif\n\n#define V3_OBJECTIVE_CPP_VALUE 47\n#include "defs.h"\n#include "macro_value.mm"\n#undef V3_OBJECTIVE_CPP_VALUE\n\n#undef V3_NEVER_DEFINED\n#ifdef V3_NEVER_DEFINED\n#include "disabled.m"\n#endif\n\n#if defined(__OBJC__) && !defined(__APPLE__)\n#error generated V translation unit must remain C\n#endif\n\n@[c_extern]\nfn C.answer_from_macro_objective_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_macro_objective_cpp()))\n}\n'
-	}, 'main.v')
-	assert guarded_objective_cpp_out == '47'
+	}}
 
-	guarded_objective_c_static_out := run_good_project_with_flags(v_bin, 'guarded_objective_c_static', '-cc clang', {
+	projects << NativeReviewProject{'guarded_objective_c_static', '55', {
 		'v.mod':  "Module { name: 'guarded_objective_c_static' }\n"
 		'shim.m': '#ifndef V3_OBJECTIVE_C_STATIC_VALUE\n#error missing guarded Objective-C context\n#endif\nstatic int answer_from_guarded_objective_c_static(void) { return V3_OBJECTIVE_C_STATIC_VALUE; }\n'
 		'main.v': 'module main\n\n#define V3_OBJECTIVE_C_STATIC_VALUE 55\n#ifdef V3_OBJECTIVE_C_STATIC_VALUE\n#include "shim.m"\n#endif\n\nfn C.answer_from_guarded_objective_c_static() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_guarded_objective_c_static()))\n}\n'
-	}, 'main.v')
-	assert guarded_objective_c_static_out == '55'
-	delayed_objective_c_macro_out := run_good_project_with_flags(v_bin, 'delayed_objective_c_macro', '-cc clang', {
+	}}
+	projects << NativeReviewProject{'delayed_objective_c_macro', '57', {
 		'v.mod':  "Module { name: 'delayed_objective_c_macro' }\n"
 		'shim.m': '#ifndef V3_DELAYED_OBJECTIVE_C_VALUE\n#error missing delayed Objective-C macro context\n#endif\nstatic int answer_from_delayed_objective_c_macro(void) { return V3_DELAYED_OBJECTIVE_C_VALUE; }\n'
 		'main.v': 'module main\n\n#define V3_DELAYED_OBJECTIVE_C_VALUE 57\n#ifdef V3_DELAYED_OBJECTIVE_C_VALUE\n#include "shim.m"\n#endif\n#undef V3_DELAYED_OBJECTIVE_C_VALUE\n\nfn C.answer_from_delayed_objective_c_macro() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_delayed_objective_c_macro()))\n}\n'
-	}, 'main.v')
-	assert delayed_objective_c_macro_out == '57'
-	inactive_undef_context_out := run_good_project_with_flags(v_bin, 'inactive_undef_context', '-cc clang', {
+	}}
+	projects << NativeReviewProject{'inactive_undef_context', '62', {
 		'v.mod':  "Module { name: 'inactive_undef_context' }\n"
 		'shim.m': '#ifndef V3_ACTIVE_THROUGH_INACTIVE_UNDEF\n#error active macro was lost through inactive undef\n#endif\nstatic int answer_after_inactive_undef(void) { return V3_ACTIVE_THROUGH_INACTIVE_UNDEF; }\n'
 		'main.v': 'module main\n\n#define V3_ACTIVE_THROUGH_INACTIVE_UNDEF 62\n#if 0\n#undef V3_ACTIVE_THROUGH_INACTIVE_UNDEF\n#endif\n#include "shim.m"\n#undef V3_ACTIVE_THROUGH_INACTIVE_UNDEF\n\nfn C.answer_after_inactive_undef() int\n\nfn main() {\n\tprintln(int_str(C.answer_after_inactive_undef()))\n}\n'
-	}, 'main.v')
-	assert inactive_undef_context_out == '62'
-	noncontiguous_source_context_out := run_good_project_with_flags(v_bin, 'noncontiguous_source_context', '-cc clang', {
+	}}
+	projects << NativeReviewProject{'noncontiguous_source_context', '16\n61', {
 		'v.mod':  "Module { name: 'noncontiguous_source_context' }\n"
 		'defs.h': 'typedef int v_noncontiguous_context_header_type;\n'
 		'shim.m': '#ifndef V3_NONCONTIGUOUS_CONTEXT_VALUE\n#error missing non-contiguous macro context\n#endif\nstatic int answer_from_noncontiguous_context(void) { return V3_NONCONTIGUOUS_CONTEXT_VALUE; }\n'
 		'main.v': 'module main\n\n#define V3_NONCONTIGUOUS_CONTEXT_VALUE 61\n#pragma pack(push, 1)\n#include "defs.h"\n#include "shim.m"\n#pragma pack(pop)\n#undef V3_NONCONTIGUOUS_CONTEXT_VALUE\n\nstruct V3DelayedContextLayout {\n\tfirst u8\n\tsecond u64\n}\n\nfn C.answer_from_noncontiguous_context() int\n\nfn main() {\n\tprintln(int_str(int(sizeof(V3DelayedContextLayout))))\n\tprintln(int_str(C.answer_from_noncontiguous_context()))\n}\n'
-	}, 'main.v')
-	assert noncontiguous_source_context_out == '16\n61'
+	}}
+	check_native_review_projects(v_bin, '-cc clang', projects)
 	relative_source_include_out := run_good_project_relative_input(v_bin, 'relative_source_input', '-cc clang', {
 		'v.mod':  "Module { name: 'relative_source_input' }\n"
 		'shim.c': 'int answer_from_relative_c(void) { return 58; }\n'
@@ -6686,37 +6748,34 @@ fn test_review_objective_c_source_and_link_modes() {
 
 fn test_review_native_source_language_overrides() {
 	v_bin := build_v3()
+	mut projects := []NativeReviewProject{}
 	cc := $if windows { '-cc gcc' } $else { '-cc clang' }
-	cpp_runtime_out := run_good_project_with_flags(v_bin, 'cpp_source_runtime', cc, {
+	projects << NativeReviewProject{'cpp_source_runtime', '44', {
 		'v.mod':    "Module { name: 'cpp_source_runtime' }\n"
-		'shim.cpp': '#include <string>\nextern "C" int answer_from_cpp_runtime(void) { std::string answer(44, \'x\'); return int(answer.size()); }\n'
+		'shim.cpp': review_cpp_runtime_source('answer_from_cpp_runtime', 44)
 		'main.v':   'module main\n\n#flag @VMODROOT/shim.cpp\n\n@[c_extern]\nfn C.answer_from_cpp_runtime() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_cpp_runtime()))\n}\n'
-	}, 'main.v')
-	assert cpp_runtime_out == '44'
-	explicit_language_out := run_good_project_with_flags(v_bin, 'explicit_language_source_flag', cc, {
+	}}
+	projects << NativeReviewProject{'explicit_language_source_flag', '44', {
 		'v.mod':  "Module { name: 'explicit_language_source_flag' }\n"
-		'shim.c': '#include <string>\nextern "C" int answer_from_explicit_cpp(void) { std::string answer(44, \'x\'); return int(answer.size()); }\n'
+		'shim.c': review_cpp_runtime_source('answer_from_explicit_cpp', 44)
 		'main.v': 'module main\n\n#flag -x c++\n#flag @VMODROOT/shim.c\n\n@[c_extern]\nfn C.answer_from_explicit_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_explicit_cpp()))\n}\n'
-	}, 'main.v')
-	assert explicit_language_out == '44'
-	explicit_object_language_out := run_good_project_with_flags(v_bin, 'explicit_object_fallback_language', cc, {
+	}}
+	projects << NativeReviewProject{'explicit_object_fallback_language', '52', {
 		'v.mod':  "Module { name: 'explicit_object_fallback_language' }\n"
-		'shim.c': '#include <string>\nextern "C" int answer_from_explicit_object_cpp(void) { std::string answer(52, \'x\'); return int(answer.size()); }\n'
+		'shim.c': review_cpp_runtime_source('answer_from_explicit_object_cpp', 52)
 		'main.v': 'module main\n\n#flag -x c++\n#flag @VMODROOT/shim.o\n\n@[c_extern]\nfn C.answer_from_explicit_object_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_explicit_object_cpp()))\n}\n'
-	}, 'main.v')
-	assert explicit_object_language_out == '52'
-	extensionless_language_out := run_good_project_with_flags(v_bin, 'extensionless_explicit_language', cc, {
+	}}
+	projects << NativeReviewProject{'extensionless_explicit_language', '53', {
 		'v.mod':  "Module { name: 'extensionless_explicit_language' }\n"
-		'shim':   '#include <string>\nextern "C" int answer_from_extensionless_cpp(void) { std::string answer(53, \'x\'); return int(answer.size()); }\n'
+		'shim':   review_cpp_runtime_source('answer_from_extensionless_cpp', 53)
 		'main.v': 'module main\n\n#flag -x c++\n#flag @VMODROOT/shim\n\n@[c_extern]\nfn C.answer_from_extensionless_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_extensionless_cpp()))\n}\n'
-	}, 'main.v')
-	assert extensionless_language_out == '53'
-	objective_cpp_c_override_out := run_good_project_with_flags(v_bin, 'objective_cpp_c_override', cc, {
+	}}
+	projects << NativeReviewProject{'objective_cpp_c_override', '54', {
 		'v.mod':   "Module { name: 'objective_cpp_c_override' }\n"
 		'shim.mm': 'int answer_from_mm_compiled_as_c(void) { void* raw = 0; int* typed = raw; return typed == 0 ? 54 : 0; }\n'
 		'main.v':  'module main\n\n#flag -x c\n#flag @VMODROOT/shim.mm\n\nfn C.answer_from_mm_compiled_as_c() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_mm_compiled_as_c()))\n}\n'
-	}, 'main.v')
-	assert objective_cpp_c_override_out == '54'
+	}}
+	check_native_review_projects(v_bin, cc, projects)
 }
 
 fn test_imported_objective_cpp_wrapper_context() {
@@ -8982,11 +9041,13 @@ fn main() {
 
 fn test_recursive_str_preserves_qualified_helper_args_and_slot_replacements() {
 	v_bin := build_v3()
-	run_bad_project(v_bin, 'recursive_str_qualified_helper_args', {
+	helper_name := 'recursive_str_qualified_helper_args'
+	helper_build := compile_review_project(v_bin, helper_name, '', {
 		'v.mod':             "Module { name: 'recursive_str_qualified_helper_args' }\n"
 		'helpers/helpers.v': 'module helpers\n\npub interface Stringer {\n\tstr() string\n}\n\npub fn render(value Stringer) string {\n\treturn value.str()\n}\n'
 		'main.v':            'module main\n\nimport helpers\n\nstruct Item {}\n\nfn (item Item) str() string {\n\treturn helpers.render(item)\n}\n\nfn main() {}\n'
-	}, ['main.v'], 'cannot call `str()` method recursively')
+	}, 'main.v')
+	check_bad_project(helper_name, helper_build, 'cannot call `str()` method recursively')
 }
 
 fn test_map_alias_initialization_and_control_flow_rejections() {
@@ -9470,8 +9531,10 @@ fn main() {
 	_ = Item{}.str()
 }
 '
-	out := run_good_with_flags(v_bin, 'recursive_str_dump_nop_dump', '-d nop_dump', source)
-	assert out == ''
+	nop_name := 'recursive_str_dump_nop_dump'
+	nop_build := spawn compile_review_project(v_bin, nop_name, '-d nop_dump', {
+		'main.v': source
+	}, 'main.v')
 	progressed_out := run_good(v_bin, 'recursive_str_dump_progressed_receiver', 'struct Item {
 mut:
 	remaining int
@@ -9493,6 +9556,8 @@ fn main() {
 	}.str()
 }
 ')
+	nop_result := run_compiled_project(nop_name, nop_build.wait())
+	assert nop_result.run_output == ''
 	assert progressed_out.len > 0
 }
 
@@ -9646,8 +9711,12 @@ fn main() {
 }
 '
 	}
-	assert run_good_project_with_flags(v_bin, 'inline_uncached', '-nocache', files, 'main.v') == 'ok'
-	assert run_good_cached_project(v_bin, 'inline_cached', files, 'main.v') == 'ok'
+	// Only the warm build depends on the first cached build.
+	uncached := spawn compile_review_project(v_bin, 'inline_uncached', '-nocache', files, 'main.v')
+	cached_output := run_good_cached_project(v_bin, 'inline_cached', files, 'main.v')
+	uncached_output := run_compiled_project('inline_uncached', uncached.wait()).run_output
+	assert uncached_output == 'ok'
+	assert cached_output == 'ok'
 	root := '${tmp_test_path('inline_cached')}_project'
 	warm_bin := tmp_test_path('inline_cached_warm')
 	warm := os.exec([v_bin, os.join_path(root, 'main.v'), '-o', warm_bin])

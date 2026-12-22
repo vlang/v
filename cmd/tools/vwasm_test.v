@@ -33,14 +33,15 @@ fn main() {
 		command << ['-b', 'wasm', '-o', binary, source]
 		build := os.exec(command)
 		assert build.exit_code == 0, build.output
-		for prefix in [[@VEXE, 'run'], [@VEXE], [@VEXE, 'wasm']] {
+		// Use the same compiler for every launch so the final source run reuses vwasm.
+		for prefix in [[compiler, 'run'], [compiler], [compiler, 'wasm']] {
 			mut run := prefix.clone()
 			run << binary
 			result := os.exec(run)
 			assert result.exit_code == 7, result.output
 			assert result.output.trim_space() == 'hello from V wasm\n42\n3628800\n4950', result.output
 		}
-		result := os.exec([@VEXE, 'wasm', '--invoke', 'add', binary, '20', '22'])
+		result := os.exec([compiler, 'wasm', '--invoke', 'add', binary, '20', '22'])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '42', result.output
 	}

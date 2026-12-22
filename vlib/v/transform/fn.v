@@ -6427,8 +6427,10 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 	}
 	if clean_shape.has(.channel_type) {
 		channel_value := if is_ref { t.make_prefix(.mul, expr) } else { expr }
-		return t.make_call_typed('v_chan_str', [channel_value,
+		call := t.make_call_typed('v_chan_str', [channel_value,
 			t.make_string_literal(source_type_name(transform_trimmed_type_id(raw_base(clean_typ))))], flat.source_type_string)
+		t.a.nodes[call].flags |= flat.node_flag_channel_str
+		return call
 	}
 	if clean_shape.has(.function_compact) || clean_shape.has(.function_spaced) {
 		return t.make_string_literal(stringify_fn_type_display(clean_typ))
@@ -8180,8 +8182,8 @@ fn (mut t Transformer) stringify_expansion_estimate_at(typ_id u32, depth_left in
 // whether unresolved or inline auto-str work requires serial deferred lowering.
 // A part whose value type cannot be resolved at collection time is treated as
 // heavy: the transform can still resolve it to an aggregate (e.g. through a
-// smartcast or a method return) and inline-expand it, which must not land in a
-// bounded worker region. Scalar / str-method interpolations reserve their bounded
+// smartcast or a method return) and inline-expand it, which is left to the serial
+// pass after the workers. Scalar / str-method interpolations reserve their bounded
 // joins and temporary declarations while remaining eligible for parallel lowering.
 fn (mut t Transformer) fn_span_interp_estimate(lo int, hi int) (int, bool) {
 	mut est := 0
@@ -8202,7 +8204,7 @@ fn (mut t Transformer) fn_span_interp_estimate(lo int, hi int) (int, bool) {
 	}
 	// A reflected `$for` substitutes its loop metadata after this estimate. An
 	// interpolation that looks bounded here can become a large aggregate in every
-	// iteration, so keep it out of fixed `.nogrow` worker regions.
+	// iteration, so leave the function to the serial pass after the workers.
 	if has_comptime_for && has_interp {
 		if est == 0 {
 			est = unresolved_interp_expansion_estimate
@@ -10108,7 +10110,8 @@ fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key
 	loop_body << value_decl
 	sep_cond := t.make_infix(.gt, t.make_ident(idx_name), t.make_int_literal(0))
 	sep_stmt := t.append_string(result_name, t.make_string_literal(', '))
-	loop_body << t.make_if(sep_cond, t.make_block([sep_stmt]), t.make_empty())
+	loop_body << t.make_if_with_skip_ownership_drops(sep_cond, t.make_block([sep_stmt]),
+		t.make_empty())
 	key_str := t.map_str_loop_piece(key_name, key_type_id, key_kind, 0)
 	t.drain_pending(mut loop_body)
 	loop_body << t.append_string(result_name, key_str)
@@ -12346,7 +12349,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 		key_id := t.child(node, 1)
 		cleanup_key := !isnil(t.tc) && t.map_key_expr_creates_owned_value(key_id, key_type_source_id_8)
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(key_type_source_id_8))
-		key_name := t.new_temp('map_key')
+		key_name := t.new_temp(map_key_temp_prefix)
 		key_storage_type := t.map_key_storage_type(key_type_source_id_8)
 
 		t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id, key_type_source_id_8), key_storage_type)
@@ -12379,7 +12382,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 		t.mark_fn_used('map__try_put')
 		key_id := t.child(node, 1)
 		value_id := t.child(node, 2)
-		key_name := t.new_temp('map_key')
+		key_name := t.new_temp(map_key_temp_prefix)
 		value_name := t.new_temp('map_value')
 		t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id,
 			key_type_source_id), t.map_key_storage_type(key_type_source_id))
@@ -18055,6 +18058,12 @@ fn (t &Transformer) get_call_return_type(id NodeId, node Node) u32 {
 		if is_selector(fn_node) && fn_node.value in ['has', 'all', 'is_empty']
 			&& t.is_flag_enum_type(t.node_or_lvalue_type(t.first_child(fn_node))) {
 			return flat.source_type_bool
+		}
+		// `Enum.zero()` returns the enum itself; without this the interpolation
+		// of an imported enum's zero() lost its type and printed a plain int.
+		if is_selector(fn_node) && fn_node.value == 'zero' && fn_node.children_count > 0 {
+			base_type := t.node_or_lvalue_type(t.first_child(fn_node))
+			if t.is_flag_enum_type(base_type) { return base_type }
 		}
 		if fn_node.kind == .ident {
 			local_type := t.var_type(fn_node.value)

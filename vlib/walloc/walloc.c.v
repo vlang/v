@@ -49,6 +49,7 @@ $if wasm32 {
 // Raw libc allocation, used only by the host simulation of linear memory.
 // The signatures match vlib/builtin/cfns.c.v exactly.
 fn C.malloc(size uint) voidptr
+fn C.free(ptr voidptr)
 fn C.memset(dst voidptr, c i32, n uint) voidptr
 
 const chunk_size = 256
@@ -90,6 +91,7 @@ mut:
 	heap_size       uint
 	pending_compact bool
 	// Host-only simulation of the wasm linear memory.
+	sim_raw       voidptr
 	sim_base      &u8 = unsafe { nil }
 	sim_pages     uint
 	sim_cap_pages uint
@@ -115,11 +117,19 @@ pub fn new_walloc() Walloc {
 		base := unsafe { &u8(voidptr(aligned)) }
 		C.memset(base, 0, cap_pages * uint(page_size))
 		return Walloc{
+			sim_raw:       raw
 			sim_base:      base
 			sim_pages:     2
 			sim_cap_pages: cap_pages
 			sim_heap_off:  uint(page_size)
 		}
+	}
+}
+
+// release_simulation frees the original host allocation before alignment.
+fn (w &Walloc) release_simulation() {
+	$if !wasm32 {
+		C.free(w.sim_raw)
 	}
 }
 

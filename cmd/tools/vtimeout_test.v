@@ -4,6 +4,14 @@ import time
 
 const qvexe = os.quoted_path(@VEXE)
 
+fn testsuite_begin() {
+	// Use the same timeout build as the doctor fetch test.
+	flags := os.getenv('VFLAGS')
+	if '-no-prod-options' !in flags.fields() {
+		os.setenv('VFLAGS', (flags + ' -no-prod-options').trim_space(), true)
+	}
+}
+
 fn depend_on_command(cmd string) ? {
 	path := os.find_abs_path_of_executable(cmd) or {
 		println('skip: ${cmd} not found')

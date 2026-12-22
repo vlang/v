@@ -1,5 +1,7 @@
 module grpc
 
+import encoding.base64
+import encoding.protobuf
 import net.http
 import time
 
@@ -203,6 +205,9 @@ fn parse_response(status_code int, h http.Header, body []u8) ![][]u8 {
 			status: Status{
 				code:    code
 				message: percent_decode(h.get_custom('grpc-message') or { '' })
+				details: decode_status_details(h.get_custom(status_details_key) or { '' }, code) or {
+					[]ErrorDetail{}
+				}
 			}
 		}
 	}
@@ -220,6 +225,49 @@ fn parse_response(status_code int, h http.Header, body []u8) ![][]u8 {
 		payloads << f.payload
 	}
 	return payloads
+}
+
+// decode_status_details reads the details out of a grpc-status-details-bin value,
+// padded or not. A status code in there must match grpc-status, per the spec.
+fn decode_status_details(value string, code Code) ![]ErrorDetail {
+	symbols := value.trim_right('=')
+	mut u := protobuf.new_unpacker(base64.decode_strict(symbols +
+		'='.repeat((4 - symbols.len % 4) % 4))!)
+	mut details := []ErrorDetail{}
+	for !u.eof() {
+		number, wire_type := u.read_tag()!
+		if number == 1 && wire_type == .varint {
+			if u.read_int32()! != i32(code) {
+				return error('grpc: ${status_details_key} contradicts grpc-status')
+			}
+		} else if number == 3 && wire_type == .length_delimited {
+			details << decode_any(mut u.sub()!)!
+		} else {
+			u.skip_field(number, wire_type)!
+		}
+	}
+	return details
+}
+
+// decode_any reads one google.protobuf.Any; the type name is what follows the
+// last `/` of its type URL.
+fn decode_any(mut u protobuf.Unpacker) !ErrorDetail {
+	mut type_url := ''
+	mut value := []u8{}
+	for !u.eof() {
+		number, wire_type := u.read_tag()!
+		if number == 1 && wire_type == .length_delimited {
+			type_url = u.read_string()!
+		} else if number == 2 && wire_type == .length_delimited {
+			value = u.read_bytes()!.clone()
+		} else {
+			u.skip_field(number, wire_type)!
+		}
+	}
+	return ErrorDetail{
+		type_name: type_url.all_after_last('/')
+		value:     value
+	}
 }
 
 // parse_unary_response is parse_response constrained to exactly one message.

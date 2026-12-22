@@ -1,4 +1,4 @@
-# Experimental struct invariants
+# Struct invariants
 
 Write a Boolean field predicate immediately after a struct declaration.
 
@@ -19,11 +19,17 @@ fn main() {
 }
 ```
 
-A direct comparison of explicit decimal integer literals can fail at compile time.
-For dynamic values, the compiler checks the predicate on explicit construction and on
-return from a mutable receiver method. A failed check panics.
+Use `static_predicate` in place of `invariant` for a field condition that can be
+checked from literal values. Both spellings reject a direct comparison that fails
+for explicit decimal integer literals and check dynamic inputs at runtime.
+Use `dynamic_predicate` to defer the check to runtime even for literals.
 
-Keep all uses in one file. Direct field writes outside methods, implicit zero values,
-pointer aliases and uses in other files can bypass checks. Limit predicates to plain
-scalar fields and builtin operators. The verifier assumes the predicate on record
-parameters and generates obligations for modeled literals and direct calls.
+The compiler checks explicit construction, entry to public functions with record
+parameters and return from functions with mutable record parameters or receivers.
+A failed runtime check panics. These checks also apply to qualified constructors
+such as `units.Span{ lo: 1, hi: 3 }` for public types in imported modules.
+
+Use scalar fields and builtin operators. Implicit zero values, direct field writes
+between checks and writes through aliases can bypass checks. The verifier assumes
+the predicate on record parameters and generates obligations for modeled literals
+and direct calls.

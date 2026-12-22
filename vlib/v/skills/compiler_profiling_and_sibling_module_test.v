@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 // The v-tools skill recommends these options on the existing compiler, without a tracev build.
@@ -9,11 +10,16 @@ fn test_compiler_stage_profiling_options() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'fn main() { println("profile") }')!
-	for flag in ['-v', '-show-timings', '-show-instructions'] {
+	flags := ['-v', '-show-timings', '-show-instructions']
+	mut workers := []thread os.Result{}
+	for flag in flags {
 		output := os.join_path(root, '${flag}.c')
-		result := os.exec([@VEXE, flag, '-gc', 'none', '-nocache', '-o', output, source])
+		workers << spawn os.exec([@VEXE, flag, '-gc', 'none', '-nocache', '-o', output, source])
+	}
+	for i, result in workers.wait() {
+		flag := flags[i]
 		assert result.exit_code == 0, result.output
-		assert os.is_file(output)
+		assert os.is_file(os.join_path(root, '${flag}.c'))
 		for stage in ['parse .v', 'check', 'cgen', 'total'] {
 			assert result.output.contains(stage), result.output
 		}
@@ -31,7 +37,7 @@ fn test_compiler_stage_profiling_options() {
 }
 
 fn test_tracev_skill_note_reports_retirement() {
-	result := os.exec([@VEXE, 'tracev'])
+	result := os.exec([@VEXE, '-no-prod-options', 'tracev'])
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('`v tracev` is retired'), result.output
 }
@@ -57,6 +63,8 @@ fn test_project_sibling_module_is_the_same_in_full_builds_and_submodule_tests() 
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, '.v.mod.stop'), '')!
+	mut builds := [][]string{}
+	mut checks := [][]string{}
 	for has_manifest in [false, true] {
 		project := os.join_path(root, has_manifest.str())
 		sources := os.join_path(project, 'src')
@@ -76,18 +84,25 @@ fn test_project_sibling_module_is_the_same_in_full_builds_and_submodule_tests() 
 		os.write_file(os.join_path(sources, 'main.v'),
 			'module main\nimport api\nfn main() { assert api.value() == 42 }\n')!
 		program := os.join_path(project, 'program')
-		full := os.exec([@VEXE, '-nocache', '-o', program, 'run', sources])
-		assert full.exit_code == 0, full.output
-		individual := os.exec([@VEXE, '-nocache', '-o', program, test_file])
-		assert individual.exit_code == 0, individual.output
+		test_binary := os.join_path(project, 'api_test')
+		builds << [@VEXE, '-nocache', '-o', program, 'run', sources]
+		builds << [@VEXE, '-nocache', '-o', test_binary, test_file]
+		// Isolate each boundary so checks can run alongside the unmodified builds.
 		for marker in ['v.mod', '.git', '.v.mod.stop'] {
-			boundary_file := os.join_path(api, marker)
-			os.write_file(boundary_file,
+			copy := '${project}_${marker}'
+			os.cp_all(project, copy, false)!
+			copy_api := os.join_path(copy, 'src', 'api')
+			os.write_file(os.join_path(copy_api, marker),
 				if marker == 'v.mod' { "Module { name: 'api' }\n" } else { '' })!
-			boundary := os.exec([@VEXE, '-check', test_file])
-			assert boundary.exit_code != 0, '${marker}: ${boundary.output}'
-			assert boundary.output.contains('unknown function: config.defaults'), boundary.output
-			os.rm(boundary_file)!
+			checks << [@VEXE, '-check', os.join_path(copy_api, 'api_test.v')]
 		}
+	}
+	results := parallel.amap([...builds, ...checks], os.exec, workers: 4)
+	for i, result in results[..builds.len] {
+		assert result.exit_code == 0, '${builds[i]}: ${result.output}'
+	}
+	for i, boundary in results[builds.len..] {
+		assert boundary.exit_code != 0, '${checks[i]}: ${boundary.output}'
+		assert boundary.output.contains('unknown function: config.defaults'), boundary.output
 	}
 }

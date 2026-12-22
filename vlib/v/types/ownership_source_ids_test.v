@@ -2,26 +2,31 @@ module types
 
 import v.flat
 
-fn test_generated_borrowed_projection_cache_is_private_and_reset() {
+fn test_generated_ownership_cache_is_private_and_reset() {
 	mut a := flat.FlatAst.new()
 	mut tc := TypeChecker.new(&a)
-	assert isnil(tc.type_cache.borrowed_projection_clone_copies)
-	tc.type_cache.borrowed_projection_clone_copies = &BorrowedProjectionCloneCopies{}
-	tc.type_cache.borrowed_projection_clone_copies.reads[1] = true
+	assert isnil(tc.type_cache.generated_ownership_copies)
+	tc.type_cache.generated_ownership_copies = &GeneratedOwnershipCopies{}
+	tc.type_cache.generated_ownership_copies.borrowed_projection_reads[1] = true
+	tc.type_cache.generated_ownership_copies.index_move_reads[3] = true
 	frozen := tc.type_cache
 	tc.freeze_type_cache_for_forks()
 	mut worker := tc.fork_for_parallel_transform(&a)
 	assert worker.type_cache.base == frozen
-	assert isnil(worker.type_cache.borrowed_projection_clone_copies)
-	worker.type_cache.borrowed_projection_clone_copies = &BorrowedProjectionCloneCopies{}
-	worker.type_cache.borrowed_projection_clone_copies.reads[2] = true
-	assert !frozen.borrowed_projection_clone_copies.reads[2]
-	assert !worker.type_cache.borrowed_projection_clone_copies.reads[1]
+	assert isnil(worker.type_cache.generated_ownership_copies)
+	worker.type_cache.generated_ownership_copies = &GeneratedOwnershipCopies{}
+	worker.type_cache.generated_ownership_copies.borrowed_projection_reads[2] = true
+	worker.type_cache.generated_ownership_copies.index_move_reads[4] = true
+	assert !frozen.generated_ownership_copies.borrowed_projection_reads[2]
+	assert !frozen.generated_ownership_copies.index_move_reads[4]
+	assert !worker.type_cache.generated_ownership_copies.borrowed_projection_reads[1]
+	assert !worker.type_cache.generated_ownership_copies.index_move_reads[3]
 	// Exercise the recycled-cache path, which must discard generated ids too.
 	tc.pre_transform_type_cache = frozen
 	tc.set_fresh_type_cache(false)
-	assert isnil(tc.type_cache.borrowed_projection_clone_copies)
-	assert worker.type_cache.borrowed_projection_clone_copies.reads[2]
+	assert isnil(tc.type_cache.generated_ownership_copies)
+	assert worker.type_cache.generated_ownership_copies.borrowed_projection_reads[2]
+	assert worker.type_cache.generated_ownership_copies.index_move_reads[4]
 }
 
 fn test_ownership_source_ids_keep_wrapper_drop_targets() {

@@ -1467,17 +1467,14 @@ fn (mut g Gen) gen_instr(val_id int) {
 						asm_imul_rax_rcx(mut g)
 					}
 					.sdiv {
-						asm_cqo(mut g)
-						asm_idiv_rcx(mut g)
+						g.gen_signed_division_overflow_guard(.sdiv)
 					}
 					.udiv {
 						asm_xor_rdx_rdx(mut g)
 						asm_div_rcx(mut g)
 					}
 					.srem {
-						asm_cqo(mut g)
-						asm_idiv_rcx(mut g)
-						asm_mov_rax_rdx(mut g)
+						g.gen_signed_division_overflow_guard(.srem)
 					}
 					.urem {
 						asm_xor_rdx_rdx(mut g)
@@ -2437,6 +2434,34 @@ fn (mut g Gen) gen_integer_shift(op ssa.OpCode, lhs_id int, rhs_id int, result_i
 	g.write_u32(jae_disp, u32(oversized - (jae_disp + 4)))
 	g.write_u32(jmp_disp, u32(done - (jmp_disp + 4)))
 	g.store_reg_to_val(0, result_id)
+}
+
+// gen_signed_division_overflow_guard emits `idiv rcx` with the one quotient
+// that does not fit in a signed 64-bit result guarded: min_i64 / -1 traps on
+// x86 (#DE), while V and the C backend wrap the quotient to min_i64 and give 0
+// for the remainder. The operands are in rax (dividend) and rcx (divisor).
+fn (mut g Gen) gen_signed_division_overflow_guard(op ssa.OpCode) {
+	asm_cmp_rcx_imm8(mut g, 0xff) // cmp rcx, -1
+	asm_jne_rel32(mut g)
+	jne_disp := g.elf.text_data.len
+	g.emit_u32(0)
+	if op == .srem {
+		asm_xor_eax_eax(mut g)
+	} else {
+		asm_neg_rax(mut g)
+	}
+	asm_jmp_rel32(mut g)
+	jmp_disp := g.elf.text_data.len
+	g.emit_u32(0)
+	normal := g.elf.text_data.len
+	g.write_u32(jne_disp, u32(normal - (jne_disp + 4)))
+	asm_cqo(mut g)
+	asm_idiv_rcx(mut g)
+	if op == .srem {
+		asm_mov_rax_rdx(mut g)
+	}
+	done := g.elf.text_data.len
+	g.write_u32(jmp_disp, u32(done - (jmp_disp + 4)))
 }
 
 // Branch to a shared cold panic path before executing hardware division.

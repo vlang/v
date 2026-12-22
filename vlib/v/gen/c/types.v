@@ -53,7 +53,13 @@ fn (g &FlatGen) enum_backing_info(enum_name u32) ?EnumBackingInfo {
 	}
 	short := flat.source_type_syntax(enum_name).unqualified()
 	if info := g.enum_backing_infos[short] {
-		return info
+		// The short entry is a fallback for spellings that lost their module
+		// qualifier. It must not answer for a same-named enum of another
+		// module: `a.Kind` is not `b.Kind`, and adopting b's backing changes
+		// the C type and the layout of a's structs.
+		if info.c_name == g.enum_typedef_c_name(flat.source_type_name(enum_name)) {
+			return info
+		}
 	}
 	return none
 }
@@ -255,7 +261,8 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 // optional_result_type_name is optional_type_name for the option or result type
 // `clean_type` of payload `base_type`. It notes in `query` what it registers.
 fn (mut g FlatGen) optional_result_type_name(clean_type &types.Type, base_type types.Type, mut query BodyOptionalTypeQuery) string {
-	prefix := if clean_type is types.ResultType { '__v_result' } else { '__v_option' }
+	is_result := clean_type is types.ResultType
+	prefix := if is_result { '__v_result' } else { '__v_option' }
 	if base_type is types.Void {
 		return prefix
 	}
@@ -269,8 +276,7 @@ fn (mut g FlatGen) optional_result_type_name(clean_type &types.Type, base_type t
 	if inner_ct == 'int' {
 		return prefix
 	}
-	safe_name := inner_ct.replace('*', 'ptr').replace(' ', '_')
-	opt_name := '${prefix}_${safe_name}'
+	opt_name := naming.optional_payload_name(inner_ct, is_result)
 	payload_id := flat.source_type_id(inner_ct)
 	g.needed_optional_types.set_id(opt_name, payload_id)
 	query.payload_id = payload_id
@@ -1807,7 +1813,7 @@ fn (mut g FlatGen) collect_declaration_signature_type(t types.Type) {
 	// Erased-template signatures keep their placeholder spellings in the
 	// checker tables even when the program itself uses no generics
 	// (skip_generics); force the placeholder check so an unused template's
-	// `!&Tls[T]` return cannot leave an __v_option_..._T typedef referencing a
+	// `!&Tls[T]` return cannot leave an __Vo_..._T typedef referencing a
 	// C type that is never emitted.
 	g.placeholder_check_forced = true
 	skip := g.type_contains_generic_placeholder(t)
@@ -1921,7 +1927,7 @@ fn (g &FlatGen) type_contains_generic_placeholder(t &types.Type) bool {
 			}
 			// A stale generic-call annotation can carry the concrete C function name
 			// as a nominal type. It is not a payload type and must not create an
-			// `__v_option_<function>` typedef in the program prefix.
+			// `__Vo_<function>` typedef in the program prefix.
 			if shape.has(.generic_c_name) && !g.type_name_known(t.name_id) {
 				return true
 			}
@@ -2035,7 +2041,8 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 		&& !bare_val_type.starts_with('multi_return_')
 		&& (g.stale_ambiguous_qualified_struct_c_type(bare_val_type)
 			|| g.stale_missing_qualified_struct_c_type(bare_val_type))
-		&& bare_val_type !in g.fixed_array_typedefs_needed {
+		&& bare_val_type !in g.fixed_array_typedefs_needed
+		&& flat.source_type_id(bare_val_type.replace('__', '.')) !in g.tc.enum_names {
 		// Stale generic annotations can lose the declaration module or inherit the
 		// generic helper's module. The correctly qualified specialization registers
 		// the usable optional; do not emit a phantom payload type here.
@@ -2060,8 +2067,8 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 		g.ensure_fn_ptr_typedef_by_name(bare_val_type)
 	}
 	// An option payload of an option or a result (`?T` of an option alias `T`)
-	// is emitted first: sorted by name, `__v_option___v_option_i64` would come
-	// before the `__v_option_i64` it stores.
+	// is emitted first: sorted by name, `__Vo___Vo_i64` would come
+	// before the `__Vo_i64` it stores.
 	if val_type != opt_name {
 		if inner_val_type_source_id := g.needed_optional_types.type_id(val_type) {
 			inner_val_type := flat.source_type_name(inner_val_type_source_id)
@@ -2075,7 +2082,7 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 }
 
 fn (mut g FlatGen) write_optional_typedef(name string, value_type string) {
-	is_result := name == '__v_result' || name.starts_with('__v_result_')
+	is_result := name == '__v_result' || name.starts_with('__Vr_')
 	payload := if is_result && g.has_ierror_interface() {
 		'union { IError err; ${value_type} value; };'
 	} else {
@@ -3628,15 +3635,15 @@ fn (g &FlatGen) optional_error_field(wrapper string, source string) string {
 	if !g.has_ierror_interface() {
 		return ''
 	}
-	if wrapper != '__v_result' && !wrapper.starts_with('__v_result_') {
+	if wrapper != '__v_result' && !wrapper.starts_with('__Vr_') {
 		return ''
 	}
 	return ', .err = ${source}.err'
 }
 
 fn is_wrapped_c_type(name string) bool {
-	return name in ['__v_option', '__v_result'] || name.starts_with('__v_option_')
-		|| name.starts_with('__v_result_')
+	return name in ['__v_option', '__v_result'] || name.starts_with('__Vo_')
+		|| name.starts_with('__Vr_')
 }
 
 fn is_wrapped_c_type_id(name_id u32) bool {

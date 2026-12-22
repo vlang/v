@@ -26,18 +26,22 @@ fn test_multiwindow_service_enabled_and_disabled_facades_compile_same_consumer()
 	dir := os.join_path(os.vtmp_dir(), 'gg_service_contract_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	for enabled in [false, true] {
-		mode := if enabled { 'enabled' } else { 'disabled' }
+	compiler := [@VEXE, '-gc', 'none', '-path', vlib_path]
+	modes := ['disabled', 'enabled']
+	mut builds := []thread os.Result{}
+	for mode in modes {
+		options := if mode == 'enabled' { ['-d', 'gg_multiwindow'] } else { ['-b', 'c'] }
+		builds << spawn os.exec([...compiler, ...options, '-o', os.join_path(dir, mode), fixture])
+	}
+	for i, link_result in builds.wait() {
+		mode := modes[i]
 		output := os.join_path(dir, mode)
-		options := if enabled { ['-d', 'gg_multiwindow'] } else { ['-b', 'c'] }
-		compiler := [@VEXE, '-gc', 'none', '-path', vlib_path, ...options]
-		link_result := os.exec([...compiler, '-o', output, fixture])
 		assert link_result.exit_code == 0, '${mode} service facade failed link:\n${link_result.output}'
-		if !enabled {
+		if mode == 'disabled' {
 			c_output := output + '.c'
 			if !os.is_file(c_output) {
 				// Older compilers need an explicit C output path to retain the source.
-				c_result := os.exec([...compiler, '-o', c_output, fixture])
+				c_result := os.exec([...compiler, '-b', 'c', '-o', c_output, fixture])
 				assert c_result.exit_code == 0, 'disabled service facade failed structural compilation:\n${c_result.output}'
 			}
 			generated := os.read_file(c_output)!

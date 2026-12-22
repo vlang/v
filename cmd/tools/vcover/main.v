@@ -6,8 +6,10 @@ module main
 import os
 import log
 import flag
+import math
 import json2
 import arrays
+import strconv
 import encoding.csv
 
 // program options, storage etc
@@ -25,12 +27,14 @@ mut:
 	show_functions     bool
 	show_uncovered     bool
 	json_output        string
+	fail_under_raw     string
 	write_tests        bool
 	dry_run            bool
 
 	targets            []string
 	meta               map[string]MetaData // aggregated meta data, read from all .json files
-	all_lines_per_file map[string][]int    // aggregated by load_meta
+	meta_errors        int
+	all_lines_per_file map[string][]int // aggregated by load_meta
 
 	counters         map[string]u64         // incremented by process_target, based on each .csv file
 	lines_per_file   map[string]map[int]int // incremented by process_target, based on each .csv file
@@ -63,15 +67,22 @@ fn (c &FunctionCoverage) is_covered() bool {
 }
 
 fn (mut ctx Context) load_meta(folder string) {
-	for omfile in os.walk_ext(folder, metadata_extension) {
+	mut meta_files := os.walk_ext(folder, metadata_extension)
+	meta_files.sort()
+	for omfile in meta_files {
 		mfile := omfile.replace('\\', '/')
-		content := os.read_file(mfile) or { '' }
+		content := os.read_file(mfile) or {
+			log.error('${@METHOD} failed to read ${mfile}: ${err}')
+			ctx.meta_errors++
+			continue
+		}
 		meta := os.file_name(mfile.replace(metadata_extension, ''))
 		if meta in ctx.meta {
 			continue
 		}
 		mut data := json2.decode[MetaData](content) or {
 			log.error('${@METHOD} failed to load ${mfile}')
+			ctx.meta_errors++
 			continue
 		}
 		// A meta file records the path the compiler saw, so on Windows it holds
@@ -138,10 +149,22 @@ fn (mut ctx Context) process_counter_rows(mut reader csv.Reader, tfile string) !
 			ctx.verbose('> skipping invalid counter row: expected 3 fields, got ${row.len}, csvfile: ${tfile}')
 			continue
 		}
+		point := strconv.atoi(row[1]) or {
+			ctx.verbose('> skipping invalid point value: ${row[1]} in csvfile: ${tfile}')
+			continue
+		}
+		hits := strconv.parse_uint(row[2], 10, 64) or {
+			ctx.verbose('> skipping invalid hits value: ${row[2]} in csvfile: ${tfile}')
+			continue
+		}
+		if point < 0 {
+			ctx.verbose('> skipping negative point value: ${point} in csvfile: ${tfile}')
+			continue
+		}
 		mut cline := CounterLine{
 			meta:  row[0]
-			point: row[1].int()
-			hits:  row[2].u64()
+			point: point
+			hits:  hits
 		}
 		m := ctx.meta[cline.meta] or {
 			ctx.verbose('> skipping invalid meta: ${cline.meta} in file: ${cline.file}, csvfile: ${tfile}')
@@ -153,9 +176,11 @@ fn (mut ctx Context) process_counter_rows(mut reader csv.Reader, tfile string) !
 			continue
 		}
 		ctx.counters['${cline.file}:${cline.line}:'] += cline.hits
-		mut lines := ctx.lines_per_file[cline.file].move()
-		lines[cline.line]++
-		ctx.lines_per_file[cline.file] = lines.move()
+		if cline.hits > 0 {
+			mut lines := ctx.lines_per_file[cline.file].move()
+			lines[cline.line]++
+			ctx.lines_per_file[cline.file] = lines.move()
+		}
 		ctx.processed_points++
 	}
 }
@@ -170,8 +195,12 @@ fn (mut ctx Context) process_function_rows(mut reader csv.Reader, tfile string) 
 			return error('invalid function counter row in ${tfile}')
 		}
 		meta := row[0]
-		position := row[1].int()
-		hits := row[2].u64()
+		position := strconv.atoi(row[1]) or {
+			return error('invalid function counter row in ${tfile}')
+		}
+		hits := strconv.parse_uint(row[2], 10, 64) or {
+			return error('invalid function counter row in ${tfile}')
+		}
 		m := ctx.meta[meta] or {
 			ctx.verbose('> skipping invalid meta: ${meta} in csvfile: ${tfile}')
 			continue
@@ -215,7 +244,11 @@ fn (mut ctx Context) show_report() ! {
 		for file in ctx.sorted_hit_files(filters) {
 			total_lines := ctx.all_lines_per_file[file].len
 			executed_points := ctx.lines_per_file[file].len
-			coverage_percent := 100.0 * f64(executed_points) / f64(total_lines)
+			coverage_percent := if total_lines == 0 {
+				0.0
+			} else {
+				100.0 * f64(executed_points) / f64(total_lines)
+			}
 			mut final_path := normalize_path(file)
 			if !ctx.use_absolute_paths {
 				final_path = file.all_after_first('${ctx.working_folder}/')
@@ -507,6 +540,43 @@ fn (ctx &Context) write_lcov_report(filters []string) ! {
 	ctx.verbose('Wrote LCOV report to ${output_path}')
 }
 
+fn has_cli_flag(args []string, name string) bool {
+	prefix := '${name}='
+	for arg in args {
+		if arg == '--' {
+			break
+		}
+		if arg == name || arg.starts_with(prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+fn parse_fail_under(raw string) !f64 {
+	trimmed := raw.trim_space()
+	if trimmed == '' {
+		return error('invalid --fail-under value: must be a number between 0 and 100')
+	}
+	threshold := strconv.atof64(trimmed) or {
+		return error('invalid --fail-under value "${raw}": must be a number between 0 and 100')
+	}
+	if math.is_nan(threshold) || math.is_inf(threshold, 0) || threshold < 0.0 || threshold > 100.0 {
+		return error('invalid --fail-under value "${raw}": must be between 0 and 100')
+	}
+	return threshold
+}
+
+fn (mut ctx Context) check_fail_under(filters []string, threshold f64) ! {
+	report := ctx.build_report(filters)
+	if report.totals.points == 0 {
+		return error('coverage threshold ${threshold:.2f}% not met: 0 instrumented points matched')
+	}
+	if report.totals.percent < threshold {
+		return error('coverage ${report.totals.percent:.2f}% (${report.totals.covered}/${report.totals.points}) is below --fail-under ${threshold:.2f}%')
+	}
+}
+
 fn main() {
 	log.use_stdout()
 	mut ctx := Context{}
@@ -530,6 +600,8 @@ fn main() {
 		'List the functions no run entered, one `path:line name` per line.')
 	ctx.json_output = fp.string('json', 0, '',
 		'Write the whole report as JSON to the specified file path.')
+	ctx.fail_under_raw = fp.string('fail-under', 0, '',
+		'Exit non-zero if total line coverage is below this percentage (0-100).')
 	ctx.write_tests = fp.bool('write-tests', `W`, false,
 		'Write a test_ function for every uncovered function, beside its source.')
 	ctx.dry_run = fp.bool('dry-run', `n`, false,
@@ -547,6 +619,15 @@ fn main() {
 		log.error(fp.usage())
 		exit(1)
 	}
+	mut has_fail_under := false
+	mut fail_under_threshold := 0.0
+	if has_cli_flag(os.args#[1..], '--fail-under') || ctx.fail_under_raw != '' {
+		fail_under_threshold = parse_fail_under(ctx.fail_under_raw) or {
+			log.error(err.msg())
+			exit(1)
+		}
+		has_fail_under = true
+	}
 	ctx.verbose('Targets: ${targets}')
 	for t in targets {
 		if !os.exists(t) {
@@ -556,6 +637,7 @@ fn main() {
 		if os.is_dir(t) {
 			mut found_counter_files := os.walk_ext(t, '.csv')
 			found_counter_files << os.walk_ext(t, function_counter_extension)
+			found_counter_files.sort()
 			if found_counter_files.len == 0 {
 				log.error('Skipping ${t}, since there are 0 ${vcounter_glob_pattern} files in it')
 				continue
@@ -570,6 +652,10 @@ fn main() {
 			ctx.load_meta(os.dir(t))
 		}
 	}
+	if ctx.meta_errors > 0 {
+		log.error('failed to load ${ctx.meta_errors} coverage metadata file(s)')
+		exit(1)
+	}
 	ctx.post_process_all_metas()
 	ctx.verbose('Final ctx.targets.len: ${ctx.targets.len}')
 	ctx.verbose('Final ctx.meta.len: ${ctx.meta.len}')
@@ -583,4 +669,11 @@ fn main() {
 	}
 	ctx.post_process_all_targets()
 	ctx.show_report()!
+	if has_fail_under {
+		filters := ctx.filter.split(',').filter(it != '')
+		ctx.check_fail_under(filters, fail_under_threshold) or {
+			log.error(err.msg())
+			exit(1)
+		}
+	}
 }

@@ -1267,6 +1267,15 @@ fn (g &FlatGen) iface_type_id_for_concrete(iface_id u32, concrete types.Type) in
 	if id != 0 {
 		return id
 	}
+	// A generic argument that is a main type is locked as `main.T` in some
+	// stages, while the dispatch table keeps its canonical bare spelling.
+	unlocked_name_id := flat.source_type_syntax(concrete_name_id).main_unlocked()
+	if unlocked_name_id != concrete_name_id {
+		id = g.iface_type_id(iface_id, unlocked_name_id)
+		if id != 0 {
+			return id
+		}
+	}
 	if concrete is types.Array {
 		id = g.iface_type_id(iface_id, flat.source_type_id('array'))
 		if id != 0 {
@@ -3017,7 +3026,7 @@ fn (mut g FlatGen) interface_dynamic_str_expr(iface types.Interface, expr string
 			continue
 		}
 		// The checker spells every option and result `__v_option`/`__v_result`, whose
-		// `value` is a placeholder; a boxed `?Named` is a `__v_option_Named`.
+		// `value` is a placeholder; a boxed `?Named` is a `__Vo_Named`.
 		clean_concrete := g.interface_unaliased_type(concrete_type)
 		storage_ct := if clean_concrete is types.OptionType || clean_concrete is types.ResultType {
 			g.optional_type_name(clean_concrete)

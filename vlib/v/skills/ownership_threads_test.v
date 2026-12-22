@@ -48,18 +48,9 @@ fn main() {
 	spawn see(a.clone())
 }
 ')!
-	rejected := os.exec([@VEXE, '-ownership', '-check', source])
-	assert rejected.exit_code != 0
-	for message in ['spawn argument requires Send: Borrow.ptr', 'spawn receiver requires Send: Local',
-		'spawn argument requires Send: Box', 'thread capture requires Send: Local',
-		'spawn result requires Send: Local', 'Exclusive is not Sync'] {
-		assert rejected.output.contains(message), rejected.output
-	}
-	assert rejected.output.count('channel send requires Send: Local') == 3, rejected.output
-	assert rejected.output.contains('channel send requires Sync: Exclusive'), rejected.output
-
 	// Check the forwarded calls separately so earlier errors do not skip specialization.
-	os.write_file(source, '@[no_send]
+	forwarded_source := os.join_path(root, 'forwarded.v')
+	os.write_file(forwarded_source, '@[no_send]
 struct Local {}
 fn worker[T](x T) { println(x) }
 fn launch[T](x T) { spawn worker(x) }
@@ -73,7 +64,17 @@ fn main() {
 	send_item(ch, Local{})
 }
 ')!
-	forwarded := os.exec([@VEXE, '-ownership', '-check', source])
+	rejected_job := spawn os.exec([@VEXE, '-ownership', '-check', source])
+	forwarded := os.exec([@VEXE, '-ownership', '-check', forwarded_source])
+	rejected := rejected_job.wait()
+	assert rejected.exit_code != 0
+	for message in ['spawn argument requires Send: Borrow.ptr', 'spawn receiver requires Send: Local',
+		'spawn argument requires Send: Box', 'thread capture requires Send: Local',
+		'spawn result requires Send: Local', 'Exclusive is not Sync'] {
+		assert rejected.output.contains(message), rejected.output
+	}
+	assert rejected.output.count('channel send requires Send: Local') == 3, rejected.output
+	assert rejected.output.contains('channel send requires Sync: Exclusive'), rejected.output
 	assert forwarded.exit_code != 0
 	for message in ['spawn argument requires Send: Local', 'channel send requires Send: Local'] {
 		assert forwarded.output.contains(message), forwarded.output
@@ -91,12 +92,13 @@ fn main() {
 	println(items.len)
 }
 ')!
-	read_locked := os.exec([@VEXE, '-ownership', '-check', source])
+	locked_job := spawn os.exec([@VEXE, '-ownership', '-check', source])
+	locked_modes := ordinary_thread_modes(source)
+	read_locked := locked_job.wait()
 	assert read_locked.exit_code != 0
 	assert read_locked.output.count('rlock requires Sync: Exclusive') == 2, read_locked.output
-	for flags in [[]string{}, ['-autofree']] {
-		ordinary := os.exec([@VEXE, ...flags, '-check', source])
-		assert ordinary.exit_code == 0, ordinary.output
+	for result in locked_modes {
+		assert result.exit_code == 0, result.output
 	}
 
 	os.write_file(source, 'import sync.arc
@@ -139,26 +141,36 @@ fn main() {
 	println(t.wait())
 }
 ')!
-	accepted := os.exec([@VEXE, '-ownership', '-check', source])
-	assert accepted.exit_code == 0, accepted.output
-	os.write_file(source, '@[send; no_send]
+	attributes_source := os.join_path(root, 'attributes.v')
+	os.write_file(attributes_source, '@[send; no_send]
 struct Contradiction {}
 @[sync: false]
 struct Invalid {}
 fn main() { println(Contradiction{}) println(Invalid{}) }
 ')!
-	attributes := os.exec([@VEXE, '-ownership', '-check', source])
-	assert attributes.exit_code != 0
-	assert attributes.output.contains('conflicting attributes `send` and `no_send`'), attributes.output
-	assert attributes.output.contains('attribute `sync` does not accept arguments'), attributes.output
-
-	os.write_file(source, '@[no_send]
+	local_source := os.join_path(root, 'local.v')
+	os.write_file(local_source, '@[no_send]
 struct Local {}
 fn use_local(x Local) { println(x) }
 fn main() { spawn use_local(Local{}) }
 ')!
-	for flags in [[]string{}, ['-autofree']] {
-		ordinary := os.exec([@VEXE, ...flags, '-check', source])
-		assert ordinary.exit_code == 0, ordinary.output
+	accepted_job := spawn os.exec([@VEXE, '-ownership', '-check', source])
+	attributes_job := spawn os.exec([@VEXE, '-ownership', '-check', attributes_source])
+	local_modes := ordinary_thread_modes(local_source)
+	accepted := accepted_job.wait()
+	attributes := attributes_job.wait()
+	assert accepted.exit_code == 0, accepted.output
+	assert attributes.exit_code != 0
+	assert attributes.output.contains('conflicting attributes `send` and `no_send`'), attributes.output
+	assert attributes.output.contains('attribute `sync` does not accept arguments'), attributes.output
+
+	for result in local_modes {
+		assert result.exit_code == 0, result.output
 	}
+}
+
+fn ordinary_thread_modes(source string) []os.Result {
+	plain_job := spawn os.exec([@VEXE, '-check', source])
+	autofree := os.exec([@VEXE, '-autofree', '-check', source])
+	return [plain_job.wait(), autofree]
 }

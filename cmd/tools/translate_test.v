@@ -56,7 +56,7 @@ fn check_translate_wrapper(build_missing_binary bool) ! {
 	}
 	mut process := os.new_process(@VEXE)
 	process.set_work_folder(@VEXEROOT)
-	process.set_args(['translate', '-wrapper', sample_path])
+	process.set_args(['-no-prod-options', 'translate', '-wrapper', sample_path])
 	process.set_redirect_stdio()
 	process.wait()
 	stdout := process.stdout_slurp()
