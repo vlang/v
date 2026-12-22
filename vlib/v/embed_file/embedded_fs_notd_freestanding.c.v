@@ -348,11 +348,11 @@ pub fn (ef EmbeddedFS) sub(dir string) !fs.FS {
 		}
 	}
 	return fs.FS(EmbeddedFS{
-		root:  path.join(ef.root, dir)
-		aroot: if ef.aroot == '' { '' } else { os.join_path_single(ef.aroot, dir) }
-		files: files
+		root:        path.join(ef.root, dir)
+		aroot:       if ef.aroot == '' { '' } else { os.join_path_single(ef.aroot, dir) }
+		files:       files
 		include_all: ef.include_all
-		rules: rules
+		rules:       rules
 	})
 }
 
