@@ -2677,22 +2677,31 @@ fn test_v_tcc_flags_dump_matches_monolithic_command() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main')
-	dump_file := os.join_path(root, 'flags.txt')
 	mut sources := ['fn main() {}\n']
 	$if macos {
 		sources << '#flag -F${root}\n#flag -framework CoreFoundation\nfn main() {}\n'
 	}
-	for source_text in sources {
+	for source_index, source_text in sources {
 		os.write_file(source, source_text)!
+		mut dump_jobs := []thread os.Result{}
+		mut build_jobs := []thread os.Result{}
+		mut dump_files := []string{}
 		for strict in [false, true] {
 			mut args := ['-no-retry-compilation', '-nocache', '-cc', 'tcc', '-gc', 'none']
 			if strict {
 				args << '-cstrict'
 			}
-			mut dump_args := args.clone()
-			dump_args << ['-dump-c-flags', '-', '-o', output, source]
-			flags_dump := cmdexec.run(@VEXE, dump_args)
+			output := os.join_path(root, 'main_${source_index}_${strict}')
+			dump_file := output + '.txt'
+			dump_files << dump_file
+			dump_jobs << spawn cmdexec.run(@VEXE, [...args, '-dump-c-flags', '-', '-o',
+				output + '_stdout', source])
+			build_jobs << spawn cmdexec.run(@VEXE, [...args, '-showcc', '-dump-c-flags', dump_file,
+				'-o', output, source])
+		}
+		dumps := dump_jobs.wait()
+		builds := build_jobs.wait()
+		for i, flags_dump in dumps {
 			assert flags_dump.exit_code == 0, flags_dump.output
 			dump_lines := flags_dump.output.split_into_lines().filter(it.len > 0)
 			// value-taking flags share a line with their quoted value (`-I "/path"`)
@@ -2706,9 +2715,7 @@ fn test_v_tcc_flags_dump_matches_monolithic_command() {
 					}
 				}
 			}
-			mut build_args := args.clone()
-			build_args << ['-showcc', '-dump-c-flags', dump_file, '-o', output, source]
-			build := cmdexec.run(@VEXE, build_args)
+			build := builds[i]
 			assert build.exit_code == 0, build.output
 			commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> ')
 				&& it.contains('-o out'))
@@ -2723,7 +2730,7 @@ fn test_v_tcc_flags_dump_matches_monolithic_command() {
 				assert actual.any(it.contains('CoreFoundation.framework'))
 				assert !actual.any(it.starts_with('-F'))
 			}
-			assert os.read_lines(dump_file)! == dump_lines
+			assert os.read_lines(dump_files[i])! == dump_lines
 		}
 	}
 }
