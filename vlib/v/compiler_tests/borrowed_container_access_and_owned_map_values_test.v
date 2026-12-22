@@ -594,14 +594,23 @@ fn main() {
  println("ok")
 }
 ')!
-	for mode in ['-no-parallel', ''] {
+	mut commands := [][]string{}
+	mut outputs := []string{}
+	for mode in [['-no-parallel'], []string{}] {
 		for gc_mode in ['vgc', 'none'] {
 			output := os.join_path(root, 'program_${if mode.len > 0 { 'serial' } else { 'parallel' }}_${gc_mode}')
-			compile := os.execute('${os.quoted_path(@VEXE)} -no-memory-limit -nocache -ownership -cc clang ${mode} -gc ${gc_mode} -no-prealloc -o ${os.quoted_path(output)} ${os.quoted_path(source)}')
-			assert compile.exit_code == 0, '${mode} ${gc_mode}: ${compile.output}'
-			run := os.execute(os.quoted_path(output))
-			assert run.exit_code == 0, '${mode} ${gc_mode}: ${run.output}'
-			assert run.output.trim_space() == 'ok', run.output
+			outputs << output
+			commands << [@VEXE, '-no-memory-limit', '-nocache', '-ownership', '-cc', 'clang', ...mode,
+				'-gc', gc_mode, '-no-prealloc', '-o', output, source]
 		}
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, compile in results {
+		assert compile.exit_code == 0, '${commands[i]}: ${compile.output}'
+		run := os.exec([outputs[i]])
+		assert run.exit_code == 0, '${outputs[i]}: ${run.output}'
+		assert run.output.trim_space() == 'ok', run.output
 	}
 }
