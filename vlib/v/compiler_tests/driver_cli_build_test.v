@@ -1620,21 +1620,13 @@ fn test_driver_cli_opt_level_flags() {
 		$if windows {
 			same_output += '.exe'
 		}
-		same := cmdexec.run(v_bin, ['-O2', '-cflags', '-O2', '-o', same_output, source])
-		assert same.exit_code == 0, same.output
-		assert os.is_file(same_output)
-		same_run := cmdexec.run(same_output, [])
-		assert same_run.exit_code == 0, same_run.output
-		assert same_run.output.trim_space() == 'ok'
+		same_build := spawn cmdexec.run(v_bin, ['-O2', '-cflags', '-O2', '-o', same_output, source])
 		// A CFLAGS-carried level composes the same way: differing refuses,
 		// agreeing reaches the C command.
 		mut cflags_conflict := os.environ()
 		cflags_conflict['CFLAGS'] = '-O3'
 		conflict := run_driver_with_environment(v_bin, ['-O1', '-o', os.join_path(root,
 			'cflags_conflict'), source], cflags_conflict)
-		assert conflict.exit_code != 0, conflict.output
-		assert conflict.output.contains('conflicting optimization levels'), conflict.output
-		assert conflict.output.contains('(from CFLAGS)'), conflict.output
 		mut cflags_same := os.environ()
 		cflags_same['CFLAGS'] = '-O1'
 		mut agreed_output := os.join_path(root, 'cflags_same')
@@ -1643,6 +1635,15 @@ fn test_driver_cli_opt_level_flags() {
 		}
 		agreed := run_driver_with_environment(v_bin, ['-O1', '-o', agreed_output, source],
 			cflags_same)
+		same := same_build.wait()
+		assert same.exit_code == 0, same.output
+		assert os.is_file(same_output)
+		same_run := cmdexec.run(same_output, [])
+		assert same_run.exit_code == 0, same_run.output
+		assert same_run.output.trim_space() == 'ok'
+		assert conflict.exit_code != 0, conflict.output
+		assert conflict.output.contains('conflicting optimization levels'), conflict.output
+		assert conflict.output.contains('(from CFLAGS)'), conflict.output
 		assert agreed.exit_code == 0, agreed.output
 		agreed_run := cmdexec.run(agreed_output, [])
 		assert agreed_run.exit_code == 0, agreed_run.output
