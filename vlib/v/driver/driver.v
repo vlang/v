@@ -18604,13 +18604,11 @@ pub fn run(args []string) {
 			no_std:                no_std
 		}
 		mut arm64_link_preparation := []thread Arm64PreparedLink{}
-		// Like cgo, read the C constants that the builder does not know from the
-		// C compiler even when the built-in linker links the program: system
-		// headers alone (`C.FIONREAD`, `C.KERN_SUCCESS`) need no system linker.
+		// The C compiler can resolve header constants for standalone objects
+		// and internally linked executables without invoking a system linker.
 		mut arm64_unknown_c_constants := []string{}
 		$if !skip_arm64 ? {
-			if target.os == 'macos' && !is_o && arm64_link_mode == .internal
-				&& !trivial_literal_output {
+			if target.os == 'macos' && arm64_link_mode == .internal && !trivial_literal_output {
 				arm64_unknown_c_constants = arm64_c_constant_names(a).filter(!ssa.has_native_platform_constant(it,
 					ssa.TargetData{
 						os:   prefs.target.os
