@@ -468,7 +468,7 @@ pub fn execute(cmd string) Result {
 }
 
 fn execute_shell(cmd string) Result {
-	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64 || i386)) || (macos && amd64)) {
 		return fsys_execute_shell(cmd)
 	} $else $if freestanding || syscalls {
 		return Result{ exit_code: -1, output: 'exec("${cmd}") is not supported in freestanding builds' }
@@ -517,7 +517,7 @@ pub fn exec(args []string) Result {
 			output:    'exec requires at least one argument'
 		}
 	}
-	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64 || i386)) || (macos && amd64)) {
 		return fsys_exec_capture(args, args[0])
 	} $else $if freestanding || syscalls {
 		return Result{ exit_code: -1, output: 'exec("${args[0]}") is not supported in freestanding builds' }

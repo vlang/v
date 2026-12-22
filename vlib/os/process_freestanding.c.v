@@ -4,7 +4,7 @@ $if (freestanding || syscalls) && !native && macos && amd64 {
 	import sync.stdatomic
 }
 
-$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64 || i386)) || (macos && amd64)) {
 	#include <errno.h>
 
 	// Darwin has no pipe2: serialize pipe/CLOEXEC publication with Process forks.
