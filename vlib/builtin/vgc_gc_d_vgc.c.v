@@ -97,6 +97,8 @@ fn vgc_wait_for_stops(self_idx int, epoch u32) {
 // upwards: the frames below are the collector's, and they hold copies of the stack and arena
 // bounds, which can be the address of an object.
 fn vgc_gc_run(_ voidptr, regs voidptr) {
+	// Phase timers, filled and printed only with -d vgc_phase_stats.
+	mut t := [5]u64{}
 	// === Phase 1: Sweep Termination (STW) ===
 	// Ensure any previous sweep is complete
 	vgc_sweep_finish()
@@ -112,8 +114,14 @@ fn vgc_gc_run(_ voidptr, regs voidptr) {
 	C.vgc_atomic_store_u32(&vgc_heap.gc_stop_flag, 1)
 	vgc_wait_for_stops(self_idx, epoch)
 
+	$if vgc_phase_stats ? {
+		t[0] = C.vgc_now_ns()
+	}
 	// Clear mark bits on all spans (prepare for new cycle)
 	vgc_clear_mark_bits()
+	$if vgc_phase_stats ? {
+		t[1] = C.vgc_now_ns()
+	}
 
 	// === Phase 2: Mark (parallel) ===
 	// Enable write barrier (for concurrent correctness)
@@ -136,12 +144,14 @@ fn vgc_gc_run(_ voidptr, regs voidptr) {
 
 	// Disable write barrier
 	C.vgc_atomic_store_u32(&vgc_heap.wb_enabled, 0)
+	$if vgc_phase_stats ? {
+		t[2] = C.vgc_now_ns()
+	}
 
-	// Compute live bytes from mark bits
-	marked := vgc_count_marked()
 	// The live heap is what we actually found alive, plus what the threads allocate from now on
-	// (see vgc_heap_live).
-	C.vgc_atomic_store_u64(&vgc_heap.heap_marked, marked)
+	// (see vgc_heap_live). The marked bytes are accumulated by the sweep below, which reads the
+	// same mark bits: reset the counter here, and update_trigger reads the final value.
+	C.vgc_atomic_store_u64(&vgc_heap.heap_marked, u64(0))
 	C.vgc_atomic_store_u64(&vgc_heap.live_at_gc, vgc_live_sum())
 
 	// === Phase 4: Sweep ===
@@ -152,8 +162,18 @@ fn vgc_gc_run(_ voidptr, regs voidptr) {
 	// Sweep synchronously - it's fast and avoids race conditions
 	vgc_do_sweep()
 
+	$if vgc_phase_stats ? {
+		t[3] = C.vgc_now_ns()
+	}
+
 	// Update GC trigger for next cycle (translated from Go's gcController.endCycle)
 	vgc_update_trigger()
+
+	$if vgc_phase_stats ? {
+		t[4] = C.vgc_now_ns()
+		eprintln('vgc phase ns: clear ${t[1] - t[0]} mark ${t[2] - t[1]} sweep ${t[3] - t[2]} trigger ${t[4] - t[3]}')
+	}
+	_ = t
 
 	vgc_heap.gc_cycle++
 	C.vgc_atomic_store_u64(&vgc_heap.alloc_at_gc, vgc_total_alloc())
@@ -833,28 +853,61 @@ fn vgc_sweep_span(span &VGC_Span) {
 		return
 	}
 
-	// Sweep using byte-level operations for speed
 	nbytes := (span.nelems + 7) / 8
 	mut freed := u32(0)
 	mut new_free_index := span.nelems // will be set to lowest freed index
+	mut kept_bits := u64(0)
 
-	for b in 0 .. nbytes {
+	// Sweep whole 64-bit bitmap words at a time. The bit arithmetic is the
+	// same as the byte loop below, but a live span usually has no garbage in
+	// a word, so the per-byte branch and write disappear.
+	mut b := u32(0)
+	for b + 8 <= nbytes {
+		mut alloc_word := u64(0)
+		mut mark_word := u64(0)
+		C.memcpy(&alloc_word, unsafe { span.alloc_bits + b }, 8)
+		C.memcpy(&mark_word, unsafe { span.mark_bits + b }, 8)
+		kept := alloc_word & mark_word
+		kept_bits += u64(vgc_popcount64(kept))
+		// allocated but not marked = garbage
+		garbage := alloc_word & ~mark_word
+		if garbage != 0 {
+			freed += vgc_popcount64(garbage)
+			// Clear the garbage bits from alloc bitmap
+			C.memcpy(unsafe { span.alloc_bits + b }, &kept, 8)
+			// Track lowest freed index for free_index hint
+			if b * 8 < new_free_index {
+				new_free_index = b * 8
+			}
+		}
+		b += 8
+	}
+	for b < nbytes {
 		alloc_byte := unsafe { span.alloc_bits[b] }
 		mark_byte := unsafe { span.mark_bits[b] }
-		// allocated but not marked = garbage
+		kept_byte := alloc_byte & mark_byte
+		kept_bits += u64(C.vgc_popcount8(kept_byte))
 		garbage := alloc_byte & ~mark_byte
 		if garbage != 0 {
 			freed += u32(C.vgc_popcount8(garbage))
-			// Clear the garbage bits from alloc bitmap
 			unsafe {
-				span.alloc_bits[b] = alloc_byte & mark_byte
+				span.alloc_bits[b] = kept_byte
 			}
-			// Track lowest freed index for free_index hint
-			base_idx := b * 8
-			if u32(base_idx) < new_free_index {
-				new_free_index = u32(base_idx)
+			if b * 8 < new_free_index {
+				new_free_index = b * 8
 			}
 		}
+		b++
+	}
+
+	// Add this span's kept bytes to the live total, clamped like vgc_count_marked
+	// did (the last bitmap byte may have bits past nelems).
+	mut kept_count := kept_bits
+	if kept_count > span.nelems {
+		kept_count = u64(span.nelems)
+	}
+	if kept_count > 0 {
+		C.vgc_atomic_add_u64(&vgc_heap.heap_marked, kept_count * u64(span.elem_size))
 	}
 
 	if freed > 0 {
@@ -871,6 +924,17 @@ fn vgc_sweep_span(span &VGC_Span) {
 		mut mspan := unsafe { &VGC_Span(span) }
 		vgc_put_free_span(mut mspan)
 	}
+}
+
+// vgc_popcount64 counts the set bits of a 64-bit word with 64-bit SWAR.
+// GCC and Clang recognise the sequence and emit a single popcnt when the
+// target has one; TinyCC keeps the portable arithmetic.
+fn vgc_popcount64(x u64) u32 {
+	mut y := x
+	y = y - ((y >> 1) & u64(0x5555555555555555))
+	y = (y & u64(0x3333333333333333)) + ((y >> 2) & u64(0x3333333333333333))
+	y = (y + (y >> 4)) & u64(0x0F0F0F0F0F0F0F0F)
+	return u32((y * u64(0x0101010101010101)) >> 56)
 }
 
 // Ensure all sweeping from previous cycle is done
