@@ -3913,6 +3913,25 @@ fn (mut t Transformer) collect_generic_sum_spec_from_type(typ_id u32, module_nam
 	}
 }
 
+// generic_spec_base_in_imported_module resolves a dotted generic base
+// (`cache.Cache` for `import ext.cache`, `e.Cache` for `import ext as e`)
+// through the writing file's import table: generic declarations are keyed by
+// their full module path, not by the local qualifier.
+fn (t &Transformer) generic_spec_base_in_imported_module(base_id u32, file_name string) ?u32 {
+	if isnil(t.tc) || file_name == '' || !is_dotted_type(base_id) { return none }
+	name := source_type_name(base_id)
+	qualifier := name.all_before_last('.')
+	short := name.all_after_last('.')
+	if qualifier == '' || short == '' { return none }
+	short_id := flat.source_type_existing_id(short) or { return none }
+	module_name := t.file_import_module(file_name, qualifier) or {
+		// A fully qualified spelling names the module path directly.
+		if !qualifier.contains('.') { return none }
+		qualifier
+	}
+	return type_in_module(module_name, short_id)
+}
+
 fn (t &Transformer) generic_struct_spec_base_name(base_id u32, module_name string, file_name string, decls map[u32]GenericStructDecl) ?u32 {
 	if base_id in decls { return base_id }
 	syntax := source_type_syntax(base_id)
@@ -3921,7 +3940,12 @@ fn (t &Transformer) generic_struct_spec_base_name(base_id u32, module_name strin
 		main_base := syntax.first_dot_suffix()
 		if main_base in decls { return main_base }
 	}
-	if is_dotted_type(base_id) { return none }
+	if is_dotted_type(base_id) {
+		if imported := t.generic_spec_base_in_imported_module(base_id, file_name) {
+			if imported in decls { return imported }
+		}
+		return none
+	}
 	if qualifies_names(module_name) {
 		qbase := type_in_module(module_name, base_id)
 		if qbase in decls { return qbase }
@@ -3948,7 +3972,12 @@ fn (t &Transformer) generic_sum_spec_base_name(base_id u32, module_name string, 
 		main_base := syntax.first_dot_suffix()
 		if main_base in decls { return main_base }
 	}
-	if is_dotted_type(base_id) { return none }
+	if is_dotted_type(base_id) {
+		if imported := t.generic_spec_base_in_imported_module(base_id, file_name) {
+			if imported in decls { return imported }
+		}
+		return none
+	}
 	if qualifies_names(module_name) {
 		qbase := type_in_module(module_name, base_id)
 		if qbase in decls { return qbase }
