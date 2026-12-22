@@ -116,6 +116,8 @@ struct Value {
 	// The declared type of a function-typed parameter, as `fn (int) bool`,
 	// through which calls are abstract calls.
 	fn_type string
+	// The module whose names `fn_type` uses.
+	fn_module string
 	// The builtin scalar type a `&T` pointer points to, such as `u8` for
 	// `s.str`; empty for other pointers.
 	pointee string
@@ -201,8 +203,10 @@ mut:
 	// The array whose `.len` bounds the innermost range loop being expanded.
 	loop_bound_owner string
 	// The enum that a `.member` expression resolves against, if any.
-	expected_enum    string
-	return_enum      string
+	expected_enum string
+	return_enum   string
+	// The declared payload type of a `!T` or `?T` function.
+	return_payload   string
 	signatures       map[string]Signature
 	abstract_targets map[string]bool
 	// Method calls whose receiver type is known only during translation.
