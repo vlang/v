@@ -148,13 +148,18 @@ fn test_posix_hello_world_c_has_no_includes() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'hello_world.v')
-	c_file := os.join_path(root, 'hello_world.c')
 	os.write_file(source, "println('Hello, World!')\n")!
-	for gc in ['none', 'boehm', 'boehm_leak'] {
+	collectors := ['none', 'boehm', 'boehm_leak']
+	mut runs := []thread os.Result{}
+	for gc in collectors {
 		program := os.join_path(root, 'hello_world_${gc}')
 		// An explicit C backend keeps the source file used by this build.
-		run := run_headerless_v(['-b', 'c', '-nocache', '-no-retry-compilation', '-gc', gc, '-o',
-			program, 'run', source])
+		runs << spawn run_headerless_v(['-b', 'c', '-nocache', '-no-retry-compilation', '-gc',
+			gc, '-o', program, 'run', source])
+	}
+	for i, run in runs.wait() {
+		gc := collectors[i]
+		program := os.join_path(root, 'hello_world_${gc}')
 		assert run.exit_code == 0, run.output
 		assert run.output == 'Hello, World!\n', run.output
 		code := os.read_file('${program}.c')!
@@ -165,8 +170,15 @@ fn test_posix_hello_world_c_has_no_includes() {
 	}
 	// These exercise the driver with a host, WebAssembly, and Windows target.
 	// The ordinary POSIX target matrix is checked by the literal-output generator tests.
-	for target in ['linux', 'wasm32_emscripten', 'windows'] {
-		generated := run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
+	targets := ['linux', 'wasm32_emscripten', 'windows']
+	mut builds := []thread os.Result{}
+	for target in targets {
+		c_file := os.join_path(root, 'hello_world_${target}.c')
+		builds << spawn run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
+	}
+	for i, generated in builds.wait() {
+		target := targets[i]
+		c_file := os.join_path(root, 'hello_world_${target}.c')
 		assert generated.exit_code == 0, generated.output
 		assert !os.read_file(c_file)!.contains('#include'), target
 	}
@@ -206,7 +218,7 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
-	c_file := os.join_path(root, 'main.c')
+	targets := ['freebsd', 'openbsd']
 	program := 'import os\nfn main() {\n executable := os.executable()\n assert os.is_file(executable)\n assert os.real_path(executable) == os.real_path(os.args[0])\n}\n'
 	for with_explicit_header in [false, true] {
 		os.write_file(source, if with_explicit_header {
@@ -214,9 +226,15 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 		} else {
 			program
 		})!
-		for target in ['freebsd', 'openbsd'] {
-			generated := run_headerless_target_v(['-nocache', '-gc', 'none', '-os', target, '-o',
-				c_file, source])
+		mut builds := []thread os.Result{}
+		for target in targets {
+			c_file := os.join_path(root, '${target}.c')
+			builds << spawn run_headerless_target_v(['-nocache', '-gc', 'none', '-os', target,
+				'-o', c_file, source])
+		}
+		for i, generated in builds.wait() {
+			target := targets[i]
+			c_file := os.join_path(root, '${target}.c')
 			assert generated.exit_code == 0, generated.output
 			code := os.read_file(c_file)!
 			assert code.contains('sysctl('), target
