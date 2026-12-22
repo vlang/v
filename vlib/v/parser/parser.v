@@ -1,6 +1,7 @@
 module parser
 
 import compress.zlib
+import hash.fnv1a
 import os
 import strconv
 import strings
@@ -9448,6 +9449,8 @@ struct EmbedPayload {
 	data             flat.NodeId
 	compression_type string
 	compressed_len   int
+	// hash is the FNV-1a hash of the uncompressed contents.
+	hash u64
 }
 
 // embed_file_uncompressed_data materializes the embedded file's bytes into the
@@ -9494,6 +9497,7 @@ fn (mut p Parser) embed_file_payload(apath string, compression_type string, sour
 		})
 		compression_type: stored_compression
 		compressed_len:   if stored_compression == 'none' { 0 } else { payload_bytes.len }
+		hash:             fnv1a.sum64(bytes)
 	}
 }
 

@@ -11055,7 +11055,10 @@ As with `$embed_file`, a development build stores the absolute paths and reads
 the contents from disk on first use; `-prod` (and portable `-os cross` output)
 embeds the bytes. The list of files is fixed at build time in both: a file added
 to the directory needs a rebuild, while an edited file is re-read in development
-builds.
+builds. In a development build, `EmbeddedFS.live()` returns a view that rescans
+the source directory on every use with the same patterns and hidden-file rules,
+so added and removed files appear too; it is a no-op in builds that carry the
+payloads.
 
 `EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
 `StatFS` and `SubFS`), so every `io.fs` helper works with it.

@@ -76,6 +76,47 @@ fn test_embedded_file_handle_reads_and_seeks() {
 	file.close()
 }
 
+fn test_content_hash_is_only_known_when_embedded() {
+	ef := sample_fs()
+	// A development build reads the files from disk, so no compile time hash exists.
+	assert ef.content_hash('a.txt') == none
+	assert ef.content_hash('missing') == none
+}
+
+fn test_live_without_a_source_root_is_the_static_tree() {
+	// sample_fs has no aroot, like a production build: live() is a no-op.
+	ef := sample_fs()
+	live := ef.live()
+	assert fs.read_file(live, 'a.txt')! == os.read_bytes(data_path('a.txt'))!
+}
+
+fn test_live_view_rescans_a_source_directory() {
+	root := os.join_path(os.vtmp_dir(), 'embed_live_unit_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.mkdir_all(root)!
+	os.write_file(os.join_path(root, 'a.txt'), 'a')!
+	ef := EmbeddedFS{
+		root:  'live'
+		aroot: root
+		files: []
+		rules: [EmbedRule{
+			prefix:  '.'
+			pattern: '**/*.txt'
+		}]
+	}
+	live := ef.live()
+	assert fs.read_dir(live, '.')!.map(it.name()) == ['a.txt']
+	os.write_file(os.join_path(root, 'b.txt'), 'b')!
+	os.write_file(os.join_path(root, 'c.md'), 'c')!
+	assert fs.read_dir(live, '.')!.map(it.name()) == ['a.txt', 'b.txt']
+	assert fs.read_file(live, 'b.txt')! == 'b'.bytes()
+	os.rm(os.join_path(root, 'a.txt'))!
+	assert fs.read_dir(live, '.')!.map(it.name()) == ['b.txt']
+}
+
 fn test_embedded_fs_sub() {
 	ef := sample_fs()
 	subbed := fs.sub(ef, 'sub')!
