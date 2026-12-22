@@ -64,49 +64,40 @@ fn reference_append_path_component(mut sb strings.Builder, component string, tri
 
 @[direct_array_access]
 fn reference_normalize_path_in_builder(mut sb strings.Builder) {
-	mut fs := `\\`
-	mut rs := `/`
+	// Compact in one pass, keeping the first separator in each run of // or /./.
+	sep := os.path_separator[0]
+	mut write := 0
 	$if windows {
-		fs = `/`
-		rs = `\\`
+		// Preserve a two-separator UNC or device prefix outside normalization.
+		if sb.len >= 2 && sb[0] in [`/`, `\\`] && sb[1] in [`/`, `\\`]
+			&& (sb.len == 2 || sb[2] !in [`/`, `\\`]) {
+			sb[0] = sep
+			sb[1] = sep
+			write = 2
+		}
 	}
-	for idx in 0 .. sb.len {
-		unsafe {
-			if sb[idx] == fs {
-				sb[idx] = rs
+	mut after_separator := false
+	for read := write; read < sb.len; read++ {
+		ch := sb[read]
+		if ch == `/` || ch == `\\` {
+			if after_separator {
+				continue
 			}
-		}
-	}
-	mut idx := 0
-	$if windows {
-		// Preserve the two separators introducing a UNC or device path.
-		if sb.len >= 2 && sb[0] == rs && sb[1] == rs && (sb.len == 2 || sb[2] != rs) {
-			idx = 2
-		}
-	}
-	for idx < sb.len {
-		if idx + 2 < sb.len && sb[idx] == rs && sb[idx + 1] == `.` && sb[idx + 2] == rs {
-			unsafe {
-				// let `/foo/./bar.txt` become `/foo/bar.txt` in place
-				for j := idx + 1; j < sb.len - 2; j++ {
-					sb[j] = sb[j + 2]
-				}
-				sb.len -= 2
+			sb[write] = sep
+			after_separator = true
+		} else {
+			if after_separator && ch == `.` && read + 1 < sb.len && sb[read + 1] in [
+				`/`,
+				`\\`,
+			] {
+				continue
 			}
-			continue
+			sb[write] = ch
+			after_separator = false
 		}
-		if idx + 1 < sb.len && sb[idx] == rs && sb[idx + 1] == rs {
-			unsafe {
-				// let `/foo//bar.txt` become `/foo/bar.txt` in place
-				for j := idx + 1; j < sb.len - 1; j++ {
-					sb[j] = sb[j + 1]
-				}
-				sb.len -= 1
-			}
-			continue
-		}
-		idx++
+		write++
 	}
+	sb.go_back_to(write)
 }
 
 struct PathGenerator {
