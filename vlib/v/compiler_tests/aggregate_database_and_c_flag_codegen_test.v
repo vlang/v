@@ -738,15 +738,23 @@ pub fn insert_imported() ! {
 		os.write_file(path, source)!
 	}
 
-	for mode in [[]string{}, ['-no-parallel']] {
-		for output in [['-check'], ['-o', os.join_path(root, 'main.c')]] {
-			result := os.exec([@VEXE, '-nocache', '-nocolor', ...mode, ...output, root])
-			assert result.exit_code != 0, result.output
-			diagnostics := result.output.split_into_lines().filter(it.contains(': error: ORM insert requires a variable'))
-			for name, _ in fixtures {
-				filename := os.file_name(name)
-				assert diagnostics.any(it.contains('${filename}:')), '${name}, flags=${mode} ${output}: ${result.output}'
-			}
+	mut flags := [][]string{}
+	mut jobs := []thread os.Result{}
+	for i, mode in [[]string{}, ['-no-parallel']] {
+		for output in [['-check'], ['-o', os.join_path(root, 'main_${i}.c')]] {
+			args := [...mode, ...output]
+			flags << args
+			jobs << spawn os.exec([@VEXE, '-nocache', '-nocolor', ...args, root])
+		}
+	}
+	// Finish all diagnostic checks before rewriting the fixtures for the valid insert.
+	results := jobs.wait()
+	for i, result in results {
+		assert result.exit_code != 0, result.output
+		diagnostics := result.output.split_into_lines().filter(it.contains(': error: ORM insert requires a variable'))
+		for name, _ in fixtures {
+			filename := os.file_name(name)
+			assert diagnostics.any(it.contains('${filename}:')), '${name}, flags=${flags[i]}: ${result.output}'
 		}
 	}
 
