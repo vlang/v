@@ -1357,6 +1357,12 @@ fn (mut tc TypeChecker) ownership_temporary_fallback_is_fresh(id flat.NodeId) bo
 		return tc.ownership_temporary_fallback_is_fresh(tc.a.child(node, node.children_count - 1))
 	}
 	if node.kind == .string_literal { return true }
+	// A literal fallback, such as `Column{}` in `(f() or { Column{} }).typ`, is a new
+	// value when nothing in it is shared.
+	if node.kind in [.array_literal, .array_init, .map_init, .struct_init] {
+		return tc.ownership_value_has_independent_storage(id, tc.resolve_type(id).source_type_id(),
+			[]flat.NodeId{}, 0)
+	}
 	return tc.ownership_temporary_call_is_fresh(id, OwnershipTemporaryCallSpec{})
 }
 
