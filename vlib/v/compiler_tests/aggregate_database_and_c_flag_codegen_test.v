@@ -37,14 +37,21 @@ fn test_nested_interface_equality_codegen_grows_linearly() {
 	root := os.join_path(os.vtmp_dir(), 'interface_eq_size_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'main.v')
-	c_file := os.join_path(root, 'main.c')
-	mut sizes := []int{}
+	mut bases := []string{}
 	for depth in [3, 5] {
-		os.write_file(src, interface_eq_source(depth))!
-		compile := os.exec([@VEXE, '-nocache', '-o', c_file, src])
+		base := os.join_path(root, 'main_${depth}')
+		os.write_file(base + '.v', interface_eq_source(depth))!
+		bases << base
+	}
+	mut jobs := []thread os.Result{}
+	for base in bases {
+		jobs << spawn os.exec([@VEXE, '-nocache', '-o', base + '.c', base + '.v'])
+	}
+	results := jobs.wait()
+	mut sizes := []int{}
+	for i, compile in results {
 		assert compile.exit_code == 0, compile.output
-		c := os.read_file(c_file)!
+		c := os.read_file(bases[i] + '.c')!
 		sizes << c.len
 	}
 	// Expanding all four implementers inline at each level added over 500 KB
