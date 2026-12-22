@@ -265,18 +265,16 @@ fn test_export_function_declarators_preserve_sdk_macros() ! {
 		binary := os.join_path(work, 'program')
 		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', cc]
 		if optimized { command << '-prod' }
-		mut executable_command := command.clone()
-		executable_command << ['-o', binary, source]
-		build := os.exec(executable_command)
+		object := os.join_path(work, 'library.o')
+		executable_job := spawn os.exec([...command, '-o', binary, source])
+		object_build := os.exec([...command, '-is_o', '-d', 'export_macro_object', '-o', object,
+			source])
+		build := executable_job.wait()
 		assert build.exit_code == 0, build.output
 		run := os.exec([binary])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'macro-safe C exports passed'
 
-		object := os.join_path(work, 'library.o')
-		mut object_command := command.clone()
-		object_command << ['-is_o', '-d', 'export_macro_object', '-o', object, source]
-		object_build := os.exec(object_command)
 		assert object_build.exit_code == 0, object_build.output
 		host_source := os.join_path(work, 'host.c')
 		os.write_file(host_source, '#include <stdint.h>
