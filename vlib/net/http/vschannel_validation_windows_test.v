@@ -12,13 +12,13 @@ const vschannel_test_cert_path = @VEXEROOT + '/examples/ssl_server/cert/server.c
 const vschannel_test_key_path = @VEXEROOT + '/examples/ssl_server/cert/server.key'
 const vschannel_test_trusted_ca_path = @VEXEROOT + '/examples/ssl_server/cert/ca.crt'
 // vschannel_test_untrusted_ca_path is a trust anchor that did not issue the
-// server's certificate. With -d no_vschannel the client is net.mbedtls, which
-// does not read the Windows certificate store: `validate: true` without
-// `verify` fails in SSLConn.init before it dials (no store found, or a bundle
-// named by SSL_CERT_FILE it cannot parse), so the rejection under test would
-// never be reached. The vschannel backend ignores `verify` and validates
-// against the Windows certificate store, which does not hold the server's
-// issuer either.
+// server's certificate. With -d no_vschannel the client is net.mbedtls: given
+// `verify`, it trusts only this file. Without `verify` it would look up the
+// machine's trust store (SSL_CERT_FILE, then SSL_CERT_DIR, then the Windows
+// ROOT store), and a store it cannot read or parse fails SSLConn.init before it
+// dials, so the test would depend on the machine. The vschannel backend ignores
+// `verify` and validates against the Windows certificate store, which does not
+// hold the server's issuer either.
 const vschannel_test_untrusted_ca_path = @VEXEROOT + '/vlib/net/testdata/localhost_test_cert.pem'
 const vschannel_test_url_host = 'localhost'
 // vschannel_test_server_timeout bounds how long a test waits for the server's
