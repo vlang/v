@@ -415,6 +415,21 @@ fn test_native_no_bounds_and_unsafe_allow_logical_oob_within_capacity() {
 	}
 }
 
+fn test_native_checked_unsafe_bounds_check() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_checked_unsafe_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		case := NativeArrayBoundsCase{
+			name:     'checked_unsafe_stale_capacity_read'
+			body:     'mut values := [10, 20, 30, 40]\nvalues.pop()\nunsafe { println(values[3]) }'
+			expected: 'array.get: index out of range'
+			panics:   true
+		}
+		run_native_array_bounds_case(root, case, ['-checked-unsafe'])
+	}
+}
+
 fn test_native_prod_array_bounds_check() {
 	$if macos && arm64 {
 		root := os.join_path(os.vtmp_dir(), 'arm64_prod_bounds_${os.getpid()}')

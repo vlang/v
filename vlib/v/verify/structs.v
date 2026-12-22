@@ -297,7 +297,13 @@ fn (g &Generator) type_key_at(node &flat.Node, name string) string {
 		}
 		return name
 	}
-	return qualified_function(g.modules[file], name)
+	module_name := g.modules[file]
+	// `import m { Foo }` names `m.Foo`; see `selective_type_names`.
+	if module_name in g.selective_imports && name in g.selective_imports[module_name] {
+		resolved := g.selective_type_names(module_name, name)
+		return if resolved == unresolved_type { unresolved_type } else { resolved }
+	}
+	return qualified_function(module_name, name)
 }
 
 fn (mut g Generator) fresh_scalar(name string, typ Scalar) Value {
@@ -348,6 +354,16 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	for leaf in g.record_leaves(name, '', 0) {
 		g.store_zero_leaf(mut fields, leaf)
 	}
+	// Omitted fields take their defaults, which can run code, also inside
+	// unmodeled field types. That code is unseen and can run before or after
+	// the explicit initializers. The modeled leaves of such fields only have
+	// literal defaults; the code creates their unmodeled parts.
+	mut explicit := map[string]bool{}
+	for id in g.a.children_of(node) {
+		explicit[g.a.node(id).value] = true
+	}
+	runs_code := g.omitted_fields_run_code(name, explicit)
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	mut initialized := map[string]bool{}
 	for id in g.a.children_of(node) {
 		init := g.a.node(id)
@@ -365,11 +381,7 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		g.set_field(init, mut fields, init.value, field, value)!
 		initialized[init.value] = true
 	}
-	// Omitted fields take their defaults, which can run code, also inside
-	// unmodeled field types.
-	if g.omitted_fields_run_code(name, initialized) {
-		return g.failure(node, 'a struct literal with computed defaults is unsupported')
-	}
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	result := Value{ typ: .record, record_name: name, fields: fields }
 	g.record_invariant(node, result, mut state, false)!
 	return result

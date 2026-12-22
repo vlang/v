@@ -32,6 +32,14 @@ fn read_guard_array(mut h GuardHolder) int {
 }
 
 fn change_guard_array_copy(mut h GuardHolder) {
+	if data := h.data {
+		mut copied := data.clone()
+		copied[0] = 99
+		assert copied[0] == 99
+	}
+}
+
+fn change_guard_array(mut h GuardHolder) {
 	if mut data := h.data {
 		data[0] = 99
 		assert data[0] == 99
@@ -63,6 +71,9 @@ fn test_guards_keep_mut_receiver_and_parameter_fields() {
 	assert holder.data != none
 	assert holder.item != none
 	assert holder.data?[0] == 1
+	// The mutable guard borrows the field through the mut parameter.
+	change_guard_array(mut holder)
+	assert holder.data?[0] == 99
 }
 
 fn test_guards_keep_absent_fields_absent() {
@@ -71,6 +82,7 @@ fn test_guards_keep_absent_fields_absent() {
 	assert !has_guard_payload(mut holder)
 	assert read_guard_array(mut holder) == 0
 	change_guard_array_copy(mut holder)
+	change_guard_array(mut holder)
 	assert !read_guard_pointer(&holder)
 	assert holder.name == none
 	assert holder.data == none

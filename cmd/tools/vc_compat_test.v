@@ -350,6 +350,47 @@ fn test_vc_compat_preserves_linux_prctl_and_skips_it_elsewhere() {
 	assert malformed.output.contains('Unterminated prctl block')
 }
 
+fn test_vc_compat_supplies_missing_darwin_path_max() ! {
+	$if windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'vc_compat_darwin_path_max_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'snapshot.c')
+	filter := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat.awk')
+	script := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat.sh')
+	cc := os.getenv_opt('CC') or { 'cc' }
+	fallback := '#if defined(__APPLE__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)\n' +
+		'#ifndef fsys_darwin_path_max\n#define fsys_darwin_path_max 1024\n#endif\n#endif\n'
+	body := '#if defined(__APPLE__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)\n' +
+		'int path_length(int length) { return length >= fsys_darwin_path_max; }\n#endif\n'
+	for definition in ['', '#define fsys_darwin_path_max 1024\n'] {
+		text := definition + body
+		os.write_file(source, text)!
+		filtered := os.exec(['awk', '-f', filter, source])
+		assert filtered.exit_code == 0, filtered.output
+		if definition == '' {
+			assert filtered.output == fallback + text, filtered.output
+		} else {
+			assert filtered.output == text, filtered.output
+		}
+		// Preprocess both sides of the Darwin guard without target libraries.
+		for apple in [false, true] {
+			flags := if apple {
+				'-D__APPLE__'
+			} else {
+				'-U__APPLE__ -U__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__'
+			}
+			checked := os.exec(['sh', script, source, cc, '-E', '-P',
+				...(os.split_args(flags) or { panic(err) })])
+			assert checked.exit_code == 0, checked.output
+			assert checked.output.contains('>= 1024') == apple, checked.output
+		}
+		assert os.read_file(source)! == text
+	}
+}
+
 fn test_vc_compat_make_uses_the_single_snapshot() {
 	$if windows {
 		return

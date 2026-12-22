@@ -106,6 +106,10 @@ fn (mut g Generator) unsafe_value(node &flat.Node, mut state State) !Value {
 	if children.len == 1 {
 		only := g.a.node(children[0])
 		if only.kind == .expr_stmt && only.children_count == 1 {
+			// `unsafe { p }` of an unmodeled local forwards it, like `p`.
+			if forwarded := g.forwarded_opaque(g.a.child(only, 0), state) {
+				return forwarded
+			}
 			return g.expression(g.a.child(only, 0), mut state)
 		}
 	}

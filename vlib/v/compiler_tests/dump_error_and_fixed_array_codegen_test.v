@@ -115,7 +115,7 @@ fn main() {
 	assert returning.contains('return__dump_0;'), returning
 	// The label and value are joined with string__plus or a stack-buffered string_plus_many.
 	assert label.contains('eprintln(string__plus(')
-		|| label.contains('eprintln(({string__internal_symbol_join_'), label
+		|| label.contains('eprintln(({string__j'), label
 }
 
 fn test_dump_expr_respects_nop_dump_and_preserves_evaluation() {

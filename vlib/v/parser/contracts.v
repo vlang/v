@@ -122,6 +122,7 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId, named
 	}
 	mut expect_cast_paren := false
 	mut after_dot := false
+	mut frame_target := false
 	for {
 		tok := look.scan()
 		if expect_cast_paren && tok != .lpar {
@@ -142,7 +143,10 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId, named
 		}
 		after_dot = tok == .dot
 		if tok == .name {
-			if look.lit !in names && !p.global_names[look.lit] {
+			// A global frame target may be declared in another file.
+			if frame_target { names[look.lit] = true }
+			frame_target = look.lit == 'modifies'
+			if look.lit !in names {
 				if look.lit == 'old' || fn_contract_scalar_type(look.lit) || look.lit in p.spec_predicates {
 					expect_cast_paren = true
 				} else {
@@ -235,7 +239,7 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, named_returns []fl
 		}))
 		if mode == 'modifies' {
 			frame_root := p.frame_path(p.a.node(expanded)).all_before('.')
-			if frame_root != '' && p.global_names[frame_root] { names[frame_root] = true }
+			if frame_root != '' { names[frame_root] = true }
 		}
 		if mode == 'ensures' && result.any(p.a.node(it).value == 'modifies') {
 			mut scratch := []flat.NodeId{}

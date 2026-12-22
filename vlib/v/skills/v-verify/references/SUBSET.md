@@ -7,12 +7,23 @@ The verifier is experimental and partial by design. It lists unsupported
 functions with a source location and a reason, keeps checking the supported
 ones, and never turns a skipped function into a proof.
 
-## Experimental integer range subtypes
+## Integer range subtypes
 
-Keep the declaration and every use in a single file. Compile with
-`v -d experimental_ranges file.v` and run `v verify --experimental-ranges file.v`.
-Limit range proofs to private `int` aliases and direct scalar uses. Avoid cross-file
-uses, indirect calls, aggregate storage and writes through references.
+Use `v verify .` to check a module including declarations in sibling files.
+Use qualified public ranges such as `u.Percent(n)` with imported functions.
+For dynamic arrays of range aliases, such as `xs []Slot`, the verifier uses
+element bounds on in-bounds reads at entry. It checks direct arguments,
+including mutable ones, and returns for every index. It also checks
+reassignment and appends to modeled range arrays. Look for the failing
+element index in a counterexample. Avoid relying on indirect calls,
+writes through references or arbitrary aggregate storage.
+The compiler checks direct indexed writes such as `slots[0] = n` for `mut slots := []Slot{}`
+with a range element type. Appending an array also checks its elements at runtime.
+Check the verifier report separately for proof coverage.
+
+Use inclusive literal patterns such as `0 ... 49` and `50 ... 100` in a
+`match` on a `Percent` parameter. Without `else`, look for a proof that the
+patterns cover every reachable value.
 
 For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
 on a `Percent` parameter at function entry. It checks that arguments and conversions
@@ -93,7 +104,8 @@ opaque struct are fresh values; reads of one path agree until the next call or
 write. `size` and `empty` below are checked, and `top` proves its index is in
 bounds. `has` and `all` of `@[flag]` enums are exact. A `mut` struct or scalar
 array parameter is a mutable local of the function's own proof; a caller's
-variable gets a fresh value after the call. Rune literals compare and match as
+variable gets a fresh value by default. A write frame can preserve integer
+and Boolean fields outside the declared write set. Rune literals compare and match as
 character constants. Here all three functions are checked; `fill` proves its
 writes are in bounds because the loop cannot change `buf.len`.
 
@@ -249,8 +261,11 @@ Bronze requires public coverage. Gold requires postconditions on public function
 values and Platinum also requires them on private functions returning values. For example,
 a function returning its integer parameter can specify `ensures result == n`.
 
-## Experimental struct predicates
+## Struct predicates
 
-For a single-file scalar struct with `} invariant lo <= hi`, the verifier assumes the
-ordering on record parameters and checks it when constructing a record. Check coverage
+For a scalar struct with `} invariant lo <= hi`, `} static_predicate lo <= hi`
+or `} dynamic_predicate lo <= hi`, the verifier assumes the
+ordering on record parameters and checks it when constructing or returning a record.
+After a verified direct call, use the ordering on the returned record and on updated
+mutable record arguments. Check coverage
 and look for a counterexample when the field values come from unrestricted inputs.
