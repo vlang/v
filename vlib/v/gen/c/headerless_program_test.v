@@ -86,22 +86,6 @@ fn main() {
 	assert code.contains('#include <dlfcn.h>'), 'Brotli must retain its native loader header'
 }
 
-fn test_headerless_test_statistics_without_importing_time() {
-	$if windows || freestanding || vinix {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_test_statistics_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'statistics_test.v')
-	os.write_file(source, 'fn test_statistics() { assert 6 * 7 == 42 }\n')!
-	run := run_headerless_target_v(['-nocache', '-cc', 'clang', '-stats', source])
-	assert run.exit_code == 0, run.output
-	assert run.output.contains('1 passed'), run.output
-}
-
 fn test_headerless_os_declarations_pass_clang_diagnostics() {
 	$if !linux || freestanding {
 		return
@@ -184,7 +168,7 @@ fn test_posix_hello_world_c_has_no_includes() {
 	}
 }
 
-fn test_bodyless_libc_bindings_compile_without_headers() {
+fn test_headerless_statistics_and_bodyless_libc_bindings() {
 	$if windows || freestanding || vinix {
 		return
 	}
@@ -193,8 +177,14 @@ fn test_bodyless_libc_bindings_compile_without_headers() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	source := os.join_path(root, 'main.c.v')
-	os.write_file(source, 'fn C.strlen(const_s &char) uint
+	// Keep the test file isolated so -stats works without importing time
+	// or compiling the libc fixture as part of its module.
+	stats_dir := os.join_path(root, 'stats')
+	os.mkdir_all(stats_dir)!
+	stats_source := os.join_path(stats_dir, 'statistics_test.v')
+	os.write_file(stats_source, 'fn test_statistics() { assert 6 * 7 == 42 }\n')!
+	libc_source := os.join_path(root, 'main.c.v')
+	os.write_file(libc_source, 'fn C.strlen(const_s &char) uint
 fn C.puts(const_s &char) i32
 
 fn main() {
@@ -205,9 +195,13 @@ fn main() {
 	C.puts(c"OK")
 }
 ')!
-	run := run_headerless_target_v(['-nocache', '-gc', 'none', 'run', source])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'OK\n', run.output
+	stats_job := spawn run_headerless_target_v(['-nocache', '-cc', 'clang', '-stats', stats_source])
+	libc := run_headerless_target_v(['-nocache', '-gc', 'none', 'run', libc_source])
+	stats := stats_job.wait()
+	assert stats.exit_code == 0, stats.output
+	assert stats.output.contains('1 passed'), stats.output
+	assert libc.exit_code == 0, libc.output
+	assert libc.output == 'OK\n', libc.output
 }
 
 fn test_bsd_executable_uses_native_sysctl_ownership() {
