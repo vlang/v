@@ -535,12 +535,17 @@ fn test_headerless_standard_modules_and_native_helpers() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nimport time\nimport math\nimport runtime\nimport sync\nfn main() {\n assert os.exec(["printf", "OK"]).output == "OK"\n assert time.now().year > 1970\n assert math.sqrt(9) == 3\n assert runtime.free_memory()! > 0\n assert runtime.used_memory()! > 0\n mut wg := sync.new_waitgroup()\n wg.go(fn () {})\n wg.wait()\n println("OK")\n}\n')!
 	c_file := os.join_path(root, 'main.c')
+	mut runs := []thread os.Result{}
+	for cc in ['tcc', 'clang'] {
+		program := os.join_path(root, 'main_${cc}')
+		runs << spawn run_headerless_target_v(['-nocache', '-cc', cc, '-thread-stack-size', '65536',
+			'-no-retry-compilation', '-o', program, 'run', source])
+	}
 	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
+	results := runs.wait()
 	assert generated.exit_code == 0, generated.output
 	assert os.read_file(c_file)!.split_into_lines().all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
-	for cc in ['tcc', 'clang'] {
-		run := run_headerless_target_v(['-nocache', '-cc', cc, '-thread-stack-size', '65536',
-			'-no-retry-compilation', 'run', source])
+	for run in results {
 		assert run.exit_code == 0, run.output
 		assert run.output == 'OK\n', run.output
 	}
