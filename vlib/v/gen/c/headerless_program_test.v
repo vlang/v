@@ -262,17 +262,17 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 	}
 }
 
-fn test_headerless_boehm_registers_spawned_threads() {
+fn test_headerless_boehm_spawned_threads_and_dlopen() {
 	$if windows || freestanding || vinix {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_gc_threads_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'headerless_boehm_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'fn churn() {
+	thread_source := os.join_path(root, 'threads.v')
+	os.write_file(thread_source, 'fn churn() {
 	for i in 0 .. 8 {
 		values := []int{len: 1024, init: i}
 		gc_collect()
@@ -289,9 +289,27 @@ fn main() {
 	println("OK")
 }
 ')!
-	run := run_headerless_host_v(['-nocache', '-gc', 'boehm', 'run', source])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'OK\n', run.output
+	dlopen_source := os.join_path(root, 'dlopen.c.v')
+	os.write_file(dlopen_source, '#include <dlfcn.h>
+fn C.dlopen(filename &char, flags i32) voidptr
+fn C.dlsym(handle voidptr, symbol &char) voidptr
+fn C.dlclose(handle voidptr) i32
+fn main() {
+ handle := C.dlopen(unsafe { nil }, 2)
+ assert handle != unsafe { nil }
+ assert C.dlsym(handle, c"printf") != unsafe { nil }
+ assert C.dlclose(handle) == 0
+ println("OK")
+}
+')!
+	thread_job := spawn run_headerless_host_v(['-nocache', '-gc', 'boehm', 'run', thread_source])
+	dlopen_run := run_headerless_host_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run',
+		dlopen_source])
+	thread_run := thread_job.wait()
+	assert thread_run.exit_code == 0, thread_run.output
+	assert thread_run.output == 'OK\n', thread_run.output
+	assert dlopen_run.exit_code == 0, dlopen_run.output
+	assert dlopen_run.output == 'OK\n', dlopen_run.output
 }
 
 fn test_headerless_runtime_prototypes_survive_warm_module_cache() {
@@ -310,31 +328,6 @@ fn test_headerless_runtime_prototypes_survive_warm_module_cache() {
 		assert run.exit_code == 0, run.output
 		assert run.output == '${message}\ncleanup\n', run.output
 	}
-}
-
-fn test_boehm_dlopen_uses_platform_gc_redirects() {
-	$if windows || freestanding || vinix {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_gc_dlopen_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.c.v')
-	os.write_file(source, '#include <dlfcn.h>
-fn C.dlopen(filename &char, flags i32) voidptr
-fn C.dlsym(handle voidptr, symbol &char) voidptr
-fn C.dlclose(handle voidptr) i32
-fn main() {
- handle := C.dlopen(unsafe { nil }, 2)
- assert handle != unsafe { nil }
- assert C.dlsym(handle, c"printf") != unsafe { nil }
- assert C.dlclose(handle) == 0
- println("OK")
-}
-')!
-	run := run_headerless_host_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run', source])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'OK\n', run.output
 }
 
 fn assert_self_c_directory_bindings(code string) {
