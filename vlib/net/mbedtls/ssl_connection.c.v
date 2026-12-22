@@ -128,6 +128,103 @@ fn new_sslcerts_from_file_with_rng(verify string, cert string, cert_key string, 
 	return certs
 }
 
+// new_sslcerts_from_bytes creates a pair of SSL certificates from their bytes
+// (not paths). Each item may be PEM or DER encoded, and an empty item is
+// skipped, as in new_sslcerts_in_memory. mbedTLS copies the parsed material,
+// so the byte slices need not outlive this call. Encrypted keys are not
+// supported, as in the other constructors: no password is supplied.
+pub fn new_sslcerts_from_bytes(verify []u8, cert []u8, cert_key []u8) !&SSLCerts {
+	mut ctr_drbg := C.mbedtls_ctr_drbg_context{}
+	mut entropy := C.mbedtls_entropy_context{}
+	init_rng(mut ctr_drbg, mut entropy)!
+	defer {
+		free_rng(mut ctr_drbg, mut entropy)
+	}
+	return new_sslcerts_from_bytes_with_rng(verify, cert, cert_key, &ctr_drbg)
+}
+
+// pem_terminated_bytes returns `data` with a trailing NUL byte for mbedTLS PEM
+// parsing, which requires NUL-terminated input and counts the NUL in the
+// length. An existing trailing NUL is kept, so no second terminator is added.
+fn pem_terminated_bytes(data []u8) []u8 {
+	if data.len == 0 || data[data.len - 1] == 0 {
+		return data
+	}
+	mut buf := data.clone()
+	buf << u8(0)
+	return buf
+}
+
+fn contains_bytes(data []u8, needle string) bool {
+	if needle.len == 0 {
+		return true
+	}
+	if data.len < needle.len {
+		return false
+	}
+	for i in 0 .. data.len - needle.len + 1 {
+		mut matched := true
+		for j in 0 .. needle.len {
+			if data[i + j] != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+fn new_sslcerts_from_bytes_with_rng(verify []u8, cert []u8, cert_key []u8, rng &C.mbedtls_ctr_drbg_context) !&SSLCerts {
+	mut certs := new_sslcerts()
+	// PEM input must be NUL-terminated with the NUL counted in the length,
+	// while DER input must be passed with its exact length: appending a NUL
+	// to DER would make mbedTLS read one byte past the slice (see the sniff
+	// in mbedtls_x509_crt_parse and pk_parse_key). Detection therefore
+	// mirrors mbedTLS's own: a PEM header means PEM, anything else is DER.
+	if verify.len != 0 {
+		ret := if contains_bytes(verify, '-----BEGIN CERTIFICATE-----') {
+			buf := pem_terminated_bytes(verify)
+			C.mbedtls_x509_crt_parse(&certs.cacert, buf.data, uint(buf.len))
+		} else {
+			C.mbedtls_x509_crt_parse(&certs.cacert, verify.data, uint(verify.len))
+		}
+		if ret != 0 {
+			return error_with_code('net.mbedtls new_sslcerts_from_bytes, mbedtls_x509_crt_parse error 1 ret: ${ret}',
+				ret)
+		}
+	}
+	if cert.len != 0 {
+		ret := if contains_bytes(cert, '-----BEGIN CERTIFICATE-----') {
+			buf := pem_terminated_bytes(cert)
+			C.mbedtls_x509_crt_parse(&certs.client_cert, buf.data, uint(buf.len))
+		} else {
+			C.mbedtls_x509_crt_parse(&certs.client_cert, cert.data, uint(cert.len))
+		}
+		if ret != 0 {
+			return error_with_code('net.mbedtls new_sslcerts_from_bytes, mbedtls_x509_crt_parse error 2 ret: ${ret}',
+				ret)
+		}
+	}
+	if cert_key.len != 0 {
+		ret := if contains_bytes(cert_key, '-----BEGIN ') {
+			buf := pem_terminated_bytes(cert_key)
+			C.mbedtls_pk_parse_key(&certs.client_key, buf.data, uint(buf.len), 0, 0,
+				C.mbedtls_ctr_drbg_random, rng)
+		} else {
+			C.mbedtls_pk_parse_key(&certs.client_key, cert_key.data, uint(cert_key.len), 0, 0,
+				C.mbedtls_ctr_drbg_random, rng)
+		}
+		if ret != 0 {
+			return error_with_code('net.mbedtls new_sslcerts_from_bytes, mbedtls_pk_parse_key error ret: ${ret}',
+				ret)
+		}
+	}
+	return certs
+}
+
 // cleanup frees the SSL certificates
 pub fn (mut c SSLCerts) cleanup() {
 	C.mbedtls_x509_crt_free(&c.cacert)
