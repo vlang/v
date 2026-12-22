@@ -1,3 +1,4 @@
+import arrays.parallel
 import json2
 import os
 import v.cmdexec
@@ -520,6 +521,13 @@ fn main() {
 }
 '
 
+const storage_modes = ['-no-parallel', '']
+
+fn storage_executable(root string, mode string) string {
+	name := if mode == '' { 'program_parallel' } else { 'program_serial' }
+	return os.join_path(root, name + $if windows { '.exe' } $else { '' })
+}
+
 fn test_uncloneable_borrowed_projection_copies_are_rejected() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	v_src := os.join_path(os.dir(@FILE), '../v.v')
@@ -542,12 +550,16 @@ fn test_uncloneable_borrowed_projection_copies_are_rejected() {
 		'\tif copied := holder.value {': 'cannot copy borrowed `?Resource` value'
 	}
 	reason := ': `Resource` requires ownership destruction but has no compatible `clone()` method; implement `IClone` or use a pointer'
-	for mode in ['-no-parallel', ''] {
-		out := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-ownership', '-d', 'ownership',
-			'-nocolor', ...(os.split_args(mode) or { panic(err) }), 'run', source], '', {
+	results := parallel.amap(storage_modes, fn [root, source, compiler] (mode string) os.Result {
+		output := storage_executable(root, mode)
+		return cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-ownership', '-d', 'ownership',
+			'-nocolor', ...(os.split_args(mode) or { panic(err) }), '-o', output, 'run', source], '', {
 			'VFLAGS':               ''
 			'VTOOLS_CACHE_VERBOSE': ''
 		})
+	}, workers: 2)
+	for i, out in results {
+		mode := storage_modes[i]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		diagnostics := out.output.split_into_lines()
 		for statement, message in expected {
@@ -615,10 +627,13 @@ fn main() {
 	}
 }
 ")!
-	for mode in ['-no-parallel', ''] {
-		name := if mode == '' { 'program_parallel' } else { 'program_serial' }
-		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
-		compile := compile_borrowed_projection_fixture(compiler, mode, root, output)
+	results := parallel.amap(storage_modes, fn [root, compiler] (mode string) os.Result {
+		output := storage_executable(root, mode)
+		return compile_borrowed_projection_fixture(compiler, mode, root, output)
+	}, workers: 2)
+	for i, compile in results {
+		mode := storage_modes[i]
+		output := storage_executable(root, mode)
 		assert compile.exit_code == 0, '${mode}: ${compile.output}'
 		contexts := os.exec([output, 'contexts'])
 		assert contexts.exit_code == 0, '${mode}: ${contexts.output}'
@@ -721,8 +736,14 @@ fn main() {
 	assert owner == "abcdef"
 }
 ')!
-	for mode in ['-no-parallel', ''] {
-		out := os.execute('${os.quoted_path(@VEXE)} -no-retry-compilation -no-memory-limit -nocache -ownership -gc none -cc clang -d trace_free ${mode} run ${os.quoted_path(source)}')
+	results := parallel.amap(storage_modes, fn [root, source] (mode string) os.Result {
+		output := storage_executable(root, mode)
+		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-ownership',
+			'-gc', 'none', '-cc', 'clang', '-d', 'trace_free',
+			...(os.split_args(mode) or { panic(err) }), '-o', output, 'run', source])
+	}, workers: 2)
+	for i, out in results {
+		mode := storage_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'loops':        3
@@ -891,8 +912,12 @@ fn main() {
  println('ok')
 }
 ")!
-	for mode in ['-no-parallel', ''] {
-		result := run_owned_string_storage(source, mode, 'run')
+	results := parallel.amap(storage_modes, fn [root, source] (mode string) os.Result {
+		output := storage_executable(root, mode)
+		return run_owned_string_storage(source, mode, 'run', '-o', output)
+	}, workers: 2)
+	for i, result in results {
+		mode := storage_modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		assert result.output.trim_space() == 'ok', result.output
 	}
