@@ -3,6 +3,7 @@ module fs
 import io
 import os
 import path
+import sync
 import time
 
 // MemEntry is one file or directory stored by MemFS.
@@ -15,17 +16,22 @@ mut:
 }
 
 // MemStore is the tree shared by a MemFS and every filesystem derived from it.
+// Its mutex guards `entries`; the store is only ever referenced, never copied.
 @[heap]
 struct MemStore {
 mut:
+	mu      sync.Mutex
 	entries map[string]MemEntry
 }
 
 // MemFS is an in-memory filesystem. Copies of a MemFS share the same files, so
 // a sub filesystem and its parent see each other's changes.
 //
-// It is not safe for concurrent use: like a plain map, the shared entries need
-// external synchronization when one MemFS is used from several threads.
+// MemFS is safe for concurrent use: every access to the shared entries is
+// serialized by the store's mutex, and an operation holds it only while it
+// touches the entries. A single MemFile handle is not safe to share between
+// threads, because its read offset belongs to the handle; open one handle per
+// thread instead.
 pub struct MemFS {
 mut:
 	store &MemStore
@@ -123,6 +129,10 @@ fn (mut file MemFile) read(mut buf []u8) !int {
 	if file.closed {
 		return error('fs: file `${file.name}` is closed')
 	}
+	file.store.mu.lock()
+	defer {
+		file.store.mu.unlock()
+	}
 	entry := file.store.entries[file.name] or {
 		return error('fs: file `${file.name}` no longer exists')
 	}
@@ -140,6 +150,10 @@ fn (mut file MemFile) read(mut buf []u8) !int {
 fn (mut file MemFile) write(buf []u8) !int {
 	if file.closed {
 		return error('fs: file `${file.name}` is closed')
+	}
+	file.store.mu.lock()
+	defer {
+		file.store.mu.unlock()
 	}
 	mut entry := file.store.entries[file.name] or {
 		return error('fs: file `${file.name}` no longer exists')
@@ -164,6 +178,10 @@ fn (mut file MemFile) write(buf []u8) !int {
 }
 
 fn (file MemFile) stat() !FileInfo {
+	file.store.mu.lock()
+	defer {
+		file.store.mu.unlock()
+	}
 	entry := file.store.entries[file.name] or {
 		return error('fs: file `${file.name}` no longer exists')
 	}
@@ -173,6 +191,10 @@ fn (file MemFile) stat() !FileInfo {
 fn (mut file MemFile) seek(pos i64, mode os.SeekMode) ! {
 	if file.closed {
 		return error('fs: file `${file.name}` is closed')
+	}
+	file.store.mu.lock()
+	defer {
+		file.store.mu.unlock()
 	}
 	entry := file.store.entries[file.name] or {
 		return error('fs: file `${file.name}` no longer exists')
@@ -204,6 +226,10 @@ fn (m MemFS) open(name string) !File {
 	if !valid_path(name) {
 		return error('fs: open: invalid path `${name}`')
 	}
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
+	}
 	entry := m.store.entries[name] or {
 		return error('fs: open `${name}`: no such file or directory')
 	}
@@ -220,6 +246,10 @@ fn (m MemFS) read_file(name string) ![]u8 {
 	if !valid_path(name) {
 		return error('fs: read_file: invalid path `${name}`')
 	}
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
+	}
 	entry := m.store.entries[name] or {
 		return error('fs: read_file `${name}`: no such file or directory')
 	}
@@ -232,6 +262,10 @@ fn (m MemFS) read_file(name string) ![]u8 {
 fn (m MemFS) read_dir(name string) ![]DirEntry {
 	if !valid_path(name) {
 		return error('fs: read_dir: invalid path `${name}`')
+	}
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
 	}
 	entry := m.store.entries[name] or {
 		return error('fs: read_dir `${name}`: no such file or directory')
@@ -259,6 +293,10 @@ fn (m MemFS) stat(name string) !FileInfo {
 	if !valid_path(name) {
 		return error('fs: stat: invalid path `${name}`')
 	}
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
+	}
 	entry := m.store.entries[name] or {
 		return error('fs: stat `${name}`: no such file or directory')
 	}
@@ -269,6 +307,12 @@ fn (m MemFS) sub(dir string) !FS {
 	if !valid_path(dir) {
 		return error('fs: sub: invalid path `${dir}`')
 	}
+	// sub only shares the store, but it takes the lock like every other
+	// operation so it cannot interleave with a writer.
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
+	}
 	if dir == '.' {
 		return FS(m)
 	}
@@ -278,8 +322,9 @@ fn (m MemFS) sub(dir string) !FS {
 	})
 }
 
-// memfs_check_parent verifies that the parent directory of `name` exists.
-fn (m MemFS) memfs_check_parent(name string) ! {
+// memfs_check_parent_locked verifies that the parent directory of `name`
+// exists. The caller must hold `m.store.mu`.
+fn (m MemFS) memfs_check_parent_locked(name string) ! {
 	if name == '.' {
 		return
 	}
@@ -300,12 +345,16 @@ pub fn (mut m MemFS) write_file(name string, data []u8) ! {
 	if name == '.' {
 		return error('fs: write_file: cannot write to the root directory')
 	}
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
+	}
 	if entry := m.store.entries[name] {
 		if entry.is_dir {
 			return error('fs: write_file `${name}`: is a directory')
 		}
 	}
-	m.memfs_check_parent(name)!
+	m.memfs_check_parent_locked(name)!
 	m.store.entries[name] = MemEntry{
 		data:  data.clone()
 		mode:  memfs_mode(.regular, 0o644)
@@ -320,6 +369,10 @@ pub fn (mut m MemFS) mkdir_all(name string, mode os.FileMode) ! {
 	}
 	if name == '.' {
 		return
+	}
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
 	}
 	bits := mode.bitmask()
 	mut current := ''
@@ -348,6 +401,10 @@ pub fn (mut m MemFS) remove(name string) ! {
 	if name == '.' {
 		return error('fs: remove `.`: operation not permitted')
 	}
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
+	}
 	entry := m.store.entries[name] or {
 		return error('fs: remove `${name}`: no such file or directory')
 	}
@@ -365,6 +422,10 @@ pub fn (mut m MemFS) remove(name string) ! {
 pub fn (mut m MemFS) remove_all(name string) ! {
 	if !valid_path(name) {
 		return error('fs: remove_all: invalid path `${name}`')
+	}
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
 	}
 	if name == '.' {
 		for key in m.store.entries.keys() {
@@ -398,6 +459,10 @@ pub fn (mut m MemFS) rename(old string, new string) ! {
 	if old == new {
 		return
 	}
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
+	}
 	entry := m.store.entries[old] or {
 		return error('fs: rename `${old}`: no such file or directory')
 	}
@@ -407,7 +472,7 @@ pub fn (mut m MemFS) rename(old string, new string) ! {
 	if new in m.store.entries {
 		return error('fs: rename `${new}`: file exists')
 	}
-	m.memfs_check_parent(new)!
+	m.memfs_check_parent_locked(new)!
 	m.store.entries[new] = entry
 	m.store.entries.delete(old)
 	for key in m.store.entries.keys() {
@@ -428,12 +493,16 @@ pub fn (mut m MemFS) create(name string) !File {
 	if name == '.' {
 		return error('fs: create: cannot create the root directory')
 	}
+	m.store.mu.lock()
+	defer {
+		m.store.mu.unlock()
+	}
 	if entry := m.store.entries[name] {
 		if entry.is_dir {
 			return error('fs: create `${name}`: is a directory')
 		}
 	}
-	m.memfs_check_parent(name)!
+	m.memfs_check_parent_locked(name)!
 	m.store.entries[name] = MemEntry{
 		mode:  memfs_mode(.regular, 0o644)
 		mtime: time.now().unix()

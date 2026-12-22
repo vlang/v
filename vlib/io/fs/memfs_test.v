@@ -138,3 +138,59 @@ fn test_memfs_sub_shares_files() {
 		assert false
 	}
 }
+
+fn memfs_write_thread(mem MemFS, id int) {
+	mut m := mem
+	m.write_file('thread_${id}.txt', 'content ${id}'.bytes()) or { panic(err.msg()) }
+}
+
+fn memfs_read_thread(mem MemFS, name string) []u8 {
+	mut file := mem.open(name) or { panic(err.msg()) }
+	defer {
+		file.close()
+	}
+	mut buf := []u8{len: 64}
+	mut data := []u8{}
+	for {
+		n := file.read(mut buf) or {
+			if err is io.Eof {
+				break
+			}
+			panic(err.msg())
+		}
+		if n == 0 {
+			break
+		}
+		data << buf[..n]
+	}
+	return data
+}
+
+fn test_memfs_concurrent_writes() {
+	mut mem := memfs()
+	writer_count := 8
+	mut writers := []thread{cap: writer_count}
+	for id in 0 .. writer_count {
+		writers << spawn memfs_write_thread(mem, id)
+	}
+	writers.wait()
+	for id in 0 .. writer_count {
+		assert read_file(mem, 'thread_${id}.txt')! == 'content ${id}'.bytes()
+	}
+}
+
+fn test_memfs_concurrent_reads_of_one_file() {
+	mut mem := memfs()
+	content := 'shared content'
+	mem.write_file('shared.txt', content.bytes())!
+	reader_count := 8
+	mut readers := []thread []u8{cap: reader_count}
+	for _ in 0 .. reader_count {
+		readers << spawn memfs_read_thread(mem, 'shared.txt')
+	}
+	results := readers.wait()
+	assert results.len == reader_count
+	for result in results {
+		assert result == content.bytes()
+	}
+}

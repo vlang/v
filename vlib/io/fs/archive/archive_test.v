@@ -1,7 +1,9 @@
 module archive
 
+import compress.deflate
 import compress.gzip
 import compress.szip
+import hash.crc32
 import io.fs
 import os
 import path
@@ -184,6 +186,211 @@ fn test_zip_file_round_trip() {
 	assert archive_entry_names(fs.read_dir(filesystem, 'nested')!) == ['b.txt']
 	assert fs.stat(filesystem, 'nested')!.is_dir()
 	if _ := fs.read_file(filesystem, '../a.txt') {
+		assert false
+	}
+}
+
+// ZipTestEntry describes one member written by build_zip.
+struct ZipTestEntry {
+	name    string
+	content string
+	method  int // 0 = stored, 8 = deflate
+	flags   int
+}
+
+fn put_zip_u16(mut out []u8, value u16) {
+	out << u8(value)
+	out << u8(value >> 8)
+}
+
+fn put_zip_u32(mut out []u8, value u32) {
+	out << u8(value)
+	out << u8(value >> 8)
+	out << u8(value >> 16)
+	out << u8(value >> 24)
+}
+
+fn zip_test_payload(entry ZipTestEntry) ![]u8 {
+	raw := entry.content.bytes()
+	if entry.method == 8 {
+		return deflate.compress_raw(raw)
+	}
+	return raw
+}
+
+// build_zip writes a ZIP archive of `entries` in memory, without directory
+// entries, so tests control the compression method and the general purpose flags.
+fn build_zip(entries []ZipTestEntry) ![]u8 {
+	mut out := []u8{}
+	mut offsets := []u32{cap: entries.len}
+	for entry in entries {
+		offsets << u32(out.len)
+		raw := entry.content.bytes()
+		payload := zip_test_payload(entry)!
+		put_zip_u32(mut out, u32(0x04034b50))
+		put_zip_u16(mut out, u16(20)) // version needed
+		put_zip_u16(mut out, u16(entry.flags))
+		put_zip_u16(mut out, u16(entry.method))
+		put_zip_u16(mut out, u16(0)) // modification time
+		put_zip_u16(mut out, u16(0)) // modification date
+		put_zip_u32(mut out, crc32.sum(raw))
+		put_zip_u32(mut out, u32(payload.len))
+		put_zip_u32(mut out, u32(raw.len))
+		put_zip_u16(mut out, u16(entry.name.len))
+		put_zip_u16(mut out, u16(0)) // extra field length
+		out << entry.name.bytes()
+		out << payload
+	}
+	directory_offset := u32(out.len)
+	for i, entry in entries {
+		raw := entry.content.bytes()
+		payload := zip_test_payload(entry)!
+		put_zip_u32(mut out, u32(0x02014b50))
+		put_zip_u16(mut out, u16(20)) // version made by
+		put_zip_u16(mut out, u16(20)) // version needed
+		put_zip_u16(mut out, u16(entry.flags))
+		put_zip_u16(mut out, u16(entry.method))
+		put_zip_u16(mut out, u16(0)) // modification time
+		put_zip_u16(mut out, u16(0)) // modification date
+		put_zip_u32(mut out, crc32.sum(raw))
+		put_zip_u32(mut out, u32(payload.len))
+		put_zip_u32(mut out, u32(raw.len))
+		put_zip_u16(mut out, u16(entry.name.len))
+		put_zip_u16(mut out, u16(0)) // extra field length
+		put_zip_u16(mut out, u16(0)) // comment length
+		put_zip_u16(mut out, u16(0)) // disk number
+		put_zip_u16(mut out, u16(0)) // internal attributes
+		put_zip_u32(mut out, u32(0)) // external attributes
+		put_zip_u32(mut out, offsets[i])
+		out << entry.name.bytes()
+	}
+	directory_size := u32(out.len) - directory_offset
+	put_zip_u32(mut out, u32(0x06054b50))
+	put_zip_u16(mut out, u16(0)) // disk number
+	put_zip_u16(mut out, u16(0)) // disk with the central directory
+	put_zip_u16(mut out, u16(entries.len))
+	put_zip_u16(mut out, u16(entries.len))
+	put_zip_u32(mut out, directory_size)
+	put_zip_u32(mut out, directory_offset)
+	put_zip_u16(mut out, u16(0)) // comment length
+	return out
+}
+
+fn test_zip_bytes_round_trip() {
+	root := archive_test_dir('zip_bytes')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(root, 'src')
+	os.mkdir_all(os.join_path(src, 'nested'))!
+	os.write_file(os.join_path(src, 'a.txt'), 'alpha')!
+	os.write_file(os.join_path(src, 'nested', 'b.txt'), 'beta')!
+	archive_path := os.join_path(root, 'test.zip')
+	// zip_folder writes every entry stored, so this also covers method 0.
+	szip.zip_folder(src, archive_path, szip.ZipFolderOptions{})!
+	filesystem := zip_bytes(os.read_bytes(archive_path)!)!
+	assert fs.read_file(filesystem, 'a.txt')! == 'alpha'.bytes()
+	assert fs.read_file(filesystem, 'nested/b.txt')! == 'beta'.bytes()
+	assert archive_entry_names(fs.read_dir(filesystem, '.')!) == ['a.txt', 'nested']
+	assert archive_entry_names(fs.read_dir(filesystem, 'nested')!) == ['b.txt']
+	assert fs.stat(filesystem, 'nested')!.is_dir()
+	if _ := fs.read_file(filesystem, '../a.txt') {
+		assert false
+	}
+}
+
+fn test_zip_bytes_stored_and_deflated() {
+	content := 'the quick brown fox jumps over the lazy dog, then some more text to deflate'
+	data := build_zip([
+		ZipTestEntry{
+			name:    'stored.txt'
+			content: 'stored content'
+			method:  0
+		},
+		ZipTestEntry{
+			name:    'deflated.txt'
+			content: content
+			method:  8
+		},
+	])!
+	filesystem := zip_bytes(data)!
+	assert fs.read_file(filesystem, 'stored.txt')! == 'stored content'.bytes()
+	assert fs.read_file(filesystem, 'deflated.txt')! == content.bytes()
+	assert archive_entry_names(fs.read_dir(filesystem, '.')!) == ['deflated.txt', 'stored.txt']
+}
+
+fn test_zip_bytes_skips_unsafe_names() {
+	data := build_zip([
+		ZipTestEntry{
+			name:    '../evil.txt'
+			content: 'evil'
+			method:  0
+		},
+		ZipTestEntry{
+			name:    '/absolute.txt'
+			content: 'evil'
+			method:  0
+		},
+		ZipTestEntry{
+			name:    'ok.txt'
+			content: 'ok'
+			method:  0
+		},
+	])!
+	filesystem := zip_bytes(data)!
+	assert fs.read_file(filesystem, 'ok.txt')! == 'ok'.bytes()
+	if _ := fs.read_file(filesystem, 'evil.txt') {
+		assert false
+	}
+	if _ := fs.read_file(filesystem, 'absolute.txt') {
+		assert false
+	}
+	assert archive_entry_names(fs.read_dir(filesystem, '.')!) == ['ok.txt']
+}
+
+fn test_zip_bytes_rejects_invalid_data() {
+	if _ := zip_bytes([]u8{}) {
+		assert false
+	}
+	if _ := zip_bytes('not a ZIP archive'.bytes()) {
+		assert false
+	}
+	valid := build_zip([
+		ZipTestEntry{
+			name:    'a.txt'
+			content: 'alpha'
+			method:  8
+		},
+	])!
+	// Truncated inside the end of central directory record.
+	if _ := zip_bytes(valid[..valid.len - 8]) {
+		assert false
+	}
+	// Broken local header signature.
+	mut broken_local := valid.clone()
+	broken_local[0] = 0
+	if _ := zip_bytes(broken_local) {
+		assert false
+	}
+	// Unsupported compression method.
+	if _ := zip_bytes(build_zip([
+		ZipTestEntry{
+			name:    'a.txt'
+			content: 'alpha'
+			method:  12
+		},
+	])!) {
+		assert false
+	}
+	// Encrypted entry.
+	if _ := zip_bytes(build_zip([
+		ZipTestEntry{
+			name:    'a.txt'
+			content: 'alpha'
+			method:  0
+			flags:   1
+		},
+	])!) {
 		assert false
 	}
 }
