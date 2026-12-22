@@ -1,0 +1,25 @@
+<script type="module">
+const a = "@if true";
+const b = "@include 'missing.html'";
+@if true
+const c = "${'<x>'}";
+@end
+@include 'missing.html'
+</script>
+<style>
+@import url("x.css");
+@if true
+body { color: red; }
+@end
+@include 'missing.html'
+</style>
+<textarea>
+@if true
+@include 'missing.html'
+</textarea>
+<pre>
+@if true
+const pre = "ok";
+@end
+</pre>
+<p>ok</p>

@@ -6903,14 +6903,11 @@ fn v_cgen_cache_input(a &flat.FlatAst, state &V3ModuleCacheState, user_files []s
 // must keep their source dependencies in the incremental stamp.
 fn typed_template_source_paths(a &flat.FlatAst) []string {
 	mut paths := map[string]bool{}
+	// Every emitted typed template, including nested `@html` partials, records its real
+	// source path in a typed input node. This is the include graph's transitive closure.
 	for node in a.nodes {
-		if node.kind != .file || node.children_count == 0
-			|| !node.is_internal_template_file_node() {
-			continue
-		}
-		source := parser.internal_template_source_path(node.value)
-		if source.len > 0 {
-			paths[source] = true
+		if node.is_typed_template_input() && node.value.len > 0 {
+			paths[node.value] = true
 		}
 	}
 	mut result := paths.keys()
@@ -9152,7 +9149,12 @@ fn incremental_program_snapshot(a &flat.FlatAst, source_files []string) V3Increm
 		match node.kind {
 			.fn_decl {
 				attribute_signature := declaration_attributes[idx] or { '' }
-				key := incremental_cache_fn_key(cur_file, cur_module, node.value)
+				key := if internal_template {
+					template_source := parser.internal_template_source_path(cur_file)
+					flat.template_incremental_fn_key(template_source)
+				} else {
+					incremental_cache_fn_key(cur_file, cur_module, node.value)
+				}
 				functions << V3IncrementalFn{
 					key:       key
 					name:      incremental_qualified_fn_name(cur_module, node.value)
@@ -30889,8 +30891,7 @@ fn discover_eager_selfhost_modules(a &flat.FlatAst, prefs &pref.Preferences, fir
 // resolve_imports parses the modules that the parsed code imports, wave by wave.
 // It continues `implicit_imports`, the scan of seed_implicit_imports.
 fn is_hidden_template_module_import(node &flat.Node) bool {
-	return node.kind == .import_decl && node.value == parser.internal_template_module_name
-		&& !node.pos.is_valid()
+	return node.is_hidden_template_import()
 }
 
 fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferences, initial_files []string, allow_parallel bool, skip_closure_runtime bool, check_overflow bool, mut cache_state V3ModuleCacheState, mut parse_timing V3ParseTiming, mut implicit_imports ImplicitImportScan, mut prepared PreparedImports) bool {

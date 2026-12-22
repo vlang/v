@@ -35,3 +35,10 @@ fn test_template_interpolation_ignores_braces_in_rune_literals() {
 	assert tmpl_line_content(line, .text, '') == line
 	assert tmpl_line_content(r"@{'abc'.contains_u8(`{`)}", .veb, 'veb.filter_html') == r"${veb.filter_html('abc'.contains_u8(`{`))}"
 }
+
+fn test_template_literal_escapes_all_control_bytes() {
+	line := 'a\x00b\x01c\x1fd\x7fe\tf\rg'
+	assert tmpl_line_content(line, .html, 'html.filter') == r'a\x00b\x01c\x1fd\x7fe\tf\rg'
+	assert escape_tmpl_comment_line('<!-- \x00\x1b\x7f -->', .html) == r'<!-- \x00\x1b\x7f -->'
+	assert escape_tmpl_css_line("a { content: '\x01\x7f'; }") == r"a { content: \'\x01\x7f\'; }"
+}

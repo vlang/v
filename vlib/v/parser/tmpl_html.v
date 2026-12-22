@@ -7,52 +7,27 @@ module parser
 import os
 import strings
 import v.flat
+import v.pref
 import v.token
 import v.util
 import hash
 
 // Internal synthetic module that owns typed `$html` template functions. One module
 // keeps the namespace small; each template is a separate synthetic file inside it.
-pub const internal_template_module_name = '__v_html_templates'
+pub const internal_template_module_name = flat.hidden_template_module_name
 const internal_template_module_alias = '__v_html_templates'
 const internal_html_alias = '__v_html'
-const internal_template_file_marker = '.__v_template_'
 
 // is_internal_template_file reports whether `path` is the synthetic file marker
 // of a compiler-generated template function, not a real source file.
 pub fn is_internal_template_file(path string) bool {
-	base := os.base(path)
-	marker_pos := base.last_index(internal_template_file_marker) or { return false }
-	if marker_pos <= 0 {
-		return false
-	}
-	name := base[marker_pos + internal_template_file_marker.len..]
-	if !name.starts_with('__v_html_') {
-		return false
-	}
-	suffix := name['__v_html_'.len..]
-	if suffix.len != 32 {
-		return false
-	}
-	for ch in suffix {
-		if !ch.is_hex_digit() {
-			return false
-		}
-	}
-	return true
+	return flat.is_internal_template_file(path)
 }
 
 // internal_template_source_path returns the real template path encoded in a synthetic
 // internal template file name, or '' when `path` is not such a file.
 pub fn internal_template_source_path(path string) string {
-	if !is_internal_template_file(path) {
-		return ''
-	}
-	marker_pos := path.last_index(internal_template_file_marker) or { return '' }
-	if marker_pos <= 0 {
-		return ''
-	}
-	return path[..marker_pos]
+	return flat.internal_template_source_path(path)
 }
 
 // resolve_html_template_path_in resolves the path written in a `$html('...')` call or an
@@ -132,7 +107,7 @@ fn next_html_template_call(line string, start int) ?int {
 // emits the partial's function, while remapping a generated line only needs the same text
 // and must stay silent (a second report would duplicate every diagnostic, and a second
 // emission would duplicate the function).
-fn (mut p Parser) expand_html_template_calls(line string, source_file string, line_no int, report bool) string {
+fn (mut p Parser) expand_html_template_calls_offset(line string, source_file string, line_no int, report bool, base_offset int) string {
 	if !line.contains('@html(') {
 		return line
 	}
@@ -153,8 +128,8 @@ fn (mut p Parser) expand_html_template_calls(line string, source_file string, li
 				p.pending_template_diagnostics << TemplateDiagnostic{
 					path:    source_file
 					line:    line_no
-					start:   pos
-					end:     line.len
+					start:   pos + base_offset
+					end:     line.len + base_offset
 					message: "`@html` requires a call, e.g. `@html('path', args)`"
 				}
 			}
@@ -168,8 +143,8 @@ fn (mut p Parser) expand_html_template_calls(line string, source_file string, li
 				p.pending_template_diagnostics << TemplateDiagnostic{
 					path:    source_file
 					line:    line_no
-					start:   pos
-					end:     close
+					start:   pos + base_offset
+					end:     close + base_offset
 					message: "`@html` requires a template path, e.g. `@html('path', args)`"
 				}
 			}
@@ -184,8 +159,8 @@ fn (mut p Parser) expand_html_template_calls(line string, source_file string, li
 				p.pending_template_diagnostics << TemplateDiagnostic{
 					path:    source_file
 					line:    line_no
-					start:   pos
-					end:     close
+					start:   pos + base_offset
+					end:     close + base_offset
 					message: "`@html` template path must be a string literal, e.g. `@html('path', args)`"
 				}
 			}
@@ -205,8 +180,8 @@ fn (mut p Parser) expand_html_template_calls(line string, source_file string, li
 				p.pending_template_diagnostics << TemplateDiagnostic{
 					path:    source_file
 					line:    line_no
-					start:   pos
-					end:     close
+					start:   pos + base_offset
+					end:     close + base_offset
 					message: message
 				}
 			}
@@ -219,8 +194,8 @@ fn (mut p Parser) expand_html_template_calls(line string, source_file string, li
 				p.pending_template_diagnostics << TemplateDiagnostic{
 					path:    source_file
 					line:    line_no
-					start:   pos
-					end:     close
+					start:   pos + base_offset
+					end:     close + base_offset
 					message: '`@html` template "${path}" has no `@params`; extra arguments are not supported'
 				}
 			}
@@ -233,8 +208,8 @@ fn (mut p Parser) expand_html_template_calls(line string, source_file string, li
 				p.pending_template_diagnostics << TemplateDiagnostic{
 					path:    source_file
 					line:    line_no
-					start:   pos
-					end:     close
+					start:   pos + base_offset
+					end:     close + base_offset
 					message: 'A recursive @html call is being made on template "${path}"'
 				}
 			}
@@ -491,17 +466,25 @@ struct TemplateParams {
 	column int // 1-based column of `text` within that line
 }
 
+// TemplateImportSpan is one selectively imported name with its exact line span.
+struct TemplateImportSpan {
+	name  string
+	start int // offset of the name within the template line
+	end   int // offset after the name within the template line
+}
+
 // TemplateImport is one resolved `@import` directive from a typed template header.
 struct TemplateImport {
 mut:
-	module_path  string
-	alias        string // effective alias: explicit `as` alias or the last module segment
-	selective    []string
-	resolved_dir string
-	line         int // 1-based line of `@import` in the template
-	column       int // 1-based column of `@import` in that line
-	start        int // offset of `@import` within the line
-	end          int // offset after the directive within the line
+	module_path     string
+	alias           string // effective alias: explicit `as` alias or the last module segment
+	selective       []string
+	selective_spans []TemplateImportSpan
+	resolved_dir    string
+	line            int // 1-based line of `@import` in the template
+	column          int // 1-based column of `@import` in that line
+	start           int // offset of `@import` within the line
+	end             int // offset after the directive within the line
 }
 
 // TemplateHeader is the typed template header: its `@params` declaration and `@import`s.
@@ -573,97 +556,112 @@ fn is_css_style_import(trimmed string) bool {
 	return rest[0] in [`'`, `"`] || rest.starts_with('url(')
 }
 
-// is_valid_template_module_path reports whether `path` is a dotted V module path.
-fn is_valid_template_module_path(path string) bool {
-	if path.len == 0 {
-		return false
+// template_parser_probe returns a reusable parser used for small template probes
+// (`@import` lines and `@params` lists), so each template does not allocate a full Parser.
+fn (mut p Parser) template_parser_probe() &Parser {
+	if isnil(p.template_parser_probe) {
+		mut probe := Parser.new(p.prefs)
+		probe.defer_typed_templates = true
+		p.template_parser_probe = probe
 	}
-	for part in path.split('.') {
-		if part.len == 0 {
-			return false
-		}
-		for i, ch in part {
-			if !(ch.is_letter() || ch.is_digit() || ch == `_`) {
-				return false
-			}
-			if i == 0 && ch.is_digit() {
-				return false
-			}
-		}
-	}
-	return true
+	return p.template_parser_probe
 }
 
-// is_valid_template_ident reports whether `name` is a valid alias or selective-import name.
-fn is_valid_template_ident(name string) bool {
-	if name.len == 0 || name[0].is_digit() {
-		return false
-	}
-	for ch in name {
-		if !(ch.is_letter() || ch.is_digit() || ch == `_`) {
-			return false
-		}
-	}
-	return true
+// reset_template_probe clears the AST, diagnostics and accumulated per-file parser
+// state of a reusable probe parser, so probes never leak into later template headers.
+fn reset_template_probe(mut probe &Parser) {
+	probe.diagnostics.clear()
+	probe.diagnostic_limit_reached = false
+	probe.pending_template_diagnostics.clear()
+	probe.imported_module_names.clear()
+	probe.imported_module_aliases.clear()
+	probe.parsed_v_files = 0
+	probe.parsed_v_file_paths.clear()
+	probe.parsed_v_header_files = 0
+	probe.parsed_v_header_file_paths.clear()
+	probe.template_headers.clear()
+	probe.template_identity_cache.clear()
+	probe.tmpl_import_cache.clear()
+	probe.typed_html_plans.clear()
+	probe.template_param_names_cache.clear()
+	probe.reported_template_diagnostics.clear()
+	probe.deferred_header_diagnostics.clear()
+	probe.emitted_typed_templates.clear()
+	probe.template_requests.clear()
+	probe.typed_template_sources.clear()
+	probe.html_template_stack.clear()
+	probe.accepted_line_directives.clear()
+	probe.has_template_module_import = false
+	probe.template_module_call_alias = ''
+	probe.has_veb_template = false
+	probe.in_generated_template = false
+	// reset_file_state() collects pending diagnostics from the scanner state, so clear
+	// the scanner too; otherwise a previous probe's lexical errors leak into the next one.
+	probe.s.diagnostics.clear()
+	probe.s.line_directive_offsets.clear()
+	probe.s.line_directives = false
+	mut fresh_ast := flat.FlatAst.new()
+	probe.a = &fresh_ast
+	probe.pending_children = []flat.NodeId{}
 }
 
-// parse_template_import_line parses one header `@import` line. It returns the parsed import
-// or a non-empty diagnostic message.
-fn parse_template_import_line(trimmed string, line_no int, line_start int) (TemplateImport, string) {
+// parse_template_import_line parses one header `@import` line through the compiler's
+// own import parser, so aliases, selective imports, keywords and diagnostics match V.
+// The caller supplies a reusable probe Parser to avoid allocating one per header line.
+fn parse_template_import_line(mut probe &Parser, path string, trimmed string, line_no int, line_start int) (TemplateImport, string) {
 	directive := strip_template_line_comment(trimmed)
 	rest := directive['@import'.len..].trim_space()
 	if rest.len == 0 {
 		return TemplateImport{}, '`@import` requires a module path, e.g. `@import views`'
 	}
-	mut index := 0
-	for index < rest.len && !rest[index].is_space() && rest[index] != `{` {
-		index++
+	// Parse `import ...` (without the template `@`) with the probe parser. The `.vh`
+	// suffix suppresses the normal V rule against underscore-prefixed aliases: template
+	// code may legitimately import a module as `__v_html`, and the synthetic import node
+	// is emitted directly rather than through the normal file-level import validator.
+	snippet := directive[1..]
+	reset_template_probe(mut probe)
+	probe.reset_file_state(path + '.vh')
+	mut file_set := token.FileSet.new()
+	mut file := file_set.add_file(path, snippet.len)
+	file.index_line_starts(snippet)
+	probe.a.source_files[probe.cur_file_id] = file
+	probe.a.source_buffers << snippet
+	probe.s.init(file, snippet)
+	probe.next()
+	if probe.tok != .key_import {
+		return TemplateImport{}, '`@import` requires a module path, e.g. `@import views`'
 	}
-	module_path := rest[..index]
-	if !is_valid_template_module_path(module_path) {
-		return TemplateImport{}, '`@import` requires a valid module path, e.g. `@import views`'
+	node_id := probe.import_stmt()
+	if probe.diagnostics.len > 0 {
+		return TemplateImport{}, probe.diagnostics[0].message
 	}
-	mut remainder := rest[index..].trim_space()
-	mut alias := module_path.all_after_last('.')
+	if probe.tok != .eof {
+		return TemplateImport{}, 'unexpected text after `@import`; use `@import module`, `@import module as alias` or `@import module { Name }`'
+	}
+	node := probe.a.nodes[int(node_id)]
+	module_path := node.value
+	alias := node.typ_text()
 	mut selective := []string{}
-	if remainder.len >= 2 && remainder[..2] == 'as'
-		&& (remainder.len == 2 || remainder[2].is_space()) {
-		after := remainder[2..].trim_space()
-		mut end := 0
-		for end < after.len && !after[end].is_space() && after[end] != `{` {
-			end++
-		}
-		alias_token := after[..end]
-		if !is_valid_template_ident(alias_token) {
-			return TemplateImport{}, '`@import ... as ...` requires a valid alias name'
-		}
-		alias = alias_token
-		remainder = after[end..].trim_space()
-	}
-	if remainder.len > 0 {
-		if remainder[0] != `{` || remainder[remainder.len - 1] != `}` {
-			return TemplateImport{}, 'unexpected text after `@import`; use `@import module`, `@import module as alias` or `@import module { Name }`'
-		}
-		body := remainder[1..remainder.len - 1].trim_space()
-		if body.len == 0 {
-			return TemplateImport{}, '`@import ... { ... }` requires at least one name'
-		}
-		for raw in body.split(',') {
-			name := raw.trim_space()
-			if !is_valid_template_ident(name) {
-				return TemplateImport{}, '`@import ... { ... }` requires valid selective import names'
-			}
-			selective << name
+	mut selective_spans := []TemplateImportSpan{}
+	line_offset := line_start + 1 // snippet starts just after `@`
+	for ci in 0 .. node.children_count {
+		child := probe.a.nodes[int(probe.a.child(&node, ci))]
+		selective << child.value
+		selective_spans << TemplateImportSpan{
+			name:  child.value
+			start: line_offset + child.pos.offset
+			end:   line_offset + child.pos.end
 		}
 	}
 	return TemplateImport{
-		module_path: module_path
-		alias:       alias
-		selective:   selective
-		line:        line_no
-		column:      line_start + 1
-		start:       line_start
-		end:         line_start + directive.len
+		module_path:     module_path
+		alias:           alias
+		selective:       selective
+		selective_spans: selective_spans
+		line:            line_no
+		column:          line_start + 1
+		start:           line_start
+		end:             line_start + directive.len
 	}, ''
 }
 
@@ -672,14 +670,66 @@ fn parse_template_import_line(trimmed string, line_no int, line_start int) (Temp
 // the first content line. CSS `@import` lines stay literal content.
 fn parse_template_header(path string) (TemplateHeader, []TemplateHeaderDiagnostic) {
 	source := os.read_file(path) or { return TemplateHeader{}, []TemplateHeaderDiagnostic{} }
-	return parse_template_header_lines(path, source.split_into_lines())
+	mut probe := Parser.new(pref.new_preferences())
+	return parse_template_header_lines_with_probe(path, source.split_into_lines(), mut probe)
 }
 
 fn parse_template_header_lines(path string, lines []string) (TemplateHeader, []TemplateHeaderDiagnostic) {
+	mut probe := Parser.new(pref.new_preferences())
+	return parse_template_header_lines_with_probe(path, lines, mut probe)
+}
+
+// header_skip_lines_for_content_plans marks header lines that must not be scanned as
+// template content when computing opaque ranges. Without it a `<script>` inside an
+// `@import` trailing comment or a `//` header comment would switch the whole body to
+// raw-text mode for the misplaced-directive checks.
+fn header_skip_lines_for_content_plans(lines []string) map[int]bool {
+	mut skip := map[int]bool{}
+	mut in_comment := false
+	for line_index, line in lines {
+		trimmed := line.trim_space()
+		if in_comment {
+			skip[line_index + 1] = true
+			if trimmed.contains('-->') {
+				in_comment = false
+			}
+			continue
+		}
+		if trimmed.starts_with('<!--') {
+			skip[line_index + 1] = true
+			if !trimmed.contains('-->') {
+				in_comment = true
+			}
+			continue
+		}
+		if trimmed.len == 0 || trimmed.starts_with('//') {
+			skip[line_index + 1] = true
+			continue
+		}
+		if is_template_params_line(trimmed) {
+			skip[line_index + 1] = true
+			continue
+		}
+		if is_template_import_line(trimmed) {
+			skip[line_index + 1] = true
+			if is_css_style_import(trimmed) {
+				break
+			}
+			continue
+		}
+		break
+	}
+	return skip
+}
+
+fn parse_template_header_lines_with_probe(path string, lines []string, mut probe &Parser) (TemplateHeader, []TemplateHeaderDiagnostic) {
 	mut header := TemplateHeader{}
 	mut diagnostics := []TemplateHeaderDiagnostic{}
 	mut in_comment := false
 	mut in_header := true
+	simple_text := os.file_ext(path).to_lower_ascii() != '.html'
+	mut content_plans := []TypedHtmlLinePlan{}
+	mut content_plans_ready := false
 	mut params_seen := false
 	mut seen_imports := map[string]bool{}
 	for line_index, line in lines {
@@ -700,6 +750,20 @@ fn parse_template_header_lines(path string, lines []string) (TemplateHeader, []T
 			continue
 		}
 		line_start := line.index(trimmed) or { 0 }
+		is_misplaced_import := is_template_import_line(trimmed) && !is_css_style_import(trimmed)
+		is_misplaced_params := is_template_params_line(trimmed)
+		if !in_header && (is_misplaced_import || is_misplaced_params) {
+			if !content_plans_ready {
+				content_plans = parse_typed_html_lines(path, lines,
+					header_skip_lines_for_content_plans(lines), simple_text).lines
+				content_plans_ready = true
+			}
+			if line_index < content_plans.len
+				&& typed_html_offset_in_opaque(content_plans[line_index], line_start) {
+				// Raw-text elements and comments contain literal text, not template directives.
+				continue
+			}
+		}
 		if in_header {
 			if is_template_params_line(trimmed) {
 				if params_seen {
@@ -737,7 +801,8 @@ fn parse_template_header_lines(path string, lines []string) (TemplateHeader, []T
 				// including malformed and duplicate ones, so it is never rendered as
 				// template content even when a diagnostic is emitted for it.
 				header.import_lines << line_index + 1
-				imp, message := parse_template_import_line(trimmed, line_index + 1, line_start)
+				imp, message := parse_template_import_line(mut probe, path, trimmed,
+					line_index + 1, line_start)
 				if message.len > 0 {
 					diagnostics << TemplateHeaderDiagnostic{
 						kind:    .import_invalid
@@ -762,7 +827,7 @@ fn parse_template_header_lines(path string, lines []string) (TemplateHeader, []T
 			}
 			in_header = false
 		}
-		if is_template_import_line(trimmed) && !is_css_style_import(trimmed) {
+		if is_misplaced_import {
 			diagnostics << TemplateHeaderDiagnostic{
 				kind:    .import_misplaced
 				line:    line_index + 1
@@ -770,7 +835,7 @@ fn parse_template_header_lines(path string, lines []string) (TemplateHeader, []T
 				end:     line_start + trimmed.len
 				message: '`@import` directives must be in the template header, before the first content line'
 			}
-		} else if is_template_params_line(trimmed) {
+		} else if is_misplaced_params {
 			diagnostics << TemplateHeaderDiagnostic{
 				kind:    .params_misplaced
 				line:    line_index + 1
@@ -787,14 +852,15 @@ fn clone_template_header(header TemplateHeader) TemplateHeader {
 	mut imports := []TemplateImport{cap: header.imports.len}
 	for imp in header.imports {
 		imports << TemplateImport{
-			module_path:  imp.module_path
-			alias:        imp.alias
-			selective:    imp.selective.clone()
-			resolved_dir: imp.resolved_dir
-			line:         imp.line
-			column:       imp.column
-			start:        imp.start
-			end:          imp.end
+			module_path:     imp.module_path
+			alias:           imp.alias
+			selective:       imp.selective.clone()
+			selective_spans: imp.selective_spans.clone()
+			resolved_dir:    imp.resolved_dir
+			line:            imp.line
+			column:          imp.column
+			start:           imp.start
+			end:             imp.end
 		}
 	}
 	return TemplateHeader{
@@ -813,7 +879,9 @@ fn (mut p Parser) parse_template_header_cached(path string) (TemplateHeader, []T
 		p.template_headers[key] = TemplateHeaderCacheEntry{}
 		return TemplateHeader{}, []TemplateHeaderDiagnostic{}
 	}
-	mut header, diagnostics := parse_template_header_lines(key, source.split_into_lines())
+	mut probe := p.template_parser_probe()
+	mut header, diagnostics := parse_template_header_lines_with_probe(key,
+		source.split_into_lines(), mut probe)
 	if header.params.text.len > 0 {
 		header.params = TemplateParams{
 			...header.params
@@ -891,10 +959,9 @@ fn (mut p Parser) flush_deferred_header_diagnostics() {
 	if p.deferred_header_diagnostics.len == 0 {
 		return
 	}
-	mut keys := p.deferred_header_diagnostics.keys()
-	keys.sort()
-	for key in keys {
-		diagnostic := p.deferred_header_diagnostics[key]
+	mut diagnostics := p.deferred_header_diagnostics.values()
+	diagnostics.sort_with_compare(compare_template_diagnostics)
+	for diagnostic in diagnostics {
 		registered := p.ensure_typed_template_source(diagnostic.path) or { continue }
 		p.append_template_source_diagnostic(registered, diagnostic.path, diagnostic.line,
 			diagnostic.start, diagnostic.end, diagnostic.message)
@@ -1084,7 +1151,40 @@ fn split_template_params(params string) []string {
 // template_param_names returns the declared names of a `@params` list, so the generated
 // function can mark each as used and avoid an `unused parameter` notice for a slot the
 // template does not read yet.
-fn template_param_names(params string) []string {
+fn (mut p Parser) template_param_names(params string) []string {
+	trimmed := params.trim_space()
+	if trimmed.len == 0 {
+		return []string{}
+	}
+	if cached := p.template_param_names_cache[trimmed] {
+		return cached
+	}
+	// Parse the parameter list through the compiler parser first, so parameter
+	// attributes, mut, variadics and complex type syntax follow V's own grammar.
+	mut probe := p.template_parser_probe()
+	reset_template_probe(mut probe)
+	src := 'module main\nfn __v_html_params(${trimmed}) {}\n'
+	ast := probe.parse_text('<template-params>.v', src)
+	if probe.diagnostics.len == 0 {
+		for node in ast.nodes {
+			if node.kind != .fn_decl || node.value != '__v_html_params' {
+				continue
+			}
+			mut names := []string{}
+			for ci in 0 .. node.children_count {
+				child := ast.nodes[int(ast.child(&node, ci))]
+				if child.kind != .param {
+					break
+				}
+				if child.value.len > 0 && child.value != '_' {
+					names << child.value
+				}
+			}
+			p.template_param_names_cache[trimmed] = names
+			return names
+		}
+	}
+	// Fallback for syntax that only makes sense in the generated signature context.
 	mut names := []string{}
 	for part in split_template_params(params) {
 		tokens := part.fields()
@@ -1102,12 +1202,14 @@ fn template_param_names(params string) []string {
 			}
 		}
 	}
+	p.template_param_names_cache[trimmed] = names
 	return names
 }
 
 // template_identity_key returns the stable identity key of a typed template:
-// its real template path (made checkout-independent when it lies under vroot or the
-// project root) and its mode. It never includes the caller, parse order or body.
+// its real template path (made checkout-independent when it lies under vroot, the
+// project root or the working directory) and its mode. It never includes the caller,
+// parse order or body.
 fn (mut p Parser) template_identity_key(path string, mode TmplMode) string {
 	cache_key := '${path}\n${int(mode)}'
 	if key := p.template_identity_cache[cache_key] {
@@ -1123,6 +1225,11 @@ fn (mut p Parser) template_identity_key(path string, mode TmplMode) string {
 		root := os.real_path(p.prefs.module_resolution_root)
 		if root.len > 0 && real.starts_with(root + sep) {
 			identity = 'project:' + real[root.len + sep.len..]
+		}
+	} else {
+		root := os.real_path(os.getwd())
+		if root.len > 0 && real.starts_with(root + sep) {
+			identity = 'cwd:' + real[root.len + sep.len..]
 		}
 	}
 	key := '${identity}\n${int(mode)}'
@@ -1197,6 +1304,7 @@ pub fn (mut p Parser) finalize_typed_templates() {
 	defer {
 		p.finalizing_typed_templates = false
 	}
+	diag_start := p.diagnostics.len
 	mut keys := p.template_requests.keys()
 	keys.sort()
 	for key in keys {
@@ -1209,6 +1317,64 @@ pub fn (mut p Parser) finalize_typed_templates() {
 		}
 	}
 	p.flush_deferred_header_diagnostics()
+	if p.diagnostics.len - diag_start > 1 {
+		mut emitted_diagnostics := p.diagnostics[diag_start..].clone()
+		emitted_diagnostics.sort_with_compare(compare_parser_diagnostics)
+		for i, diagnostic in emitted_diagnostics {
+			p.diagnostics[diag_start + i] = diagnostic
+		}
+	}
+}
+
+// template_contains_identifier reports whether `text` contains `name` as a whole
+// identifier, not merely as a prefix of a longer identifier.
+fn template_contains_identifier(text string, name string) bool {
+	if name.len == 0 || name.len > text.len {
+		return false
+	}
+	mut start := 0
+	for {
+		pos := text.index_after(name, start) or { return false }
+		before_ok := pos == 0 || !is_tmpl_ident_part(text[pos - 1])
+		after_ok := pos + name.len == text.len || !is_tmpl_ident_part(text[pos + name.len])
+		if before_ok && after_ok {
+			return true
+		}
+		start = pos + 1
+	}
+}
+
+// template_identifier_in_use reports whether a generated builder identifier could
+// collide with a template parameter, header import, body identifier or caller source.
+fn template_identifier_in_use(name string, header TemplateHeader, lines []string, caller_src string) bool {
+	if template_contains_identifier(caller_src, name) {
+		return true
+	}
+	if template_contains_identifier(header.params.text, name) {
+		return true
+	}
+	for imp in header.imports {
+		if imp.alias == name || imp.selective.any(it == name) {
+			return true
+		}
+	}
+	for line in lines {
+		if template_contains_identifier(line, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// next_template_builder_name returns a collision-free builder base name and the next
+// counter value. Both `<bname>` and `<bname>_parts` are checked.
+fn next_template_builder_name(prefix string, counter int, header TemplateHeader, lines []string, caller_src string) (string, int) {
+	mut name := '${prefix}${counter}'
+	for template_identifier_in_use(name, header, lines, caller_src)
+		|| template_identifier_in_use('${name}_parts', header, lines, caller_src) {
+		name += '_'
+	}
+	return name, counter + 1
 }
 
 // emit_typed_template_request compiles one template request and adds its synthetic file
@@ -1235,8 +1401,9 @@ fn (mut p Parser) emit_typed_template_request(req TemplateRequest) {
 		return
 	}
 	p.emitted_typed_templates[stack_key] = true
-	bname := 'v3tmpl_${p.veb_tmpl_counter}'
-	p.veb_tmpl_counter++
+	bname, next_counter := next_template_builder_name('__v_html_buf_',
+		p.veb_tmpl_counter, header, registered.lines, '')
+	p.veb_tmpl_counter = next_counter
 	p.html_template_stack << stack_key
 	defer {
 		p.html_template_stack.pop()
@@ -1248,7 +1415,7 @@ fn (mut p Parser) emit_typed_template_request(req TemplateRequest) {
 	signature_prefix := 'pub fn ${req.fn_name}('
 	mut src := strings.new_builder(body.len + 128)
 	src.writeln('${signature_prefix}${header.params.text}) ${private_html_alias}.Html {')
-	for name in template_param_names(header.params.text) {
+	for name in p.template_param_names(header.params.text) {
 		src.writeln('\t_ = ${name}')
 	}
 	src.write_string(body)
@@ -1378,20 +1545,26 @@ fn (mut p Parser) ensure_typed_template_source(path string) ?RegisteredTemplateS
 // add_typed_template_import_node creates an import declaration inside a typed template's
 // synthetic file. Header imports carry the template header line span; implicit compiler
 // imports have no source span so they are not reported as unused.
-fn (mut p Parser) add_typed_template_import_node(module_path string, alias string, selective []string, registered RegisteredTemplateSource, imp ?TemplateImport) flat.NodeId {
+fn (mut p Parser) add_typed_template_import_node(module_path string, alias string, selective []TemplateImportSpan, registered RegisteredTemplateSource, imp ?TemplateImport) flat.NodeId {
 	mut pos := token.Pos{}
+	mut line_start := 0
 	if header_import := imp {
-		line_start := registered.file.line_start(header_import.line)
+		line_start = registered.file.line_start(header_import.line)
 		// The checker validates the span as V source; start after the template `@` so
 		// `@import x` reads as `import x`.
 		pos = token.new_span(registered.id, line_start + header_import.start + 1, line_start + header_import.end)
 	}
 	mut child_ids := []flat.NodeId{}
-	for name in selective {
+	for span in selective {
+		child_pos := if imp != none && span.start < span.end {
+			token.new_span(registered.id, line_start + span.start, line_start + span.end)
+		} else {
+			pos
+		}
 		child_ids << p.add_node(flat.Node{
 			kind:  .ident
-			value: name
-			pos:   pos
+			value: span.name
+			pos:   child_pos
 		})
 	}
 	children_start := if child_ids.len > 0 { p.add_children(child_ids) } else { 0 }
@@ -1878,7 +2051,7 @@ fn (mut p Parser) leave_typed_template_parser_context(saved TypedTemplateParserC
 // normal import resolver anchors the template's `@import`s to the template directory.
 fn (mut p Parser) emit_typed_template_file(req TemplateRequest, registered RegisteredTemplateSource, source string, source_lines []TemplateSourceLine, header TemplateHeader, helper string, private_html_alias string, signature TemplateSignature) {
 	root_path := os.real_path(req.path)
-	synthetic_name := '${root_path}${internal_template_file_marker}${req.fn_name}'
+	synthetic_name := '${root_path}${flat.internal_template_file_marker}${req.fn_name}'
 	marker_id := p.a.add_node(flat.internal_template_file_node(synthetic_name))
 	module_id := p.add_node(flat.Node{
 		kind:  .module_decl
@@ -1887,17 +2060,17 @@ fn (mut p Parser) emit_typed_template_file(req TemplateRequest, registered Regis
 	})
 	mut import_ids := []flat.NodeId{}
 	for imp in header.imports {
-		import_ids << p.add_typed_template_import_node(imp.module_path, imp.alias, imp.selective,
-			registered, imp)
+		import_ids << p.add_typed_template_import_node(imp.module_path, imp.alias,
+			imp.selective_spans, registered, imp)
 	}
 	// Compiler-generated code always uses a private alias, independent of the template's
 	// own imports. Template body code gets the implicit `html` alias unless the template
 	// declared another module under that name.
 	import_ids << p.add_typed_template_import_node('x.templating.html', private_html_alias,
-		[]string{}, registered, none)
+		[]TemplateImportSpan{}, registered, none)
 	if !header.imports.any(it.alias == 'html') {
 		import_ids << p.add_typed_template_import_node('x.templating.html', 'html',
-			[]string{}, registered, none)
+			[]TemplateImportSpan{}, registered, none)
 	}
 	call_pos := token.new_pos(registered.id, 0)
 	saved_context := p.enter_typed_template_parser_context(synthetic_name, header,
@@ -1913,10 +2086,10 @@ fn (mut p Parser) emit_typed_template_file(req TemplateRequest, registered Regis
 	trailing_id := p.add_node(flat.Node{
 		kind:           .file
 		value:          synthetic_name
+		typ:            flat.source_type_id(flat.internal_template_file_type)
 		children_start: children_start
 		children_count: flat.child_count(child_ids.len)
 		pos:            token.new_span(registered.id, 0, 0)
-		flags:          flat.node_flag_internal_template_file
 	})
 	p.a.file_node_ids << int(marker_id)
 	p.a.file_node_ids << int(trailing_id)

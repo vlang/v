@@ -1,0 +1,5 @@
+vlib/v/parser/tests/tmpl_html_unclosed_raw_err.html:2:1: error: unclosed `<script>` element; expected `</script>` before end of template
+    1 | <div>
+    2 | <script type="module">
+      | ~~~~~~~~~~~~~~~~~~~~~~
+    3 | const x = 1

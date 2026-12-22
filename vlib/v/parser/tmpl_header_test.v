@@ -3,6 +3,8 @@ module parser
 import os
 import v.flat
 import v.pref
+import v.scanner
+import v.token
 
 fn tmpl_header_test_root(name string) string {
 	root := os.join_path(os.vtmp_dir(), 'v_tmpl_header_${name}_${os.getpid()}')
@@ -39,6 +41,11 @@ fn test_template_header_parses_and_resolves_imports() {
 	assert header.imports[1].alias == 'm'
 	assert header.imports[1].selective == ['Page', 'Item']
 	assert header.imports[1].resolved_dir == os.real_path(os.join_path(root, 'web', 'models'))
+	line := '@import web.models as m { Page, Item }'
+	spans := header.imports[1].selective_spans
+	assert spans.len == 2
+	assert line[spans[0].start..spans[0].end] == 'Page'
+	assert line[spans[1].start..spans[1].end] == 'Item'
 }
 
 fn test_template_header_import_resolution_is_anchored_to_template_path() {
@@ -121,6 +128,33 @@ fn test_template_header_diagnostics() {
 	assert comment_header.imports.len == 1
 	assert comment_header.imports[0].end == '@import math'.len
 
+	semicolon_path := os.join_path(root, 'semicolon.html')
+	os.write_file(semicolon_path, '@import math;\n<p>ok</p>\n')!
+	semicolon_header, semicolon_diags := parse_template_header(semicolon_path)
+	assert semicolon_diags.len == 0
+	assert semicolon_header.imports.len == 1
+	assert semicolon_header.imports[0].module_path == 'math'
+
+	garbage_path := os.join_path(root, 'garbage.html')
+	os.write_file(garbage_path, '@import math; garbage\n<p>ok</p>\n')!
+	_, garbage_diags := parse_template_header(garbage_path)
+	assert garbage_diags.len == 1
+	assert garbage_diags[0].kind == .import_invalid
+	assert garbage_diags[0].message.contains('unexpected text after `@import`')
+
+	raw_path := os.join_path(root, 'raw.html')
+	os.write_file(raw_path, '<script>\n@import math\n@params x string\n</script>\n')!
+	raw_header, raw_diags := parse_template_header(raw_path)
+	assert raw_diags.len == 0
+	assert raw_header.imports.len == 0
+
+	txt_path := os.join_path(root, 'raw.txt')
+	os.write_file(txt_path, '<script>\n@import math\n</script>\n')!
+	_, txt_diags := parse_template_header(txt_path)
+	assert txt_diags.len == 1
+	assert txt_diags[0].kind == .import_misplaced
+	assert txt_diags[0].line == 2
+
 	missing_path := os.join_path(root, 'missing.html')
 	os.write_file(missing_path, '@import definitely_missing_module\n@params x string\n<p>\${x}</p>\n')!
 	mut p := Parser.new(pref.new_preferences())
@@ -199,6 +233,7 @@ fn test_typed_template_parser_context_isolates_parser_state() {
 	p.cross_asm_pair = true
 	p.anonymous_aggregate_scope = 'scope'
 	p.anonymous_aggregate_scope_file = 'main.v'
+	p.accepted_line_directives[1] = true
 
 	saved := p.enter_typed_template_parser_context('synthetic', TemplateHeader{}, '__v_html')
 	assert p.global_names.len == 0
@@ -220,6 +255,7 @@ fn test_typed_template_parser_context_isolates_parser_state() {
 	assert !p.cross_asm_pair
 	assert p.anonymous_aggregate_scope == ''
 	assert p.anonymous_aggregate_scope_file == ''
+	assert p.accepted_line_directives.len == 0
 	assert p.imported_module_names['__v_html']
 	assert p.imported_module_names['html']
 
@@ -243,4 +279,308 @@ fn test_typed_template_parser_context_isolates_parser_state() {
 	assert p.cross_asm_pair
 	assert p.anonymous_aggregate_scope == 'scope'
 	assert p.anonymous_aggregate_scope_file == 'main.v'
+	assert p.accepted_line_directives[1]
+}
+
+fn test_typed_template_function_names_use_path_and_mode() {
+	root := tmpl_header_test_root('names')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	a := os.join_path(root, 'alpha', 'index.html')
+	b := os.join_path(root, 'beta', 'index.html')
+	hyphen := os.join_path(root, 'foo-bar.html')
+	underscore := os.join_path(root, 'foo_bar.html')
+	for path in [a, b, hyphen, underscore] {
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, '<p>ok</p>')!
+	}
+	mut p := Parser.new(pref.new_preferences())
+	name_a := p.typed_template_fn_name(a)
+	name_a_again := p.typed_template_fn_name(a)
+	name_b := p.typed_template_fn_name(b)
+	name_hyphen := p.typed_template_fn_name(hyphen)
+	name_underscore := p.typed_template_fn_name(underscore)
+	assert name_a == name_a_again
+	assert name_a != name_b
+	assert name_hyphen != name_underscore
+}
+
+fn test_template_builder_name_avoids_whole_identifier_collisions() {
+	header := TemplateHeader{
+		params: TemplateParams{
+			text: '__v_html_buf_0 string, __v_html_buf_0_parts string'
+		}
+	}
+	name, next := next_template_builder_name('__v_html_buf_', 0, header, ['<p>__v_html_buf_0</p>'], '')
+	assert name == '__v_html_buf_0_'
+	assert next == 1
+	assert !template_contains_identifier(name, '__v_html_buf_0')
+	assert !template_contains_identifier('${name}_parts', '__v_html_buf_0_parts')
+}
+
+fn test_typed_template_names_are_checkout_independent() {
+	root := tmpl_header_test_root('relocation')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	root_a := os.join_path(root, 'checkout-a')
+	root_b := os.join_path(root, 'checkout-b')
+	path_a := os.join_path(root_a, 'templates', 'index.html')
+	path_b := os.join_path(root_b, 'templates', 'index.html')
+	for path in [path_a, path_b] {
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, '<p>ok</p>')!
+	}
+	mut prefs_a := pref.new_preferences()
+	prefs_a.module_resolution_root = root_a
+	mut prefs_b := pref.new_preferences()
+	prefs_b.module_resolution_root = root_b
+	mut p_a := Parser.new(prefs_a)
+	mut p_b := Parser.new(prefs_b)
+	assert p_a.typed_template_fn_name(path_a) == p_b.typed_template_fn_name(path_b)
+}
+
+fn test_template_incremental_fn_key_uses_real_path() {
+	root := tmpl_header_test_root('key')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	a := os.join_path(root, 'a', 'index.html')
+	b := os.join_path(root, 'b', 'index.html')
+	for path in [a, b] {
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, '<p>ok</p>')!
+	}
+	assert flat.template_incremental_fn_key(os.real_path(a)) == flat.template_incremental_fn_key(os.real_path(a))
+	assert flat.template_incremental_fn_key(os.real_path(a)) != flat.template_incremental_fn_key(os.real_path(b))
+}
+
+fn test_internal_template_file_node_round_trips_source_path() {
+	path := '/tmp/example.html.__v_template___v_html_${'0'.repeat(32)}'
+	node := flat.internal_template_file_node(path)
+	assert node.is_internal_template_file_node()
+	assert !node.skip_ownership_drops()
+	assert !node.is_static_type_method()
+	assert flat.internal_template_source_path(node.value) == '/tmp/example.html'
+}
+
+fn test_hidden_template_import_is_recognized() {
+	mut p := Parser.new(pref.new_preferences())
+	p.has_template_module_import = true
+	id := p.add_hidden_template_module_import()
+	node := p.a.nodes[int(id)]
+	assert node.is_hidden_template_import()
+	assert node.value == internal_template_module_name
+	assert !node.pos.is_valid()
+	user_import := flat.Node{
+		kind:  .import_decl
+		value: 'math'
+	}
+	assert !user_import.is_hidden_template_import()
+}
+
+fn test_template_header_comment_script_does_not_hide_misplaced_import() {
+	root := tmpl_header_test_root('header_script_comment')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	path := os.join_path(root, 'page.html')
+	os.write_file(path, '@import math // <script>\n<p>ok</p>\n@import os\n')!
+	header, diagnostics := parse_template_header(path)
+	assert header.imports.len == 1
+	assert diagnostics.len == 1
+	assert diagnostics[0].kind == .import_misplaced
+	assert diagnostics[0].line == 3
+}
+
+fn test_legacy_template_builder_name_checks_template_lines() {
+	root := tmpl_header_test_root('legacy_builder_lines')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	path := os.join_path(root, 'page.html')
+	os.write_file(path, r'<p>${v3tmpl_0()}</p>' + '\n')!
+	mut p := Parser.new(pref.new_preferences())
+	tmpl := flat.Node{
+		kind:  .veb_template
+		value: path
+		typ:   flat.source_type_id('tmpl')
+	}
+	bname, _, _, _, _ := p.veb_template_builder_source(tmpl)
+	assert bname != 'v3tmpl_0'
+	assert bname.starts_with('v3tmpl_0_')
+}
+
+fn test_template_param_names_are_cached_and_parser_backed() {
+	mut p := Parser.new(pref.new_preferences())
+	names := p.template_param_names('item &Item, mut opts Opts')
+	assert names == ['item', 'opts']
+	assert p.template_param_names('item &Item, mut opts Opts') == names
+}
+
+fn test_template_parser_probe_reset_clears_accumulated_state() {
+	mut p := Parser.new(pref.new_preferences())
+	mut probe := p.template_parser_probe()
+	probe.parsed_v_files = 3
+	probe.parsed_v_file_paths << '/tmp/a.v'
+	probe.parsed_v_header_files = 2
+	probe.parsed_v_header_file_paths << '/tmp/a.vh'
+	probe.diagnostic_limit_reached = true
+	probe.imported_module_names['math'] = true
+	probe.imported_module_aliases['math'] = 'math'
+	probe.template_headers['x'] = TemplateHeaderCacheEntry{}
+	probe.template_identity_cache['x'] = 'y'
+	probe.tmpl_import_cache['x'] = 'y'
+	probe.typed_html_plans['x'] = [TypedHtmlLinePlan{}]
+	probe.template_param_names_cache['x'] = ['a']
+	probe.reported_template_diagnostics['x'] = true
+	probe.deferred_header_diagnostics['x'] = TemplateDiagnostic{}
+	probe.emitted_typed_templates['x'] = true
+	probe.template_requests['x'] = TemplateRequest{}
+	mut probe_file_set := token.FileSet.new()
+	probe_file := probe_file_set.add_file('x', 1)
+	probe.typed_template_sources['x'] = RegisteredTemplateSource{
+		file: probe_file
+	}
+	probe.html_template_stack << 'x'
+	probe.has_template_module_import = true
+	probe.template_module_call_alias = 'stale_alias'
+	probe.accepted_line_directives[1] = true
+	probe.pending_template_diagnostics << TemplateDiagnostic{
+		message: 'stale'
+	}
+	probe.a.source_texts[1] = 'stale'
+	probe.a.file_index_incomplete = true
+	probe.a.missing_imports[1] = 'stale'
+	probe.a.export_fn_names['x'] = 'stale'
+	probe.diagnostics << Diagnostic{
+		message: 'stale'
+	}
+	reset_template_probe(mut probe)
+	assert probe.parsed_v_files == 0
+	assert probe.parsed_v_file_paths.len == 0
+	assert probe.parsed_v_header_files == 0
+	assert probe.parsed_v_header_file_paths.len == 0
+	assert !probe.diagnostic_limit_reached
+	assert probe.imported_module_names.len == 0
+	assert probe.imported_module_aliases.len == 0
+	assert probe.template_headers.len == 0
+	assert probe.template_identity_cache.len == 0
+	assert probe.tmpl_import_cache.len == 0
+	assert probe.typed_html_plans.len == 0
+	assert probe.template_param_names_cache.len == 0
+	assert probe.reported_template_diagnostics.len == 0
+	assert probe.deferred_header_diagnostics.len == 0
+	assert probe.emitted_typed_templates.len == 0
+	assert probe.template_requests.len == 0
+	assert probe.typed_template_sources.len == 0
+	assert probe.html_template_stack.len == 0
+	assert !probe.has_template_module_import
+	assert probe.template_module_call_alias == ''
+	assert probe.accepted_line_directives.len == 0
+	assert probe.pending_template_diagnostics.len == 0
+	assert probe.a.nodes.len == 0
+	assert probe.a.source_texts.len == 0
+	assert probe.a.missing_imports.len == 0
+	assert probe.a.export_fn_names.len == 0
+	assert !probe.a.file_index_incomplete
+	assert probe.diagnostics.len == 0
+}
+
+fn test_template_parser_probe_uses_parent_preferences() {
+	mut prefs := pref.new_preferences()
+	prefs.user_defines = ['template_probe_flag']
+	mut p := Parser.new(prefs)
+	probe := p.template_parser_probe()
+	assert probe.prefs == p.prefs
+	assert probe.prefs.user_defines == ['template_probe_flag']
+}
+
+fn test_template_header_css_import_with_script_does_not_hide_misplaced_import() {
+	root := tmpl_header_test_root('css_import_script')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	path := os.join_path(root, 'page.html')
+	os.write_file(path, '@import url("<script>");\n@import os\n')!
+	header, diagnostics := parse_template_header(path)
+	assert header.imports.len == 0
+	assert diagnostics.len == 1
+	assert diagnostics[0].kind == .import_misplaced
+	assert diagnostics[0].line == 2
+}
+
+fn test_template_parser_probe_clears_stale_scanner_diagnostics() {
+	mut p := Parser.new(pref.new_preferences())
+	mut probe := p.template_parser_probe()
+	probe.s.diagnostics << scanner.Diagnostic{
+		offset:  0
+		end:     1
+		message: 'stale scanner diagnostic'
+	}
+	probe.s.line_directive_offsets << 0
+	reset_template_probe(mut probe)
+	assert probe.s.diagnostics.len == 0
+	assert probe.s.line_directive_offsets.len == 0
+	// The next valid import must not inherit the previous probe's scanner diagnostic.
+	imp, message := parse_template_import_line(mut probe, '/tmp/probe_page.html', '@import math',
+		1, 0)
+	assert message == ''
+	assert imp.module_path == 'math'
+}
+
+fn test_template_parser_probe_reuse_does_not_accumulate_parsed_files() {
+	mut p := Parser.new(pref.new_preferences())
+	first := p.template_param_names('first int')
+	second := p.template_param_names('second string')
+	assert first == ['first']
+	assert second == ['second']
+	probe := p.template_parser_probe()
+	assert probe.parsed_v_file_paths.len == 1
+	assert probe.parsed_v_file_paths[0] == '<template-params>.v'
+}
+
+fn test_template_header_diagnostics_are_sorted_with_body_diagnostics() {
+	root := tmpl_header_test_root('diag_order')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	template_path := os.join_path(root, 'page.html')
+	os.write_file(template_path, "@import definitely_missing_module\n@include 'missing.html'\n")!
+	source_path := os.join_path(root, 'main.v')
+	os.write_file(source_path, "module main\n\nimport x.templating.html\n\nfn main() {\n\tprintln(\$html('page.html'))\n}\n")!
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_file(source_path)
+	assert p.diagnostics.len == 2, p.diagnostics.str()
+	assert p.diagnostics[0].line == 1
+	assert p.diagnostics[0].message.contains('not found')
+	assert p.diagnostics[1].line == 2
+	assert p.diagnostics[1].message.contains('@include')
+}
+
+fn test_typed_template_names_fall_back_to_working_directory_root() {
+	root := tmpl_header_test_root('cwd_relocation')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	root_a := os.join_path(root, 'checkout-a')
+	root_b := os.join_path(root, 'checkout-b')
+	path_a := os.join_path(root_a, 'templates', 'index.html')
+	path_b := os.join_path(root_b, 'templates', 'index.html')
+	for path in [path_a, path_b] {
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, '<p>ok</p>')!
+	}
+	old_cwd := os.getwd()
+	defer {
+		os.chdir(old_cwd) or {}
+	}
+	os.chdir(root_a)!
+	mut p_a := Parser.new(pref.new_preferences())
+	name_a := p_a.typed_template_fn_name(path_a)
+	os.chdir(root_b)!
+	mut p_b := Parser.new(pref.new_preferences())
+	name_b := p_b.typed_template_fn_name(path_b)
+	assert name_a == name_b
 }

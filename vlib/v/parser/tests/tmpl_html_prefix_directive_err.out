@@ -1,0 +1,5 @@
+vlib/v/parser/tests/tmpl_html_prefix_directive_err.html:1:9: error: undefined ident: `missing`
+    1 | <div>${missing}@if true
+      |        ~~~~~~~
+    2 | <p>ok</p>
+    3 | @end

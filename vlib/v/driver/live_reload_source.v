@@ -3,6 +3,10 @@ module driver
 import os
 import v.flat
 
+fn v_v_string_control_byte(ch u8) string {
+	return '\\x' + ch.hex()
+}
+
 fn v_v_string_literal(s string) string {
 	mut out := '"'
 	for ch in s {
@@ -11,13 +15,15 @@ fn v_v_string_literal(s string) string {
 		} else if ch == `"` {
 			out += '\\"'
 		} else if ch == `$` {
-			out += '\\' + ch.ascii_str()
+			out += '\\$'
 		} else if ch == `\n` {
 			out += '\\n'
 		} else if ch == `\r` {
 			out += '\\r'
 		} else if ch == `\t` {
 			out += '\\t'
+		} else if ch < 0x20 || ch == 0x7f {
+			out += v_v_string_control_byte(ch)
 		} else {
 			out += ch.ascii_str()
 		}

@@ -70,3 +70,8 @@ fn main() {
 		assert os.read_lines(os.join_path(root, 'attempts'))!.len == 11
 	}
 }
+
+fn test_v_string_literal_escapes_all_control_bytes() {
+	assert v_v_string_literal('a\x00b\x01c\x1fd\x7fe\tf\rg') == r'"a\x00b\x01c\x1fd\x7fe\tf\rg"'
+	assert v_v_string_literal('quote " slash \\ dollar $') == r'"quote \" slash \\ dollar \$"'
+}

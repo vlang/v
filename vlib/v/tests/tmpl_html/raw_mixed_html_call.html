@@ -1,0 +1,7 @@
+@params y bool
+<script>@html('missing.html')</script>@if y
+<p>HTML-YES</p>
+@end
+<script>const s = "${'$html(1)'}";</script>@if y
+<p>NESTED-YES</p>
+@end

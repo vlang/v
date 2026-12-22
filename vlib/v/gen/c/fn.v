@@ -645,6 +645,13 @@ fn cache_fn_marker_key(file string, module_name string, name string) string {
 	return hash.hex()
 }
 
+fn template_fn_marker_key(file string, module_name string, name string) string {
+	if !flat.is_internal_template_file(file) {
+		return cache_fn_marker_key(file, module_name, name)
+	}
+	return flat.template_incremental_fn_key(flat.internal_template_source_path(file))
+}
+
 // gen_fn_items emits fn items output for c.
 fn (mut g FlatGen) gen_fn_items(items []FlatFnGenItem) {
 	g.reset_body_name_memo()
@@ -663,6 +670,11 @@ fn (mut g FlatGen) gen_fn_items(items []FlatFnGenItem) {
 		if node.is_mut && item.file.ends_with('.vh') && !is_program_fn {
 			continue
 		}
+		fn_marker_key := if g.cache_split {
+			template_fn_marker_key(item.file, item.module, node.value)
+		} else {
+			''
+		}
 		if g.cache_split {
 			// Generic templates are source-parsed even when their module object is
 			// cached. Program-specific concrete specializations are separated from
@@ -676,7 +688,7 @@ fn (mut g FlatGen) gen_fn_items(items []FlatFnGenItem) {
 				item.module
 			}
 			g.writeln('/* V3CACHE_MODULE ${module_name} */')
-			g.writeln('/* V3CACHE_FN_BEGIN ${cache_fn_marker_key(item.file, item.module, node.value)} */')
+			g.writeln('/* V3CACHE_FN_BEGIN ${fn_marker_key} */')
 		}
 		old_direct_array_access := g.direct_array_access
 		g.direct_array_access = item.direct_array_access
@@ -694,7 +706,7 @@ fn (mut g FlatGen) gen_fn_items(items []FlatFnGenItem) {
 		g.ignore_overflow = old_ignore_overflow
 		g.direct_array_access = old_direct_array_access
 		if g.cache_split {
-			g.writeln('/* V3CACHE_FN_END ${cache_fn_marker_key(item.file, item.module, node.value)} */')
+			g.writeln('/* V3CACHE_FN_END ${fn_marker_key} */')
 		}
 	}
 }

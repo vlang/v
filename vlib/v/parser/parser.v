@@ -86,78 +86,81 @@ mut:
 pub struct Parser {
 	prefs &pref.Preferences
 mut:
-	spec_predicates              map[string]SpecPredicate
-	spec_interface_methods       map[string][]SpecInterfaceMethod
-	spec_struct_interfaces       map[string][]string
-	spec_struct_nodes            map[string]flat.NodeId
-	spec_inherited_methods       map[string]bool
-	parsing_spec_interface       bool
-	s                            scanner.Scanner
-	pending_children             []flat.NodeId
-	tok                          token.Token
-	lit                          string
-	tok_pos                      int
-	tok_end                      int
-	prev_tok_end                 int
-	peek_tok                     token.Token = .eof
-	peek_lit                     string
-	peek_pos                     int
-	peek_end                     int
-	has_peek                     bool
-	cur_file                     string
-	cur_file_id                  int
-	next_file_id                 int = 1
-	cur_module                   string
-	is_translated                bool
-	is_generated                 bool         // `@[generated] module x`: type names need not be capitalized
-	file_type_names              map[u32]bool // source spelling IDs of types declared so far in the current file
-	file_type_names_indexed      int          // nodes before this index are in `file_type_names`
-	cur_fn                       string
-	cur_fn_offset                int = -1
-	unclosed_fn_offset           int = -1 // cur_fn_offset of the last function reported as missing its `}`
-	cur_fn_generic_params        []string
-	inside_type_fn               bool
-	public_type_fn               bool
-	cur_veb_ctx_name             string // source-level name of the active veb request context
-	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
-	module_features              u8
-	public_predicates            map[flat.NodeId]flat.NodeId
-	dynamic_predicates           map[flat.NodeId]bool
+	spec_predicates               map[string]SpecPredicate
+	spec_interface_methods        map[string][]SpecInterfaceMethod
+	spec_struct_interfaces        map[string][]string
+	spec_struct_nodes             map[string]flat.NodeId
+	spec_inherited_methods        map[string]bool
+	parsing_spec_interface        bool
+	s                             scanner.Scanner
+	pending_children              []flat.NodeId
+	tok                           token.Token
+	lit                           string
+	tok_pos                       int
+	tok_end                       int
+	prev_tok_end                  int
+	peek_tok                      token.Token = .eof
+	peek_lit                      string
+	peek_pos                      int
+	peek_end                      int
+	has_peek                      bool
+	cur_file                      string
+	cur_file_id                   int
+	next_file_id                  int = 1
+	cur_module                    string
+	is_translated                 bool
+	is_generated                  bool         // `@[generated] module x`: type names need not be capitalized
+	file_type_names               map[u32]bool // source spelling IDs of types declared so far in the current file
+	file_type_names_indexed       int          // nodes before this index are in `file_type_names`
+	cur_fn                        string
+	cur_fn_offset                 int = -1
+	unclosed_fn_offset            int = -1 // cur_fn_offset of the last function reported as missing its `}`
+	cur_fn_generic_params         []string
+	inside_type_fn                bool
+	public_type_fn                bool
+	cur_veb_ctx_name              string // source-level name of the active veb request context
+	veb_tmpl_counter              int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
+	module_features               u8
+	public_predicates             map[flat.NodeId]flat.NodeId
+	dynamic_predicates            map[flat.NodeId]bool
 	has_veb_template              bool
 	emitted_typed_templates       map[string]bool                     // typed-template fns already emitted
 	template_requests             map[string]TemplateRequest          // typed-template identity key -> deferred request
 	template_headers              map[string]TemplateHeaderCacheEntry // real template path -> parsed header
 	template_identity_cache       map[string]string                   // (template path, mode) -> identity key
 	tmpl_import_cache             map[string]string                   // (real template path, import text) -> resolved module dir
-	reported_template_diagnostics map[string]bool                     // header diagnostics already reported before emission
-	deferred_header_diagnostics   map[string]TemplateDiagnostic       // header diagnostics waiting for finalize
-	html_template_stack           []string // active `@html`/`$html` typed templates, for cycle detection
-	has_template_module_import    bool     // caller file needs the hidden internal template module import
-	template_module_call_alias    string   // per-file alias of the hidden internal template module
+	typed_html_plans              map[string][]TypedHtmlLinePlan      // real template path -> parsed typed-template lines
+	template_param_names_cache    map[string][]string                 // @params text -> declared parameter names
+	template_parser_probe         &Parser = unsafe { nil } // reusable parser for template header/params probes
+	reported_template_diagnostics map[string]bool               // header diagnostics already reported before emission
+	deferred_header_diagnostics   map[string]TemplateDiagnostic // header diagnostics waiting for finalize
+	html_template_stack           []string                      // active `@html`/`$html` typed templates, for cycle detection
+	has_template_module_import    bool   // caller file needs the hidden internal template module import
+	template_module_call_alias    string // per-file alias of the hidden internal template module
 	typed_template_sources        map[string]RegisteredTemplateSource // typed template source path -> registered token.File
 	finalizing_typed_templates    bool // emitting deferred typed templates after parse
 	in_generated_template         bool // parsing generated template source, not a user file
 	pending_template_diagnostics  []TemplateDiagnostic
-	may_have_local_types         bool
-	cur_struct                   string   // receiver type name of the current method, for `@STRUCT`
-	cur_method_is_static         bool     // distinguishes `Type.method()` from `(x Type) method()` for `@LOCATION`
-	defer_depth                  int      // >0 while parsing a `defer` block body; gates `$res()` to defer contexts only
-	defer_result_allowed         bool     // true when the active defer is guaranteed to run during function return
-	unsafe_depth                 int      // >0 while parsing an `unsafe` block body
-	defer_unsafe_depth           int      // `unsafe_depth` at the start of the innermost `defer` body
-	nested_block_depth           int      // lexical block depth below the current function body's outer scope
-	comptime_for_vars            []string // active `$for` loop variables; a `$if` that reads one is deferred to unroll time
-	comptime_method_var          string   // innermost active `$for method in Type.methods` loop variable
-	comptime_const_values        map[string]string
-	comptime_string_consts       map[string]bool
-	comptime_string_imports      map[string]string
-	comptime_local_values        map[string]string
-	imported_module_names        map[string]bool   // import aliases in the current file; not captured by inlined template closures
-	imported_module_aliases      map[string]string // import alias -> full module path, for alias-aware intrinsics
-	named_variant_import_types   map[u64]bool
-	named_variant_import_scans   map[string]bool
-	file_method_names            map[string]bool // qualified method names declared so far in the current file, for duplicate diagnostics
-	check_imports                bool            // enabled by the compiler driver, but not by syntax-only parser clients
+	may_have_local_types          bool
+	cur_struct                    string   // receiver type name of the current method, for `@STRUCT`
+	cur_method_is_static          bool     // distinguishes `Type.method()` from `(x Type) method()` for `@LOCATION`
+	defer_depth                   int      // >0 while parsing a `defer` block body; gates `$res()` to defer contexts only
+	defer_result_allowed          bool     // true when the active defer is guaranteed to run during function return
+	unsafe_depth                  int      // >0 while parsing an `unsafe` block body
+	defer_unsafe_depth            int      // `unsafe_depth` at the start of the innermost `defer` body
+	nested_block_depth            int      // lexical block depth below the current function body's outer scope
+	comptime_for_vars             []string // active `$for` loop variables; a `$if` that reads one is deferred to unroll time
+	comptime_method_var           string   // innermost active `$for method in Type.methods` loop variable
+	comptime_const_values         map[string]string
+	comptime_string_consts        map[string]bool
+	comptime_string_imports       map[string]string
+	comptime_local_values         map[string]string
+	imported_module_names         map[string]bool   // import aliases in the current file; not captured by inlined template closures
+	imported_module_aliases       map[string]string // import alias -> full module path, for alias-aware intrinsics
+	named_variant_import_types    map[u64]bool
+	named_variant_import_scans    map[string]bool
+	file_method_names             map[string]bool // qualified method names declared so far in the current file, for duplicate diagnostics
+	check_imports                 bool            // enabled by the compiler driver, but not by syntax-only parser clients
 	// local_binding_* track the variable/parameter names currently in scope, so an inlined
 	// template closure captures a bare callee only when it is an actual local binding (a
 	// function-valued parameter/local) rather than a module/top-level function. Scoped like
@@ -408,6 +411,8 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 		template_headers:               map[string]TemplateHeaderCacheEntry{}
 		template_identity_cache:        map[string]string{}
 		tmpl_import_cache:              map[string]string{}
+		typed_html_plans:               map[string][]TypedHtmlLinePlan{}
+		template_param_names_cache:     map[string][]string{}
 		reported_template_diagnostics:  map[string]bool{}
 		deferred_header_diagnostics:    map[string]TemplateDiagnostic{}
 		file_method_names:              map[string]bool{}

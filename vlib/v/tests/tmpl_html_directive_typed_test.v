@@ -57,3 +57,20 @@ fn test_html_template_import_is_independent_of_caller_imports() {
 	out := $html('tmpl_html/import_only_in_template.html').str()
 	assert out.trim_space() == '<p>5</p>'
 }
+
+fn test_html_builder_names_do_not_collide_with_params() {
+	out := $html('tmpl_html/hygiene_params.html', 'B', 'L', 'T').str()
+	assert out.trim_space() == '<p>B|L|T</p>'
+}
+
+fn test_html_header_imports_use_compiler_parser() {
+	out := $html('tmpl_html/header_import_compiler.html', -3).str()
+	assert out.trim_space() == '<p>3|xx</p>'
+}
+
+fn test_html_same_basename_templates_in_different_dirs_are_distinct() {
+	alpha := $html('tmpl_html/alpha/index.html', 'x').str()
+	beta := $html('tmpl_html/beta/index.html', 'y').str()
+	assert alpha.trim_space() == '<p>alpha:x</p>'
+	assert beta.trim_space() == '<p>beta:y</p>'
+}

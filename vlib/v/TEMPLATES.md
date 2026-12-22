@@ -184,6 +184,12 @@ For composition, use an `.html` template or inline a trusted `html.Html` value
 `$html` keeps HTML literal: veb's tag sugar (`.class {`, `#id {`, `span.class {`) is
 not active there; those lines render as text. Use real tags in `$html`.
 
+Inside the HTML raw-text elements `<script>`, `<style>` and `<textarea>`,
+template directives (`@if`, `@for`, `@include`, `@html`, `@import`, `@params`, ...) are
+literal text, not directives; `${...}` interpolation still works. Tags inside
+`${...}` interpolations, HTML comments and quoted tag attributes do not open or close
+raw-text elements.
+
 `$html` and `@html` name the template file exactly, extension included
 (`$html('page.html')`, `@html('card.html', item)`); nothing is appended, and a path
 without one is reported with the intended name as a hint. Both resolve the path

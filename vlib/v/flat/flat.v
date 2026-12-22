@@ -439,9 +439,13 @@ pub const node_flag_distinct = u8(4)
 // node_flag_skip_ownership_drops marks a block/if/for/fn node whose scope must
 // not consume ownership drops (see Node.skip_ownership_drops()).
 pub const node_flag_skip_ownership_drops = u8(1)
-// node_flag_internal_template_file marks a synthetic `.file` node owned by the internal
-// typed-template module. The bit is shared with the block-only flag above.
-pub const node_flag_internal_template_file = u8(1)
+// internal_template_file_type marks a synthetic `.file` node owned by the internal
+// typed-template module. A type marker is used instead of a node flag bit so file nodes
+// do not report unrelated flag accessors such as skip_ownership_drops().
+pub const internal_template_file_type = 'internal_template_file'
+// hidden_template_module_name is the compiler-internal module that owns typed `$html`
+// template functions.
+pub const hidden_template_module_name = '__v_html_templates'
 // node_flag_static_type_method marks a `fn Type.method()` declaration.
 pub const node_flag_static_type_method = u8(2)
 // node_flag_embed_payload marks the string literal holding the bytes that
@@ -713,13 +717,72 @@ pub fn typed_template_input_node(path string) Node {
 @[inline]
 pub fn (n &Node) is_veb_template_input() bool {
 	return n.kind == .veb_template
-		&& (n.typ_text() == veb_template_input_type || n.typ_text() == typed_template_input_type)
+		&& (n.typ_text() == veb_template_input_type || n.is_typed_template_input())
 }
 
 // is_typed_template_input reports whether this node records a typed `$html` template input.
 @[inline]
 pub fn (n &Node) is_typed_template_input() bool {
 	return n.kind == .veb_template && n.typ_text() == typed_template_input_type
+}
+
+pub const internal_template_file_marker = '.__v_template_'
+
+// is_internal_template_file reports whether `path` is the synthetic file marker
+// of a compiler-generated template function, not a real source file.
+pub fn is_internal_template_file(path string) bool {
+	mut base_start := 0
+	for i, ch in path.bytes() {
+		if ch == `/` || ch == `\\` {
+			base_start = i + 1
+		}
+	}
+	base := path[base_start..]
+	marker_pos := base.last_index(internal_template_file_marker) or { return false }
+	if marker_pos <= 0 {
+		return false
+	}
+	name := base[marker_pos + internal_template_file_marker.len..]
+	if !name.starts_with('__v_html_') {
+		return false
+	}
+	suffix := name['__v_html_'.len..]
+	if suffix.len != 32 {
+		return false
+	}
+	for ch in suffix {
+		if !ch.is_hex_digit() {
+			return false
+		}
+	}
+	return true
+}
+
+// internal_template_source_path returns the real template path encoded in a synthetic
+// internal template file name, or '' when `path` is not such a file.
+pub fn internal_template_source_path(path string) string {
+	if !is_internal_template_file(path) {
+		return ''
+	}
+	marker_pos := path.last_index(internal_template_file_marker) or { return '' }
+	if marker_pos <= 0 {
+		return ''
+	}
+	return path[..marker_pos]
+}
+
+// template_incremental_fn_key returns the incremental cache key for a typed template
+// function. `real_path` must already be the canonical source path. The path is absolute,
+// so relocating a checkout invalidates template cache entries (a safe cache miss).
+pub fn template_incremental_fn_key(real_path string) string {
+	mut h := u64(1469598103934665603)
+	for part in ['typed-template', real_path] {
+		for byte in part.bytes() {
+			h = (h ^ u64(byte)) * u64(1099511628211)
+		}
+		h = (h ^ u64(0xff)) * u64(1099511628211)
+	}
+	return h.hex()
 }
 
 // internal_template_file_node creates the marker/trailing `.file` node for a synthetic
@@ -729,7 +792,7 @@ pub fn internal_template_file_node(path string) Node {
 	return Node{
 		kind:  .file
 		value: path
-		flags: node_flag_internal_template_file
+		typ:   source_type_id(internal_template_file_type)
 	}
 }
 
@@ -737,7 +800,15 @@ pub fn internal_template_file_node(path string) Node {
 // typed-template module.
 @[inline]
 pub fn (n &Node) is_internal_template_file_node() bool {
-	return n.kind == .file && (n.flags & node_flag_internal_template_file) != 0
+	return n.kind == .file && n.typ != 0 && n.typ_text() == internal_template_file_type
+}
+
+// is_hidden_template_import reports whether this import declaration is compiler wiring
+// that imports the internal typed-template module, not user source.
+@[inline]
+pub fn (n &Node) is_hidden_template_import() bool {
+	return n.kind == .import_decl && n.value == hidden_template_module_name
+		&& !n.pos.is_valid()
 }
 
 // is_freed_assignment reports whether an assignment has the `@[freed]` attribute.

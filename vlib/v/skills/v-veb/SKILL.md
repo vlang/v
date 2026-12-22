@@ -183,7 +183,9 @@ template-local imports before the first content line (`@import math`,
 `@import views as v`, `@import web.models { Page }`); they resolve relative to the
 template file, not the caller. `@html('partial.html', args)` composes typed partials.
 `$html` rejects `@include`, `@js` and `@css`; veb tag sugar is rendered literally, so
-write real tags and use `@html` for composition.
+write real tags and use `@html` for composition. Inside `<script>`, `<style>` and
+`<textarea>`, template directives are literal text while `${...}` interpolation still
+works.
 
 ## Validation
 

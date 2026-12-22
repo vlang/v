@@ -11264,6 +11264,11 @@ An optional `?html.Html` is trusted when present and renders as an empty string 
 it is `none`, so `${layout.sidebar}` needs no `@if` guard. A `?string` is escaped, and
 a `none` of any type renders as an empty string.
 
+Inside `<script>`, `<style>` and `<textarea>`, template directives such as
+`@if`, `@for`, `@include`, `@html`, `@import` and `@params` are literal text, not
+directives; `${...}` interpolation still works. Tags inside `${...}`, HTML comments and
+quoted tag attributes do not open or close these raw-text elements.
+
 `${...}` inside `<script>` or `<style>` is HTML-escaped, not JS/CSS-string-escaped,
 so do not use it to build a JS/CSS string literal. Interpolate an already-safe literal
 with `${html.raw(js_literal)}` (the value is trusted and emitted verbatim), or build
