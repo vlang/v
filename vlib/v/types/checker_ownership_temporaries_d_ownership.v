@@ -1120,7 +1120,7 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 				part = tc.a.child(part_node, 0)
 			}
 			if typ := tc.ownership_param_projection_type(part, parameter, param_type) {
-				if typ is String { continue }
+				if typ is String || tc.ownership_param_str_method_borrows(typ, depth) { continue }
 			}
 			if !tc.ownership_param_does_not_escape(part, parameter, param_type, depth) {
 				return false
@@ -1288,6 +1288,24 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		}
 	}
 	return true
+}
+
+// ownership_param_str_method_borrows reports that interpolating a value of `typ` only
+// reads it: the interpolation formats it with its `str` method, which must neither keep
+// nor return its receiver.
+fn (tc &TypeChecker) ownership_param_str_method_borrows(typ Type, depth int) bool {
+	clean := unalias_type(typ)
+	if clean is String {
+		return true
+	}
+	for name in receiver_method_name_candidates(typ, 'str', '') {
+		params := tc.fn_param_types[name] or { continue }
+		if params.len == 0 {
+			continue
+		}
+		return tc.ownership_parameter_borrow(name, 0, params[0], flat.empty_node, depth + 1)
+	}
+	return false
 }
 
 // ownership_scalar_cannot_retain_storage excludes scalars that can encode an address.

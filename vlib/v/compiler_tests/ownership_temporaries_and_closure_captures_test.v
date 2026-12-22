@@ -143,6 +143,30 @@ fn marked(label string, n int) string {
 	return cols(n)
 }
 
+struct Name {
+	schema string
+	entity string
+}
+
+fn (n Name) str() string {
+	return '${n.schema}.${n.entity}'
+}
+
+fn describe(name Name) string {
+	return 'table ${name}'
+}
+
+fn interpolated_param(n int) {
+	eprintln('BEGIN interpolated_param')
+	value := describe(Name{
+		schema: 'x'.repeat(n)
+		entity: 'y'.repeat(n)
+	})
+	eprintln('END interpolated_param')
+	assert value == 'table x.y'
+	unsafe { value.free() }
+}
+
 fn ordered() {
 	eprintln('BEGIN ordered')
 	value := 'x ${marked('LEFT', 1)} ${marked('RIGHT', 2)} y'
@@ -164,6 +188,7 @@ fn main() {
 	assert text == 'cc'
 	nonallocating(3)
 	ordered()
+	interpolated_param(1)
 	unsafe { text.free() }
 }
 "
@@ -204,8 +229,9 @@ fn test_autofree_releases_owned_interpolation_parts_after_joining() {
 			'returned_param': 1
 			'returned_field': 1
 			'callback':       0
-			'nonallocating':  0
-			'ordered':        2
+			'nonallocating':      0
+			'ordered':            2
+			'interpolated_param': 3
 		} {
 			assert out.output.contains('BEGIN ${region}\n'), out.output
 			assert out.output.contains('END ${region}\n'), out.output
