@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 import time
 import v.cmdexec
@@ -1515,6 +1516,13 @@ fn test_driver_cli_cross_refusal_matrix() {
 	}
 }
 
+struct OptLevelProbe {
+	name     string
+	extra    []string
+	want     []string
+	unwanted []string
+}
+
 fn test_driver_cli_opt_level_flags() {
 	root := os.join_path(os.vtmp_dir(), 'v_driver_opt_level_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -1544,40 +1552,37 @@ fn test_driver_cli_opt_level_flags() {
 	if false_exe := os.find_abs_path_of_executable('false') {
 		// Exercise the final C compiler command without needing runtime objects
 		// to be built by the deliberately failing compiler first.
-		check_opt_level := fn (v_bin string, false_exe string, root string, source string, extra []string, want []string, unwanted []string) {
-			mut args := ['-showcc', '-cc', false_exe, '-o', os.join_path(root, 'opt_probe')]
-			args << extra
-			args << source
-			result := cmdexec.run(v_bin, args)
+		probes := [
+			// An explicit level travels verbatim and never enables LTO on its own.
+			OptLevelProbe{'speed', ['-O2'], ['-O2'], ['-O3', '-flto']},
+			OptLevelProbe{'size', ['-Os'], ['-Os'], ['-O3', '-flto']},
+			// Repeating the same level is accepted.
+			OptLevelProbe{'repeat', ['-O2', '-O2'], ['-O2'], ['-O3', '-flto']},
+			// An explicit level replaces the production default but keeps LTO.
+			OptLevelProbe{'prod', ['-prod', '-O1'], ['-O1', '-flto'], ['-O3', '-O2']},
+			// -no-prod-options drops automatic flags but keeps the explicit level.
+			OptLevelProbe{'explicit', ['-prod', '-no-prod-options', '-Oz'], ['-Oz'], ['-O3', '-flto']},
+		]
+		results := parallel.amap(probes, fn [v_bin, false_exe, root, source] (probe OptLevelProbe) os.Result {
+			target := os.join_path(root, 'opt_probe_' + probe.name)
+			return cmdexec.run(v_bin, ['-showcc', '-cc', false_exe, '-o', target, ...probe.extra,
+				source])
+		}, workers: 4)
+		for i, probe in probes {
+			result := results[i]
 			assert result.exit_code != 0
 			// The C command itself must be on display: bare flag substrings
 			// also match driver diagnostics, which prove nothing was compiled.
 			plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
 			feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
 			assert result.output.contains(plain_command) || result.output.contains(feature_command), result.output
-			for flag in want {
+			for flag in probe.want {
 				assert result.output.contains(flag), result.output
 			}
-			for flag in unwanted {
+			for flag in probe.unwanted {
 				assert !result.output.contains(flag), result.output
 			}
 		}
-		// An explicit level travels verbatim and never enables LTO on its own.
-		check_opt_level(v_bin, false_exe, root, source, ['-O2'], ['-O2'], ['-O3', '-flto'])
-		check_opt_level(v_bin, false_exe, root, source, ['-Os'], ['-Os'], ['-O3', '-flto'])
-		// Repeating the same level is accepted: only differing levels conflict.
-		check_opt_level(v_bin, false_exe, root, source, ['-O2', '-O2'], ['-O2'], [
-			'-O3',
-			'-flto',
-		])
-		// With -prod the explicit level replaces the default but keeps the rest.
-		check_opt_level(v_bin, false_exe, root, source, ['-prod', '-O1'], ['-O1', '-flto'], [
-			'-O3',
-			'-O2',
-		])
-		// -prod -no-prod-options drops the automatic flags but keeps the explicit level.
-		check_opt_level(v_bin, false_exe, root, source, ['-prod', '-no-prod-options', '-Oz'],
-			['-Oz'], ['-O3', '-flto'])
 		// The same level through -cflags agrees with the explicit one: a real
 		// build succeeds. (showcc with a deliberately failing -cc cannot be
 		// used here: runtime objects under novel user flags miss the object
