@@ -856,10 +856,24 @@ resolves by the value's declared type and is an abstract call. `v verify` reads 
 signatures of imported modules that are used only for their types. A method through a
 reference, `p.method()` with `p &T`, calls `T.method` and dereferences `p` for a value
 receiver. A fallible callee gives a fresh presence flag; its scalar, string or array payload
-is fresh, and other payloads are opaque. Multiple-result callees cannot be abstracted yet; a
-result of an unmodeled type is opaque. `v verify` reads builtin signatures from the
+is fresh, and other payloads are opaque. A callee with several results gives
+one unknown value for each, in `a, b := f()`, `a, b := f()!` and
+`a, b := f() or { return }`, whose handler must leave the block. A method called with explicit
+type arguments, as in `r.decode[T]()`, is an abstract call too. A result of an unmodeled type is
+opaque. `v verify` reads builtin signatures from the
 compiler's `vlib`; it type-checks unchanged `vlib` files in place and fails when one changes
 during verification.
+
+In `unsafe` code, `*p` and `p[i]` of an opaque pointer read any value of the type that it points
+to. The writes `*p = v` and `p[i] = v` run like an abstract call, since the memory can belong to
+any exposed local. V does not check such an index, so the proof does not claim that it is valid.
+A C string literal such as `c'text'`, C constants combined with `|`, `&` or `^`, and the address
+of a `__global` are opaque values, and comparing an opaque value with a number gives an unknown
+result.
+
+`lock x { ... }` and `rlock x { ... }` of an opaque shared object, such as a `shared` field, run
+their block after an abstract call: other threads can have changed the object before the lock
+was taken. Values read under one lock say nothing about the next one.
 
 One C function can be declared with different V types, for example in `$if` branches. The
 declarations are merged when they have the same number of parameters: a parameter is `mut`
@@ -1094,6 +1108,10 @@ they cover every build.
 Code under a flag can call functions of a file that this build leaves out, such as
 `impl_d_flag.v`. `v verify` reads only the signatures of these files. A call to such a
 function is an abstract call, and its body is not checked.
+
+`builtin` can be verified like other modules, with `v verify vlib/builtin/`. V accepts code there
+that a program may not contain. Rules about names, attributes and `unsafe` blocks are ignored; a
+function with any other type error is skipped with the error as the reason.
 
 The compiler accepts one declaration of a function per file of a family that differs only by
 a backend or architecture suffix, such as `bits.v`, `bits.c.v` and `bits.arm64.v` in the

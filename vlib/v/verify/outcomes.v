@@ -20,6 +20,25 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		g.check_return(node, Value{ typ: .void, present: 'true' }, state)!
 		return
 	}
+	if node.children_count > 1 && g.return_type == .opaque {
+		// `return a, b` of a `!(A, B)` function succeeds; callers know nothing
+		// about the values.
+		function := g.a.node(g.functions[g.function_name].node)
+		file, _ := g.node_source(function)
+		if g.inline_exit.active || g.mentions_range(g.modules[file], function.typ_text()) {
+			return g.failure(node, 'unsupported return of several values')
+		}
+		children := g.a.children_of(node)
+		active := children.any(g.can_change(it))
+		mut marks := [g.order_mark(active, state)]
+		for id in children {
+			g.forget_value(id, mut state)!
+			if active { marks << g.order_mark(true, state) }
+		}
+		if active { g.check_operand_order(children, marks, state)! }
+		g.check_return(node, Value{ typ: .opaque, present: 'true' }, state)!
+		return
+	}
 	if node.children_count != 1 { return g.failure(node, 'expected one option or result value') }
 	id := g.a.child(node, 0)
 	expr := g.a.node(id)
@@ -64,8 +83,8 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		return
 	}
 	if g.return_mode != '' && expr.kind == .call && expr.children_count > 0
-		&& int(g.a.child(expr, 0)) !in g.method_targets
-		&& int(g.a.child(expr, 0)) in g.abstract_methods && !g.in_contract
+		&& int(g.callee_id(expr)) !in g.method_targets
+		&& int(g.callee_id(expr)) in g.abstract_methods && !g.in_contract
 		&& g.constant_stack.len == 0 && !expr.is_mut {
 		// `return c.exec(q)` of a method that only the receiver's value
 		// resolves forwards a failure like a known fallible call.
@@ -139,7 +158,7 @@ fn (mut g Generator) payload_presence(value Value) string {
 // call_is_fallible reports whether `node` calls a `?` or `!` function.
 fn (g &Generator) call_is_fallible(node &flat.Node) bool {
 	if node.kind != .call || node.children_count < 1 { return false }
-	callee_id := g.a.child(node, 0)
+	callee_id := g.callee_id(node)
 	callee := g.a.node(callee_id)
 	target := g.method_targets[int(callee_id)] or {
 		if callee.kind != .ident || callee.children_count != 0 { return false }
@@ -294,7 +313,7 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 // `IError`, such as `error`, `error_with_code` or a helper building an error.
 fn (g &Generator) returns_error(node &flat.Node) bool {
 	if node.kind != .call || node.children_count < 1 { return false }
-	callee_id := g.a.child(node, 0)
+	callee_id := g.callee_id(node)
 	callee := g.a.node(callee_id)
 	target := g.method_targets[int(callee_id)] or {
 		if callee.kind != .ident || callee.children_count != 0 { return false }
@@ -302,6 +321,46 @@ fn (g &Generator) returns_error(node &flat.Node) bool {
 	}
 	signature := g.signatures[target] or { return false }
 	return !signature.ambiguous && signature.result == 'IError'
+}
+
+// destructure_outcome translates a call of a `!(A, B)` or `?(A, B)` function
+// whose failure is propagated or handled by a block that leaves. The outputs
+// are the results of a successful call.
+fn (mut g Generator) destructure_outcome(node &flat.Node, mut state State, mut outputs []Value) ! {
+	if node.children_count != 2 { return g.failure(node, 'unsupported failure handler') }
+	source := g.a.child_node(node, 0)
+	handler := g.a.child_node(node, 1)
+	if source.kind != .call { return g.failure(node, 'expected a call with several results') }
+	g.abstract_present = ''
+	g.call_with_results(source, mut state, true, false, mut outputs)!
+	present := g.abstract_present
+	g.abstract_present = ''
+	if present == '' { return g.failure(node, 'expected a fallible call with several results') }
+	mut failed := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(present)) }
+	state.path = g.path_and(state.path, present)
+	if node.value != '' {
+		if g.return_mode == '' || g.in_defer || handler.kind != .empty {
+			return g.failure(node, 'propagation requires an option or result function')
+		}
+		g.check_return(node, g.absent(g.return_type), failed)!
+		return
+	}
+	if handler.kind != .block || handler.children_count == 0 || !g.never_continues(handler, failed) {
+		return g.failure(handler, 'expected a handler that leaves the block')
+	}
+	g.err_scopes << ErrScope{
+		had:   'err' in failed.bindings
+		outer: failed.bindings['err'] or { Binding{} }
+		loops: g.loop_frames.len
+	}
+	defer { g.err_scopes.delete_last() }
+	failed.bindings['err'] = Binding{
+		value: error_value()
+	}
+	g.statement(g.a.child(node, 1), mut failed)!
+	if failed.path != 'false' {
+		return g.failure(handler, 'expected a handler that leaves the block')
+	}
 }
 
 // never_continues reports whether a handler block ends by leaving it.

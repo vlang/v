@@ -644,7 +644,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if g.constant_stack.len > 0 {
 		return g.failure(node, 'calls inside constant initializers are unsupported')
 	}
-	callee := g.a.child_node(node, 0)
+	callee_id := g.callee_id(node)
+	callee := g.a.node(callee_id)
+	instantiated := callee_id != g.a.child(node, 0)
 	mut argument_ids := []flat.NodeId{}
 	mut target := callee.value
 	mut concrete := Scalar.void
@@ -661,7 +663,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 				}
 			}
 		}
-		target = g.method_targets[int(g.a.child(node, 0))] or {
+		target = g.method_targets[int(callee_id)] or {
 			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1 {
 				value := g.expression(g.a.child(callee, 0), mut state)!
 				if value.typ == .array && value.fixed_length < 0 && !g.alias_defines_method('clone') {
@@ -672,7 +674,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 					return value
 				}
 			}
-			if method := g.abstract_methods[int(g.a.child(node, 0))] {
+			if method := g.abstract_methods[int(callee_id)] {
 				return g.abstract_method_call(node, callee, method, named || worker, mut state)
 			}
 			return g.failure(node, 'unresolved method')
@@ -691,6 +693,12 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	argument_ids << g.a.children_of(node)[1..]
 	argument_ids = argument_ids.map(g.unwrap_value(it))
 	for id in argument_ids { g.check_forwarded_arrays(id, state)! }
+	if instantiated {
+		if named || worker || !g.can_abstract(target) {
+			return g.failure(node, 'unsupported generic method call')
+		}
+		return g.abstract_call(node, target, argument_ids, mut state)
+	}
 	if callee.kind == .index && concrete == .void {
 		// An explicit instantiation other than a scalar one uses the generic
 		// signature only, whose type parameters are unmodeled.
@@ -707,7 +715,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		&& concrete == .void && g.can_abstract(target)
 		&& (g.has_element_address_argument(g.functions[target], argument_ids)
 			|| g.has_opaque_reference_argument(g.functions[target], argument_ids, state))
-		&& !g.has_checked_parameter(g.functions[target])) {
+		&& !g.has_checked_parameter(g.functions[target])) || (named && target in g.functions
+		&& g.functions[target].return_mode != '' && g.functions[target].return_bindings.len == 0
+		&& g.can_abstract(target) && !g.has_checked_parameter(g.functions[target])) {
 		// A skipped template is called through its generic signature, even
 		// with a scalar type argument.
 		if worker {
