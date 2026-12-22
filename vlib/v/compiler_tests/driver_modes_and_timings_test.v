@@ -47,18 +47,22 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	os.write_file(source, "import os\nfn main() {\n\tprintln('hello timings')\n\tif os.args.len > 1 {\n\t\tprintln(os.args[1..].join('|'))\n\t}\n}\n")!
 	output := os.join_path(root, 'hello')
 
-	plain := run_show_timings_compiler(['-nocache', '-o', output, source])
+	// Only the cold and warm builds share an output and rely on cache ordering.
+	plain_job := spawn run_show_timings_compiler(['-nocache', '-o', os.join_path(root, 'plain'),
+		source])
+	nocache_job := spawn run_show_timings_compiler(['-show-timings', '-nocache', '-o',
+		os.join_path(root, 'uncached'), source])
+	cold := run_show_timings_compiler(['-show-timings', '-o', output, source])
+	plain := plain_job.wait()
+	nocache := nocache_job.wait()
 	assert plain.exit_code == 0, plain.output
 	assert plain.output == '', plain.output
+	assert_binary_compiler_timings(nocache)
 
-	// Exercise both source parsing and cache reuse with the flag on its own.
-	cold := run_show_timings_compiler(['-show-timings', '-o', output, source])
 	assert_binary_compiler_timings(cold)
 	assert !cold.output.contains('hello timings'), cold.output
 	warm := run_show_timings_compiler(['-show-timings', '-o', output, source])
 	assert_binary_compiler_timings(warm)
-	nocache := run_show_timings_compiler(['-show-timings', '-nocache', '-o', output, source])
-	assert_binary_compiler_timings(nocache)
 
 	c_output := os.join_path(root, 'hello.c')
 	c_only := run_show_timings_compiler(['-show-timings', '-o', c_output, source])
@@ -76,18 +80,21 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 		assert silent.output == '', silent.output
 	}
 
-	stdout_c := run_show_timings_compiler(['-show-timings', '-o', '-', source])
+	stdout_c_job := spawn run_show_timings_compiler(['-show-timings', '-o', '-', source])
+	plain_stdout_c_job := spawn run_show_timings_compiler(['-o', '-', source])
+	checked_job := spawn run_show_timings_compiler(['-show-timings', '-check', source])
+	syntax := run_show_timings_compiler(['-show-timings', '-check-syntax', source])
+	stdout_c := stdout_c_job.wait()
+	plain_stdout_c := plain_stdout_c_job.wait()
+	checked := checked_job.wait()
 	assert stdout_c.exit_code == 0, stdout_c.output
 	assert stdout_c.output.contains(entry_point), stdout_c.output
 	assert !stdout_c.output.contains('=== V compiler benchmark ==='), stdout_c.output
 	assert !stdout_c.output.contains('[ttime]'), stdout_c.output
-	plain_stdout_c := run_show_timings_compiler(['-o', '-', source])
 	assert plain_stdout_c.exit_code == 0, plain_stdout_c.output
 	assert stdout_c.output == plain_stdout_c.output, 'timings changed generated C stdout'
 
-	checked := run_show_timings_compiler(['-show-timings', '-check', source])
 	assert_compiler_timings(checked, ['parse .v', 'check'])
-	syntax := run_show_timings_compiler(['-show-timings', '-check-syntax', source])
 	assert_compiler_timings(syntax, ['parse'])
 
 	run := run_show_timings_compiler(['-show-timings', 'run', source, '-show-timings'])
@@ -107,13 +114,18 @@ fn test_verbose_specialization_profiles_build_and_diagnostic_child() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'fn twice[T](x T) T { return x + x }\nfn main() { println(twice(21)) }\n')!
-	output := os.join_path(root, 'main.c')
 	mut env := os.environ()
 	env['VFLAGS'] = ''
-	for child_mode in ['', 'process'] {
-		env['V_CHECK_INSTANCES_IN_BUILD'] = child_mode
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-v', '-o', output, source], root,
-			env)
+	env['V_CHECK_INSTANCES_IN_BUILD'] = ''
+	default_job := spawn cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-v', '-o',
+		os.join_path(root, 'default.c'), source], root, env)
+	mut process_env := env.clone()
+	process_env['V_CHECK_INSTANCES_IN_BUILD'] = 'process'
+	process_job := spawn cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-v', '-o',
+		os.join_path(root, 'process.c'), source], root, process_env)
+	summary := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-show-timings', '-o',
+		os.join_path(root, 'summary.c'), source], root, process_env)
+	for result in [default_job.wait(), process_job.wait()] {
 		assert result.exit_code == 0, result.output
 		lines := result.output.split_into_lines()
 		for phase in ['build', 'diagnostic child'] {
@@ -129,9 +141,6 @@ fn test_verbose_specialization_profiles_build_and_diagnostic_child() {
 				&& !it.contains('calls=0 ')), result.output
 		}
 	}
-	summary := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-show-timings', '-o', output,
-		source],
-		root, env)
 	assert_compiler_timings(summary, ['monomorphize'])
 }
 
