@@ -34,6 +34,74 @@ fn main() {
 }
 "
 
+// The `or` block of the map read gives the parameter itself. The caller frees its new
+// argument, so the result, or the map that stores it, needs its own copy.
+const autofree_map_or_param_source = "module main
+
+struct Cache {
+mut:
+	vals map[string]string
+}
+
+fn (c &Cache) get_plain(key string) string {
+	return c.vals[key] or { key }
+}
+
+fn (c &Cache) get_cloned(key string) string {
+	return c.vals[key.clone()] or { key }
+}
+
+fn (mut c Cache) add_plain(key string) {
+	c.vals[key] = c.vals[key + 'x'] or { key }
+}
+
+fn (mut c Cache) add_cloned(key string) {
+	c.vals[key.clone()] = c.vals[key + 'x'] or { key }
+}
+
+// reuse takes the memory of strings that were just freed, and overwrites it.
+fn reuse(n int) {
+	mut kept := []string{}
+	for _ in 0 .. 8 {
+		kept << 'z'.repeat(n)
+	}
+	assert kept.len == 8
+}
+
+fn check_vals(vals map[string]string) {
+	assert vals.len == 3
+	for i in 0 .. 3 {
+		expected := 's'.repeat(i + 20)
+		assert vals[expected] == expected
+	}
+}
+
+fn main() {
+	c := Cache{}
+	for i in 0 .. 3 {
+		value := c.get_plain('s'.repeat(i + 20))
+		reuse(i + 20)
+		assert value == 's'.repeat(i + 20)
+	}
+	for i in 0 .. 3 {
+		value := c.get_cloned('s'.repeat(i + 20))
+		reuse(i + 20)
+		assert value == 's'.repeat(i + 20)
+	}
+	mut plain := Cache{}
+	mut cloned := Cache{}
+	for i in 0 .. 3 {
+		plain.add_plain('s'.repeat(i + 20))
+		reuse(i + 20)
+		cloned.add_cloned('s'.repeat(i + 20))
+		reuse(i + 20)
+	}
+	check_vals(plain.vals)
+	check_vals(cloned.vals)
+	println('ok')
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -60,5 +128,20 @@ fn test_autofree_cloned_map_key_param() {
 			assert allocs > 0, out.output
 			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${out.output}'
 		}
+	}
+}
+
+fn test_autofree_map_or_block_yields_param() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_map_or_param_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_map_or_param_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', 'run', source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
 	}
 }
