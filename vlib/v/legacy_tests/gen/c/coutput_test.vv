@@ -900,8 +900,9 @@ fn test_array_sort_with_compare_uses_stable_sort_adapters() {
 		normalized = normalized.replace('  ', ' ')
 	}
 	if generated_c_uses_v_codegen(compilation.output) {
-		assert normalized.contains('while ((__sort_j_')
-		assert normalized.contains('by_x(&(*(Foo*)array_get(')
+		assert normalized.contains('for (; (__Si_')
+		assert normalized.contains('&& (__Sj_')
+		assert normalized.contains('by_x(&(*((main__Foo*)((__Ss_')
 		assert normalized.contains('.x <')
 		assert !normalized.contains('_qsort_adapter')
 		return
