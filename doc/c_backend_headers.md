@@ -95,7 +95,7 @@ Core file mappings retain standalone declarations on verified 64-bit targets, in
 mapping flags and the synchronization function signature. Other targets and programs using
 explicit C headers or custom libc headers keep platform-header ownership.
 
-Regular generated C declares interned strings with `_SL(_str_N, "...", byte_length)`.
+Regular generated C declares interned strings with `_SL(_sN, "...", byte_length)`.
 The macro expands to a `static const string` with a plain brace initializer. V supplies the byte
 length, including embedded NUL bytes, so the C compiler needs no compound literal or `sizeof`.
 Literal IDs remain ordinary identifiers so they do not expand C struct member names. This form also
@@ -129,11 +129,23 @@ On Linux, these system headers supply the `syscall` declaration for the thread I
 Headerless output retains its own declaration, so object builds avoid redeclaring it with
 different linkage attributes.
 
+Portable C program output (`-cross` or `-os cross`) omits Boehm GC by default.
+To keep it, specify `-gc boehm` and supply the headers and library on the target.
+An explicit Boehm mode also applies to C source output for a specific foreign target.
+
+When portable C output includes a `#flag` whose `$first_existing` paths are all missing
+on the host, V keeps the first path as a link input for the target. With
+`$when_first_existing`, V still drops the flag if none of the paths exist locally.
+
 Portable compiler snapshots generated with `-cross cmd/v` or `-os cross cmd/v` supply
-most of their runtime declarations and helper definitions from V, but still include a few
-helper headers from the generating checkout, such as `vlib/os/fd_poll.h` and
-`vlib/v/driver/native_object_cache.h`. Windows compiler snapshots use the Windows SDK and
-embed the native stream, clock, thread, tool-cache, and atomic helpers, so they can be linked
+most of their runtime declarations and helper definitions from V. With 8-byte pointers, the
+snapshot defaults to its own libc declarations (`__V_HEADERLESS_LIBC=1`). With 4-byte pointers,
+it uses system headers and reads additional checkout headers such as `vlib/os/fd_poll.h` and
+`vlib/v/driver/native_object_cache.h`. Platform-specific includes have separate guards. On
+64-bit Linux, the snapshot compiles without a V checkout.
+
+Windows compiler snapshots use the Windows SDK
+and embed the native stream, clock, thread, tool-cache, and atomic helpers, so they can be linked
 without native objects from the generating checkout; they still include headers such as
 `vlib/builtin/core_windows.h`, and for TinyCC and MSVC `thirdparty/stdatomic/win/atomic.h`,
 from it. `cmd/tools/gen_vc` rewrites these includes to paths

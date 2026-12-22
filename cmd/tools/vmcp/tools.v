@@ -37,6 +37,12 @@ pub fn (spec ToolSpec) read_only() bool {
 // Read-only tools come first and the tools that change files come last, so the
 // listing an agent reads starts with the safe ones.
 pub fn tool_specs() []ToolSpec {
+	return tool_specs_for(find_vls_binary() != none)
+}
+
+// tool_specs_for returns the catalogue with or without the optional VLS tool,
+// so tests can measure both shapes whether or not `vls` is installed.
+pub fn tool_specs_for(with_vls bool) []ToolSpec {
 	mut specs := []ToolSpec{}
 	// Project shape.
 	specs << spec_project_info()
@@ -48,13 +54,25 @@ pub fn tool_specs() []ToolSpec {
 	specs << spec_symbol_at()
 	specs << spec_references()
 	specs << spec_stdlib_doc()
-	// Does it build.
+	specs << spec_doc()
+	// Does it build, and do its contracts hold.
 	specs << spec_check()
+	specs << spec_build()
+	specs << spec_fmt_check()
+	specs << spec_vet()
+	specs << spec_verify()
 	specs << spec_test_run()
+	specs << spec_affected()
+	// Repo orientation.
+	specs << spec_repo_brief()
 	// Environment and skills.
 	specs << spec_doctor()
 	specs << spec_veb_routes()
 	specs << spec_skills()
+	// VLS delegation, only when vls is installed.
+	if with_vls {
+		specs << spec_vls()
+	}
 	// Running code.
 	specs << spec_run()
 	specs << spec_eval()
@@ -68,7 +86,8 @@ pub fn tool_specs() []ToolSpec {
 // register_all registers every tool the workspace permits.
 pub fn register_all(mut server mcp.Server, ws &Workspace) ! {
 	mut registered := 0
-	for spec in tool_specs() {
+	specs := if ws.compact { [spec_check(), spec_stdlib_doc()] } else { tool_specs() }
+	for spec in specs {
 		if ws.read_only && !spec.read_only() {
 			continue
 		}

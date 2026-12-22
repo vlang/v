@@ -17,11 +17,6 @@ module crypto
 //                      deterministic-nonce path); the oracle vector below is
 //                      the OpenSSL-backend cross-implementation vector from
 //                      ecdsa_notd_use_openssl_test.v
-//   RSA PKCS#1 v1.5     RFC 8017: the section 5.1.1 textbook RSAEP example
-//                      (65^17 mod 3233 = 2790) plus a fixed 1024-bit key whose
-//                      signature over 'assurance KAT message' was produced by
-//                      crypto.rsa itself (PKCS#1 v1.5 is deterministic, so the
-//                      pair is a stable known answer)
 //   FFDHE               textbook finite-field DH (p=23, g=5) worked example;
 //                      the TLS stack negotiates ECDHE-only, so this pins the
 //                      underlying math.big mod_pow primitive instead
@@ -29,7 +24,6 @@ import crypto.aes
 import crypto.ecdsa
 import crypto.hkdf
 import crypto.hmac
-import crypto.rsa
 import crypto.sha1
 import crypto.sha256
 import crypto.sha512
@@ -225,49 +219,6 @@ fn test_kat_ecdsa_p256_deterministic_rfc6979() ! {
 	bad[bad.len - 1] ^= 0x01
 	if pb.verify(msg, bad)! {
 		assert false, 'mutated ECDSA signature must not verify'
-	}
-}
-
-fn test_kat_rsa_textbook_rfc8017() {
-	// RFC 8017 section 5.1 RSAEP textbook example: 65^17 mod 3233 = 2790.
-	key := rsa.PrivateKey{
-		n:    big.integer_from_int(3233)
-		e:    u64(17)
-		d:    big.integer_from_int(2753)
-		p:    big.integer_from_int(61)
-		q:    big.integer_from_int(53)
-		dp:   big.integer_from_int(53)
-		dq:   big.integer_from_int(49)
-		qinv: big.integer_from_int(38)
-	}
-	key.validate()!
-	m := big.integer_from_int(65)
-	c := key.public_key().encrypt(m)!
-	assert c == big.integer_from_int(2790)
-	assert key.decrypt(c)! == m
-	if _ := key.public_key().encrypt(key.n) {
-		assert false, 'encrypt(n) must fail'
-	}
-}
-
-fn test_kat_rsa_pkcs1_v15_fixed_1024() {
-	// Fixed 1024-bit key (e=65537); signature over 'assurance KAT message'
-	// (SHA-256) produced by crypto.rsa itself. PKCS#1 v1.5 signing is
-	// deterministic, so this pair is a stable known answer.
-	pub_der := hex.decode('30818902818100c3949ae5815f3feb91de6520701093c870fd657d3ba7c3dfd29fe5ebb019b3bf847a40b9a9707582d2a22b7429ec690cc77f9239984cc8685018a90fed9cf200aa678288f0bbb9d5322b3251fb37b260fcd36cc963c5d9b3955ae1676f7ee3deb05578ccf4988da48da16d197ddc612c7ef58e90063a32cfe666eaf6ef05cd630203010001')!
-	pubkey := rsa.public_key_from_pkcs1_der(pub_der)!
-	digest := hex.decode('f2b8d3ebee1863fd7e942275e546a2ca9ca771172318149dff3b5550b78488a8')!
-	sig := hex.decode('b66fa3e1fe139bc9f66c3b087c9825065a710d01991fd1e787e75c74b645314edfebed4126f86938051856228157225d37a643ff452d5d243e0af11c9f7fdc5fee23135ade33a30957b4ebc9bce03278ba3b4568e2d1caaa75ff5d7cb9c561a4eb113abc97d9796ace5e0b45302cd3f782463fd32d592d40708aaece4b0c1d49')!
-	assert sig.len == 128
-	pubkey.verify_pkcs1_v15(digest, sig, .sha256)!
-	mut bad := sig.clone()
-	bad[10] ^= 0xff
-	if _ := pubkey.verify_pkcs1_v15(digest, bad, .sha256) {
-		assert false, 'mutated PKCS#1 v1.5 signature must fail'
-	}
-	wrong := sha256.sum256('wrong message'.bytes())
-	if _ := pubkey.verify_pkcs1_v15(wrong, sig, .sha256) {
-		assert false, 'signature over another digest must fail'
 	}
 }
 

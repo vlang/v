@@ -102,7 +102,7 @@ fn (g &Parser) render_call_result_member_expression(tokens []FastcExpressionToke
 	mut members := [FastcExpressionToken{
 		tok:        .name
 		lit:        call.source
-		source:     fastc_token_source('(' + call.source + ')')
+		source:     unsafe { fastc_token_source('(' + call.source + ')') }
 		typ:        call.typ
 		is_storage: g.member_expression_refers_to_storage(base_tokens)
 	}]
@@ -512,6 +512,9 @@ fn (g &Parser) render_cast_expression(tokens []FastcExpressionToken) ?FastcRende
 		return FastcRenderedExpression{ source: g.value_address_expression(inner_type, inner, inner_tokens), typ: c_type }
 	}
 	if g.declared_kinds[g.semantic_type_key(c_type)] == .interface_ {
+		if c_type == fastc_type_ierror && inner_tokens.len == 1 && inner_tokens[0].tok == .key_none {
+			return g.render_none_error()
+		}
 		inner := g.render_call_argument_expression(inner_tokens, inner_type) or { return none }
 		return FastcRenderedExpression{
 			source: g.interface_value_expression(c_type, inner_type, inner)
@@ -764,7 +767,13 @@ fn (g &Parser) render_static_call_expression(tokens []FastcExpressionToken, rend
 		}
 		type_key := function_key.all_before_last('.')
 		owner := fastc_c_declared_type_name(type_key)
-		c_name := g.c_function_name_or(function_key, fastc_method_c_name_for_key(type_key, tokens[i].lit))
+		// A main-module type key has no module qualifier, so name the method by its
+		// declaring module rather than the `builtin` default for undotted receiver keys.
+		c_name := g.c_function_name_or(function_key, if function_key in g.functions {
+			fastc_method_c_name(signature.module_name, owner, tokens[i].lit)
+		} else {
+			fastc_method_c_name_for_key(type_key, tokens[i].lit)
+		})
 		call_start := if i >= 4 && tokens[i - 4].tok == .name && tokens[i - 3].tok == .dot {
 			i - 4
 		} else {
@@ -1032,6 +1041,9 @@ fn (g &Parser) render_interface_cast_expression(tokens []FastcExpressionToken, r
 		return none
 	}
 	inner_tokens := tokens[open_index + 1..close]
+	if interface_type == 'IError' && inner_tokens.len == 1 && inner_tokens[0].tok == .key_none {
+		return g.render_none_error()
+	}
 	// A composite operand (array / map literal) does not survive as raw streamed
 	// text (`[1,2,3]` is not valid C), so render it through the argument path.
 	// A struct literal likewise needs its designated-initializer lowering before boxing.
@@ -1098,6 +1110,15 @@ fn (g &Parser) render_interface_cast_expression(tokens []FastcExpressionToken, r
 	return FastcRenderedExpression{
 		source: g.interface_value_expression(flat.source_type_id(interface_type), box_type, inner_source)
 		typ:    flat.source_type_id(interface_type)
+	}
+}
+
+// IError(none) boxes the None__ implementation, just like an IError field default.
+fn (g &Parser) render_none_error() FastcRenderedExpression {
+	none_type := flat.source_type_id('None__')
+	return FastcRenderedExpression{
+		source: g.interface_value_expression(fastc_type_ierror, none_type, g.render_empty_struct_initializer(none_type))
+		typ:    fastc_type_ierror
 	}
 }
 

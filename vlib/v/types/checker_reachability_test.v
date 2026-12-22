@@ -24,7 +24,7 @@ fn selected_reachability_test_body(next string) string {
 }
 
 fn test_parallel_selected_function_closure_matches_serial() {
-	root := os.join_path(os.vtmp_dir(), 'v3_parallel_reachability_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_parallel_reachability_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	dep := os.join_path(root, 'dep.v')

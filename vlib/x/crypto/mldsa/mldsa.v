@@ -42,8 +42,9 @@ fn slice_to_64(s []u8) [64]u8 {
 }
 
 pub struct PrivateKey {
+	pk PublicKey
+mut:
 	seed [32]u8
-	pk   PublicKey
 	s1   []NttElement // len = l
 	s2   []NttElement // len = k
 	t0   []NttElement // len = k
@@ -116,6 +117,44 @@ pub fn (sk &PrivateKey) bytes() []u8 {
 	return sk_encode(sk.pk.raw[..32], sk.k, sk.pk.tr, sk.s1, sk.s2, sk.t0, sk.pk.p)
 }
 
+@[manualfree]
+fn zeroize_raw_bytes(ptr &u8, byte_len int) {
+	if byte_len <= 0 {
+		return
+	}
+	mut view := unsafe {
+		array{
+			data:         ptr
+			len:          byte_len
+			cap:          byte_len
+			element_size: 1
+		}
+	}
+	subtle.secure_zero(mut view)
+}
+
+// zeroize overwrites the private key's secret fields (`seed`, `k`, `s1`, `s2`, `t0`)
+// in place using `crypto.subtle.secure_zero`.
+// Because `PrivateKey` is a value struct, copies created before calling `zeroize`
+// retain their own copies of the fixed-size `seed` and `k` arrays (while sharing
+// the wiped `s1`, `s2`, and `t0` slice buffers). Callers must not use the key for
+// signing after calling `zeroize`.
+@[manualfree]
+pub fn (mut sk PrivateKey) zeroize() {
+	zeroize_raw_bytes(&u8(&sk.seed[0]), sk.seed.len)
+	zeroize_raw_bytes(&u8(&sk.k[0]), sk.k.len)
+	if sk.s1.len > 0 {
+		zeroize_raw_bytes(&u8(sk.s1.data), sk.s1.len * int(sizeof(NttElement)))
+	}
+	if sk.s2.len > 0 {
+		zeroize_raw_bytes(&u8(sk.s2.data), sk.s2.len * int(sizeof(NttElement)))
+	}
+	if sk.t0.len > 0 {
+		zeroize_raw_bytes(&u8(sk.t0.data), sk.t0.len * int(sizeof(NttElement)))
+	}
+	sk.zeroized = true
+}
+
 // seed-based constant-time comparison. not meaningful for from_bytes keys.
 pub fn (sk &PrivateKey) equal(other &PrivateKey) bool {
 	if sk.zeroized || other.zeroized {
@@ -136,38 +175,6 @@ pub fn (sk &PrivateKey) equal_bytes(other &PrivateKey) bool {
 		return false
 	}
 	return sk.pk.p == other.pk.p && subtle.constant_time_compare(sk.bytes(), other.bytes()) == 1
-}
-
-// zeroize wipes the private key's secret material in place and marks the handle
-// as zeroized so further signing operations fail.
-pub fn (mut sk PrivateKey) zeroize() {
-	if sk.zeroized {
-		return
-	}
-	zeroize_bytes(mut sk.pk.raw)
-	// pointer writes into the fixed arrays and polynomial slices are the only
-	// unsafe part of the wipe
-	unsafe {
-		wipe_bytes(&sk.seed[0], int(sizeof(sk.seed)))
-		wipe_bytes(&sk.k[0], int(sizeof(sk.k)))
-		wipe_bytes(&sk.pk.tr[0], int(sizeof(sk.pk.tr)))
-		for i in 0 .. sk.s1.len {
-			wipe_bytes(&sk.s1[i][0], int(sizeof(NttElement)))
-		}
-		for i in 0 .. sk.s2.len {
-			wipe_bytes(&sk.s2[i][0], int(sizeof(NttElement)))
-		}
-		for i in 0 .. sk.t0.len {
-			wipe_bytes(&sk.t0[i][0], int(sizeof(NttElement)))
-		}
-		for i in 0 .. sk.pk.a.len {
-			wipe_bytes(&sk.pk.a[i][0], int(sizeof(NttElement)))
-		}
-		for i in 0 .. sk.pk.t1.len {
-			wipe_bytes(&sk.pk.t1[i][0], int(sizeof(NttElement)))
-		}
-	}
-	sk.zeroized = true
 }
 
 // is_zeroized reports whether zeroize has been called on this key handle.

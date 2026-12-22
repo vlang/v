@@ -76,12 +76,12 @@ fn test_direct_stores_resolve_the_element_after_rhs_reallocation() {
 }
 
 @[direct_array_access]
-fn direct_store_with_source_names(mut a []int, _a0 int, _i0 int, _v0 int, __v3_internal_symbol_array_store_value_0 int) {
-	a[0] = _a0 + _i0 + _v0 + __v3_internal_symbol_array_store_value_0
+fn direct_store_with_source_names(mut a []int, _a0 int, _i0 int, _v0 int, __internal_symbol_ab_0 int, __internal_symbol_ai_0 int, __Dv_0 int, __internal_symbol_av_0 int) {
+	a[0] = _a0 + _i0 + _v0 + __internal_symbol_ab_0 + __internal_symbol_ai_0 + __Dv_0 + __internal_symbol_av_0
 }
 
 fn test_direct_store_temporaries_do_not_shadow_source_names() {
 	mut a := [1]
-	direct_store_with_source_names(mut a, 1, 2, 3, 36)
+	direct_store_with_source_names(mut a, 1, 2, 3, 4, 5, 6, 21)
 	assert a[0] == 42
 }

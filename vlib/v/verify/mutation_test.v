@@ -33,8 +33,6 @@ fn test_mutable_sequence_unsupported_forms_do_not_leak_proofs() ! {
 		'fn f() { mut a := [1]; mut b := [2]; b = a }',
 		'fn f() { mut a := [1]; b := (a); a[0] = 2; assert b[0] == 1 }',
 		'fn f() { mut a := [1]!; a << 2 }',
-		'fn f() { mut a := []int{len:65}; a[0] = 2 }',
-		'fn f() { mut a := []int{len:2, init:4}; a[0] = 2 }',
 		'fn f() { mut a := [1]; a[0] = false }',
 		'fn f() { mut a := [1]; a << [2] }',
 		'fn f() { mut s := "x"; s[0] = u8(65) }',
@@ -168,5 +166,43 @@ fn test_recursion_and_sequence_proofs_with_solver() ! {
 			}
 			assert failed, source
 		}
+	}
+}
+
+fn test_array_initializers_with_lengths_and_init_values() ! {
+	program := generate_partial('initializers.v', 'fn f(n int) {
+	if n < 0 || n > 1000 {
+		return
+	}
+	mut a := []int{len: 65}
+	a[0] = 2
+	assert a[64] == 0
+	b := []int{len: 2, init: 4}
+	assert b[1] == 4
+	c := []u8{len: n, cap: n + 1}
+	assert c.len == n
+	d := [3]i16{init: -1}
+	assert d[2] == -1
+}
+fn negative(n int) []int {
+	return []int{len: n}
+}
+', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.any(it.function_name == 'negative'
+		&& it.description.contains('not negative'))
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 5000
+	}
+	for goal in program.obligations {
+		expected := if goal.function_name == 'negative' { Status.disproved } else { Status.proved }
+		assert check(goal, config)!.status == expected, goal.description
 	}
 }

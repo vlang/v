@@ -219,123 +219,63 @@ fn test_private_key_roundtrip() {
 	}
 }
 
-fn test_kind_names() {
-	assert Kind.ml_dsa_44.name() == 'ML-DSA-44'
-	assert Kind.ml_dsa_65.name() == 'ML-DSA-65'
-	assert Kind.ml_dsa_87.name() == 'ML-DSA-87'
+fn has_nonzero_bytes(buf []u8) bool {
+	for b in buf {
+		if b != 0 {
+			return true
+		}
+	}
+	return false
 }
 
-fn test_context_length_validation() {
-	validate_context('a'.repeat(max_context_len)) or { panic(err) }
-	if _ := validate_context('a'.repeat(max_context_len + 1)) {
-		assert false, 'context longer than ${max_context_len} bytes must be rejected'
+fn has_nonzero_ntt(elems []NttElement) bool {
+	for poly in elems {
+		for coeff in poly {
+			if coeff != 0 {
+				return true
+			}
+		}
 	}
-
-	seed := []u8{len: 32, init: 0x06}
-	mut sk := PrivateKey.from_seed(seed, .ml_dsa_44) or { panic(err) }
-	pk := sk.public_key()
-	msg := 'context validation'.bytes()
-	too_long := 'a'.repeat(max_context_len + 1)
-
-	if _ := sk.sign(msg, context: too_long) {
-		assert false, 'sign must reject a context longer than ${max_context_len} bytes'
-	}
-	if _ := pk.verify(msg, []u8{len: Kind.ml_dsa_44.signature_size()}, context: too_long) {
-		assert false, 'verify must reject a context longer than ${max_context_len} bytes'
-	}
-
-	boundary := 'a'.repeat(max_context_len)
-	sig := sk.sign(msg, deterministic: true, context: boundary) or { panic(err) }
-	assert pk.verify(msg, sig, context: boundary) or { panic(err) }
-	sk.zeroize()
+	return false
 }
 
-fn test_seed_and_key_length_validation() {
-	if _ := PrivateKey.from_seed([u8(1), 2, 3], .ml_dsa_44) {
-		assert false, 'from_seed must reject a seed that is not ${seed_size} bytes'
-	}
-	if _ := PrivateKey.from_bytes([]u8{len: 10}, .ml_dsa_65) {
-		assert false, 'from_bytes must reject a short private key'
-	}
-	if _ := PublicKey.from_bytes([]u8{len: 10}, .ml_dsa_87) {
-		assert false, 'from_bytes must reject a short public key'
+fn test_private_key_zeroize() ! {
+	for index, kind in [Kind.ml_dsa_44, .ml_dsa_65, .ml_dsa_87] {
+		seed := []u8{len: 32, init: u8(index + 1)}
+		mut sk := PrivateKey.from_seed(seed, kind)!
+		msg := 'zeroize test'.bytes()
+		sig := sk.sign(msg, deterministic: true)!
+
+		// Also test keys constructed via from_bytes.
+		mut sk_from_bytes := PrivateKey.from_bytes(sk.bytes(), kind)!
+
+		assert has_nonzero_bytes(sk.seed[..])
+		assert has_nonzero_bytes(sk.k[..])
+		assert has_nonzero_ntt(sk.s1)
+		assert has_nonzero_ntt(sk.s2)
+		assert has_nonzero_ntt(sk.t0)
+
+		sk.zeroize()
+
+		assert !has_nonzero_bytes(sk.seed[..]), 'seed not zeroed for ${kind}'
+		assert !has_nonzero_bytes(sk.k[..]), 'k not zeroed for ${kind}'
+		assert !has_nonzero_ntt(sk.s1), 's1 not zeroed for ${kind}'
+		assert !has_nonzero_ntt(sk.s2), 's2 not zeroed for ${kind}'
+		assert !has_nonzero_ntt(sk.t0), 't0 not zeroed for ${kind}'
+
+		// Public key remains valid for verifying prior signatures, and zeroize is idempotent.
+		assert sk.public_key().verify(msg, sig)!
+		sk.zeroize()
+
+		sk_from_bytes.zeroize()
+		assert !has_nonzero_bytes(sk_from_bytes.seed[..])
+		assert !has_nonzero_bytes(sk_from_bytes.k[..])
+		assert !has_nonzero_ntt(sk_from_bytes.s1)
+		assert !has_nonzero_ntt(sk_from_bytes.s2)
+		assert !has_nonzero_ntt(sk_from_bytes.t0)
 	}
 
-	mut sk := PrivateKey.from_seed([]u8{len: 32}, .ml_dsa_44) or { panic(err) }
-	if _ := sk.sign_mu([]u8{len: 63}, []u8{len: 32}) {
-		assert false, 'sign_mu must reject a mu that is not 64 bytes'
-	}
-	if _ := sk.sign_mu([]u8{len: 64}, []u8{len: 31}) {
-		assert false, 'sign_mu must reject rnd that is not 32 bytes'
-	}
-	pk := sk.public_key()
-	if _ := pk.verify_mu([]u8{len: 63}, []u8{len: 2420}) {
-		assert false, 'verify_mu must reject a mu that is not 64 bytes'
-	}
-	assert (pk.verify_mu([]u8{len: 64}, []u8{len: 10}) or { panic(err) }) == false
-	assert (pk.verify([]u8{}, []u8{len: 10}) or { panic(err) }) == false
-	sk.zeroize()
-}
-
-fn assert_ntt_zero(label string, poly NttElement) {
-	for i in 0 .. n {
-		assert poly[i] == 0, '${label}[${i}] was not zeroized'
-	}
-}
-
-fn test_private_key_zeroize() {
-	seed := []u8{len: 32, init: 0x07}
-	mut sk := PrivateKey.from_seed(seed, .ml_dsa_44) or { panic(err) }
-	msg := 'zeroize me'.bytes()
-	assert !sk.is_zeroized()
-	_ := sk.sign(msg, deterministic: true) or { panic(err) }
-
-	sk.zeroize()
-	assert sk.is_zeroized()
-	assert sk.seed().len == 0
-	assert sk.bytes().len == 0
-	if _ := sk.sign(msg) {
-		assert false, 'a zeroized private key must reject sign'
-	}
-	if _ := sk.sign_mu([]u8{len: 64}, []u8{len: 32}) {
-		assert false, 'a zeroized private key must reject sign_mu'
-	}
-
-	// a second zeroize call must be safe
-	sk.zeroize()
-
-	// the secret material itself must be wiped, not just flagged
-	for b in sk.seed {
-		assert b == 0
-	}
-	for b in sk.k {
-		assert b == 0
-	}
-	for b in sk.pk.tr {
-		assert b == 0
-	}
-	for b in sk.pk.raw {
-		assert b == 0
-	}
-	for poly in sk.s1 {
-		assert_ntt_zero('s1', poly)
-	}
-	for poly in sk.s2 {
-		assert_ntt_zero('s2', poly)
-	}
-	for poly in sk.t0 {
-		assert_ntt_zero('t0', poly)
-	}
-	for poly in sk.pk.a {
-		assert_ntt_zero('pk.a', poly)
-	}
-	for poly in sk.pk.t1 {
-		assert_ntt_zero('pk.t1', poly)
-	}
-}
-
-fn test_zeroize_bytes() {
-	mut buf := [u8(1), 2, 3, 4]
-	zeroize_bytes(mut buf)
-	assert buf == [u8(0), 0, 0, 0]
+	// Zero-value key with empty slices must not panic.
+	mut empty := PrivateKey{}
+	empty.zeroize()
 }

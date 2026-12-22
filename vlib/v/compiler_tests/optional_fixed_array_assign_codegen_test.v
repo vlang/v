@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_optional_array_and_map_codegen() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_optional_array_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_optional_array_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	bin := os.join_path(dir, 'v3_optional_array_and_map_input')
+	bin := os.join_path(dir, 'v_optional_array_and_map_input')
 	src := bin + '.v'
 	os.write_file(src, 'struct ArrayHolder {
 mut:
@@ -120,13 +120,13 @@ fn main() {
 	field_signature := 'void assign_array_field(void) {'
 	assert c_code.contains(field_signature), c_code
 	field_body := c_code.all_after(field_signature).all_before('\n}')
-	assert field_body.contains('foo.data = ({ __v_option_'), field_body
+	assert field_body.contains('foo.data = ({ __Vo_'), field_body
 	assert field_body.contains('memcpy(') && field_body.contains('.value, (make_array()).ret_arr'), field_body
 	map_signature := 'void compare_map_index(void) {'
 	assert c_code.contains(map_signature), c_code
 	map_body := c_code.all_after(map_signature).all_before('\n}')
-	map_pos := map_body.index('map __in_lhs_') or { panic('missing map temporary') }
-	key_pos := map_body.index('string __map_key_') or { panic('missing map key temporary') }
+	map_pos := map_body.index('map __Il_') or { panic('missing map temporary') }
+	key_pos := map_body.index('string __Mk_') or { panic('missing map key temporary') }
 	assert map_pos < key_pos, map_body
 
 	run := os.exec([bin])

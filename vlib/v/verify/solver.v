@@ -250,7 +250,9 @@ fn parse_unknown_reason(output SolverOutput) !string {
 }
 
 fn run_solver(executable string, query string, config SolverConfig) !SolverOutput {
-	directory := os.join_path(os.temp_dir(), 'v_verify_${rand.uuid_v4()}')
+	// Processes started together can draw the same random name; the process id
+	// keeps parallel runs apart.
+	directory := os.join_path(os.temp_dir(), 'v_verify_${os.getpid()}_${rand.uuid_v4()}')
 	os.mkdir(directory, mode: 0o700)!
 	defer {
 		os.rmdir_all(directory) or {}
@@ -375,9 +377,10 @@ fn (mut reader ModelReader) expect(expected string) ! {
 
 fn parse_counterexample(output SolverOutput, inputs []Input) !string {
 	validate_solver_exit(output)!
-	// Solvers on Windows end their lines with CRLF, and the token reader treats
-	// only whitespace as a separator, so `sat\r` never matches `sat`.
-	stdout := output.stdout.replace('\r\n', '\n').replace('\r', '')
+	// Solvers on Windows end their lines with CRLF, and `fields` splits only on
+	// space, tab and `\n`, so `sat\r` never matches `sat`. Every CR becomes a
+	// space: deleting a lone CR would join `#x0000\r0000` into one valid value.
+	stdout := output.stdout.replace('\r', ' ')
 	// Generated parameter symbols and scalar model values contain no quoted atoms.
 	mut reader := ModelReader{
 		tokens: stdout.replace('(', ' ( ').replace(')', ' ) ').fields()

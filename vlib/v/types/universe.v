@@ -151,6 +151,7 @@ const builtin_byteptr_type = Type(byteptr_)
 
 // is_builtin_type_name reports whether name is one of V's builtin type names.
 pub fn is_builtin_type_name(name string) bool {
+	if flat.is_custom_integer_name(name) { return true }
 	return match name.len {
 		2 { name in ['i8', 'u8'] }
 		3 { name in ['int', 'i16', 'i32', 'i64', 'u16', 'u32', 'u64', 'f32', 'f64', 'map', 'nil'] }
@@ -165,99 +166,47 @@ pub fn is_builtin_type_name(name string) bool {
 // is_builtin_type_name_id reports whether an interned source spelling names a builtin type.
 // Source spelling IDs are distinct from checker-local semantic TypeId values.
 pub fn is_builtin_type_name_id(name_id u32) bool {
-	if flat.source_type_shape(name_id).has(.builtin_alias) {
-		return true
-	}
-	return name_id in [qualify_source_type_map, flat.source_type_nil, flat.source_type_char,
-		qualify_source_type_i128, qualify_source_type_u128, flat.source_type_none,
-		qualify_source_type_array]
+	return flat.source_type_shape(name_id).has(.builtin_alias)
+		|| name_id in [qualify_source_type_map, flat.source_type_nil, flat.source_type_char,
+			qualify_source_type_i128, qualify_source_type_u128, flat.source_type_none,
+			qualify_source_type_array]
 }
 
 // builtin_type_value returns the Type for a known builtin type name.
 pub fn builtin_type_value(name string) Type {
-	if name == 'bool' {
-		return builtin_bool_type
+	return match name {
+		'bool' { builtin_bool_type }
+		'int' { builtin_int_type }
+		'i8' { builtin_i8_type }
+		'i16' { builtin_i16_type }
+		'i32' { builtin_i32_type }
+		'i64' { builtin_i64_type }
+		'u8' { builtin_u8_type }
+		'u16' { builtin_u16_type }
+		'u32' { builtin_u32_type }
+		'u64' { builtin_u64_type }
+		'i128' { builtin_i128_type }
+		'u128' { builtin_u128_type }
+		'f32' { builtin_f32_type }
+		'f64' { builtin_f64_type }
+		'string' { builtin_string_type }
+		'char' { builtin_char_type }
+		'rune' { builtin_rune_type }
+		'isize' { builtin_isize_type }
+		'uint', 'usize' { builtin_usize_type }
+		'void' { builtin_void_type }
+		'voidptr' { builtin_voidptr_type }
+		'array' {
+			Type(Array{
+				elem_type: new_type_reference(Type(Void{}))
+			})
+		}
+		'charptr' { builtin_charptr_type }
+		'byteptr' { builtin_byteptr_type }
+		'nil' { builtin_nil_type }
+		'none' { builtin_none_type }
+		else { integer_type_or_unknown(name) }
 	}
-	if name == 'int' {
-		return builtin_int_type
-	}
-	if name == 'i8' {
-		return builtin_i8_type
-	}
-	if name == 'i16' {
-		return builtin_i16_type
-	}
-	if name == 'i32' {
-		return builtin_i32_type
-	}
-	if name == 'i64' {
-		return builtin_i64_type
-	}
-	if name == 'u8' {
-		return builtin_u8_type
-	}
-	if name == 'u16' {
-		return builtin_u16_type
-	}
-	if name == 'u32' {
-		return builtin_u32_type
-	}
-	if name == 'u64' {
-		return builtin_u64_type
-	}
-	if name == 'i128' {
-		return builtin_i128_type
-	}
-	if name == 'u128' {
-		return builtin_u128_type
-	}
-	if name == 'f32' {
-		return builtin_f32_type
-	}
-	if name == 'f64' {
-		return builtin_f64_type
-	}
-	if name == 'string' {
-		return builtin_string_type
-	}
-	if name == 'char' {
-		return builtin_char_type
-	}
-	if name == 'rune' {
-		return builtin_rune_type
-	}
-	if name == 'isize' {
-		return builtin_isize_type
-	}
-	if name == 'uint' || name == 'usize' {
-		return builtin_usize_type
-	}
-	if name == 'void' {
-		return builtin_void_type
-	}
-	if name == 'voidptr' {
-		return builtin_voidptr_type
-	}
-	if name == 'array' {
-		return Type(Array{
-			elem_type: new_type_reference(Type(Void{}))
-		})
-	}
-	if name == 'charptr' {
-		return builtin_charptr_type
-	}
-	if name == 'byteptr' {
-		return builtin_byteptr_type
-	}
-	if name == 'nil' {
-		return builtin_nil_type
-	}
-	if name == 'none' {
-		return builtin_none_type
-	}
-	return Type(Unknown{
-		reason: 'unknown builtin type'
-	})
 }
 
 // builtin_type_value_id returns the Type for an exact interned builtin source spelling.
@@ -294,11 +243,7 @@ pub fn builtin_type_value_id(name_id u32) Type {
 		flat.source_type_byteptr { builtin_byteptr_type }
 		flat.source_type_nil { builtin_nil_type }
 		flat.source_type_none { builtin_none_type }
-		else {
-			Type(Unknown{
-				reason: 'unknown builtin type'
-			})
-		}
+		else { integer_type_or_unknown(flat.source_type_name(name_id)) }
 	}
 }
 
@@ -308,4 +253,18 @@ pub fn builtin_type(name string) ?Type {
 		return builtin_type_value(name)
 	}
 	return none
+}
+
+fn integer_type_or_unknown(name string) Type {
+	bits := flat.integer_width(name)
+	if bits > 0 && name[0] == `[` {
+		base := flat.packed_element(name)
+		n := name[1..].all_before(']').int()
+		return Type(ArrayFixed{ len: n, elem_type: new_type_reference(builtin_type_value(base)), is_packed: true })
+	}
+	if bits == 0 { return Type(Unknown{ reason: 'unknown builtin type' }) }
+	return Type(Primitive{
+		props: if name[0] == `u` { Properties.integer | .unsigned } else { Properties.integer }
+		size:  bits
+	})
 }

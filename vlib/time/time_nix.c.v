@@ -73,7 +73,7 @@ pub fn (t Time) local() Time {
 	if t.is_local {
 		return t
 	}
-	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+	$if freestanding && (linux || (macos && amd64)) && !native {
 		return bare_local_from_unix(t.unix(), t.nanosecond)
 	} $else {
 		loc_tm := C.tm{}
@@ -83,11 +83,12 @@ pub fn (t Time) local() Time {
 	}
 }
 
-// in most systems, these are __quad_t, which is an i64
+// time_t and long are pointer-sized on the Unix targets: 64-bit on amd64, but
+// 32-bit on i386, where glibc's timespec is 8 bytes.
 pub struct C.timespec {
 pub mut:
-	tv_sec  i64
-	tv_nsec i64
+	tv_sec  int
+	tv_nsec int
 }
 
 // the first arg is defined in include/bits/types.h as `__S32_TYPE`, which is `int`
@@ -121,7 +122,7 @@ fn vpc_now() u64 {
 // this should be implemented properly with support for leap seconds.
 // It uses the realtime clock to get and converts it to local time
 fn linux_now() Time {
-	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+	$if freestanding && (linux || (macos && amd64)) && !native {
 		sec, nanos := bare_realtime_parts()
 		return bare_local_from_unix(sec, nanos)
 	} $else {
@@ -160,10 +161,10 @@ pub fn (d Duration) timespec() C.timespec {
 	C.clock_gettime(C.CLOCK_REALTIME, &ts)
 	d_sec := d / second
 	d_nsec := d % second
-	ts.tv_sec += d_sec
-	ts.tv_nsec += d_nsec
-	if ts.tv_nsec > i64(second) {
-		ts.tv_nsec -= i64(second)
+	ts.tv_sec += int(d_sec)
+	ts.tv_nsec += int(d_nsec)
+	if ts.tv_nsec > int(second) {
+		ts.tv_nsec -= int(second)
 		ts.tv_sec++
 	}
 	return ts
@@ -171,10 +172,20 @@ pub fn (d Duration) timespec() C.timespec {
 
 // sleep suspends the execution of the calling thread for a given duration (in nanoseconds).
 pub fn sleep(duration Duration) {
+	// Only Linux reports and retries the unslept interval through vlibc here.
+	$if vlibc ?&& linux && !i386 {
+		// Duration is signed; converting a negative value to u64 would turn a
+		// prompt EINVAL into a huge positive sleep. Keep the old early return.
+		if duration <= 0 {
+			return
+		}
+		vlibc_sleep_ns(u64(duration))
+		return
+	}
 	$if freestanding && macos && amd64 {
 		if duration > 0 { bf_sleep_ns(i64(duration)) }
 	} $else {
-		mut req := C.timespec{duration / second, duration % second}
+		mut req := C.timespec{int(duration / second), int(duration % second)}
 		rem := C.timespec{}
 		for C.nanosleep(&req, &rem) < 0 {
 			if C.errno == C.EINTR {

@@ -9,8 +9,8 @@ import os
 import v.cmdexec
 import v.tempname
 
-fn test_v3_compiles_root_submodule_with_enum() {
-	root := os.join_path(os.vtmp_dir(), 'v3_issue_28074_${tempname.unique_token()}')
+fn test_v_compiles_root_submodule_with_enum() {
+	root := os.join_path(os.vtmp_dir(), 'v_issue_28074_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}

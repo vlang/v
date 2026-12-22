@@ -25,7 +25,7 @@ fn c_compact(s string) string {
 }
 
 fn test_local_pointer_ierror_payload_is_heap_copied() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_local_pointer_payload_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_local_pointer_payload_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
@@ -391,7 +391,7 @@ fn main() {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'v3_ierror_local_pointer_payload_out')
+	bin := os.join_path(root, 'v_ierror_local_pointer_payload_out')
 	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
@@ -401,14 +401,14 @@ fn main() {
 	assert run.output.trim_space() == 'ok'
 
 	c_code := os.read_file(bin + '.c') or { panic(err) }
-	// `!int` returns a `__v_result_i64`: results are typed by payload, and V `int`
+	// `!int` returns a `__Vr_i64`: results are typed by payload, and V `int`
 	// is `i64` on 64-bit targets.
-	local_body := ierror_pointer_c_body(c_code, '__v_result_i64 local_ptr(void) {')
+	local_body := ierror_pointer_c_body(c_code, '__Vr_i64 local_ptr(void) {')
 	assert local_body.contains('._object = memdup('), local_body
 	assert local_body.contains('sizeof(main__PtrErr)'), local_body
 	assert !local_body.contains('._object = &err'), local_body
 
-	alias_local_body := ierror_pointer_c_body(c_code, '__v_result_i64 alias_local_ptr(void) {')
+	alias_local_body := ierror_pointer_c_body(c_code, '__Vr_i64 alias_local_ptr(void) {')
 	assert alias_local_body.contains('main__PtrErr* err = (main__PtrErr*)memdup('), alias_local_body
 	assert alias_local_body.contains('main__PtrErr* p = err;'), alias_local_body
 	assert alias_local_body.contains('sizeof(main__PtrErr)'), alias_local_body
@@ -419,37 +419,37 @@ fn main() {
 	assert direct_body.contains('sizeof(main__PtrErr)'), direct_body
 	assert !direct_body.contains('._object = &err'), direct_body
 
-	param_body := ierror_pointer_c_body(c_code, '__v_result_i64 from_param(main__PtrErr err) {')
+	param_body := ierror_pointer_c_body(c_code, '__Vr_i64 from_param(main__PtrErr err) {')
 	assert param_body.contains('._object = memdup('), param_body
 	assert param_body.contains('sizeof(main__PtrErr)'), param_body
 	assert !param_body.contains('._object = &err'), param_body
 
-	local_field_body := ierror_pointer_c_body(c_code, '__v_result_i64 local_field(void) {')
+	local_field_body := ierror_pointer_c_body(c_code, '__Vr_i64 local_field(void) {')
 	assert local_field_body.contains('._object = memdup('), local_field_body
 	assert local_field_body.contains('sizeof(main__PtrErr)'), local_field_body
 	assert !local_field_body.contains('._object = &holder.err'), local_field_body
 
-	param_field_body := ierror_pointer_c_body(c_code, '__v_result_i64 from_param_field(main__Holder holder) {')
+	param_field_body := ierror_pointer_c_body(c_code, '__Vr_i64 from_param_field(main__Holder holder) {')
 	assert param_field_body.contains('._object = memdup('), param_field_body
 	assert param_field_body.contains('sizeof(main__PtrErr)'), param_field_body
 	assert !param_field_body.contains('._object = &holder.err'), param_field_body
 
-	alias_field_body := ierror_pointer_c_body(c_code, '__v_result_i64 alias_local_field(void) {')
+	alias_field_body := ierror_pointer_c_body(c_code, '__Vr_i64 alias_local_field(void) {')
 	assert alias_field_body.contains('._object = memdup('), alias_field_body
 	assert alias_field_body.contains('sizeof(main__PtrErr)'), alias_field_body
 	assert !alias_field_body.contains('._object = p'), alias_field_body
 
-	alias_chain_body := ierror_pointer_c_body(c_code, '__v_result_i64 alias_chain_local_field(void) {')
+	alias_chain_body := ierror_pointer_c_body(c_code, '__Vr_i64 alias_chain_local_field(void) {')
 	assert alias_chain_body.contains('._object = memdup('), alias_chain_body
 	assert alias_chain_body.contains('sizeof(main__PtrErr)'), alias_chain_body
 	assert !alias_chain_body.contains('._object = q'), alias_chain_body
 
-	paren_alias_body := ierror_pointer_c_body(c_code, '__v_result_i64 paren_alias_local_field(void) {')
+	paren_alias_body := ierror_pointer_c_body(c_code, '__Vr_i64 paren_alias_local_field(void) {')
 	assert paren_alias_body.contains('._object = memdup('), paren_alias_body
 	assert paren_alias_body.contains('sizeof(main__PtrErr)'), paren_alias_body
 	assert !paren_alias_body.contains('._object = p'), paren_alias_body
 
-	cast_alias_body := ierror_pointer_c_body(c_code, '__v_result_i64 cast_alias_local_field(void) {')
+	cast_alias_body := ierror_pointer_c_body(c_code, '__Vr_i64 cast_alias_local_field(void) {')
 	assert cast_alias_body.contains('._object = memdup('), cast_alias_body
 	assert cast_alias_body.contains('sizeof(main__PtrErr)'), cast_alias_body
 	assert !cast_alias_body.contains('._object = p'), cast_alias_body
@@ -460,58 +460,58 @@ fn main() {
 	assert !direct_alias_field_body.contains('._object = p'), direct_alias_field_body
 
 	pointer_param_field_body := ierror_pointer_c_body(c_code,
-		'__v_result_i64 from_pointer_param_field(main__Holder* holder) {')
+		'__Vr_i64 from_pointer_param_field(main__Holder* holder) {')
 	assert !pointer_param_field_body.contains('._object = memdup('), pointer_param_field_body
 
 	alias_pointer_param_field_body := ierror_pointer_c_body(c_code,
-		'__v_result_i64 alias_pointer_param_field(main__Holder* holder) {')
+		'__Vr_i64 alias_pointer_param_field(main__Holder* holder) {')
 	assert !alias_pointer_param_field_body.contains('._object = memdup('), alias_pointer_param_field_body
 
-	alias_after_range_body := ierror_pointer_c_body(c_code, '__v_result_i64 alias_after_range_for_in(i64 limit) {')
+	alias_after_range_body := ierror_pointer_c_body(c_code, '__Vr_i64 alias_after_range_for_in(i64 limit) {')
 	alias_after_range_body_compact := c_compact(alias_after_range_body)
 	assert alias_after_range_body.contains('._object = memdup('), alias_after_range_body
 	assert alias_after_range_body.contains('sizeof(main__PtrErr)'), alias_after_range_body
 	assert !alias_after_range_body_compact.contains('._object=p'), alias_after_range_body
 
 	reassign_stable_to_stack_body := ierror_pointer_c_body(c_code,
-		'__v_result_i64 reassign_stable_to_stack(main__Holder* stable) {')
+		'__Vr_i64 reassign_stable_to_stack(main__Holder* stable) {')
 	assert reassign_stable_to_stack_body.contains('._object = memdup('), reassign_stable_to_stack_body
 	assert reassign_stable_to_stack_body.contains('sizeof(main__PtrErr)'), reassign_stable_to_stack_body
 	assert !reassign_stable_to_stack_body.contains('._object = p'), reassign_stable_to_stack_body
 
 	reassign_stack_to_stable_body := ierror_pointer_c_body(c_code,
-		'__v_result_i64 reassign_stack_to_stable(main__Holder* stable) {')
+		'__Vr_i64 reassign_stack_to_stable(main__Holder* stable) {')
 	assert !reassign_stack_to_stable_body.contains('._object = memdup('), reassign_stack_to_stable_body
 
 	conditional_stack_to_stable_body := ierror_pointer_c_body(c_code,
-		'__v_result_i64 conditional_stack_to_stable(bool cond, main__Holder* stable) {')
+		'__Vr_i64 conditional_stack_to_stable(bool cond, main__Holder* stable) {')
 	assert conditional_stack_to_stable_body.contains('._object = memdup('), conditional_stack_to_stable_body
 	assert conditional_stack_to_stable_body.contains('sizeof(main__PtrErr)'), conditional_stack_to_stable_body
 	assert !conditional_stack_to_stable_body.contains('._object = p'), conditional_stack_to_stable_body
 
 	conditional_stable_to_stack_body := ierror_pointer_c_body(c_code,
-		'__v_result_i64 conditional_stable_to_stack(bool cond, main__Holder* stable) {')
+		'__Vr_i64 conditional_stable_to_stack(bool cond, main__Holder* stable) {')
 	assert conditional_stable_to_stack_body.contains('._object = memdup('), conditional_stable_to_stack_body
 	assert conditional_stable_to_stack_body.contains('sizeof(main__PtrErr)'), conditional_stable_to_stack_body
 	assert !conditional_stable_to_stack_body.contains('._object = p'), conditional_stable_to_stack_body
 
 	guard_shadow_stable_body := ierror_pointer_c_body(c_code,
-		'__v_result_i64 guard_shadow_stable(main__Holder* stable) {')
+		'__Vr_i64 guard_shadow_stable(main__Holder* stable) {')
 	assert !guard_shadow_stable_body.contains('._object = memdup('), guard_shadow_stable_body
 
 	for_in_shadow_stable_body := ierror_pointer_c_body(c_code,
-		'__v_result_i64 for_in_shadow_stable(main__Holder* stable) {')
+		'__Vr_i64 for_in_shadow_stable(main__Holder* stable) {')
 	for_in_shadow_stable_loop_return := c_first_loop_return(for_in_shadow_stable_body)
 	assert !for_in_shadow_stable_loop_return.contains('._object = memdup('), for_in_shadow_stable_loop_return
 
-	for_in_stack_direct_body := ierror_pointer_c_body(c_code, '__v_result_i64 for_in_stack_direct(void) {')
+	for_in_stack_direct_body := ierror_pointer_c_body(c_code, '__Vr_i64 for_in_stack_direct(void) {')
 	for_in_stack_direct_loop_return := c_first_loop_return(for_in_stack_direct_body)
 	for_in_stack_direct_loop_return_compact := c_compact(for_in_stack_direct_loop_return)
 	assert for_in_stack_direct_loop_return.contains('._object = memdup('), for_in_stack_direct_loop_return
 	assert for_in_stack_direct_loop_return.contains('sizeof(main__PtrErr)'), for_in_stack_direct_loop_return
 	assert !for_in_stack_direct_loop_return_compact.contains('._object=p'), for_in_stack_direct_loop_return
 
-	for_in_stack_field_body := ierror_pointer_c_body(c_code, '__v_result_i64 for_in_stack_field(void) {')
+	for_in_stack_field_body := ierror_pointer_c_body(c_code, '__Vr_i64 for_in_stack_field(void) {')
 	for_in_stack_field_loop_return := c_first_loop_return(for_in_stack_field_body)
 	for_in_stack_field_loop_return_compact := c_compact(for_in_stack_field_loop_return)
 	assert for_in_stack_field_loop_return.contains('._object = memdup('), for_in_stack_field_loop_return
@@ -519,6 +519,6 @@ fn main() {
 	assert !for_in_stack_field_loop_return_compact.contains('._object=p'), for_in_stack_field_loop_return
 
 	shadow_stable_outer_body := ierror_pointer_c_body(c_code,
-		'__v_result_i64 shadow_stable_outer(main__Holder* stable) {')
+		'__Vr_i64 shadow_stable_outer(main__Holder* stable) {')
 	assert !shadow_stable_outer_body.contains('._object = memdup('), shadow_stable_outer_body
 }

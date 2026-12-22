@@ -36,10 +36,11 @@ fn (mut w SliceWriter) write(buf []u8) !int {
 }
 
 fn test_one_byte_reader() {
-	mut r := one_byte_reader(SliceReader{ data: 'hello'.bytes() })
-	mut out := []u8{}
+	input := 'hello'.bytes()
+	mut r := one_byte_reader(SliceReader{ data: input })
+	mut out := []u8{cap: input.len}
+	mut buf := []u8{len: 4}
 	for {
-		mut buf := []u8{len: 4}
 		n := r.read(mut buf) or { break }
 		if n == 0 {
 			break
@@ -51,10 +52,11 @@ fn test_one_byte_reader() {
 }
 
 fn test_half_reader() {
-	mut r := half_reader(SliceReader{ data: 'hello!'.bytes() })
-	mut out := []u8{}
+	input := 'hello!'.bytes()
+	mut r := half_reader(SliceReader{ data: input })
+	mut out := []u8{cap: input.len}
+	mut buf := []u8{len: 6}
 	for {
-		mut buf := []u8{len: 6}
 		n := r.read(mut buf) or { break }
 		if n == 0 {
 			break
@@ -66,7 +68,8 @@ fn test_half_reader() {
 }
 
 fn test_data_err_reader() {
-	mut r := data_err_reader(SliceReader{ data: []u8{} }, 'xy'.bytes(), error('boom'))
+	data := [u8(`x`), `y`]!
+	mut r := data_err_reader(SliceReader{ data: []u8{} }, data[..], error('boom'))
 	mut buf := []u8{len: 8}
 	n := r.read(mut buf)!
 	assert n == 2
@@ -88,22 +91,29 @@ fn test_err_reader() {
 	}
 }
 
+fn literal_bytes(text string) []u8 {
+	// These string literals outlive the read-only views used by the tests.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_one_byte_writer() {
 	shared := &SharedBuf{}
 	mut w := one_byte_writer(SliceWriter{ shared: shared })
 	mut writer := io.Writer(w)
-	n := writer.write('hey'.bytes())!
+	input := literal_bytes('hey')
+	n := writer.write(input)!
 	assert n == 1
-	assert shared.data.bytestr() == 'h'
+	assert shared.data == input[..1]
 }
 
 fn test_half_writer() {
 	shared := &SharedBuf{}
 	mut w := half_writer(SliceWriter{ shared: shared })
 	mut writer := io.Writer(w)
-	n := writer.write('hey!'.bytes())!
+	input := literal_bytes('hey!')
+	n := writer.write(input)!
 	assert n == 2
-	assert shared.data.bytestr() == 'he'
+	assert shared.data == input[..2]
 }
 
 fn test_err_writer() {
@@ -120,9 +130,10 @@ fn test_truncate_writer() {
 	shared := &SharedBuf{}
 	mut w := truncate_writer(SliceWriter{ shared: shared }, 2)
 	mut writer := io.Writer(w)
-	n := writer.write('hey!'.bytes())!
+	input := literal_bytes('hey!')
+	n := writer.write(input)!
 	assert n == 2
-	assert shared.data.bytestr() == 'he'
+	assert shared.data == input[..2]
 }
 
 fn test_truncate_writer_returns_inner_count() {
@@ -130,10 +141,11 @@ fn test_truncate_writer_returns_inner_count() {
 	mut one := one_byte_writer(SliceWriter{ shared: shared })
 	mut w := truncate_writer(one, 3)
 	mut writer := io.Writer(w)
+	input := literal_bytes('hey!')
 	// Inner only accepts 1 byte, so the wrapper must report 1, not 3.
-	n := writer.write('hey!'.bytes())!
+	n := writer.write(input)!
 	assert n == 1
-	assert shared.data.bytestr() == 'h'
+	assert shared.data == input[..1]
 }
 
 fn test_truncate_one_byte_copy_composition() {
@@ -141,9 +153,10 @@ fn test_truncate_one_byte_copy_composition() {
 	mut one := one_byte_writer(SliceWriter{ shared: shared })
 	mut tw := truncate_writer(one, 3)
 	mut dst := io.Writer(tw)
-	mut src := SliceReader{ data: 'abcdef'.bytes() }
+	input := literal_bytes('abcdef')
+	mut src := SliceReader{ data: input }
 	mut reader := io.Reader(src)
 	total := io.copy(mut dst, mut reader)!
 	assert total == 6
-	assert shared.data.bytestr() == 'abcdef'
+	assert shared.data == input
 }

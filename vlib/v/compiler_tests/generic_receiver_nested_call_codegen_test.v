@@ -108,7 +108,7 @@ fn main() {
 }
 
 fn test_generic_receiver_nested_calls_use_specialized_receiver_methods() {
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_receiver_nested_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_receiver_nested_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_path := generic_receiver_nested_write_project(root)
@@ -126,8 +126,8 @@ fn test_generic_receiver_nested_calls_use_specialized_receiver_methods() {
 	assert generated.contains('gr__Inner_Array_string__pop'), generated
 	assert generated.contains('gr__Runner_Animal__echo'), generated
 	assert generated.contains('gr__Runner_models__Animal__echo'), generated
-	assert generated.contains('__v_result_Array'), generated
+	assert generated.contains('__Vr_Array'), generated
 	assert !generated.contains('Inner_T__'), generated
 	assert !generated.contains('Outer_T__'), generated
-	assert !generated.contains('__v_result_i64 __return_opt'), generated
+	assert !generated.contains('__Vr_i64 __return_opt'), generated
 }

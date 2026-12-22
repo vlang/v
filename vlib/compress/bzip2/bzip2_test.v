@@ -4,6 +4,11 @@ import encoding.hex
 
 const four_byte_runs = []u8{len: 100_000, init: u8((index / 4) & 0xff)}
 
+fn literal_bytes(text string) []u8 {
+	// The codecs only read these static test literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn must_decode_hex(s string) []u8 {
 	return hex.decode(s) or { panic(err) }
 }
@@ -26,10 +31,8 @@ fn test_roundtrip_empty_input() {
 }
 
 fn test_roundtrip_small_text() {
-	src := 'hello world\n'.bytes()
+	src := literal_bytes('hello world\n')
 	check_bzip2_roundtrip(src)
-	// The round-trip helper borrows the input.
-	unsafe { src.free() }
 }
 
 fn test_roundtrip_binary_data() {
@@ -43,7 +46,7 @@ fn test_roundtrip_binary_data() {
 }
 
 fn test_roundtrip_long_runs() {
-	src := 'a'.repeat(2000).bytes()
+	src := []u8{len: 2000, init: `a`}
 	check_bzip2_roundtrip(src)
 	// The round-trip helper borrows the input.
 	unsafe { src.free() }
@@ -92,7 +95,7 @@ fn test_decompress_known_python_vector_repeated_a() {
 	bz2 :=
 		must_decode_hex('425a6839314159265359ca3d8dfb000000010420000400200021008283177245385090ca3d8dfb')
 	plain := decompress(bz2) or { panic(err) }
-	expected := 'a'.repeat(200).bytes()
+	expected := []u8{len: 200, init: `a`}
 	assert plain == expected
 	// The test owns the input, output, and expected bytes.
 	unsafe {
@@ -103,7 +106,7 @@ fn test_decompress_known_python_vector_repeated_a() {
 }
 
 fn test_decompress_rejects_invalid_header() {
-	_ := decompress('not-bzip2'.bytes()) or {
+	_ := decompress(literal_bytes('not-bzip2')) or {
 		assert err.msg().contains('invalid header')
 		return
 	}
@@ -116,6 +119,42 @@ fn test_decompress_rejects_crc_mismatch() {
 	// Corrupt the stored block CRC field (bytes 10..13 in a single-block stream).
 	bz2[10] ^= 0x01
 	_ := decompress(bz2) or {
+		assert err.msg().contains('crc mismatch')
+		return
+	}
+	assert false
+}
+
+fn test_decompress_concatenated_streams() {
+	mut joined := compress(literal_bytes('first '), block_size: 1)!
+	second := compress(literal_bytes('second'), block_size: 9)!
+	empty := compress([]u8{})!
+	joined << empty
+	joined << second
+	assert decompress(joined)!.bytestr() == 'first second'
+	// Zero bytes after the last stream are still accepted.
+	joined << [u8(0), 0]
+	assert decompress(joined)!.bytestr() == 'first second'
+}
+
+fn test_decompress_rejects_garbage_after_a_stream() {
+	mut data := compress(literal_bytes('hello'))!
+	data << 'BZ'.bytes()
+	_ := decompress(data) or {
+		assert err.msg().contains('trailing non-zero bits')
+		return
+	}
+	assert false
+}
+
+fn test_decompress_checks_the_crc_of_a_later_stream() {
+	mut data := compress(literal_bytes('first'))!
+	second := compress(literal_bytes('second'))!
+	start := data.len
+	data << second
+	// Corrupt the stored block CRC field of the second stream.
+	data[start + 10] ^= 0x01
+	_ := decompress(data) or {
 		assert err.msg().contains('crc mismatch')
 		return
 	}
@@ -149,13 +188,16 @@ fn test_block_output_limit_guard() {
 fn test_find_rle1_block_end_for_four_byte_runs() {
 	end := find_rle1_block_end(four_byte_runs, 0, 100000)
 	assert end == 80000
-	at_limit := rle1_encode(four_byte_runs[0..end])
+	over_limit_job := spawn rle1_encode(four_byte_runs[..end + 4])
+	at_limit := rle1_encode(four_byte_runs[..end])
+	over_limit := over_limit_job.wait()
 	assert at_limit.len == 100000
-	// The encoder returns a new buffer for each size check.
-	unsafe { at_limit.free() }
-	over_limit := rle1_encode(four_byte_runs[0..end + 4])
 	assert over_limit.len > 100000
-	unsafe { over_limit.free() }
+	// The encoder returns a new buffer for each size check.
+	unsafe {
+		at_limit.free()
+		over_limit.free()
+	}
 }
 
 fn test_roundtrip_block_size_1_four_byte_runs() {

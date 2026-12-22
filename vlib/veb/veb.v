@@ -36,7 +36,6 @@ struct Route {
 	host            string
 	parameter_names []string
 	parameter_kinds []ParamKind
-	attrs           []string
 	handler         RouteHandler = unsafe { nil }
 mut:
 	middlewares       []RouteMiddleware
@@ -73,7 +72,6 @@ fn insert_route_metadata(mut routes map[string]Route, name string, attrs []strin
 		host:            host
 		parameter_names: parameter_names
 		parameter_kinds: parameter_kinds
-		attrs:           attrs
 		handler:         handler
 	}
 }
@@ -129,10 +127,10 @@ fn generate_routes[A, X](app &A) !map[string]Route {
 					}
 				}
 			}
-			insert_route_metadata(mut routes, method.name, method.attrs, parameter_names, parameter_kinds, handler)!
+			insert_route_metadata(mut routes, method.name, route_attrs_strings(method.attributes), parameter_names, parameter_kinds, handler)!
 		} $else {
 			// If we have route attributes, but the wrong return type, return an error
-			if has_route_attributes(method.attrs) {
+			if has_route_attributes(route_attrs_strings(method.attributes)) {
 				return error('method `${method.name}` at `${method.location}` has route attributes but invalid return type. Handler methods must return `veb.Result` or `!veb.Result`')
 			}
 		}
@@ -170,15 +168,17 @@ struct SslRequestParams {
 // X must embed veb.Context. Context, route, and controller configuration errors
 // are returned to the caller.
 pub fn render_request[A, X](mut app A, req http.Request) !&Context {
-	$for field in X.fields {
-		$if field.name == 'Context' && field.is_embed {
-			routes := generate_routes[A, X](app)!
-			controllers_sorted := check_duplicate_routes_in_controllers[A](app, routes)!
-			params := RequestParams{
-				controllers_sorted: controllers_sorted
-				routes:             &routes
+	$if X !is veb.Context {
+		$for field in X.fields {
+			$if field.name == 'Context' && field.is_embed {
+				routes := generate_routes[A, X](app)!
+				controllers_sorted := check_duplicate_routes_in_controllers[A](app, routes)!
+				params := RequestParams{
+					controllers_sorted: controllers_sorted
+					routes:             &routes
+				}
+				return handle_request_and_route[A, X](mut app, req, -1, params)
 			}
-			return handle_request_and_route[A, X](mut app, req, -1, params)
 		}
 	}
 	return error('the application context type must embed veb.Context')
@@ -439,21 +439,17 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover
 	}
 	$if A is StaticApp {
 		ctx.custom_mime_types_ref = unsafe { &global_app.static_mime_types }
-		if serve_if_static[X](static_handler_config(global_app.static_files,
-			global_app.static_mime_types, global_app.static_hosts, global_app.static_prefixes,
-			global_app.enable_static_gzip, global_app.enable_static_zstd,
-			global_app.enable_static_compression, global_app.static_compression_max_size,
-			global_app.static_compression_mime_types, global_app.enable_markdown_negotiation), mut
-			user_context, url, host)
-		{
-			// Preserve the handled context on the heap before the stack-local user context goes away.
-			ctx.preserve_for_response_writer(mut user_context.Context)
-			return ctx
-		}
 	}
+	// Match controller paths first, unless the main app serves this path
+	// statically: app static files take precedence over controllers, and are
+	// served from dispatch_route below, after the global middleware runs.
 	$if A is ControllerInterface {
-		if completed_context := handle_controllers[X](params.controllers_sorted, ctx, mut url, host) {
-			return completed_context
+		if !app_serves_static_file(global_app, req.header.get(.accept) or { '' }, url.path,
+			host) {
+			if completed_context := handle_controllers[X](params.controllers_sorted, ctx, mut url,
+				host) {
+				return completed_context
+			}
 		}
 	}
 	handle_route[A, X](mut global_app, mut user_context, url, host, params.routes)
@@ -680,14 +676,14 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	}
 
 	// then execute global middleware functions
-	if dispatch.global_handlers != unsafe { nil } {
+	if dispatch.global_handlers != nil {
 		if validate_middleware[X](mut user_context, dispatch.global_handlers(dispatch.app)) == false {
 			middleware_has_sent_response = true
 			return
 		}
 	}
 
-	if dispatch.serve_static != unsafe { nil }
+	if dispatch.serve_static != nil
 		&& dispatch.serve_static(dispatch.app, voidptr(&user_context), url, host) {
 		return
 	}
@@ -700,7 +696,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 
 	if matched := select_route(routes, url.path, host, user_context.Context.req.method) {
 		route = matched.route
-		if dispatch.global_handlers != unsafe { nil } {
+		if dispatch.global_handlers != nil {
 			if !validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
 				user_context.Context.req.method)) {
 				middleware_has_sent_response = true
@@ -709,10 +705,13 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 		}
 		mut args := matched.params
 		if matched.from_data {
-			data := if user_context.Context.req.method == .get {
-				user_context.Context.query
-			} else {
+			// The query is parsed for every method, the body only for methods
+			// that can carry a form. Bind each method from what was parsed for
+			// it, so PUT/PATCH/DELETE handlers run like GET/POST ones.
+			data := if user_context.Context.req.method in methods_with_form {
 				user_context.Context.form
+			} else {
+				user_context.Context.query
 			}
 			for i, name in route.parameter_names {
 				value := data[name]
@@ -740,11 +739,8 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 			}
 		}
 		if route.parameter_names.len > 0 {
-			if matched.from_data && user_context.Context.req.method !in [.get, .post] {
-				return
-			}
 			if !matched.from_data && args.len != route.parameter_names.len {
-				eprintln('[veb] warning: uneven parameters count (${route.parameter_names.len + 1}) in `${matched.name}`, compared to the veb route `${route.attrs}` (${args.len})')
+				eprintln('[veb] warning: uneven parameters count (${route.parameter_names.len + 1}) in `${matched.name}`, compared to the veb route `${route.path}` (${args.len})')
 			}
 		}
 		$if trace_prealloc ? {
@@ -806,7 +802,7 @@ fn finish_route[X](dispatch RouteDispatch, mut user_context X, route Route, path
 	}
 	// execute middleware functions after veb is done and before the response is send
 	mut was_done := true
-	if dispatch.global_handlers_after != unsafe { nil } {
+	if dispatch.global_handlers_after != nil {
 		// A deferred (`after`) response does not exist yet: the timer
 		// thread writes it later, so framing middleware (compression,
 		// ...) must not touch this context now. Throttle leases in the
@@ -815,6 +811,10 @@ fn finish_route[X](dispatch RouteDispatch, mut user_context X, route Route, path
 			// if the middleware doesn't send an alternate response, but only changes the
 			// response object we only have to check if the `done` was previously set to true
 			was_done = user_context.Context.done
+			// Mark the handler's representation header values before middleware
+			// runs: they stay readable and editable, and a header the middleware
+			// writes afterwards is explicit even when it repeats the old value.
+			user_context.Context.mark_response_headers()
 			// reset `done` so the middleware functions can return a different response
 			// 1 time only, since the `done` guard is still present in
 			// `Context.send_response_to_client`
@@ -827,9 +827,10 @@ fn finish_route[X](dispatch RouteDispatch, mut user_context X, route Route, path
 			if !user_context.Context.done {
 				validate_middleware[X](mut user_context, get_handlers_for_method(route.after_middlewares,
 					user_context.Context.req.method))
-				// Preserve an after-middleware response, or restore the handler response state.
-				user_context.Context.done = user_context.Context.done || was_done
 			}
+			// Preserve an after-middleware response, or restore the handler response state.
+			user_context.Context.done = user_context.Context.done || was_done
+			user_context.Context.clear_response_header_marks()
 		}
 	}
 	// send only the headers, because if the response body is too big, TcpConn code will
@@ -1092,26 +1093,32 @@ fn route_matches(url_words []string, route_words []string) ?[]string {
 	return params
 }
 
-// check if request is for a static file and serves it
-// returns true if we served a static file, false otherwise
-fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, host string) bool {
+// StaticFileResolution is the static file and mime type a request path maps
+// to. resolve_static_file computes it without serving anything, so callers
+// can peek whether a request targets a static file.
+struct StaticFileResolution {
+	file_path string
+	mime_type string
+}
+
+// resolve_static_file maps a request path to the static file and mime type
+// configured for it, or none when no static file matches.
+fn resolve_static_file(static_handler StaticHandler, accept_header string, path string, host string) ?StaticFileResolution {
 	// TODO: handle url parameters properly - for now, ignore them
-	mut asked_path := url.path
-	static_handler := app
+	mut asked_path := path
 	if !static_handler.enable_markdown_negotiation && asked_path == '/'
 		&& static_handler.static_files['/'] == ''
 		&& static_handler.static_files['/index.html'] == ''
 		&& static_handler.static_files['/index.htm'] == '' {
-		return false
+		return none
 	}
 	if !static_handler.enable_markdown_negotiation
 		&& !static_handler.may_contain_static_path(asked_path) {
-		return false
+		return none
 	}
 
 	// Content negotiation for markdown files (if enabled)
 	if static_handler.enable_markdown_negotiation {
-		accept_header := user_context.req.header.get(.accept) or { '' }
 		if accept_header.contains('text/markdown') {
 			// Try markdown variants in order of priority
 			markdown_variants := [
@@ -1137,7 +1144,6 @@ fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, hos
 	if asked_path.ends_with('/') {
 		// Check for markdown index first if Accept header requests it and feature is enabled
 		if static_handler.enable_markdown_negotiation {
-			accept_header := user_context.req.header.get(.accept) or { '' }
 			if accept_header.contains('text/markdown')
 				&& static_handler.static_files[asked_path + 'index.html.md'] != '' {
 				asked_path += 'index.html.md'
@@ -1152,7 +1158,7 @@ fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, hos
 			asked_path += 'index.htm'
 		}
 	}
-	static_file := static_handler.static_files[asked_path] or { return false }
+	static_file := static_handler.static_files[asked_path] or { return none }
 
 	// StaticHandler ensures that the mime type exists on either the App or in veb
 	ext := os.file_ext(static_file).to_lower()
@@ -1160,11 +1166,40 @@ fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, hos
 
 	static_host := static_handler.static_hosts[asked_path] or { '' }
 	if static_file == '' || mime_type == '' {
-		return false
+		return none
 	}
 	if static_host != '' && static_host != host {
-		return false
+		return none
 	}
+	return StaticFileResolution{
+		file_path: static_file
+		mime_type: mime_type
+	}
+}
+
+// app_serves_static_file reports whether the main app maps a static file for
+// the request path. App static files take precedence over controllers, but
+// they are served from dispatch_route (see handle_route), after the global
+// middleware runs — a controller claims every path under its prefix, so
+// consulting it first would hide them.
+fn app_serves_static_file[A](app &A, accept_header string, path string, host string) bool {
+	$if A is StaticApp {
+		sh := static_handler_config(app.static_files, app.static_mime_types,
+			app.static_hosts, app.static_prefixes, app.enable_static_gzip, app.enable_static_zstd,
+			app.enable_static_compression, app.static_compression_max_size,
+			app.static_compression_mime_types, app.enable_markdown_negotiation)
+		if resolve_static_file(sh, accept_header, path, host) != none {
+			return true
+		}
+	}
+	return false
+}
+
+// check if request is for a static file and serves it
+// returns true if we served a static file, false otherwise
+fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, host string) bool {
+	resolved := resolve_static_file(app, user_context.req.header.get(.accept) or { '' },
+		url.path, host) or { return false }
 
 	// Static files are only served for retrieval methods. RFC 9110 section
 	// 13.2.1 gives the method check precedence over conditional evaluation,
@@ -1175,14 +1210,14 @@ fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, hos
 	}
 
 	// Configure static file compression settings
-	user_context.set_static_compression_config(static_handler.enable_static_gzip,
-		static_handler.enable_static_zstd, static_handler.enable_static_compression, if static_handler.static_compression_max_size >= 0 {
-			static_handler.static_compression_max_size
+	user_context.set_static_compression_config(app.enable_static_gzip,
+		app.enable_static_zstd, app.enable_static_compression, if app.static_compression_max_size >= 0 {
+			app.static_compression_max_size
 		} else {
 			1048576 // Default: 1MB
-		}, static_handler.static_compression_mime_types)
+		}, app.static_compression_mime_types)
 
-	user_context.send_file(mime_type, static_file)
+	user_context.send_file(resolved.mime_type, resolved.file_path)
 	return true
 }
 
@@ -1228,7 +1263,7 @@ fn send_string(mut conn net.TcpConn, s string) ! {
 	$if trace_response ? {
 		eprintln('> send_string:\n${s}\n')
 	}
-	if voidptr(conn) == unsafe { nil } {
+	if voidptr(conn) == nil {
 		return error('connection was closed before send_string')
 	}
 	conn.write_string(s)!

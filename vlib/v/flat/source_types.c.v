@@ -12,6 +12,7 @@ const source_type_chunk_count = 16384
 const source_type_read_cache_size = 4096
 
 // Builtin spellings are interned once; hot paths carry their numeric identities.
+pub const source_type_meta = source_type_id('type')
 pub const source_type_void = source_type_id('void')
 pub const source_type_unknown = source_type_id('unknown')
 pub const source_type_generic = source_type_id('generic')
@@ -104,7 +105,9 @@ fn source_type_spelling_shape(text string) SourceTypeShape {
 	if text.starts_with('...') { shape.set(.variadic) }
 	if text.starts_with('[]') { shape.set(.array_type) }
 	if text.starts_with('map[') { shape.set(.map_type) }
-	if text.starts_with('[') { shape.set(.leading_bracket) }
+	// A packed type carries its own layout. Ordinary [N]T decomposition
+	// would include the storage attribute in the element name.
+	if text.starts_with('[') && packed_element(text) == '' { shape.set(.leading_bracket) }
 	if text.starts_with('?') { shape.set(.option_type) }
 	if text.starts_with('!') { shape.set(.result_type) }
 	if text.starts_with('mut ') { shape.set(.mutable_type) }
@@ -126,7 +129,8 @@ fn source_type_spelling_shape(text string) SourceTypeShape {
 	if text.contains('typeof') { shape.set(.typeof_name) }
 	if text.len >= 8 && text.contains('typeof(') { shape.set(.typeof_expr) }
 	if text in ['bool', 'string', 'void', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32',
-		'u64', 'f32', 'f64', 'rune', 'uint', 'isize', 'usize', 'voidptr', 'byteptr', 'charptr'] {
+		'u64', 'f32', 'f64', 'rune', 'uint', 'isize', 'usize', 'voidptr', 'byteptr', 'charptr']
+		|| is_custom_integer_name(text) || packed_element(text) != '' {
 		shape.set(.builtin_alias)
 	}
 	if text == 'struct' || text.ends_with('.struct') { shape.set(.anonymous_struct) }
@@ -176,12 +180,12 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 		7 { text in ['voidptr', 'byteptr', 'charptr'] }
 		else { false }
 	}
-	if builtin {
+	if builtin || is_custom_integer_name(text) {
 		shape.set(.builtin_alias)
 	} else {
 		query.set(.struct_candidate)
 	}
-	if builtin || text in ['char', 'nil', 'none', 'i128', 'u128'] {
+	if shape.has(.builtin_alias) || text in ['char', 'nil', 'none', 'i128', 'u128'] {
 		shape.set(.context_independent)
 	}
 	if text.contains('typeof') { shape.set(.typeof_name) }
@@ -191,6 +195,7 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 	if unknown { query.set(.unknown_fragment) }
 	if unknown || text in ['array', 'map', 'struct', 'union']
 		|| (text.starts_with('Option') && (text.len == 'Option'.len || text['Option'.len] == `_`))
+		|| text.starts_with('__Vo_')
 		|| (text.starts_with('__v_option') && (text.len == '__v_option'.len
 			|| text['__v_option'.len] == `_`))
 		|| (text.starts_with('Result') && (text.len == 'Result'.len || text['Result'.len] == `_`)) {
@@ -259,12 +264,20 @@ fn source_type_spelling_unusable_decl(text string, shape SourceTypeShape) bool {
 	if pos == text.len {
 		return false
 	}
+	if text[pos] == `_` && source_type_matches_spaced_wrapper(text, pos, '__Vo', false) {
+		return true
+	}
 	token := match text[pos] {
 		`O` { 'Option' }
 		`_` { '__v_option' }
 		`R` { 'Result' }
 		else { return false }
 	}
+	return source_type_matches_spaced_wrapper(text, pos, token, true)
+}
+
+fn source_type_matches_spaced_wrapper(text string, start int, token string, allow_bare bool) bool {
+	mut pos := start
 	for c in token {
 		for pos < text.len && text[pos] == ` ` {
 			pos++
@@ -277,7 +290,7 @@ fn source_type_spelling_unusable_decl(text string, shape SourceTypeShape) bool {
 	for pos < text.len && text[pos] == ` ` {
 		pos++
 	}
-	return pos == text.len || text[pos] == `_`
+	return if pos == text.len { allow_bare } else { text[pos] == `_` }
 }
 
 fn source_type_space(c u8) bool {
@@ -336,6 +349,7 @@ fn source_type_spelling_context_independent(text string) bool {
 	leaf := unsafe { text.substr_unsafe(start, text.len) }
 	// Keep the builtin leaves accepted by types.is_builtin_type_name, excluding
 	// the open container names `map` and `array`, which still require resolution.
+	if is_custom_integer_name(leaf) { return true }
 	return match leaf.len {
 		2 { leaf in ['i8', 'u8'] }
 		3 { leaf in ['int', 'i16', 'i32', 'i64', 'u16', 'u32', 'u64', 'f32', 'f64', 'nil'] }

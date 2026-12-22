@@ -41,7 +41,9 @@ v-tools).
 | Mutate an argument | `fn f(mut x T)`, called as `f(mut x)` | `x = ...` on a plain one |
 | Mutate the receiver | `fn (mut t T)` | `fn (mut t &T)` (rejected) |
 | Select or repeat code at compile time | `$if`, `$for` | a runtime `if` |
-| Execute a V function at compile time | `$comptime(expression)` | an ordinary call |
+| Execute a V function at compile time | `$f(args)` or `$comptime(expression)` | an ordinary call |
+| State what a caller must supply | `requires` | a comment |
+| State what a function promises | `ensures` over `result` | a comment |
 
 ## `?T` is not `!T`
 
@@ -114,6 +116,11 @@ fn main() {
 
 Variants are shared: `type Job = Status | string` is a sum type, and a `match`
 over it must handle both sides. See `references/SUMTYPES.md`.
+
+A public enum or sum type marked `@[non_exhaustive]` opts into an open contract:
+code in other modules must add an `else` branch even when it lists every current
+variant, so the defining module can add one later without breaking them. Inside
+the defining module, matching stays exhaustive without a fallback.
 
 ## mut is not optional
 
@@ -256,6 +263,13 @@ hierarchy — the directory nesting supplies it.
 This is why a file named after a directory does not make a module: the
 directory does.
 
+## Generic pointer comparisons
+
+For a generic value parameter `value T`, substituting `T = &Struct` keeps the value
+comparison used by struct pointer locals. Two distinct pointers with equal struct
+contents compare equal. An explicit reference parameter `value &T` keeps its reference
+semantics. `generic_pointer_equality_test.v` checks both forms.
+
 ## Generic methods and pointer fields
 
 A generic method can share the name of a `voidptr` field on its receiver.
@@ -312,6 +326,33 @@ form's `$else` branch for behavior enabled by default. `custom_flag_diagnostic_t
 checks the diagnostic and both flag states.
 `$d('name', default)` is different: it reads the value of `-d name=value`.
 
+## Contracts are checked, and can be proved
+
+`requires` and `ensures` are clauses of a function signature, not statements in
+its body. They use ordinary V Boolean expressions, and `result` exists only in
+`ensures`:
+
+```v
+fn successor(x u32) u32
+	requires
+		x < 100
+	ensures
+		result == x + 1
+{
+	return x + 1
+}
+
+fn main() {
+	assert successor(41) == 42
+}
+```
+
+A normal build checks preconditions at entry and postconditions on return;
+`-prod` erases the checks after type checking. `v verify` proves them for every
+allowed input with an SMT solver. See [v-verify](../v-verify/SKILL.md) for the
+prover and its subset: a contract the checker accepts may still be outside what
+the verifier can prove.
+
 ## Numeric conversions
 
 An integer widens implicitly to a larger integer type, as in `i8 + i64`, and an
@@ -319,6 +360,38 @@ integer mixes with a float in arithmetic. A float is never assigned to an intege
 implicitly: `int(x)` says where the fraction is dropped. `int` follows the
 pointer width with the C backend, so 64 bits on a 64-bit target; use `i32` or
 `i64` when the width matters, as in a file format or a protocol.
+
+On C, AMD64 and ARM64, use a fixed-width integer such as `u24` or `u257` for arithmetic
+that wraps at that precision. Use `bitsof` for the declared width and `sizeof` for the
+number of bytes in storage. Use `packed: true` to store adjacent elements across byte
+boundaries. Both forms below create a fixed-size array of eight elements.
+
+```v
+fn main() {
+	assert bitsof(u24) == 24
+	assert sizeof(u24) == 3
+	assert sizeof(u257) == 33
+	assert (u257(1) << 256) * 2 == 0
+	mut samples := [8]u7{packed: true}
+	samples[0] = 127
+	samples[1] = 65
+	assert samples[0] == 127 && samples[1] == 65
+	other := []u7{len: 8, packed: true}
+	assert sizeof(samples) == 7
+	assert sizeof(other) == 7
+	assert u24(0xff_ffff) + 1 == 0
+	assert f64(i24(-123)) == -123.0
+}
+```
+
+Direct floating-point casts are unsupported for custom integers wider than 64 bits.
+
+```v failcompile
+fn main() {
+	x := i65(1)
+	println(f64(x))
+}
+```
 
 Be explicit at the boundary, and prefer `strconv` over hand-rolled parsing.
 

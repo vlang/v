@@ -1,4 +1,5 @@
 import os
+import v.util.winpath
 
 fn test_vc_compat_cache_bridge_preserves_the_first_publisher_when_links_are_denied() ! {
 	$if !linux {
@@ -73,6 +74,10 @@ fn test_vc_compat_cache_bridge_only_changes_the_old_publication_call() ! {
 		compiled := os.exec([cc, '-std=c99', '-Werror', ...flags, '-fsyntax-only', filtered_source])
 		assert compiled.exit_code == 0, compiled.output
 	}
+	os.write_file(source, text.replace('__v_result_bool', '__Vr_bool'))!
+	compact := os.exec(command)
+	assert compact.exit_code == 0, compact.output
+	assert compact.output == filtered.output.replace('__v_result_bool', '__Vr_bool')
 	for current in [
 		text.replace('__v_result result = os__link(temporary, destination);', '__v_result result = driver__link_native_c_object(temporary, destination);'),
 		text.replace('driver__publish_native_c_object(', 'other_publication('),
@@ -258,8 +263,8 @@ fn test_vc_compat_matches_the_native_memory_file_qualifier() ! {
 	script := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat.sh')
 	filter := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat.awk')
 	cc := os.getenv_opt('CC') or { 'cc' }
-	embedded := 'const char *embedded = "int v3_linux_memory_file(char* name);";\n'
-	main := 'int main(void) { return v3_linux_memory_file("vc") != 118 || embedded[0] != 105; }\n'
+	embedded := 'const char *embedded = "int v_linux_memory_file(char* name);";\n'
+	main := 'int main(void) { return v_linux_memory_file("vc") != 118 || embedded[0] != 105; }\n'
 	for definition_const in [false, true] {
 		for prototype_const in [false, true] {
 			// Only the historical const-definition/non-const-prototype pair is
@@ -269,7 +274,7 @@ fn test_vc_compat_matches_the_native_memory_file_qualifier() ! {
 			}
 			definition_type := if definition_const { 'const char*' } else { 'char*' }
 			prototype_type := if prototype_const { 'const char*' } else { 'char*' }
-			text := 'static int v3_linux_memory_file(${definition_type} name) { return name[0]; }\nint v3_linux_memory_file(${prototype_type} name);\n' +
+			text := 'static int v_linux_memory_file(${definition_type} name) { return name[0]; }\nint v_linux_memory_file(${prototype_type} name);\n' +
 				embedded + main
 			os.write_file(source, text)!
 			original := os.exec([cc, '-std=c99', '-fsyntax-only', source])
@@ -349,6 +354,47 @@ fn test_vc_compat_preserves_linux_prctl_and_skips_it_elsewhere() {
 	assert malformed.output.contains('Unterminated prctl block')
 }
 
+fn test_vc_compat_supplies_missing_darwin_path_max() ! {
+	$if windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'vc_compat_darwin_path_max_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'snapshot.c')
+	filter := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat.awk')
+	script := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat.sh')
+	cc := os.getenv_opt('CC') or { 'cc' }
+	fallback := '#if defined(__APPLE__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)\n' +
+		'#ifndef fsys_darwin_path_max\n#define fsys_darwin_path_max 1024\n#endif\n#endif\n'
+	body := '#if defined(__APPLE__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)\n' +
+		'int path_length(int length) { return length >= fsys_darwin_path_max; }\n#endif\n'
+	for definition in ['', '#define fsys_darwin_path_max 1024\n'] {
+		text := definition + body
+		os.write_file(source, text)!
+		filtered := os.exec(['awk', '-f', filter, source])
+		assert filtered.exit_code == 0, filtered.output
+		if definition == '' {
+			assert filtered.output == fallback + text, filtered.output
+		} else {
+			assert filtered.output == text, filtered.output
+		}
+		// Preprocess both sides of the Darwin guard without target libraries.
+		for apple in [false, true] {
+			flags := if apple {
+				'-D__APPLE__'
+			} else {
+				'-U__APPLE__ -U__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__'
+			}
+			checked := os.exec(['sh', script, source, cc, '-E', '-P',
+				...(os.split_args(flags) or { panic(err) })])
+			assert checked.exit_code == 0, checked.output
+			assert checked.output.contains('>= 1024') == apple, checked.output
+		}
+		assert os.read_file(source)! == text
+	}
+}
+
 fn test_vc_compat_make_uses_the_single_snapshot() {
 	$if windows {
 		return
@@ -383,7 +429,7 @@ fn test_vc_compat_peak_rss_matches_i64_on_linux_and_macos() ! {
 	cc := os.getenv_opt('CC') or { 'cc' }
 	for spelling in ['long', 'long long'] {
 		for scope in ['V_PEAK_RSS_SCOPE', 'static', 'static inline'] {
-			text := 'typedef ${spelling} i64;\n#define V_PEAK_RSS_SCOPE\n${scope} long long v3_bench_peak_rss_kb(void) { return 42; }\ni64 v3_bench_peak_rss_kb(void);\n'
+			text := 'typedef ${spelling} i64;\n#define V_PEAK_RSS_SCOPE\n${scope} long long v_bench_peak_rss_kb(void) { return 42; }\ni64 v_bench_peak_rss_kb(void);\n'
 			os.write_file(source, text)!
 			original := os.exec([cc, '-std=c99', '-fsyntax-only', source])
 			assert (original.exit_code == 0) == (spelling == 'long long'), original.output
@@ -393,7 +439,7 @@ fn test_vc_compat_peak_rss_matches_i64_on_linux_and_macos() ! {
 		}
 	}
 	// Current snapshots and embedded source strings must pass through unchanged.
-	current := 'typedef long i64;\n#define V_PEAK_RSS_INT i64\n#define V_PEAK_RSS_SCOPE\nV_PEAK_RSS_SCOPE V_PEAK_RSS_INT v3_bench_peak_rss_kb(void) { return 42; }\ni64 v3_bench_peak_rss_kb(void);\nconst char *embedded = "V_PEAK_RSS_SCOPE long long v3_bench_peak_rss_kb(void) {";\n'
+	current := 'typedef long i64;\n#define V_PEAK_RSS_INT i64\n#define V_PEAK_RSS_SCOPE\nV_PEAK_RSS_SCOPE V_PEAK_RSS_INT v_bench_peak_rss_kb(void) { return 42; }\ni64 v_bench_peak_rss_kb(void);\nconst char *embedded = "V_PEAK_RSS_SCOPE long long v_bench_peak_rss_kb(void) {";\n'
 	os.write_file(source, current)!
 	filtered := os.exec(['awk', '-f', os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat.awk'),
 		source])
@@ -440,7 +486,7 @@ fn test_vc_compat_runs_with_a_posix_shell_and_no_bash_in_path() ! {
 		os.symlink(path, os.join_path(bin, utility))!
 	}
 	source := os.join_path(root, 'snapshot with spaces.c')
-	text := 'V_PEAK_RSS_SCOPE long long v3_bench_peak_rss_kb(void) { return 42; }\n'
+	text := 'V_PEAK_RSS_SCOPE long long v_bench_peak_rss_kb(void) { return 42; }\n'
 	os.write_file(source, text)!
 	compiler := os.join_path(root, 'compiler with spaces.sh')
 	os.write_file(compiler, '#!/bin/sh\noutput=$1\nshift\nprintf \'%s\\n\' "$@" > "$output.args"\ncat > "$output"\n')!
@@ -511,9 +557,9 @@ fn test_vc_compat_bridges_only_snapshots_without_native_uint() ! {
 		os.write_file(source, original)!
 		mut filtered := ''
 		$if windows {
-			checked := os.exec(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-				os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat_uint.ps1'), '-Source', source,
-				'-Destination', output])
+			checked := os.exec([winpath.find_powershell()!, '-NoProfile', '-ExecutionPolicy', 'Bypass',
+				'-File', os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat_uint.ps1'), '-Source',
+				source, '-Destination', output])
 			assert checked.exit_code == 0, checked.output
 			filtered = os.read_file(output)!
 		} $else {
@@ -564,7 +610,7 @@ fn test_vc_compat_relocates_native_includes_without_expanding_headers() ! {
 
 fn test_windows_vc_compat_relocates_includes_and_preserves_snapshot_bytes() ! {
 	powershell := $if windows {
-		os.find_abs_path_of_executable('powershell')!
+		winpath.find_powershell()!
 	} $else {
 		os.find_abs_path_of_executable('pwsh') or { return }
 	}
@@ -646,7 +692,7 @@ try {
 
 fn test_windows_vc_compat_protects_source_type_scratch_arrays_from_small_macro() ! {
 	powershell := $if windows {
-		os.find_abs_path_of_executable('powershell')!
+		winpath.find_powershell()!
 	} $else {
 		os.find_abs_path_of_executable('pwsh') or { return }
 	}

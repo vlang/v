@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn c_fn_redecl_fixture_dir(name string) !string {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root)!
 	return root
 }
@@ -15,7 +15,7 @@ fn write_c_fn_redecl_project(root string, files map[string]string) ! {
 	}
 }
 
-fn test_v3_c_fn_redeclarations_and_empty_struct_defaults() {
+fn test_v_c_fn_redeclarations_and_empty_struct_defaults() {
 	root := c_fn_redecl_fixture_dir('c_fn_conflict')!
 	defer { os.rmdir_all(root) or {} }
 	write_c_fn_redecl_project(root, {
@@ -24,7 +24,7 @@ fn test_v3_c_fn_redeclarations_and_empty_struct_defaults() {
 		'modb/modb.v': 'module modb\n\nfn C.getpid() u64\nfn C.variadic_probe(value int, ...) int\n\npub fn pid() u64 {\n\treturn C.getpid()\n}\n'
 		'main.v':      'module main\n\nimport moda\nimport modb\n\nfn main() {\n\tprintln(moda.pid())\n\tprintln(modb.pid())\n}\n'
 	})!
-	conflict_out := os.join_path(root, 'v3_c_fn_conflict_out')
+	conflict_out := os.join_path(root, 'v_c_fn_conflict_out')
 	result :=
 		os.exec([@VEXE, '-no-memory-limit', root, '-b', 'c', '-o', '${conflict_out}'])
 	assert result.exit_code != 0, result.output
@@ -51,7 +51,7 @@ fn test_v3_c_fn_redeclarations_and_empty_struct_defaults() {
 		'modb/modb.v': 'module modb\n\nstruct C.Display {}\nstruct C.Widget {\n\tvalue int\n}\n\ntype CInt = i32\n\nfn C.compat_probe(value CInt, data &u8, display &C.Display, state &uint) i32\nfn C.local_make() voidptr\n\npub fn touch() {\n\tmut state := uint(0)\n\tC.compat_probe(0, unsafe { nil }, unsafe { nil }, &state)\n}\n\npub fn make() voidptr {\n\treturn C.local_make()\n}\n'
 		'main.v':      'module main\n\nimport moda as _\nimport modb as _\nimport net as _\n\n' + portable_c_call
 	})!
-	compatible_out := os.join_path(compatible_root, 'v3_c_fn_compatible_out')
+	compatible_out := os.join_path(compatible_root, 'v_c_fn_compatible_out')
 	compatible_result :=
 		os.exec([@VEXE, '-no-memory-limit', compatible_root, '-b', 'c', '-o', '${compatible_out}'])
 	assert compatible_result.exit_code == 0, compatible_result.output

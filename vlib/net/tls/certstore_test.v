@@ -87,7 +87,7 @@ fn test_explicit_roots_orders_store_file_pem() {
 // a server with a self-signed leaf verifies against the PEM bundle with
 // no ca_store configured (this failed closed before ca_cert was wired).
 fn test_ca_cert_pem_loopback() {
-	key := rsa.generate_key(rsa.KeyGenOptions{ bits: 1024 }) or { panic('keygen: ${err}') }
+	key := rsa.generate_key(2048) or { panic('keygen: ${err}') }
 	now := time.now()
 	cert, cert_der := rsa.generate_self_signed(x509.CertGenOptions{
 		common_name: 'localhost'
@@ -95,7 +95,7 @@ fn test_ca_cert_pem_loopback() {
 		not_before:  now
 		not_after:   now.add_days(30)
 	}, key) or { panic('cert gen: ${err}') }
-	key_pem := key.to_pem_pkcs8() or { panic('key pem: ${err}') }
+	key_pem := key.to_pem()
 	cert_pem := pem.Block{
 		block_type: 'CERTIFICATE'
 		data:       cert_der

@@ -448,6 +448,80 @@ fn test_literal_output_gate_preserves_file_index_fallbacks() {
 	}
 }
 
+fn literal_gate_file(mut a flat.FlatAst, statements []flat.NodeId) flat.NodeId {
+	block := call_helper_node(mut a, flat.Node{ kind: .block }, statements)
+	main_fn := call_helper_node(mut a, flat.Node{ kind: .fn_decl, value: 'main' }, [block])
+	return call_helper_node(mut a, flat.Node{ kind: .file, value: 'main.v' }, [main_fn])
+}
+
+fn test_literal_output_gate_accepts_empty_infinite_loop() {
+	mut a := flat.FlatAst.new()
+	first := a.add_node(flat.Node{ kind: .empty })
+	second := a.add_node(flat.Node{ kind: .empty })
+	third := a.add_node(flat.Node{ kind: .empty })
+	loop := call_helper_node(mut a, flat.Node{ kind: .for_stmt }, [first, second, third])
+	literal_gate_file(mut a, [loop])
+	assert is_trivial_literal_output_program(&a, {
+		'main.v': true
+	})
+}
+
+fn test_literal_output_gate_accepts_discarded_literals() {
+	mut a := flat.FlatAst.new()
+	decl_target := a.add_val(.ident, '_')
+	decl_value := a.add_val(.int_literal, '123')
+	decl := call_helper_node(mut a, flat.Node{ kind: .decl_assign }, [decl_target, decl_value])
+	assign_target := a.add_val(.ident, '_')
+	assign_value := a.add_val(.string_literal, 'discarded')
+	assign := call_helper_node(mut a, flat.Node{ kind: .assign }, [assign_target, assign_value])
+	literal_gate_file(mut a, [decl, assign])
+	assert is_trivial_literal_output_program(&a, {
+		'main.v': true
+	})
+}
+
+fn test_literal_output_gate_rejects_effects_around_a_loop() {
+	mut a := flat.FlatAst.new()
+	callee := a.add_val(.ident, 'println')
+	text := a.add_val(.string_literal, 'before')
+	print_call := call_helper_node(mut a, flat.Node{ kind: .call }, [callee, text])
+	first := a.add_node(flat.Node{ kind: .empty })
+	second := a.add_node(flat.Node{ kind: .empty })
+	third := a.add_node(flat.Node{ kind: .empty })
+	loop := call_helper_node(mut a, flat.Node{ kind: .for_stmt }, [first, second, third])
+	literal_gate_file(mut a, [print_call, loop])
+	assert !is_trivial_literal_output_program(&a, {
+		'main.v': true
+	})
+
+	mut b := flat.FlatAst.new()
+	body_callee := b.add_val(.ident, 'println')
+	body_text := b.add_val(.string_literal, 'x')
+	body_call := call_helper_node(mut b, flat.Node{ kind: .call }, [body_callee, body_text])
+	body_first := b.add_node(flat.Node{ kind: .empty })
+	body_second := b.add_node(flat.Node{ kind: .empty })
+	body_third := b.add_node(flat.Node{ kind: .empty })
+	body_loop := call_helper_node(mut b, flat.Node{ kind: .for_stmt }, [
+		body_first,
+		body_second,
+		body_third,
+		body_call,
+	])
+	literal_gate_file(mut b, [body_loop])
+	assert !is_trivial_literal_output_program(&b, {
+		'main.v': true
+	})
+
+	mut c := flat.FlatAst.new()
+	target := c.add_val(.ident, '_')
+	side_effect := c.add_val(.ident, 'make')
+	effect_assign := call_helper_node(mut c, flat.Node{ kind: .decl_assign }, [target, side_effect])
+	literal_gate_file(mut c, [effect_assign])
+	assert !is_trivial_literal_output_program(&c, {
+		'main.v': true
+	})
+}
+
 fn test_join_path_helper_preserves_resolved_and_source_names() {
 	mut a := flat.FlatAst.new()
 	arg := a.add_node(flat.Node{ kind: .string_literal, value: 'part' })
@@ -543,7 +617,7 @@ fn test_closure_runtime_import_marks_syntax_need() {
 	a.add_node(flat.Node{
 		kind:  .import_decl
 		value: 'closure'
-		typ:   flat.source_type_id('__v3_builtin_closure_runtime')
+		typ:   flat.source_type_id('__v_builtin_closure_runtime')
 	})
 	assert markused_syntax_needs_closure_runtime(&a)
 }
@@ -797,8 +871,8 @@ fn test_generic_factory_return_uses_placeholder_signature_text() {
 	for form in ['U', '?U', '!U'] {
 		tc.fn_ret_type_texts.set('gates.identity', form)
 		tc.fn_ret_types['gates.identity'] = match form[0] {
-			`?` { types.Type(types.OptionType{ base_type: &types.Type(unknown) }) }
-			`!` { types.Type(types.ResultType{ base_type: &types.Type(unknown) }) }
+			`?` { types.Type(types.OptionType{ base_type: types.new_type_reference(unknown) }) }
+			`!` { types.Type(types.ResultType{ base_type: types.new_type_reference(unknown) }) }
 			else { unknown }
 		}
 		collector := CallCollector{ a: &a, tc: &tc }
@@ -824,12 +898,16 @@ fn test_generic_factory_return_uses_nested_placeholder_signature_text() {
 	arg := a.add_val(.ident, 'ReceiverRequest')
 	indexed := call_helper_node(mut a, flat.Node{ kind: .index }, [base, arg])
 	unknown := types.Type(types.Unknown{ reason: 'generic U' })
-	array_unknown := types.Type(types.Array{ elem_type: &types.Type(unknown) })
+	array_unknown := types.Type(types.Array{ elem_type: types.new_type_reference(unknown) })
 	for form in ['[]U', '?[]U', '![]U'] {
 		tc.fn_ret_type_texts.set('gates.make', form)
 		tc.fn_ret_types['gates.make'] = match form[0] {
-			`?` { types.Type(types.OptionType{ base_type: &types.Type(array_unknown) }) }
-			`!` { types.Type(types.ResultType{ base_type: &types.Type(array_unknown) }) }
+			`?` {
+				types.Type(types.OptionType{ base_type: types.new_type_reference(array_unknown) })
+			}
+			`!` {
+				types.Type(types.ResultType{ base_type: types.new_type_reference(array_unknown) })
+			}
 			else { array_unknown }
 		}
 		collector := CallCollector{ a: &a, tc: &tc }
@@ -880,14 +958,14 @@ fn test_generic_factory_signature_text_uses_declaration_scope() {
 	unknown := types.Type(types.Unknown{ reason: 'generic U' })
 	tc.fn_ret_types['gates.make'] = types.Type(types.Alias{
 		name_id:   flat.source_type_id('gates.Handler[U]')
-		base_type: &types.Type(unknown)
+		base_type: types.new_type_reference(unknown)
 	})
 	tc.fn_ret_type_texts.set('gates.make', 'Handler[U]')
 	assert flat.source_type_name(collector.generic_factory_return_type_name(a.node(indexed), 'gates.make', 'consumer',
 		map[string]string{}, false, u32(0))) == 'gates.Handler[int]'
 	tc.fn_ret_types['gates.make'] = types.Type(types.Map{
 		key_type:   &types.Type(types.Struct{ name_id: flat.source_type_id('gates.Key') })
-		value_type: &types.Type(unknown)
+		value_type: types.new_type_reference(unknown)
 	})
 	tc.fn_ret_type_texts.set('gates.make', 'map[Key]U')
 	assert flat.source_type_name(collector.generic_factory_return_type_name(a.node(indexed), 'gates.make', 'consumer',
@@ -998,8 +1076,8 @@ fn test_generic_factory_infers_semantic_channel_element_types() {
 		assert inferred[flat.source_type_id('U')] == flat.source_type_id('Payload'), pattern
 	}
 	channel := types.Type(types.Channel{ elem_type: &types.Type(types.Struct{ name_id: flat.source_type_id('Payload') }) })
-	for actual in [channel, types.Type(types.Pointer{ base_type: &types.Type(channel) }),
-		types.Type(types.Alias{ name_id: flat.source_type_id('Mailbox'), base_type: &types.Type(channel) })] {
+	for actual in [channel, types.Type(types.Pointer{ base_type: types.new_type_reference(channel) }),
+		types.Type(types.Alias{ name_id: flat.source_type_id('Mailbox'), base_type: types.new_type_reference(channel) })] {
 		mut inferred := map[u32]u32{}
 		markused_infer_alias_generic_type(flat.source_type_id('chan U'), actual, types.generic_param_ids(['U']), mut
 			inferred)

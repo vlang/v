@@ -194,6 +194,7 @@ It checks parent-stack preservation, failed execution, argv/environment, and des
 
 ```sh
 ./v -silent vlib/v/compiler_tests/freestanding_process_test.v
+./v -silent vlib/v/compiler_tests/freestanding_process_bare_test.v
 ```
 
 The subprocess capture regression covers literal arguments, live environment changes, merged

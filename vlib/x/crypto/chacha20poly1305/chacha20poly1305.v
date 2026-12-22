@@ -33,16 +33,26 @@ pub const tag_size = 16
 // encrypt does one-shot encryption of given plaintext with associated key, nonce and additional data.
 // It return ciphertext output and authenticated tag appended into it.
 pub fn encrypt(plaintext []u8, key []u8, nonce []u8, ad []u8, opt chacha20.Options) ![]u8 {
-	mut c := new(key, nonce.len, opt)!
-	return c.encrypt(plaintext, nonce, ad)!
+	mut c := new_concrete(key, nonce.len, opt)!
+	res := c.encrypt(plaintext, nonce, ad) or {
+		unsafe { free(c) }
+		return err
+	}
+	unsafe { free(c) }
+	return res
 }
 
 // decrypt does one-shot decryption of given ciphertext with associated key, nonce and additional data.
 // It return plaintext output and verify if resulting tag is a valid message authenticated code (mac)
 // for given message, key and additional data.
 pub fn decrypt(ciphertext []u8, key []u8, nonce []u8, ad []u8, opt chacha20.Options) ![]u8 {
-	mut c := new(key, nonce.len, opt)!
-	return c.decrypt(ciphertext, nonce, ad)!
+	mut c := new_concrete(key, nonce.len, opt)!
+	res := c.decrypt(ciphertext, nonce, ad) or {
+		unsafe { free(c) }
+		return err
+	}
+	unsafe { free(c) }
+	return res
 }
 
 // Chacha20Poly1305 represents AEAD algorithm backed by `x.crypto.chacha20` and `x.crypto.poly1305`.
@@ -57,6 +67,11 @@ mut:
 // new creates a new Chacha20Poly1305 AEAD instance with given 32 bytes of key
 // and the nonce size in nsize. The nsize should be 8, 12 or 24 length, otherwise it would return error.
 pub fn new(key []u8, nsize int, opt chacha20.Options) !&cipher.AEAD {
+	return new_concrete(key, nsize, opt)!
+}
+
+// new_concrete is `new`, keeping the concrete type so internal callers can free it.
+fn new_concrete(key []u8, nsize int, opt chacha20.Options) !&Chacha20Poly1305 {
 	if key.len != key_size {
 		return error('chacha20poly1305: bad key size')
 	}
@@ -141,12 +156,18 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	mut src := unsafe { msg }
 	mut mac := []u8{} // used in decryption
 	if mode == .decrypt {
-		src = unsafe { msg[0..msg.len - c.overhead()] }
-		mac = unsafe { msg[msg.len - c.overhead()..] }
+		src = msg[0..msg.len - c.overhead()]
+		mac = msg[msg.len - c.overhead()..]
 	}
 
 	// generates 32-bytes of one-time key for later poly1305 operation
 	mut otkey := []u8{len: key_size}
+	defer {
+		subtle.secure_zero(mut otkey)
+		$if !autofree {
+			unsafe { otkey.free() }
+		}
+	}
 	mut s := chacha20.new_cipher(c.key, nonce, c.opt)!
 	s.encrypt(mut otkey, otkey)!
 
@@ -174,21 +195,30 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	}
 	mut tag := []u8{len: tag_size}
 	mut po := poly1305.new(otkey)!
+	subtle.secure_zero(mut otkey)
 	po.update(constructed_msg)
 	po.finish(mut tag)
+
+	// Release the scratch state on every exit path; `dst` is returned to the caller.
+	defer {
+		$if !autofree {
+			unsafe {
+				s.free()
+				free(s)
+				po.free()
+				free(po)
+				tag.free()
+				constructed_msg.free()
+			}
+		}
+	}
 
 	// If this a decryption mode, lets verify whether this calculated tag was matching
 	// with the supplied mac, otherwise return error on fails and free allocated resources.
 	if mode == .decrypt {
 		if subtle.constant_time_compare(mac, tag) != 1 {
-			// free allocated resource
-			unsafe {
-				s.free()
-				tag.free()
-				otkey.free()
-				dst.free()
-				constructed_msg.free()
-			}
+			subtle.secure_zero(mut dst)
+			unsafe { dst.free() }
 			return error('chacha20poly1305: unmatching tag')
 		} else {
 			// return the decrypted message (plaintext) when the tag was matching
@@ -200,15 +230,16 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	return dst
 }
 
-// pad x to 16 bytes block
+// copy_padded copies x into out and zero-fills it to a 16-byte block, returning
+// the number of bytes written (the padded length).
 @[direct_array_access; inline]
-fn pad_to_16(x []u8) []u8 {
-	if x.len % 16 == 0 {
-		return x
+fn copy_padded(mut out []u8, x []u8) int {
+	n := copy(mut out, x)
+	padded := length_pad_to_16(x)
+	for i := n; i < padded; i++ {
+		out[i] = 0
 	}
-	mut out := []u8{len: x.len + (16 - x.len % 16)}
-	_ := copy(mut out, x)
-	return out
+	return padded
 }
 
 // The length of padded x
@@ -242,8 +273,8 @@ fn length_constructed_msg(ad []u8, bytes []u8) int {
 // Assumed the output buffer length was correctly initialized.
 @[direct_array_access; inline]
 fn construct_msg(mut out []u8, ad []u8, bytes []u8) {
-	n0 := copy(mut out, pad_to_16(ad))
-	n1 := copy(mut out[n0..], pad_to_16(bytes))
+	n0 := copy_padded(mut out, ad)
+	n1 := copy_padded(mut out[n0..], bytes)
 	binary.little_endian_put_u64(mut out[n0 + n1..], u64(ad.len))
 	binary.little_endian_put_u64(mut out[n0 + n1 + 8..], u64(bytes.len))
 }

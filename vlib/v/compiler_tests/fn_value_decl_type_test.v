@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn fn_value_new_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_fn_value_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fn_value_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -14,7 +14,7 @@ fn fn_value_write_project_file(root string, rel string, src string) {
 }
 
 fn fn_value_write_project(fixture_dir string, name string, files map[string]string) string {
-	root := os.join_path(fixture_dir, 'v3_${name}_project')
+	root := os.join_path(fixture_dir, 'v_${name}_project')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}
@@ -27,7 +27,7 @@ fn fn_value_write_project(fixture_dir string, name string, files map[string]stri
 
 fn fn_value_compile_good_project(fixture_dir string, name string, input string, files map[string]string) string {
 	root := fn_value_write_project(fixture_dir, name, files)
-	good_bin := os.join_path(fixture_dir, 'v3_${name}')
+	good_bin := os.join_path(fixture_dir, 'v_${name}')
 	compile := os.exec([@VEXE, os.join_path(root, input), '-b', 'c', '-o', good_bin])
 	assert compile.exit_code == 0, '${name}: compile failed: ${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed: ${compile.output}'
@@ -75,7 +75,7 @@ fn fn_value_check_literal_pointer(generated string, module_name string, result_t
 
 fn fn_value_run_project_bad(fixture_dir string, name string, files map[string]string) string {
 	root := fn_value_write_project(fixture_dir, name, files)
-	bad_bin := os.join_path(fixture_dir, 'v3_${name}')
+	bad_bin := os.join_path(fixture_dir, 'v_${name}')
 	main_path := os.join_path(root, 'main.v')
 	compile := os.exec([@VEXE, '-b', 'c', '-nocolor', '-o', bad_bin, main_path])
 	assert compile.exit_code != 0, '${name}: compile unexpectedly succeeded: ${compile.output}'
@@ -535,9 +535,9 @@ fn main() {
 	fn_value_check_literal_pointer(generated, 'fn_value_plain_int_local', 'i64')
 	optional_callback := fn_value_c_definition(generated, 'void fn_value_optional_callback_param__accept_optional_callback')
 	option_type := optional_callback.all_before(' callback)')
-	assert option_type.starts_with('__v_option__fn_ptr_'), optional_callback
+	assert option_type.starts_with('__Vo__fn_ptr_'), optional_callback
 	assert generated.contains('typedef struct ${option_type} {'), option_type
-	assert !generated.contains('__v_option_fn_ptr:'), generated
+	assert !generated.contains('__Vo_fn_ptr:'), generated
 	shadow := fn_value_c_definition(generated, 'void fn_value_local_ident_shadow__exercise')
 	assert shadow.contains('i64 foo = 10'), shadow
 	assert shadow.contains('i64 f = foo'), shadow
@@ -698,7 +698,7 @@ fn main() {
 	assert generated.contains('f = worker__dec'), generated
 	assert generated.contains(' loader = worker__read_ok'), generated
 	assert generated.contains('loader = worker__read_other'), generated
-	assert generated.contains('take_option((__v_option_i64){.ok = true, .value = f()})'), generated
+	assert generated.contains('take_option((__Vo_i64){.ok = true, .value = f()})'), generated
 	assert !generated.contains('take_option(f())'), generated
 	assert generated.contains('drop_owned(value);'), generated
 	for name, expected in {

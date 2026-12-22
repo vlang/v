@@ -4072,7 +4072,7 @@ fn source_type_syntax_cgen_collect_args(raw string, mut candidates []u32) {
 fn source_type_syntax_cgen_declaration(raw string) (bool, bool) {
 	clean := if raw.contains(' ') { raw.replace(' ', '') } else { raw }
 	authority := clean in ['Option', '__v_option', '__v_result'] || clean.starts_with('Option_')
-		|| clean.starts_with('__v_option_') || clean.starts_with('__v_result_')
+		|| clean.starts_with('__Vo_') || clean.starts_with('__Vr_')
 	unusable := authority || clean == 'void' || clean.starts_with('void[')
 		|| clean.ends_with(']void') || clean.contains(']void[')
 	return unusable, authority
@@ -4863,8 +4863,8 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		cgen_decl_authority:                cgen_decl_authority
 		generic_encoded_fragment:           raw.contains('_T_')
 		fn_ptr_encoded_prefix:              raw.starts_with('_fn_ptr_')
-		c_result_prefix:                    raw.starts_with('__v_result')
-		c_option_prefix:                    raw.starts_with('__v_option_')
+		c_result_prefix:                    raw.starts_with('__v_result') || raw.starts_with('__Vr_')
+		c_option_prefix:                    raw.starts_with('__Vo_')
 		c_multi_return_prefix:              raw.starts_with('multi_return_')
 		c_lower_map_prefix:                 raw.starts_with('map_') && !raw.starts_with('map__')
 		open_generic_receiver_marker:       source_type_syntax_open_generic_receiver_marker(raw)
@@ -4913,7 +4913,7 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		decimal_value:                      if decimal { integer_value } else { 0 }
 		integer_value:                      integer_value
 		encoded_alnum_dotted:               source_type_syntax_encoded_alnum_dotted(raw)
-		internal_symbol_prefix:             raw.starts_with('__v3_internal_symbol_')
+		internal_symbol_prefix:             raw.starts_with('__internal_symbol_')
 		main_at_base:                       if raw.starts_with('main.@') {
 			source_type_syntax_child_range_id(id, raw, 6, raw.len)
 		} else {
@@ -5234,8 +5234,8 @@ fn source_type_syntax_name(id u32, raw string, first_dot int, last_dot int) Sour
 		cgen_decl_authority:            cgen_decl_authority
 		generic_encoded_fragment:       raw.contains('_T_')
 		fn_ptr_encoded_prefix:          raw.starts_with('_fn_ptr_')
-		c_result_prefix:                raw.starts_with('__v_result')
-		c_option_prefix:                raw.starts_with('__v_option_')
+		c_result_prefix:                raw.starts_with('__v_result') || raw.starts_with('__Vr_')
+		c_option_prefix:                raw.starts_with('__Vo_')
 		c_multi_return_prefix:          raw.starts_with('multi_return_')
 		c_lower_map_prefix:             raw.starts_with('map_') && !raw.starts_with('map__')
 		open_generic_receiver_marker:   open_generic_receiver_marker
@@ -5259,7 +5259,7 @@ fn source_type_syntax_name(id u32, raw string, first_dot int, last_dot int) Sour
 		}
 		integer_value:                  integer_value
 		encoded_alnum_dotted:           last_underscore < 0
-		internal_symbol_prefix:         raw.starts_with('__v3_internal_symbol_')
+		internal_symbol_prefix:         raw.starts_with('__internal_symbol_')
 		main_at_base:                   id
 		mangled_open_generic_marker:    mangled_generic_marker
 		c_shared_fragment:              raw.contains('__shared__')
@@ -5629,9 +5629,9 @@ fn source_type_syntax_integer(text string) bool {
 }
 
 fn source_type_syntax_builtin(text string) bool {
-	return text in ['i8', 'u8', 'int', 'i16', 'i32', 'i64', 'u16', 'u32', 'u64', 'f32', 'f64',
-		'map', 'nil', 'bool', 'char', 'i128', 'rune', 'u128', 'uint', 'void', 'none', 'isize',
-		'usize', 'array', 'string', 'voidptr', 'charptr', 'byteptr']
+	return is_custom_integer_name(text) || text in ['i8', 'u8', 'int', 'i16', 'i32', 'i64', 'u16',
+		'u32', 'u64', 'f32', 'f64', 'map', 'nil', 'bool', 'char', 'i128', 'rune', 'u128', 'uint',
+		'void', 'none', 'isize', 'usize', 'array', 'string', 'voidptr', 'charptr', 'byteptr']
 }
 
 fn source_type_syntax_transform_length(text string) bool {

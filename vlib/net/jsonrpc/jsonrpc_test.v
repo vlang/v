@@ -194,3 +194,109 @@ fn test_response_batch() {
 
 	assert decode_batch_response(enc_batch)! == batch
 }
+
+struct StringRW {
+mut:
+	buf []u8 = []u8{cap: 4096}
+}
+
+fn (mut s StringRW) read(mut buf []u8) !int {
+	n := copy(mut buf, s.buf)
+	s.buf.clear()
+	return n
+}
+
+fn (mut s StringRW) write(buf []u8) !int {
+	s.buf << buf
+	return buf.len
+}
+
+fn write_test_request(mut srv Server, req Request) ! {
+	encoded := req.encode()
+	// StringRW.write copies the bytes before the encoded string goes out of scope.
+	data := unsafe { encoded.str.vbytes(encoded.len) }
+	srv.stream.write(data)!
+}
+
+struct KVItem {
+	key   string
+	value string
+}
+
+fn handle_test(req &Request, mut wr ResponseWriter) {
+	p := req.decode_params[KVItem]() or {
+		wr.write_error(invalid_params)
+		return
+	}
+
+	wr.write(p)
+}
+
+fn test_server_request_response() {
+	mut stream := StringRW{}
+	mut srv := new_server(ServerConfig{
+		stream:  stream
+		handler: handle_test
+	})
+
+	id := 'req'
+	method := 'kv.item'
+	params := KVItem{
+		key:   'foo'
+		value: 'bar'
+	}
+	write_test_request(mut srv, new_request(method, params, id))!
+
+	srv.respond()!
+
+	mut enc_resp := []u8{len: 4096}
+	srv.stream.read(mut enc_resp)!
+	resp := decode_response(enc_resp.bytestr())!
+
+	assert resp.jsonrpc == version
+	assert resp.decode_result[KVItem]()! == params
+	assert resp.error == ResponseError{}
+	assert resp.id == id
+}
+
+fn test_server_router_request_response() {
+	mut r := Router{}
+	method := 'kv.item'
+	r.register(method, handle_test)
+	mut stream := StringRW{}
+	mut srv := new_server(ServerConfig{
+		stream:  stream
+		handler: r.handle_jsonrpc
+	})
+
+	id := 'req'
+	params := KVItem{
+		key:   'foo'
+		value: 'bar'
+	}
+	write_test_request(mut srv, new_request(method, params, id))!
+
+	srv.respond()!
+
+	mut enc_resp := []u8{len: 4096}
+	srv.stream.read(mut enc_resp)!
+	mut resp := decode_response(enc_resp.bytestr())!
+
+	assert resp.jsonrpc == version
+	assert resp.decode_result[KVItem]()! == params
+	assert resp.error == ResponseError{}
+	assert resp.id == id
+
+	write_test_request(mut srv, new_request('unknown', params, id))!
+
+	srv.respond()!
+
+	enc_resp = []u8{len: 4096}
+	srv.stream.read(mut enc_resp)!
+	resp = decode_response(enc_resp.bytestr())!
+
+	assert resp.jsonrpc == version
+	assert resp.decode_result[Empty]()! == empty
+	assert resp.error == method_not_found
+	assert resp.id == id
+}

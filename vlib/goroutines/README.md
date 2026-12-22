@@ -15,7 +15,8 @@ cooperative scheduler for detached `go` calls with `-use-coroutines`.
 
 ### GMP Model
 
-- **G (Goroutine)**: Lightweight unit of execution with its own stack (256 KiB on Unix)
+- **G (Goroutine)**: Lightweight unit of execution with its own stack
+  (1 MiB on Unix, 256 KiB on Windows)
 - **M (Machine)**: OS thread that executes goroutines
 - **P (Processor)**: Logical processor with a local run queue (one per CPU core)
 
@@ -26,11 +27,13 @@ cooperative scheduler for detached `go` calls with `-use-coroutines`.
 - **Global run queue**: Overflow and fairness mechanism
 - **Goroutine parking**: Efficient blocking/unblocking for channels
 - **G reuse**: Dead goroutines are recycled to reduce allocation
+- **Netpoller**: On Linux, socket waits park on epoll instead of blocking the scheduler
 
 ## Usage
 
 Build with `-use-coroutines` and call `coroutines.sleep()` to yield to the main
-thread's scheduler. The `goroutine_create` API also supports scheduling work on
+thread's scheduler. Under `-use-coroutines`, plain `net` socket waits also park
+through this scheduler. The `goroutine_create` API also supports scheduling work on
 the module's worker threads.
 
 ```v ignore
@@ -52,14 +55,17 @@ Translated from Go's runtime source:
 | `proc.go` | `park.v` | gopark/goready, Sudog, WaitQ |
 | `proc.go` | `init.v` | Initialization (schedinit, procresize) |
 | `chan.go` | `chan.v` | Channel implementation |
+| `netpoll.go` | `netpoll_linux.c.v` | Linux epoll poller that parks socket waiters |
 | asm (gogo/gosave) | `context_nix.c.v` | Context switching (AArch64 registers or ucontext) |
 | asm (gogo/gosave) | `context_windows.c.v` | Context switching (Windows fibers) |
 
 On Windows, workers use native fibers. Completed fibers are deleted after returning to the
 worker's scheduler. The main thread uses a semaphore when a channel operation blocks, so
-it keeps every processor available to workers even on a single-core machine.
-Channel parking holds the channel lock until the worker's context has been saved. Yielded
-and completed goroutines reach run queues and free lists only after returning to the scheduler,
+it keeps every processor available to workers even on a single-core machine. With
+`-use-coroutines`, the main thread is also converted to a fiber, so the local scheduler can
+switch to goroutine fibers and back. Channel parking holds the channel lock until the
+worker's context has been saved. Yielded and completed goroutines reach run queues and free
+lists only after returning to the scheduler,
 so another worker cannot resume or reuse an active context. Closing a channel wakes blocked
 receivers with `ok == false`; a blocked send fails with `send on closed channel`.
 

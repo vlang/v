@@ -53,7 +53,13 @@ fn (g &FlatGen) enum_backing_info(enum_name u32) ?EnumBackingInfo {
 	}
 	short := flat.source_type_syntax(enum_name).unqualified()
 	if info := g.enum_backing_infos[short] {
-		return info
+		// The short entry is a fallback for spellings that lost their module
+		// qualifier. It must not answer for a same-named enum of another
+		// module: `a.Kind` is not `b.Kind`, and adopting b's backing changes
+		// the C type and the layout of a's structs.
+		if info.c_name == g.enum_typedef_c_name(flat.source_type_name(enum_name)) {
+			return info
+		}
 	}
 	return none
 }
@@ -208,7 +214,7 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 		base_type = clean_type.base_type
 	} else {
 		if clean_type is types.FnType {
-			return g.fn_ptr_type_key(clean_type)
+			return g.fn_ptr_signature_type(t) or { g.fn_ptr_type_key(clean_type) }
 		}
 		if clean_type is types.MultiReturn {
 			// The checker-level name spells fn-type parts as `fn_ptr_void_void`;
@@ -218,7 +224,45 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 		return g.tc.c_type(clean_type)
 	}
 
-	prefix := if clean_type is types.ResultType { '__v_result' } else { '__v_option' }
+	// Within one body an option or result type always gets the same name: what
+	// decides it (the module, the file and the declarations) is fixed there,
+	// and its payload's C type registrations were made by the first query. A
+	// repeated query only records the name and pointer tag again.
+	mut memo := unsafe { g.body_context_type_memo() }
+	mut slot := -1
+	mut hash := u64(0)
+	if !isnil(memo) && memo.optional_names.len > 0 {
+		hash = types.semantic_type_hash(clean_type)
+		slot = int((hash >> 3) & u64(body_optional_type_slots - 1))
+		entry := unsafe { &memo.optional_names[slot] }
+		if entry.generation == memo.generation && entry.hash == hash
+			&& types.semantic_types_equal(&entry.typ, clean_type) {
+			if entry.payload_id != 0 {
+				g.needed_optional_types.set_id(entry.name, entry.payload_id)
+			}
+			if entry.pointer_ct.len > 0 {
+				g.optional_pointer_struct_tags[entry.pointer_ct] = entry.pointer_tag
+			}
+			return entry.name
+		}
+	}
+	mut query := BodyOptionalTypeQuery{}
+	name := g.optional_result_type_name(clean_type, base_type, mut query)
+	if slot >= 0 {
+		query.generation = memo.generation
+		query.hash = hash
+		query.typ = *clean_type
+		query.name = name
+		memo.optional_names[slot] = query
+	}
+	return name
+}
+
+// optional_result_type_name is optional_type_name for the option or result type
+// `clean_type` of payload `base_type`. It notes in `query` what it registers.
+fn (mut g FlatGen) optional_result_type_name(clean_type &types.Type, base_type types.Type, mut query BodyOptionalTypeQuery) string {
+	is_result := clean_type is types.ResultType
+	prefix := if is_result { '__v_result' } else { '__v_option' }
 	if base_type is types.Void {
 		return prefix
 	}
@@ -232,9 +276,10 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 	if inner_ct == 'int' {
 		return prefix
 	}
-	safe_name := inner_ct.replace('*', 'ptr').replace(' ', '_')
-	opt_name := '${prefix}_${safe_name}'
-	g.needed_optional_types.set_id(opt_name, flat.source_type_id(inner_ct))
+	opt_name := naming.optional_payload_name(inner_ct, is_result)
+	payload_id := flat.source_type_id(inner_ct)
+	g.needed_optional_types.set_id(opt_name, payload_id)
+	query.payload_id = payload_id
 	mut pointee := cgen_unalias_type(base_type)
 	if pointee is types.Pointer {
 		for pointee is types.Pointer {
@@ -243,11 +288,14 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 		if pointee is types.Struct && !flat.source_type_query(pointee.source_type_id()).has(.c_prefix)
 			&& !types.is_builtin_type_name_id(pointee.source_type_id()) && !type_references_thread(pointee) {
 			pointee_ct := g.optional_payload_c_type(pointee)
-			g.optional_pointer_struct_tags[pointee_ct] = if pointee.source_type_id() in g.tc.unions {
+			tag := if pointee.source_type_id() in g.tc.unions {
 				'union'
 			} else {
 				'struct'
 			}
+			g.optional_pointer_struct_tags[pointee_ct] = tag
+			query.pointer_ct = pointee_ct
+			query.pointer_tag = tag
 		}
 	}
 	return opt_name
@@ -263,7 +311,33 @@ fn optional_result_unalias_type(t types.Type) types.Type {
 	return t
 }
 
+// value_c_type returns the C type that stores a value of type `t`. Within one
+// body the answer only depends on the type, like optional_type_name's, and the
+// registrations it makes (thread usage, function pointer and array typedefs)
+// were made by the body's first query: the body memo keeps it.
 fn (mut g FlatGen) value_c_type(t &types.Type) string {
+	mut memo := unsafe { g.body_context_type_memo() }
+	if isnil(memo) || memo.value_c_types.len == 0 {
+		return g.value_c_type_uncached(t)
+	}
+	hash := types.semantic_type_hash(t)
+	slot := int((hash >> 3) & u64(body_value_c_type_slots - 1))
+	entry := unsafe { &memo.value_c_types[slot] }
+	if entry.generation == memo.generation && entry.hash == hash
+		&& types.semantic_types_equal(&entry.typ, t) {
+		return entry.name
+	}
+	name := g.value_c_type_uncached(t)
+	memo.value_c_types[slot] = BodyValueCTypeQuery{
+		generation: memo.generation
+		hash:       hash
+		typ:        *t
+		name:       name
+	}
+	return name
+}
+
+fn (mut g FlatGen) value_c_type_uncached(t &types.Type) string {
 	g.note_thread_type_usage(t)
 	if c_type := c_alias_value_c_type(t) {
 		return c_type
@@ -305,7 +379,8 @@ fn (mut g FlatGen) value_c_type(t &types.Type) string {
 		return g.fixed_array_c_type(clean_type)
 	}
 	if clean_type is types.FnType {
-		return g.resolve_fn_ptr_type(g.fn_ptr_type_key(clean_type))
+		encoded := g.fn_ptr_signature_type(t) or { g.fn_ptr_type_key(clean_type) }
+		return g.resolve_fn_ptr_type(encoded)
 	}
 	if clean_type is types.Channel {
 		return 'chan'
@@ -1062,11 +1137,8 @@ fn (g &FlatGen) current_file_import_alias_module(alias string) ?string {
 }
 
 fn optional_payload_is_bare_struct(t &types.Type) bool {
-	mut clean := t
-	for clean is types.Pointer {
-		clean = clean.base_type
-	}
-	return clean is types.Struct && !flat.source_type_shape(clean.source_type_id()).has(.dotted)
+	name := optional_payload_struct_name(t) or { return false }
+	return !flat.source_type_shape(name).has(.dotted)
 }
 
 // is_generic_struct_instance_c_type reports whether `c_type` names an instance of
@@ -1741,7 +1813,7 @@ fn (mut g FlatGen) collect_declaration_signature_type(t types.Type) {
 	// Erased-template signatures keep their placeholder spellings in the
 	// checker tables even when the program itself uses no generics
 	// (skip_generics); force the placeholder check so an unused template's
-	// `!&Tls[T]` return cannot leave an __v_option_..._T typedef referencing a
+	// `!&Tls[T]` return cannot leave an __Vo_..._T typedef referencing a
 	// C type that is never emitted.
 	g.placeholder_check_forced = true
 	skip := g.type_contains_generic_placeholder(t)
@@ -1855,7 +1927,7 @@ fn (g &FlatGen) type_contains_generic_placeholder(t &types.Type) bool {
 			}
 			// A stale generic-call annotation can carry the concrete C function name
 			// as a nominal type. It is not a payload type and must not create an
-			// `__v_option_<function>` typedef in the program prefix.
+			// `__Vo_<function>` typedef in the program prefix.
 			if shape.has(.generic_c_name) && !g.type_name_known(t.name_id) {
 				return true
 			}
@@ -1969,7 +2041,8 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 		&& !bare_val_type.starts_with('multi_return_')
 		&& (g.stale_ambiguous_qualified_struct_c_type(bare_val_type)
 			|| g.stale_missing_qualified_struct_c_type(bare_val_type))
-		&& bare_val_type !in g.fixed_array_typedefs_needed {
+		&& bare_val_type !in g.fixed_array_typedefs_needed
+		&& flat.source_type_id(bare_val_type.replace('__', '.')) !in g.tc.enum_names {
 		// Stale generic annotations can lose the declaration module or inherit the
 		// generic helper's module. The correctly qualified specialization registers
 		// the usable optional; do not emit a phantom payload type here.
@@ -1994,8 +2067,8 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 		g.ensure_fn_ptr_typedef_by_name(bare_val_type)
 	}
 	// An option payload of an option or a result (`?T` of an option alias `T`)
-	// is emitted first: sorted by name, `__v_option___v_option_i64` would come
-	// before the `__v_option_i64` it stores.
+	// is emitted first: sorted by name, `__Vo___Vo_i64` would come
+	// before the `__Vo_i64` it stores.
 	if val_type != opt_name {
 		if inner_val_type_source_id := g.needed_optional_types.type_id(val_type) {
 			inner_val_type := flat.source_type_name(inner_val_type_source_id)
@@ -2009,7 +2082,7 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 }
 
 fn (mut g FlatGen) write_optional_typedef(name string, value_type string) {
-	is_result := name == '__v_result' || name.starts_with('__v_result_')
+	is_result := name == '__v_result' || name.starts_with('__Vr_')
 	payload := if is_result && g.has_ierror_interface() {
 		'union { IError err; ${value_type} value; };'
 	} else {
@@ -2320,7 +2393,7 @@ fn (mut g FlatGen) enum_decls() {
 						field_values[f.value] = i64(val)
 						cfield := g.cname(f.value)
 						comma := if i + 1 < node.children_count { ',' } else { '' }
-						g.writeln('\t${cn}__${cfield} = ${1 << val}${comma}')
+						g.writeln('\t${cn}__${cfield} = ${enum_int_c_text(flag_enum_bit_value(val))}${comma}')
 						val++
 					}
 				} else {
@@ -2467,7 +2540,9 @@ fn (mut g FlatGen) enum_str_defs() {
 						// to duplicate values, and the first declared name is their auto-str.
 						g.writeln('\tif (it == ${enum_cn}__${cfield}) return (string){.str = (u8*)"${fname}", .len = ${fname.len}, .is_lit = 1};')
 					}
-					g.writeln('\treturn strconv__format_int((i64)it, 10);')
+					// C may use unsigned storage for an enum with only nonnegative members.
+					// Read narrow values as signed while allowing wider C enums.
+					g.writeln('\treturn strconv__format_int(sizeof(it) <= sizeof(i32) ? (i64)(i32)it : (i64)it, 10);')
 					g.writeln('}')
 					g.writeln('')
 				}
@@ -2801,6 +2876,21 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 			}
 			mut left := g.enum_field_expr_value_with_enum(g.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
 			mut right := g.enum_field_expr_value_with_enum(g.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
+			// Same-typed sized integer operands wrap in their own type, like the
+			// run-time arithmetic, before any widening cast or wider outer operand.
+			if node.op in [.plus, .minus, .mul] && !isnil(g.tc) {
+				left_typ := types.unalias_type(g.usable_expr_type(g.a.child(&node, 0))).source_type_id()
+				right_typ := types.unalias_type(g.usable_expr_type(g.a.child(&node, 1))).source_type_id()
+				if left_typ == right_typ && types.comptime_enum_arith_wraps_in_type(left_typ) {
+					if node.op == .plus {
+						return g.enum_comptime_integer_cast(left + right, left_typ)
+					}
+					if node.op == .minus {
+						return g.enum_comptime_integer_cast(left - right, left_typ)
+					}
+					return g.enum_comptime_integer_cast(left * right, left_typ)
+				}
+			}
 			if node.op in [.div, .mod] && !isnil(g.tc) {
 				typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
 				left = g.enum_comptime_integer_cast(left, typ)
@@ -3087,19 +3177,10 @@ fn (g &FlatGen) enum_comptime_expr_value(id flat.NodeId, locals map[string]i64, 
 			if isnil(g.tc) {
 				return result
 			}
-			// C promotes narrow integer operands for unary arithmetic.
+			// A negation or complement keeps its operand type, so narrow results wrap,
+			// like the cast that wraps the runtime operation in its own C type.
 			typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
-			return types.comptime_enum_integer_cast(result, if typ in [
-				flat.source_type_i8,
-				flat.source_type_u8,
-				flat.source_type_id('byte'),
-				flat.source_type_i16,
-				flat.source_type_u16,
-			] {
-				flat.source_type_int
-			} else {
-				typ
-			})
+			return types.comptime_enum_integer_cast(result, typ)
 		}
 		.infix {
 			if node.children_count < 2 {
@@ -3523,9 +3604,13 @@ fn (mut g FlatGen) type_alias_decls_at_phase(emit_fn_ptr_aliases bool, after_arr
 			g.tc.c_type(parsed_target)
 		}
 		is_fn_ptr_alias := ct.starts_with('fn_ptr:')
+		if is_fn_ptr_alias {
+			callconv := g.tc.type_alias_attribute_value(registry_name_id, 'callconv') or { '' }
+			ct = naming.fn_ptr_with_callconv(ct, callconv)
+		}
 		// A pointer still needs its fixed-array typedef, whose elements may be
 		// inline sums that become complete only after the sum declaration.
-		late_slot_alias := is_fn_ptr_alias && ct.contains('__v3_sum_fixed_pointer_')
+		late_slot_alias := is_fn_ptr_alias && ct.contains('__v_sum_fixed_pointer_')
 		late_alias := late_slot_alias || sum_pointer_needs_erased_storage(parsed_target)
 		if late_alias != after_arrays { continue }
 		if is_fn_ptr_alias {
@@ -3550,15 +3635,15 @@ fn (g &FlatGen) optional_error_field(wrapper string, source string) string {
 	if !g.has_ierror_interface() {
 		return ''
 	}
-	if wrapper != '__v_result' && !wrapper.starts_with('__v_result_') {
+	if wrapper != '__v_result' && !wrapper.starts_with('__Vr_') {
 		return ''
 	}
 	return ', .err = ${source}.err'
 }
 
 fn is_wrapped_c_type(name string) bool {
-	return name in ['__v_option', '__v_result'] || name.starts_with('__v_option_')
-		|| name.starts_with('__v_result_')
+	return name in ['__v_option', '__v_result'] || name.starts_with('__Vo_')
+		|| name.starts_with('__Vr_')
 }
 
 fn is_wrapped_c_type_id(name_id u32) bool {

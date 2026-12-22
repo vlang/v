@@ -29,6 +29,12 @@ fn (mut g Generator) resolve_calls(name string) ! {
 				break
 			}
 		}
+		for id in g.a.children_of(g.a.node(function.node)) {
+			clause := g.a.node(id)
+			if clause.kind == .fn_contract && clause.value == 'decreases' {
+				measure = g.a.child_node(clause, 0).value
+			}
+		}
 		if measure == '' {
 			return g.failure(g.a.node(function.node), 'recursion requires an ordinary function with an integer parameter')
 		}
@@ -89,7 +95,13 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		if callee.kind == .index {
 			name, typ := g.generic_target(callee)!
 			target = name
-			if typ !in generic_calls[name] { generic_calls[name] << typ }
+			if typ != .void && typ !in generic_calls[name] { generic_calls[name] << typ }
+		} else if callee.kind == .selector && callee.children_count == 1
+			&& g.a.child_node(callee, 0).kind == .ident && g.a.child_node(callee, 0).value == 'C'
+			&& 'C' !in locals {
+			// `C.name(...)` calls a C prototype; it is translated as an abstract call.
+			target = 'C.${callee.value}'
+			g.method_targets[int(g.a.child(node, 0))] = target
 		} else if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls, mut generic_calls)!
 			if owner == '' && callee.value in ['clone', 'wait'] && node.children_count == 1 {
@@ -97,10 +109,30 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 				// or consumes the thread handle in the assignment translator.
 				return ''
 			}
-			if owner == '' || owner.starts_with('&') {
-				return g.failure(callee, 'unsupported method receiver')
+			if owner == '' {
+				// Resolved against builtin signatures once the receiver type is known.
+				g.abstract_methods[int(g.a.child(node, 0))] = callee.value
+				for child in g.a.children_of(node)[1..] {
+					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+				}
+				return ''
 			}
-			target = '${owner}.${callee.value}'
+			// A method through a reference names the struct's method; the call
+			// dereferences the receiver for a value receiver.
+			target = '${owner.trim_left('&')}.${callee.value}'
+			record := Value{
+				typ:         .record
+				record_name: owner.trim_left('&')
+			}
+			if target !in g.functions && target !in g.signatures && target !in g.override_groups
+				&& g.function_field(record, callee.value) != none {
+				// `s.callback(x)` calls the function that a field holds.
+				g.abstract_methods[int(g.a.child(node, 0))] = callee.value
+				for child in g.a.children_of(node)[1..] {
+					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+				}
+				return ''
+			}
 			g.method_targets[int(g.a.child(node, 0))] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {
 			return g.failure(node, 'unsupported indirect call')
@@ -124,8 +156,16 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			return g.functions[members[0]].result_record
 		}
-		if callee.kind != .index && g.functions[target].template_name != '' {
-			return g.failure(node, 'generic calls require an explicit scalar type argument')
+		// A call through a local or parameter, such as `predicate(x)`, names
+		// no declared function.
+		// A function of the same name is still a dependency: locals here are not
+		// scoped, so the local can be one of an inner block.
+		if callee.kind == .ident && callee.value in locals && target !in g.functions
+			&& target !in g.signatures && target !in g.override_groups {
+			for child in g.a.children_of(node)[1..] {
+				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+			}
+			return ''
 		}
 		if !scalar_cast_name(target) && target !in calls { calls << target }
 		for child in g.a.children_of(node)[1..] {
@@ -160,23 +200,35 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	saved_exit := g.inline_exit
 	saved_mode := g.return_mode
 	saved_type := g.return_type
+	saved_element := g.return_element
+	saved_fixed := g.return_fixed
 	saved_bindings := g.return_bindings
 	saved_record := g.return_record
+	saved_enum := g.return_enum
+	saved_payload := g.return_payload
 	saved_branch := g.in_value_branch
 	saved_defer := g.in_defer
 	g.inline_exit = InlineExit{ active: true }
 	g.return_mode = function.return_mode
 	g.return_type = function.result_type
+	g.return_payload = g.payload_type_name(function)
+	g.return_element = function.result_element
+	g.return_fixed = function.result_fixed
 	g.return_bindings = function.return_bindings
 	g.return_record = function.result_record
+	g.return_enum = function.result_enum
 	g.in_value_branch = false
 	g.in_defer = false
 	defer {
 		g.inline_exit = saved_exit
 		g.return_mode = saved_mode
 		g.return_type = saved_type
+		g.return_payload = saved_payload
+		g.return_element = saved_element
+		g.return_fixed = saved_fixed
 		g.return_bindings = saved_bindings
 		g.return_record = saved_record
+		g.return_enum = saved_enum
 		g.in_value_branch = saved_branch
 		g.in_defer = saved_defer
 	}
@@ -184,6 +236,13 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		// The standalone body proof checks defers. They cannot change
 		// the returned snapshot or any caller binding in this subset.
 		if g.a.node(id).kind != .defer_stmt { g.statement(id, mut state)! }
+	}
+	// A void body, or a `!`/`?` body without a payload, can also end without
+	// `return`; that path exits too, successfully for a fallible function.
+	if function.result_type == .void && function.return_bindings.len == 0
+		&& state.path != 'false' {
+		present := if function.return_mode != '' { 'true' } else { '' }
+		g.capture_inline_exit(state.path, Value{ typ: .void, present: present })
 	}
 	state.path = g.inline_exit.path
 	return g.inline_exit.value
@@ -195,8 +254,14 @@ fn (mut g Generator) capture_inline_exit(path string, value Value) {
 		value
 	} else if g.return_mode != '' {
 		present := g.define('(ite ${path} ${value.present} ${previous.value.present})', .boolean)
-		payload := g.define('(ite ${path} ${value.term} ${previous.value.term})', value.typ)
-		Value{ ...payload, present: present.term }
+		if value.typ in [.void, .opaque] {
+			Value{ typ: value.typ, present: present.term }
+		} else {
+			payload := g.define('(ite ${path} ${value.term} ${previous.value.term})', value.typ)
+			Value{ ...payload, present: present.term }
+		}
+	} else if value.typ == .void {
+		value
 	} else if value.typ == .record {
 		g.merge_record(path, value, previous.value)
 	} else {

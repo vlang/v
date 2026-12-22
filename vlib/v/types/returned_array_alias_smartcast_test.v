@@ -53,7 +53,7 @@ fn test_return_alias_assertion_smartcast_stays_in_its_block() {
 }
 
 fn test_flow_smartcast_callables_preserve_returned_aliases() {
-	root := os.join_path(os.vtmp_dir(), 'v3_return_alias_flow_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_return_alias_flow_${os.getpid()}')
 	module_dir := os.join_path(root, 'nested', 'foo')
 	os.mkdir_all(module_dir)!
 	defer { os.rmdir_all(root) or {} }
@@ -109,7 +109,7 @@ fn main() { ${calls.join("; ")} }
 }
 
 fn test_for_in_header_handler_sees_outer_function() {
-	path := os.join_path(os.vtmp_dir(), 'v3_return_alias_loop_header_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_return_alias_loop_header_${os.getpid()}.v')
 	os.write_file(path, 'type Mapper = fn ([]int) []int
 fn helper(values []int) []int { return values.clone() }
 fn make_helpers() ![]Mapper { return error("no helpers") }

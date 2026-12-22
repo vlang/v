@@ -19,7 +19,7 @@ fn test_map_assign_after_anon_fn_literal() {
 	points['origin'] = AnonFnMapAssignPoint{ x: 1, y: 2 }
 	assert points['origin'].x == 1
 	assert points['origin'].y == 2
-	assert cbs['a'](3) == 3
+	assert unsafe { cbs['a'](3) } == 3
 }
 
 fn test_array_assign_after_anon_fn_literal() {

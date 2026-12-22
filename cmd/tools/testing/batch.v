@@ -42,9 +42,11 @@ const test_list_units_env = 'VTEST_LIST_UNITS'
 // state of the whole process. `$if threads` holds when any file starts a thread. A `fn main`
 // of a module's internal test is an ordinary function of the module; one in two files
 // collides by name. The suite hooks of a file of a batch run before the first and after
-// the last test of that file, as when it runs alone.
-const test_batch_excluded_markers = ['// v test', 'os.executable(', 'os.args', 'arguments()',
-	'g_main_argv', '$if threads', '$if !threads']
+// the last test of that file, as when it runs alone. A directive is a comment; the other
+// markers and the identifiers below are looked for outside comments, where code uses them.
+const test_batch_directive_marker = '// v test'
+const test_batch_excluded_markers = ['os.executable(', 'os.args', 'arguments()', 'g_main_argv',
+	'$if threads', '$if !threads']
 // Match identifiers so whitespace, aliases and function values are covered.
 const test_batch_process_identifiers = ['before_each', 'after_each', 'exit', '_Exit', '_exit',
 	'quick_exit', 'setenv', 'unsetenv', 'putenv', 'clearenv', 'chdir', 'fchdir', '_chdir']
@@ -90,9 +92,10 @@ fn test_file_exercises_compiler_cache(source string, test_count int) bool {
 		&& source.contains_any_substr(["'V3_CACHE_TRACE'", '"V3_CACHE_TRACE"'])
 }
 
-// test_file_starts_autofree_compiler identifies nested compiler calls that pass -autofree.
+// test_file_starts_autofree_compiler identifies nested calls that launch the ownership compiler.
 pub fn test_file_starts_autofree_compiler(source string) bool {
-	if !source.contains("'-autofree'") && !source.contains('"-autofree"') {
+	if !source.contains_any_substr(["'-autofree'", '"-autofree"', "'-ownership'", '"-ownership"',
+		"'--ownership'", '"--ownership"', "'-downership'", '"-downership"']) {
 		return false
 	}
 	code := test_code_text(source)
@@ -471,7 +474,7 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	// declare or call is not part of the test binary.
 	original := input.sources[file] or { os.read_file(real_file) or { return none } }
 	if test_uses_own_module_cache(real_file, TestDetails{
-		own_cache: original.contains('-nocache') || original.contains('V3CACHE')
+		own_cache: test_chooses_own_cache(original)
 	}) {
 		return none
 	}
@@ -484,11 +487,14 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 			source[cleanup.end..]
 		hook = cleanup.text
 	}
+	// The code alone: a word in a comment neither runs nor declares anything.
+	code := test_text(source)
 	// Process state can leak even when a test saves some of it and defers cleanup.
-	if test_batch_process_identifiers.any(source_mentions_word(source, it))
-		|| test_batch_excluded_markers.any(source_contains_marker(source, it))
-		|| (source.contains_u8(`#`) && test_batch_native_directives.any(source.contains(it)))
-		|| (source.contains_u8(`@`) && test_batch_native_attributes.any(source.contains(it))) {
+	if test_batch_process_identifiers.any(source_mentions_word(code, it))
+		|| test_batch_excluded_markers.any(source_contains_marker(code, it))
+		|| source_contains_marker(source, test_batch_directive_marker)
+		|| (code.contains_u8(`#`) && test_batch_native_directives.any(code.contains(it)))
+		|| (code.contains_u8(`@`) && test_batch_native_attributes.any(code.contains(it))) {
 		return none
 	}
 	if !ts.test_batch_directives_allow(source) {
@@ -499,7 +505,7 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 		return none
 	}
 	// The compiler renames the suite hooks of each file of a batch, which a call breaks.
-	if test_batch_suite_hooks.any(source.count(it) > 1) {
+	if test_batch_suite_hooks.any(code.count(it) > 1) {
 		return none
 	}
 	lines := source.split_into_lines()
@@ -796,7 +802,22 @@ fn source_mentions_word(source string, word string) bool {
 // interpolations. A misread literal only makes a batch fail to compile, after
 // which its files run one by one.
 fn test_code_text(source string) string {
-	if !source.contains_u8(`'`) && !source.contains_u8(`"`) {
+	return test_text(source, keep_comments: true)
+}
+
+@[params]
+struct TestTextOptions {
+	keep_strings  bool // keep the contents of string literals
+	keep_comments bool // keep `//` and `/* */` comments
+}
+
+// test_text returns `source` with the contents of its string literals and its
+// comments replaced by spaces, except those that `opts` keeps. Newlines, rune
+// literals and the expressions of string interpolations stay.
+fn test_text(source string, opts TestTextOptions) string {
+	blank_strings := !opts.keep_strings && (source.contains_u8(`'`) || source.contains_u8(`"`))
+	blank_comments := !opts.keep_comments && source.contains_u8(`/`)
+	if !blank_strings && !blank_comments {
 		return source
 	}
 	out := source.clone()
@@ -811,8 +832,10 @@ fn test_code_text(source string) string {
 		c := out[i]
 		if quote != 0 {
 			if !raw && c == `\\` && i + 1 < out.len {
-				blank_test_text_byte(out, i)
-				blank_test_text_byte(out, i + 1)
+				if blank_strings {
+					blank_test_text_byte(out, i)
+					blank_test_text_byte(out, i + 1)
+				}
 				i += 2
 				continue
 			}
@@ -828,21 +851,31 @@ fn test_code_text(source string) string {
 				i += 2
 				continue
 			}
-			blank_test_text_byte(out, i)
+			if blank_strings {
+				blank_test_text_byte(out, i)
+			}
 			i++
 			continue
 		}
 		if c == `/` && i + 1 < out.len && out[i + 1] == `/` {
+			start := i
 			for i < out.len && out[i] != `\n` {
 				i++
+			}
+			if blank_comments {
+				blank_test_text_range(out, start, i)
 			}
 			continue
 		}
 		if c == `/` && i + 1 < out.len && out[i + 1] == `*` {
+			start := i
 			mut depth := 1
 			i += 2
 			for i < out.len && depth > 0 {
-				if out[i] == `/` && i + 1 < out.len && out[i + 1] == `*` {
+				if out[i] == `/` && i + 1 < out.len && out[i + 1] == `*`
+					&& (i + 2 >= out.len || out[i + 2] != `/`) {
+					// Like the scanner, `/*/` (as in `//*/`) closes the comment instead
+					// of opening a nested one.
 					depth++
 					i += 2
 				} else if out[i] == `*` && i + 1 < out.len && out[i + 1] == `/` {
@@ -851,6 +884,9 @@ fn test_code_text(source string) string {
 				} else {
 					i++
 				}
+			}
+			if blank_comments {
+				blank_test_text_range(out, start, i)
 			}
 			continue
 		}
@@ -892,8 +928,14 @@ fn test_code_text(source string) string {
 
 fn blank_test_text_byte(text string, i int) {
 	if text[i] != `\n` {
-		// test_code_text passes its private string copy.
+		// test_text passes its private string copy.
 		unsafe { text.str[i] = ` ` }
+	}
+}
+
+fn blank_test_text_range(text string, start int, end int) {
+	for i in start .. end {
+		blank_test_text_byte(text, i)
 	}
 }
 

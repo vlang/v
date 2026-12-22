@@ -94,10 +94,10 @@ fn unmodeled(x u32) u8 {
 	return C._BitScanForward(&pos, x)
 }
 ', 64)!
-	assert program.functions == 2
-	// A C prototype has no V body; only its unmodeled caller is skipped.
-	assert program.skipped.len == 1
-	assert program.skipped[0].function_name == 'unmodeled'
+	// A C prototype has no V body. The unmodeled C call is abstract: `pos`,
+	// whose address C receives, gets a fresh value.
+	assert program.functions == 3
+	assert program.skipped.len == 0
 	if config := model_solver() {
 		results := statuses(program, config)!
 		for key, status in results {
@@ -114,8 +114,10 @@ fn unmodeled(x u32) u8 {
 		'plain.v':        'fn C.__builtin_clz(x u32) i32\nfn f(x u32) i32 { return C.__builtin_clz(x) }'
 	} {
 		untrusted := generate_partial(name, source, 64)!
-		assert untrusted.functions == 0, name
-		assert untrusted.skipped.len == 1, name
+		// The call is abstract: no zero-argument check and no counting model.
+		assert untrusted.functions == 1, name
+		assert untrusted.skipped.len == 0, name
+		assert !untrusted.obligations.any(it.description.contains('nonzero')), name
 	}
 }
 
@@ -199,7 +201,8 @@ fn nan_payload(b u32) {
 ', 64)!
 	assert program.functions == 3
 	for source in ['fn f(x u32) u64 { return *unsafe { &u64(&x) } }',
-		'fn f(x int) u64 { return *unsafe { &u64(&x) } }', 'fn f(x u32) { unsafe { assert x == x } }'] {
+		'fn f(x int) u64 { return *unsafe { &u64(&x) } }',
+		'fn f(x &u8) { unsafe { assert *(x + 1) == 0 } }'] {
 		rejected := generate_partial('unsafe.v', source, 64)!
 		assert rejected.functions == 0, source
 	}

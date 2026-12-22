@@ -32,9 +32,19 @@
   #define vgc_atomic_store_u32(ptr, val) __atomic_store_4((uint32_t*)(ptr), (uint32_t)(val), 5)
   #define vgc_atomic_load_u64(ptr) ((uint64_t)__atomic_load_8((uint64_t*)(ptr), 5))
   #define vgc_atomic_store_u64(ptr, val) __atomic_store_8((uint64_t*)(ptr), (uint64_t)(val), 5)
-  #define vgc_atomic_add_u64(ptr, val) __atomic_add_fetch((volatile uint64_t*)(ptr), (uint64_t)(val), 5)
-  #define vgc_atomic_sub_u64(ptr, val) __atomic_sub_fetch((volatile uint64_t*)(ptr), (uint64_t)(val), 5)
-  #define vgc_atomic_add_u32(ptr, val) __atomic_add_fetch((volatile uint32_t*)(ptr), (uint32_t)(val), 5)
+  // Older TinyCC releases (the musl bundle, for one) have no __atomic_add_fetch or
+  // __atomic_sub_fetch builtin, so those calls became undefined symbols. Every
+  // libtcc1.a provides the fetch-then-op helpers; add the operand back to return
+  // the new value like the other branches do.
+  extern uint32_t __atomic_fetch_add_4(uint32_t* ptr, uint32_t val, int order);
+  extern uint64_t __atomic_fetch_add_8(uint64_t* ptr, uint64_t val, int order);
+  extern uint64_t __atomic_fetch_sub_8(uint64_t* ptr, uint64_t val, int order);
+  static inline uint64_t vgc_tcc_atomic_add_u64(uint64_t* ptr, uint64_t val) { return __atomic_fetch_add_8(ptr, val, 5) + val; }
+  static inline uint64_t vgc_tcc_atomic_sub_u64(uint64_t* ptr, uint64_t val) { return __atomic_fetch_sub_8(ptr, val, 5) - val; }
+  static inline uint32_t vgc_tcc_atomic_add_u32(uint32_t* ptr, uint32_t val) { return __atomic_fetch_add_4(ptr, val, 5) + val; }
+  #define vgc_atomic_add_u64(ptr, val) vgc_tcc_atomic_add_u64((uint64_t*)(ptr), (uint64_t)(val))
+  #define vgc_atomic_sub_u64(ptr, val) vgc_tcc_atomic_sub_u64((uint64_t*)(ptr), (uint64_t)(val))
+  #define vgc_atomic_add_u32(ptr, val) vgc_tcc_atomic_add_u32((uint32_t*)(ptr), (uint32_t)(val))
   #define vgc_atomic_cas_u32(ptr, expected, desired) __atomic_compare_exchange_4((uint32_t*)(ptr), (uint32_t*)(expected), (uint32_t)(desired), 5, 5)
   #define vgc_atomic_exchange_u32(ptr, val) ((uint32_t)__atomic_exchange_4((uint32_t*)(ptr), (uint32_t)(val), 5))
   #if defined(__x86_64__) || defined(__i386__)
@@ -85,7 +95,9 @@
 // atomic read-modify-write then, only a load and a store that do not tear: on a 64-bit target
 // a volatile access to an aligned 8-byte word is one load or one store (like the Linux kernel's
 // READ_ONCE and WRITE_ONCE). They are macros, so that counting an allocation costs no call, even
-// without optimization.
+// without optimization. Shared mark-phase counters (work queue, span queue, scan stats) are
+// updated by several mark workers at once, so they must use vgc_counter_add_atomic, which is
+// always an atomic read-modify-write on every target.
 // ============================================================
 #if UINTPTR_MAX > 0xFFFFFFFFu
   #define vgc_counter_load(ptr) (*(volatile uint64_t*)(ptr))
@@ -94,6 +106,7 @@
   #define vgc_counter_load(ptr) vgc_atomic_load_u64(ptr)
   #define vgc_counter_add(ptr, val) ((void)vgc_atomic_add_u64(ptr, val))
 #endif
+#define vgc_counter_add_atomic(ptr, val) ((void)vgc_atomic_add_u64(ptr, val))
 // Counts an object of size bytes, allocated for a request of n bytes, in the counters of a
 // thread's cache slot.
 #define vgc_count_alloc(live_ptr, alloc_ptr, size, n) (vgc_counter_add(live_ptr, size), vgc_counter_add(alloc_ptr, n))
@@ -155,10 +168,10 @@
           TlsSetValue(_vgc_cache_idx_slot, value);
       }
   }
-#elif defined(__TINYC__) && defined(__APPLE__)
+#elif defined(__TINYC__)
   // TinyCC's Mach-O output has no working thread-local storage: writing a `__thread` variable
-  // crashes. Keep the index in a pthread key instead, stored as idx + 1 so that a thread
-  // without a value reads -1.
+  // crashes, and the TinyCC that CI bundles for Linux does not accept `__thread` at all. Keep the
+  // index in a pthread key instead, stored as idx + 1 so that a thread without a value reads -1.
   // The key also tells vgc when the thread exits (see vgc_watch_thread_exit).
   #include <pthread.h>
   static void vgc_thread_exit_dispatch(void* value);
@@ -418,8 +431,20 @@ static void vgc_call_with_registers_spilled(vgc_spill_fn fn, void* arg) {
       return n;
   }
 #elif defined(__linux__) || defined(__ANDROID__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__) || defined(__OpenBSD__)
-  #include <link.h>
-  #if defined(__GLIBC__) && !defined(__USE_GNU)
+  #if defined(__TINYC__) && defined(__linux__)
+    // glibc's <link.h> pulls in <bits/link.h>, whose audit structs use __int128_t, which TinyCC
+    // does not support. The ELF types and the declaration below are all that is needed.
+    #include <elf.h>
+    #if UINTPTR_MAX > 0xFFFFFFFFu
+      #define ElfW(type) Elf64_##type
+    #else
+      #define ElfW(type) Elf32_##type
+    #endif
+    #define VGC_OWN_DL_PHDR_INFO 1
+  #else
+    #include <link.h>
+  #endif
+  #if (defined(__GLIBC__) && !defined(__USE_GNU)) || defined(VGC_OWN_DL_PHDR_INFO)
     // glibc declares dl_iterate_phdr and struct dl_phdr_info only with _GNU_SOURCE, which V's
     // C output does not define before its first libc header. Declare the function, and read the
     // leading fields of the struct through a copy of its layout.
@@ -704,7 +729,7 @@ static void vgc_set_thread_exit_hook(vgc_thread_exit_fn fn) { vgc_thread_exit_ho
 static void vgc_thread_exit_dispatch(void* value) {
     if (value != NULL && vgc_thread_exit_hook != NULL) vgc_thread_exit_hook(value);
 }
-#if defined(__TINYC__) && (defined(_WIN32) || defined(__APPLE__))
+#if defined(__TINYC__)
   // The slot that holds the cache index calls vgc_thread_exit_dispatch.
   static void vgc_watch_thread_exit(int idx) { (void)idx; }
 #elif defined(_WIN32)

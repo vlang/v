@@ -7,7 +7,7 @@ import v.transform
 import v.types
 
 fn lock_codegen_gen_c(name string, source string) string {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -27,7 +27,7 @@ fn lock_codegen_gen_c(name string, source string) string {
 }
 
 fn lock_codegen_gen_c_sources(name string, files map[string]string) string {
-	root := os.join_path(os.temp_dir(), 'v3_${name}')
+	root := os.join_path(os.temp_dir(), 'v_${name}')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}
@@ -70,8 +70,7 @@ fn lock_codegen_counter_fn_fragment(c_code string, name string, return_type stri
 	body_start := rest.index(') {') or { return rest }
 	after_body_start := rest[body_start + 3..]
 	mut next_fn := after_body_start.len
-	for marker in ['\nvoid ', '\nint ', '\ni64 ', '\nstring ', '\nArray_', '\n__v_option_',
-		'\n__v_result_'] {
+	for marker in ['\nvoid ', '\nint ', '\ni64 ', '\nstring ', '\nArray_', '\n__Vo_', '\n__Vr_'] {
 		if idx := after_body_start.index(marker) {
 			if idx < next_fn {
 				next_fn = idx
@@ -198,7 +197,7 @@ fn assert_lock_if_tail_value_set_before_unlock(c_code string) {
 }
 
 fn assert_lock_question_defer_runs_before_error_return(c_code string, name string) {
-	fragment := lock_codegen_counter_fn_fragment(c_code, name, '__v_result_i64')
+	fragment := lock_codegen_counter_fn_fragment(c_code, name, '__Vr_i64')
 	assert fragment.len > 0, c_code
 	defer_idx := fragment.index('->val = 2;') or { -1 }
 	assert defer_idx >= 0, fragment
@@ -467,13 +466,13 @@ fn main() {
 	_ := Holder{}
 }
 ')
-	assert c_code.contains('struct __shared____v_option_i64 {'), c_code
-	assert c_code.contains('\t__v_option_i64 val;'), c_code
-	assert c_code.contains('struct __shared____v_option_string {'), c_code
-	assert c_code.contains('\t__v_option_string val;'), c_code
-	assert c_code.contains('\t__shared____v_option_i64* a;'), c_code
-	assert c_code.contains('\t__shared____v_option_string* b;'), c_code
-	assert !c_code.contains('struct __shared____v_option_i64 {\n\tsync__RwMutex mtx;\n\t__v_option_string val;'), c_code
+	assert c_code.contains('struct __shared____Vo_i64 {'), c_code
+	assert c_code.contains('\t__Vo_i64 val;'), c_code
+	assert c_code.contains('struct __shared____Vo_string {'), c_code
+	assert c_code.contains('\t__Vo_string val;'), c_code
+	assert c_code.contains('\t__shared____Vo_i64* a;'), c_code
+	assert c_code.contains('\t__shared____Vo_string* b;'), c_code
+	assert !c_code.contains('struct __shared____Vo_i64 {\n\tsync__RwMutex mtx;\n\t__Vo_string val;'), c_code
 }
 
 fn test_shared_wrapper_uses_gc_aware_allocator() {
@@ -580,9 +579,9 @@ pub:
 }
 '
 	})
-	assert c_code.contains('v3_map_str(guarded_record.values->val, 1, 1, 0)'), c_code
-	assert c_code.contains('v3_map_str(plain_record.values, 1, 1, 0)'), c_code
-	assert !c_code.contains('v3_map_str(plain_record.values->val,'), c_code
+	assert c_code.contains('v_map_str(guarded_record.values->val, 1, 1, 0)'), c_code
+	assert c_code.contains('v_map_str(plain_record.values, 1, 1, 0)'), c_code
+	assert !c_code.contains('v_map_str(plain_record.values->val,'), c_code
 }
 
 fn test_array_of_shared_append_boxes_payload() {
@@ -600,5 +599,5 @@ fn main() {
 ')
 	assert c_code.contains('array_push(&items, &(__shared__main__Item*[]){'), c_code
 	assert c_code.contains('__dup__shared__main__Item'), c_code
-	assert !c_code.contains('main__Item __arr_val_0 = item;\n\tarray_push(&items, &__arr_val_0);'), c_code
+	assert !c_code.contains('main__Item __Av_0 = item;\n\tarray_push(&items, &__Av_0);'), c_code
 }

@@ -1,0 +1,10 @@
+struct S {
+	s f32
+}
+
+fn main() {
+	mut sra := []S{}
+	sra << S{ s:0 }
+	sra << S{ s:0 ]}
+	println(sra)
+}

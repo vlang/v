@@ -1,5 +1,5 @@
 // vtest build: false // This should be build with: v -use-coroutines simple_coroutines.v
-// Note: the Photon wrapper is not yet trivial enough to build/install on the CI.
+// Note: coroutines are provided by the in-tree `-use-coroutines` scheduler.
 import coroutines
 import time
 import os
@@ -20,6 +20,7 @@ fn foo2(a int) {
 		// C.printf(c'hello from foo2() a=%d\n', a)
 		coroutines.sleep(2 * time.second)
 		i++
+		// HTTP/TLS may still block the scheduler thread; use spawn for blocking work.
 		resp := http.get('https://vlang.io/utc_now') or { panic(err) }
 		println(resp)
 		mut f := os.create('/tmp/FOO2_a${i}') or { panic(err) }

@@ -287,7 +287,7 @@ fn test_nonblock_connect_timeout_test_net_1() ! {
 // wrong.example, trusted via the returned PEM. Each caller gets a fresh
 // listener; the acceptor serves one echo exchange.
 fn wrong_example_server() !(&Listener, int, string) {
-	key := rsa.generate_key(rsa.KeyGenOptions{ bits: 1024 }) or { panic('keygen: ${err}') }
+	key := rsa.generate_key(2048) or { panic('keygen: ${err}') }
 	now := time.now()
 	_, cert_der := rsa.generate_self_signed(x509.CertGenOptions{
 		common_name: 'wrong.example'
@@ -295,7 +295,7 @@ fn wrong_example_server() !(&Listener, int, string) {
 		not_before:  now
 		not_after:   now.add_days(30)
 	}, key) or { panic('cert gen: ${err}') }
-	key_pem := key.to_pem_pkcs8() or { panic('key pem: ${err}') }
+	key_pem := key.to_pem()
 	cert_pem := pem.Block{
 		block_type: 'CERTIFICATE'
 		data:       cert_der

@@ -1,0 +1,25 @@
+const names = ['a', 'b']
+
+@[attribute]
+struct Route {
+	first string = names[0]
+}
+
+@[attribute]
+struct Mask {
+	value u64 = u64(~u32(0)) + 1
+}
+
+const mask = u64(~u32(0)) + 1
+const mask_a = mask
+const mask_b = mask_a
+const mask_c = mask_b
+const mask_d = mask_c
+
+@[attribute]
+struct AliasedMask {
+	value u64 = mask_d
+}
+
+fn main() {
+}

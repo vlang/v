@@ -149,6 +149,21 @@ fn test_diagnostic_external_tool_build_args_disable_gc() {
 	assert external_tool_compile_args('vfmt', ['-prod']) == ['-prod']
 }
 
+fn test_external_tool_build_args_leave_ownership_modes_to_the_tool() {
+	// Ownership modes describe the programs a helper compiles. The launcher passes them
+	// to the tool again at run time, so they must not be part of the helper's own build.
+	assert external_tool_compile_args('vtest', ['-ownership', '-autofree', '-gc', 'none']) == [
+		'-gc',
+		'none',
+	]
+	assert external_tool_compile_args('vbug-report-send', ['--ownership', '-cc', 'gcc']) == [
+		'-cc',
+		'gcc',
+	]
+	// A value that happens to spell an ownership flag is a value, not an option.
+	assert external_tool_compile_args('vfmt', ['-cflags', '-autofree']) == ['-cflags', '-autofree']
+}
+
 fn test_tools_that_consume_prefix_compiler_options_receive_them() {
 	prefix := ['-silent', '-N', '-W', '-check']
 	assert external_tool_runtime_args('build-tools', prefix, ['build-tools']) == [
@@ -350,7 +365,7 @@ fn test_tool_launcher_does_not_select_a_checkout_above_its_cache() {
 	}
 }
 
-fn test_windows_makev_keeps_the_v3_tcc_root_absolute() {
+fn test_windows_makev_keeps_the_v_tcc_root_absolute() {
 	root := find_vroot(@FILE) or { panic('missing vroot') }
 	source := os.read_file(os.join_path(root, 'makev.bat'))!
 	assert source.contains('set tcc_dir=%~dp0thirdparty\\tcc')
@@ -539,7 +554,7 @@ fn test_install_external_tool_modules_leaves_a_build_with_a_path_to_the_compiler
 }
 
 fn test_ownership_bootstrap_recognizes_compiler_inputs_only() {
-	root := os.join_path(os.temp_dir(), 'v3_bootstrap_inputs_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_bootstrap_inputs_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	for entry in ['cmd/v', 'vlib/v'] {
 		directory := os.join_path(root, entry)
@@ -632,6 +647,22 @@ fn test_test_launcher_builds_host_helper_and_preserves_test_target() {
 			}
 		}
 	}
+}
+
+fn test_test_runners_are_built_without_the_coverage_folder() {
+	for tool in ['vtest', 'vtest-self'] {
+		for option in ['-coverage', '-cov'] {
+			prefix := ['-no-skip-unused', option, 'covdir', '-d', 'x']
+			assert external_tool_compile_args(tool, prefix) == ['-no-skip-unused', '-d', 'x']
+			assert external_tool_build_args(tool, prefix) == ['-no-skip-unused', '-d', 'x']
+		}
+	}
+	// The tests that the runner compiles get the folder.
+	prefix := ['-coverage', 'covdir']
+	runtime_args := external_tool_runtime_args('test', prefix, ['test', 'one_test.v'])
+	assert runtime_args == [...prefix, 'test', 'one_test.v']
+	assert external_tool_compile_args('vdemo', prefix) == prefix
+	assert external_tool_compile_args('vtest', ['-d', '-coverage']) == ['-d', '-coverage']
 }
 
 fn test_host_tool_filters_preserve_other_option_operands() {

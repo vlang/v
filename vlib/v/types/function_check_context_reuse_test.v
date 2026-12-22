@@ -56,6 +56,14 @@ fn test_function_check_context_reset_detaches_shared_arrays_and_clears_semantic_
 	ctx.unsafe_alias_break_states = unsafe_states
 	ctx.pointer_alias_break_states = pointer_states
 	ctx.pointer_alias_continue_states = pointer_states
+	ctx.scope_path_ended = true
+	ctx.scope_loops = [
+		PreallocScopeLoop{
+			break_states:      [PreallocScopeState{ epoch_counter: 1 }]
+			continue_states:   [PreallocScopeState{ epoch_counter: 2 }]
+			inactive_continue: true
+		},
+	]
 	ctx.generic_params = params
 	ctx.node_id = 7
 	ctx.concrete_generic_receiver_specialization = true
@@ -76,6 +84,11 @@ fn test_function_check_context_reset_detaches_shared_arrays_and_clears_semantic_
 	assert pointer_states == [[{
 		'value': ['target']
 	}]]
+	assert cloned.scope_path_ended
+	assert cloned.scope_loops.len == 1
+	assert cloned.scope_loops[0].break_states == [PreallocScopeState{ epoch_counter: 1 }]
+	assert cloned.scope_loops[0].continue_states == [PreallocScopeState{ epoch_counter: 2 }]
+	assert cloned.scope_loops[0].inactive_continue
 	assert cloned.method_value_locals['value']
 	assert cloned.preflight_option_layers[flat.NodeId(1)].keys == ['value']
 	assert cloned.preflight_option_layers[flat.NodeId(1)].restores_smartcasts
@@ -114,7 +127,7 @@ fn context_reuse_assert_outer(tc &TypeChecker, key string) {
 }
 
 fn test_function_check_context_early_errors_restore_outer_before_reuse() {
-	path := os.join_path(os.vtmp_dir(), 'v3_function_context_early_errors_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_function_context_early_errors_${os.getpid()}.v')
 	os.write_file(path, 'module main
 fn public_builtin() {}
 fn (global_receiver int) method() {}
@@ -201,7 +214,7 @@ fn context_reuse_check(path string, fast bool, mode int) &TypeChecker {
 }
 
 fn test_function_check_context_reuse_matches_fresh_and_freed_scoped_batches() {
-	path := os.join_path(os.vtmp_dir(), 'v3_function_context_reuse_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_function_context_reuse_${os.getpid()}.v')
 	os.write_file(path, 'module main
 type Value = int | string
 fn identity[T](value T) T { return value }

@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn global_decl_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_global_decl_codegen_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_global_decl_codegen_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -10,9 +10,9 @@ fn global_decl_fixture_dir() string {
 fn global_decl_run_good(name string, source string) string {
 	root := global_decl_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_${name}.v')
+	src := os.join_path(root, 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
-	bin := os.join_path(root, 'v3_${name}')
+	bin := os.join_path(root, 'v_${name}')
 	compile := os.exec([@VEXE, '-enable-globals', '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
@@ -24,8 +24,8 @@ fn global_decl_run_good(name string, source string) string {
 fn global_decl_generate_c(name string, source string) string {
 	root := global_decl_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_${name}.v')
-	c_path := os.join_path(root, 'v3_${name}.c')
+	src := os.join_path(root, 'v_${name}.v')
+	c_path := os.join_path(root, 'v_${name}.c')
 	os.write_file(src, source) or { panic(err) }
 	generate := os.exec([@VEXE, '-enable-globals', '-cc', 'clang', '-o', c_path, '${src}'])
 	assert generate.exit_code == 0, generate.output
@@ -304,7 +304,7 @@ type Payload = string | int
 
 __global modes = []Mode{len: 2}
 __global shared_mode shared Mode
-__global payloads = []Payload{len: 1}
+__global payloads = []Payload{len: 1, init: Payload('')}
 __global payload shared Payload
 
 fn describe(value Payload) string {
@@ -363,7 +363,7 @@ fn main() {
 	for name, fixture in files {
 		os.write_file(os.join_path(root, name), fixture) or { panic(err) }
 	}
-	bin := os.join_path(root, 'v3_global_init_batch')
+	bin := os.join_path(root, 'v_global_init_batch')
 	compile := os.exec([@VEXE, '-enable-globals', root, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output

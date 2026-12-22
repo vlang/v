@@ -12,6 +12,9 @@ module main
 // discover on its own is the order to call them in, and which questions only one
 // of them can answer.
 pub fn instructions(ws &Workspace) string {
+	if ws.compact {
+		return 'Use v_check for structured V diagnostics and v_stdlib_doc for standard library signatures and docs. Paths are workspace-relative.\n'
+	}
 	return '# V language server\n' +
 		'\n' +
 		'This server is the V compiler itself. It reads and edits V code with the\n' +
@@ -26,6 +29,9 @@ pub fn instructions(ws &Workspace) string {
 		'3. `v_check` after every change. It is the only authoritative answer to\n' +
 		'   "does it compile", and it returns records with file, line and column.\n' +
 		'4. `v_test_run` for behaviour. `v_check` will not catch a wrong result.\n' +
+		'   Run `v_affected` first to narrow the suite to the tests a change can reach.\n' +
+		'5. `v_verify` when the code has contracts or an arithmetic boundary: it\n' +
+		'   proves what `v_check` only type-checks. It needs a solver.\n' +
 		'\n' +
 		'## Before guessing, ask\n' +
 		'\n' +

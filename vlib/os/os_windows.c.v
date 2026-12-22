@@ -549,12 +549,9 @@ fn wide_ptr_to_string(wstr &u16) string {
 }
 
 fn looks_like_utf16le_captured_output(raw string) bool {
-	if raw.len < 2 {
+	if raw.len < 2 || raw.len % 2 != 0 {
 		return false
 	}
-	// Allow odd-length buffers: Windows text-mode translation can insert
-	// extra bytes (e.g. \r before \n), producing odd-length UTF-16LE output.
-	// In that case, just ignore the trailing byte during detection.
 	if raw[0] == 0xff && raw[1] == 0xfe {
 		return true
 	}
@@ -610,10 +607,34 @@ fn utf16_captured_output_to_string(raw string, little_endian bool) string {
 	return res
 }
 
+// Text-mode output can insert a CR before each LF byte in UTF-16LE.
+// Recover only when the entire stream then consists of non-NUL ASCII pairs.
+fn translated_utf16le_output(raw string) bool {
+	mut i := if raw.starts_with('\xff\xfe') { 2 } else { 0 }
+	mut translated := false
+	for i < raw.len {
+		if raw[i] == `\r` && i + 1 < raw.len && raw[i + 1] == `\n` {
+			translated = true
+			i++
+		}
+		if i + 1 >= raw.len || raw[i] == 0 || raw[i] >= 128 || raw[i + 1] != 0 {
+			return false
+		}
+		i += 2
+	}
+	return translated
+}
+
 @[manualfree]
 fn decode_windows_captured_output(raw string) string {
 	if raw.len == 0 {
 		return ''
+	}
+	if raw.contains('\r\n\x00') && translated_utf16le_output(raw) {
+		clean := raw.replace('\r\n', '\n')
+		result := utf16_captured_output_to_string(clean, true)
+		unsafe { clean.free() }
+		return result
 	}
 	if looks_like_utf16le_captured_output(raw) {
 		return utf16_captured_output_to_string(raw, true)
@@ -622,41 +643,8 @@ fn decode_windows_captured_output(raw string) string {
 		return utf16_captured_output_to_string(raw, false)
 	}
 	if validate.utf8_string(raw) {
-		// Check for embedded null bytes, which suggest this is actually UTF-16
-		// that wasn't detected (e.g. due to text-mode \r\n translation corrupting
-		// the byte alignment). Strip null bytes as a recovery heuristic.
-		mut has_null := false
-		for i in 0 .. raw.len {
-			if raw[i] == 0 {
-				has_null = true
-				break
-			}
-		}
-		if !has_null {
-			return raw
-		}
-		mut nulls := 0
-		for i in 0 .. raw.len {
-			if raw[i] == 0 {
-				nulls++
-			}
-		}
-		if nulls * 4 < raw.len {
-			return raw
-		}
-		// Contains many null bytes - likely corrupted UTF-16LE.
-		// Strip null bytes and normalize \r\n to \n (text-mode artifacts).
-		mut cleaned := strings.new_builder(raw.len)
-		for i in 0 .. raw.len {
-			if raw[i] == 0 {
-				continue
-			}
-			if raw[i] == 0x0D && i + 1 < raw.len && raw[i + 1] == 0x0A {
-				continue
-			}
-			cleaned.write_u8(raw[i])
-		}
-		return cleaned.str()
+		// NUL delimiters are valid in UTF-8, including output containing CRLF.
+		return raw
 	}
 	mut wide := raw.to_wide(from_ansi: true)
 	if isnil(wide) {
@@ -684,6 +672,8 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 	}
 	mut find_file_data := Win32finddata{}
 	wpattern := pattern.replace('/', '\\').to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wpattern) } }
 	h_find_files := C.FindFirstFile(wpattern, voidptr(&find_file_data))
 
 	defer {
@@ -825,14 +815,24 @@ pub fn ls(path string) ![]string {
 	mut path_files := '${path}\\*'
 	// NOTE:TODO: once we have a way to convert utf16 wide character to utf8
 	// we should use FindFirstFileW and FindNextFileW
-	mut h_find_files := C.FindFirstFile(path_files.to_wide(), voidptr(&find_file_data))
+	w_path_files := path_files.to_wide()
+	mut extended_pattern := unsafe { &u16(nil) }
+	defer {
+		// FindFirstFile borrows both buffers. Preserve GetLastError until the failure check.
+		unsafe { free(w_path_files) }
+		if !isnil(extended_pattern) {
+			unsafe { free(extended_pattern) }
+		}
+	}
+	mut h_find_files := C.FindFirstFile(w_path_files, voidptr(&find_file_data))
 	// Measure the actual search pattern: `path` plus `\*` can reach past
 	// MAX_PATH while `path` alone stays below it (258/259-unit dirs).
 	if h_find_files == invalid_handle_value && windows_needs_extended_path(path_files) {
 		// Retry through the extended-length form, which plain Win32 calls
 		// cannot resolve past MAX_PATH when long paths are disabled in the OS.
 		path_files = windows_extended_path(path) + '\\*'
-		h_find_files = C.FindFirstFile(path_files.to_wide(), voidptr(&find_file_data))
+		extended_pattern = path_files.to_wide()
+		h_find_files = C.FindFirstFile(extended_pattern, voidptr(&find_file_data))
 	}
 	// Handle cases where files cannot be opened. for example:"System Volume Information"
 	if h_find_files == invalid_handle_value {
@@ -1280,12 +1280,25 @@ fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 }
 
 // mkdir creates a new directory with the specified path.
+// After `\\?\` Windows takes every name as it is: `\\?\C:\a.` makes `a.`, where `C:\a.` makes `a`,
+// and `..` or a doubled separator between names is an error. A `/` in such a path still counts
+// as `\`.
 pub fn mkdir(path string, params MkdirParams) ! {
 	if path == '.' {
 		return
 	}
-	apath := real_path(path)
-	if !C.CreateDirectory(apath.to_wide(), 0) {
+	// real_path drops a device prefix, and the rest can name another directory. `/` is replaced as
+	// in exists and is_dir, so that they find the directory that is made here.
+	apath := if has_device_prefix(path) { path.replace('/', '\\') } else { real_path(path) }
+	if is_unc_tag_without_share(apath) {
+		// There is no folder to make, so CreateDirectoryW is not asked: ERROR_BAD_PATHNAME.
+		return error_with_code('mkdir failed for "${apath}", because it names no share: ' +
+			get_error_msg(161), 161)
+	}
+	w_apath := apath.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_apath) } }
+	if !C.CreateDirectory(w_apath, 0) {
 		// Read the code before the concatenation below allocates, or the message
 		// can name an error that never happened. See native_glob_pattern.
 		error_num := int(C.GetLastError())
@@ -1511,6 +1524,10 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	}
 
 	mut command_line_ptr := command_line_text.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here. The pointer above
+	// may move to the expanded copy, so the free uses this copy of it.
+	command_line_wide := command_line_ptr
+	defer { unsafe { free(command_line_wide) } }
 	mut expanded_command_line := [32768]u16{}
 	if expand_environment {
 		C.ExpandEnvironmentStringsW(command_line_ptr, voidptr(&expanded_command_line), 32768)
@@ -1520,6 +1537,9 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	if application_name != '' {
 		application_name_ptr = application_name.to_wide()
 	}
+	// to_wide allocates a buffer that nothing else holds, so it is freed here. Without an
+	// application name the pointer stays nil, and `free` returns at once for nil.
+	defer { unsafe { free(application_name_ptr) } }
 	windows_avoid_long_temp_env()
 	create_process_ok := C.CreateProcessW(application_name_ptr, command_line_ptr, 0, 0, C.TRUE,
 		C.CREATE_NO_WINDOW, 0, 0, voidptr(&start_info), voidptr(&proc_info))
@@ -1578,7 +1598,13 @@ pub fn symlink(origin string, target string) ! {
 		}
 
 		flags ^= 2 // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
-		res := C.CreateSymbolicLinkW(target.to_wide(), origin.to_wide(), flags)
+		w_target := target.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(w_target) } }
+		w_origin := origin.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(w_origin) } }
+		res := C.CreateSymbolicLinkW(w_target, w_origin, flags)
 
 		// 1 = success, != 1 failure => https://stackoverflow.com/questions/33010440/createsymboliclink-on-windows-10
 		if res != 1 {
@@ -1601,7 +1627,13 @@ pub fn readlink(path string) !string {
 
 // link creates a hard link and preserves the Win32 error code on failure.
 pub fn link(origin string, target string) ! {
-	res := C.CreateHardLinkW(target.to_wide(), origin.to_wide(), unsafe { nil })
+	w_target := target.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_target) } }
+	w_origin := origin.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_origin) } }
+	res := C.CreateHardLinkW(w_target, w_origin, unsafe { nil })
 	// 1 = success, != 1 failure => https://stackoverflow.com/questions/33010440/createsymboliclink-on-windows-10
 	if res != 1 {
 		code := int(C.GetLastError())
@@ -1610,6 +1642,89 @@ pub fn link(origin string, target string) ! {
 	if !exists(target) {
 		return error('C.CreateHardLinkW reported success, but link still does not exist')
 	}
+}
+
+// The CRT declares the handle as intptr_t; V `int` has the pointer width.
+fn C._open_osfhandle(osfhandle int, flags int) int
+
+// windows_errno_eloop is ELOOP as the MSVC and MinGW CRTs define it. TinyCC's
+// errno.h has no ELOOP, so it cannot be read from C.
+const windows_errno_eloop = 114
+
+fn C.SetEndOfFile(handle voidptr) int
+
+// windows_open_no_follow opens `path` with `flags`, an _wopen style flag set,
+// without following a reparse point as the final component, and returns the CRT
+// descriptor of the opened file. Components before the last one still resolve.
+fn windows_open_no_follow(path string, flags int) !int {
+	w_path := path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_path) } }
+	mut access := u32(C.GENERIC_READ)
+	if flags & o_rdwr != 0 {
+		access = u32(C.GENERIC_READ | C.GENERIC_WRITE)
+	} else if flags & o_wronly != 0 {
+		access = u32(C.GENERIC_WRITE)
+	}
+	share_mode := u32(C.FILE_SHARE_READ | C.FILE_SHARE_WRITE | C.FILE_SHARE_DELETE)
+	// FILE_FLAG_OPEN_REPARSE_POINT opens a link itself instead of its target, so the
+	// final component is never followed. FILE_FLAG_BACKUP_SEMANTICS is what opens a
+	// directory, and a junction is one. Nothing is created or truncated yet: a link
+	// has to be rejected first.
+	mut handle := C.CreateFileW(w_path, access, share_mode, unsafe { nil }, u32(C.OPEN_EXISTING),
+		u32(C.FILE_ATTRIBUTE_NORMAL) | u32(C.FILE_FLAG_OPEN_REPARSE_POINT) | u32(C.FILE_FLAG_BACKUP_SEMANTICS),
+		unsafe { nil })
+	if handle == invalid_handle_value {
+		open_error := int(C.GetLastError())
+		if open_error != int(C.ERROR_FILE_NOT_FOUND) && open_error != int(C.ERROR_PATH_NOT_FOUND) {
+			return error_win32(code: open_error)
+		}
+		if flags & o_create == 0 {
+			return error_win32(code: open_error)
+		}
+		// Nothing was at the path. CREATE_NEW is atomic, and with OPEN_REPARSE_POINT it
+		// fails instead of following a link that appeared in the meantime.
+		handle = C.CreateFileW(w_path, access, share_mode, unsafe { nil }, u32(C.CREATE_NEW),
+			u32(C.FILE_ATTRIBUTE_NORMAL) | u32(C.FILE_FLAG_OPEN_REPARSE_POINT), unsafe { nil })
+		if handle == invalid_handle_value {
+			return error_win32(code: int(C.GetLastError()))
+		}
+	} else {
+		if flags & o_excl != 0 {
+			C.CloseHandle(handle)
+			C.errno = int(C.EEXIST)
+			return error_posix()
+		}
+		mut information := WindowsFileInformation{}
+		// When the information cannot be read, the handle is kept, as with _wopen.
+		has_information := C.GetFileInformationByHandle(handle, voidptr(&information)) != 0
+		if has_information && information.file_attributes & windows_file_attribute_reparse_point != 0 {
+			C.CloseHandle(handle)
+			return error_with_code('os.open_file_opts: "${path}" is a symbolic link',
+				windows_errno_eloop)
+		}
+		// FILE_FLAG_BACKUP_SEMANTICS also opens a plain directory, which _wopen
+		// refuses with EACCES. Refuse it the same way, so no_follow does not change
+		// what can be opened.
+		if has_information && information.file_attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+			C.CloseHandle(handle)
+			C.errno = int(C.EACCES)
+			return error_posix()
+		}
+		if flags & o_trunc != 0 {
+			if C.SetEndOfFile(handle) == 0 {
+				code := int(C.GetLastError())
+				C.CloseHandle(handle)
+				return error_win32(code: code)
+			}
+		}
+	}
+	fd := C._open_osfhandle(int(handle), flags & (o_append | o_binary | o_wronly | o_rdwr))
+	if fd == -1 {
+		C.CloseHandle(handle)
+		return error('Failed to open or create file "${path}"')
+	}
+	return fd
 }
 
 pub fn (mut f File) close() {
@@ -1766,7 +1881,7 @@ fn C.GetLongPathName(short_path &u16, long_path &u16, long_path_bufsize u32) u32
 // can be the equivalent of `c:\folder\some spa ces`. On *nix, it just returns a copy of the input path.
 fn get_long_path(path string) !string {
 	if !path.contains('~') {
-		return path
+		return path.clone()
 	}
 	input_short_path := path.to_wide()
 	defer {

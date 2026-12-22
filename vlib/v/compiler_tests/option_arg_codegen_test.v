@@ -3,10 +3,10 @@ import v.tempname
 
 fn option_arg_workspace(name string) (string, string) {
 	token := tempname.unique_token()
-	dir := os.join_path(os.vtmp_dir(), 'v3_option_arg_${token}')
+	dir := os.join_path(os.vtmp_dir(), 'v_option_arg_${token}')
 	os.mkdir(dir) or { panic(err) }
 	// Retained C files use the binary basename in the shared V temp directory.
-	bin := os.join_path(dir, 'v3_${name}_${token}') + $if windows { '.exe' } $else { '' }
+	bin := os.join_path(dir, 'v_${name}_${token}') + $if windows { '.exe' } $else { '' }
 	return dir, bin
 }
 
@@ -29,7 +29,7 @@ fn option_arg_compile(input string, bin string) string {
 fn option_arg_compile_and_run(name string, source string) (string, string) {
 	dir, bin := option_arg_workspace(name)
 	defer { os.rmdir_all(dir) or {} }
-	src := os.join_path(dir, 'v3_${name}.v')
+	src := os.join_path(dir, 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	c_source := option_arg_compile(src, bin)
 	run := os.exec([bin])
@@ -78,12 +78,12 @@ fn option_arg_c_case(generated string, name string) string {
 }
 
 fn option_arg_generated_c(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_option_arg_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_option_arg_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	base := os.join_path(dir, 'v3_${name}')
+	base := os.join_path(dir, 'v_${name}')
 	src := base + '.v'
 	os.write_file(src, source) or { panic(err) }
 	c_path := base + '.c'
@@ -147,7 +147,7 @@ fn main() {
 		OptionArgFixture{'optional_clone_return_codegen_input', "fn clone_array(src []int) ?[]int {\n\treturn src.clone()\n}\n\nfn clone_array_defer(src []int) ?[]int {\n\tdefer {}\n\treturn src.clone()\n}\n\nfn clone_map(src map[string]int) ?map[string]int {\n\treturn src.clone()\n}\n\nfn clone_map_defer(src map[string]int) ?map[string]int {\n\tdefer {}\n\treturn src.clone()\n}\n\nfn array_sum(values []int) int {\n\tmut total := 0\n\tfor value in values {\n\t\ttotal += value\n\t}\n\treturn total\n}\n\nfn main() {\n\tmut values := []int{}\n\tvalues << 2\n\tvalues << 5\n\tarr := clone_array(values) or { []int{} }\n\tarr_defer := clone_array_defer(values) or { []int{} }\n\tmut lookup := map[string]int{}\n\tlookup['a'] = 3\n\tlookup['b'] = 4\n\tcloned := clone_map(lookup) or { map[string]int{} }\n\tcloned_defer := clone_map_defer(lookup) or { map[string]int{} }\n\tassert array_sum(arr) == 7\n\tassert array_sum(arr_defer) == 7\n\tassert cloned['a'] + cloned['b'] == 7\n\tassert cloned_defer['a'] + cloned_defer['b'] == 7\n\tprintln('ok')\n}\n", 'ok'},
 	])
 	literal := option_arg_c_case(c_code, 'optional_literal_expected_wrapper')
-	assert literal.contains('optional_literal_expected_wrapper__take((__v_option_i64){.ok = true, .value = 1})'), literal
+	assert literal.contains('optional_literal_expected_wrapper__take((__Vo_i64){.ok = true, .value = 1})'), literal
 
 	prefix := 'optional_generic_concrete_abi_run__'
 	take := if c_code.contains('${prefix}take_T_v_int(') {
@@ -155,9 +155,9 @@ fn main() {
 	} else {
 		'${prefix}take_T_int'
 	}
-	assert c_code.contains('i64 ${take}(__v_option_i64 x, i64 fallback)'), c_code
+	assert c_code.contains('i64 ${take}(__Vo_i64 x, i64 fallback)'), c_code
 	// A plain ?int and a specialized ?T with T = int share the same C wrapper.
-	assert !c_code.contains('__v_option_int'), c_code
+	assert !c_code.contains('__Vo_int'), c_code
 	concrete := option_arg_c_case(c_code, 'optional_generic_concrete_abi_run')
 	assert concrete.contains('${take}(${prefix}maybe(), 0)'), concrete
 	assert concrete.contains('${take}(x, 0)'), concrete
@@ -201,7 +201,7 @@ fn main() {
 		OptionArgFixture{'ierror_as_expr_unbox_payload', "struct InvalidPatternError {\n\tvalid_up_to int\n}\n\nfn (err InvalidPatternError) msg() string {\n\treturn 'invalid'\n}\n\nfn (err InvalidPatternError) code() int {\n\treturn 0\n}\n\nfn fail() !string {\n\treturn InvalidPatternError{\n\t\tvalid_up_to: 3\n\t}\n}\n\nfn main() {\n\tfail() or {\n\t\tperr := err as InvalidPatternError\n\t\tassert perr.valid_up_to == 3\n\t\tprintln('ok')\n\t\treturn\n\t}\n\tpanic('expected error')\n}\n", 'ok'},
 	])
 	assert c_code.contains('error_call_argument_expected_ierror__wrap((IError){'), c_code
-	assert !c_code.contains('error_call_argument_expected_ierror__wrap((__v_option_string)'), c_code
+	assert !c_code.contains('error_call_argument_expected_ierror__wrap((__Vo_string)'), c_code
 
 	payload := option_arg_c_case(c_code, 'ierror_as_expr_unbox_payload')
 	assert payload.contains('._object'), payload
@@ -211,16 +211,16 @@ fn main() {
 fn test_optional_abi_distinguishes_plain_t_name_from_specialized_generic() {
 	c_code := option_arg_generated_c('optional_plain_t_name_abi', 'fn plain[T](x T) T {\n\treturn x\n}\n\nfn plain_t_name(x ?int) int {\n\treturn x or { 0 }\n}\n\nfn maybe() ?int {\n\treturn 3\n}\n\nfn use_fn(f fn (?int) int) int {\n\treturn f(maybe())\n}\n\nfn take[T](x ?T, fallback T) T {\n\treturn x or { fallback }\n}\n\nfn main() {\n\tprintln(plain_t_name(maybe()) + use_fn(plain_t_name) + take[int](7, 0) + plain[int](4))\n}\n')
 	// With platform `int` lowered to `i64`, `?int` and `?i64` share the
-	// `__v_option_i64` representation, so plain and generic-specialized `?int` uses
+	// `__Vo_i64` representation, so plain and generic-specialized `?int` uses
 	// converge on it (the fn-pointer ABI stays consistent because every `?int`
 	// site now spells the same optional type).
-	assert c_code.contains('i64 plain_t_name(__v_option_i64 x)'), c_code
-	assert !c_code.contains('__v_option_int'), c_code
-	assert c_code.contains(')(struct __v_option_i64);'), c_code
+	assert c_code.contains('i64 plain_t_name(__Vo_i64 x)'), c_code
+	assert !c_code.contains('__Vo_int'), c_code
+	assert c_code.contains(')(struct __Vo_i64);'), c_code
 	assert c_code.contains('plain_T_v_int(') || c_code.contains('plain_T_int('), c_code
-	assert c_code.contains('i64 take_T_v_int(__v_option_i64 x, i64 fallback)')
-		|| c_code.contains('i64 take_T_int(__v_option_i64 x, i64 fallback)'), c_code
-	assert c_code.contains('(__v_option_i64){.ok = true, .value = 7}'), c_code
+	assert c_code.contains('i64 take_T_v_int(__Vo_i64 x, i64 fallback)')
+		|| c_code.contains('i64 take_T_int(__Vo_i64 x, i64 fallback)'), c_code
+	assert c_code.contains('(__Vo_i64){.ok = true, .value = 7}'), c_code
 }
 
 fn test_result_multi_return_declares_optional_wrapper_before_use() {
@@ -246,14 +246,14 @@ fn main() {
 '
 	out, c_code := option_arg_compile_and_run('result_multi_return_optional_wrapper', source)
 	assert out == 'ok'
-	// A `!` multi-return is a Result, so its wrapper is `__v_result_...`; it must be
+	// A `!` multi-return is a Result, so its wrapper is `__Vr_...`; it must be
 	// declared before the first function that returns it.
 	mut wrapper := 'multi_return_i64_main__Ticket'
-	if !c_code.contains('__v_result_${wrapper}') {
+	if !c_code.contains('__Vr_${wrapper}') {
 		wrapper = 'multi_return_i32_main__Ticket'
 	}
-	typedef_pos := c_code.index('typedef struct __v_result_${wrapper} {') or { -1 }
-	use_pos := c_code.index('__v_result_${wrapper} App__state(') or { -1 }
+	typedef_pos := c_code.index('typedef struct __Vr_${wrapper} {') or { -1 }
+	use_pos := c_code.index('__Vr_${wrapper} App__state(') or { -1 }
 	assert typedef_pos >= 0, c_code
 	assert use_pos > typedef_pos, c_code
 }

@@ -17,7 +17,7 @@ pub fn new_doc(root Any, params DecoderOptions) Doc {
 }
 
 // to_any returns the document root as a dynamic value.
-pub fn (d Doc) to_any() Any {
+pub fn (d &Doc) to_any() Any {
 	return d.root
 }
 
@@ -29,20 +29,20 @@ pub fn (d Doc) str() string {
 // value queries a value with a small path syntax: dots separate object keys,
 // brackets index arrays, and a key that contains a dot can be quoted, as in
 // `a."b.c"`. Returns `Null` when the path does not resolve.
-pub fn (d Doc) value(key string) Any {
+pub fn (d &Doc) value(key string) Any {
 	return resolve_path(d.root, parse_path(key) or { return null })
 }
 
 // value_opt queries a value and returns an error when the path does not
 // resolve, instead of `Null`.
-pub fn (d Doc) value_opt(key string) !Any {
+pub fn (d &Doc) value_opt(key string) !Any {
 	steps := parse_path(key) or { return error('invalid path `${key}`') }
 	return resolve_path_opt(d.root, steps) or { return error('json2: no key `${key}`') }
 }
 
 // get queries a value and returns an option, so `none` distinguishes a missing
 // key from an explicit `null`.
-pub fn (d Doc) get(key string) ?Any {
+pub fn (d &Doc) get(key string) ?Any {
 	steps := parse_path(key) or { return none }
 	return resolve_path_opt(d.root, steps)
 }
@@ -207,7 +207,7 @@ fn reflect_into[T](value Any, mut out T, params DecoderOptions) {
 		// `$for` unrolls to straight-line code, so the field logic is nested
 		// `if`s rather than a loop with `continue`.
 		$for field in T.fields {
-			key := field_key_name(field.name, field.attrs)
+			key := field_key_name(field.name, field.attributes)
 			if key != '' {
 				$if field.is_embed {
 					$if field.unaliased_typ is $struct {
@@ -240,7 +240,7 @@ fn reflect_value[T](value Any, mut out T, params DecoderOptions) {
 	}
 }
 
-fn field_key_name(name string, attrs []string) string {
+fn field_key_name(name string, attrs []VAttribute) string {
 	info := encoder_field_info(name, attrs)
 	return if info.is_skip { '' } else { info.key_name }
 }

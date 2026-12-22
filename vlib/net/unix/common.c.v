@@ -4,6 +4,11 @@ import io
 import time
 import net
 
+$if is_coroutine ? {
+	import coroutines
+	import goroutines
+}
+
 // no_deadline disables the absolute deadline; the configured socket timeout still applies.
 const no_deadline = time.unix(0)
 // no_timeout disables the relative socket timeout. An explicit deadline still applies;
@@ -30,6 +35,79 @@ pub fn shutdown(handle int, config net.ShutdownConfig) int {
 
 // Select waits for an io operation (specified by parameter `test`) to be available
 fn select(handle int, test Select, timeout time.Duration) !bool {
+	$if is_coroutine ? {
+		if goroutines.in_local_scheduler() {
+			return select_cooperative(handle, test, timeout)
+		}
+	}
+	return select_poll_once(handle, test, timeout)
+}
+
+$if is_coroutine ? {
+	// coroutine_select_slice is the poll interval cooperative socket waits use
+	// under -use-coroutines. A zero-timeout poll plus a scheduler sleep keeps the
+	// main thread responsive instead of blocking it inside select, so sibling
+	// coroutines keep running while this wait is pending.
+	const coroutine_select_slice = time.millisecond
+
+	// select_cooperative waits for readiness while sibling coroutines run,
+	// until ready, the timeout elapses, or a fatal error occurs. On Linux the
+	// epoll poller in the goroutine runtime parks this coroutine instead of
+	// polling; other platforms keep the 1 ms slices. A timeout of zero is a
+	// single poll.
+	fn select_cooperative(handle int, test Select, timeout time.Duration) !bool {
+		$if linux {
+			if timeout != 0 && test != .except {
+				event := if test == .write {
+					goroutines.NetpollEvent.write
+				} else {
+					goroutines.NetpollEvent.read
+				}
+				match goroutines.netpoll_wait(handle, event, timeout) {
+					.ready { return true }
+					.timeout { return false }
+					.closed { return error('socket closed') }
+					.not_supported {}
+				}
+			}
+		}
+		infinite := timeout == infinite_timeout
+		deadline := if infinite || timeout <= 0 {
+			u64(0)
+		} else {
+			time.sys_mono_now() + u64(timeout)
+		}
+		for {
+			ready := select_poll_once(handle, test, 0) or {
+				if err.code() == C.EINTR {
+					continue
+				}
+				return err
+			}
+			if ready {
+				return true
+			}
+			if !infinite && timeout <= 0 {
+				return false
+			}
+			mut slice := coroutine_select_slice
+			if !infinite {
+				now := time.sys_mono_now()
+				if now >= deadline {
+					return false
+				}
+				if deadline - now < u64(slice) {
+					slice = time.Duration(deadline - now)
+				}
+			}
+			coroutines.sleep(slice)
+		}
+	}
+}
+
+// select_poll_once makes a single select call, blocking up to `timeout`
+// (indefinitely when timeout is infinite_timeout).
+fn select_poll_once(handle int, test Select, timeout time.Duration) !bool {
 	if handle < 0 {
 		return error_with_code('net.unix: invalid socket handle for select', C.EINVAL)
 	}
@@ -49,7 +127,7 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 	// infinite timeout is signaled by passing null as the timeout to
 	// select.
 	if timeout == infinite_timeout {
-		timeval_timeout = &C.timeval(unsafe { nil })
+		timeval_timeout = &C.timeval(nil)
 	} else {
 		seconds := timeout / time.second
 		microseconds := time.Duration(timeout - (seconds * time.second)).microseconds()
@@ -61,13 +139,13 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 
 	match test {
 		.read {
-			net.socket_error(C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, timeval_timeout))!
+			net.socket_error(C.select(handle + 1, &set, nil, nil, timeval_timeout))!
 		}
 		.write {
-			net.socket_error(C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, timeval_timeout))!
+			net.socket_error(C.select(handle + 1, nil, &set, nil, timeval_timeout))!
 		}
 		.except {
-			net.socket_error(C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, timeval_timeout))!
+			net.socket_error(C.select(handle + 1, nil, nil, &set, timeval_timeout))!
 		}
 	}
 

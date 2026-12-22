@@ -28,14 +28,17 @@ pub fn (mut rb RingBuffer[T]) push(element T) ! {
 }
 
 // pop returns the oldest element in the buffer.
+// The vacated slot no longer retains the removed value.
 pub fn (mut rb RingBuffer[T]) pop() !T {
-	mut v := rb.content[rb.reader]
 	if rb.is_empty() {
 		return error('Buffer is empty')
-	} else {
-		rb.move_reader()
 	}
-	return v
+	item := rb.content[rb.reader]
+	// Move the value out bitwise: zeroing the slot directly avoids the assignment
+	// freeing/dropping the old value, which `item` still shares (-autofree, -ownership).
+	unsafe { vmemset(&rb.content[rb.reader], 0, int(sizeof(T))) }
+	rb.move_reader()
+	return item
 }
 
 // push_many pushes an array to the buffer.
@@ -55,12 +58,12 @@ pub fn (mut rb RingBuffer[T]) pop_many(n u64) ![]T {
 }
 
 // is_empty returns `true` if the ring buffer is empty, `false` otherwise.
-pub fn (rb RingBuffer[T]) is_empty() bool {
+pub fn (rb &RingBuffer[T]) is_empty() bool {
 	return rb.reader == rb.writer // if reader equals writer it means that no value to read has been written before. It follows that the buffer is empty.
 }
 
 // is_full returns `true` if the ring buffer is full, `false` otherwise.
-pub fn (rb RingBuffer[T]) is_full() bool {
+pub fn (rb &RingBuffer[T]) is_full() bool {
 	if rb.writer + 1 == rb.reader {
 		return true
 	} else if rb.writer == rb.content.len - 1 && rb.reader == 0 {
@@ -71,7 +74,7 @@ pub fn (rb RingBuffer[T]) is_full() bool {
 }
 
 // capacity returns the capacity of the ring buffer.
-pub fn (rb RingBuffer[T]) capacity() int {
+pub fn (rb &RingBuffer[T]) capacity() int {
 	return rb.content.cap - 1 // reduce by one because of the extra element explained in function `new_ringbuffer()`
 }
 
@@ -83,7 +86,7 @@ pub fn (mut rb RingBuffer[T]) clear() {
 }
 
 // occupied returns the number of buffered elements in constant time.
-pub fn (rb RingBuffer[T]) occupied() int {
+pub fn (rb &RingBuffer[T]) occupied() int {
 	if rb.writer >= rb.reader {
 		return rb.writer - rb.reader
 	}
@@ -91,7 +94,7 @@ pub fn (rb RingBuffer[T]) occupied() int {
 }
 
 // remaining returns the remaining capacity of the buffer.
-pub fn (rb RingBuffer[T]) remaining() int {
+pub fn (rb &RingBuffer[T]) remaining() int {
 	return rb.capacity() - rb.occupied()
 }
 

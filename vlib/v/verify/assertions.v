@@ -14,6 +14,14 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	if g.contains_value_branch(left_id) || g.contains_value_branch(right_id) {
 		return g.expression(id, mut state)
 	}
+	left_node := g.a.node(left_id)
+	right_node := g.a.node(right_id)
+	if (left_node.kind == .enum_val && g.assertion_operand_pure(right_id))
+		|| (right_node.kind == .enum_val && g.assertion_operand_pure(left_id)) {
+		// An enum member resolves against the other operand. Neither side is
+		// captured: members are constants and the other operand is pure.
+		return g.expression(id, mut state)
+	}
 	mut left := g.size_or_value(left_id, mut state)!
 	mut right := g.size_or_value(right_id, mut state)!
 	left_capture := !g.assertion_operand_pure(left_id)
@@ -68,7 +76,7 @@ fn (g &Generator) assertion_operand_constant(id flat.NodeId) bool {
 fn (g &Generator) contains_value_branch(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.kind in [.if_expr, .match_stmt, .or_expr] { return true }
+	if node.kind in [.if_expr, .match_stmt, .or_expr, .comptime_if] { return true }
 	for child in g.a.children_of(node) {
 		if g.contains_value_branch(child) { return true }
 	}

@@ -100,6 +100,49 @@ pub fn (mut m MultiReader) read(mut buf []u8) !int {
 	return Eof{}
 }
 
+// StringReader reads the bytes of a string and reports Eof once they are
+// exhausted (Go's strings.Reader, read-only direction).
+pub struct StringReader {
+mut:
+	s   string
+	pos int
+}
+
+// new_string_reader returns a StringReader that reads from s.
+pub fn new_string_reader(s string) StringReader {
+	return StringReader{
+		s: s
+	}
+}
+
+// read implements Reader for StringReader. It copies up to buf.len unread
+// bytes into buf and returns Eof when no bytes remain.
+pub fn (mut r StringReader) read(mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if r.pos >= r.s.len {
+		return Eof{}
+	}
+	n := if buf.len < r.s.len - r.pos { buf.len } else { r.s.len - r.pos }
+	for i in 0 .. n {
+		buf[i] = r.s[r.pos + i]
+	}
+	r.pos += n
+	return n
+}
+
+// len returns the number of unread bytes.
+pub fn (r StringReader) len() int {
+	return r.s.len - r.pos
+}
+
+// reset makes r read from s, starting at its first byte.
+pub fn (mut r StringReader) reset(s string) {
+	r.s = s
+	r.pos = 0
+}
+
 // SectionReader reads a fixed window of an underlying reader and then
 // reports Eof, without the RandomReader tracking of Go's io.SectionReader
 // (read-only direction).

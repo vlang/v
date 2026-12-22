@@ -12,10 +12,10 @@ fn msvc_lower_fn(body string) string {
 // MSVC rejects a compound literal as a file-scope initializer; the casts of struct types
 // defined on one line, as the option types are, are dropped too.
 fn test_one_line_struct_typedef_casts_are_dropped_from_file_scope_initializers() {
-	src := 'typedef struct __v_option_i64 { bool ok; i64 value; } __v_option_i64;\n' +
-		'const __v_option_i64 main__empty = (__v_option_i64){.ok = false};\n'
+	src := 'typedef struct __Vo_i64 { bool ok; i64 value; } __Vo_i64;\n' +
+		'const __Vo_i64 main__empty = (__Vo_i64){.ok = false};\n'
 	out := msvc_norm(msvc_compat_c_source(src))
-	assert out.contains('const __v_option_i64 main__empty = {.ok = false};'), out
+	assert out.contains('const __Vo_i64 main__empty = {.ok = false};'), out
 }
 
 fn test_statement_expression_in_declaration_is_hoisted() {
@@ -109,6 +109,15 @@ fn test_struct_self_casts_and_empty_initializers() {
 	assert out.contains('Alias a = (s);')
 	assert out.contains('int n = sizeof(string);')
 	assert out.contains('return s;')
+}
+
+// A local may shadow a struct typedef; the parenthesized variable is not a cast.
+fn test_parenthesized_local_shadowing_a_struct_typedef_is_kept() {
+	src := 'typedef struct a a;\nstruct a { int typ; };\nint f(Array a, int i) {\n\tint x = ((int*)((a).data))[i];\n\tint y = (a)[i].len;\n\treturn (a)->len + x + y;\n}\n'
+	out := msvc_norm(msvc_compat_c_source(src))
+	assert out.contains('((int*)((a).data))[i]'), out
+	assert out.contains('(a)[i].len'), out
+	assert out.contains('(a)->len'), out
 }
 
 fn test_static_initializers_drop_compound_literals() {

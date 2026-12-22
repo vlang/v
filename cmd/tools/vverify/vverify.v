@@ -24,6 +24,7 @@ fn run_verification(args []string) int {
 	resource_limit := fp.int('resource-limit', 0, 1_000_000, 'deterministic solver work budget per query')
 	cache_dir := fp.string('cache-dir', 0, '', 'trusted local directory for caching proved exact queries')
 	check_c_backend := fp.bool('check-c-backend', 0, false, 'compare a single unsigned bitwise function with the emitted C')
+	_ = fp.bool('experimental-ranges', 0, false, 'accepted for compatibility, ranges are enabled by default')
 	allow_skips := fp.bool('allow-skips', 0, false, 'allow success for partial coverage when at least one function was checked')
 	emit_smt := fp.string('emit-smt', 0, '', 'also save proof queries to a new SMT-LIB file')
 	files := fp.finalize() or {
@@ -82,11 +83,12 @@ fn run_verification(args []string) int {
 	}
 	mut obligations := program.obligations.clone()
 	if check_c_backend {
-		if project.sources.len != 1 || program.skipped.len != 0 {
+		inputs := project.inputs()
+		if inputs.len != 1 || program.skipped.len != 0 {
 			eprintln('v verify: --check-c-backend requires a single source file with no skips')
 			return 2
 		}
-		input := project.sources[0]
+		input := inputs[0]
 		translation := verify.prepare_c_translation(input.file, input.source) or {
 			eprintln('v verify: ${err}')
 			return 2
@@ -188,7 +190,11 @@ fn run_verification(args []string) int {
 	}
 	println('${proved} proved, ${disproved} disproved, ${unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${cached} cached')
 	if disproved + unknown > 0 { return 1 }
-	return if program.skipped.len > 0 && !allow_skips { 3 } else { 0 }
+	return if program.skipped.len > 0 && (!allow_skips || program.requires_coverage) {
+		3
+	} else {
+		0
+	}
 }
 
 fn write_queries(path string, content string) ! {

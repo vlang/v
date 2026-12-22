@@ -14,7 +14,7 @@ BEGIN {
 		if (line ~ /^[ \t]*#[ \t]*include[ \t]+<sys\/select\.h>[ \t]*$/) snapshot_has_select_header = 1
 		if (line ~ /^bool machosign__fastc_hash_code_pages\([^;]*\) \{$/) portable_macho_hash = 1
 		if (line ~ /^__v_result machosign__fastc_sign_macho_adhoc_buffered\(string path\) \{$/) portable_macho_signer = 1
-		if (line ~ /^__v_result_bool driver__publish_native_c_object\(string temporary, string destination\) \{$/) cache_publish_start = snapshot_line
+		if (line ~ /^(__v_result_bool|__Vr_bool) driver__publish_native_c_object\(string temporary, string destination\) \{$/) cache_publish_start = snapshot_line
 		if (cache_publish_start && line ~ /^[ \t]*__v_result [A-Za-z_][A-Za-z0-9_]* = os__link\(temporary, destination\);$/) {
 			cache_publish_functions[cache_publish_start] = 1
 			cache_publish_calls[snapshot_line] = 1
@@ -31,9 +31,11 @@ BEGIN {
 		}
 		before_previous_line = previous_line
 		previous_line = line
+		if (line ~ /^#define[ \t]+fsys_darwin_path_max[ \t]+1024([ \t]|$)/) darwin_path_max_defined = 1
+		if (line ~ />=[ \t]+fsys_darwin_path_max/) darwin_path_max_used = 1
 		if (line ~ /^u32 flat__source_type_usize;$/) legacy_uint = 1
 		if (line ~ /^u32 flat__source_type_uint;$/) native_uint = 1
-		if (line ~ /^static int v3_linux_memory_file\(const char[ \t]*\*/) memory_file_const = 1
+		if (line ~ /^static int v_linux_memory_file\(const char[ \t]*\*/) memory_file_const = 1
 		if (line ~ /^_SL\([^,]+, "(u8\* malloc_noscan\(ptrdiff_t n\);|void\* memdup\(void\* src, ptrdiff_t sz\);|void\* memdup_align\(void\* src, ptrdiff_t sz, ptrdiff_t alignment\);)",/) {
 			id = line
 			sub(/^_SL\(/, "", id)
@@ -44,6 +46,15 @@ BEGIN {
 	close(ARGV[1])
 	repair_macho_hash = portable_snapshot && portable_macho_hash && portable_macho_signer && !native_macho_hash
 	repair_macho_signer = portable_snapshot && portable_macho_hash && portable_macho_signer && !native_macho_signer
+	# A platform-guarded V constant was omitted from some cross-generated
+	# snapshots, leaving its raw name in Darwin-only expressions.
+	if (darwin_path_max_used && !darwin_path_max_defined) {
+		print "#if defined(__APPLE__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)"
+		print "#ifndef fsys_darwin_path_max"
+		print "#define fsys_darwin_path_max 1024"
+		print "#endif"
+		print "#endif"
+	}
 }
 
 # Fresh Termux builds run the downloaded compiler before the fixed driver exists.
@@ -81,7 +92,7 @@ ENVIRON["V_BOOTSTRAP_VROOT"] != "" && FNR in cache_publish_calls {
 # The native helper takes const char*, but affected snapshots emitted a char*
 # prototype for its c_extern declaration. Only fix snapshots with that helper;
 # leave older non-const definitions and embedded source strings untouched.
-memory_file_const && /^[ \t]*int v3_linux_memory_file\(char[ \t]*\*[ \t]*[A-Za-z_][A-Za-z0-9_]*\);[ \t]*$/ {
+memory_file_const && /^[ \t]*int v_linux_memory_file\(char[ \t]*\*[ \t]*[A-Za-z_][A-Za-z0-9_]*\);[ \t]*$/ {
 	sub(/\(char/, "(const char")
 }
 
@@ -97,7 +108,7 @@ legacy_uint && !native_uint {
 
 # Older portable snapshots return long long here but declare the function as i64.
 # On Linux, i64 is int64_t (long), which conflicts even though both types are 64-bit.
-/^(V_PEAK_RSS_SCOPE|static|static inline) long long v3_bench_peak_rss_kb\(void\)[ \t]*\{/ {
+/^(V_PEAK_RSS_SCOPE|static|static inline) long long v_bench_peak_rss_kb\(void\)[ \t]*\{/ {
 	sub(/long long/, "i64")
 }
 

@@ -16,7 +16,7 @@ fn cross_generate(name string, source string) string {
 }
 
 fn cross_generate_with(flags string, name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_output_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_output_${name}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -57,7 +57,7 @@ fn test_cross_output_validates_calls_against_the_selected_target_declarations() 
 }
 
 fn test_cross_output_keeps_checker_errors_for_the_selected_target() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_diagnostics_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_diagnostics_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'm.v')
@@ -167,7 +167,7 @@ fn main() {
 	// Ordinary V builds supply the native signal helper separately.
 	c_code := cross_generate_with('-no-retry-compilation -d no_segfault_handler -cross -cc ${generation_cc} -gc none',
 		'method_values', source)
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_method_values_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_method_values_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	c_path := os.join_path(dir, 'out.c')
@@ -190,6 +190,34 @@ fn main() {
 	run := cmdexec.run(exe, [])
 	assert run.exit_code == 0, run.output
 	assert run.output.replace('\r\n', '\n').trim_space() == '42\n43\nportable\n44\n7\ngeneric', run.output
+}
+
+fn test_cross_output_compiles_the_closure_runtime_map_helpers() {
+	// `closure_runtime_state` constructs `Closure{}`, whose map fields cgen initializes
+	// with map runtime calls that no source call names. A program that only prints a
+	// literal skips ordinary runtime detection, so those helpers were removed as unused
+	// and the portable C did not compile.
+	c_code := cross_generate_with('-os cross -gc none', 'closure_state_map_runtime',
+		"module main\n\nfn main() {\n\tprintln('Hello, World!')\n}\n")
+	assert c_code.contains('closure__closure_runtime_state'), 'the closure runtime state is missing'
+	bundled_tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	use_tcc := os.user_os() != 'macos' && os.is_file(bundled_tcc)
+		&& os.is_executable(bundled_tcc) && os.exec([bundled_tcc, '-v']).exit_code == 0
+	cc := if use_tcc {
+		bundled_tcc
+	} else {
+		os.find_abs_path_of_executable('cc') or {
+			eprintln('skipping portable C closure runtime test: no usable native C compiler (cc not found)')
+			return
+		}
+	}
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_closure_map_runtime_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	c_path := os.join_path(dir, 'out.c')
+	os.write_file(c_path, c_code)!
+	compiled := cmdexec.run(cc, ['-w', '-c', c_path, '-o', os.join_path(dir, 'out.o')])
+	assert compiled.exit_code == 0, compiled.output
 }
 
 fn test_cross_output_suppresses_inactive_deferred_warnings() {
@@ -222,7 +250,7 @@ fn main() {
 	assert c_code.contains('\n\t\tfallible();\n')
 	body := function_body(c_code, 'void inactive_type(void) {')
 	assert body.contains('MissingTargetType'), body
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_active_warning_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_active_warning_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'm.v')
@@ -260,6 +288,35 @@ fn test_cross_reports_its_custom_defines_in_the_generated_header() {
 	assert c_code.contains('Turned ON custom defines: no_backtrace,cross'), c_code.all_before('typedef')
 	assert c_code.contains('#define CUSTOM_DEFINE_cross')
 	assert c_code.contains('#define CUSTOM_DEFINE_no_backtrace')
+}
+
+fn test_cross_output_keeps_an_explicit_boehm_gc() {
+	// The C is compiled later, on the target, so an explicit `-gc boehm` must
+	// reach it. It was dropped, and the C built without any collector. The flags
+	// of every branch are kept, so OpenBSD's `$first_existing` libgc paths must
+	// not stop the generation either. See #31421.
+	for flags in ['-os cross -gc boehm', '-cross -gc boehm', '-os windows -gc boehm'] {
+		c_code := cross_generate_with(flags, 'gc', runtime_program)
+		assert c_code.contains('\n#define CUSTOM_DEFINE_gcboehm\n'), '${flags}: ${c_code.all_before('typedef')}'
+		assert c_code.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n'), flags
+	}
+	// The default still builds without libgc.
+	for flags in ['-os cross', '-cross'] {
+		c_code := cross_generate_with(flags, 'gc_default', runtime_program)
+		assert !c_code.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n'), flags
+	}
+}
+
+fn test_cross_output_keeps_a_target_only_first_existing_link_input() {
+	// An active `$first_existing` whose path exists only on the target must not stop the
+	// generation or be dropped: it is the module's link input, and a headerless binding of
+	// a module that links a C library gets a prototype from it. Without one, the target C
+	// compiler sees an implicit declaration.
+	source := "module main\n\n#flag \$first_existing('/nonexistent-v3-target/lib/libvfoo.a')\n\nfn C.vfoo_answer() int\n\nfn main() {\n\tprintln(C.vfoo_answer())\n}\n"
+	for flags in ['-os cross', '-cross'] {
+		c_code := cross_generate_with(flags, 'target_link', source)
+		assert c_code.contains('\nint vfoo_answer(void);\n'), flags
+	}
 }
 
 fn test_cross_is_a_modifier_that_keeps_an_explicit_target() {
@@ -597,7 +654,7 @@ fn main() {
 		guard_error := msvc_only_header_guard_error(c_code)
 		assert guard_error == '', '-cc ${ccompiler}: ${guard_error}'
 		assert c_code.contains('#define _SL(id, s, n) static const string id = {(u8*)s, n, 1}')
-		definitions := c_code.split_into_lines().filter(it.starts_with('_SL(_str_'))
+		definitions := c_code.split_into_lines().filter(it.starts_with('_SL(_s'))
 		assert definitions.len > 0, '-cc ${ccompiler}: missing literal table'
 		assert definitions.any(it.ends_with(', "snapshot literal", 16);')), '-cc ${ccompiler}: missing snapshot literal'
 		for definition in definitions {

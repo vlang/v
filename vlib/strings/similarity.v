@@ -39,6 +39,17 @@ fn abs2(a int, b int) int {
 // levenshtein_distance returns the byte-wise edit distance between `a` and `b`.
 @[direct_array_access]
 pub fn levenshtein_distance(a string, b string) int {
+	// The fast paths need exact u64 operations and a working vmemcmp.
+	$if native || tinyc || clang || gcc || msvc || mingw || cplusplus {
+		return levenshtein_adaptive(a, b)
+	} $else {
+		return levenshtein_dp(a, b)
+	}
+}
+
+// Keep the scalar implementation for the evaluator and other backends.
+@[direct_array_access]
+fn levenshtein_dp(a string, b string) int {
 	if a.len == 0 {
 		return b.len
 	}
@@ -119,7 +130,27 @@ pub fn hamming_distance(a string, b string) int {
 	}
 	mut match_len := min2(a.len, b.len)
 	mut diff_count := abs2(a.len, b.len)
-	for i in 0 .. match_len {
+	mut i := 0
+	$if @BACKEND == 'c' {
+		// The word loop needs an optimizing C compiler to pay off; tcc's
+		// per-byte code is slow enough that it wins there too.
+		$if prod || tinyc {
+			for ; i + 8 <= match_len; i += 8 {
+				mut wa := u64(0)
+				mut wb := u64(0)
+				unsafe {
+					vmemcpy(&wa, a.str + i, 8)
+					vmemcpy(&wb, b.str + i, 8)
+				}
+				x := wa ^ wb
+				// Set bit 7 of every nonzero byte (no carry crosses a byte), move it
+				// to bit 0 and add the eight 0/1 bytes in the top byte.
+				nonzero := (((x & 0x7f7f7f7f7f7f7f7f) + 0x7f7f7f7f7f7f7f7f) | x) & 0x8080808080808080
+				diff_count += int(((nonzero >> 7) * 0x0101010101010101) >> 56)
+			}
+		}
+	}
+	for ; i < match_len; i++ {
 		if a[i] != b[i] {
 			diff_count++
 		}
@@ -212,13 +243,11 @@ pub fn jaro_similarity(a string, b string) f64 {
 // or prefixes are common.
 @[direct_array_access]
 pub fn jaro_winkler_similarity(a string, b string) f64 {
-	// Maximum of 4 characters are allowed in prefix
-	mut lmax := min2(4, min2(a.len, b.len))
+	// Length of the common prefix, up to 4 characters
+	lmax := min2(4, min2(a.len, b.len))
 	mut l := 0
-	for i in 0 .. lmax {
-		if a[i] == b[i] {
-			l++
-		}
+	for l < lmax && a[l] == b[l] {
+		l++
 	}
 	js := jaro_similarity(a, b)
 	// select a multiplier (Winkler suggested p=0.1) for the relative importance of the prefix for the word similarity

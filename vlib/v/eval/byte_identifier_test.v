@@ -576,7 +576,8 @@ fn assert_eval_sizeof_matches_compiler(code string) {
 	source := os.join_path(dir, 'main.v')
 	executable := os.join_path(dir, 'layout')
 	os.write_file(source, code) or { panic(err) }
-	compiled := os.exec([@VEXE, '-gc', 'none', '-cc', layout_c_compiler, '-o', executable, source])
+	compiled := os.exec([@VEXE, '-nocache', '-gc', 'none', '-cc', layout_c_compiler, '-o', executable,
+		source])
 	assert compiled.exit_code == 0, compiled.output
 	result := os.exec([executable])
 	assert result.exit_code == 0, result.output
@@ -665,6 +666,7 @@ pub const byte = [2]Holder{}
 pub type Pointer = &s.Octet
 pub type Indirect = &Pointer
 pub fn pointer() Pointer { return Pointer(unsafe { nil }) }
+@[unsafe]
 pub fn indirect() Indirect { return Indirect(unsafe { nil }) }
 pub fn make_octet() s.Octet { return s.Octet(1) }
 pub fn make_cell() Cell { return Cell{} }
@@ -675,7 +677,7 @@ import holder as h
 struct Tiny { x u8 }
 const byte = h.byte
 const pointer = h.pointer()
-const indirect = h.indirect()
+const indirect = unsafe { h.indirect() }
 const octet = h.make_octet()
 const cell = h.make_cell()
 const alias_field = h.Cell{}.x
@@ -710,7 +712,8 @@ fn main() {
 	}
 	os.write_file(main_file, compiled_main) or { panic(err) }
 	executable := os.join_path(dir, 'layout')
-	compiled := os.exec([@VEXE, '-gc', 'none', '-cc', layout_c_compiler, '-o', executable, dir])
+	compiled := os.exec([@VEXE, '-nocache', '-gc', 'none', '-cc', layout_c_compiler, '-o', executable,
+		dir])
 	assert compiled.exit_code == 0, compiled.output
 	result := os.exec([executable])
 	assert result.exit_code == 0, result.output

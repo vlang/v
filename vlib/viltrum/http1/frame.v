@@ -58,8 +58,15 @@ pub mut:
 	continue_sent   bool
 }
 
+// reset clears the framing state before the next message.
 pub fn (mut f Frame) reset() {
-	f = Frame{}
+	f.scanned = 0
+	f.head_end = 0
+	f.content_length = 0
+	f.chunked = false
+	f.expect_continue = false
+	f.continue_sent = false
+	f.chunk = ChunkScan{}
 }
 
 // frame returns the length of the complete message at the front of buf, or -1 when
@@ -299,4 +306,47 @@ fn parse_content_length(b []u8) ?i64 {
 		n = n * 10 + d
 	}
 	return n
+}
+
+// frame_fast returns the message length, or -1 if more bytes are needed.
+// It fills h when the head first becomes complete. Keep h and f together
+// across partial reads and call f.reset() between messages.
+pub fn frame_fast(buf []u8, mut f Frame, mut h Head, lim Limits) !int {
+	if f.head_end == 0 {
+		head_end := parse_head_fast(buf, mut h) or {
+			if err.code() == -1 {
+				if buf.len > lim.max_header_bytes {
+					return oversized_head(buf, lim.max_header_bytes)
+				}
+				return -1
+			}
+			return err
+		}
+		if head_end > lim.max_header_bytes {
+			return oversized_head(buf, lim.max_header_bytes)
+		}
+		if h.nfields > lim.max_headers {
+			return refuse(431, 'too many header fields')
+		}
+		f.head_end = head_end
+		f.chunked = h.chunked
+		f.expect_continue = h.expect_continue
+		if h.chunked {
+			f.content_length = 0
+			f.chunk = ChunkScan.new(head_end)
+		} else {
+			f.content_length = if h.content_length < 0 { 0 } else { h.content_length }
+			if f.content_length > lim.max_body_bytes {
+				return refuse(413, 'payload too large')
+			}
+		}
+	}
+	if f.chunked {
+		return frame_chunked(buf, mut f, lim)
+	}
+	total := f.head_end + f.content_length
+	if buf.len < total {
+		return -1
+	}
+	return total
 }

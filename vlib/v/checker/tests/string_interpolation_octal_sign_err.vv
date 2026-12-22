@@ -1,0 +1,5 @@
+fn main() {
+	value := 42
+	println('${value:+o}')
+	println('${value:+06o}')
+}

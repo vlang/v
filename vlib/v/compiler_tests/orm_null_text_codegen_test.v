@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn orm_null_text_gen_c(name string, src string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -16,7 +16,7 @@ fn orm_null_text_gen_c(name string, src string) string {
 }
 
 fn orm_null_text_compile_project(name string, files map[string]string) (os.Result, string) {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -56,14 +56,14 @@ fn main() {
 	_ = rows
 }
 ')
-	marker := '.name = _str_'
+	marker := '.name = _s'
 	marker_idx := c_code.index(marker) or {
 		assert false, c_code
 		return
 	}
 	after_marker := c_code[marker_idx + '.name = '.len..]
 	symbol := after_marker.all_before('}').all_before(',').all_before(';').trim_space()
-	assert symbol.starts_with('_str_'), c_code
+	assert symbol.starts_with('_s') && symbol.len > 2 && symbol[2..].bytes().all(it.is_digit()), c_code
 	assert c_code.contains('_SL(${symbol}, "", 0);'), c_code
 }
 

@@ -65,7 +65,7 @@ fn (mut g FlatGen) emit_cache_owned_const(name string, val_id flat.NodeId, owner
 		&& (definition.starts_with('static const ${ct} ${cname} = ')
 			|| definition.starts_with('const ${ct} ${cname} = ')) {
 		value := definition.trim_space().all_after(' = ').all_before_last(';')
-		scalar_macro = '#define ${cname} (${value})'
+		scalar_macro = '#define ${cname} ${const_macro_value(ct, value)}'
 		g.writeln(scalar_macro)
 	}
 	// V enforces constness. Uniform writable C storage gives declaration-only
@@ -220,9 +220,9 @@ fn cache_prune_generated_support(source string) string {
 			mut end := i
 			for end < source.len && source[end] != `\n` { end++ }
 			line := source.substr_unsafe(i, end)
-			literal_prefix := if line.starts_with('static const string _v3_lit_') {
+			literal_prefix := if line.starts_with('static const string _v_lit_') {
 				'static const string '
-			} else if line.starts_with('static string _v3_lit_') {
+			} else if line.starts_with('static string _v_lit_') {
 				'static string '
 			} else {
 				''
@@ -537,7 +537,7 @@ fn (mut g FlatGen) cache_require_declaration_type(typ types.Type, mut seen map[u
 
 fn (g &FlatGen) cache_const_init_name(owner string) string {
 	// Keep both helpers outside the module-qualified namespace of user functions.
-	return '__v3_cache_${g.cname(owner)}__init_consts'
+	return '__v_cache_${g.cname(owner)}__init_consts'
 }
 
 fn (mut g FlatGen) emit_cache_const_init_declarations() {

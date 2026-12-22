@@ -1,368 +1,377 @@
-// RSA public-key cryptography (RFC 8017) implemented in pure V.
-//
-// Key generation draws entropy from `crypto.rand` and uses `math.big`
-// for primality testing (Miller-Rabin via `is_probably_prime_checked`,
-// reached through `rand.prime`) and modular arithmetic. The encodings
-// produced here are byte-compatible with the verification paths in
-// `net.tls`; the implementations are intentionally not shared so this
-// module never imports `net.tls`. That keeps the dependency direction
-// `net` -> `crypto` intact and avoids an import cycle once
-// `crypto.x509` grows RSA support.
+// Copyright (c) 2019-2026 Alexander Medvednikov. All rights reserved.
+// Use of this source code is governed by an MIT license
+// that can be found in the LICENSE file.
+
+// Module rsa implements RSA signatures (RFC 8017): RSASSA-PKCS1-v1_5 and
+// RSASSA-PSS over SHA-256, SHA-384 and SHA-512, the algorithms behind the
+// RS256/RS384/RS512 and PS256/PS384/PS512 JSON Web Signatures.
 module rsa
 
-import crypto.rand
-import crypto.sha256
-import crypto.sha512
-import crypto.subtle
+import crypto
 import math.big
+import crypto.subtle
 
-// Hash identifies the digest function used with an RSA signature.
-pub enum Hash {
-	sha256
-	sha384
-	sha512
-}
+// min_key_bits is the smallest modulus accepted, the minimum RFC 7518 sets for
+// RSA JSON Web Signatures.
+pub const min_key_bits = 2048
 
-// digest_len returns the digest length in bytes.
-fn (h Hash) digest_len() int {
-	return match h {
-		.sha256 { 32 }
-		.sha384 { 48 }
-		.sha512 { 64 }
-	}
-}
+// max_key_bits is the largest modulus accepted.
+pub const max_key_bits = 16384
 
-// hash_fn returns the digest function for the hash.
-fn (h Hash) hash_fn() fn ([]u8) []u8 {
-	return match h {
-		.sha256 { sha256.sum256 }
-		.sha384 { sha512.sum384 }
-		.sha512 { sha512.sum512 }
-	}
-}
+// pss_salt_length_auto, as `PSSOptions.salt_length`, accepts any salt length
+// when verifying, and uses the longest possible salt when signing.
+pub const pss_salt_length_auto = -1
 
-// hash_bytes hashes msg with the hash.
-fn (h Hash) hash_bytes(msg []u8) []u8 {
-	return h.hash_fn()(msg)
-}
+// pss_salt_length_equals_hash, as `PSSOptions.salt_length`, uses a salt as long
+// as the digest. It is the default, and what PS256, PS384 and PS512 require.
+pub const pss_salt_length_equals_hash = -2
 
-// digest_info_prefix returns the PKCS#1 v1.5 DigestInfo prefix for the
-// hash, i.e. everything before the digest in an encoded message. The
-// table mirrors `net.tls` so signatures verify on both sides.
-fn (h Hash) digest_info_prefix() []u8 {
-	return match h {
-		.sha256 {
-			[u8(0x30), 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
-				0x02, 0x01, 0x05, 0x00, 0x04, 0x20]
-		}
-		.sha384 {
-			[u8(0x30), 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
-				0x02, 0x02, 0x05, 0x00, 0x04, 0x30]
-		}
-		.sha512 {
-			[u8(0x30), 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
-				0x02, 0x03, 0x05, 0x00, 0x04, 0x40]
-		}
-	}
-}
-
-// PublicKey is an RSA public key: the modulus n and the public exponent e.
-pub struct PublicKey {
-pub:
-	n big.Integer
-	e u64
-}
-
-// PrivateKey is an RSA private key with CRT precomputations, mirroring
-// the layout of PKCS#1 RSAPrivateKey.
-pub struct PrivateKey {
-pub:
-	n    big.Integer
-	e    u64
-	d    big.Integer
-	p    big.Integer
-	q    big.Integer
-	dp   big.Integer
-	dq   big.Integer
-	qinv big.Integer
-}
-
-// public_key returns the public half of the private key.
-pub fn (key PrivateKey) public_key() PublicKey {
-	return PublicKey{
-		n: key.n
-		e: key.e
-	}
-}
-
-// KeyGenOptions tunes RSA key generation.
+// PSSOptions sets the salt length of RSASSA-PSS signatures. MGF1 always uses
+// the hash of the signature.
 @[params]
-pub struct KeyGenOptions {
+pub struct PSSOptions {
 pub:
-	// bits is the exact modulus size. 2048 and 3072 bits are the
-	// recommended production sizes; 1024 exists for fast tests only and
-	// must not protect real data.
-	bits int = 2048
-	// e is the public exponent, 65537 by default.
-	e u64 = 65537
+	salt_length int = pss_salt_length_equals_hash
 }
 
-// generate_key creates an RSA private key of exactly `opts.bits` bits with
-// public exponent `opts.e`. Sizes below 1024 bits are rejected.
-// Primes come from `rand.prime`, whose Miller-Rabin checks use
-// `big.Integer.is_probably_prime_checked`.
-pub fn generate_key(opts KeyGenOptions) !PrivateKey {
-	bits := opts.bits
-	e := opts.e
-	if bits < 1024 {
-		return error('rsa: key size too small (want >= 1024 bits)')
+// PublicKey is an RSA public key: a modulus and a public exponent.
+pub struct PublicKey {
+	n       Modulus
+	n_bytes []u8
+	e       int
+}
+
+// PrivateKey is an RSA private key with two prime factors. Signing uses the
+// Chinese remainder theorem, with data-independent control flow and memory
+// accesses; see the README for the extent of that guarantee.
+pub struct PrivateKey {
+	public_key PublicKey
+	d          []u8
+	p          Modulus
+	q          Modulus
+	p_bytes    []u8
+	q_bytes    []u8
+	dp         []u8
+	dq         []u8
+	qinv       []u64
+	qinv_bytes []u8
+}
+
+// PrivateKeyComponents holds the numbers of an RSA private key, as big-endian
+// magnitudes. `dp`, `dq` and `qinv` are computed when they are empty.
+pub struct PrivateKeyComponents {
+pub:
+	n    []u8
+	e    int
+	d    []u8
+	p    []u8
+	q    []u8
+	dp   []u8
+	dq   []u8
+	qinv []u8
+}
+
+// PublicKey.new returns the public key with the big-endian modulus `modulus`
+// and the public exponent `exponent`.
+pub fn PublicKey.new(modulus []u8, exponent int) !PublicKey {
+	n := trim_zeros(modulus)
+	if n.len == 0 {
+		return error('crypto.rsa: empty modulus')
 	}
-	if e < 3 || e % 2 == 0 {
-		return error('rsa: public exponent must be odd and >= 3')
+	bit_len := (n.len - 1) * 8 + bit_length(n[0])
+	if bit_len < min_key_bits || bit_len > max_key_bits {
+		return error('crypto.rsa: ${bit_len}-bit modulus, expected ${min_key_bits} to ${max_key_bits} bits')
 	}
-	exp := big.integer_from_u64(e)
-	half := bits / 2
-	for {
-		p := rand.prime(half)!
-		q := rand.prime(bits - half)!
-		if p == q {
-			continue
+	if exponent < 3 || exponent & 1 == 0 {
+		return error('crypto.rsa: public exponent must be odd and at least 3')
+	}
+	// The exponent is encoded in four bytes, so it must fit in 32 bits.
+	if u64(exponent) > u64(max_u32) {
+		return error('crypto.rsa: public exponent too large')
+	}
+	return PublicKey{
+		n:       new_modulus(n)!
+		n_bytes: n
+		e:       exponent
+	}
+}
+
+// size returns the length of the modulus in bytes, which is also the length of
+// a signature.
+pub fn (k &PublicKey) size() int {
+	return k.n.size()
+}
+
+// bits returns the length of the modulus in bits.
+pub fn (k &PublicKey) bits() int {
+	return k.n.bits
+}
+
+// modulus returns the modulus as a big-endian magnitude.
+pub fn (k &PublicKey) modulus() []u8 {
+	return k.n_bytes.clone()
+}
+
+// exponent returns the public exponent.
+pub fn (k &PublicKey) exponent() int {
+	return k.e
+}
+
+// equal reports whether `k` and `other` are the same public key.
+pub fn (k &PublicKey) equal(other PublicKey) bool {
+	return k.e == other.e && k.n_bytes == other.n_bytes
+}
+
+// verify_pkcs1v15 reports whether `sig` is a valid RSASSA-PKCS1-v1_5 signature
+// of `digest`, the `h` digest of the message. It returns an error when `h` is
+// not supported or `digest` has the wrong length.
+pub fn (k &PublicKey) verify_pkcs1v15(h crypto.Hash, digest []u8, sig []u8) !bool {
+	expected := emsa_pkcs1v15_encode(h, digest, k.size())!
+	em := k.public_op(sig) or { return false }
+	return subtle.constant_time_compare(em, expected) == 1
+}
+
+// verify_pss reports whether `sig` is a valid RSASSA-PSS signature of
+// `digest`, the `h` digest of the message, with MGF1 over `h` and the salt
+// length of `opts`. It returns an error when `h` is not supported or `digest`
+// has the wrong length.
+pub fn (k &PublicKey) verify_pss(h crypto.Hash, digest []u8, sig []u8, opts PSSOptions) !bool {
+	check_digest(h, digest)!
+	salt_len := match opts.salt_length {
+		pss_salt_length_equals_hash { digest.len }
+		pss_salt_length_auto { -1 }
+		else { opts.salt_length }
+	}
+	if salt_len < -1 {
+		return error('crypto.rsa: invalid PSS salt length ${opts.salt_length}')
+	}
+	mut em := k.public_op(sig) or { return false }
+	em_len := (k.bits() - 1 + 7) / 8
+	if em_len < em.len {
+		// The encoded message has one byte fewer than the modulus when its
+		// bit length is a multiple of 8 plus one; that byte must be zero.
+		if em[0] != 0 {
+			return false
 		}
-		n := p * q
-		if n.bit_len() != bits {
-			continue
-		}
-		p1 := p - big.one_int
-		q1 := q - big.one_int
-		phi := p1 * q1
-		if exp.gcd(phi) != big.one_int {
-			continue
-		}
-		d := exp.mod_inverse(phi) or { continue }
-		qinv := q.mod_inverse(p) or { continue }
-		return PrivateKey{
-			n:    n
-			e:    e
-			d:    d
-			p:    p
-			q:    q
-			dp:   d % p1
-			dq:   d % q1
-			qinv: qinv
-		}
+		em = em[1..].clone()
 	}
-	return error('rsa: unreachable')
+	return emsa_pss_verify(h, digest, em, k.bits(), salt_len)!
 }
 
-// validate checks the internal consistency of the key: n == p*q and
-// e*d == 1 mod phi(p, q). It does not assess prime quality.
-pub fn (key PrivateKey) validate() ! {
-	if key.p.signum <= 0 || key.q.signum <= 0 {
-		return error('rsa: invalid prime factor')
+// public_op returns `sig^e mod n` as `size()` bytes, after checking that `sig`
+// is a number below the modulus of exactly `size()` bytes.
+fn (k &PublicKey) public_op(sig []u8) ![]u8 {
+	if sig.len != k.size() {
+		return error('crypto.rsa: signature length')
 	}
-	if key.p * key.q != key.n {
-		return error('rsa: n != p*q')
+	s := nat_from_bytes(sig, k.n.limbs())
+	if nat_less(s, k.n.n) == 0 {
+		return error('crypto.rsa: signature out of range')
 	}
-	phi := (key.p - big.one_int) * (key.q - big.one_int)
-	exp := big.integer_from_u64(key.e)
-	if (exp * key.d) % phi != big.one_int {
-		return error('rsa: e*d != 1 mod phi')
+	return nat_to_bytes(k.n.exp(s, exponent_bytes(k.e)), k.size())
+}
+
+// PrivateKey.new returns the private key made of `c`, after checking that its
+// numbers are consistent.
+pub fn PrivateKey.new(c PrivateKeyComponents) !PrivateKey {
+	pub_key := PublicKey.new(c.n, c.e)!
+	n := big.integer_from_bytes(pub_key.n_bytes)
+	e := big.integer_from_int(c.e)
+	d := big.integer_from_bytes(c.d)
+	p := big.integer_from_bytes(c.p)
+	q := big.integer_from_bytes(c.q)
+	one := big.integer_from_int(1)
+	if c.p.len == 0 || c.q.len == 0 {
+		return error('crypto.rsa: private key needs its prime factors p and q')
+	}
+	if p <= one || q <= one || p == q || p * q != n {
+		return error('crypto.rsa: invalid prime factors')
+	}
+	if d <= one || !(d < n) {
+		return error('crypto.rsa: invalid private exponent')
+	}
+	p1 := p - one
+	q1 := q - one
+	dp := d % p1
+	dq := d % q1
+	// d must invert e modulo p - 1 and q - 1.
+	if (e * dp) % p1 != one || (e * dq) % q1 != one {
+		return error('crypto.rsa: private exponent does not match the public exponent')
+	}
+	if c.dp.len > 0 && big.integer_from_bytes(c.dp) != dp {
+		return error('crypto.rsa: invalid dp')
+	}
+	if c.dq.len > 0 && big.integer_from_bytes(c.dq) != dq {
+		return error('crypto.rsa: invalid dq')
+	}
+	qinv := q.mod_inverse(p) or { return error('crypto.rsa: invalid prime factors') }
+	if c.qinv.len > 0 && big.integer_from_bytes(c.qinv) != qinv {
+		return error('crypto.rsa: invalid qinv')
+	}
+	p_bytes := magnitude(p)
+	q_bytes := magnitude(q)
+	pm := new_modulus(p_bytes)!
+	qm := new_modulus(q_bytes)!
+	qinv_bytes := magnitude(qinv)
+	return PrivateKey{
+		public_key: pub_key
+		d:          left_pad(magnitude(d), pub_key.size())
+		p:          pm
+		q:          qm
+		p_bytes:    p_bytes
+		q_bytes:    q_bytes
+		dp:         left_pad(magnitude(dp), pm.size())
+		dq:         left_pad(magnitude(dq), qm.size())
+		qinv:       nat_from_bytes(qinv_bytes, pm.limbs())
+		qinv_bytes: qinv_bytes
 	}
 }
 
-// encrypt performs the raw RSA encryption primitive (RSAEP): m^e mod n.
-// The message representative must satisfy 0 <= m < n; padding (e.g.
-// PKCS#1 v1.5 or OAEP) is the caller's job.
-pub fn (key PublicKey) encrypt(m big.Integer) !big.Integer {
-	if m.signum < 0 || m.abs_cmp(key.n) >= 0 {
-		return error('rsa: message representative out of range')
-	}
-	return m.mod_pow(key.e, key.n)
+// public_key returns the public half of `k`.
+pub fn (k &PrivateKey) public_key() PublicKey {
+	return k.public_key
 }
 
-// decrypt performs the raw RSA decryption primitive (RSADP): c^d mod n.
-// The ciphertext representative must satisfy 0 <= c < n.
-pub fn (key PrivateKey) decrypt(c big.Integer) !big.Integer {
-	if c.signum < 0 || c.abs_cmp(key.n) >= 0 {
-		return error('rsa: ciphertext representative out of range')
+// components returns the numbers of `k`, as big-endian magnitudes.
+pub fn (k &PrivateKey) components() PrivateKeyComponents {
+	return PrivateKeyComponents{
+		n:    k.public_key.n_bytes.clone()
+		e:    k.public_key.e
+		d:    trim_zeros(k.d).clone()
+		p:    k.p_bytes.clone()
+		q:    k.q_bytes.clone()
+		dp:   trim_zeros(k.dp).clone()
+		dq:   trim_zeros(k.dq).clone()
+		qinv: k.qinv_bytes.clone()
 	}
-	return c.big_mod_pow(key.d, key.n)
 }
 
-// int_to_fixed_bytes encodes x as exactly k big-endian bytes.
-fn int_to_fixed_bytes(x big.Integer, k int) ![]u8 {
-	b, _ := x.bytes()
-	if b.len > k {
-		return error('rsa: integer too large')
+// equal reports whether `k` and `other` are the same private key.
+pub fn (k &PrivateKey) equal(other PrivateKey) bool {
+	return k.public_key.equal(other.public_key)
+		&& subtle.constant_time_compare(k.d, other.d) == 1
+}
+
+// sign_pkcs1v15 returns the RSASSA-PKCS1-v1_5 signature of `digest`, the `h`
+// digest of the message. The signature is deterministic.
+pub fn (k &PrivateKey) sign_pkcs1v15(h crypto.Hash, digest []u8) ![]u8 {
+	em := emsa_pkcs1v15_encode(h, digest, k.public_key.size())!
+	return k.private_op(em)
+}
+
+// sign_pss returns an RSASSA-PSS signature of `digest`, the `h` digest of the
+// message, with MGF1 over `h` and a random salt of the length `opts` sets.
+pub fn (k &PrivateKey) sign_pss(h crypto.Hash, digest []u8, opts PSSOptions) ![]u8 {
+	h_len := hash_size(h)!
+	mod_bits := k.public_key.bits()
+	salt_len := match opts.salt_length {
+		pss_salt_length_equals_hash { h_len }
+		pss_salt_length_auto { (mod_bits - 1 + 7) / 8 - h_len - 2 }
+		else { opts.salt_length }
 	}
-	mut out := []u8{len: k}
-	for i in 0 .. b.len {
-		out[k - b.len + i] = b[i]
+	if salt_len < 0 {
+		return error('crypto.rsa: invalid PSS salt length ${opts.salt_length}')
 	}
+	em := emsa_pss_encode(h, digest, mod_bits, salt_len)!
+	return k.private_op(em)
+}
+
+// private_op returns `em^d mod n` as a signature of `size()` bytes. `em` is an
+// encoded message, which is below the modulus by construction. The result is
+// checked with the public key before it is returned, so that a computation
+// fault cannot leak the prime factors.
+fn (k &PrivateKey) private_op(em []u8) ![]u8 {
+	n := k.public_key.n
+	c := nat_from_bytes(em, n.limbs())
+	// m1 = c^dp mod p, m2 = c^dq mod q
+	m1 := k.p.exp(k.p.reduce(c), k.dp)
+	m2 := k.q.exp(k.q.reduce(c), k.dq)
+	// h = qinv * (m1 - m2) mod p
+	mut diff := m1.clone()
+	borrow := nat_sub(mut diff, k.p.reduce(m2))
+	mut wrapped := diff.clone()
+	nat_add(mut wrapped, k.p.n)
+	ct_select(mut diff, borrow, wrapped, diff)
+	hh := k.p.mont_mul(k.p.mont_mul(diff, k.qinv), k.p.rr)
+	// m = m2 + h * q, which is below n.
+	product := nat_mul(hh, k.q.n)
+	mut m := product[..n.limbs()].clone()
+	mut m2_wide := []u64{len: n.limbs()}
+	copy(mut m2_wide, m2)
+	nat_add(mut m, m2_wide)
+	sig := nat_to_bytes(m, k.public_key.size())
+	check := k.public_key.public_op(sig) or { return error('crypto.rsa: signature check failed') }
+	if subtle.constant_time_compare(check, left_pad(em, k.public_key.size())) != 1 {
+		return error('crypto.rsa: signature check failed')
+	}
+	return sig
+}
+
+// exponent_bytes returns the big-endian bytes of a public exponent.
+fn exponent_bytes(e int) []u8 {
+	return [u8(e >> 24), u8(e >> 16), u8(e >> 8), u8(e)]
+}
+
+// trim_zeros returns `b` without its leading zero bytes.
+fn trim_zeros(b []u8) []u8 {
+	mut i := 0
+	for i < b.len && b[i] == 0 {
+		i++
+	}
+	return b[i..]
+}
+
+// left_pad returns `b` padded with leading zero bytes to `size` bytes.
+fn left_pad(b []u8, size int) []u8 {
+	if b.len >= size {
+		return b.clone()
+	}
+	mut out := []u8{len: size - b.len}
+	out << b
 	return out
 }
 
-// pkcs1_v15_encode builds the PKCS#1 v1.5 encoded message EM for a digest.
-fn pkcs1_v15_encode(digest []u8, h Hash, k int) ![]u8 {
-	if digest.len != h.digest_len() {
-		return error('rsa: bad digest length for hash')
+// bit_length returns the number of significant bits of `b`.
+fn bit_length(b u8) int {
+	mut n := 0
+	mut x := b
+	for x != 0 {
+		n++
+		x >>= 1
 	}
-	prefix := h.digest_info_prefix()
-	t_len := prefix.len + digest.len
-	if k < t_len + 11 {
-		return error('rsa: key too short for PKCS#1 v1.5')
-	}
-	mut em := []u8{cap: k}
-	em << u8(0x00)
-	em << u8(0x01)
-	for _ in 0 .. k - t_len - 3 {
-		em << u8(0xff)
-	}
-	em << u8(0x00)
-	em << prefix
-	em << digest
-	return em
+	return n
 }
 
-// sign_pkcs1_v15 signs a precomputed digest with PKCS#1 v1.5 (RFC 8017
-// §8.2.1). The caller hashes the message first with the matching digest.
-pub fn (key PrivateKey) sign_pkcs1_v15(digest []u8, h Hash) ![]u8 {
-	k := (key.n.bit_len() + 7) / 8
-	em := pkcs1_v15_encode(digest, h, k)!
-	m := big.integer_from_bytes(em)
-	s := m.big_mod_pow(key.d, key.n)!
-	return int_to_fixed_bytes(s, k)
+// magnitude returns the big-endian bytes of a non-negative big.Integer.
+fn magnitude(x big.Integer) []u8 {
+	b, _ := x.bytes()
+	return b
 }
 
-// verify_pkcs1_v15 verifies a PKCS#1 v1.5 signature over a precomputed digest.
-pub fn (key PublicKey) verify_pkcs1_v15(digest []u8, sig []u8, h Hash) ! {
-	k := (key.n.bit_len() + 7) / 8
-	if sig.len != k {
-		return error('rsa: bad PKCS#1 v1.5 signature length')
-	}
-	s := big.integer_from_bytes(sig)
-	m := s.mod_pow(key.e, key.n)
-	em := int_to_fixed_bytes(m, k)!
-	expected := pkcs1_v15_encode(digest, h, k)!
-	if subtle.constant_time_compare(em, expected) != 1 {
-		return error('rsa: PKCS#1 v1.5 verification failed')
-	}
+// validate checks the internal consistency of the key: n == p*q, e*d == 1
+// modulo lambda(n), and the CRT values dp, dq and qinv. It does not assess
+// prime quality.
+pub fn (k &PrivateKey) validate() ! {
+	_ := PrivateKey.new(k.components())!
 }
 
-// pss_mgf1 implements MGF1 (RFC 8017, appendix B.2.1).
-// One input block is reused: the seed bytes are written once and only
-// the 4-byte big-endian counter changes per iteration (identical input
-// bytes to the naive per-block build, without its alloc + seed copy).
-fn pss_mgf1(hash_fn fn ([]u8) []u8, hlen int, seed []u8, out_len int) ![]u8 {
-	if out_len > (hlen << 32) {
-		return error('rsa: PSS mask too long')
+// encrypt performs the raw RSA encryption primitive (RSAEP): m^e mod n. The
+// message representative must satisfy 0 <= m < n; padding (e.g. PKCS #1 v1.5
+// or OAEP) is the caller's job.
+pub fn (k &PublicKey) encrypt(m big.Integer) !big.Integer {
+	if m.signum < 0 || m.abs_cmp(big.integer_from_bytes(k.n_bytes)) >= 0 {
+		return error('crypto.rsa: message representative out of range')
 	}
-	mut out := []u8{cap: out_len}
-	mut block := []u8{cap: seed.len + 4}
-	block << seed
-	block << u8(0)
-	block << u8(0)
-	block << u8(0)
-	block << u8(0)
-	mut counter := u32(0)
-	for out.len < out_len {
-		block[seed.len] = u8(counter >> 24)
-		block[seed.len + 1] = u8(counter >> 16)
-		block[seed.len + 2] = u8(counter >> 8)
-		block[seed.len + 3] = u8(counter)
-		out << hash_fn(block)
-		counter++
-	}
-	return out[..out_len]
+	b, _ := m.bytes()
+	return big.integer_from_bytes(k.public_op(left_pad(b, k.size()))!)
 }
 
-// pss_encode builds the EMSA-PSS encoded message EM for msg (RFC 8017 §9.1.1).
-fn pss_encode(hash_fn fn ([]u8) []u8, hlen int, msg []u8, em_bits int, salt []u8) ![]u8 {
-	em_len := (em_bits + 7) / 8
-	if em_len < hlen + salt.len + 2 {
-		return error('rsa: key too short for PSS')
+// decrypt performs the raw RSA decryption primitive (RSADP): c^d mod n. The
+// ciphertext representative must satisfy 0 <= c < n.
+pub fn (k &PrivateKey) decrypt(c big.Integer) !big.Integer {
+	if c.signum < 0 || c.abs_cmp(big.integer_from_bytes(k.public_key.n_bytes)) >= 0 {
+		return error('crypto.rsa: ciphertext representative out of range')
 	}
-	m_hash := hash_fn(msg)
-	mut m := []u8{cap: 8 + hlen + salt.len}
-	for _ in 0 .. 8 {
-		m << u8(0)
-	}
-	m << m_hash
-	m << salt
-	h := hash_fn(m)
-	ps_len := em_len - hlen - salt.len - 2
-	mut db := []u8{cap: em_len - hlen - 1}
-	for _ in 0 .. ps_len {
-		db << u8(0)
-	}
-	db << u8(0x01)
-	db << salt
-	mask := pss_mgf1(hash_fn, hlen, h, em_len - hlen - 1)!
-	for i in 0 .. db.len {
-		db[i] ^= mask[i]
-	}
-	db[0] &= u8(0xff >> (8 * em_len - em_bits))
-	mut em := []u8{cap: em_len}
-	em << db
-	em << h
-	em << u8(0xbc)
-	return em
-}
-
-// sign_pss signs msg with EMSA-PSS (RFC 8017 §9.1). The salt is random
-// with length equal to the hash length, matching TLS 1.3 (RFC 8446 §4.2.3).
-pub fn (key PrivateKey) sign_pss(msg []u8, h Hash) ![]u8 {
-	hlen := h.digest_len()
-	em_bits := key.n.bit_len() - 1
-	salt := rand.bytes(hlen)!
-	em := pss_encode(h.hash_fn(), hlen, msg, em_bits, salt)!
-	em_len := (em_bits + 7) / 8
-	m := big.integer_from_bytes(em)
-	s := m.big_mod_pow(key.d, key.n)!
-	return int_to_fixed_bytes(s, em_len)
-}
-
-// verify_pss verifies an EMSA-PSS signature over msg. Only the
-// salt-length == hash-length parameterization (the TLS 1.3 one) is
-// accepted.
-pub fn (key PublicKey) verify_pss(msg []u8, sig []u8, h Hash) ! {
-	hash_fn := h.hash_fn()
-	hlen := h.digest_len()
-	em_bits := key.n.bit_len() - 1
-	em_len := (em_bits + 7) / 8
-	if sig.len != em_len || em_len < hlen + hlen + 2 {
-		return error('rsa: bad PSS signature length')
-	}
-	s := big.integer_from_bytes(sig)
-	m := s.mod_pow(key.e, key.n)
-	em := int_to_fixed_bytes(m, em_len)!
-	if em[em.len - 1] != 0xbc {
-		return error('rsa: PSS verification failed')
-	}
-	masked_db := em[..em.len - hlen - 1]
-	h_received := em[em.len - hlen - 1..em.len - 1].clone()
-	top_bits := u8(0xff >> (8 * em_len - em_bits))
-	if masked_db[0] & ~top_bits != 0 {
-		return error('rsa: PSS verification failed')
-	}
-	mask := pss_mgf1(hash_fn, hlen, h_received, em_len - hlen - 1)!
-	mut db := []u8{cap: masked_db.len}
-	for i in 0 .. masked_db.len {
-		db << (masked_db[i] ^ mask[i])
-	}
-	db[0] &= top_bits
-	ps_len := em_len - hlen - hlen - 2
-	for i in 0 .. ps_len {
-		if db[i] != 0 {
-			return error('rsa: PSS verification failed')
-		}
-	}
-	if db[ps_len] != 0x01 {
-		return error('rsa: PSS verification failed')
-	}
-	salt := db[ps_len + 1..].clone()
-	expected := pss_encode(hash_fn, hlen, msg, em_bits, salt)!
-	if subtle.constant_time_compare(em, expected) != 1 {
-		return error('rsa: PSS verification failed')
-	}
+	b, _ := c.bytes()
+	return big.integer_from_bytes(k.private_op(left_pad(b, k.public_key.size()))!)
 }

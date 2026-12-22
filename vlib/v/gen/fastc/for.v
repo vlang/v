@@ -63,6 +63,15 @@ fn (mut g Parser) parse_for() !bool {
 				return g.unsupported('redeclaration of `${name}`')
 			}
 			g.next()
+			if g.source_has_packed && g.tok == .name {
+				if info := g.packed_local(g.lit) {
+					if item_is_mut || value_is_mut {
+						return g.unsupported('mutable packed elements')
+					}
+					g.packed_for(info, name, value_name)!
+					return false
+				}
+			}
 			// A two-value for-in whose collection is an inline map literal
 			// (`for k, v in { 'a': 1, ... } { ... }`) opens with `{`; a plain
 			// read_expression would stop at that brace and infer an empty

@@ -169,7 +169,7 @@ fn msvc_type_names(src string) (map[string]bool, map[string]bool) {
 					structs[parts[2]] = true
 				} else if parts.len > 3 && parts[0] == 'struct' && line.contains('}') {
 					// One-line definitions such as the option types:
-					// `typedef struct __v_option_i64 { bool ok; i64 value; } __v_option_i64;`
+					// `typedef struct __Vo_i64 { bool ok; i64 value; } __Vo_i64;`
 					name := line[..line.len - 1].all_after_last('}').trim_space()
 					if msvc_is_ident(name) {
 						structs[name] = true
@@ -520,7 +520,8 @@ fn (mut l MsvcLowerer) prepare(struct_names map[string]bool, array_names map[str
 			changed = true
 		}
 		if l.is(k, '(') && k + 2 < n && l.toks[k + 1].kind == .ident && l.is(k + 2, ')')
-			&& l.text(k + 1) in struct_names && !l.is(k + 3, '{') && l.is_cast_position(k) {
+			&& l.text(k + 1) in struct_names && !l.is(k + 3, '{') && l.is_cast_position(k)
+			&& l.is_cast_operand_start(k + 3) {
 			for d in k .. k + 3 {
 				l.dirty[d] = true
 				l.dirty_text[d] = ''
@@ -553,6 +554,19 @@ fn (l &MsvcLowerer) is_cast_position(k int) bool {
 		return false
 	}
 	return prev !in [')', ']']
+}
+
+// is_cast_operand_start reports whether the token at `k` can begin the operand of a
+// cast. A local variable may shadow a struct typedef (`Array a` beside `struct a`), and
+// `(a).data` or `(a)[i]` is then a parenthesized expression, not a cast.
+fn (l &MsvcLowerer) is_cast_operand_start(k int) bool {
+	if k >= l.toks.len {
+		return false
+	}
+	if l.toks[k].kind != .punct {
+		return true
+	}
+	return l.text(k) in ['(', '*', '&', '-', '+', '!', '~', '++', '--']
 }
 
 fn (l &MsvcLowerer) is_initializer_brace(k int, is_init_brace []bool) bool {

@@ -15,7 +15,7 @@ fn publish_source_types_in_parallel(names []string, ready chan bool, start chan 
 		assert syntax.args() == [source_type_id('string')]
 		assert source_type_name(syntax.base()) == name.all_after(']')
 		payload := node_payload_with_type_metadata([name], id, [id])
-		entry := node_payload_at(payload)
+		entry := unsafe { node_payload_at(payload) }
 		assert entry.generic_params == [name]
 		assert entry.enum_backing_type == id
 		assert entry.debugger_value_types.ids == [id]
@@ -189,7 +189,7 @@ fn test_source_type_declaration_shape_preserves_exact_space_and_typeof_rules() {
 	assert sizeof(SourceTypeShape) == sizeof(u32)
 	assert !source_type_shape(0).has(.unusable_decl)
 	for text in ['unknown', 'array', 'map', 'struct', 'union', '?unknown', 'XunknownY', 'Option',
-		'Option_int', '__v_option', '__v_option_int', 'Result', 'Result_int', ' O ption ',
+		'__Vo_int', 'Option_int', '__v_option', '__v_option_int', 'Result', 'Result_int', ' O ption ',
 		'__v_ option _int', ' R esult _int', 'typeof(value)', 'typeof( '] {
 		assert source_type_shape(source_type_id(text)).has(.unusable_decl), text
 	}
