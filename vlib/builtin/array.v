@@ -977,6 +977,10 @@ fn (a array) get(i int) voidptr {
 			panic_n2('array.get: index out of range (i,a.len):', i, a.len)
 		}
 	}
+	$if checked_unsafe ? {
+		return cu_checked_offset(a.data, u64(i) * u64(a.element_size), u64(a.element_size),
+			false)
+	}
 	unsafe {
 		return &u8(a.data) + u64(i) * u64(a.element_size)
 	}
@@ -990,6 +994,10 @@ $if !v3_backend ? {
 				panic_n2('array.get: index out of range (i,a.len):', i, a.len)
 			}
 		}
+		$if checked_unsafe ? {
+			return cu_checked_offset(a.data, u64(i) * u64(a.element_size), u64(a.element_size),
+				false)
+		}
 		unsafe {
 			return &u8(a.data) + u64(i) * u64(a.element_size)
 		}
@@ -1002,6 +1010,9 @@ $if !v3_backend ? {
 				panic('array.get: index out of range (i,a.len): ' + i.str() + ', ' +
 					impl_i64_to_string(a.len))
 			}
+		}
+		$if checked_unsafe ? {
+			return cu_checked_offset(a.data, i * u64(a.element_size), u64(a.element_size), false)
 		}
 		unsafe {
 			return &u8(a.data) + i * u64(a.element_size)
@@ -1019,6 +1030,10 @@ fn (a array) get_with_check(i int) voidptr {
 	if i < 0 || i >= a.len {
 		return 0
 	}
+	$if checked_unsafe ? {
+		return cu_checked_offset(a.data, u64(i) * u64(a.element_size), u64(a.element_size),
+			false)
+	}
 	unsafe {
 		return &u8(a.data) + u64(i) * u64(a.element_size)
 	}
@@ -1030,6 +1045,10 @@ $if !v3_backend ? {
 		if i < 0 || i >= i64(a.len) {
 			return 0
 		}
+		$if checked_unsafe ? {
+			return cu_checked_offset(a.data, u64(i) * u64(a.element_size), u64(a.element_size),
+				false)
+		}
 		unsafe {
 			return &u8(a.data) + u64(i) * u64(a.element_size)
 		}
@@ -1039,6 +1058,9 @@ $if !v3_backend ? {
 	fn (a array) get_with_check_u64(i u64) voidptr {
 		if i >= u64(a.len) {
 			return 0
+		}
+		$if checked_unsafe ? {
+			return cu_checked_offset(a.data, i * u64(a.element_size), u64(a.element_size), false)
 		}
 		unsafe {
 			return &u8(a.data) + i * u64(a.element_size)
@@ -1359,7 +1381,13 @@ fn (mut a array) set(i int, val voidptr) {
 			panic_n2('array.set: index out of range (i,a.len):', i, a.len)
 		}
 	}
-	unsafe { vmemcpy(&u8(a.data) + u64(a.element_size) * u64(i), val, a.element_size) }
+	$if checked_unsafe ? {
+		dest := cu_checked_offset(a.data, u64(i) * u64(a.element_size), u64(a.element_size),
+			true)
+		unsafe { vmemcpy(dest, val, a.element_size) }
+	} $else {
+		unsafe { vmemcpy(&u8(a.data) + u64(a.element_size) * u64(i), val, a.element_size) }
+	}
 }
 
 // array_sort_move copies `count` elements of `element_size` bytes from index `si`
@@ -1380,7 +1408,13 @@ $if !v3_backend ? {
 				panic_n2('array.set: index out of range (i,a.len):', i, a.len)
 			}
 		}
-		unsafe { vmemcpy(&u8(a.data) + u64(a.element_size) * u64(i), val, a.element_size) }
+		$if checked_unsafe ? {
+			dest := cu_checked_offset(a.data, u64(i) * u64(a.element_size),
+				u64(a.element_size), true)
+			unsafe { vmemcpy(dest, val, a.element_size) }
+		} $else {
+			unsafe { vmemcpy(&u8(a.data) + u64(a.element_size) * u64(i), val, a.element_size) }
+		}
 	}
 
 	@[markused]
@@ -1391,7 +1425,13 @@ $if !v3_backend ? {
 					impl_i64_to_string(a.len))
 			}
 		}
-		unsafe { vmemcpy(&u8(a.data) + u64(a.element_size) * i, val, a.element_size) }
+		$if checked_unsafe ? {
+			dest := cu_checked_offset(a.data, u64(a.element_size) * i, u64(a.element_size),
+				true)
+			unsafe { vmemcpy(dest, val, a.element_size) }
+		} $else {
+			unsafe { vmemcpy(&u8(a.data) + u64(a.element_size) * i, val, a.element_size) }
+		}
 	}
 
 	@[markused]

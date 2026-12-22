@@ -265,8 +265,19 @@ struct GenericBodyDiagnostics {
 // check_generic_fn_body_as checks the body of the generic function `node` in a
 // fork of the checker, with each type parameter that `texts` names as the type
 // written there, or with its type parameters open when it names none.
-fn (tc &TypeChecker) check_generic_fn_body_as(node flat.Node, fn_idx int, texts map[u32]u32) GenericBodyDiagnostics {
+fn (mut tc TypeChecker) check_generic_fn_body_as(node flat.Node, fn_idx int, texts map[u32]u32) GenericBodyDiagnostics {
 	w := tc.checked_generic_fn_body(node, fn_idx, texts, false)
+	$if ownership ? {
+		// Transform lowers clones of the template from the source nodes. The
+		// fork's per-node decisions do not flow back with its diagnostics, so
+		// keep them with the checker that owns the template. Only the open
+		// check is merged: with the type parameters unresolved, a decision it
+		// records that does not depend on them is exact, while a witness
+		// check's decision may hold for that type alone.
+		if texts.len == 0 {
+			tc.ownership_merge_generated_index_moves(w)
+		}
+	}
 	return GenericBodyDiagnostics{
 		errors:  w.errors
 		notices: w.notices

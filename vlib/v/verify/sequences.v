@@ -90,11 +90,13 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 	if parameter.typ == .opaque {
 		node := g.a.node(parameter.node)
 		file, _ := g.node_source(node)
+		fn_type, fn_module := g.function_type(g.modules[file], node.typ_text()) or { '', '' }
 		return Value{
 			typ:       .opaque
 			type_name: g.type_name_in(g.modules[file], node.typ_text())
 			pointer:   is_pointer_type(node.typ_text())
-			fn_type:   if node.typ_text().starts_with('fn') { node.typ_text() } else { '' }
+			fn_type:   fn_type
+			fn_module: fn_module
 			pointee:   scalar_pointee(node.typ_text())
 		}
 	}
@@ -472,6 +474,14 @@ fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
 	if value.typ != .text {
 		return g.failure(node, 'array slices share their buffer and are not supported')
 	}
+	start, length := g.slice_range(node, value, mut state)!
+	body := value.element_at('(bvadd i ${start})')
+	return g.text_value(node, body, length, -1, value.text_parts + 1)
+}
+
+// slice_range checks the bounds of `value[low..high]` and returns the start and
+// the length of the slice as `int` terms.
+fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) !(string, string) {
 	length64 := g.resize(value.length, .integer, .unsigned64)
 	low := g.slice_bound(node, g.a.child(node, 1), '(_ bv0 64)', mut state)!
 	high := if node.children_count == 3 {
@@ -484,8 +494,7 @@ fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
 	state.path = g.path_and(state.path, bounds)
 	start := g.resize(low, .unsigned64, .integer)
 	length := g.resize('(bvsub ${high} ${low})', .unsigned64, .integer)
-	body := value.element_at('(bvadd i ${start})')
-	return g.text_value(node, body, length, -1, value.text_parts + 1)
+	return start, length
 }
 
 // slice_bound returns one bound of a slice as a 64-bit term that the caller
