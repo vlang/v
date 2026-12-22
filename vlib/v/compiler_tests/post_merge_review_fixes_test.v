@@ -6590,6 +6590,19 @@ fn supports_review_objective_c_projects() bool {
 	}
 }
 
+// Explicit operator calls require the C++ runtime even when the optimizer
+// could elide a new-expression followed by delete.
+fn review_cpp_runtime_source(symbol string, value int) string {
+	return '#include <new>
+extern "C" int ${symbol}(void) {
+	void *p = ::operator new(${value}, std::nothrow);
+	if (!p) return -1;
+	::operator delete(p);
+	return ${value};
+}
+'
+}
+
 fn test_review_objective_c_source_and_link_modes() {
 	if !supports_review_objective_c_projects() {
 		return
@@ -6615,7 +6628,7 @@ fn test_review_objective_c_source_and_link_modes() {
 	assert objective_c_sum_typedef_out == '67'
 	objective_cpp_out := run_good_project_with_flags(v_bin, 'objective_cpp_source_include', '-cc clang', {
 		'v.mod':   "Module { name: 'objective_cpp_source_include' }\n"
-		'shim.cc': '#include <string>\nextern "C" int answer_from_cpp(void) { std::string answer(2, \'x\'); return int(answer.size()); }\n'
+		'shim.cc': review_cpp_runtime_source('answer_from_cpp', 2)
 		'shim.m':  'int answer_from_objective_c(void) { return 1; }\n'
 		'shim.mm': 'extern "C" int answer_from_objective_cpp(void) { auto answer = []() { return new int(43); }; auto value = answer(); int result = *value; delete value; return result; }\n'
 		'main.v':  'module main\n\n#flag @VMODROOT/shim.o\n#include "shim.m"\n#include "shim.mm"\n\n@[c_extern]\nfn C.answer_from_cpp() int\nfn C.answer_from_objective_c() int\n@[c_extern]\nfn C.answer_from_objective_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_cpp() + C.answer_from_objective_c() + C.answer_from_objective_cpp()))\n}\n'
@@ -6623,7 +6636,7 @@ fn test_review_objective_c_source_and_link_modes() {
 	assert objective_cpp_out == '46'
 	objective_cpp_object_fallback_out := run_good_project_with_flags(v_bin, 'objective_cpp_object_fallback', '-cc clang', {
 		'v.mod':   "Module { name: 'objective_cpp_object_fallback' }\n"
-		'shim.mm': '#include <string>\nextern "C" int answer_from_objective_cpp_object(void) { std::string answer(49, \'x\'); return int(answer.size()); }\n'
+		'shim.mm': review_cpp_runtime_source('answer_from_objective_cpp_object', 49)
 		'main.v':  'module main\n\n#flag @VMODROOT/shim.o\n\n@[c_extern]\nfn C.answer_from_objective_cpp_object() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_objective_cpp_object()))\n}\n'
 	}, 'main.v')
 	assert objective_cpp_object_fallback_out == '49'
@@ -6689,25 +6702,25 @@ fn test_review_native_source_language_overrides() {
 	cc := $if windows { '-cc gcc' } $else { '-cc clang' }
 	cpp_runtime_out := run_good_project_with_flags(v_bin, 'cpp_source_runtime', cc, {
 		'v.mod':    "Module { name: 'cpp_source_runtime' }\n"
-		'shim.cpp': '#include <string>\nextern "C" int answer_from_cpp_runtime(void) { std::string answer(44, \'x\'); return int(answer.size()); }\n'
+		'shim.cpp': review_cpp_runtime_source('answer_from_cpp_runtime', 44)
 		'main.v':   'module main\n\n#flag @VMODROOT/shim.cpp\n\n@[c_extern]\nfn C.answer_from_cpp_runtime() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_cpp_runtime()))\n}\n'
 	}, 'main.v')
 	assert cpp_runtime_out == '44'
 	explicit_language_out := run_good_project_with_flags(v_bin, 'explicit_language_source_flag', cc, {
 		'v.mod':  "Module { name: 'explicit_language_source_flag' }\n"
-		'shim.c': '#include <string>\nextern "C" int answer_from_explicit_cpp(void) { std::string answer(44, \'x\'); return int(answer.size()); }\n'
+		'shim.c': review_cpp_runtime_source('answer_from_explicit_cpp', 44)
 		'main.v': 'module main\n\n#flag -x c++\n#flag @VMODROOT/shim.c\n\n@[c_extern]\nfn C.answer_from_explicit_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_explicit_cpp()))\n}\n'
 	}, 'main.v')
 	assert explicit_language_out == '44'
 	explicit_object_language_out := run_good_project_with_flags(v_bin, 'explicit_object_fallback_language', cc, {
 		'v.mod':  "Module { name: 'explicit_object_fallback_language' }\n"
-		'shim.c': '#include <string>\nextern "C" int answer_from_explicit_object_cpp(void) { std::string answer(52, \'x\'); return int(answer.size()); }\n'
+		'shim.c': review_cpp_runtime_source('answer_from_explicit_object_cpp', 52)
 		'main.v': 'module main\n\n#flag -x c++\n#flag @VMODROOT/shim.o\n\n@[c_extern]\nfn C.answer_from_explicit_object_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_explicit_object_cpp()))\n}\n'
 	}, 'main.v')
 	assert explicit_object_language_out == '52'
 	extensionless_language_out := run_good_project_with_flags(v_bin, 'extensionless_explicit_language', cc, {
 		'v.mod':  "Module { name: 'extensionless_explicit_language' }\n"
-		'shim':   '#include <string>\nextern "C" int answer_from_extensionless_cpp(void) { std::string answer(53, \'x\'); return int(answer.size()); }\n'
+		'shim':   review_cpp_runtime_source('answer_from_extensionless_cpp', 53)
 		'main.v': 'module main\n\n#flag -x c++\n#flag @VMODROOT/shim\n\n@[c_extern]\nfn C.answer_from_extensionless_cpp() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_extensionless_cpp()))\n}\n'
 	}, 'main.v')
 	assert extensionless_language_out == '53'
