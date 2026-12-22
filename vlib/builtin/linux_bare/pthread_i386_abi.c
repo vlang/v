@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <stdint.h>
 #include <string.h>
 #include <time.h>
 
@@ -621,4 +622,56 @@ void *v_sync_tls_get(const void *storage) {
     unsigned long long key;
     memcpy(&key, storage, sizeof(key));
     return pthread_getspecific((pthread_key_t)key);
+}
+
+// ---- thread lifecycle ---------------------------------------------------
+
+// The i386 bare thread runtime owns the mappings and TLS; these entry points
+// only adapt the pthread lifecycle to it.
+extern void *v_bare_thread_create(void *(*start)(void *), void *argument,
+                                  unsigned int requested_stack, int detached, int *error_code);
+extern void *v_bare_thread_join(void *handle);
+extern void v_bare_thread_detach(void *handle);
+
+int pthread_create(pthread_t *handle, const pthread_attr_t *attributes, void *(*start)(void *), void *argument) {
+    (void)attributes;
+    int code = 0;
+    void *thread = v_bare_thread_create(start, argument, 0, 0, &code);
+    if (thread == NULL) {
+        return code != 0 ? code : EAGAIN;
+    }
+    *handle = (pthread_t)thread;
+    return 0;
+}
+
+int pthread_join(pthread_t handle, void **result) {
+    if (handle == (pthread_t)0) {
+        return ESRCH;
+    }
+    void *value = v_bare_thread_join((void *)handle);
+    if (result != NULL) {
+        *result = value;
+    }
+    return 0;
+}
+
+int pthread_detach(pthread_t handle) {
+    if (handle == (pthread_t)0) {
+        return ESRCH;
+    }
+    v_bare_thread_detach((void *)handle);
+    return 0;
+}
+
+// pthread_exit cannot return through the worker's context bookkeeping, so it
+// runs the key destructors and ends only this thread. A detached thread that
+// calls it leaves its context to the process (the joined case is reclaimed by
+// pthread_join).
+void pthread_exit(void *result) {
+    (void)result;
+    v_i386_thread_cleanup();
+    long number = 1;
+    long status = 0;
+    __asm__ volatile ("int $0x80" : : "a" (number), "b" (status) : "memory");
+    __builtin_unreachable();
 }
