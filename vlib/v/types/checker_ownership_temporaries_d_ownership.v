@@ -464,6 +464,19 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 			if name in ['error', 'builtin.error', 'error_with_code', 'builtin.error_with_code'] {
 				return tc.ownership_fn_declared_in_builtin(name)
 			}
+			// A function that returns an `IError`, such as `return my_error(msg)`, gives
+			// an error, which has no payload, as `error()` does.
+			if typ is ResultType && name != '' {
+				if ret := tc.fn_ret_types[name] {
+					clean_ret := unalias_type(ret)
+					if clean_ret is Interface && clean_ret.source_type_id() in [
+						ownership_source_ierror,
+						ownership_source_builtin_ierror,
+					] {
+						return true
+					}
+				}
+			}
 		}
 		if node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.optional)
 			&& !node.pos.is_valid() {
