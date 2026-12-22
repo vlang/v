@@ -458,7 +458,20 @@ fn test_linux_generated_self_c_compiles_for_bootstrap_targets() {
 	}
 }
 
-fn test_compiler_source_checks_for_32_bit_hosts() {
+fn test_32_bit_compiler_sources_and_runtime_bindings() {
+	mut runtime_jobs := []thread os.Result{}
+	root := os.join_path(os.vtmp_dir(), 'runtime_headers_${os.getpid()}')
+	defer {
+		$if macos || linux {
+			os.rmdir_all(root) or {}
+		}
+	}
+	$if macos || linux {
+		runtime_source := write_runtime_bindings_source(root)!
+		runtime_jobs << spawn run_headerless_target_v(['-nocache', '-gc', 'none', '-cc', 'clang',
+			'-no-retry-compilation', 'run', runtime_source])
+	}
+
 	// A 32-bit host builds cmd/v with every backend, so an `int` literal that only
 	// fits 64 bits stops its `make` at v1 -> v2.
 	source := os.join_path(@VEXEROOT, 'cmd', 'v')
@@ -467,6 +480,10 @@ fn test_compiler_source_checks_for_32_bit_hosts() {
 	freebsd := run_headerless_target_v(['-nocache', '-os', 'freebsd', '-arch', 'x86', '-check',
 		source])
 	linux := linux_job.wait()
+	for run in runtime_jobs.wait() {
+		assert run.exit_code == 0, run.output
+		assert run.output == 'OK\n', run.output
+	}
 	assert linux.exit_code == 0, 'linux/arm32: ${linux.output}'
 	assert freebsd.exit_code == 0, 'freebsd/x86: ${freebsd.output}'
 }
@@ -511,19 +528,12 @@ fn main() {
 	}
 }
 
-fn test_runtime_bindings_survive_unrelated_system_headers() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'runtime_headers_${os.getpid()}')
+// Check that runtime bindings survive unrelated system headers.
+fn write_runtime_bindings_source(root string) !string {
 	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, '#include <time.h>\nimport os\nimport os.filelock\nimport v.bench\nimport v.gen.fastc\nfn main() {\n _ = fastc.fastc_compile_c_units\n mut b := bench.new()\n b.disable_memory_limit()\n b.start_memory_monitor()\n b.stop_memory_monitor()\n mut file_lock := filelock.new(os.join_path(os.temp_dir(), "runtime_headers_${os.getpid()}"))\n assert file_lock.try_acquire()\n assert file_lock.release()\n println("OK")\n}\n')!
-	run := run_headerless_target_v(['-nocache', '-gc', 'none', '-cc', 'clang', '-no-retry-compilation',
-		'run', source])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'OK\n', run.output
+	return source
 }
 
 fn test_headerless_cached_cleanup_hooks_and_member_names() {
