@@ -1,5 +1,7 @@
 module mcp
 
+import io
+import net
 import net.http
 import os
 import strings
@@ -507,6 +509,144 @@ fn test_client_falls_back_to_the_handshake_when_discover_is_unknown() {
 	assert decode_request(transport.sent[1])!.method == 'initialize'
 }
 
+fn discover_not_found_response(id string) string {
+	return Response{
+		id:    id
+		error: ResponseError{
+			code:    method_not_found.code
+			message: method_not_found.message
+		}
+	}.encode()
+}
+
+fn test_client_legacy_fallback_uses_the_configured_versions() {
+	mut transport := &MockTransport{
+		incoming: [
+			discover_not_found_response('1'),
+			new_response(2, InitializeResult{
+				protocol_version: '2025-06-18'
+				capabilities:     '{}'
+			}, ResponseError{}).encode(),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		protocol_version:   protocol_version_2026_07_28
+		supported_versions: [protocol_version_2026_07_28, '2025-06-18']
+	})
+	assert client.initialize()!.protocol_version == '2025-06-18'
+	handshake := decode_request(transport.sent[1])!
+	assert handshake.method == 'initialize'
+	assert handshake.decode_params[InitializeParams]()!.protocol_version == '2025-06-18'
+}
+
+fn test_client_without_a_legacy_version_reports_the_discover_error() {
+	mut transport := &MockTransport{
+		incoming: [discover_not_found_response('1')]
+	}
+	mut client := new_client(transport, ClientConfig{
+		protocol_version:   protocol_version_2026_07_28
+		supported_versions: [protocol_version_2026_07_28]
+	})
+	client.initialize() or {
+		assert err.msg().contains(method_not_found.message)
+		assert transport.sent.len == 1
+		assert decode_request(transport.sent[0])!.method == 'server/discover'
+		return
+	}
+	assert false, 'initialize must fail when the client has no legacy version'
+}
+
+// LegacyHttpExchange is what the legacy HTTP mock saw of one request.
+struct LegacyHttpExchange {
+	method  string
+	version string
+	session string
+}
+
+// serve_legacy_http answers the four requests of a fallback session as a server
+// that predates 2026-07-28 and negotiates 2025-06-18. An empty `session_id`
+// makes it a server without sessions.
+fn serve_legacy_http(mut listener net.TcpListener, session_id string) []LegacyHttpExchange {
+	mut seen := []LegacyHttpExchange{}
+	for seen.len < 4 {
+		mut conn := listener.accept() or { break }
+		conn.set_read_timeout(5 * time.second)
+		mut reader := io.new_buffered_reader(reader: conn)
+		request := http.parse_request(mut reader) or {
+			conn.close() or {}
+			break
+		}
+		envelope := decode_envelope(request.data) or { MessageEnvelope{} }
+		version := request.header.get_custom(mcp_protocol_version_header) or { '' }
+		seen << LegacyHttpExchange{
+			method:  envelope.method
+			version: version
+			session: request.header.get_custom(mcp_session_id_header) or { '' }
+		}
+		mut status := '200 OK'
+		mut session_header := ''
+		mut body := ''
+		match envelope.method {
+			'server/discover' {
+				body = discover_not_found_response(envelope.id)
+			}
+			'initialize' {
+				if session_id != '' {
+					session_header = 'Mcp-Session-Id: ${session_id}\r\n'
+				}
+				body = '{"jsonrpc":"2.0","id":${envelope.id},"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"legacy","version":"1"}}}'
+			}
+			else {
+				if version != '2025-06-18' {
+					status = '400 Bad Request'
+				} else if envelope.method == 'notifications/initialized' {
+					status = '202 Accepted'
+				} else {
+					body = '{"jsonrpc":"2.0","id":${envelope.id},"result":{"tools":[]}}'
+				}
+			}
+		}
+		conn.write_string('HTTP/1.1 ${status}\r\nContent-Type: application/json\r\n${session_header}Content-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+		conn.close() or {}
+	}
+	return seen
+}
+
+fn check_http_fallback_negotiation(session_id string) ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	listener.set_accept_timeout(10 * time.second)
+	port := listener.addr()!.port()!
+	server := spawn serve_legacy_http(mut listener, session_id)
+	mut client := connect_http('http://127.0.0.1:${port}/mcp', ClientConfig{
+		protocol_version: protocol_version_2026_07_28
+	})!
+	mut failure := ''
+	mut result := ''
+	if response := client.request_message('tools/list', empty) {
+		result = response.result
+	} else {
+		failure = err.msg()
+	}
+	listener.close() or {}
+	seen := server.wait()
+	assert failure == ''
+	assert result == '{"tools":[]}'
+	assert seen.map(it.method) == ['server/discover', 'initialize', 'notifications/initialized',
+		'tools/list']
+	// The handshake itself carries no version header; everything after it
+	// carries the negotiated version, not the proposed one.
+	assert seen.map(it.version) == [protocol_version_2026_07_28, '', '2025-06-18', '2025-06-18']
+	assert seen.map(it.session) == ['', '', session_id, session_id]
+}
+
+fn test_client_http_fallback_sends_the_negotiated_version() {
+	check_http_fallback_negotiation('session-1')!
+}
+
+fn test_client_http_fallback_sends_the_negotiated_version_without_a_session() {
+	check_http_fallback_negotiation('')!
+}
+
 fn test_client_reinitializes_after_a_mid_session_downgrade() {
 	unsupported := Response{
 		id:    '1'
@@ -565,11 +705,11 @@ fn test_client_downgrade_updates_the_http_transport() {
 		}
 	}
 	assert client.downgrade_to_supported(response)
-	// The transport leaves stateless mode, so later requests carry the
-	// negotiated version and session id instead of an empty header.
+	// The transport leaves stateless mode and forgets its version: only the
+	// handshake that follows knows which one the server negotiates.
 	if mut client.transport is HttpTransport {
 		assert !client.transport.stateless_2026
-		assert client.transport.protocol_version == protocol_version
+		assert client.transport.protocol_version == ''
 	} else {
 		assert false, 'expected an HttpTransport'
 	}

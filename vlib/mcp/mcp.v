@@ -364,8 +364,10 @@ pub mut:
 	// transport adds the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`
 	// headers. It is also implied by asking for the 2026-07-28 revision.
 	stateless_2026 bool
-	// supported_versions is the fallback order used when a 2026-07-28 server
-	// rejects the requested revision with UnsupportedProtocolVersionError.
+	// supported_versions is the fallback order used when a server rejects the
+	// 2026-07-28 revision with UnsupportedProtocolVersionError, or does not
+	// implement `server/discover`. The latter needs an entry older than
+	// 2026-07-28; without one the discover error is returned.
 	supported_versions []string = [protocol_version_2025_11_25, protocol_version_2026_07_28]
 	// log_level, when set, is sent as the reserved `_meta` logLevel key of
 	// every 2026-07-28 request, which is what opts that request into log
@@ -579,6 +581,11 @@ fn (mut c Client) initialize_with_raw(capabilities string, client_info Implement
 	c.transport.send(request.encode())!
 	response := c.wait_for_response(request.id)!
 	result := response.decode_result[InitializeResult]()!
+	if mut c.transport is HttpTransport {
+		// Every request after the handshake carries the version the server
+		// negotiated, whether or not the server uses sessions.
+		c.transport.protocol_version = normalize_protocol_version(result.protocol_version)
+	}
 	c.transport.send(new_notification('notifications/initialized', empty).encode())!
 	c.initialized = true
 	c.init_result = result
@@ -600,9 +607,12 @@ fn (mut c Client) discover_as_initialize() !InitializeResult {
 	if is_legacy_discover_error(response.error.code) {
 		// A server that predates 2026-07-28 does not know `server/discover`.
 		// The fallback is not keyed to one error code, so any error outside
-		// the 2026-07-28 range means the legacy handshake.
-		c.apply_downgrade(protocol_version)
-		return c.initialize_with_raw(c.config.capabilities, c.config.client_info)
+		// the 2026-07-28 range means the legacy handshake, if the client
+		// supports a revision that has one.
+		if version := c.legacy_version() {
+			c.apply_downgrade(version)
+			return c.initialize_with_raw(c.config.capabilities, c.config.client_info)
+		}
 	}
 	discovery := response.decode_result[DiscoverResult]()!
 	c.initialized = true
@@ -613,6 +623,18 @@ fn (mut c Client) discover_as_initialize() !InitializeResult {
 		instructions:     discovery.instructions
 	}
 	return c.init_result
+}
+
+// legacy_version returns the first supported revision that uses the
+// `initialize` handshake, or none when the client only speaks 2026-07-28.
+fn (c &Client) legacy_version() ?string {
+	for candidate in c.config.supported_versions {
+		version := normalize_protocol_version(candidate)
+		if version != protocol_version_2026_07_28 {
+			return version
+		}
+	}
+	return none
 }
 
 // is_legacy_discover_error reports whether a `server/discover` error comes from
@@ -813,7 +835,9 @@ fn (mut c Client) apply_downgrade(version string) {
 	c.initialized = false
 	if mut c.transport is HttpTransport {
 		c.transport.stateless_2026 = c.config.stateless_2026
-		c.transport.protocol_version = version
+		// The handshake negotiates the version again, so `initialize` must go
+		// out without the header, as on a new connection.
+		c.transport.protocol_version = ''
 	}
 }
 
