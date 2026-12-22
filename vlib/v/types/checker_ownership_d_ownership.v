@@ -5516,7 +5516,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		if tc.ownership_prescan_return_carries_no_string(expr_id) {
 			return false, true, false
 		}
-		if tc.ownership_expr_is_fresh_string(expr_id)
+		if tc.ownership_expr_is_fresh_string_in(expr_id, unalias_type(tc.parse_type(fn_node.typ)) !is String,
+			local_types)
 			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id)
 			|| tc.ownership_prescan_param_str_call(fn_node, expr_id)
 			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id)
@@ -6092,6 +6093,14 @@ fn (tc &TypeChecker) ownership_unwrap_unsafe_value(id flat.NodeId) flat.NodeId {
 }
 
 fn (mut tc TypeChecker) ownership_expr_is_fresh_string(id flat.NodeId) bool {
+	return tc.ownership_expr_is_fresh_string_in(id, false, map[string]Type{})
+}
+
+// ownership_expr_is_fresh_string_in also accepts a call that returns `?string` or `!string`
+// when wrapped_ok is set: a function with that return type that returns the call passes
+// the call's result on. local_types gives the types of parameters, which a prescan knows
+// before the body is checked.
+fn (mut tc TypeChecker) ownership_expr_is_fresh_string_in(id flat.NodeId, wrapped_ok bool, local_types map[string]Type) bool {
 	mut cur := id
 	for tc.valid_node_id(cur) {
 		node := tc.a.node(cur)
@@ -6115,27 +6124,43 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string(id flat.NodeId) bool {
 					&& tc.resolve_type(cur) is String
 			}
 			.call {
-				if tc.resolve_type(cur) !is String {
+				call_type := tc.resolve_type(cur)
+				if call_type !is String && call_type !is Unknown
+					&& !(wrapped_ok && tc.ownership_type_returns_string(call_type)) {
 					return false
 				}
 				// Resolving the callee records the dependency that rescans this function
 				// once the callee's summary changes.
 				// A method of a local or a parameter (`e.id()`) resolves through the
 				// type of its receiver.
-				mut recv_types := map[string]Type{}
+				mut recv_types := local_types.clone()
 				callee := tc.a.child_node(node, 0)
 				if callee.kind == .selector && callee.children_count > 0 {
 					recv := tc.a.child_node(callee, 0)
 					if recv.kind == .ident {
-						recv_types[recv.value] = tc.resolve_type(tc.a.child(callee, 0))
+						recv_type := tc.resolve_type(tc.a.child(callee, 0))
+						recv_types[recv.value] = if recv_type is Unknown {
+							local_types[recv.value] or { recv_type }
+						} else {
+							recv_type
+						}
 					}
 				}
 				if info := tc.ownership_prescan_call_info(*node, recv_types) {
+					// Before the body is checked, a method call on a parameter has no
+					// type yet, so the callee's return type decides.
+					if call_type is Unknown && unalias_type(info.return_type) !is String
+						&& !(wrapped_ok && tc.ownership_type_returns_string(info.return_type)) {
+						return false
+					}
 					st := tc.ownership_state()
 					if st.fresh_string_returns[info.name] || (info.name != ''
 						&& info.name == st.fresh_string_prescan_fn) {
 						return true
 					}
+				}
+				if call_type is Unknown {
+					return false
 				}
 				return tc.ownership_prescan_builtin_fresh_string_call(*node, map[string]Type{})
 					|| tc.ownership_expr_creates_owned_value(cur)
