@@ -807,6 +807,19 @@ fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type
 	return tc.ownership_decl_parameter_does_not_escape(decl, index, typ, depth)
 }
 
+// ownership_param_struct_comparison_reads reports operand i of a comparison of structs
+// when the operator method that the comparison calls only reads the operand. Its
+// result is a bool. `a != b` calls `a == b`, `a > b` calls `b < a`, `a <= b` calls
+// `b < a` and `a >= b` calls `a < b`.
+fn (tc &TypeChecker) ownership_param_struct_comparison_reads(node flat.Node, i int, typ Type, depth int) bool {
+	// An alias can declare its own operator, so only a plain struct is resolved here.
+	if typ !is Struct { return false }
+	op := if node.op in [.eq, .ne] { '==' } else { '<' }
+	index := if node.op in [.gt, .le] { 1 - i } else { i }
+	return tc.ownership_parameter_borrow('${typ.name()}.${op}', index, typ, flat.empty_node,
+		depth + 1)
+}
+
 fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.NodeId, param_index int, param_type Type, depth int) bool {
 	if depth > 16 || int(declaration) < 0 || int(declaration) >= tc.a.nodes.len
 		|| unalias_type(param_type) is Pointer {
@@ -1209,13 +1222,15 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		}
 		return true
 	}
-	// A builtin comparison of strings only reads them, and its result is a bool.
+	// A builtin comparison of strings only reads them, and its result is a bool. So does
+	// a comparison of structs whose operator method only reads them.
 	if node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge]
 		&& node.children_count == 2 {
 		for i in 0 .. node.children_count {
 			operand := tc.a.child(node, i)
 			if typ := tc.ownership_param_projection_type(operand, parameter, param_type) {
 				if typ is String { continue }
+				if tc.ownership_param_struct_comparison_reads(node, i, typ, depth) { continue }
 			}
 			if !tc.ownership_param_does_not_escape(operand, parameter, param_type, depth) {
 				return false
