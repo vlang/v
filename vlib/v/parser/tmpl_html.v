@@ -1,6 +1,6 @@
 // This file holds the `$html`-specific parts of the template compiler: the directives
-// `$html` accepts, the diagnostics it reports for veb spellings, typed `@params`/`@html`
-// templates, and the path resolver shared by `$html` and `@html`. `$tmpl`/`$veb.html` keep
+// `$html` accepts, the diagnostics it reports for veb spellings, typed `@params`/`@include`
+// templates, and the path resolver shared by `$html` and `@include`. `$tmpl`/`$veb.html` keep
 // their own behavior in tmpl.v.
 module parser
 
@@ -31,9 +31,9 @@ pub fn internal_template_source_path(path string) string {
 }
 
 // resolve_html_template_path_in resolves the path written in a `$html('...')` call or an
-// `@html(...)` directive to an existing template file. The path names the file exactly:
+// `@include(...)` call to an existing template file. The path names the file exactly:
 // nothing is appended, so the extension is required. `base_dir` is the calling source
-// file's directory for `$html` and the including template's directory for `@html`.
+// file's directory for `$html` and the including template's directory for `@include`.
 // Returns none when no candidate exists.
 fn resolve_html_template_path_in(base_dir string, path string) ?string {
 	for candidate in html_template_path_candidates(base_dir, path) {
@@ -44,7 +44,7 @@ fn resolve_html_template_path_in(base_dir string, path string) ?string {
 	return none
 }
 
-// html_template_path_candidates lists, in order, the places a `$html`/`@html` path may
+// html_template_path_candidates lists, in order, the places a `$html`/`@include` path may
 // point to: the path as written when absolute, then relative to `base_dir`, to its
 // `templates/` subdirectory, to the nearest `templates/` root (veb keeps shared partials
 // there), and to the nearest `v.mod` root, both directly and under `templates/`.
@@ -77,22 +77,22 @@ fn html_template_missing_extension(base_dir string, path string) bool {
 	return resolve_html_template_path_in(base_dir, path + '.html') != none
 }
 
-// next_html_template_call skips escaped sigils and V expressions in template text.
+// next_html_template_call skips escaped sigils and `@{...}` expressions in template text.
 fn next_html_template_call(line string, start int) ?int {
 	mut i := start
 	for i + 1 < line.len {
-		if line[i] in [`@`, `$`] && line[i + 1] == line[i] {
+		if line[i] == `@` && line[i + 1] == `@` {
 			i += 2
 			continue
 		}
-		if line[i] == `$` && line[i + 1] == `{` {
+		if line[i] == `@` && line[i + 1] == `{` {
 			end := find_tmpl_balanced_end(line, i + 1, `{`, `}`)
 			if end > i {
 				i = end
 				continue
 			}
 		}
-		if line[i] == `@` && line[i..].starts_with('@html(') {
+		if line[i..].starts_with('@include(') {
 			return i
 		}
 		i++
@@ -100,7 +100,7 @@ fn next_html_template_call(line string, start int) ?int {
 	return none
 }
 
-// expand_html_template_calls replaces `@html('path', args)` with an interpolation of the
+// expand_html_template_calls replaces `@include('path', args)` with an interpolation of the
 // generated typed-template function. A partial without `@params` is a zero-argument
 // function; passing arguments to it is rejected.
 // `report` selects the two consumers: compiling a template reports each rejected call and
@@ -108,7 +108,7 @@ fn next_html_template_call(line string, start int) ?int {
 // and must stay silent (a second report would duplicate every diagnostic, and a second
 // emission would duplicate the function).
 fn (mut p Parser) expand_html_template_calls_offset(line string, source_file string, line_no int, report bool, base_offset int) string {
-	if !line.contains('@html(') {
+	if !line.contains('@include(') {
 		return line
 	}
 	root := os.real_path(source_file)
@@ -121,7 +121,7 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 			break
 		}
 		out.write_string(line[i..pos])
-		open := pos + '@html'.len
+		open := pos + '@include'.len
 		close := find_tmpl_balanced_end(line, open, `(`, `)`)
 		if close < 0 {
 			if report {
@@ -130,7 +130,7 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 					line:    line_no
 					start:   pos + base_offset
 					end:     line.len + base_offset
-					message: "`@html` requires a call, e.g. `@html('path', args)`"
+					message: "`@include` requires a call, e.g. `@include('path', args)`"
 				}
 			}
 			out.write_string(line[pos..])
@@ -145,7 +145,7 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 					line:    line_no
 					start:   pos + base_offset
 					end:     close + base_offset
-					message: "`@html` requires a template path, e.g. `@html('path', args)`"
+					message: "`@include` requires a template path, e.g. `@include('path', args)`"
 				}
 			}
 			out.write_string(line[pos..close])
@@ -161,7 +161,7 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 					line:    line_no
 					start:   pos + base_offset
 					end:     close + base_offset
-					message: "`@html` template path must be a string literal, e.g. `@html('path', args)`"
+					message: "`@include` template path must be a string literal, e.g. `@include('path', args)`"
 				}
 			}
 			out.write_string(line[pos..close])
@@ -173,7 +173,7 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 		resolved := resolve_html_template_path_in(base_dir, path) or { '' }
 		if resolved.len == 0 {
 			if report {
-				mut message := '`@html` template "${path}" not found'
+				mut message := '`@include` template "${path}" not found'
 				if html_template_missing_extension(base_dir, path) {
 					message += '; the path must include the file extension, did you mean "${path}.html"?'
 				}
@@ -196,7 +196,7 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 					line:    line_no
 					start:   pos + base_offset
 					end:     close + base_offset
-					message: '`@html` template "${path}" has no `@params`; extra arguments are not supported'
+					message: '`@include` template "${path}" has no `@params`; extra arguments are not supported'
 				}
 			}
 			i = close
@@ -210,7 +210,7 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 					line:    line_no
 					start:   pos + base_offset
 					end:     close + base_offset
-					message: 'A recursive @html call is being made on template "${path}"'
+					message: 'A recursive @include call is being made on template "${path}"'
 				}
 			}
 			i = close
@@ -232,7 +232,7 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 			i = close
 			continue
 		}
-		out.write_string('\${${fn_name}(${args})}')
+		out.write_string('@{${fn_name}(${args})}')
 		i = close
 	}
 	return out.str()
@@ -240,8 +240,8 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 
 // html_template_directives are the `@name` spellings that are directives in `$html`.
 // Any other bare `@name` is veb interpolation shorthand, which `$html` rejects.
-const html_template_directives = ['if', 'else', 'for', 'end', 'endif', 'endfor', 'include', 'html',
-	'import', 'params']
+const html_template_directives = ['if', 'else', 'for', 'end', 'endif', 'endfor', 'include', 'import',
+	'params']
 
 // HtmlTextSegment is a slice of a template line that is rendered as text, not V code.
 struct HtmlTextSegment {
@@ -249,8 +249,8 @@ struct HtmlTextSegment {
 	offset int
 }
 
-// HtmlInterpolationIssue is one veb-only interpolation spelling (`@{...}`, `@(...)`, bare
-// `@name`) found in `$html` template text, with the span to report.
+// HtmlInterpolationIssue is one unsupported interpolation spelling (`@(...)`, bare `@name`,
+// or a malformed `@include`) found in `$html` template text, with the span to report.
 struct HtmlInterpolationIssue {
 	start   int
 	end     int
@@ -287,10 +287,10 @@ fn control_template_segments(control TmplControlLine) []HtmlTextSegment {
 	return segments
 }
 
-// html_interpolation_issues finds `@{...}`, `@(...)` and bare `@name` interpolations in
-// the template text of a line. `$html` has one value syntax (`${...}`), so the veb
-// spellings are reported instead of being silently rendered. `${...}` bodies are skipped:
-// a `@` inside a V expression is not template syntax.
+// html_interpolation_issues finds unsupported interpolation spellings in the template
+// text of a line. `$html` uses `@{...}` for values; `@(...)` and bare `@name` are veb
+// spellings and are reported instead of being silently rendered. `@{...}` bodies are
+// skipped: a `@` inside a V expression is not template syntax.
 fn html_interpolation_issues(line string) []HtmlInterpolationIssue {
 	if !line.contains('@') {
 		return []
@@ -306,16 +306,9 @@ fn html_interpolation_issues_in(text string, offset int, mut issues []HtmlInterp
 	mut i := 0
 	for i < text.len {
 		ch := text[i]
-		if (ch == `$` || ch == `@`) && i + 1 < text.len && text[i + 1] == `{` {
+		if ch == `@` && i + 1 < text.len && text[i + 1] == `{` {
 			end := find_tmpl_balanced_end(text, i + 1, `{`, `}`)
 			if end != -1 {
-				if ch == `@` {
-					issues << HtmlInterpolationIssue{
-						start:   offset + i
-						end:     offset + end
-						message: '`@{...}` is not supported in `$html`; use `\${...}`'
-					}
-				}
 				i = end
 				continue
 			}
@@ -326,7 +319,7 @@ fn html_interpolation_issues_in(text string, offset int, mut issues []HtmlInterp
 				issues << HtmlInterpolationIssue{
 					start:   offset + i
 					end:     offset + end
-					message: '`@(...)` is not supported in `$html`; use `\${...}`'
+					message: '`@(...)` is not supported in `$html`; use `@{...}`'
 				}
 				i = end
 				continue
@@ -346,35 +339,45 @@ fn html_interpolation_issues_in(text string, offset int, mut issues []HtmlInterp
 				end++
 			}
 			ident := text[i + 1..end]
-			if ident == 'html' && end < text.len && text[end].is_space() {
-				mut j := end
-				for j < text.len && text[j].is_space() {
-					j++
-				}
-				if j < text.len && text[j] in [`'`, `"`, `(`] {
-					issues << HtmlInterpolationIssue{
-						start:   offset + i
-						end:     offset + j + 1
-						message: "`@html` must be called as `@html('path', args)`"
+			// Only a `@` at a word boundary is interpolation syntax; this keeps
+			// `user@example.com` and other in-word `@` literal.
+			at_boundary := i == 0 || (!is_tmpl_ident_part(text[i - 1])
+				&& text[i - 1] !in [`.`, `-`])
+			if at_boundary && ident == 'include' {
+				if end < text.len && text[end] == `(` {
+					call_end := find_tmpl_balanced_end(text, end, `(`, `)`)
+					if call_end != -1 {
+						i = call_end
+						continue
 					}
-					i = end
-					continue
 				}
+				issues << HtmlInterpolationIssue{
+					start:   offset + i
+					end:     offset + end
+					message: "`@include` must be called as `@include('path', args)`"
+				}
+				i = end
+				continue
 			}
-			if ident in ['include', 'html', 'import', 'params'] {
-				i = skip_template_directive(text, end, ident)
+			if at_boundary && ident == 'html' {
+				issues << HtmlInterpolationIssue{
+					start:   offset + i
+					end:     offset + end
+					message: "`@html` is not supported in `$html`; use `@include('path', args)`"
+				}
+				i = end
+				continue
+			}
+			if ident in ['import', 'params'] {
+				i = text.len
 				continue
 			}
 			if ident !in html_template_directives {
-				// Only a `@` at a word boundary is interpolation syntax; this keeps
-				// `user@example.com` and other in-word `@` literal.
-				at_boundary := i == 0 || (!is_tmpl_ident_part(text[i - 1])
-					&& text[i - 1] !in [`.`, `-`])
 				if at_boundary {
 					message := if ident in ['js', 'css'] {
 						'`@${ident}` is not supported in `$html`; write the HTML tag explicitly'
 					} else {
-						'`@${ident}` is not supported in `$html`; use `\${${ident}}` (or `@@${ident}` for a literal `@`)'
+						'`@${ident}` is not supported in `$html`; use `@{${ident}}` (or `@@${ident}` for a literal `@`)'
 					}
 					issues << HtmlInterpolationIssue{
 						start:   offset + i
@@ -391,15 +394,15 @@ fn html_interpolation_issues_in(text string, offset int, mut issues []HtmlInterp
 }
 
 // nested_template_call_issues finds `$html(...)`, `$tmpl(...)` and `$veb.html(...)` inside
-// an interpolation body. V does not parse a `$` intrinsic inside `${...}` string
+// an `@{...}` interpolation body. V does not parse a `$` intrinsic inside a string
 // interpolation, so the generated code would call `html(...)`/`tmpl(...)` and fail
-// (with a confusing message and expensive error recovery). `@html` is the supported
+// (with a confusing message and expensive error recovery). `@include` is the supported
 // way to nest a typed partial.
 fn nested_template_call_issues(line string) []HtmlInterpolationIssue {
 	mut issues := []HtmlInterpolationIssue{}
 	mut i := 0
 	for i < line.len {
-		if (line[i] == `$` || line[i] == `@`) && i + 1 < line.len && line[i + 1] == `{` {
+		if line[i] == `@` && i + 1 < line.len && line[i + 1] == `{` {
 			end := find_tmpl_balanced_end(line, i + 1, `{`, `}`)
 			if end != -1 {
 				body := line[i + 2..end - 1]
@@ -408,7 +411,7 @@ fn nested_template_call_issues(line string) []HtmlInterpolationIssue {
 						issues << HtmlInterpolationIssue{
 							start:   i
 							end:     end
-							message: '`${call.trim_right('(')}` inside an interpolation is not supported; use `@html` for typed partials'
+							message: '`${call.trim_right('(')}` inside an interpolation is not supported; use `@include` for typed partials'
 						}
 						break
 					}
@@ -420,40 +423,6 @@ fn nested_template_call_issues(line string) []HtmlInterpolationIssue {
 		i++
 	}
 	return issues
-}
-
-// skip_template_directive returns the offset after a directive whose payload is a path
-// or a call (`@include 'x'`, `@html('x', args)`, `@import 'x'`, `@params ...`). The rest
-// of the line is still template text and is scanned normally.
-fn skip_template_directive(text string, after_ident int, ident string) int {
-	if ident in ['include', 'import', 'params'] {
-		return text.len
-	}
-	mut i := after_ident
-	for i < text.len && text[i].is_space() {
-		i++
-	}
-	if i < text.len && text[i] in [`'`, `"`] {
-		quote := text[i]
-		i++
-		for i < text.len && text[i] != quote {
-			i++
-		}
-		if i < text.len {
-			i++
-		}
-	}
-	if ident == 'html' {
-		// `@html('path', args)`: skip the whole call.
-		if after_ident < text.len && text[after_ident] == `(` {
-			end := find_tmpl_balanced_end(text, after_ident, `(`, `)`)
-			if end != -1 {
-				return end
-			}
-		}
-		return after_ident
-	}
-	return i
 }
 
 // TemplateParams is a typed template's `@params` declaration: the parameter list text and
@@ -1270,7 +1239,7 @@ fn (mut p Parser) typed_template_fn_name(path string) string {
 }
 
 // ensure_typed_template records a template request for the current file and returns its
-// stable function name. During finalization it also emits the template (and nested @html
+// stable function name. During finalization it also emits the template (and nested @include
 // partials) immediately, so cycle detection sees the active template stack.
 fn (mut p Parser) ensure_typed_template(path string) string {
 	fn_name := p.typed_template_fn_name(path)
@@ -1308,7 +1277,7 @@ pub fn (mut p Parser) finalize_typed_templates() {
 	mut keys := p.template_requests.keys()
 	keys.sort()
 	for key in keys {
-		// Nested @html calls emit their own requests synchronously, so one sorted
+		// Nested @include calls emit their own requests synchronously, so one sorted
 		// pass reaches every template that was requested before or during it.
 		if key !in p.emitted_typed_templates {
 			if req := p.template_requests[key] {
@@ -1378,7 +1347,7 @@ fn next_template_builder_name(prefix string, counter int, header TemplateHeader,
 }
 
 // emit_typed_template_request compiles one template request and adds its synthetic file
-// to the internal template module. Nested @html calls recursively emit their own requests.
+// to the internal template module. Nested @include calls recursively emit their own requests.
 fn (mut p Parser) emit_typed_template_request(req TemplateRequest) {
 	stack_key := p.template_identity_key(req.path, req.mode)
 	if stack_key in p.emitted_typed_templates {
@@ -1463,7 +1432,7 @@ fn (mut p Parser) parse_typed_template_call(path string, args_src string, args_s
 }
 
 // template_user_call_site follows `template_call_sites` until the position names a real
-// source file. A nested `@html` records its call site against the parent template's
+// source file. A nested `@include` records its call site against the parent template's
 // generated file, so the recorded position is not always user-facing.
 fn (p &Parser) template_user_call_site(call_pos token.Pos) token.Pos {
 	mut pos := call_pos
@@ -1479,7 +1448,7 @@ fn (p &Parser) template_user_call_site(call_pos token.Pos) token.Pos {
 
 // template_call_span builds a span at `call_pos` that covers the whole call when the
 // recorded call span is longer than `span_len`, so a diagnostic without a template line
-// underlines the `$html`/`@html` call it came from.
+// underlines the `$html`/`@include` call it came from.
 fn template_call_span(call_pos token.Pos, span_len int) token.Pos {
 	mut end := call_pos.offset + int_max(1, span_len)
 	if call_pos.end > end {
@@ -1489,7 +1458,7 @@ fn template_call_span(call_pos token.Pos, span_len int) token.Pos {
 }
 
 // template_call_site_diagnostic moves a diagnostic that has no template line to the
-// `$html`/`@html` call that produced the generated code, keeping its message and details.
+// `$html`/`@include` call that produced the generated code, keeping its message and details.
 fn (p &Parser) template_call_site_diagnostic(diagnostic Diagnostic, call_pos token.Pos) Diagnostic {
 	pos := template_call_span(call_pos, diagnostic.pos.end - diagnostic.pos.offset)
 	call_file := p.a.source_files[call_pos.id] or {

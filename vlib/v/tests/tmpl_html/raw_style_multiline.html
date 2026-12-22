@@ -1,8 +1,9 @@
 @params n string
 <style>
-a { content: "${n}"; }
-b { content: "${'<y>'}"; }
+a { content: "@{n}"; }
+b { content: "@{'<y>'}"; }
 </style>
 <script>
-const s = "${n}";
+const s = "@{n}";
+const t = `${n}`;
 </script>

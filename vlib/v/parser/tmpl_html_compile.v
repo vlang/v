@@ -32,27 +32,10 @@ fn (mut p Parser) report_typed_html_text_diagnostics(path string, line int, text
 			message: issue.message
 		}
 	}
-	if pos := text.index('@include(') {
-		p.pending_template_diagnostics << TemplateDiagnostic{
-			path:    path
-			line:    line
-			start:   offset + pos
-			end:     offset + pos + '@include'.len
-			message: "`@include` is a line directive, not a call; write `@include 'path'` (or `@html('path', args)` for a typed partial)"
-		}
-	} else if pos := text.index('@include ') {
-		p.pending_template_diagnostics << TemplateDiagnostic{
-			path:    path
-			line:    line
-			start:   offset + pos
-			end:     offset + pos + '@include'.len
-			message: "`@include` is not available in `$html`; use `@html('path', args)` for typed partials"
-		}
-	}
 }
 
 // render_typed_html_segments renders the segments of one line plan, concatenating them
-// into one V string chunk. Text segments expand `@html(...)`; raw segments keep it
+// into one V string chunk. Text segments expand `@include(...)`; raw segments keep it
 // literal; comment segments are escaped without interpolation.
 fn (mut p Parser) render_typed_html_segments(plan TypedHtmlLinePlan, mode TmplMode, helper string, simple_text bool, report bool) string {
 	mut out := strings.new_builder(plan.text.len + 16)

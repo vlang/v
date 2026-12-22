@@ -6903,7 +6903,7 @@ fn v_cgen_cache_input(a &flat.FlatAst, state &V3ModuleCacheState, user_files []s
 // must keep their source dependencies in the incremental stamp.
 fn typed_template_source_paths(a &flat.FlatAst) []string {
 	mut paths := map[string]bool{}
-	// Every emitted typed template, including nested `@html` partials, records its real
+	// Every emitted typed template, including nested `@include` partials, records its real
 	// source path in a typed input node. This is the include graph's transitive closure.
 	for node in a.nodes {
 		if node.is_typed_template_input() && node.value.len > 0 {

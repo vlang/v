@@ -61,8 +61,8 @@ fn test_template_edit_rebuilds_only_that_template_function() ! {
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'template_incremental' }\n")!
 	template_a := os.join_path(root, 'templates', 'a.html')
 	template_b := os.join_path(root, 'templates', 'b.html')
-	os.write_file(template_a, '@params name string\n<p>A:\${name}</p>\n')!
-	os.write_file(template_b, '@params name string\n<p>B:\${name}</p>\n')!
+	os.write_file(template_a, '@params name string\n<p>A:@{name}</p>\n')!
+	os.write_file(template_b, '@params name string\n<p>B:@{name}</p>\n')!
 	os.write_file(os.join_path(root, 'main.v'), "module main\nimport x.templating.html\nfn main() {\n\tprintln(\$html('templates/a.html', 'x'))\n\tprintln(\$html('templates/b.html', 'y'))\n}\n")!
 	template_cache_build(root, cache, 'cold')
 	assert template_cache_output(root, 'cold') == '<p>A:x</p>\n\n<p>B:y</p>'
@@ -71,7 +71,7 @@ fn test_template_edit_rebuilds_only_that_template_function() ! {
 	assert names.len == 2, cold.str()
 	main_signature := cold['main']
 
-	os.write_file(template_a, '@params name string\n<p>A-edited:\${name}</p>\n')!
+	os.write_file(template_a, '@params name string\n<p>A-edited:@{name}</p>\n')!
 	warm_a := template_cache_build(root, cache, 'warm_a')
 	assert warm_a.contains('cgen (incremental)'), warm_a
 	assert template_cache_output(root, 'warm_a') == '<p>A-edited:x</p>\n\n<p>B:y</p>'
@@ -81,7 +81,7 @@ fn test_template_edit_rebuilds_only_that_template_function() ! {
 	assert after_a[names[0]] != cold[names[0]]
 	assert after_a[names[1]] == cold[names[1]]
 
-	os.write_file(template_b, '@params name string\n<p>B-edited:\${name}</p>\n')!
+	os.write_file(template_b, '@params name string\n<p>B-edited:@{name}</p>\n')!
 	warm_b := template_cache_build(root, cache, 'warm_b')
 	assert warm_b.contains('cgen (incremental)'), warm_b
 	assert template_cache_output(root, 'warm_b') == '<p>A-edited:x</p>\n\n<p>B-edited:y</p>'
@@ -107,7 +107,7 @@ fn test_template_edit_reaching_previously_unused_partial_stays_correct() ! {
 	os.write_file(os.join_path(root, 'main.v'), "module main\nimport x.templating.html\nfn unused() {\n\tprintln(\$html('templates/b.html'))\n}\nfn main() {\n\tprintln(\$html('templates/a.html'))\n}\n")!
 	template_cache_build(root, cache, 'cold')
 	assert template_cache_output(root, 'cold') == '<p>A</p>'
-	os.write_file(template_a, "<p>A @html('b.html')</p>\n")!
+	os.write_file(template_a, "<p>A @include('b.html')</p>\n")!
 	template_cache_build(root, cache, 'warm')
 	warm := template_cache_output(root, 'warm')
 	assert warm.contains('<p>A ') && warm.contains('<p>B</p>'), warm
@@ -144,8 +144,8 @@ fn test_nested_partial_edit_rebuilds_only_that_partial() ! {
 	page := os.join_path(root, 'templates', 'page.html')
 	partial_a := os.join_path(root, 'templates', 'a.html')
 	partial_b := os.join_path(root, 'templates', 'b.html')
-	os.write_file(page, "<div>@html('a.html')</div>")!
-	os.write_file(partial_a, "<p>A @html('b.html')</p>")!
+	os.write_file(page, "<div>@include('a.html')</div>")!
+	os.write_file(partial_a, "<p>A @include('b.html')</p>")!
 	os.write_file(partial_b, '<b>B</b>')!
 	os.write_file(os.join_path(root, 'main.v'), "module main\nimport x.templating.html\nfn main() {\n\tprintln(\$html('templates/page.html'))\n}\n")!
 	template_cache_build(root, cache, 'cold')
@@ -185,7 +185,7 @@ fn test_template_add_and_remove_partial_keeps_cache_correct() ! {
 	cold := template_manifest_signatures(cache)
 	assert template_cache_names(cold).len == 1
 
-	os.write_file(page, "<p>P @html('part.html')</p>\n")!
+	os.write_file(page, "<p>P @include('part.html')</p>\n")!
 	template_cache_build(root, cache, 'added')
 	assert template_cache_output(root, 'added').contains('<span>X</span>')
 	added := template_manifest_signatures(cache)
@@ -210,12 +210,12 @@ fn test_template_header_import_edit_invalidates_correctly() ! {
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'template_header' }\n")!
 	template := os.join_path(root, 'templates', 'page.html')
-	os.write_file(template, '@import math as m\n@params n int\n<p>\${m.abs(n)}</p>\n')!
+	os.write_file(template, '@import math as m\n@params n int\n<p>@{m.abs(n)}</p>\n')!
 	os.write_file(os.join_path(root, 'main.v'), "module main\nimport x.templating.html\nfn main() {\n\tprintln(\$html('templates/page.html', -3))\n}\n")!
 	template_cache_build(root, cache, 'cold')
 	assert template_cache_output(root, 'cold') == '<p>3</p>'
 
-	os.write_file(template, '@import math as mm\n@params n int\n<p>\${mm.abs(n)}</p>\n')!
+	os.write_file(template, '@import math as mm\n@params n int\n<p>@{mm.abs(n)}</p>\n')!
 	template_cache_build(root, cache, 'warm')
 	assert template_cache_output(root, 'warm') == '<p>3</p>'
 }

@@ -1,4 +1,4 @@
 vlib/v/parser/tests/tmpl_html_caller_type_not_visible_err.html:1:14: error: unknown type `Card`
     1 | @params card Card
       |              ~~~~
-    2 | <p>${card.name}</p>
+    2 | <p>@{card.name}</p>

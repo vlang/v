@@ -2,4 +2,4 @@ vlib/v/parser/tests/tmpl_html_multiple_params_err.html:2:1: error: template "tmp
     1 | @params a string
     2 | @params b string
       | ~~~~~~~~~~~~~~~~
-    3 | <p>${a}</p>
+    3 | <p>@{a}</p>

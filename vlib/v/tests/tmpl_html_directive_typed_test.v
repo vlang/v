@@ -23,7 +23,7 @@ fn test_html_directive_in_untyped_parent() {
 }
 
 fn test_html_directive_path_requires_the_extension() {
-	// The path names the file exactly: `$html` and `@html` never append `.html`. The
+	// The path names the file exactly: `$html` and `@include` never append `.html`. The
 	// missing-extension diagnostic is covered by
 	// `vlib/v/parser/tests/tmpl_html_at_extension_hint_err.*`.
 	items := [Card{ name: '<x>' }]
@@ -40,7 +40,7 @@ fn test_html_directive_trailing_struct_args() {
 fn test_html_directive_skips_escaped_calls_and_interpolation_strings() {
 	item := Card{ name: '<x>' }
 	out := $html('tmpl_html/escaped_call.html', item).str()
-	assert out.trim_space() == "@html('missing.html') @html(missing) <li>&lt;x&gt;</li>"
+	assert out.trim_space() == "@include('missing.html') @include(missing) <li>&lt;x&gt;</li>"
 }
 
 fn test_typed_html_direct_struct_literal() {

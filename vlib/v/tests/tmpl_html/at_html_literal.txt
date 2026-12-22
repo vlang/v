@@ -1,2 +1,0 @@
-<div>@html('card.html', item)</div>
-<p>${'<x>'}</p>

@@ -172,20 +172,21 @@ In a template, `@include "partials.txt/header.txt"` uses that path as written.
 An extensionless include such as `footer` resolves to `footer.html`.
 
 For HTML that does not need veb, `$html('page.html')` returns a trusted
-`html.Html` and HTML-escapes every `${...}` interpolation; import
-`x.templating.html` to use it. `html.Html` is a nominal struct: use `.str()` to get
-the underlying string and `html.raw(...)` to construct a trusted value. Every template
-is a function: a template whose header has `@params` declares parameters, and one
-without `@params` takes no arguments and cannot see the caller's locals. Templates
-have their own type context: `builtin`, an implicit `import x.templating.html as html`,
-and their own header `@import`s, but not caller imports, globals, or locals. Put
-template-local imports before the first content line (`@import math`,
-`@import views as v`, `@import web.models { Page }`); they resolve relative to the
-template file, not the caller. `@html('partial.html', args)` composes typed partials.
-`$html` rejects `@include`, `@js` and `@css`; veb tag sugar is rendered literally, so
-write real tags and use `@html` for composition. Inside `<script>`, `<style>` and
-`<textarea>`, template directives are literal text while `${...}` interpolation still
-works.
+`html.Html` and HTML-escapes every `@{...}` interpolation; import
+`x.templating.html` to use it. `$` is literal text in `$html`, so `${...}` is not
+interpolated. `html.Html` is a nominal struct: use `.str()` to get the underlying
+string and `html.raw(...)` to construct a trusted value. Every template is a function:
+a template whose header has `@params` declares parameters, and one without `@params`
+takes no arguments and cannot see the caller's locals. Templates have their own type
+context: `builtin`, an implicit `import x.templating.html as html`, and their own
+header `@import`s, but not caller imports, globals, or locals. Put template-local
+imports before the first content line (`@import math`, `@import views as v`,
+`@import web.models { Page }`); they resolve relative to the template file, not the
+caller. `@include('partial.html', args)` composes typed partials. `$html` rejects the
+line directive `@include 'path'`, `@js` and `@css`; veb tag sugar is rendered
+literally, so write real tags and use `@include(...)` for composition. Inside
+`<script>`, `<style>` and `<textarea>`, template directives are literal text while
+`@{...}` interpolation still works.
 
 ## Validation
 

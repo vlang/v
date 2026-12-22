@@ -1,4 +1,4 @@
-vlib/v/parser/tests/tmpl_html_diag_order_err.html:1:1: error: `@include` is not available in `$html`; use `@html('path', args)` for typed partials
+vlib/v/parser/tests/tmpl_html_diag_order_err.html:1:1: error: `@include` must be called as `@include('path', args)`
     1 | @include 'missing.html'
       | ~~~~~~~~
     2 | <script>

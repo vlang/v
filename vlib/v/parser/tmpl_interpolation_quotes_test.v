@@ -17,10 +17,16 @@ fn test_template_line_keeps_expression_escapes_and_escapes_literal_text() {
 	assert tmpl_line_content(line, .text, '') == r"literal \'quote\' \\slash ${greet('it\'s fine')} ${greet('\n')}"
 }
 
-fn test_html_interpolation_after_html_call() {
-	issues := html_interpolation_issues("<div>@html('card.html', 'x') @{bad}</div>")
-	assert issues.len == 1, '${issues}'
-	assert issues[0].start == 29
+fn test_html_interpolation_after_include_call() {
+	valid := html_interpolation_issues("<div>@include('card.html', 'x') @{ok}</div>")
+	assert valid.len == 0, '${valid}'
+	invalid := html_interpolation_issues("<div>@include 'card.html' @(...)</div>")
+	assert invalid.len == 2, '${invalid}'
+}
+
+fn test_html_line_content_interpolates_at_and_keeps_dollar_literal() {
+	line := r"<p>${name} $5 $$ @{name}</p>"
+	assert tmpl_line_content(line, .html, 'html.filter') == r"<p>\${name} \$5 \$\$ ${html.filter(name)}</p>"
 }
 
 fn test_split_template_params_escaped_quote() {

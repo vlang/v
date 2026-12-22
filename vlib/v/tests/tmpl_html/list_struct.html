@@ -1,3 +1,3 @@
 @import tmpl_html { Card }
 @params items []Card
-<ul>@html('card_struct.html', items[0], title: 'T')</ul>
+<ul>@include('card_struct.html', items[0], title: 'T')</ul>

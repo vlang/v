@@ -42,7 +42,7 @@ fn test_typed_html_multiline_raw_tag_and_close_in_js_string() {
 		' type="module">',
 		'@if not_directive',
 		'const s = "</script>"',
-		r'<div>${x}</div>',
+		r'<div>@{x}</div>',
 	]
 	res := parse_typed_html_lines('t.html', lines, map[int]bool{}, false)
 	assert res.diagnostics.len == 0
@@ -62,14 +62,14 @@ fn test_typed_html_multiline_raw_tag_and_close_in_js_string() {
 }
 
 fn test_typed_html_interpolation_hides_raw_close_tag() {
-	lines := [r"<script>const x = `${'</script>'}`; </script>"]
+	lines := [r"<script>const x = `@{'</script>'}`; </script>"]
 	res := parse_typed_html_lines('t.html', lines, map[int]bool{}, false)
 	assert res.diagnostics.len == 0
 	assert res.lines[0].kind == .content
 	assert res.lines[0].segments.len == 2
 	assert res.lines[0].segments[0].kind == .text
 	assert res.lines[0].segments[1].kind == .raw
-	assert res.lines[0].text[res.lines[0].segments[1].start..res.lines[0].segments[1].end] == r"const x = `${'</script>'}`; </script>"
+	assert res.lines[0].text[res.lines[0].segments[1].start..res.lines[0].segments[1].end] == r"const x = `@{'</script>'}`; </script>"
 }
 
 fn test_typed_html_comments_multiline_and_directive_after_comment() {
@@ -148,8 +148,8 @@ fn test_typed_html_tag_scanner_requires_letter_and_skips_quoted_interpolation() 
 	assert digit_res.diagnostics.len == 0
 	assert digit_res.lines[0].kind == .content
 
-	// A quote inside `${...}` in an attribute does not close the attribute early.
-	quote_lines := [r'<script data-x="${' + '\'a"b\'' + r'}">@if x</script>']
+	// A quote inside `@{...}` in an attribute does not close the attribute early.
+	quote_lines := [r'<script data-x="@{' + '\'a"b\'' + r'}">@if x</script>']
 	quote_res := parse_typed_html_lines('t.html', quote_lines, map[int]bool{}, false)
 	assert quote_res.diagnostics.len == 0
 	assert quote_res.lines[0].kind == .content
@@ -176,7 +176,7 @@ fn test_typed_html_directive_boundary_rejects_text_and_email() {
 
 fn test_typed_html_directive_boundary_allows_real_tag_and_interpolation_end() {
 	lines := [
-		'<p>\${x}@if y',
+		'<p>@{x}@if y',
 		'@end',
 		'</div>@if z',
 		'@end',
@@ -250,7 +250,7 @@ fn test_typed_html_remap_fallback_keeps_source_line_numbers() {
 		os.rmdir_all(root) or {}
 	}
 	path := os.join_path(root, 'page.html')
-	lines := ['@import math // <script>', '@params x bool', r'<p>${x}</p>', '@if x', '<p>yes</p>',
+	lines := ['@import math // <script>', '@params x bool', r'<p>@{x}</p>', '@if x', '<p>yes</p>',
 		'@end']
 	os.write_file(path, lines.join('\n') + '\n')!
 	real_path := os.real_path(path)
@@ -302,7 +302,7 @@ fn test_compile_html_template_source_lines_skip_header_and_params() {
 		os.rmdir_all(root) or {}
 	}
 	path := os.join_path(root, 'page.html')
-	os.write_file(path, '@import math\n@params n int\n<p>\${n}</p>\n')!
+	os.write_file(path, '@import math\n@params n int\n<p>@{n}</p>\n')!
 	header, diagnostics := parse_template_header(path)
 	assert diagnostics.len == 0
 	mut p := Parser.new(pref.new_preferences())
@@ -310,7 +310,7 @@ fn test_compile_html_template_source_lines_skip_header_and_params() {
 		header, []string{})
 	assert source_lines.len == 1
 	assert source_lines[0].line == 3
-	assert source_lines[0].text == '<p>\${n}</p>'
+	assert source_lines[0].text == '<p>@{n}</p>'
 	assert source.contains('b')
 }
 

@@ -11123,10 +11123,10 @@ See more [details](https://github.com/vlang/v/blob/master/vlib/v/TEMPLATES.md)
 `$html('path/to/template.html')` renders a template and returns a trusted
 `html.Html` value. `Html` is a nominal struct, not a `string` alias: a plain `string`
 cannot be passed where `html.Html` is expected. Use `h.str()` to get the underlying
-string, and `html.raw(s)` to construct a trusted value. `${expr}` interpolations are
-HTML-escaped. `$html` has one value syntax: `@{expr}` is veb's spelling and is
-rejected with a diagnostic — write `${expr}` instead. To emit trusted markup, mark it
-explicitly with `html.raw(...)`:
+string, and `html.raw(s)` to construct a trusted value. `@{expr}` interpolations are
+HTML-escaped. `$html` has one value syntax: `@(...)` and a bare `@name` are veb
+spellings and are rejected with a diagnostic — write `@{expr}` instead. To emit
+trusted markup, mark it explicitly with `html.raw(...)`:
 
 ```v ignore
 import x.templating.html
@@ -11144,7 +11144,7 @@ page.html:
 
 ```html
 @params name string
-<h1>${name}</h1>
+<h1>@{name}</h1>
 ```
 
 output:
@@ -11153,14 +11153,13 @@ output:
 <h1>&lt;b&gt;</h1>
 ```
 
-To emit a literal `${...}`, write `$${...}`: `$$` is a literal dollar, and the
-following `{...}` is plain text. A `$` not followed by `{` is already literal (`$5`).
-HTML comments in `.html` templates, including multi-line comments, are literal:
-`${...}` and `@{...}` inside `<!-- ... -->` are not interpolated. In `.html`
-templates, `@(...)` and a bare `@name` are rejected like `@{...}`; write `@@` for a
-literal `@`. A `.txt`/`.svg` file passed to `$html` is compiled in simple text mode:
-`${...}` is still escaped, but `@html(...)` is literal and the `@` diagnostics above
-do not run. `@endif` and `@endfor` are accepted as aliases of `@end`.
+`$` is always literal text in `$html`: `${name}` is rendered as written and is not
+interpolated, so JS template literals inside `<script>` need no escaping. HTML comments
+in `.html` templates, including multi-line comments, are literal: `@{...}` inside
+`<!-- ... -->` is not interpolated. Write `@@` for a literal `@`. A `.txt`/`.svg` file
+passed to `$html` is compiled in simple text mode: `@{...}` is still escaped, but
+`@include(...)` is literal and the `@` diagnostics above do not run. `@endif` and
+`@endfor` are accepted as aliases of `@end`.
 `@js`/`@css` are `$tmpl`/veb conveniences, not `$html` directives: write
 `<script src="...">` / `<link rel="stylesheet" href="...">` explicitly. `@import`
 inside `<style>` or after the first content line is plain CSS; `@import` in the
@@ -11178,18 +11177,17 @@ caller's directory. The implicit `html` alias may be shadowed by declaring anoth
 fixed spelling — there is no `$thtml.html`. `$html` is compile-time only: the path must
 be a string literal, a `const`/local with a known compile-time value, or a `+` of
 those. `$html` keeps HTML literal: veb's tag sugar (`.class {`, `#id {`, `span.class {`)
-is not active there. `$html` and `@html` name the template file exactly, extension included
-(`$html('page.html')`, `@html('card.html', item)`); nothing is appended, and a missing
-extension is reported with the intended name as a hint. Both resolve the path relative
-to the calling file (`$html`) or the including template (`@html`), then try that
-directory's `templates/` subdirectory, the nearest `templates/` root, and the nearest
-`v.mod` root. The veb `%key`
-translation shorthand is not expanded; use `${veb.tr(...)}` explicitly if you need
-it. `$tmpl` keeps its raw semantics.
+is not active there. `$html` and `@include` name the template file exactly, extension
+included (`$html('page.html')`, `@include('card.html', item)`); nothing is appended,
+and a missing extension is reported with the intended name as a hint. Both resolve the
+path relative to the calling file (`$html`) or the including template (`@include`),
+then try that directory's `templates/` subdirectory, the nearest `templates/` root, and
+the nearest `v.mod` root. The veb `%key` translation shorthand is not expanded; use
+`@{veb.tr(...)}` explicitly if you need it. `$tmpl` keeps its raw semantics.
 `x.templating.html` and `encoding.html` both bind the default alias `html`; import
 one of them with `as` when a file needs both.
 
-#### Typed templates: `@params` and `@html`
+#### Typed templates: `@params` and `@include`
 
 Every `$html` template becomes a function. An `$html` template whose first non-comment,
 non-blank line is `@params` declares its parameter list; without `@params` the template
@@ -11200,7 +11198,7 @@ comment may precede it; a trailing `//` comment on the `@params` line is ignored
 
 ```html
 @params name string, count int
-<h1>${name}</h1><p>${count}</p>
+<h1>@{name}</h1><p>@{count}</p>
 ```
 
 ```v ignore
@@ -11219,9 +11217,9 @@ must be imported in the template header, since caller imports are not visible:
 ```html
 @import web.models { Page, Layout }
 @params page &Page, layout Layout
-<main>${layout.content}</main>
+<main>@{layout.content}</main>
 @if sidebar := layout.sidebar
-<aside>${sidebar}</aside>
+<aside>@{sidebar}</aside>
 @end
 ```
 
@@ -11236,42 +11234,41 @@ struct Layout {
 $html('layout.html', page, title: page.title, content: html.raw('<b>body</b>'))
 ```
 
-Nested typed partials use `@html`:
+Nested typed partials use `@include`:
 
 ```html
 @import web.models { Card }
 @params items []Card
 <ul>
 @for item in items
-@html('card.html', item)
+@include('card.html', item)
 @end
 </ul>
 ```
 
 A partial without `@params` is called with no arguments; to pass arguments it must
-declare `@params`. `$html` has no `@include`: that directive is a textual paste that
-reads the caller's locals, so `$html` rejects it. Use `@html(...)` for typed partials;
-`@include` remains available in `$tmpl`/`$veb.html`. `@html`
-resolves the path relative to the including template, with a fallback to the nearest
-`templates/` root, and is available in `$html` templates only. `@html` calls are
-line-based; a call spanning multiple lines is not supported. A nested `$html`/`$tmpl` call
-inside a template body (including `${...}`) is not supported: V does not parse a `$`
-intrinsic inside string interpolation, so the compiler reports it and asks for
-`@html`. `$tmpl` and `$veb.html` keep their untyped behavior; inside a `$tmpl` body use
-`@include`.
+declare `@params`. `@include('path', args)` is the typed partial call form in `$html`;
+the line directive `@include 'path'` belongs to `$tmpl`/`$veb.html` and is rejected in
+`$html`. `@include` resolves the path relative to the including template, with a
+fallback to the nearest `templates/` root, and is available in `$html` templates only.
+`@include` calls are line-based; a call spanning multiple lines is not supported. A
+nested `$html`/`$tmpl` call inside a template body (including `@{...}`) is not
+supported: V does not parse a `$` intrinsic inside string interpolation, so the
+compiler reports it and asks for `@include`. `$tmpl` and `$veb.html` keep their untyped
+behavior; inside a `$tmpl` body use its line-directive `@include`.
 
 An optional `?html.Html` is trusted when present and renders as an empty string when
-it is `none`, so `${layout.sidebar}` needs no `@if` guard. A `?string` is escaped, and
+it is `none`, so `@{layout.sidebar}` needs no `@if` guard. A `?string` is escaped, and
 a `none` of any type renders as an empty string.
 
 Inside `<script>`, `<style>` and `<textarea>`, template directives such as
-`@if`, `@for`, `@include`, `@html`, `@import` and `@params` are literal text, not
-directives; `${...}` interpolation still works. Tags inside `${...}`, HTML comments and
-quoted tag attributes do not open or close these raw-text elements.
+`@if`, `@for`, `@include`, `@import` and `@params` are literal text, not directives;
+`@{...}` interpolation still works. Tags inside `@{...}`, HTML comments and quoted tag
+attributes do not open or close these raw-text elements.
 
-`${...}` inside `<script>` or `<style>` is HTML-escaped, not JS/CSS-string-escaped,
+`@{...}` inside `<script>` or `<style>` is HTML-escaped, not JS/CSS-string-escaped,
 so do not use it to build a JS/CSS string literal. Interpolate an already-safe literal
-with `${html.raw(js_literal)}` (the value is trusted and emitted verbatim), or build
+with `@{html.raw(js_literal)}` (the value is trusted and emitted verbatim), or build
 the script/style outside the template. `html.Html` and `veb.RawHtml` are distinct
 trust types: `$veb.html` trusts only `veb.RawHtml`, so an `html.raw(...)` value passed
 to `$veb.html` is escaped; convert explicitly when mixing the two primitives.

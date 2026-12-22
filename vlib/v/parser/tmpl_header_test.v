@@ -24,7 +24,7 @@ fn test_template_header_parses_and_resolves_imports() {
 	os.write_file(os.join_path(root, 'web', 'models', 'models.v'), 'module models\n')!
 	template_path := os.join_path(root, 'templates', 'layouts', 'base.html')
 	os.mkdir_all(os.dir(template_path))!
-	os.write_file(template_path, '<!-- header -->\n@import views\n@import web.models as m { Page, Item }\n@params page &m.Page\n<div>\${page.title}</div>\n')!
+	os.write_file(template_path, '<!-- header -->\n@import views\n@import web.models as m { Page, Item }\n@params page &m.Page\n<div>@{page.title}</div>\n')!
 
 	mut p := Parser.new(pref.new_preferences())
 	header := p.load_template_header(template_path, true)
@@ -57,7 +57,7 @@ fn test_template_header_import_resolution_is_anchored_to_template_path() {
 	os.write_file(os.join_path(root, 'views', 'views.v'), 'module views\n')!
 	template_path := os.join_path(root, 'templates', 'card.html')
 	os.mkdir_all(os.dir(template_path))!
-	os.write_file(template_path, '@import views\n@params name string\n<p>\${name}</p>\n')!
+	os.write_file(template_path, '@import views\n@params name string\n<p>@{name}</p>\n')!
 	other_caller := os.join_path(root, 'web', 'page.v')
 	os.mkdir_all(os.dir(other_caller))!
 	os.write_file(other_caller, 'module web\n')!
@@ -108,7 +108,7 @@ fn test_template_header_diagnostics() {
 	assert css_diags.len == 0
 
 	duplicate_params_path := os.join_path(root, 'duplicate_params.html')
-	os.write_file(duplicate_params_path, '@params a string\n@params b string\n<p>\${a}</p>\n')!
+	os.write_file(duplicate_params_path, '@params a string\n@params b string\n<p>@{a}</p>\n')!
 	_, duplicate_params_diags := parse_template_header(duplicate_params_path)
 	assert duplicate_params_diags.len == 1
 	assert duplicate_params_diags[0].line == 2
@@ -156,7 +156,7 @@ fn test_template_header_diagnostics() {
 	assert txt_diags[0].line == 2
 
 	missing_path := os.join_path(root, 'missing.html')
-	os.write_file(missing_path, '@import definitely_missing_module\n@params x string\n<p>\${x}</p>\n')!
+	os.write_file(missing_path, '@import definitely_missing_module\n@params x string\n<p>@{x}</p>\n')!
 	mut p := Parser.new(pref.new_preferences())
 	header := p.load_template_header(missing_path, true)
 	assert header.imports.len == 1
@@ -175,7 +175,7 @@ fn test_template_header_diagnostics_reach_parser() {
 		os.rmdir_all(root) or {}
 	}
 	template_path := os.join_path(root, 'missing_import.html')
-	os.write_file(template_path, '@import definitely_missing_module\n@params x string\n<p>\${x}</p>\n')!
+	os.write_file(template_path, '@import definitely_missing_module\n@params x string\n<p>@{x}</p>\n')!
 	source_path := os.join_path(root, 'main.v')
 	os.write_file(source_path, "module main\n\nimport x.templating.html\n\nfn main() {\n\tprintln(\$html('missing_import.html', 'x'))\n}\n")!
 

@@ -1,8 +1,8 @@
 vlib/v/parser/tests/tmpl_html_at_html_line_err.html:4:2: error: expected 1 argument, but got 2
     2 | <ul>
     3 | @for item in items
-    4 | @html('tmpl_html_after_call_card.html', item, 5)
-      |  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    4 | @include('tmpl_html_after_call_card.html', item, 5)
+      |  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     5 | @end
     6 | </ul>
 Details: have (string, int literal)

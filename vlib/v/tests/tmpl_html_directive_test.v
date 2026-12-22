@@ -15,7 +15,9 @@ fn test_html_raw_is_verbatim() {
 }
 
 fn test_html_static_text_and_percent_key() {
-	assert $html('tmpl_html/static.html').str().trim_space() == '<p>%title</p>'
+	out := $html('tmpl_html/static.html').str()
+	assert out.contains('<p>%title</p>')
+	assert out.contains(r'<p>${name} $5 $$</p>')
 }
 
 fn test_tmpl_stays_raw() {
@@ -71,9 +73,9 @@ fn test_html_header_import_is_not_rendered() {
 	assert out.trim_space() == '<p>x</p>'
 }
 
-fn test_html_on_txt_keeps_html_directive_literal() {
-	out := $html('tmpl_html/at_html_literal.txt').str()
-	assert out.contains("@html('card.html', item)")
+fn test_html_on_txt_keeps_include_call_literal() {
+	out := $html('tmpl_html/at_include_literal.txt').str()
+	assert out.contains("@include('card.html', item)")
 	assert out.contains('<p>&lt;x&gt;</p>')
 }
 
@@ -175,11 +177,12 @@ fn test_html_multiline_style_and_script_interpolation_is_escaped() {
 	assert out.contains('a { content: "&lt;x&gt;"; }')
 	assert out.contains('b { content: "&lt;y&gt;"; }')
 	assert out.contains('const s = "&lt;x&gt;";')
+	assert out.contains(r'const t = `${n}`;')
 }
 
 fn test_html_mixed_raw_lines_skip_raw_html_calls_and_nested_issues() {
 	shown := $html('tmpl_html/raw_mixed_html_call.html', true).str()
-	assert shown.contains("<script>@html('missing.html')</script>")
+	assert shown.contains("<script>@include('missing.html')</script>")
 	assert shown.contains('<p>HTML-YES</p>')
 	assert shown.contains('const s = "$html(1)";')
 	assert shown.contains('<p>NESTED-YES</p>')

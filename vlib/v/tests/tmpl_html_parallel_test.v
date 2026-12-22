@@ -21,12 +21,12 @@ fn test_typed_template_partials_compile_in_parallel_parse() {
 	write_tmpl_parallel_file(root, 'v.mod', "Module { name: 'tmpl_parallel' }\n")!
 	write_tmpl_parallel_file(root, 'templates/layouts/base.html', r"@import web { Page }
 @params page &Page, content string
-@html('../partials/head.html', page)
-${content}
+@include('../partials/head.html', page)
+@{content}
 ")!
 	write_tmpl_parallel_file(root, 'templates/partials/head.html', r"@import web { Page }
 @params page &Page
-<head>${page.title}</head>
+<head>@{page.title}</head>
 ")!
 	write_tmpl_parallel_file(root, 'web/a.v', r"module web
 

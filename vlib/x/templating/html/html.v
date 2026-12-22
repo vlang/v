@@ -26,7 +26,7 @@ pub fn (h Html) str() string {
 	return h.s
 }
 
-// filter renders one `$html` interpolation. A trusted Html value is emitted
+// filter renders one `$html` `@{...}` interpolation. A trusted Html value is emitted
 // verbatim; every other value is HTML-escaped, including the .str() of a
 // non-string. A `?Html` is trusted when present and renders as '' when none.
 // Sum types are not trusted implicitly: they are escaped through .str().

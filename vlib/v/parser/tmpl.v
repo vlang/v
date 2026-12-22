@@ -30,7 +30,7 @@ enum TmplState {
 enum TmplMode {
 	text // $tmpl:     no escaping, returns string
 	veb  // $veb.html: @{} escaped, ${} raw, returns veb.Result
-	html // $html:     both escaped, returns <alias>.Html
+	html // $html:     @{} escaped, ${} literal, returns <alias>.Html
 }
 
 fn (mut state TmplState) update(line string) {
@@ -361,9 +361,8 @@ fn escape_tmpl_literal_text(text string, escape_dollar bool) string {
 // legacy behavior.
 fn escape_tmpl_comment_line(line string, mode TmplMode) string {
 	if mode == .html {
-		// Comments are literal: no `${...}` interpolation, no `$$` escape. Escaping every
-		// dollar keeps `<!-- ${name} -->` from resolving a variable (and from breaking the
-		// generated V string when the expression contains quotes).
+		// Comments are literal: no interpolation and no `$$` escape. Escaping every dollar
+		// keeps `<!-- ${name} -->` from resolving a variable in the generated V string.
 		return escape_tmpl_literal_text(line, true)
 	}
 	marked := escape_bare_tmpl_dollar_interpolations(line)
@@ -442,8 +441,8 @@ fn tmpl_format_is_string_safe(fmt string) bool {
 	return true
 }
 
-// tmpl_write_escaped_interpolation emits an escaped `${...}` interpolation, routing the
-// value through `helper` (`veb.filter_html` or `<alias>.filter`). A format specifier is
+// tmpl_write_escaped_interpolation emits an escaped `${...}` interpolation in the generated
+// V code, routing the value through `helper` (`veb.filter_html` or `<alias>.filter`). A format specifier is
 // preserved: it stays outside the helper call for string-safe formats
 // (`helper(expr):fmt`), and numeric/typed formats are emitted unescaped to match v1,
 // which only filters string interpolations.
@@ -470,14 +469,14 @@ fn tmpl_write_escaped_interpolation(mut sb strings.Builder, content string, help
 // tmpl_line_content transforms one template line into the CONTENT of a single
 // `<bname>_parts << '<content>'` write (escaping quotes/backslashes and turning `@{expr}`
 // / `@ident` into `${expr}` interpolation). It does not include the wrapper. In
-// `.veb` mode only `@`-interpolations are routed through `helper`; in `.html` mode both
-// `$` and `@` are, so every value is escaped unless it is a trusted Html. `.text` mode
+// `.veb` mode only `@`-interpolations are routed through `helper`; in `.html` mode
+// `@{expr}` is routed through `helper` and `${...}`/`$` are literal text. `.text` mode
 // leaves both raw.
 fn tmpl_line_content(line string, mode TmplMode, helper string) string {
 	mut rewritten_line := line
 	if mode != .html {
 		// `$html` has no veb `@expr(...)` interpolation syntax: leave `@` text as
-		// written so a simple-state `.txt`/`.svg` template keeps `@html(...)` literal.
+		// written so a simple-state `.txt`/`.svg` template keeps `@include(...)` literal.
 		rewritten_line = rewrite_complex_template_at_expressions(rewritten_line)
 	}
 	rewritten_line = escape_bare_tmpl_dollar_interpolations(rewritten_line)
@@ -490,30 +489,26 @@ fn tmpl_line_content(line string, mode TmplMode, helper string) string {
 			// before escaping the surrounding literal template text.
 			expr_end := find_tmpl_balanced_end(rewritten_line, i + 1, `{`, `}`)
 			if expr_end != -1 {
-				if mode == .html && ch == `@` {
-					// In `$html`, `@` is only the directive sigil. `@{...}` is the veb
-					// interpolation spelling; leave it as literal text (the template
-					// scanner reports it as an error) so `$html` has one value syntax.
-					sb.write_u8(`@`)
-					i++
+				if mode == .html {
+					if ch == `@` {
+						tmpl_write_escaped_interpolation(mut sb, rewritten_line[i + 2..expr_end - 1],
+							helper)
+						i = expr_end
+						continue
+					}
+					// `${...}` is literal text in `$html`; the `$` branch below escapes it.
+				} else {
+					escaped := if mode == .veb { ch == `@` } else { false }
+					if escaped {
+						tmpl_write_escaped_interpolation(mut sb, rewritten_line[i + 2..expr_end - 1],
+							helper)
+					} else {
+						sb.write_u8(`$`)
+						sb.write_string(rewritten_line[i + 1..expr_end])
+					}
+					i = expr_end
 					continue
 				}
-				escaped := if mode == .html {
-					true
-				} else if mode == .veb {
-					ch == `@`
-				} else {
-					false
-				}
-				if escaped {
-					tmpl_write_escaped_interpolation(mut sb, rewritten_line[i + 2..expr_end - 1],
-						helper)
-				} else {
-					sb.write_u8(`$`)
-					sb.write_string(rewritten_line[i + 1..expr_end])
-				}
-				i = expr_end
-				continue
 			}
 		}
 		match ch {
@@ -576,16 +571,15 @@ fn tmpl_line_content(line string, mode TmplMode, helper string) string {
 				continue
 			}
 			`$` {
+				if mode == .html {
+					// `$` is always literal in `$html`; escape it for the generated V string.
+					sb.write_string(r'\$')
+					i++
+					continue
+				}
 				if i + 1 < rewritten_line.len && rewritten_line[i + 1] == `$` {
-					if mode == .html {
-						// `$$` is the literal-dollar escape: `$${x}` renders `${x}`.
-						// The generated code is a V string literal, so the dollar itself
-						// must be escaped there; the following `{` is plain text.
-						sb.write_string(r'\$')
-					} else {
-						// Legacy `$tmpl`/`$veb.html` behavior.
-						sb.write_string(r'\@')
-					}
+					// Legacy `$tmpl`/`$veb.html` behavior.
+					sb.write_string(r'\@')
 					i += 2
 					continue
 				}
@@ -1442,7 +1436,7 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 			.text { '\$tmpl' }
 		}
 		message := if mode == .html {
-			'`${call}` cannot be used inside a template body; use `@html` for typed partials'
+			'`${call}` cannot be used inside a template body; use `@include` for typed partials'
 		} else {
 			'`${call}` cannot be used inside a template body; use `@include` or call it from the handler'
 		}
@@ -2030,7 +2024,7 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	}
 	// A generated line that matches no template line has no template location. For `$html`
 	// such a line is compiler-produced (the `_ = <fn>(...)` wrapper of a typed call, or an
-	// expanded `@html`), so its diagnostics point at the call site instead of at the
+	// expanded `@include`), so its diagnostics point at the call site instead of at the
 	// synthetic `<veb-template>`/`<template-fn>` file, which means nothing to a user.
 	user_call_pos := if mode == .html { p.template_user_call_site(call_pos) } else { call_pos }
 	for index in first_node .. p.a.nodes.len {
@@ -2057,7 +2051,7 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 		}
 		source_line := source_lines[source_line_map[line_index]]
 		registered := registered_sources[source_line.path] or { continue }
-		mapped := template_mapped_pos(registered.file, registered.lines, source_line.line, generated_lines[line_index], generated_position.column, node.pos.end - node.pos.offset, registered.id, control_map[line_index], control_column_delta[line_index], interpolation_skip_offset[line_index])
+		mapped := template_mapped_pos(registered.file, registered.lines, source_line.line, generated_lines[line_index], generated_position.column, node.pos.end - node.pos.offset, registered.id, control_map[line_index], control_column_delta[line_index], interpolation_skip_offset[line_index], mode == .html)
 		p.a.nodes[index] = flat.Node{
 			...node
 			pos: mapped
@@ -2076,7 +2070,7 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 		}
 		source_line := source_lines[source_line_map[line_index]]
 		registered := registered_sources[source_line.path] or { continue }
-		mapped := template_mapped_pos(registered.file, registered.lines, source_line.line, generated_lines[line_index], generated_position.column, diagnostic.pos.end - diagnostic.pos.offset, registered.id, control_map[line_index], control_column_delta[line_index], interpolation_skip_offset[line_index])
+		mapped := template_mapped_pos(registered.file, registered.lines, source_line.line, generated_lines[line_index], generated_position.column, diagnostic.pos.end - diagnostic.pos.offset, registered.id, control_map[line_index], control_column_delta[line_index], interpolation_skip_offset[line_index], mode == .html)
 		p.diagnostics[index] = Diagnostic{
 			...diagnostic
 			file:   source_line.path
@@ -2168,7 +2162,7 @@ fn (p &Parser) template_action_name() string {
 	return short
 }
 
-fn template_mapped_pos(template_file &token.File, template_lines []string, line int, generated_line string, generated_column int, generated_len int, template_id int, is_control bool, control_column_delta int, interpolation_skip_offset int) token.Pos {
+fn template_mapped_pos(template_file &token.File, template_lines []string, line int, generated_line string, generated_column int, generated_len int, template_id int, is_control bool, control_column_delta int, interpolation_skip_offset int, html_mode bool) token.Pos {
 	if line <= 0 || line > template_lines.len {
 		return token.new_pos(template_id, 0)
 	}
@@ -2181,7 +2175,8 @@ fn template_mapped_pos(template_file &token.File, template_lines []string, line 
 		span_start = column - 1
 	} else {
 		interpolation_index := generated_template_interpolation_index(generated_line, generated_column)
-		if at := template_interpolation_offset(raw_line, interpolation_index, interpolation_skip_offset) {
+		if at := template_interpolation_offset(raw_line, interpolation_index, interpolation_skip_offset,
+			html_mode) {
 			if expr_start, expr_end := template_interpolation_expr_span(raw_line, at) {
 				column = expr_start + 2
 				span_start = expr_start
@@ -2210,12 +2205,12 @@ fn generated_template_interpolation_index(line string, column int) int {
 	return index
 }
 
-fn template_interpolation_offset(line string, wanted int, skip_offset int) ?int {
+fn template_interpolation_offset(line string, wanted int, skip_offset int, html_mode bool) ?int {
 	mut index := 0
 	mut i := 0
 	for i + 1 < line.len {
 		is_at_interpolation := line[i] == `@`
-		is_dollar_interpolation := line[i] == `$` && line[i + 1] == `{`
+		is_dollar_interpolation := !html_mode && line[i] == `$` && line[i + 1] == `{`
 		if !is_at_interpolation && !is_dollar_interpolation {
 			i++
 			continue

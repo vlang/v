@@ -134,7 +134,7 @@ mut:
 	template_parser_probe         &Parser = unsafe { nil } // reusable parser for template header/params probes
 	reported_template_diagnostics map[string]bool               // header diagnostics already reported before emission
 	deferred_header_diagnostics   map[string]TemplateDiagnostic // header diagnostics waiting for finalize
-	html_template_stack           []string                      // active `@html`/`$html` typed templates, for cycle detection
+	html_template_stack           []string                      // active `@include`/`$html` typed templates, for cycle detection
 	has_template_module_import    bool   // caller file needs the hidden internal template module import
 	template_module_call_alias    string // per-file alias of the hidden internal template module
 	typed_template_sources        map[string]RegisteredTemplateSource // typed template source path -> registered token.File

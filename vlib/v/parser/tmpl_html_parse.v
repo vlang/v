@@ -1,8 +1,8 @@
 module parser
 
 // TypedHtmlSegmentKind distinguishes how a byte range of a typed `$html` line is
-// emitted: normal text (where `@html(...)` calls are expanded), raw element content
-// (where directives and `@html` are literal), or an HTML comment (fully literal).
+// emitted: normal text (where `@include(...)` calls are expanded), raw element content
+// (where directives and `@include` are literal), or an HTML comment (fully literal).
 enum TypedHtmlSegmentKind {
 	text
 	raw
@@ -221,7 +221,7 @@ fn scan_typed_html_tag_at(src string, start int) ?TypedHtmlTag {
 	mut quote := u8(0)
 	for i < src.len {
 		ch := src[i]
-		if (ch == `$` || ch == `@`) && i + 1 < src.len && src[i + 1] == `{` {
+		if ch == `@` && i + 1 < src.len && src[i + 1] == `{` {
 			bal := find_tmpl_balanced_end(src, i + 1, `{`, `}`)
 			if bal > i {
 				i = bal
@@ -273,7 +273,7 @@ fn is_typed_html_directive_start(src string, pos int, last_markup_end int) bool 
 		return true
 	}
 	// A directive may follow a closed tag or an interpolation on the same line
-	// (`</script>@if ...`, `${x}@if ...`), but not ordinary text such as `hello @for`
+	// (`</script>@if ...`, `@{x}@if ...`), but not ordinary text such as `hello @for`
 	// or a literal `>`/`}` in text (`a > @if`). `last_markup_end` is the byte offset
 	// right after the last scanned tag/comment/interpolation end.
 	if last_markup_end <= 0 || last_markup_end > pos {
@@ -493,22 +493,6 @@ fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bo
 					c.advance(1)
 					continue
 				}
-				if ch == `$` {
-					if c.peek_at(1) == `$` {
-						c.advance(2)
-						continue
-					}
-					if c.peek_at(1) == `{` {
-						bal := find_tmpl_balanced_end(source, c.pos + 1, `{`, `}`)
-						if bal > c.pos {
-							c.advance_to(bal)
-							last_markup_end = c.pos
-							continue
-						}
-					}
-					c.advance(1)
-					continue
-				}
 				if ch == `@` {
 					if c.peek_at(1) == `@` {
 						c.advance(2)
@@ -533,10 +517,11 @@ fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bo
 						c.advance(1)
 						continue
 					}
-					if c.starts_with('@html(') {
-						bal := find_tmpl_balanced_end(source, c.pos + 5, `(`, `)`)
+					if c.starts_with('@include(') {
+						bal := find_tmpl_balanced_end(source, c.pos + 8, `(`, `)`)
 						if bal > c.pos {
 							c.advance_to(bal)
+							last_markup_end = c.pos
 							continue
 						}
 						c.advance(1)
@@ -668,11 +653,11 @@ fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bo
 				c.advance(1)
 			}
 			else {
-				if c.peek() == `$` && c.peek_at(1) == `$` {
+				if c.peek() == `@` && c.peek_at(1) == `@` {
 					c.advance(2)
 					continue
 				}
-				if c.peek() == `$` && c.peek_at(1) == `{` {
+				if c.peek() == `@` && c.peek_at(1) == `{` {
 					bal := find_tmpl_balanced_end(source, c.pos + 1, `{`, `}`)
 					if bal > c.pos {
 						c.advance_to(bal)
@@ -680,10 +665,6 @@ fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bo
 						continue
 					}
 					c.advance(1)
-					continue
-				}
-				if c.peek() == `@` && c.peek_at(1) == `@` {
-					c.advance(2)
 					continue
 				}
 				if c.peek() == `<` && c.peek_at(1) == `/` {
