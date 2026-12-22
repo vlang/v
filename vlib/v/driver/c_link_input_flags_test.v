@@ -993,70 +993,41 @@ fn test_v_parallel_cc_falls_back_for_native_static_state() {
 		defer {
 			os.rmdir_all(root) or {}
 		}
-		source := os.join_path_single(root, 'main.v')
-		header := os.join_path_single(root, 'state.h')
-		output := os.join_path_single(root, 'main')
-		os.write_file(header, 'static int v_parallel_state;\nstatic inline int v_parallel_next(void) { return ++v_parallel_state; }\n')!
-		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v_parallel_next() int\n\nfn first() int { return C.v_parallel_next() }\nfn second() int { return C.v_parallel_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert !build.output.contains('unit_0.c'), build.output
-		assert build.output.contains('src.c'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-		assert run_result.output.trim_space() == '1\n2'
-	}
-}
-
-fn test_v_parallel_cc_falls_back_for_native_function_local_static_state() {
-	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_local_static_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path_single(root, 'main.v')
-		header := os.join_path_single(root, 'state.h')
-		output := os.join_path_single(root, 'main')
-		os.write_file(header, 'static inline int v_parallel_local_next(void) {\n\tstatic int state;\n\treturn ++state;\n}\n')!
-		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v_parallel_local_next() int\n\nfn first() int { return C.v_parallel_local_next() }\nfn second() int { return C.v_parallel_local_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert !build.output.contains('unit_0.c'), build.output
-		assert build.output.contains('src.c'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-		assert run_result.output.trim_space() == '1\n2'
-	}
-}
-
-fn test_v_parallel_cc_falls_back_for_macro_generated_function_local_static_state() {
-	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_macro_static_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path_single(root, 'main.v')
-		header := os.join_path_single(root, 'state.h')
-		output := os.join_path_single(root, 'main')
-		os.write_file(header, '#define DEF(name) \\
+		headers := {
+			'v_parallel_next':       'static int v_parallel_state;\nstatic inline int v_parallel_next(void) { return ++v_parallel_state; }\n'
+			'v_parallel_local_next': 'static inline int v_parallel_local_next(void) {\n\tstatic int state;\n\treturn ++state;\n}\n'
+			'v_parallel_macro_next': '#define DEF(name) \\
 	static inline int name(void) { \\
 		static int state; \\
 		return ++state; \\
 	}
 DEF(v_parallel_macro_next)
-')!
-		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v_parallel_macro_next() int\n\nfn first() int { return C.v_parallel_macro_next() }\nfn second() int { return C.v_parallel_macro_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert !build.output.contains('unit_0.c'), build.output
-		assert build.output.contains('src.c'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-		assert run_result.output.trim_space() == '1\n2'
+'
+		}
+		// Keep each header in its own build so every form must trigger fallback on its own.
+		mut dirs := []string{}
+		for symbol, header in headers {
+			dir := os.join_path_single(root, symbol)
+			os.mkdir_all(dir)!
+			os.write_file(os.join_path_single(dir, 'state.h'), header)!
+			os.write_file(os.join_path_single(dir, 'main.v'), '#flag -I @DIR\n#include "state.h"\n\nfn C.${symbol}() int\n\nfn first() int { return C.${symbol}() }\nfn second() int { return C.${symbol}() }\nfn main() { println(first())\nprintln(second()) }\n')!
+			dirs << dir
+		}
+		mut builds := []thread os.Result{}
+		for dir in dirs {
+			builds << spawn v_parallel_cc_test_build(os.join_path_single(dir, 'main.v'),
+				os.join_path_single(dir, 'main'))
+		}
+		for i, build in builds.wait() {
+			symbol := os.base(dirs[i])
+			output := os.join_path_single(dirs[i], 'main')
+			assert build.exit_code == 0, '${symbol}: ${build.output}'
+			assert !build.output.contains('unit_0.c'), '${symbol}: ${build.output}'
+			assert build.output.contains('src.c'), '${symbol}: ${build.output}'
+			run_result := cmdexec.run(output, [])
+			assert run_result.exit_code == 0, '${symbol}: ${run_result.output}'
+			assert run_result.output.trim_space() == '1\n2', symbol
+		}
 	}
 }
 
