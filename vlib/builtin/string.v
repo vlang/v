@@ -527,8 +527,16 @@ fn (s string) translate_bytes(vals []string) string {
 @[direct_array_access]
 fn (s string) replace_each_byte(vals []string) string {
 	mut counts := [256]int{}
-	for c in s {
-		counts[c]++
+	if vals.len == 2 {
+		// A single key needs only a scalar count, which can be vectorized.
+		if vals[0].len == 0 {
+			return s.clone()
+		}
+		counts[vals[0][0]] = s.count(vals[0])
+	} else {
+		for c in s {
+			counts[c]++
+		}
 	}
 	// Replacement indices are odd, so zero means "copy the original byte".
 	mut replacements := [256]int{}
