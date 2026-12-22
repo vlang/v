@@ -423,6 +423,9 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	node := tc.a.nodes[int(id)]
 	mut typ := unalias_type(tc.parse_type(expected))
 	if typ is Unknown || tc.type_text_has_generic_placeholder(expected) { return false }
+	// `a * b` with a struct operator that returns a new value, as a call of that
+	// operator method would.
+	if node.kind == .infix && tc.ownership_fresh_operator_result(id) { return true }
 	if typ is OptionType || typ is ResultType {
 		if node.kind == .none_expr { return true }
 		if node.kind == .call {
