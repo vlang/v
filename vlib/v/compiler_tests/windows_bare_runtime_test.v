@@ -238,3 +238,38 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == ['bare-process', '0', '3'], run.output
 }
+
+// __global variables live in the PE TLS directory, which the loader sets up
+// for a bare -nostdlib entry as well.
+fn test_windows_freestanding_globals_run() {
+	$if !windows {
+		return
+	}
+	$if !amd64 {
+		return
+	}
+	cc := os.find_abs_path_of_executable('gcc') or { return }
+	root := os.join_path(os.vtmp_dir(), 'windows_bare_globals_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, '__global counter int
+
+fn bump() {
+	counter++
+}
+
+fn main() {
+	bump()
+	bump()
+	println(counter)
+}
+')!
+	executable := os.join_path(root, 'main.exe')
+	build := os.exec([@VEXE, '-enable-globals', '-no-retry-compilation', '-nocache', '-freestanding',
+		'-cc', cc, '-o', executable, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec([executable])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '2', run.output
+}
