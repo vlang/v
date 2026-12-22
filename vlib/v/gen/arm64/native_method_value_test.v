@@ -26,7 +26,11 @@ fn (mut c Counter) bump(by int) {
 fn (c Counter) items[T](item T) []T {
     return []T{len: c.n, init: item}
 }
+fn aaa_closure_create_with_data() int {
+    return 42
+}
 fn main() {
+    assert aaa_closure_create_with_data() == 42
     mut c := &Counter{2}
     bump := c.bump
     bump(5)

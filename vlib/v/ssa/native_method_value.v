@@ -29,7 +29,8 @@ fn (mut b Builder) build_method_value(id flat.NodeId, node flat.Node) ?ValueID {
 	if signature.kind != .func_t || signature.params.len == 0 {
 		return none
 	}
-	create_idx := b.method_value_create_fn_index() or { return none }
+	create_key := b.tc.closure_runtime_name('closure.closure_create_with_data')
+	create_idx := b.fn_ids[create_key] or { return none }
 	recv_typ := signature.params[0]
 	ret_typ := signature.ret_type
 	mut wrapper_params := []TypeID{}
@@ -117,28 +118,6 @@ fn (b &Builder) method_value_key(id flat.NodeId, node flat.Node) ?string {
 		}
 	}
 	return none
-}
-
-// method_value_create_fn_index finds the closure constructor in the SSA
-// function table under whichever spelling this tree uses. The smallest name
-// wins so a user function with a matching suffix cannot shadow it and the
-// choice does not depend on map iteration order.
-fn (b &Builder) method_value_create_fn_index() ?int {
-	mut best_name := ''
-	mut best_idx := -1
-	for name, idx in b.fn_ids {
-		if !name.ends_with('closure_create_with_data') {
-			continue
-		}
-		if best_idx < 0 || name < best_name {
-			best_name = name
-			best_idx = idx
-		}
-	}
-	if best_idx < 0 {
-		return none
-	}
-	return best_idx
 }
 
 // method_value_context copies the receiver slot to the heap and returns the
