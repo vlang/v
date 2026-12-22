@@ -348,6 +348,10 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 			return g.failure(node, 'unsupported address of a map or handle')
 		}
 		if binding.value.typ == .reference {
+			if g.a.node(g.unwrap_value(operand_id)).kind == .ident {
+				// A write through `&r` could point `r` to another object.
+				return g.failure(node, 'the address of a reference is unsupported')
+			}
 			g.escaped[binding.value.target] = true
 			return address
 		}

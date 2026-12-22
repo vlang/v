@@ -864,12 +864,16 @@ opaque. `v verify` reads builtin signatures from the
 compiler's `vlib`; it type-checks unchanged `vlib` files in place and fails when one changes
 during verification.
 
-In `unsafe` code, `*p` and `p[i]` of an opaque pointer read any value of the type that it points
-to. The writes `*p = v` and `p[i] = v` run like an abstract call, since the memory can belong to
-any exposed local. V does not check such an index, so the proof does not claim that it is valid.
-A C string literal such as `c'text'`, C constants combined with `|`, `&` or `^`, and the address
-of a `__global` are opaque values, and comparing an opaque value with a number gives an unknown
-result.
+In `unsafe` code, `*p` and `p[i]` of an opaque pointer read any value of the type that it
+points to. The writes `*p = v` and `p[i] = v` run like an abstract call, since the memory can
+belong to any exposed local. V does not check such an index, so the proof does not claim that
+it is valid. A `bool` always holds `true` or `false`, also after a raw write. The proof assumes
+that no code writes a constant number, string or struct. V lets code write a constant array, as
+in `mut t := Table{items: values}` and `t.items[0] = 9`, so the elements of a constant array
+are known only when the whole program just reads it: `values[i]`, `values.len`, `x in values`,
+`for x in values` and methods such as `values.clone()`. A C string literal such as `c'text'`, C
+constants combined with `|`, `&` or `^`, and the address of a `__global` are opaque values, and
+comparing an opaque value with a number gives an unknown result.
 
 `lock x { ... }` and `rlock x { ... }` of an opaque shared object, such as a `shared` field, run
 their block after an abstract call: other threads can have changed the object before the lock

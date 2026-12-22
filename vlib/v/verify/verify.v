@@ -239,6 +239,7 @@ mut:
 	// `__global` declarations by module and name.
 	global_decls      map[string]map[string]flat.NodeId
 	constant_values   map[string]Value
+	constant_leaks    &ConstantLeaks = unsafe { nil }
 	constant_stack    []string
 	function_name     string
 	return_mode       string

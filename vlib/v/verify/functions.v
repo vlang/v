@@ -667,7 +667,12 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1 {
 				value := g.expression(g.a.child(callee, 0), mut state)!
 				if value.typ == .array && value.fixed_length < 0 && !g.alias_defines_method('clone') {
-					return value
+					// The clone has a buffer of its own: arrays with one term
+					// share their buffer.
+					return Value{
+						...value
+						term: g.array_term(value.element_type, value.term)
+					}
 				}
 				// A string clone has the same bytes in a new buffer.
 				if value.typ == .text && !g.alias_defines_method('clone') {

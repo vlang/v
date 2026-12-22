@@ -200,3 +200,107 @@ fn caller(x int) int { return bad(x) }
 	assert program.skipped[0].function_name == 'bad'
 	assert program.skipped[0].reason.contains('V type checking reports'), program.skipped[0].reason
 }
+
+fn test_audited_raw_memory_programs_are_not_proved() ! {
+	config := raw_config() or { return }
+	for label, body in {
+		'clone of a written array': 'fn check() {
+	mut a := [1, 2, 3]
+	p := unsafe { &int(a.data) }
+	b := a.clone()
+	unsafe { *p = 3 }
+	assert a[0] == b[0]
+}'
+		'index around a call':      'struct P {
+mut:
+	x int
+}
+fn zero(mut p P) int {
+	p.x = 0
+	return 1
+}
+fn check(v voidptr) {
+	mut x := P{5}
+	p := unsafe { &int(v) }
+	unsafe { p[10 / x.x] = zero(mut x) }
+}'
+		'address of a reference':   'struct P {
+mut:
+	x int
+}
+fn check() {
+	mut x := P{1}
+	mut y := P{2}
+	mut r := &x
+	unsafe {
+		pp := &&P(voidptr(&r))
+		*pp = &y
+	}
+	assert r.x == x.x
+}'
+	} {
+		program := generate_partial('raw.v', body, 64)!
+		if program.skipped.any(it.function_name == 'check') { continue }
+		mut proved := true
+		for goal in program.obligations.filter(it.function_name == 'check') {
+			if check(goal, config)!.status != .proved { proved = false }
+		}
+		assert !proved, label
+	}
+	// A clone keeps the contents.
+	assert raw_statuses('fn check() {
+	mut a := [1, 2, 3]
+	b := a.clone()
+	a[0] = 9
+	assert b[0] == 1
+	assert b[2] == a[2]
+	assert b[0] == a[0]
+}',
+		config)! == [Status.proved, .proved, .disproved]
+}
+
+fn test_constant_arrays_that_code_can_write_have_unknown_contents() ! {
+	config := raw_config() or { return }
+	for label, use in {
+		'field':   'mut s := Table{items: values}
+	if s.items.len > 0 { s.items[0] = 9 }'
+		'pointer': 'unsafe {
+		p := &int(values.data)
+		*p = 9
+	}'
+		'address': 'unsafe {
+		p := &values[0]
+		*p = 9
+	}'
+		'local':   'a := values
+	mut s := Table{items: a}
+	if s.items.len > 0 { s.items[0] = 9 }'
+	} {
+		assert raw_statuses('const values = [1, 2, 3]
+struct Table {
+mut:
+	items []int
+}
+fn write() {
+	${use}
+}
+fn check() {
+	write()
+	assert values.len == 3
+	assert values[0] == 1
+}',
+			config)! == [Status.proved, .disproved], label
+	}
+	assert raw_statuses('const values = [1, 2, 3]
+fn sum() int {
+	mut total := 0
+	for v in values { total += v }
+	return if 2 in values { total } else { values[0] + values.len }
+}
+fn check() {
+	assert values[0] == 1
+	copy := values.clone()
+	assert copy[2] == 3
+}',
+		config)! == [Status.proved, .proved]
+}
