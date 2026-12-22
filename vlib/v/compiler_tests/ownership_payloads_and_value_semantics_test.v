@@ -1,4 +1,5 @@
 import arrays
+import arrays.parallel
 import os
 
 // Each fixture already passes the unit runner's -gc none.
@@ -514,22 +515,21 @@ fn ownership_value_semantics_v(mode string, args []string) os.Result {
 	return os.exec(cmd)
 }
 
-// ownership_value_semantics_c builds `source` into C with `-gc none` and returns the C code.
-fn ownership_value_semantics_c(mode string, source string) !string {
-	c_file := os.join_path(os.dir(source), 'main${mode}.c')
-	out := ownership_value_semantics_v(mode, ['-gc', 'none', '-o', c_file, source])
-	assert out.exit_code == 0, '${mode}: ${out.output}'
-	return os.read_file(c_file)!
-}
+const value_semantics_modes = ['-no-parallel', '']
 
-fn ownership_value_semantics_run_with_c(source string) !(string, os.Result) {
+// Return generated C in value_semantics_modes order, reusing the default build for execution.
+fn ownership_value_semantics_run_with_c(source string) !([]string, os.Result) {
 	root := os.dir(source)
 	name := os.file_name(root)
 	binary := os.join_path(root, name)
 	tmp := os.vtmp_dir()
 	existing := os.ls(tmp)!.filter(it.starts_with('${name}.') && it.ends_with('.tmp.c'))
+	serial_c := os.join_path(root, 'main-no-parallel.c')
+	serial := spawn ownership_value_semantics_v('-no-parallel', ['-gc', 'none', '-o', serial_c,
+		source])
 	out := ownership_value_semantics_v('', ['-gc', 'none', '-cc', 'clang', '-keepc', '-o', binary,
 		'run', source])
+	serial_result := serial.wait()
 	retained := os.ls(tmp)!.filter(it.starts_with('${name}.') && it.ends_with('.tmp.c')
 		&& it !in existing)
 	defer {
@@ -539,7 +539,8 @@ fn ownership_value_semantics_run_with_c(source string) !(string, os.Result) {
 	}
 	assert out.exit_code == 0, out.output
 	assert retained.len == 1, 'expected one retained C file for ${binary}, got ${retained}'
-	return os.read_file(os.join_path(tmp, retained[0]))!, out
+	assert serial_result.exit_code == 0, '-no-parallel: ${serial_result.output}'
+	return [os.read_file(serial_c)!, os.read_file(os.join_path(tmp, retained[0]))!], out
 }
 
 // ownership_value_semantics_c_fn returns the definition of the C function `name`.
@@ -603,12 +604,21 @@ fn check_veb() {
 }
 ')!
 	defer { ownership_value_semantics_cleanup(with_veb) }
-	for mode in ['-no-parallel', ''] {
+	checks := parallel.amap(value_semantics_modes, fn [source, with_veb] (mode string) os.Result {
 		check_source := if mode == '' { with_veb } else { source }
-		check := ownership_value_semantics_v(mode, ['-check', check_source])
+		return ownership_value_semantics_v(mode, ['-check', check_source])
+	}, workers: 2)
+	for i, check in checks {
+		mode := value_semantics_modes[i]
 		assert check.exit_code == 0, '${mode}: ${check.output}'
 		assert !check.output.contains('error:'), '${mode}: ${check.output}'
-		out := ownership_value_semantics_v(mode, ['-cc', 'clang', 'run', source])
+	}
+	results := parallel.amap(value_semantics_modes, fn [source] (mode string) os.Result {
+		output := os.join_path(os.dir(source), 'program${mode}')
+		return ownership_value_semantics_v(mode, ['-cc', 'clang', '-o', output, 'run', source])
+	}, workers: 2)
+	for i, out in results {
+		mode := value_semantics_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.trim_space() == 'ok', '${mode}: ${out.output}'
 	}
@@ -637,9 +647,9 @@ fn main() {
 }
 ')!
 	defer { ownership_value_semantics_cleanup(source) }
-	default_c, out := ownership_value_semantics_run_with_c(source)!
-	for mode in ['-no-parallel', ''] {
-		c := if mode == '' { default_c } else { ownership_value_semantics_c(mode, source)! }
+	generated, out := ownership_value_semantics_run_with_c(source)!
+	for i, mode in value_semantics_modes {
+		c := generated[i]
 		// `h.data[i] = h.data[i + 1]` replaces an entry whose strings the next slot still shares.
 		delete_at := ownership_value_semantics_c_fn(c, 'http__Header__delete_at')
 		assert !delete_at.contains('__drop_assign'), '${mode}: ${delete_at}'
@@ -680,9 +690,9 @@ fn main() {
 }
 ')!
 	defer { ownership_value_semantics_cleanup(source) }
-	default_c, out := ownership_value_semantics_run_with_c(source)!
-	for mode in ['-no-parallel', ''] {
-		c := if mode == '' { default_c } else { ownership_value_semantics_c(mode, source)! }
+	generated, out := ownership_value_semantics_run_with_c(source)!
+	for i, mode in value_semantics_modes {
+		c := generated[i]
 		atoi_check := ownership_value_semantics_c_fn(c, 'strconv__atoi_common_check')
 		assert atoi_check.contains('string__clone('), '${mode}: ${atoi_check}'
 	}
@@ -717,8 +727,11 @@ fn main() {
 }
 ')!
 	defer { ownership_value_semantics_cleanup(source) }
-	for mode in ['-no-parallel', ''] {
-		out := ownership_value_semantics_v(mode, ['-check', source])
+	results := parallel.amap(value_semantics_modes, fn [source] (mode string) os.Result {
+		return ownership_value_semantics_v(mode, ['-check', source])
+	}, workers: 2)
+	for i, out in results {
+		mode := value_semantics_modes[i]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		assert out.output.contains('main.v:18:10: error: use of moved value: `value`'), '${mode}: ${out.output}'
 		assert out.output.contains('main.v:21:10: error: use of moved value: `path`'), '${mode}: ${out.output}'
