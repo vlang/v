@@ -20181,6 +20181,7 @@ const c_winapi_extern_symbols = {
 	'GetForegroundWindow':             true
 	'GetFullPathName':                 true
 	'GetFullPathNameW':                true
+	'GetHandleInformation':            true
 	'GetLastError':                    true
 	'GetLongPathName':                 true
 	'GetLongPathNameW':                true
@@ -20300,6 +20301,7 @@ const c_winapi_extern_symbols = {
 // leaves them to it only when the unit includes it (see c_unit_includes_winsock2).
 const c_winsock2_extern_symbols = {
 	'WSAAddressToStringA': true
+	'WSACleanup':          true
 	'WSAGetLastError':     true
 	'WSAIoctl':            true
 	'WSARecv':             true
