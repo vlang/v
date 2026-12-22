@@ -1101,52 +1101,47 @@ fn test_v_parallel_cc_falls_back_for_coverage_and_profile_state() {
 	}
 }
 
-// source_language_test_compiles_cpp reports whether `compiler` can compile C++. A C
-// compiler driver such as gcc runs a separately installed C++ front end (cc1plus),
-// which an image may lack.
-fn source_language_test_compiles_cpp(compiler string, root string) bool {
-	probe := os.join_path(root, 'cpp_probe.cpp')
-	os.write_file(probe, 'template<int N> int probe() { return N; }\nint value() { return probe<0>(); }\n') or {
-		return false
-	}
-	return cmdexec.run(compiler, ['-fsyntax-only', '-x', 'c++', probe]).exit_code == 0
-}
-
-fn run_source_language_fixture(compiler string, source string) os.Result {
+fn source_language_command(compiler string, source string) []string {
 	mut args := ['-gc', 'none', '-nocache', '-no-retry-compilation', '-cc', compiler]
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-d', 'glibc']
 		}
 	}
-	return cmdexec.run(os.join_path(@VMODROOT, 'v'), [...args, 'run', source])
+	return [@VEXE, ...args, 'run', source]
 }
 
-fn test_joined_cpp_hashflag_selects_language_and_links_runtime() {
-	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
-	// programs with, so use the MinGW gcc there.
-	compiler := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'v joined cpp flag ${os.getpid()}_${time.now().unix_nano()}')
+fn test_native_source_language_flags() {
+	root := os.join_path(os.vtmp_dir(), 'v source language ${os.getpid()}_${time.now().unix_nano()}')
 	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or { panic(err) } }
+	// Windows Clang usually targets the MSVC ABI, so use MinGW gcc there.
+	joined := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { '' }
+	mixed := os.find_abs_path_of_executable('gcc') or {
+		os.find_abs_path_of_executable('clang') or { '' }
 	}
-	if !source_language_test_compiles_cpp(compiler, root) {
-		return
+	mut commands := [][]string{}
+	joined_ok := joined != '' && link_test_compiles_cpp(joined, root)
+	if joined_ok {
+		// Keep direct sources and prebuilt objects in separate directories.
+		for extension in ['c', 'o'] {
+			source := write_joined_cpp_fixture(os.join_path(root, extension), extension)!
+			commands << source_language_command(joined, source)
+		}
 	}
-	// Isolate the object build from the direct source build, including generated files.
-	extensions := ['c', 'o']
-	mut sources := []string{}
-	for extension in extensions {
-		sources << write_joined_cpp_fixture(os.join_path(root, extension), extension)!
+	mixed_ok := if mixed == joined {
+		joined_ok
+	} else {
+		mixed != '' && link_test_compiles_cpp(mixed, root)
 	}
-	results := parallel.amap(sources, fn [compiler] (source string) os.Result {
-		return run_source_language_fixture(compiler, source)
-	}, workers: 2)
+	if mixed_ok {
+		commands << mixed_source_language_commands(os.join_path(root, 'mixed'), mixed)!
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return cmdexec.run(args[0], args[1..])
+	}, workers: 4)
 	for i, result in results {
-		assert result.exit_code == 0, '${extensions[i]}: ${result.output}'
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
 	}
 }
 
@@ -1187,7 +1182,7 @@ fn test_joined_explicit_cpp_language_compiles_c_named_source() {
 	defer {
 		os.rmdir_all(root) or { panic(err) }
 	}
-	if !source_language_test_compiles_cpp(compiler, root) {
+	if !link_test_compiles_cpp(compiler, root) {
 		return
 	}
 	source := os.join_path(root, 'template.c')
@@ -1200,26 +1195,14 @@ fn test_joined_explicit_cpp_language_compiles_c_named_source() {
 	assert result.exit_code == 0, result.output
 }
 
-fn test_flag_c_sources_keep_c_language_beside_cpp_sources() {
-	compiler := os.find_abs_path_of_executable('gcc') or {
-		os.find_abs_path_of_executable('clang') or { return }
-	}
-	root := os.join_path(os.vtmp_dir(), 'v c source language ${os.getpid()}_${time.now().unix_nano()}')
+fn mixed_source_language_commands(root string, compiler string) ![][]string {
 	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or { panic(err) }
-	}
-	if !source_language_test_compiles_cpp(compiler, root) {
-		return
-	}
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_language_probe' }\n")!
 	os.write_file(os.join_path(root, 'my_test_cshim.c'), '#ifdef __cplusplus\n#error expected C language\n#endif\nint probe_is_c_mode(void) { return _Generic(0, int: 101, default: 0); }\n')!
 	os.write_file(os.join_path(root, 'my_test_cppshim.C'), 'template<typename T> int cpp_probe(T) { return 202; }\nextern "C" int probe_is_cpp_mode(void) { return cpp_probe(0); }\n')!
 	os.write_file(os.join_path(root, 'probe.h'), 'int probe_is_c_mode(void);\nint probe_is_cpp_mode(void);\n')!
 	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, 'module main\n#flag "@VMODROOT/my_test_cshim.c"\n#flag "@VMODROOT/my_test_cppshim.C"\n#include "@VMODROOT/probe.h"\nfn C.probe_is_c_mode() int\nfn C.probe_is_cpp_mode() int\nfn main() {\n\tassert C.probe_is_c_mode() == 101\n\tassert C.probe_is_cpp_mode() == 202\n}\n')!
-	result := run_source_language_fixture(compiler, source)
-	assert result.exit_code == 0, result.output
 	// Simulate a Windows 8.3 alias changing the extension to .C after language
 	// selection. C11's _Generic must still reach the compiler in C mode.
 	alias := os.join_path(root, 'MY_TES~1.C')
@@ -1227,8 +1210,7 @@ fn test_flag_c_sources_keep_c_language_beside_cpp_sources() {
 	os.cp(c_source, alias)!
 	mut args := ['-std=c11', '-fsyntax-only']
 	args << c_source_language_flags([c_source]).map(if it == c_source { alias } else { it })
-	aliased := cmdexec.run(compiler, args)
-	assert aliased.exit_code == 0, aliased.output
+	return [source_language_command(compiler, source), [compiler, ...args]]
 }
 
 // The objects that prebuild_c_link_objects builds ahead of the link loop are those that the
