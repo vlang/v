@@ -80,7 +80,7 @@ struct ReviewFlagCase {
 
 fn check_review_flag_cases(v_bin string, source string, cases []ReviewFlagCase) {
 	builds := parallel.amap(cases, fn [v_bin, source] (variant ReviewFlagCase) os.Result {
-		return compile_good_project(v_bin, variant.name, variant.flags, {
+		return compile_review_project(v_bin, variant.name, variant.flags, {
 			'main.v': source
 		}, 'main.v')
 	}, workers: 2)
@@ -344,11 +344,11 @@ fn run_good_project_with_flags(v_bin string, name string, flags string, files ma
 }
 
 fn run_good_project_result(v_bin string, name string, flags string, files map[string]string, input string) GoodProjectRun {
-	compile := compile_good_project(v_bin, name, flags, files, input)
+	compile := compile_review_project(v_bin, name, flags, files, input)
 	return run_compiled_project(name, compile)
 }
 
-fn compile_good_project(v_bin string, name string, flags string, files map[string]string, input string) os.Result {
+fn compile_review_project(v_bin string, name string, flags string, files map[string]string, input string) os.Result {
 	root := '${tmp_test_path(name)}_project'
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
@@ -397,21 +397,7 @@ fn run_good_project_relative_input(v_bin string, name string, flags string, file
 	return run.output.trim_space()
 }
 
-fn run_bad_project(v_bin string, name string, files map[string]string, inputs []string, expected string) {
-	root := '${tmp_test_path(name)}_project'
-	if os.exists(root) {
-		os.rmdir_all(root) or { panic(err) }
-	}
-	os.mkdir_all(root) or { panic(err) }
-	for rel, src in files {
-		write_project_file(root, rel, src)
-	}
-	mut input_paths := []string{cap: inputs.len}
-	for input in inputs {
-		input_paths << os.join_path(root, input)
-	}
-	bad_bin := tmp_test_path(name)
-	compile := os.exec([v_bin, ...input_paths, '-b', 'c', '-o', bad_bin])
+fn check_bad_project(name string, compile os.Result, expected string) {
 	assert compile.exit_code != 0, '${name}: ${compile.output}'
 	assert compile.output.contains(expected), '${name}: ${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
@@ -4691,14 +4677,19 @@ fn test_runtime_inits_run_before_module_init() {
 
 fn test_unimported_main_types_are_not_visible_in_modules() {
 	v_bin := build_v3()
-	run_bad_project(v_bin, 'unimported_plain_main_type', {
+	plain_name := 'unimported_plain_main_type'
+	plain_build := spawn compile_review_project(v_bin, plain_name, '', {
 		'main.v':      'module main\n\nimport moda\n\nstruct Foo {}\n\nfn main() {\n\t_ = moda.make()\n}\n'
 		'moda/moda.v': 'module moda\n\npub struct Holder {\n\tvalue Foo\n}\n\npub fn make() Holder {\n\treturn Holder{}\n}\n'
-	}, ['main.v'], 'unknown type `Foo`')
-	run_bad_project(v_bin, 'unimported_generic_main_type', {
+	}, 'main.v')
+	generic_name := 'unimported_generic_main_type'
+	generic_build := compile_review_project(v_bin, generic_name, '', {
 		'main.v':      'module main\n\nimport moda\n\nstruct Box[T] {}\n\nfn main() {\n\t_ = moda.make()\n}\n'
 		'moda/moda.v': 'module moda\n\npub struct Holder {\n\tvalue Box[int]\n}\n\npub fn make() Holder {\n\treturn Holder{}\n}\n'
-	}, ['main.v'], 'unknown type `Box`')
+	}, 'main.v')
+	plain_result := plain_build.wait()
+	check_bad_project(plain_name, plain_result, 'unknown type `Foo`')
+	check_bad_project(generic_name, generic_build, 'unknown type `Box`')
 }
 
 fn test_enum_helper_folding_tracks_local_declarations() {
@@ -5294,7 +5285,7 @@ fn make_alias() &Bare {
 	'
 	// Keep standalone C generation separate because executable builds can lower aligned locals differently.
 	run_name := 'bare_aligned_attribute_cgen'
-	build := spawn compile_good_project(v_bin, run_name, '', {
+	build := spawn compile_review_project(v_bin, run_name, '', {
 		'main.v': source
 	}, 'main.v')
 	c_source := gen_c(v_bin, 'bare_aligned_attribute_metadata', source)
@@ -6663,7 +6654,7 @@ struct NativeReviewProject {
 fn check_native_review_projects(v_bin string, flags string, projects []NativeReviewProject) {
 	// Each project has a separate directory and executable. Keep assertions on the test thread.
 	builds := parallel.amap(projects, fn [v_bin, flags] (project NativeReviewProject) os.Result {
-		return compile_good_project(v_bin, project.name, flags, project.files, 'main.v')
+		return compile_review_project(v_bin, project.name, flags, project.files, 'main.v')
 	}, workers: 4)
 	for i, project in projects {
 		result := run_compiled_project(project.name, builds[i])
@@ -9050,11 +9041,13 @@ fn main() {
 
 fn test_recursive_str_preserves_qualified_helper_args_and_slot_replacements() {
 	v_bin := build_v3()
-	run_bad_project(v_bin, 'recursive_str_qualified_helper_args', {
+	helper_name := 'recursive_str_qualified_helper_args'
+	helper_build := compile_review_project(v_bin, helper_name, '', {
 		'v.mod':             "Module { name: 'recursive_str_qualified_helper_args' }\n"
 		'helpers/helpers.v': 'module helpers\n\npub interface Stringer {\n\tstr() string\n}\n\npub fn render(value Stringer) string {\n\treturn value.str()\n}\n'
 		'main.v':            'module main\n\nimport helpers\n\nstruct Item {}\n\nfn (item Item) str() string {\n\treturn helpers.render(item)\n}\n\nfn main() {}\n'
-	}, ['main.v'], 'cannot call `str()` method recursively')
+	}, 'main.v')
+	check_bad_project(helper_name, helper_build, 'cannot call `str()` method recursively')
 }
 
 fn test_map_alias_initialization_and_control_flow_rejections() {
@@ -9539,7 +9532,7 @@ fn main() {
 }
 '
 	nop_name := 'recursive_str_dump_nop_dump'
-	nop_build := spawn compile_good_project(v_bin, nop_name, '-d nop_dump', {
+	nop_build := spawn compile_review_project(v_bin, nop_name, '-d nop_dump', {
 		'main.v': source
 	}, 'main.v')
 	progressed_out := run_good(v_bin, 'recursive_str_dump_progressed_receiver', 'struct Item {
@@ -9719,7 +9712,7 @@ fn main() {
 '
 	}
 	// Only the warm build depends on the first cached build.
-	uncached := spawn compile_good_project(v_bin, 'inline_uncached', '-nocache', files, 'main.v')
+	uncached := spawn compile_review_project(v_bin, 'inline_uncached', '-nocache', files, 'main.v')
 	cached_output := run_good_cached_project(v_bin, 'inline_cached', files, 'main.v')
 	uncached_output := run_compiled_project('inline_uncached', uncached.wait()).run_output
 	assert uncached_output == 'ok'
