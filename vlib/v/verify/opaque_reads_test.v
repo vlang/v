@@ -1916,3 +1916,113 @@ fn test_unknown_range_receivers_are_not_abstract() ! {
 	program := generate_partial('range_receiver.c.v', range_receiver_source, 64)!
 	assert program.skipped.any(it.function_name == 'check')
 }
+
+const call_loop_source = 'fn make() []int {
+	return [1, 2]
+}
+fn check() {
+	mut seen := []int{}
+	for x in make() {
+		seen << x
+	}
+	assert seen.len < 3 || seen[0] == 1
+}
+'
+
+// A loop over a call result whose body writes reads unknown elements: a
+// shared buffer can change between iterations.
+fn test_loops_over_call_results_that_the_body_writes() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('call_loop.v', call_loop_source, 64)!
+	assert !program.skipped.any(it.function_name == 'check')
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const slice_loop_source = 'fn count(a []int) int {
+	if a.len == 0 || a.len > 4 {
+		return 0
+	}
+	mut n := 0
+	for _ in a[1..] {
+		n++
+	}
+	assert n == a.len - 1
+	return n
+}
+fn check(mut a []int) {
+	if a.len != 3 || a[2] != 5 {
+		return
+	}
+	for i, e in a[1..] {
+		a[2] = 9
+		if i == 1 {
+			assert e == 5
+		}
+	}
+}
+'
+
+// A loop over a slice has the slice's length; its elements are unknown, as
+// the body can write the shared buffer.
+fn test_loops_over_slices() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('slice_loop.v', slice_loop_source, 64)!
+	for name in ['count', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'count', config)!.all(it == .proved)
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const map_loop_source = 'struct Set {
+	elements map[string]bool
+	counts   map[int]int
+}
+fn total(s Set) int {
+	mut n := 0
+	for k, _ in s.elements {
+		if k.len > 0 && n < 1000 {
+			n++
+		}
+	}
+	return n
+}
+fn check(s Set) {
+	for k, v in s.counts {
+		assert v == k
+	}
+}
+'
+
+// `for k, v in m` over an unmodeled map binds unknown keys and values.
+fn test_loops_over_unmodeled_maps() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('map_loop.v', map_loop_source, 64)!
+	for name in ['total', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const slice_bound_effect_source = 'fn grow(mut a []int) int {
+	a << 9
+	return 0
+}
+fn check(mut a []int) {
+	if a.len != 2 {
+		return
+	}
+	mut n := 0
+	for _ in a[(grow(mut a) & 0)..] {
+		n++
+	}
+	assert n == 2
+}
+'
+
+// A slice bound that writes the array, as `a[f(mut a)..]`, is evaluated
+// before V slices the array, so the loop is rejected.
+fn test_slice_loop_bounds_that_write_are_rejected() ! {
+	program := generate_partial('slice_bound.v', slice_bound_effect_source, 64)!
+	assert program.skipped.any(it.function_name == 'check')
+}

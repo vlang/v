@@ -610,6 +610,31 @@ fn (mut g Generator) opaque_map_read(node &flat.Node, owner Value, mut state Sta
 	}
 }
 
+// map_key_type_name names the key type of a map type such as
+// `mod.map[Key]int`, keeping the module prefix that `type_key` added.
+fn map_key_type_name(type_name string) string {
+	start := type_name.index('map[') or { return '' }
+	prefix := type_name[..start]
+	mut depth := 0
+	for i := start + 3; i < type_name.len; i++ {
+		if type_name[i] == `[` {
+			depth++
+		} else if type_name[i] == `]` {
+			depth--
+			if depth == 0 {
+				key := type_name[start + 4..i]
+				if key == '' { return '' }
+				if prefix == '' || key.all_before('[').contains('.') || key in builtin_type_names
+					|| key == 'string' {
+					return key
+				}
+				return '${prefix}${key}'
+			}
+		}
+	}
+	return ''
+}
+
 // map_value_type_name names the value type of a map type such as
 // `mod.map[string]Foo`, keeping the module prefix that `type_key` added.
 fn map_value_type_name(type_name string) string {
