@@ -32,3 +32,35 @@ fn main() {
 	generated_c := os.read_file(bin + '.c') or { panic(err) }
 	assert !generated_c.contains('(int[3]){a[0], a[1], a[2]}'), generated_c
 }
+
+// A fixed-array slice is materialized as an owning array, so under manual
+// memory management `unsafe { s.free() }` releases it instead of leaking a
+// hidden heap copy of the whole fixed array (#35421).
+fn test_fixed_array_slice_copy_is_freeable() {
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_slice_free_${tempname.unique_token()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+
+	src := '
+fn take(s []f64) f64 {
+	return s[0]
+}
+
+fn main() {
+	arr := [4]f64{init: 1.0}
+	s := arr[1..3]
+	_ = take(s)
+	unsafe {
+		s.free()
+	}
+}
+'
+	src_file := os.join_path(root, 'v_fixed_slice_free.v')
+	os.write_file(src_file, src) or { panic(err) }
+	bin := os.join_path(root, 'v_fixed_slice_free_bin')
+	compile := os.exec([@VEXE, '-gc', 'none', '-d', 'trace_free', src_file, '-b', 'c', '-o', bin])
+	assert compile.exit_code == 0, compile.output
+	run := os.exec([bin])
+	assert run.exit_code == 0, run.output
+	assert run.output.count('free ptr:') == 1, run.output
+}
