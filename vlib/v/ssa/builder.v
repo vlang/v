@@ -203,13 +203,14 @@ mut:
 	sum_by_ssa_type_sums    int = -1
 	sum_by_ssa_type_structs int = -1
 	// Parallel body construction (see worker.v).
-	is_worker         bool
-	seed_types        int
-	seed_fn_ids       map[string]int
-	spawn_counter     int
-	deferred_stubs    map[int]DeferredInterfaceStub
-	type_requests     map[int]LazyTypeRequest
-	merged_global_ids map[string]int
+	is_worker            bool
+	seed_types           int
+	seed_fn_ids          map[string]int
+	spawn_counter        int
+	method_value_counter int
+	deferred_stubs       map[int]DeferredInterfaceStub
+	type_requests        map[int]LazyTypeRequest
+	merged_global_ids    map[string]int
 	// Worker-built functions had their string literals expanded by the worker.
 	materialized_functions    []bool
 	generated_interface_stubs map[string]bool
@@ -12319,7 +12320,7 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			if addr := b.native_global_selector_addr(node) {
 				return b.load_native_global(addr)
 			}
-			return b.build_selector(node)
+			return b.build_selector(id, node)
 		}
 		.index {
 			return b.build_index(id, node)
@@ -19317,7 +19318,7 @@ fn (b &Builder) should_pass_ident_addr_for_ptr_param(addr ValueID, param_type Ty
 	return arg.kind !in [.ptr_t, .func_t]
 }
 
-fn (mut b Builder) build_selector(node flat.Node) ValueID {
+fn (mut b Builder) build_selector(id flat.NodeId, node flat.Node) ValueID {
 	if b.has_packed_arrays && node.value_text() == 'len' && node.children_count > 0 {
 		if info := b.packed_array_info(b.a.child(&node, 0)) { return b.multi_int(info.len) }
 	}
@@ -19357,6 +19358,9 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 	base_id := b.a.child(&node, 0)
 	base := b.a.nodes[int(base_id)]
 	field_name := node.value_text()
+	if method_value := b.build_method_value(id, node) {
+		return method_value
+	}
 	if field_name == 'len' {
 		if array_type_source_id := b.fixed_array_expr_type_name(base_id) {
 			return b.fixed_array_len_value(b.fixed_array_len_text(array_type_source_id))
