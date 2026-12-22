@@ -861,8 +861,27 @@ fn (tc &TypeChecker) ownership_param_local_reference_reads(id flat.NodeId, param
 	if node.kind != .decl_assign || node.value != '' || node.children_count != 2 { return false }
 	local := tc.a.child_node(node, 0)
 	reference := tc.a.child_node(node, 1)
-	if local.kind != .ident || local.is_mut || local.value in ['', '_', parameter]
-		|| reference.kind != .prefix || reference.op != .amp || reference.children_count != 1
+	if local.kind != .ident || local.is_mut || local.value in ['', '_', parameter] {
+		return false
+	}
+	// `x := p.f or { ... }` names the value of an option field of the parameter. The
+	// value gets the same check as the parameter, and the `or` block its own check.
+	if reference.kind == .or_expr && reference.children_count > 0 {
+		option := tc.ownership_param_projection_type(tc.a.child(reference, 0), parameter,
+			param_type) or { return false }
+		if unalias_type(option) !is OptionType { return false }
+		for i in 1 .. reference.children_count {
+			if !tc.ownership_param_does_not_escape(tc.a.child(reference, i), parameter,
+				param_type, depth) {
+				return false
+			}
+		}
+		declaration := tc.diagnostic_enclosing_fn(id)
+		if !tc.valid_node_id(declaration) { return false }
+		return tc.ownership_local_reference_does_not_escape(declaration, id, local.value,
+			unwrap_option_or_result(option), depth)
+	}
+	if reference.kind != .prefix || reference.op != .amp || reference.children_count != 1
 		|| unalias_type(param_type) !is Struct {
 		return false
 	}
@@ -1266,19 +1285,45 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		}
 		return true
 	}
-	// A builtin comparison of strings only reads them, and its result is a bool.
+	// A builtin comparison of strings only reads them, and its result is a bool. So
+	// does a comparison of an option with `none`, which only reads its state.
 	if node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge]
 		&& node.children_count == 2 {
 		for i in 0 .. node.children_count {
 			operand := tc.a.child(node, i)
+			other := tc.a.child_node(node, 1 - i)
 			if typ := tc.ownership_param_projection_type(operand, parameter, param_type) {
 				if typ is String { continue }
+				if node.op in [.eq, .ne] && other.kind == .none_expr && unalias_type(typ) is OptionType {
+					continue
+				}
 			}
 			if !tc.ownership_param_does_not_escape(operand, parameter, param_type, depth) {
 				return false
 			}
 		}
 		return true
+	}
+	// `x in p.items` only compares x with the elements (or the keys of a map), and its
+	// result is a bool. Elements with an `==` method are not builtin comparisons.
+	if node.kind == .in_expr && node.children_count == 2 {
+		if typ := tc.ownership_param_projection_type(tc.a.child(node, 1), parameter, param_type) {
+			clean := unalias_type(typ)
+			compared := match clean {
+				Array { unalias_type(*clean.elem_type) }
+				Map { unalias_type(*clean.key_type) }
+				else { Type(void_) }
+			}
+			if compared is String || ownership_scalar_cannot_retain_storage(compared) {
+				left := tc.a.child(node, 0)
+				if left_type := tc.ownership_param_projection_type(left, parameter, param_type) {
+					if left_type is String || ownership_scalar_cannot_retain_storage(left_type) {
+						return true
+					}
+				}
+				return tc.ownership_param_does_not_escape(left, parameter, param_type, depth)
+			}
+		}
 	}
 	// A builtin container length cannot carry a reference to its storage, even
 	// though an arbitrary machine-sized integer can encode an address.
