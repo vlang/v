@@ -1391,6 +1391,12 @@ fn (mut tc TypeChecker) ownership_temporary_fallback_is_fresh(id flat.NodeId) bo
 		return tc.ownership_temporary_fallback_is_fresh(tc.a.child(node, node.children_count - 1))
 	}
 	if node.kind == .string_literal { return true }
+	if node.kind in [.struct_init, .assoc, .array_literal, .array_init, .map_init] {
+		// A literal owns everything it stores when none of its parts is shared,
+		// the same proof that ownership_fresh_argument uses for a literal.
+		return tc.ownership_value_has_independent_storage(id, tc.resolve_type(id).source_type_id(), []flat.NodeId{},
+			0)
+	}
 	return tc.ownership_temporary_call_is_fresh(id, OwnershipTemporaryCallSpec{})
 }
 
