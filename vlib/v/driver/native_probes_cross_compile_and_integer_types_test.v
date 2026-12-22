@@ -328,14 +328,15 @@ fn main() {
 	assert y.str() == "1"
 }
 ') or { panic(err) }
-	output := os.join_path(root, 'out.c')
-	args := ['-b', 'c', '-o', output, root]
+	strict_output := os.join_path(root, 'strict.c')
+	strict_job := spawn cmdexec.run(@VEXE, ['-W', '-b', 'c', '-o', strict_output, root])
 	program := os.join_path(root, 'program')
 	built := $if macos || linux {
 		cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-b', 'c', '-o', program, root])
 	} $else {
-		cmdexec.run(@VEXE, args)
+		cmdexec.run(@VEXE, ['-b', 'c', '-o', os.join_path(root, 'out.c'), root])
 	}
+	strict := strict_job.wait()
 	assert built.exit_code == 0, built.output
 	assert built.output.contains('`isize` is deprecated; use `int` instead'), built.output
 	assert built.output.contains('`usize` is deprecated; use `uint` instead'), built.output
@@ -345,7 +346,6 @@ fn main() {
 		ran := cmdexec.run(program, [])
 		assert ran.exit_code == 0, ran.output
 	}
-	strict := cmdexec.run(@VEXE, ['-W', ...args])
 	assert strict.exit_code != 0, strict.output
 	assert strict.output.contains('error: `isize` is deprecated; use `int` instead'), strict.output
 	assert strict.output.contains('error: `usize` is deprecated; use `uint` instead'), strict.output
