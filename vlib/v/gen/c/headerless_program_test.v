@@ -516,23 +516,6 @@ fn main() {
 	}
 }
 
-fn test_headerless_cached_os_objects_link_closure_cleanup() {
-	$if !macos {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_cached_os_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	for message in ['first', 'second'] {
-		os.write_file(source, 'import os\nfn main() { assert os.getpid() > 0; println("${message}") }\n')!
-		run := run_headerless_target_v(['-cc', 'clang', '-gc', 'boehm', '-no-retry-compilation',
-			'run', source])
-		assert run.exit_code == 0, run.output
-		assert run.output == '${message}\n', run.output
-	}
-}
-
 fn test_runtime_bindings_survive_unrelated_system_headers() {
 	$if !macos && !linux {
 		return
@@ -568,6 +551,14 @@ fn test_headerless_cached_cleanup_hooks_and_member_names() {
 		mut expected := []string{}
 		if round < 2 {
 			os.write_file(hook, 'fn main() { println("${message}") }\nfn cleanup() { println("cleanup") }\n')!
+			$if macos {
+				// Cached os objects must still link the closure cleanup code.
+				source := os.join_path(root, 'cached_os.v')
+				os.write_file(source, 'import os\nfn main() { assert os.getpid() > 0; println("${message}") }\n')!
+				runs << spawn run_headerless_target_v(['-cc', 'clang', '-gc', 'boehm',
+					'-no-retry-compilation', 'run', source])
+				expected << '${message}\n'
+			}
 			runs << spawn run_headerless_host_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation',
 				'run', hook])
 			expected << '${message}\ncleanup\n'
