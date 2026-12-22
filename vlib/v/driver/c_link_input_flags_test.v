@@ -1235,8 +1235,12 @@ fn test_cold_build_links_the_objects_that_it_compiles_ahead() ! {
 	assert cmdexec.run(binary, []).output.trim_space() == '10'
 }
 
-fn native_environment_keys(compiler string) []string {
-	mut stats := CObjectCacheStats{}
+fn native_environment_keys(compiler string, version os.Result) []string {
+	mut stats := CObjectCacheStats{
+		compiler_answers: {
+			compiler: version
+		}
+	}
 	_, identity := c_object_compiler_identity(compiler, mut stats)
 	flags := CObjectFlagPlan{}
 	target := pref.host_target()
@@ -1251,23 +1255,25 @@ fn native_environment_keys(compiler string) []string {
 
 fn test_native_cache_keys_cover_header_and_toolchain_environment() {
 	compiler := os.find_abs_path_of_executable('clang') or { return }
+	// Hold the compiler version fixed so only the environment can change the keys.
+	version := v_c_compiler_version(compiler, '')
 	for name in ['CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH', 'INCLUDE',
 		'CL', '_CL_', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsInstallDir', 'UCRTVersion'] {
 		saved := os.getenv_opt(name)
 		os.setenv(name, '/first-sdk', true)
-		first := native_environment_keys(compiler)
-		assert native_environment_keys(compiler) == first
+		first := native_environment_keys(compiler, version)
+		assert native_environment_keys(compiler, version) == first
 		os.setenv(name, '/second-sdk', true)
-		second := native_environment_keys(compiler)
+		second := native_environment_keys(compiler, version)
 		for index, key in first {
 			assert second[index] != key, '${name}, cache key ${index}'
 		}
 		$if !windows {
 			// Windows removes environment variables when their value is empty.
 			os.setenv(name, '', true)
-			empty := native_environment_keys(compiler)
+			empty := native_environment_keys(compiler, version)
 			os.unsetenv(name)
-			unset := native_environment_keys(compiler)
+			unset := native_environment_keys(compiler, version)
 			assert empty != unset, name
 		}
 		if value := saved {
