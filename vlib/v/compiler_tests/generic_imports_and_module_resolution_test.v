@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 import v.tempname
 
@@ -505,7 +506,7 @@ fn test_eager_import_resolution_matches_authoritative_resolution() {
 	root := os.join_path(os.vtmp_dir(), 'v_eager_import_project_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	output := os.join_path(root, 'program')
+	mut expected := map[string]string{}
 	precedence_root := os.join_path(root, 'precedence')
 	local_arrays_dir := os.join_path(precedence_root, 'arrays')
 	os.mkdir_all(local_arrays_dir) or { panic(err) }
@@ -527,12 +528,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	precedence_build :=
-		os.exec([@VEXE, '-nocache', '-building-v', '-o', output, '${precedence_root}' + '/main.v'])
-	assert precedence_build.exit_code == 0, precedence_build.output
-	precedence_run := os.exec([output])
-	assert precedence_run.exit_code == 0, precedence_run.output
-	assert precedence_run.output.trim_space() == 'local arrays', precedence_run.output
+	expected[precedence_root] = 'local arrays'
 
 	string_root := os.join_path(root, 'string_literal')
 	bridge_dir := os.join_path(string_root, 'eager_string_bridge')
@@ -563,12 +559,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	string_build := os.exec([@VEXE, '-nocache', '-building-v', '-o', output,
-		'${string_root}' + '/main.v'])
-	assert string_build.exit_code == 0, string_build.output
-	string_run := os.exec([output])
-	assert string_run.exit_code == 0, string_run.output
-	assert string_run.output.trim_space() == 'before\nimport eager_string_literal_trap\nafter', string_run.output
+	expected[string_root] = 'before\nimport eager_string_literal_trap\nafter'
 
 	collision_root := os.join_path(root, 'suffix_collision')
 	plain_bar_dir := os.join_path(collision_root, 'bar')
@@ -615,12 +606,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	collision_build :=
-		os.exec([@VEXE, '-nocache', '-building-v', '-o', output, '${collision_root}' + '/main.v'])
-	assert collision_build.exit_code == 0, collision_build.output
-	collision_run := os.exec([output])
-	assert collision_run.exit_code == 0, collision_run.output
-	assert collision_run.output.trim_space() == 'plain bar\ndotted bar', collision_run.output
+	expected[collision_root] = 'plain bar\ndotted bar'
 
 	alias_root := os.join_path(root, 'module_alias')
 	legacy_dir := os.join_path(alias_root, 'legacy')
@@ -665,12 +651,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	alias_build := os.exec([@VEXE, '-nocache', '-building-v', '-o', output,
-		'${alias_root}' + '/main.v'])
-	assert alias_build.exit_code == 0, alias_build.output
-	alias_run := os.exec([output])
-	assert alias_run.exit_code == 0, alias_run.output
-	assert alias_run.output.trim_space() == '42', alias_run.output
+	expected[alias_root] = '42'
 
 	dotted_root := os.join_path(root, 'dotted_suffix_collision')
 	a_bar_dir := os.join_path(dotted_root, 'a', 'bar')
@@ -729,12 +710,20 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	dotted_build := os.exec([@VEXE, '-nocache', '-building-v', '-o', output,
-		'${dotted_root}' + '/main.v'])
-	assert dotted_build.exit_code == 0, dotted_build.output
-	dotted_run := os.exec([output])
-	assert dotted_run.exit_code == 0, dotted_run.output
-	assert dotted_run.output.trim_space() == 'a.bar\nb.bar', dotted_run.output
+	expected[dotted_root] = 'a.bar\nb.bar'
+
+	projects := expected.keys()
+	builds := parallel.amap(projects, fn (project string) os.Result {
+		return os.exec([@VEXE, '-nocache', '-building-v', '-o', os.join_path(project, 'program'),
+			os.join_path(project, 'main.v')])
+	}, workers: 4)
+	for i, project in projects {
+		build := builds[i]
+		assert build.exit_code == 0, build.output
+		result := os.exec([os.join_path(project, 'program')])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == expected[project], result.output
+	}
 }
 
 // A dotted import binds its last segment in the importing file, so `import
