@@ -2,6 +2,7 @@ module ssa
 
 import os
 import strings
+import time
 import v.util.vtest.native_fixture
 
 // CompareValue is one value of an integer type: its source text, and its 64-bit two's complement.
@@ -167,22 +168,45 @@ fn native_backend() string {
 	return ''
 }
 
+const comparison_compiler = os.join_path(os.vtmp_dir(), 'native_mixed_sign_compiler_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rm(comparison_compiler) or {}
+}
+
 fn run_natively(name string, source string) string {
-	base := os.join_path(os.vtmp_dir(), 'native_mixed_sign_${name}_${os.getpid()}')
-	compiler := '${base}_compiler'
+	return run_native_comparisons(name, [source])[0]
+}
+
+fn run_native_comparisons(name string, sources []string) []string {
+	backend := native_backend()
+	compiler := native_fixture.compiler_path(backend, @VEXE, comparison_compiler)
+	mut paths := []string{}
 	defer {
-		os.rm('${base}.v') or {}
-		os.rm(base) or {}
-		os.rm(compiler) or {}
+		for path in paths {
+			os.rm('${path}.v') or {}
+			os.rm(path) or {}
+		}
 	}
-	os.write_file('${base}.v', source) or { panic(err) }
+	for i, source in sources {
+		path := os.join_path(os.vtmp_dir(), 'native_mixed_sign_${name}_${i}_${os.getpid()}')
+		paths << path
+		os.write_file('${path}.v', source) or { panic(err) }
+	}
 	// The outer VFLAGS must not reach this build: -prod refuses the program with i64(0xffff_ffff_ffff_ffff).
-	built := native_fixture.run(native_backend(), @VEXE, compiler, ['env', 'VFLAGS=', @VEXE, '-b',
-		native_backend(), '-nocache', '-o', base, '${base}.v'])
-	assert built.exit_code == 0, built.output
-	ran := os.exec([base])
-	assert ran.exit_code == 0, ran.output
-	return ran.output.trim_space()
+	mut builds := []thread os.Result{}
+	for path in paths {
+		builds << spawn os.exec(['env', 'VFLAGS=', compiler, '-b', backend, '-nocache', '-o', path,
+			'${path}.v'])
+	}
+	mut outputs := []string{}
+	for i, built in builds.wait() {
+		assert built.exit_code == 0, built.output
+		ran := os.exec([paths[i]])
+		assert ran.exit_code == 0, ran.output
+		outputs << ran.output.trim_space()
+	}
+	return outputs
 }
 
 fn test_native_comparison_of_every_integer_type_pair_is_by_value() {
@@ -327,8 +351,12 @@ fn main() {
 	println('done')
 }
 "
-	assert run_natively('above', program.replace('TRANSLATED', 'false')) == 'done'
-	assert run_natively('above_c', '@[translated]\n' + program.replace('TRANSLATED', 'true')) == 'done'
+	outputs := run_native_comparisons('above', [
+		program.replace('TRANSLATED', 'false'),
+		'@[translated]\n' + program.replace('TRANSLATED', 'true'),
+	])
+	assert outputs[0] == 'done'
+	assert outputs[1] == 'done'
 }
 
 // An enum compares as the type after its `as`, or as C's int. The C backend leaves a char, which is
@@ -423,8 +451,9 @@ fn main() {
 	println('done')
 }
 "
-	assert run_natively('chars', chars) == 'done'
-	assert run_natively('chars_c', '@[translated]\n' + chars) == 'done'
+	outputs := run_native_comparisons('chars', [chars, '@[translated]\n' + chars])
+	assert outputs[0] == 'done'
+	assert outputs[1] == 'done'
 	sums := '@[translated]
 module main
 
@@ -634,8 +663,12 @@ fn main() {
 	println('done')
 }
 "
-	assert run_natively('width', program.replace('TRANSLATED', 'false')) == 'done'
-	assert run_natively('width_c', '@[translated]\n' + program.replace('TRANSLATED', 'true')) == 'done'
+	outputs := run_native_comparisons('width', [
+		program.replace('TRANSLATED', 'false'),
+		'@[translated]\n' + program.replace('TRANSLATED', 'true'),
+	])
+	assert outputs[0] == 'done'
+	assert outputs[1] == 'done'
 }
 
 // A long sum keeps C's type in a translated file: `u + 1 + 1 ...` with u u32 is unsigned.
@@ -655,8 +688,9 @@ fn main() {
 	run(-1, 1)
 }
 "
-	assert run_natively('long_sum', program) == 'true\ntrue'
-	assert run_natively('long_sum_c', '@[translated]\n' + program) == 'false\nfalse'
+	outputs := run_native_comparisons('long_sum', [program, '@[translated]\n' + program])
+	assert outputs[0] == 'true\ntrue'
+	assert outputs[1] == 'false\nfalse'
 }
 
 // A constant keeps C's type however many other constants define it.
@@ -679,8 +713,9 @@ fn main() {
 	run(-1, 1, 4294967296)
 }
 '
-	assert run_natively('chain', program) == 'true\ntrue\nfalse'
-	assert run_natively('chain_c', '@[translated]\n' + program) == 'false\nfalse\nfalse'
+	outputs := run_native_comparisons('chain', [program, '@[translated]\n' + program])
+	assert outputs[0] == 'true\ntrue\nfalse'
+	assert outputs[1] == 'false\nfalse\nfalse'
 }
 
 // In C a rune literal and a constant such as `zero` are an int, so a digit below it gives a negative difference.
@@ -717,6 +752,8 @@ variable: false
 i12: 4294967246 4294967246 4294967200 false false
 by a literal: '
 	// The C backend divides by a rune literal in 32 unsigned bits.
-	assert run_natively('rune_constant', program) == expected + '89478485'
-	assert run_natively('rune_constant_c', '@[translated]\nmodule main\n' + program) == expected + '0'
+	outputs := run_native_comparisons('rune_constant', [program,
+		'@[translated]\nmodule main\n' + program])
+	assert outputs[0] == expected + '89478485'
+	assert outputs[1] == expected + '0'
 }
