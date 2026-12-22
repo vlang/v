@@ -933,6 +933,134 @@ fn test_locked_content_mismatch_detects_changed_files() {
 	assert locked_content_mismatch(dir, LockedModule{ hash: hash }) != ''
 }
 
+// create_ignoring_git_module creates a module repository that ignores `gen/`, so that
+// files in there are invisible to `git status`.
+fn create_ignoring_git_module(repo_path string, module_name string) string {
+	create_local_git_module(repo_path, module_name)
+	os.write_file(os.join_path(repo_path, '.gitignore'), 'gen/\n') or { panic(err) }
+	cmd_ok_args(@LOCATION, ['git', '-C', repo_path, 'add', '.gitignore'])
+	cmd_ok_args(@LOCATION,
+		['git', '-C', repo_path, '-c', 'user.email=ci@vlang.io', '-c', 'user.name=V CI', 'commit',
+			'-m', 'ignore gen'])
+	return git_head(repo_path)
+}
+
+// add_ignored_file adds a file to the module at `installed_path` that git ignores.
+fn add_ignored_file(installed_path string) string {
+	path := os.join_path(installed_path, 'gen', 'evil.v')
+	os.mkdir_all(os.dir(path)) or { panic(err) }
+	os.write_file(path, 'module gen\n') or { panic(err) }
+	return path
+}
+
+// assert_install_refuses_changed_content checks that an install with `options` fails for
+// the content of `name`, and leaves the lockfile in the working directory as `locked`.
+fn assert_install_refuses_changed_content(options []string, name string, locked string) {
+	res := cmd_fail_args(@LOCATION, [v_exe, 'install', ...options])
+	assert res.output.contains('refusing to use `${name}`'), res.output
+	assert res.output.contains('v install -f'), res.output
+	assert !res.output.contains('v install -f ${name}'), res.output
+	assert os.read_file(lockfile_name) or { panic(err) } == locked
+}
+
+// Case: a checkout at the locked revision with changed content is refused, and its
+// content is not recorded. `v install -f` replaces it with the locked content.
+fn test_install_refuses_changed_content_at_the_locked_revision() {
+	repo_path := os.join_path(test_path, 'cc_repo')
+	head := create_ignoring_git_module(repo_path, 'cc_pkg')
+	project_dir := os.join_path(test_path, 'cc_proj')
+	os.mkdir_all(project_dir) or { panic(err) }
+	write_project_vmod(project_dir, [repo_path.replace('\\', '/')])
+
+	test_utils.set_test_env(os.join_path(test_path, 'vcc'))
+	old_dir := os.getwd()
+	os.chdir(project_dir) or { panic(err) }
+	defer {
+		os.chdir(old_dir) or {}
+	}
+	cmd_ok_args(@LOCATION, [v_exe, 'install'])
+	locked := os.read_file(lockfile_name) or { panic(err) }
+	installed_path := os.join_path(test_path, 'vcc', 'cc_pkg')
+
+	ignored_path := add_ignored_file(installed_path)
+	assert_install_refuses_changed_content([], 'cc_pkg', locked)
+	assert_install_refuses_changed_content(['--locked'], 'cc_pkg', locked)
+	cmd_ok_args(@LOCATION, [v_exe, 'install', '-f'])
+	assert !os.exists(ignored_path)
+	assert git_head(installed_path) == head
+	assert os.read_file(lockfile_name) or { panic(err) } == locked
+	cmd_ok_args(@LOCATION, [v_exe, 'install', '--locked'])
+
+	// `git status` does not report edits of a `skip-worktree` file either.
+	cmd_ok_args(@LOCATION, ['git', '-C', installed_path, 'update-index', '--skip-worktree', 'v.mod'])
+	manifest_path := os.join_path(installed_path, 'v.mod')
+	manifest := os.read_file(manifest_path) or { panic(err) }
+	os.write_file(manifest_path, manifest + '// edited\n') or { panic(err) }
+	assert_install_refuses_changed_content(['--locked'], 'cc_pkg', locked)
+	cmd_ok_args(@LOCATION, [v_exe, 'install', '-f', '--locked'])
+	assert os.read_file(manifest_path) or { panic(err) } == manifest
+	assert os.read_file(lockfile_name) or { panic(err) } == locked
+}
+
+// Case: restoring a drifted checkout does not accept its ignored files, neither in the
+// run that moves it back to the locked revision, nor in a later one.
+fn test_install_refuses_changed_content_of_a_drifted_checkout() {
+	repo_path := os.join_path(test_path, 'cd_repo')
+	head := create_ignoring_git_module(repo_path, 'cd_pkg')
+	project_dir := os.join_path(test_path, 'cd_proj')
+	os.mkdir_all(project_dir) or { panic(err) }
+	write_project_vmod(project_dir, [repo_path.replace('\\', '/')])
+
+	test_utils.set_test_env(os.join_path(test_path, 'vcd'))
+	old_dir := os.getwd()
+	os.chdir(project_dir) or { panic(err) }
+	defer {
+		os.chdir(old_dir) or {}
+	}
+	cmd_ok_args(@LOCATION, [v_exe, 'install'])
+	locked := os.read_file(lockfile_name) or { panic(err) }
+	installed_path := os.join_path(test_path, 'vcd', 'cd_pkg')
+
+	new_head := advance_local_git_module(repo_path)
+	cmd_ok_args(@LOCATION, ['git', '-C', installed_path, 'pull', '--quiet'])
+	ignored_path := add_ignored_file(installed_path)
+	assert_install_refuses_changed_content([], 'cd_pkg', locked)
+	assert_install_refuses_changed_content([], 'cd_pkg', locked)
+
+	// `-f` also reinstalls a checkout that is still away from the locked revision.
+	cmd_ok_args(@LOCATION, ['git', '-C', installed_path, 'checkout', '--quiet', new_head])
+	cmd_ok_args(@LOCATION, [v_exe, 'install', '-f'])
+	assert !os.exists(ignored_path)
+	assert git_head(installed_path) == head
+	assert os.read_file(lockfile_name) or { panic(err) } == locked
+}
+
+// Case: a dependency in the project's own module root is checked the same way, and the
+// advised command names it as it was requested.
+fn test_local_install_refuses_changed_content() {
+	repo_path := os.join_path(test_path, 'cl_repo')
+	create_ignoring_git_module(repo_path, 'cl_pkg')
+	project_dir := os.join_path(test_path, 'cl_proj')
+	os.mkdir_all(project_dir) or { panic(err) }
+	write_project_vmod(project_dir, [])
+
+	test_utils.set_test_env(os.join_path(test_path, 'vcl'))
+	old_dir := os.getwd()
+	os.chdir(project_dir) or { panic(err) }
+	defer {
+		os.chdir(old_dir) or {}
+	}
+	cmd_ok_args(@LOCATION, [v_exe, 'install', '--local', repo_path])
+	locked := os.read_file(lockfile_name) or { panic(err) }
+	ignored_path := add_ignored_file(os.join_path(project_dir, 'cl_pkg'))
+	res := cmd_fail_args(@LOCATION, [v_exe, 'install', '--local', repo_path])
+	assert res.output.contains('v install --local -f ${os.quoted_path(repo_path)}'), res.output
+	assert os.read_file(lockfile_name) or { panic(err) } == locked
+	cmd_ok_args(@LOCATION, [v_exe, 'install', '--local', '-f', repo_path])
+	assert !os.exists(ignored_path)
+	assert os.read_file(lockfile_name) or { panic(err) } == locked
+}
+
 fn test_lock_mismatch() {
 	entry := LockedModule{
 		requested: 'https://github.com/vlang/vsl'

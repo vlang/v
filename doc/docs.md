@@ -9306,6 +9306,7 @@ For each dependency, the lockfile records:
   commit time and the short SHA, like `v0.0.0-20240102150405-0123456789ab`
 - `revision`: the full SHA of the installed commit
 - `url`: the source the package was cloned from
+- `hash`: the SHA256 of the content of the package, without VCS metadata
 
 Without a lock entry, `v install` updates an already installed dependency to its
 latest revision. With one, it installs the locked revision instead, and puts an
@@ -9314,6 +9315,10 @@ revision first when needed. A dependency whose string in `v.mod`, or whose
 source, no longer matches its entry is resolved anew, and its entry is replaced.
 `v install --locked` fails instead of resolving anything anew, e.g. to check in
 CI that the lockfile is complete and up to date.
+
+`v install` also fails when the files of an installed dependency do not match the
+recorded `hash`, even if its checkout is at the locked revision. Run `v install -f`
+in the project directory to replace it with the locked content.
 
 To move a locked dependency forward, run `v update [package]` or `v upgrade`
 inside the project: the installed checkout moves to the latest revision of the
