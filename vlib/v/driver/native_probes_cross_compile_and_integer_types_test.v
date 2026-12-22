@@ -87,7 +87,7 @@ fn main() {
 	println(C.get_inserted_foo(&inserted))
 }
 ')!
-	output := os.join_path(root, 'main')
+	outputs := [os.join_path(root, 'cached'), os.join_path(root, 'uncached')]
 	mut compilers := [[]string{}]
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
@@ -95,23 +95,20 @@ fn main() {
 	if (os.find_abs_path_of_executable(explicit_cc) or { '' }) != '' {
 		compilers << ['-cc', explicit_cc]
 	}
-	mut build_flags := ['-o', output]
+	mut build_flags := []string{}
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			build_flags << '-glibc'
 		}
 	}
-	for uncached in [false, true] {
-		for cc_flags in compilers {
-			mut args := build_flags.clone()
-			if uncached {
-				args << '-nocache'
-			}
-			args << cc_flags
-			args << source
-			compiled := cmdexec.run(@VEXE, args)
+	for cc_flags in compilers {
+		args := [...build_flags, ...cc_flags, source]
+		cached_job := spawn cmdexec.run(@VEXE, ['-o', outputs[0], ...args])
+		uncached := cmdexec.run(@VEXE, ['-o', outputs[1], '-nocache', ...args])
+		cached := cached_job.wait()
+		for i, compiled in [cached, uncached] {
 			assert compiled.exit_code == 0, compiled.output
-			run := cmdexec.run(output, []string{})
+			run := cmdexec.run(outputs[i], []string{})
 			assert run.exit_code == 0, run.output
 			assert run.output.split_into_lines() == ['3', '5'], run.output
 		}
@@ -219,9 +216,12 @@ fn test_unsupported_windows_target_exits_with_its_error() {
 	// The link step rejects the target after C generation, while helper threads
 	// still release its arenas. The process used to crash at exit with a
 	// segmentation fault in most runs, so try a few times.
-	for _ in 0 .. 3 {
-		res := run_windows_cross_build(['-nocache', '-os', 'windows', '-arch', 'arm64', '-o',
-			os.join_path(dir, 'main.exe'), source])
+	mut builds := []thread os.Result{}
+	for i in 0 .. 3 {
+		builds << spawn run_windows_cross_build(['-nocache', '-os', 'windows', '-arch', 'arm64',
+			'-o', os.join_path(dir, 'main_${i}.exe'), source])
+	}
+	for res in builds.wait() {
 		assert res.exit_code == 1, res.output
 		assert res.output.contains('linking target windows/arm64 from host'), res.output
 		assert !res.output.contains('signal'), res.output
