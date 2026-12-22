@@ -155,6 +155,28 @@ fn vlibc_os_compile_args(freestanding bool, optimized bool) []string {
 	return args
 }
 
+struct VlibcOsBuild {
+	exe       string
+	optimized bool
+	result    os.Result
+}
+
+fn build_vlibc_os_variant(source string, exe string, freestanding bool, optimized bool) VlibcOsBuild {
+	mut args := vlibc_os_compile_args(freestanding, optimized)
+	args << ['-o', exe, source]
+	return VlibcOsBuild{exe, optimized, os.exec(args)}
+}
+
+// Only the builds are independent. The executables share files and symlinks.
+fn build_vlibc_os_variants(source string, root string, freestanding bool) []VlibcOsBuild {
+	mut jobs := []thread VlibcOsBuild{}
+	for optimized in [false, true] {
+		exe := os.join_path(root, 'program_${freestanding}_${optimized}')
+		jobs << spawn build_vlibc_os_variant(source, exe, freestanding, optimized)
+	}
+	return jobs.wait()
+}
+
 fn test_vlibc_os_file_operations() {
 	$if !(linux || macos || freebsd || openbsd || netbsd || dragonfly || solaris) {
 		return
@@ -174,12 +196,11 @@ fn test_vlibc_os_file_operations() {
 	// The Linux freestanding builds exercise this probe in vlibc_linux_test.v.
 	modes := $if linux { [false] } $else { [false, true] }
 	for freestanding in modes {
-		for optimized in [false, true] {
-			exe := os.join_path(root, 'main_${freestanding}_${optimized}')
-			mut args := vlibc_os_compile_args(freestanding, optimized)
-			args << ['-o', exe, source]
-			build := os.exec(args)
-			assert build.exit_code == 0, '${freestanding}/${optimized}: ${build.output}'
+		for build in build_vlibc_os_variants(source, root, freestanding) {
+			exe := build.exe
+			optimized := build.optimized
+			assert build.result.exit_code == 0, '${exe}: ${build.result.output}'
+
 			run := os.exec(['/bin/sh', '-c', 'umask 0; exec "$@"', 'sh', exe, path, missing, link,
 				os.getwd()])
 			assert run.exit_code == 0, '${freestanding}/${optimized}: ${run.output}'
@@ -248,13 +269,11 @@ fn test_vlibc_os_rm_file_dir_and_symlink() {
 	os.write_file(keep, 'x')!
 	link := os.join_path(root, 'dirlink')
 	for freestanding in [false, true] {
-		for optimized in [false, true] {
+		for build in build_vlibc_os_variants(source, root, freestanding) {
+			exe := build.exe
+			optimized := build.optimized
+			assert build.result.exit_code == 0, '${exe}: ${build.result.output}'
 			os.symlink(target, link)!
-			exe := os.join_path(root, 'rm_${freestanding}_${optimized}')
-			mut args := vlibc_os_compile_args(freestanding, optimized)
-			args << ['-o', exe, source]
-			build := os.exec(args)
-			assert build.exit_code == 0, '${freestanding}/${optimized}: ${build.output}'
 			run := os.exec([exe, root, link])
 			assert run.exit_code == 0, '${freestanding}/${optimized}: ${run.output}'
 			assert run.output == 'rm ok\n', run.output
@@ -278,12 +297,11 @@ fn test_vlibc_os_fork_execve() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, vlibc_process_program)!
-	for optimized in [false, true] {
-		exe := os.join_path(root, 'process_${optimized}')
-		mut args := vlibc_os_compile_args(false, optimized)
-		args << ['-o', exe, source]
-		build := os.exec(args)
-		assert build.exit_code == 0, '${optimized}: ${build.output}'
+	for build in build_vlibc_os_variants(source, root, false) {
+		exe := build.exe
+		optimized := build.optimized
+		assert build.result.exit_code == 0, '${exe}: ${build.result.output}'
+
 		run := os.exec([exe, os.getgid().str(), os.getegid().str()])
 		assert run.exit_code == 0, '${optimized}: ${run.output}'
 		assert run.output == 'process ok\n', run.output
