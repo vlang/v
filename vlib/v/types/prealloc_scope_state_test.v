@@ -70,3 +70,32 @@ fn test_merge_prealloc_scope_paths_inactive_joins() {
 	assert merge_prealloc_scope_paths(inactive, []) == inactive
 	assert merge_prealloc_scope_paths(inactive, [inactive, inactive]) == inactive
 }
+
+fn test_merge_prealloc_scope_paths_reassigned_name_stays_live() {
+	base := prealloc_test_state([1], [], [], {
+		'p': 1
+	}, 1)
+	// One path reset p's epoch, then reassigned p in a new live epoch.
+	reset_path := prealloc_test_state([2], [1], [1], {
+		'p': 2
+	}, 2)
+	// The other path kept p in the first epoch, which is live there.
+	live_path := prealloc_test_state([1], [], [], {
+		'p': 1
+	}, 1)
+	merged := merge_prealloc_scope_paths(base, [reset_path, live_path])
+	assert 1 in merged.dead_epochs
+	// p is live on every path, so it must not point to the dead epoch.
+	assert merged.alloc_locals['p'] == 2
+	assert 2 !in merged.dead_epochs
+}
+
+fn test_merge_prealloc_scope_paths_drops_names_every_path_dropped() {
+	base := prealloc_test_state([1], [], [], {
+		'p': 1
+	}, 1)
+	path_a := prealloc_test_state([1], [], [], map[string]int{}, 1)
+	path_b := prealloc_test_state([1], [], [], map[string]int{}, 1)
+	merged := merge_prealloc_scope_paths(base, [path_a, path_b])
+	assert 'p' !in merged.alloc_locals
+}

@@ -2691,11 +2691,11 @@ fn (mut tc TypeChecker) restore_prealloc_scope_state(state PreallocScopeState) {
 
 // merge_prealloc_scope_paths joins the epoch states of the paths that can
 // reach a branch join. It is conservative for warnings: an epoch is dead when
-// it is dead on any path, and a name stays tracked when any path tracks it,
-// preferring a dead epoch so its read is reported. The stack only routes later
-// allocations and matches later resets; when the paths disagree the longest
-// stack is kept, so a later reset still invalidates an epoch that was open on
-// at least one path.
+// it is dead on any path, and a name stays tracked when any path tracks it.
+// A name is dead after the join only when its record is dead on some path.
+// The stack only routes later allocations and matches later resets; when the
+// paths disagree the longest stack is kept, so a later reset still invalidates
+// an epoch that was open on at least one path.
 fn merge_prealloc_scope_paths(base PreallocScopeState, paths []PreallocScopeState) PreallocScopeState {
 	if paths.len == 0 {
 		return base
@@ -2730,13 +2730,41 @@ fn merge_prealloc_scope_paths(base PreallocScopeState, paths []PreallocScopeStat
 			}
 		}
 	}
+	// Liveness is decided per path: a name is dead after the join only when its
+	// record is dead on the path that holds it. A record that is live on its
+	// own path may still name an epoch another path killed (for example the
+	// base epoch, when the other path reset it and reassigned the name), so a
+	// live name keeps a record whose epoch is not dead on any path.
+	mut dead_names := map[string]int{}
+	mut live_names := map[string]int{}
+	mut tracked := []string{}
+	mut seen := map[string]bool{}
 	for path in paths {
 		for name, epoch in path.alloc_locals {
-			existing := merged.alloc_locals[name] or { -1 }
-			if existing == -1 || (epoch in merged.dead_epochs && existing !in merged.dead_epochs) {
-				merged.alloc_locals[name] = epoch
+			if name !in seen {
+				seen[name] = true
+				tracked << name
+			}
+			if epoch in path.dead_epochs {
+				if name !in dead_names {
+					dead_names[name] = epoch
+				}
+			} else if name !in live_names && epoch !in merged.dead_epochs {
+				live_names[name] = epoch
 			}
 		}
+	}
+	// Names are rebuilt from the paths alone: a base record that every path
+	// dropped or replaced must not survive the join.
+	merged.alloc_locals = map[string]int{}
+	for name in tracked {
+		if epoch := dead_names[name] {
+			merged.alloc_locals[name] = epoch
+		} else if epoch := live_names[name] {
+			merged.alloc_locals[name] = epoch
+		}
+		// Otherwise the name is live on every path, but each live record names
+		// an epoch some other path killed; it is dropped rather than reported.
 	}
 	first := paths[0].epoch_stack
 	mut stacks_agree := true

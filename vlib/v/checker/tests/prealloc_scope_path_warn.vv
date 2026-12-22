@@ -114,6 +114,45 @@ fn loop_push_work_reset() {
 	}
 }
 
+// A path that resets the epoch and then reassigns `p` in a new epoch leaves
+// `p` live on every path: the read after the join is clean.
+@[unsafe]
+fn branch_reset_then_reassign() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	mut p := malloc(16)
+	if cond {
+		a.pop()
+		a.reset()
+		a.push()
+		p = malloc(16)
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// The same with an explicit `else` branch that keeps the old epoch.
+@[unsafe]
+fn branch_reset_then_reassign_else() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	mut p := malloc(16)
+	if cond {
+		a.pop()
+		a.reset()
+		a.push()
+		p = malloc(16)
+	} else {
+		println('x')
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
 fn main() {
 	unsafe {
 		branch_reset_one_path()
@@ -122,5 +161,7 @@ fn main() {
 		loop_read_next_iteration()
 		loop_conditional_reset()
 		loop_push_work_reset()
+		branch_reset_then_reassign()
+		branch_reset_then_reassign_else()
 	}
 }
