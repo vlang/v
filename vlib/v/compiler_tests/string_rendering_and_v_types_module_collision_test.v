@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 import v.cmdexec
 import v.tempname
@@ -10,6 +11,31 @@ fn bytes_lowering_function(source string, name string) string {
 		}
 	}
 	panic('missing generated function ${name}')
+}
+
+fn build_string_fixtures(root string, source string, modes []string) []string {
+	mut binaries := []string{cap: modes.len}
+	mut commands := [][]string{cap: modes.len}
+	for i, mode in modes {
+		binary := os.join_path(root, 'program_${i}' + $if windows { '.exe' } $else { '' })
+		binaries << binary
+		compiler := if mode == '-prod' && @CCOMPILER in ['tinyc', 'tcc'] {
+			'cc'
+		} else {
+			@CCOMPILER
+		}
+		mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-cc', compiler]
+		if mode != '' { args << mode.split(' ') }
+		args << ['-o', binary, source]
+		commands << args
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, result in results {
+		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
+	}
+	return binaries
 }
 
 fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
@@ -32,18 +58,10 @@ fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
 		'local_alias_loop', 'unsafe_function_loop'] {
 		assert bytes_lowering_function(c, name).contains('string__bytes('), name
 	}
-	for mode in ['', '-prod', '-autofree'] {
-		binary := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
-		compiler := if mode == '-prod' && @CCOMPILER in ['tinyc', 'tcc'] {
-			'cc'
-		} else {
-			@CCOMPILER
-		}
-		mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-cc', compiler]
-		if mode != '' { args << mode }
-		args << ['-o', binary, source]
-		compiled := os.exec(args)
-		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
+	modes := ['', '-prod', '-autofree']
+	binaries := build_string_fixtures(root, source, modes)
+	for i, mode in modes {
+		binary := binaries[i]
 		ran := os.exec([binary])
 		assert ran.exit_code == 0, '${mode}: ${ran.output}'
 		assert ran.output.trim_space() == 'ok', ran.output
@@ -89,18 +107,10 @@ fn test_immediate_string_slice_consumers() {
 		'propagated_bound', 'custom_builder'] {
 		assert slice_consumer_function(c, name).contains('string__substr('), name
 	}
-	for mode in ['', '-prod', '-autofree', '-gc none'] {
-		binary := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
-		compiler := if mode == '-prod' && @CCOMPILER in ['tinyc', 'tcc'] {
-			'cc'
-		} else {
-			@CCOMPILER
-		}
-		mut args := [@VEXE, '-nocache', '-no-retry-compilation', '-cc', compiler]
-		if mode != '' { args << mode.split(' ') }
-		args << ['-o', binary, source]
-		built := os.exec(args)
-		assert built.exit_code == 0, '${mode}: ${built.output}'
+	modes := ['', '-prod', '-autofree', '-gc none']
+	binaries := build_string_fixtures(root, source, modes)
+	for i, mode in modes {
+		binary := binaries[i]
 		run_args := if mode == '-autofree' { [binary, 'ownership'] } else { [binary] }
 		ran := os.exec(run_args)
 		assert ran.exit_code == 0 && ran.output.trim_space() == 'ok', '${mode}: ${ran.output}'
@@ -361,8 +371,9 @@ fn test_reflected_method_can_call_html_parser() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.cp(@VEXEROOT + '/vlib/v/compiler_tests/testdata/reflected_method_html.vv', source)!
-	for mode in ['parallel', 'serial', 'cached'] {
-		output := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	modes := ['parallel', 'serial', 'cached']
+	builds := parallel.amap(modes, fn [root, source] (mode string) os.Result {
+		output := os.join_path(root, 'app_${mode}' + $if windows { '.exe' } $else { '' })
 		mut args := [@VEXE, '-o', output]
 		if mode != 'cached' {
 			args << '-nocache'
@@ -371,7 +382,11 @@ fn test_reflected_method_can_call_html_parser() {
 			args << '-no-parallel'
 		}
 		args << source
-		compiled := os.exec(args)
+		return os.exec(args)
+	}, workers: 3)
+	for i, mode in modes {
+		output := os.join_path(root, 'app_${mode}' + $if windows { '.exe' } $else { '' })
+		compiled := builds[i]
 		assert compiled.exit_code == 0, compiled.output
 		assert !compiled.output.contains('unsupported node kind'), compiled.output
 		run := os.exec([output])
