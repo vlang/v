@@ -131,6 +131,33 @@ fn test_codecs_decode_files() {
 	}
 }
 
+fn test_codecs_decode_bytes_without_a_file() {
+	src := image.new_nrgba(image.rect(0, 0, 1, 1))
+	for format in ['png', 'jpeg'] {
+		bytes := if format == 'png' {
+			png.encode_to_bytes(src)!
+		} else {
+			jpeg.encode_to_bytes(src)!
+		}
+		decoded, name := image.decode_bytes(bytes)!
+		assert name == format
+		assert decoded.bounds() == src.bounds()
+		config, config_name := image.decode_config_bytes(bytes)!
+		assert config_name == format
+		assert config.width == 1
+		assert config.height == 1
+	}
+	mut rejected := false
+	image.decode_bytes([]u8{}) or {
+		assert err.msg() == image.err_format
+		rejected = true
+	}
+	assert rejected, 'empty input was decoded'
+	rejected = false
+	image.decode_bytes([u8(1), 2, 3]) or { rejected = true }
+	assert rejected, 'garbage input was decoded'
+}
+
 fn test_codecs_propagate_writer_errors_and_reject_zero_writes() {
 	src := image.new_nrgba(image.rect(0, 0, 1, 1))
 	for zero_count in [false, true] {

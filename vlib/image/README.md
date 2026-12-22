@@ -13,7 +13,8 @@ The module currently includes:
 - `image.color`, with standard color types, color model conversion, palettes,
   Y'CbCr conversion, CMYK conversion, and linear sRGB to Oklab conversion.
 - Format registration hooks with `register_format`, `decode`, and
-  `decode_config`.
+  `decode_config`, plus the in-memory `decode_bytes` and `decode_config_bytes`
+  for encoded byte slices.
 
 ```v
 import image
@@ -31,15 +32,17 @@ assert img.bounds().dx() == 2
 assert img.rgba_at(0, 0).r == 255
 ```
 
-Import `image.png` or `image.jpeg` to register those formats for `image.decode` and
-`image.decode_config`. Both codecs use the existing bundled stb implementation and return
-independent eight-bit `NRGBA` images; sixteen-bit PNG channels are reduced to eight bits.
+Import `image.png` or `image.jpeg` to register those formats for `image.decode`,
+`image.decode_config`, and their `_bytes` counterparts. Both codecs use the existing bundled
+stb implementation and return independent eight-bit `NRGBA` images; sixteen-bit PNG channels
+are reduced to eight bits.
 Apple optimized PNGs containing a `CgBI` chunk are rejected by decoding and configuration
 inspection because their premultiplied BGRA pixels are unsupported. JPEG encoding drops alpha.
 GIF is not registered.
 
 `png.encode(mut writer, img)` and `jpeg.encode(mut writer, img, quality: 85)` write to any
-`io.Writer`, including files. `encode_to_bytes` returns encoded bytes for HTTP responses.
+`io.Writer`, including files. `encode_to_bytes` returns encoded bytes for HTTP responses,
+and `image.decode_bytes` / `image.decode_config_bytes` take encoded bytes already in memory.
 JPEG quality must be in `1 .. 100` and defaults to 75. PNG uses lossless RGBA encoding.
 The decoders buffer encoded input in memory and propagate reader errors.
 The stb backend does not validate PNG chunk CRCs. Its global vertical-flip settings also
