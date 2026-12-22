@@ -5,6 +5,7 @@
 // equivalence; it finds counterexamples cheaply and keeps the ones it found.
 module main
 
+import crypto.sha256
 import flag
 import json2
 import os
@@ -42,6 +43,80 @@ pub:
 pub struct VerifyOptions {
 pub:
 	contracts bool
+}
+
+// RequestKey identifies one sandbox request by content.
+pub struct RequestKey {
+pub:
+	fingerprint      string
+	original_sha256  string
+	candidate_sha256 string
+	cases_sha256     string
+}
+
+// Certificate records the outcome of a verified request.
+pub struct Certificate {
+pub:
+	schema           string
+	tool             string
+	fingerprint      string
+	original_sha256  string
+	candidate_sha256 string
+	cases_sha256     string
+	contracts        bool
+	passed           int
+	failed           int
+}
+
+// request_key hashes every input that changes a sandbox result.
+fn request_key(original string, candidate string, cases []TestCase, options VerifyOptions) !RequestKey {
+	original_sha := sha256.hexhash(os.read_file(original)!)
+	candidate_sha := sha256.hexhash(os.read_file(candidate)!)
+	cases_sha := sha256.hexhash(json2.encode(cases))
+	contracts := if options.contracts { 'contracts' } else { 'none' }
+	fingerprint := sha256.hexhash('${original_sha}\n${candidate_sha}\n${cases_sha}\n${contracts}\n${@VHASH}')
+	return RequestKey{
+		fingerprint:      fingerprint
+		original_sha256:  original_sha
+		candidate_sha256: candidate_sha
+		cases_sha256:     cases_sha
+	}
+}
+
+// certificate_from_report seals a report under a request key.
+fn certificate_from_report(key RequestKey, report VerifyReport, options VerifyOptions) Certificate {
+	return Certificate{
+		schema:           'v.specialize.certificate/v1'
+		tool:             'v agent_ir'
+		fingerprint:      key.fingerprint
+		original_sha256:  key.original_sha256
+		candidate_sha256: key.candidate_sha256
+		cases_sha256:     key.cases_sha256
+		contracts:        options.contracts
+		passed:           report.passed
+		failed:           report.failed
+	}
+}
+
+// cache_lookup returns a stored certificate for `fingerprint`, if any.
+fn cache_lookup(cache_dir string, fingerprint string) ?Certificate {
+	path := os.join_path(cache_dir, '${fingerprint}.json')
+	if !os.exists(path) {
+		return none
+	}
+	text := os.read_file(path) or { return none }
+	cert := json2.decode[Certificate](text) or { return none }
+	if cert.fingerprint != fingerprint {
+		return none
+	}
+	return cert
+}
+
+// cache_store writes a certificate under its fingerprint.
+fn cache_store(cache_dir string, cert Certificate) ! {
+	os.mkdir_all(cache_dir)!
+	os.write_file(os.join_path(cache_dir, '${cert.fingerprint}.json'), json2.encode(cert,
+		prettify: true))!
 }
 
 // VerifyReport is the machine-readable result of the sandbox.
@@ -466,6 +541,8 @@ fn cmd_verify(args []string) {
 	seed := fp.int('seed', 0, 0, 'seed for --fuzz')
 	do_mutate := fp.bool('mutate', 0, false, 'append mutated versions of every seed case')
 	do_contracts := fp.bool('contracts', 0, false, 'also run v verify on the candidate')
+	cache_dir := fp.string('cache-dir', 0, '', 'reuse certificates stored in this directory')
+	cert_path := fp.string('certificate', 0, '', 'write the certificate here')
 	json_output := fp.bool('json', 0, false, 'print the full report as JSON')
 	fp.limit_free_args_to_at_least(0) or {}
 	if original == '' || candidate == '' {
@@ -499,11 +576,42 @@ fn cmd_verify(args []string) {
 		seeds := cases.clone()
 		cases << mutate_cases(seeds)
 	}
-	report := verify_programs_with_options(original, candidate, cases, VerifyOptions{
+	options := VerifyOptions{
 		contracts: do_contracts
-	}) or {
+	}
+	key := request_key(original, candidate, cases, options) or {
 		eprintln('verify: ${err.msg()}')
 		exit(1)
+	}
+	if cache_dir != '' {
+		if cert := cache_lookup(cache_dir, key.fingerprint) {
+			if json_output {
+				println(json2.encode(cert, prettify: true, escape_unicode: true))
+			} else {
+				println('verify: cache hit ${key.fingerprint}: ${cert.passed} passed, ${cert.failed} failed')
+			}
+			if cert.failed > 0 {
+				exit(4)
+			}
+			return
+		}
+	}
+	report := verify_programs_with_options(original, candidate, cases, options) or {
+		eprintln('verify: ${err.msg()}')
+		exit(1)
+	}
+	cert := certificate_from_report(key, report, options)
+	if cache_dir != '' {
+		cache_store(cache_dir, cert) or {
+			eprintln('verify: cannot store the certificate: ${err.msg()}')
+			exit(1)
+		}
+	}
+	if cert_path != '' {
+		os.write_file(cert_path, json2.encode(cert, prettify: true)) or {
+			eprintln('verify: cannot write the certificate: ${err.msg()}')
+			exit(1)
+		}
 	}
 	if json_output {
 		println(json2.encode(report, prettify: true, escape_unicode: true))

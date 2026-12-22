@@ -22,6 +22,9 @@ v agent_ir verify --original=a.v --candidate=b.v --from-ir=ir.json --fuzz=32 --s
 
 # Melt dependencies: keep what handle and main reach, drop the rest, then check it.
 v agent_ir chop --target-fn=handle --out=residual.v --verify examples/http_server.v
+
+# Prove two versions of a function equivalent with v verify (needs z3 or cvc5).
+v agent_ir prove --original=a.v --candidate=b.v --target-fn=handle
 ```
 
 `v agent_ir` without a subcommand is `v agent_ir ir`.
@@ -70,13 +73,36 @@ when exit code and output are identical. `--cases` supplies a JSON array of
 `{"args": [...], "stdin": "..."}` objects.
 
 Corpus sources, in order: `--cases`, then `--from-ir` (treats the target's parameters as
-positional argv and takes the cartesian product of boundary values per scalar type, capped at
-64), then the default corpus. `--fuzz=N --seed=S` appends N deterministic random cases; the
+positional argv and takes the cartesian product of boundary values per scalar type plus the
+IR's scalar constants, capped at 64; `--pairwise` varies two parameters at a time instead),
+then the default corpus. `--fuzz=N --seed=S` appends N deterministic random cases; the
 generator is a fixed LCG, so a seed always replays the same corpus. `--mutate` appends
 deterministic mutations of every seed case (one argument deleted, duplicated or replaced).
 
+`--contracts` also runs `v verify` on the candidate and reports whether its contracts were
+proved (exit code 3 means the verifier could not decide, and is not a success).
+
+`--certificate=<path>` writes a content-addressed certificate of the run.
+`--cache-dir=<dir>` stores certificates by request fingerprint and reuses them: a repeated
+request with the same sources, options and corpus is answered from the cache without
+recompiling.
+
 Exit codes: `0` success, `1` build or I/O error, `2` invalid arguments, `4` a counterexample was
 found.
+
+## Proved equivalence
+
+`prove` builds a wrapper module holding both versions of a function and lets `v verify`
+discharge the equivalence obligation. It needs a solver (`z3` or `cvc5`) on `PATH`.
+
+Limits: the target must be a plain function with scalar parameters and return type, must not
+call other local functions, and its body must be a single return expression. Parameter ranges
+are derived from the types (`int` is bounded to [-100, 100] to keep the solver fast). The
+status is `proved`, `disproved` (with the model), `unknown` or `error`; exit codes are `0`, `4`,
+`3` and `3` respectively.
+
+The bridge compares the two return expressions under the same preconditions. It is a proof
+for the extracted expressions, not a whole-program proof.
 
 ## Tests
 

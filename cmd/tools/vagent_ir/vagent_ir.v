@@ -38,6 +38,7 @@ struct TargetIr {
 	fn     string
 	found  bool
 	params []ParamIr
+	ret    string
 }
 
 struct ConstIr {
@@ -111,6 +112,7 @@ struct FnInfo {
 	id     string
 	line   int
 	params []ParamIr
+	ret    string
 }
 
 struct Collector {
@@ -138,6 +140,10 @@ fn main() {
 	}
 	if args.len > 0 && args[0] == 'chop' {
 		cmd_chop(args[1..])
+		return
+	}
+	if args.len > 0 && args[0] == 'prove' {
+		cmd_prove(args[1..])
 		return
 	}
 	cmd_ir(args)
@@ -285,6 +291,7 @@ fn collect_fn(a &flat.FlatAst, node &flat.Node, mut c Collector) {
 		id:     fn_id
 		line:   pos_line(a, node.pos)
 		params: params
+		ret:    node.typ_text()
 	}
 	for child in a.children_of(node) {
 		collect_calls(a, child, fn_id, mut c.edges)
@@ -525,11 +532,13 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 		}
 	}
 	mut target_params := []ParamIr{}
+	mut target_ret := ''
 	if target_id != '' {
 		roots << target_id
 		for f in c.fns {
 			if f.id == target_id {
 				target_params = f.params.clone()
+				target_ret = f.ret
 				break
 			}
 		}
@@ -624,6 +633,7 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 			fn:     target_id
 			found:  target_id != ''
 			params: target_params
+			ret:    target_ret
 		}
 		constants: consts
 		imports:   import_list

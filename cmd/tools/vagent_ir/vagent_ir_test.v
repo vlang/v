@@ -264,6 +264,89 @@ fn test_stdin_cases_are_compared() {
 	assert bad.failed == 1
 }
 
+const proof_original_source = 'module main
+
+fn double(x int) int {
+	return x * 2
+}
+
+fn main() {
+	println(double(2))
+}
+'
+
+const proof_equal_source = 'module main
+
+fn double(x int) int {
+	return x + x
+}
+
+fn main() {
+	println(double(2))
+}
+'
+
+const proof_inequal_source = 'module main
+
+fn double(x int) int {
+	return x + 2
+}
+
+fn main() {
+	println(double(2))
+}
+'
+
+fn test_equivalence_is_proved_by_v_verify() {
+	if os.getenv('VAGENT_IR_SOLVER') == '' || os.exec(['z3', '--version']).exit_code != 0 {
+		eprintln('skipping the proof test: set VAGENT_IR_SOLVER and put z3 on PATH')
+		return
+	}
+	original := write_program('proof_original.v', proof_original_source)
+	equal := write_program('proof_equal.v', proof_equal_source)
+	inequal := write_program('proof_inequal.v', proof_inequal_source)
+	proved := prove_function(original, equal, 'double') or { panic(err) }
+	assert proved.status == 'proved', proved.output
+	disproved := prove_function(original, inequal, 'double') or { panic(err) }
+	assert disproved.status == 'disproved', disproved.output
+}
+
+fn test_certificate_cache_round_trip() {
+	dir := os.join_path(os.vtmp_dir(), 'vagent_cert_${os.getpid()}')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	cert := Certificate{
+		schema:      'v.specialize.certificate/v1'
+		tool:        'v agent_ir'
+		fingerprint: 'fingerprint-a'
+		passed:      3
+	}
+	cache_store(dir, cert) or { panic(err) }
+	got := cache_lookup(dir, 'fingerprint-a') or { panic('certificate not cached') }
+	assert got.passed == 3
+	assert got.schema == 'v.specialize.certificate/v1'
+	if _ := cache_lookup(dir, 'fingerprint-b') {
+		assert false
+	}
+}
+
+fn test_request_key_tracks_inputs() {
+	original := write_program('key_original.v', arg_printer_source)
+	candidate := write_program('key_candidate.v', 'module main\n\nfn main() {\n\tprintln("other")\n}\n')
+	cases := [TestCase{}]
+	base := request_key(original, candidate, cases, VerifyOptions{}) or { panic(err) }
+	with_contracts := request_key(original, candidate, cases, VerifyOptions{
+		contracts: true
+	}) or { panic(err) }
+	other_cases := request_key(original, candidate, [TestCase{
+		args: ['x']
+	}], VerifyOptions{}) or { panic(err) }
+	assert base.fingerprint != with_contracts.fingerprint
+	assert base.fingerprint != other_cases.fingerprint
+	assert base.original_sha256 != base.candidate_sha256
+}
+
 fn test_mcp_round_trip() {
 	server := os.join_path(os.real_path(os.dir(@FILE)), 'testdata', 'mcp', 'mock_mcp_server.v')
 	// `v run` forwards stdin to the program, which the stdio transport needs.
