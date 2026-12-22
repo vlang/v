@@ -617,7 +617,7 @@ fn comptime_metadata_member_type_id(loop_kind string, member string) u32 {
 			}
 		}
 		'params', 'variants' {
-			if loop_kind == 'params' && member == 'name' {
+			if member == 'name' {
 				return flat.source_type_string
 			}
 			return if member == 'typ' { flat.source_type_int } else { u32(0) }

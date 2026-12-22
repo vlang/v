@@ -23075,9 +23075,15 @@ fn (mut tc TypeChecker) check_comptime_for_source_type(id flat.NodeId, node flat
 	mut parent_id := tc.direct_parent_id(id)
 	for tc.valid_node_id(parent_id) {
 		parent := tc.a.node(parent_id)
-		if parent.kind == .comptime_for
-			&& comptime_for_declares_var_in_value(parent.value, node.typ_text()) {
-			return false
+		if parent.kind == .comptime_for {
+			if comptime_for_declares_var_in_value(parent.value, node.typ_text()) {
+				return false
+			}
+			// A reflected field's type is known only after the outer loop unrolls.
+			if parent.value.ends_with('|fields') && node.typ_text().ends_with('.typ')
+				&& comptime_for_declares_var_in_value(parent.value, node.typ_text().all_before_last('.')) {
+				return false
+			}
 		}
 		next_parent := tc.direct_parent_id(parent_id)
 		if next_parent == parent_id {
