@@ -8,11 +8,16 @@ import v.tempname
 const addressed_range_compiler_args = [@VEXE, '-no-memory-limit', '-nocache', '-cc', 'clang', '-gc',
 	'none']
 
+struct AddressedRangeBuild {
+	args      []string
+	output    string
+	ownership bool
+}
+
 fn test_addressed_string_ranges_keep_headers_and_retained_sources() {
 	root := os.join_path(os.vtmp_dir(), 'addressed_string_range_header_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	headers := '@[has_globals]
 module main
 
@@ -126,6 +131,7 @@ fn check_retained_sources() {
 	assert owner == "abcdef"
 }
 '
+	mut builds := []AddressedRangeBuild{}
 	for ownership in [false, true] {
 		code := if ownership {
 			headers.replace_once('fn main() {\n', 'fn check_headers() {\n') + '\n' + retained + '
@@ -139,21 +145,34 @@ fn main() {
 		} else {
 			headers
 		}
-		os.write_file(source, code)!
 		kind := if ownership { 'ownership' } else { 'regular' }
+		dir := os.join_path(root, kind)
+		os.mkdir(dir)!
+		source := os.join_path(dir, 'main.v')
+		os.write_file(source, code)!
 		flags := if ownership { ['-ownership'] } else { []string{} }
 		for mode in [['-no-parallel'], []string{}] {
 			mode_name := if mode.len > 0 { 'serial' } else { 'parallel' }
 			name := 'program_${kind}_${mode_name}'
 			output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
-			compile := os.exec([...addressed_range_compiler_args, ...flags, ...mode, '-o', output,
-				source])
-			assert compile.exit_code == 0, '${kind} ${mode}: ${compile.output}'
-			run := os.exec([output])
-			assert run.exit_code == 0, '${kind} ${mode}: ${run.output}'
-			if ownership {
-				assert run.output.trim_space().split_into_lines() == ['headers', 'retained sources'], '${kind} ${mode}: ${run.output}'
+			builds << AddressedRangeBuild{
+				args:      [...addressed_range_compiler_args, ...flags, ...mode, '-o', output,
+					source]
+				output:    output
+				ownership: ownership
 			}
+		}
+	}
+	results := parallel.amap(builds, fn (build AddressedRangeBuild) os.Result {
+		return os.exec(build.args)
+	}, workers: 4)
+	for i, compile in results {
+		build := builds[i]
+		assert compile.exit_code == 0, '${build.args}: ${compile.output}'
+		run := os.exec([build.output])
+		assert run.exit_code == 0, '${build.output}: ${run.output}'
+		if build.ownership {
+			assert run.output.trim_space().split_into_lines() == ['headers', 'retained sources'], '${build.output}: ${run.output}'
 		}
 	}
 }
@@ -183,6 +202,15 @@ fn main() {
 	}
 }
 '
+}
+
+const addressed_range_modes = [['-no-parallel'], []string{}]
+
+fn check_addressed_range_modes(input string, flags []string) []os.Result {
+	return parallel.amap(addressed_range_modes, fn [input, flags] (mode []string) os.Result {
+		return os.exec([...addressed_range_compiler_args, '-ownership', ...mode, ...flags, '-check',
+			input])
+	}, workers: 2)
 }
 
 fn test_ownership_addressed_string_ranges_reject_temporary_sources() {
@@ -216,9 +244,7 @@ fn test_ownership_addressed_string_ranges_reject_temporary_sources() {
 	source := os.join_path(root, 'main.v')
 	for expression in expressions {
 		os.write_file(source, addressed_range_rejection_fixture(expression))!
-		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([...addressed_range_compiler_args, '-ownership', ...mode, '-check',
-				source])
+		for out in check_addressed_range_modes(source, []string{}) {
 			assert out.exit_code != 0, '${expression}: ${out.output}'
 			assert out.output.contains(addressed_range_rejection_error), '${expression}: ${out.output}'
 		}
@@ -236,10 +262,9 @@ fn check_addressed_range_rejections_batched(root string, expressions []string) !
 		imports << 'import ${name} as _'
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
-	for mode in [['-no-parallel'], []string{}] {
-		// Each fixture can report two errors, so use JSON to avoid the text diagnostic limit.
-		out := os.exec([...addressed_range_compiler_args, '-ownership', ...mode, '-json-errors',
-			'-check', root])
+	// Each fixture can report two errors, so use JSON to avoid the text diagnostic limit.
+	for mode_index, out in check_addressed_range_modes(root, ['-json-errors']) {
+		mode := addressed_range_modes[mode_index]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		mut rejected := map[string]bool{}
 		for line in out.output.split_into_lines() {
