@@ -5517,7 +5517,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 			|| tc.ownership_prescan_param_str_call(fn_node, expr_id)
 			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id)
 			|| tc.ownership_prescan_unresolved_string_concat(fn_node, expr_id)
-			|| tc.ownership_prescan_builtin_join_call(expr_id, local_types) {
+			|| tc.ownership_prescan_builtin_join_call(expr_id, local_types)
+			|| tc.ownership_prescan_method_of_call_result(expr_id, local_types) {
 			// A returned call result that already owns its storage carries that
 			// ownership to the caller, who must release it. A literal needs none.
 			return true, true, tc.ownership_prescan_expr_carries_owner(expr_id)
@@ -5541,6 +5542,28 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		wraps_buffer = wraps_buffer || wraps
 	}
 	return has_return, true, wraps_buffer
+}
+
+// ownership_prescan_method_of_call_result reports a method of a call result, such as
+// `c.name().plain()`, that returns a new string. The prescan has no types yet, so the
+// receiver's type is the declared result type of the inner call.
+fn (mut tc TypeChecker) ownership_prescan_method_of_call_result(id flat.NodeId, local_types map[string]Type) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	if node.kind != .call || node.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.children_count == 0
+		|| tc.a.child_node(callee, 0).kind != .call {
+		return false
+	}
+	info := tc.ownership_prescan_call_info(*node, local_types) or { return false }
+	return unalias_type(info.return_type) is String
+		&& tc.ownership_state().fresh_string_returns[info.name]
 }
 
 // ownership_prescan_builtin_join_call reports a call of the builtin `[]string.join`, such as
@@ -9728,6 +9751,24 @@ fn (tc &TypeChecker) ownership_prescan_field_chain_type(id flat.NodeId, local_ty
 	return tc.struct_field_type(clean.source_type_id(), node.value)
 }
 
+// ownership_prescan_call_result_type is the result type of the call `id`, which the prescan
+// resolves from the callee's declaration, because the body is not checked yet.
+fn (mut tc TypeChecker) ownership_prescan_call_result_type(id flat.NodeId, local_types map[string]Type) ?Type {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return none
+	}
+	node := tc.a.node(clean_id)
+	if node.kind != .call {
+		return none
+	}
+	info := tc.ownership_prescan_call_info(*node, local_types)?
+	if info.return_type is Unknown || info.return_type is Void {
+		return none
+	}
+	return info.return_type
+}
+
 fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types map[string]Type) ?CallInfo {
 	if node.children_count == 0 {
 		return none
@@ -9767,8 +9808,14 @@ fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types 
 				// Literal and other already-typed receivers also have declared methods.
 				// Their return summaries must be available before parallel body checking.
 				// A field of a local (`o.table.f()`) is typed from the local.
-				recv_type := tc.ownership_prescan_field_chain_type(tc.a.child(fn_node, 0),
-					local_types) or { tc.resolve_type(tc.a.child(fn_node, 0)) }
+				// A method of a call result (`c.name().sql()`) has the result type of the
+				// inner call as its receiver type.
+				recv_type := tc.ownership_prescan_call_result_type(tc.a.child(fn_node, 0),
+					local_types) or {
+					tc.ownership_prescan_field_chain_type(tc.a.child(fn_node, 0), local_types) or {
+						tc.resolve_type(tc.a.child(fn_node, 0))
+					}
+				}
 				for mname in receiver_method_name_candidates(unwrap_pointer(recv_type), fn_node.value, tc.cur_module) {
 					if mname in tc.fn_ret_types && tc.method_can_be_called_on_receiver(recv_type, fn_node.value, mname) {
 						info := tc.call_info(mname, true)
