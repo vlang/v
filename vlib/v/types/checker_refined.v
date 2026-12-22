@@ -717,3 +717,51 @@ fn (mut tc TypeChecker) check_refined_from_method(name_id u32, decl RefinedAlias
 	}
 	tc.record_error_at(.unknown_fn, 'refined type `${type_name}` must declare `from` as `fn ${type_name}.from(${clean_base.name()}) !${type_name}`', flat.NodeId(decl.decl_id), decl_node.pos)
 }
+
+fn decimal_magnitude_of_base(magnitude string, radix int) ?string {
+	start := if radix != 10 && magnitude.len >= 2 { 2 } else { 0 }
+	digits := magnitude[start..]
+	if digits.len == 0 {
+		return none
+	}
+	// One byte per decimal digit, least significant first. 128 bits need 39
+	// digits; the room above that is for a value too large to be a concern here.
+	mut out := []u8{len: 48, init: 0}
+	mut out_len := 0
+	for ch in digits {
+		digit := if ch >= `0` && ch <= `9` {
+			int(ch - `0`)
+		} else if ch >= `a` && ch <= `f` {
+			int(ch - `a`) + 10
+		} else if ch >= `A` && ch <= `F` {
+			int(ch - `A`) + 10
+		} else {
+			return none
+		}
+		if digit >= radix {
+			return none
+		}
+		mut carry := digit
+		for i in 0 .. out_len {
+			scaled := int(out[i]) * radix + carry
+			out[i] = u8(scaled % 10)
+			carry = scaled / 10
+		}
+		for carry > 0 {
+			if out_len >= out.len {
+				return none
+			}
+			out[out_len] = u8(carry % 10)
+			carry /= 10
+			out_len++
+		}
+	}
+	if out_len == 0 {
+		return '0'
+	}
+	mut text := []u8{len: out_len}
+	for i in 0 .. out_len {
+		text[out_len - 1 - i] = out[i] + `0`
+	}
+	return text.bytestr()
+}
