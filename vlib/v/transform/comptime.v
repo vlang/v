@@ -5818,7 +5818,14 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node Node, var_name
 	mut children := []NodeId{cap: node.children_count}
 	scope := t.open_comptime_field_scope()
 	for i in 0 .. node.children_count {
-		if c := t.clone_field_subst_scoped(t.child(node, i), var_name, fm, child_inner_vars) {
+		child_id := t.child(node, i)
+		if node.kind == .fn_literal {
+			// The body is specialized for this field. Its capture list must
+			// contain only runtime bindings, never a FieldData literal.
+			child := t.a.node(child_id)
+			if child.kind == .ident && child.value == var_name { continue }
+		}
+		if c := t.clone_field_subst_scoped(child_id, var_name, fm, child_inner_vars) {
 			children << c
 		}
 	}
