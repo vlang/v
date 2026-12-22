@@ -5283,6 +5283,31 @@ fn (tc &TypeChecker) ownership_prescan_projection_root(id flat.NodeId) string {
 	return ''
 }
 
+// ownership_prescan_call_decl_bindings returns the names that `x := f()` or
+// `a, b := f()` declares. Like the binding of `if v := f() {`, autofree either
+// drops each one at the end of its block or borrows it, so an append clones it.
+fn (tc &TypeChecker) ownership_prescan_call_decl_bindings(node flat.Node) []string {
+	if node.kind != .decl_assign || node.children_count < 2 {
+		return []string{}
+	}
+	rhs_id := tc.a.child(&node, 1)
+	// Three or more children are a multi-return call, not pairs like `a, b := x, y`.
+	if node.children_count > 2 && tc.resolve_type(rhs_id) !is MultiReturn {
+		return []string{}
+	}
+	if tc.a.node(tc.ownership_unwrap_expr(rhs_id)).kind != .call {
+		return []string{}
+	}
+	mut names := []string{}
+	for i in 0 .. node.children_count {
+		lhs := tc.a.child_node(&node, i)
+		if i != 1 && lhs.kind == .ident && lhs.value.len > 0 && lhs.value != '_' {
+			names << lhs.value
+		}
+	}
+	return names
+}
+
 // ownership_prescan_if_guard_fresh_binding returns the binding of `if v := f() {`. Autofree
 // either drops it at the end of its branch or borrows it, so an append clones it.
 fn (mut tc TypeChecker) ownership_prescan_if_guard_fresh_binding(node flat.Node) ?string {
@@ -5327,6 +5352,14 @@ fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh_in_children(fn_node 
 				}
 				values = values.filter(!tc.ownership_subtree_rebinds_parameter(tc.a.child(&node,
 					i), it))
+			}
+			// Like a loop value, a local set from a call is dropped at the end of its
+			// block (or borrows), so an append clones it, or moves it out of the local.
+			bindings := tc.ownership_prescan_call_decl_bindings(*child).filter(it != name)
+			if bindings.len > 0 {
+				// A copy, because values can still be the caller's loop_values.
+				values = values.clone()
+				values << bindings
 			}
 			if child.children_count == 2 {
 				lhs := tc.a.child_node(child, 0)
