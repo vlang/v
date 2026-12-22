@@ -1024,7 +1024,19 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 				return node.children_count == 2
 					&& !tc.ownership_type_reaches_reference(tc.resolve_type(tc.a.child(node, 0)), mut seen)
 			}
-			.array_literal, .map_init, .cast_expr, .infix, .prefix {
+			.infix {
+				// An append stores the element in the array, so its element type is the
+				// destination. An append itself has no value type.
+				mut dest := tc.resolve_type(parent)
+				if node.op == .left_shift && node.children_count == 2 {
+					left := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(node, 0))))
+					if left is Array {
+						dest = *left.elem_type
+					}
+				}
+				return !tc.ownership_type_reaches_reference(dest, mut seen)
+			}
+			.array_literal, .map_init, .cast_expr, .prefix {
 				return !tc.ownership_type_reaches_reference(tc.resolve_type(parent), mut seen)
 			}
 			else { return false }
@@ -1049,13 +1061,15 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			}
 		}
 	}
-	// A byte of a string, such as `s[i]`, is a copy. The string itself is only read.
+	// A byte of a string, such as `s[i]`, is a copy, unless its destination is a `&u8` or a
+	// `?&u8`. Such a destination borrows the storage of the string.
 	if node.kind == .index && node.children_count == 2 && node.value != 'range'
 		&& node.op != .gated_index {
 		if typ := tc.ownership_param_projection_type(tc.a.child(node, 0), parameter, param_type) {
 			if unalias_type(typ) is String {
-				return tc.ownership_param_does_not_escape(tc.a.child(node, 1), parameter, param_type,
-					depth + 1)
+				return tc.ownership_index_projection_is_copy(id)
+					&& tc.ownership_param_does_not_escape(tc.a.child(node, 1), parameter,
+						param_type, depth + 1)
 			}
 		}
 	}
