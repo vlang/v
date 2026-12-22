@@ -429,7 +429,18 @@ fn (mut b Builder) build_array_store_after_rhs(lhs_id flat.NodeId, lhs flat.Node
 	type_name := b.checked_expr_type_name(base_id)
 	shape := flat.source_type_shape(type_name)
 	if !shape.has(.array_type) || shape.has(.map_type) || shape.has(.pointer)
-		|| b.is_fixed_array_type_name(type_name) || !b.is_array_header_path(base_id) {
+		|| b.is_fixed_array_type_name(type_name) {
+		return false
+	}
+	mut base := b.a.nodes[int(base_id)]
+	for base.kind == .paren && base.children_count > 0 {
+		base = b.a.nodes[int(b.a.child(&base, 0))]
+	}
+	// A dereferenced call already returns the header address. Evaluate it once
+	// before the index and keep the data load after the RHS.
+	deref_call := base.kind == .prefix && base.op == .mul && base.children_count == 1
+		&& b.a.child_node(&base, 0).kind == .call
+	if !deref_call && !b.is_array_header_path(base_id) {
 		return false
 	}
 	array_ptr_type := b.m.type_store.get_ptr(b.array_type)
