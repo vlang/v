@@ -1058,6 +1058,35 @@ fn (g &FlatGen) has_exported_dll_main() bool {
 	return false
 }
 
+// main_context_param_name returns the name of main's implicit context
+// parameter, or '' when main declares none. The C entry inlines main's body, so
+// the parameter is materialized there from the runtime context.
+fn (g &FlatGen) main_context_param_name() string {
+	mut cur_module := ''
+	for node_idx in g.top_level_nodes() {
+		node := g.a.nodes[node_idx]
+		if node.kind == .file {
+			cur_module = ''
+			continue
+		}
+		if node.kind == .module_decl {
+			cur_module = node.value
+			continue
+		}
+		if node.kind != .fn_decl || node.value != 'main' || cur_module !in ['', 'main'] {
+			continue
+		}
+		for i := 0; i < node.children_count; i++ {
+			child := g.a.child_node(&node, i)
+			if child.kind != .param {
+				break
+			}
+			return child.value
+		}
+	}
+	return ''
+}
+
 fn (g &FlatGen) has_entry_main() bool {
 	mut cur_module := ''
 	for node_idx in g.top_level_nodes() {
@@ -6224,6 +6253,10 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 			}
 			g.gen_profile_registration()
 			g.gen_executable_cleanup_registration()
+		}
+		context_name := g.main_context_param_name()
+		if context_name.len > 0 {
+			g.writeln('\tImplicitContext ${context_name} = __v_context;')
 		}
 		g.gen_live_initialization()
 	} else {
