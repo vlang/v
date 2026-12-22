@@ -555,11 +555,7 @@ fn listen_tcp_addr(addr Addr, saddr string, options ListenOptions) !&TcpListener
 
 	// cast to the correct type
 	alen := addr.len()
-	bind_res := C.bind(s.handle, voidptr(&addr), alen)
-	if bind_res < 0 {
-		// Format the message only on the error path; it is unused otherwise.
-		socket_error_message(bind_res, 'binding to ${saddr} failed')!
-	}
+	check_tcp_bind(C.bind(s.handle, voidptr(&addr), alen), saddr)!
 	mut res := C.listen(s.handle, options.backlog)
 	if res == 0 {
 		keep_socket = true
@@ -807,7 +803,7 @@ fn (mut s TcpSocket) set_default_options(af AddrFamily) ! {
 	}
 }
 
-// bind a local rddress for TcpSocket
+// bind associates the socket with a local address.
 pub fn (mut s TcpSocket) bind(addr string) ! {
 	addrs := resolve_addrs(addr, AddrFamily.ip, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${addr}')
@@ -823,8 +819,13 @@ pub fn (mut s TcpSocket) bind(addr string) ! {
 
 	// cast to the correct type
 	alen := a.len()
-	socket_error_message(C.bind(s.handle, voidptr(&a), alen), 'binding to ${addr} failed') or {
-		return err
+	check_tcp_bind(C.bind(s.handle, voidptr(&a), alen), addr)!
+}
+
+// Capture the socket error before string interpolation can reset WSAGetLastError.
+fn check_tcp_bind(result int, addr string) ! {
+	socket_error(result) or {
+		return error_with_code('${err.msg()}; binding to ${addr} failed', err.code())
 	}
 }
 
