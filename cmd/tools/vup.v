@@ -2,6 +2,7 @@ module main
 
 import os
 import v.skills
+import v.util.upstream
 import v.util.version
 import v.util.recompilation
 import v.util.vprocessguard
@@ -19,9 +20,10 @@ struct App {
 	vexe       string
 	vroot      string
 
-	skip_v_self   bool // do not run `v self`, effectively enforcing the running of `make` or `makev.bat`
-	skip_current  bool // skip the current hash check, enabling easier testing on the same commit, without using docker etc
-	update_skills bool // refresh the skills that fell behind, instead of only reporting them
+	skip_v_self     bool // do not run `v self`, effectively enforcing the running of `make` or `makev.bat`
+	skip_current    bool // skip the current hash check, enabling easier testing on the same commit, without using docker etc
+	update_skills   bool // refresh the skills that fell behind, instead of only reporting them
+	allow_downgrade bool // update even when the upstream branch is older than the checkout
 }
 
 const args = arguments()
@@ -43,6 +45,8 @@ const usage = 'Usage: v up [options]\n' +
 	'                     Windows ARM64 uses the native PowerShell bootstrap script.\n' +
 	'  -skip_current      Recompile even when the checkout is already at the\n' +
 	'                     revision.\n' +
+	'  -allow-downgrade   Update even when the upstream branch is older than the\n' +
+	'                     checkout.\n' +
 	'  --no-mcp           Do not stop running V processes before clearing caches.\n' +
 	'  --kill-mcp         Stop them without asking, for unattended updates.\n' +
 	'  -h, -help, --help  Show this help and exit.\n' +
@@ -57,6 +61,7 @@ const known_options = [
 	'-skills',
 	'-skip_v_self',
 	'-skip_current',
+	'-allow-downgrade',
 	vprocessguard.no_mcp_flag,
 	vprocessguard.kill_mcp_flag,
 ]
@@ -75,13 +80,14 @@ fn unknown_options() []string {
 
 fn new_app() App {
 	return App{
-		is_verbose:    '-v' in args
-		is_prod:       '-prod' in args
-		vexe:          vexe
-		vroot:         vroot
-		skip_v_self:   '-skip_v_self' in args
-		skip_current:  '-skip_current' in args
-		update_skills: '-skills' in args
+		is_verbose:      '-v' in args
+		is_prod:         '-prod' in args
+		vexe:            vexe
+		vroot:           vroot
+		skip_v_self:     '-skip_v_self' in args
+		skip_current:    '-skip_current' in args
+		update_skills:   '-skills' in args
+		allow_downgrade: '-allow-downgrade' in args
 	}
 }
 
@@ -404,6 +410,10 @@ fn (app App) update_from_master() {
 		// Note 2: patterns ending with / are treated as folders.
 		app.git_command('git clean -xfd --exclude /thirdparty/tcc/ --exclude /v --exclude /v.exe --exclude /v_old --exclude /v_old.exe --exclude /${app.current_vexe_name()} --exclude /${app.current_vbackup_name()} --exclude /.bin/ --exclude /cmd/tools/vup --exclude /cmd/tools/vup.exe')
 	} else {
+		// A rewritten upstream branch can move backwards. Check before pulling,
+		// so a compromised or mistaken upstream cannot silently downgrade the
+		// compiler to an older, possibly vulnerable commit.
+		app.check_upstream_downgrade()
 		// Rebase avoids merge failures when the local checkout has unrelated history.
 		app.git_command(v_upstream_pull_command())
 	}
@@ -411,6 +421,39 @@ fn (app App) update_from_master() {
 
 fn v_upstream_pull_command() string {
 	return 'git pull --rebase ${v_upstream_url} ${v_upstream_branch}'
+}
+
+// commit_unix_time returns the committer time of `ref`, or 0 when git cannot
+// report it.
+fn commit_unix_time(ref string) i64 {
+	res := os.exec(['git', 'show', '-s', '--format=%ct', ref])
+	if res.exit_code != 0 {
+		return 0
+	}
+	return res.output.trim_space().i64()
+}
+
+// check_upstream_downgrade fetches the upstream branch and warns about, then
+// refuses, a target older than the checkout, unless -allow-downgrade was given.
+fn (app App) check_upstream_downgrade() {
+	fetch := os.exec(['git', 'fetch', v_upstream_url, v_upstream_branch])
+	if fetch.exit_code != 0 {
+		app.vprintln('> could not fetch upstream to check for a downgrade: ${fetch.output.trim_space()}')
+		return
+	}
+	current_ts := commit_unix_time('HEAD')
+	target_ts := commit_unix_time('FETCH_HEAD')
+	is_ancestor := os.exec(['git', 'merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD']).exit_code == 0
+	if !upstream.target_is_older(current_ts, target_ts, is_ancestor) {
+		return
+	}
+	eprintln('> warning: upstream `${v_upstream_branch}` is older than this checkout (${current_ts} -> ${target_ts}).')
+	if app.allow_downgrade {
+		eprintln('> continuing because -allow-downgrade was given.')
+		return
+	}
+	eprintln('> refusing to downgrade automatically; re-run with -allow-downgrade if that is intended.')
+	exit(1)
 }
 
 // update_tcc returns whether TCC changed. Unknown revisions require cache cleanup too.

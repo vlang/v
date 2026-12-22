@@ -15,6 +15,10 @@ sources and dependencies have not changed since the executable's recorded revisi
 Documentation and test-only changes do not trigger a rebuild. An unknown revision,
 a failed source comparison, or -prod, -skip_v_self or -skip_current forces rebuilding.
 
+When the upstream branch has moved backwards, for example after a force push,
+`v up` warns and refuses to downgrade the checkout, since an older compiler may
+be missing fixes. Pass -allow-downgrade to update anyway.
+
 After a successful update that changes the V checkout or TCC, or rebuilds the compiler,
 it runs `v wipe-cache` to clear module, object,
 temporary, and compiled tool caches, including VCACHE, VTMP, V3CACHE, and
@@ -48,6 +52,8 @@ Options:
                      Windows ARM64 uses the native PowerShell bootstrap script.
   -skip_current      Recompile even when the checkout is already at the
                      revision.
+  -allow-downgrade   Update even when the upstream branch is older than the
+                     checkout.
   --no-mcp           Do not stop running V processes before clearing caches.
   --kill-mcp         Stop them without asking, for unattended updates.
   -h, -help, --help  Show this help and exit.
