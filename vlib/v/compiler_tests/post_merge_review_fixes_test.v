@@ -3673,18 +3673,18 @@ fn main() {
 
 fn test_comptime_if_threads_counts_spawns_in_imported_modules() {
 	v_bin := build_v3()
-	out := run_good_project(v_bin, 'threads_spawn_in_imported_module', {
+	mut projects := []NativeReviewProject{}
+	projects << NativeReviewProject{'threads_spawn_in_imported_module', 'threads', {
 		'v.mod':           "Module { name: 'threads_spawn_in_imported_module' }\n"
 		'worker/worker.v': 'module worker\n\nfn work() {}\n\npub fn start() {\n\tspawn work()\n}\n'
 		'main.v':          'module main\n\nimport worker\n\nfn main() {\n\tworker.start()\n\tmode := $if threads { "threads" } $else { "single" }\n\tprintln(mode)\n}\n'
-	}, 'main.v')
-	assert out == 'threads'
-	nested_out := run_good_project(v_bin, 'threads_spawn_in_nested_imported_module', {
+	}}
+	projects << NativeReviewProject{'threads_spawn_in_nested_imported_module', 'threads', {
 		'v.mod':         "Module { name: 'threads_spawn_in_nested_imported_module' }\n"
 		'foo/bar/bar.v': 'module bar\n\nfn work() {}\n\npub fn start() {\n\tspawn work()\n}\n'
 		'main.v':        'module main\n\nimport foo.bar\n\nfn main() {\n\tbar.start()\n\tmode := $if threads { "threads" } $else { "single" }\n\tprintln(mode)\n}\n'
-	}, 'main.v')
-	assert nested_out == 'threads'
+	}}
+	check_native_review_projects(v_bin, '', projects)
 }
 
 fn test_select_receive_assignment_does_not_invalidate_sibling_smartcasts() {
