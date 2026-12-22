@@ -5279,7 +5279,13 @@ fn make_alias() &Bare {
 		}
 	}
 	'
+	// Keep standalone C generation separate because executable builds can lower aligned locals differently.
+	run_name := 'bare_aligned_attribute_cgen'
+	build := spawn compile_good_project(v_bin, run_name, '', {
+		'main.v': source
+	}, 'main.v')
 	c_source := gen_c(v_bin, 'bare_aligned_attribute_metadata', source)
+	out := run_compiled_project(run_name, build.wait()).run_output
 	assert c_source.contains('__attribute__((aligned))')
 	assert !c_source.contains('aligned(aligned)')
 	assert c_source.contains('_aligned_malloc((size_t)sz, alignment)')
@@ -5301,7 +5307,6 @@ fn make_alias() &Bare {
 	assert make_direct_body.contains('v_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), V_ALIGNOF(main__Bare))'), make_direct_body
 	assert !c_source.contains('V_ALIGNOF(Bare)')
 	assert c_source.contains('v_aligned_memdup(&__assoc_')
-	out := run_good(v_bin, 'bare_aligned_attribute_cgen', source)
 	assert out == '29'
 }
 
