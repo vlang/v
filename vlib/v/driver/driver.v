@@ -16723,8 +16723,8 @@ pub fn run(args []string) {
 			&& is_trivial_literal_output_program_for_target(a, pre_tc.diagnostic_files, target)
 		// Freestanding startup and exported libc functions execute the full runtime
 		// even when main only prints a literal. Keep their generated helpers.
-		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64']
-			&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
+		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64',
+			'x86'] && 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
 			freestanding_literal_output = true
 			trivial_literal_output = false
 		}
