@@ -20177,7 +20177,16 @@ fn (tc &TypeChecker) attribute_unknown_hint(name string, module string) string {
 
 // attribute_use_schema resolves a schema in the scope where its name was written.
 fn (tc &TypeChecker) attribute_use_schema(name string, module string, file string) ?AttributeSchema {
-	resolved := flat.source_type_name(tc.resolve_imported_type_text_in_file(flat.source_type_id(name), file))
+	name_id := flat.source_type_id(name)
+	mut resolved_id := tc.resolve_imported_type_text_in_file(name_id, file)
+	if !flat.source_type_shape(resolved_id).has(.dotted) {
+		// A bare name can be brought into scope by a selective import
+		// (`import encoder { XML }`), which the file imports resolve too.
+		if selective_id := tc.resolve_selective_import_type_symbol_in_file_id(name_id, file) {
+			resolved_id = selective_id
+		}
+	}
+	resolved := flat.source_type_name(resolved_id)
 	short := resolved.all_after_last('.')
 	qualifier := if resolved.contains('.') { resolved.all_before_last('.') } else { '' }
 	for schema in tc.attribute_schemas[short] or { []AttributeSchema{} } {

@@ -1625,8 +1625,12 @@ fn (mut t Transformer) detect_for_in_type(node Node) u32 {
 			// Late generic reachability can leave checker slice metadata resolved
 			// outside this function's local scope. Resolve the slice from its current
 			// container before mistaking an array of strings for string iteration.
+			// A still-generic placeholder is not a usable container type: the checker
+			// type below may already be the concrete slice (`[]T` vs `[]int`).
 			slice_type := for_iter_payload_type(t.node_type(iter_id))
-			if for_iter_type_is_container(slice_type) {
+			if for_iter_type_is_container(slice_type)
+				&& !for_iter_type_has_generic_placeholder(slice_type)
+				&& !for_iter_type_has_unknown(slice_type) {
 				t.annotate(iter_id, slice_type)
 				return slice_type
 			}
