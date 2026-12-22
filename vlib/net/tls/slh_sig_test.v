@@ -48,6 +48,13 @@ fn slh_openssl_bin() string {
 	return ''
 }
 
+// slh_openssl_supports_slh_dsa reports whether the OpenSSL CLI knows SLH-DSA,
+// which only OpenSSL 3.5 and later do. Older installations must skip, not fail.
+fn slh_openssl_supports_slh_dsa(bin string) bool {
+	res := os.exec([bin, 'list', '-signature-algorithms'])
+	return res.exit_code == 0 && res.output.contains('SLH-DSA')
+}
+
 // slh_case bundles one SLH-DSA SHAKE parameter set's TLS parameters.
 struct SlhCase {
 	params  slh_dsa.Kind
@@ -685,7 +692,7 @@ fn test_slh_loopback_wrong_ca() {
 // by test_slh_chain). Skips without openssl.
 fn test_slh_openssl_interop() {
 	bin := slh_openssl_bin()
-	if bin == '' {
+	if bin == '' || !slh_openssl_supports_slh_dsa(bin) {
 		return
 	}
 	ca_priv := slh_dsa.generate(.shake_128s) or { panic('ca keygen') }
@@ -785,7 +792,7 @@ fn test_slh_loopback_wrong_ca_all() {
 // certificate under openssl verify (one fast set; skips without openssl).
 fn test_slh_sha2_vgen_openssl_verify() {
 	bin := slh_openssl_bin()
-	if bin == '' {
+	if bin == '' || !slh_openssl_supports_slh_dsa(bin) {
 		return
 	}
 	ca_priv := slh_dsa.generate(.sha2_128s) or { panic('ca keygen') }
@@ -829,7 +836,7 @@ fn test_slh_sha2_vgen_openssl_verify() {
 // the openssl binary (~70s budget for the three fresh signatures).
 fn test_slh_slow_sets_fresh_sign_openssl_verify() {
 	bin := slh_openssl_bin()
-	if bin == '' {
+	if bin == '' || !slh_openssl_supports_slh_dsa(bin) {
 		return
 	}
 	for params in [slh_dsa.Kind.shake_128s, .shake_192s, .shake_256s] {
