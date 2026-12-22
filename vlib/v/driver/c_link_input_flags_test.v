@@ -2258,11 +2258,22 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 		// Forced headers precede the probe's poison pragma. A guard keeps the
 		// later ordinary include from independently diagnosing the macro.
 		os.write_file(nested, '#ifndef PROBE_FORCED_HEADER\n#define PROBE_FORCED_HEADER\nstatic const char *probe_build = ${macro_name};\n#endif\n')!
-		for flags in [['-include', nested], ['-w', '-include', nested],
+		variants := [['-include', nested], ['-w', '-include', nested],
 			['-Xclang', '-w', '-include', nested], ['-Xclang=-w', '-include', nested],
 			['-Xclang', '-Wno-date-time', '-include', nested], ['--no-warnings', '-include', nested],
-			['-Xclang', '--no-warnings', '-include', nested]] {
-			assert v_native_interface_closure_cached(&a, &prefs, flags, compiler, &inputs, '', mut stats).unassignable != '', '${macro_name}: ${flags}'
+			['-Xclang', '--no-warnings', '-include', nested]]
+		// Finish all flag variants before rewriting the shared header for the next macro.
+		tinycc := c_object_compiler_is_tinycc(compiler, mut stats)
+		rejected := parallel.amap(variants, fn [a, prefs, compiler, inputs, tinycc] (flags []string) bool {
+			mut local := CObjectCacheStats{
+				tinycc_compilers: {
+					compiler: tinycc
+				}
+			}
+			return v_native_interface_closure_cached(&a, &prefs, flags, compiler, &inputs, '', mut local).unassignable != ''
+		}, workers: 4)
+		for i, flags in variants {
+			assert rejected[i], '${macro_name}: ${flags}'
 		}
 	}
 	os.write_file(nested, 'typedef int other_value;\n')!
