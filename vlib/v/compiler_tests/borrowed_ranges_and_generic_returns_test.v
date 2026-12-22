@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import os
 
 const borrowed_range_compiler_args = [@VEXE, '-no-memory-limit', '-nocache', '-ownership']
@@ -664,6 +665,28 @@ fn main() {
 }
 '
 
+fn check_and_run_generic_fixture(compiler string, dir string, input string, ownership []string) {
+	mut commands := [][]string{}
+	mut outputs := []string{}
+	for mode in [['-no-parallel'], []string{}] {
+		flags := ['-no-memory-limit', '-nocache', '-gc', 'none', ...ownership, ...mode]
+		output := os.join_path(dir, 'program_${mode.len}')
+		outputs << output
+		commands << [compiler, ...flags, '-check', input]
+		commands << [compiler, ...flags, '-cc', 'clang', '-o', output, input]
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, result in results {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
+	}
+	for output in outputs {
+		run := os.exec([output])
+		assert run.exit_code == 0, '${output}: ${run.output}'
+	}
+}
+
 fn test_generic_call_returns_keep_borrowed_and_nominal_types() {
 	root := os.join_path(os.vtmp_dir(), 'generic_call_returns_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
@@ -706,16 +729,7 @@ fn main() {
 		} else {
 			os.write_file(source, alias_call_returns_fixture)!
 		}
-		for mode in [['-no-parallel'], []string{}] {
-			flags := ['-no-memory-limit', '-nocache', '-gc', 'none', ...ownership, ...mode]
-			check := os.exec([compiler, ...flags, '-check', input])
-			assert check.exit_code == 0, '${flags}: ${check.output}'
-			output := os.join_path(dir, 'program_${mode.len}')
-			compile := os.exec([compiler, ...flags, '-cc', 'clang', '-o', output, input])
-			assert compile.exit_code == 0, '${flags}: ${compile.output}'
-			run := os.exec([output])
-			assert run.exit_code == 0, '${flags}: ${run.output}'
-		}
+		check_and_run_generic_fixture(compiler, dir, input, ownership)
 	}
 }
 
@@ -752,18 +766,8 @@ fn test_named_generic_type_cast_retains_cast_behavior() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	compiler := @VEXE
 	os.write_file(source, imported_stats_named_cast_fixture)!
-	for mode in ['-no-parallel', ''] {
-		flags := '-no-memory-limit -nocache -gc none ${mode}'
-		check := os.execute('${os.quoted_path(compiler)} ${flags} -check ${os.quoted_path(source)}')
-		assert check.exit_code == 0, '${flags}: ${check.output}'
-		output := os.join_path(root, 'program_${mode.len}')
-		compile := os.execute('${os.quoted_path(compiler)} ${flags} -cc clang -o ${os.quoted_path(output)} ${os.quoted_path(source)}')
-		assert compile.exit_code == 0, '${flags}: ${compile.output}'
-		run := os.execute(os.quoted_path(output))
-		assert run.exit_code == 0, '${flags}: ${run.output}'
-	}
+	check_and_run_generic_fixture(@VEXE, root, source, []string{})
 }
 
 fn test_borrowed_field_returns_keep_their_source_live() {
