@@ -12514,10 +12514,7 @@ fn (b &Builder) enum_value_for_type(type_name_id u32, member string) ?int {
 	return b.enum_field_value_for_type(type_name_id, member, true)
 }
 
-fn (b &Builder) enum_field_value_for_type(type_name_id u32, member string, as_flag_bit bool) ?int {
-	if type_name_id == 0 || type_name_id in [flat.source_type_int, flat.source_type_unknown] {
-		return none
-	}
+fn (b &Builder) enum_base_type_id(type_name_id u32) u32 {
 	mut resolved_enum_id := ssa_pointer_base_source_type(type_name_id)
 	for _ in 0 .. 32 {
 		if target_source_id := b.type_alias_target(resolved_enum_id) {
@@ -12528,6 +12525,14 @@ fn (b &Builder) enum_field_value_for_type(type_name_id u32, member string, as_fl
 		}
 		break
 	}
+	return resolved_enum_id
+}
+
+fn (b &Builder) enum_field_value_for_type(type_name_id u32, member string, as_flag_bit bool) ?int {
+	if type_name_id == 0 || type_name_id in [flat.source_type_int, flat.source_type_unknown] {
+		return none
+	}
+	resolved_enum_id := b.enum_base_type_id(type_name_id)
 	resolved_enum_name := flat.source_type_name(resolved_enum_id)
 	raw_member := member.trim_left('.')
 	member_keys := enum_member_lookup_keys(raw_member)
@@ -14419,13 +14424,13 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 		b.build_expr(rhs_id)
 	}
 	if node.op in [.eq, .ne] {
-		// A member denotes the enum value. Keep two references as addresses.
+		// Only enum values require a load. Integer zero compares against the address.
 		if b.is_pointer_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs))
-			&& (rhs_node.kind == .enum_val || b.is_enum_type_name(ssa_pointer_base_source_type(lhs_type_name_source_id))) {
+			&& (rhs_node.kind == .enum_val || b.is_enum_type_name(b.enum_base_type_id(rhs_type_name_source_id_2))) {
 			lhs = b.emit1(.load, b.deref_type(lhs), lhs)
 		}
 		if b.is_pointer_type(b.value_type(rhs)) && b.is_int_type(b.value_type(lhs))
-			&& (lhs_node.kind == .enum_val || b.is_enum_type_name(ssa_pointer_base_source_type(rhs_type_name_source_id_2))) {
+			&& (lhs_node.kind == .enum_val || b.is_enum_type_name(b.enum_base_type_id(lhs_type_name_source_id))) {
 			rhs = b.emit1(.load, b.deref_type(rhs), rhs)
 		}
 	}
