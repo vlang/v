@@ -268,7 +268,9 @@ fn test_dial_completes_full_handshake_and_reads_app_data() ! {
 }
 
 // Stop reading after the handshake. The server watchdog closes the socket if
-// a regression blocks the client inside send instead of timing out.
+// a regression blocks the client inside send instead of timing out. A passing run
+// releases it at once, so it allows for slow builds: MemorySanitizer ones encrypt
+// several times slower.
 fn test_dial_write_timeout_when_peer_stops_reading() ! {
 	release := chan bool{cap: 1}
 	addr, res_ch := start_scripted_server(fn [release] (mut c net.TcpConn) ! {
@@ -277,7 +279,7 @@ fn test_dial_write_timeout_when_peer_stops_reading() ! {
 		select {
 			_ := <-release {
 			}
-			10 * time.second {
+			30 * time.second {
 				return error('client write did not time out')
 			}
 		}
@@ -314,8 +316,11 @@ fn test_dial_write_timeout_when_peer_stops_reading() ! {
 		}
 	}
 	assert filled, 'the stalled peer never filled the socket buffers'
+	// One full record is more than the few KiB that can still fit after the fill, and
+	// it is all that gets encrypted: an unoptimized build needs about 2 s for 16 KiB, so
+	// 64 KiB alone came close to the watchdog even without a sanitizer.
 	conn.sock.set_write_timeout(100 * time.millisecond)
-	conn.write([]u8{len: 64 * 1024}) or {
+	conn.write([]u8{len: 16 * 1024}) or {
 		release <- true
 		result := <-res_ch
 		assert result == 'OK'
@@ -701,7 +706,7 @@ fn test_dial_accepts_split_server_hello_across_records() ! {
 // slow_loris_script answers the ClientHello, then dribbles an incomplete
 // handshake record in small chunks every 300ms: each socket read completes well
 // under the per-read timeout, so only the absolute handshake deadline can end it.
-fn slow_loris_script(mut c net.TcpConn) ! {
+fn slow_loris_script(mut c net.TcpConn, done chan bool) ! {
 	ch_rec := scripted_read_record(mut c)!
 	if ch_rec.content_type != .handshake {
 		return error('expected a handshake record first, got ${ch_rec.content_type}')
@@ -715,10 +720,14 @@ fn slow_loris_script(mut c net.TcpConn) ! {
 	c.write([u8(0x16), 0x03, 0x03, 0x03, 0xe8]) or { return err }
 	mut sent := 0
 	for sent < 400 {
-		time.sleep(300 * time.millisecond)
-		// Best-effort: the client aborts at its handshake deadline, and the
-		// closing RST makes later writes fail — the dribble merely keeps the
-		// per-read timeout from firing first.
+		// Stop as soon as dial returns, without waiting for a later write to fail.
+		select {
+			_ := <-done {
+				return
+			}
+			300 * time.millisecond {
+			}
+		}
 		c.write([u8(0), 0, 0, 0, 0, 0, 0, 0]) or { break }
 		sent += 8
 	}
@@ -727,13 +736,17 @@ fn slow_loris_script(mut c net.TcpConn) ! {
 // test_dial_handshake_deadline_ends_slow_loris checks that a peer dribbling valid
 // bytes under every per-read timeout is cut off by the absolute handshake deadline.
 fn test_dial_handshake_deadline_ends_slow_loris() ! {
-	addr, res_ch := start_scripted_server(slow_loris_script)
+	done := chan bool{cap: 1}
+	addr, res_ch := start_scripted_server(fn [done] (mut c net.TcpConn) ! {
+		slow_loris_script(mut c, done)!
+	})
 	if addr.starts_with('ERR') {
 		return error(addr)
 	}
 	ts := fakeserver.test_trust_store() or { return error('fakeserver trust store: ${err.msg()}') }
 	start := time.now()
 	dial(addr, server_name: fakeserver.server_name, root_cas: ts, timeout: 1 * time.second) or {
+		done <- true
 		if !err.msg().contains('handshake deadline exceeded') {
 			return error('dial failed with "${err.msg()}", expected the handshake deadline')
 		}
@@ -749,6 +762,7 @@ fn test_dial_handshake_deadline_ends_slow_loris() ! {
 		}
 		return
 	}
+	done <- true
 	return error('dial unexpectedly succeeded; wanted the handshake deadline failure')
 }
 

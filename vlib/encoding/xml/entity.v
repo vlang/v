@@ -37,18 +37,45 @@ pub fn escape_text(content string, config EscapeConfig) string {
 	return content.replace_each(flattened_entities)
 }
 
+const entity_expansion_limit_err = 'XML entity expansion exceeds limit.'
+
 @[params]
 pub struct UnescapeConfig {
 pub:
-	entities map[string]string = default_entities
+	entities          map[string]string = default_entities
+	max_expanded_size int
 }
 
 // unescape_text replaces all entities in the given string with their respective
 // original characters or strings. Decimal and hexadecimal character references are also decoded.
 // Unknown entities and invalid XML character references return an error.
 // See default_entities, which can be overridden.
+// When `config.max_expanded_size > 0`, returns an error if the decoded output would exceed that byte size.
 pub fn unescape_text(content string, config UnescapeConfig) !string {
+	if config.max_expanded_size < 0 {
+		return error('Invalid max_expanded_size: must be non-negative.')
+	}
+	decoded, _ := unescape_text_bounded(content, config.entities, config.max_expanded_size, -1)!
+	return decoded
+}
+
+fn rune_utf8_byte_len(r rune) int {
+	code := u32(r)
+	if code < 0x80 {
+		return 1
+	}
+	if code < 0x800 {
+		return 2
+	}
+	if code < 0x10000 {
+		return 3
+	}
+	return 4
+}
+
+fn unescape_text_bounded(content string, entities map[string]string, max_output_bytes int, remaining_entity_bytes int) !(string, int) {
 	mut buffer := strings.new_builder(content.len)
+	mut expanded_entity_bytes := 0
 	mut index := 0
 	runes := content.runes()
 	for index < runes.len {
@@ -67,23 +94,45 @@ pub fn unescape_text(content string, config UnescapeConfig) !string {
 				// Did we find a valid entity?
 				entity := entity_buf.str()
 				if entity.starts_with('#') {
-					buffer.write_rune(parse_character_reference(entity)!)
+					ch := parse_character_reference(entity)!
+					ch_len := rune_utf8_byte_len(ch)
+					if max_output_bytes > 0 && ch_len > max_output_bytes - buffer.len {
+						return error('XML unescaped text exceeds the maximum size of ${max_output_bytes} bytes.')
+					}
+					buffer.write_rune(ch)
 					index += offset
-				} else if entity in config.entities {
-					buffer.write_string(config.entities[entity])
+				} else if entity in entities {
+					replacement := entities[entity]
+					is_dtd_entity := entity !in default_entities
+						|| replacement != default_entities[entity]
+					if is_dtd_entity && remaining_entity_bytes >= 0
+						&& replacement.len > remaining_entity_bytes - expanded_entity_bytes {
+						return error(entity_expansion_limit_err)
+					}
+					if max_output_bytes > 0 && replacement.len > max_output_bytes - buffer.len {
+						return error('XML unescaped text exceeds the maximum size of ${max_output_bytes} bytes.')
+					}
+					buffer.write_string(replacement)
+					if is_dtd_entity {
+						expanded_entity_bytes += replacement.len
+					}
 					index += offset
 				} else {
 					return error('Unknown entity: ' + entity)
 				}
 			}
 			else {
-				buffer.write_rune(runes[index])
+				ch := runes[index]
+				if max_output_bytes > 0 && rune_utf8_byte_len(ch) > max_output_bytes - buffer.len {
+					return error('XML unescaped text exceeds the maximum size of ${max_output_bytes} bytes.')
+				}
+				buffer.write_rune(ch)
 			}
 		}
 
 		index++
 	}
-	return buffer.str()
+	return buffer.str(), expanded_entity_bytes
 }
 
 fn parse_character_reference(entity string) !rune {

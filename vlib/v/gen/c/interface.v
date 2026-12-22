@@ -1267,6 +1267,15 @@ fn (g &FlatGen) iface_type_id_for_concrete(iface_id u32, concrete types.Type) in
 	if id != 0 {
 		return id
 	}
+	// A generic argument that is a main type is locked as `main.T` in some
+	// stages, while the dispatch table keeps its canonical bare spelling.
+	unlocked_name_id := flat.source_type_syntax(concrete_name_id).main_unlocked()
+	if unlocked_name_id != concrete_name_id {
+		id = g.iface_type_id(iface_id, unlocked_name_id)
+		if id != 0 {
+			return id
+		}
+	}
 	if concrete is types.Array {
 		id = g.iface_type_id(iface_id, flat.source_type_id('array'))
 		if id != 0 {
@@ -2771,6 +2780,17 @@ fn (mut g FlatGen) interface_pointer_str_expr(base_type types.Type, expr string,
 	if use_custom {
 		if custom := g.interface_custom_str_expr(base_type.source_type_id(), ptr_type, tmp) {
 			inner = custom
+		}
+	}
+	// A blank field can be an opaque handle placeholder. Restrict this
+	// fallback to pointees so a C value still prints its actual member.
+	if inner.len == 0 && clean_base is types.Struct
+		&& flat.source_type_query(clean_base.source_type_id()).has(.c_prefix) {
+		if fields := g.struct_fields_for_type(clean_base.source_type_id()) {
+			if fields.len == 1 && fields[0].name == '_' {
+				name := flat.source_type_name(clean_base.source_type_id()).all_after_last('.')
+				inner = g.interface_str_lit('${name}{}')
+			}
 		}
 	}
 	if inner.len == 0 {

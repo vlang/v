@@ -518,17 +518,17 @@ fn (t &Transformer) resolve_receiver_method_for_type_uncached(receiver_type_id u
 		// `main.Context.not_found`.
 		if !clean_shape.has(.dotted) && t.cur_module.len > 0
 			&& t.cur_module !in ['main', 'builtin'] {
-			qualified_type := '${t.cur_module}.${clean_type}'
+			module_type := '${t.cur_module}.${clean_type}'
 			qualified_type_known := if isnil(t.tc) {
 				true
-			} else if qualified_id := flat.source_type_existing_id(qualified_type) {
+			} else if qualified_id := flat.source_type_existing_id(module_type) {
 				qualified_id in t.tc.structs || qualified_id in t.tc.interface_names
 					|| t.tc.type_aliases.contains(qualified_id)
 			} else {
 				false
 			}
 			if qualified_type_known {
-				qualified_method := '${qualified_type}.${method}'
+				qualified_method := '${module_type}.${method}'
 				if t.is_known_fn_name(qualified_method) { return qualified_method }
 			}
 		}
@@ -6587,6 +6587,10 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 					t.mark_fn_used_name(str_fn)
 					return t.make_call_typed(str_fn, [expr], flat.source_type_string)
 				}
+				if flat.source_type_query(aggregate_type_id).has(.c_prefix)
+					&& t.is_opaque_handle_deref(expr, aggregate_type_id) {
+					return t.make_string_literal('${qualified}{}')
+				}
 				if t.building_v && t.auto_str_synthesis_type != aggregate_type_id {
 					return t.request_auto_str_helper(expr, aggregate_type_id)
 				}
@@ -7115,6 +7119,19 @@ fn (mut t Transformer) build_auto_str_helper_fn(aggregate_id u32) {
 			t.tc_signature_names_log << helper_key
 		}
 	}
+}
+
+// The pointer printers have already evaluated the receiver into a temporary.
+// Only suppress their synthetic *tmp. A call returning a C struct by value
+// can have side effects and a real member named _.
+fn (t &Transformer) is_opaque_handle_deref(expr NodeId, aggregate_id u32) bool {
+	value := t.node_value(expr)
+	if value.kind != .prefix || value.op != .mul || value.pos.is_valid() || value.children_count != 1
+		|| t.first_child_node(value).kind != .ident {
+		return false
+	}
+	info := t.lookup_struct_info(aggregate_id) or { return false }
+	return info.fields.len == 0 || (info.fields.len == 1 && info.fields[0].name == '_')
 }
 
 fn (mut t Transformer) lower_ref_str_prefixed(expr NodeId, aggregate_id u32) NodeId {
@@ -8165,8 +8182,8 @@ fn (mut t Transformer) stringify_expansion_estimate_at(typ_id u32, depth_left in
 // whether unresolved or inline auto-str work requires serial deferred lowering.
 // A part whose value type cannot be resolved at collection time is treated as
 // heavy: the transform can still resolve it to an aggregate (e.g. through a
-// smartcast or a method return) and inline-expand it, which must not land in a
-// bounded worker region. Scalar / str-method interpolations reserve their bounded
+// smartcast or a method return) and inline-expand it, which is left to the serial
+// pass after the workers. Scalar / str-method interpolations reserve their bounded
 // joins and temporary declarations while remaining eligible for parallel lowering.
 fn (mut t Transformer) fn_span_interp_estimate(lo int, hi int) (int, bool) {
 	mut est := 0
@@ -8187,7 +8204,7 @@ fn (mut t Transformer) fn_span_interp_estimate(lo int, hi int) (int, bool) {
 	}
 	// A reflected `$for` substitutes its loop metadata after this estimate. An
 	// interpolation that looks bounded here can become a large aggregate in every
-	// iteration, so keep it out of fixed `.nogrow` worker regions.
+	// iteration, so leave the function to the serial pass after the workers.
 	if has_comptime_for && has_interp {
 		if est == 0 {
 			est = unresolved_interp_expansion_estimate
@@ -10093,7 +10110,8 @@ fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key
 	loop_body << value_decl
 	sep_cond := t.make_infix(.gt, t.make_ident(idx_name), t.make_int_literal(0))
 	sep_stmt := t.append_string(result_name, t.make_string_literal(', '))
-	loop_body << t.make_if(sep_cond, t.make_block([sep_stmt]), t.make_empty())
+	loop_body << t.make_if_with_skip_ownership_drops(sep_cond, t.make_block([sep_stmt]),
+		t.make_empty())
 	key_str := t.map_str_loop_piece(key_name, key_type_id, key_kind, 0)
 	t.drain_pending(mut loop_body)
 	loop_body << t.append_string(result_name, key_str)
@@ -12331,7 +12349,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 		key_id := t.child(node, 1)
 		cleanup_key := !isnil(t.tc) && t.map_key_expr_creates_owned_value(key_id, key_type_source_id_8)
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(key_type_source_id_8))
-		key_name := t.new_temp('map_key')
+		key_name := t.new_temp(map_key_temp_prefix)
 		key_storage_type := t.map_key_storage_type(key_type_source_id_8)
 
 		t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id, key_type_source_id_8), key_storage_type)
@@ -12364,7 +12382,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 		t.mark_fn_used('map__try_put')
 		key_id := t.child(node, 1)
 		value_id := t.child(node, 2)
-		key_name := t.new_temp('map_key')
+		key_name := t.new_temp(map_key_temp_prefix)
 		value_name := t.new_temp('map_value')
 		t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id,
 			key_type_source_id), t.map_key_storage_type(key_type_source_id))
@@ -18041,6 +18059,12 @@ fn (t &Transformer) get_call_return_type(id NodeId, node Node) u32 {
 			&& t.is_flag_enum_type(t.node_or_lvalue_type(t.first_child(fn_node))) {
 			return flat.source_type_bool
 		}
+		// `Enum.zero()` returns the enum itself; without this the interpolation
+		// of an imported enum's zero() lost its type and printed a plain int.
+		if is_selector(fn_node) && fn_node.value == 'zero' && fn_node.children_count > 0 {
+			base_type := t.node_or_lvalue_type(t.first_child(fn_node))
+			if t.is_flag_enum_type(base_type) { return base_type }
+		}
 		if fn_node.kind == .ident {
 			local_type := t.var_type(fn_node.value)
 
@@ -18376,7 +18400,7 @@ fn (t &Transformer) resolved_call_declared_return_slot(name string, node Node) i
 		cache.ret_states = [1024]i8{}
 		cache.ret_generation++
 	}
-	return ((resolved_name_cache_slot(name, 1023) + form * 341) & 1023) | (form << 16)
+	return ((resolved_name_cache_slot(name, 1023) + form * 341) & 1023) | int(u32(form) << 16)
 }
 
 // resolved_call_checked_return_type is the return type the checker recorded for

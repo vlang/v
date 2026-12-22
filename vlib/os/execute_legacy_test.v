@@ -199,7 +199,8 @@ fn test_execute_with_semicolon_inside_quoted_string_on_windows() {
 }
 
 fn test_execute_pipe_into_vfmt() {
-	result := os.execute('${output_probe_command('vfmt-input')} | ${os.quoted_path(@VEXE)} fmt')
+	// Match vfmt_test.v so the pipe check can reuse its formatter on a cold CI runner.
+	result := os.execute('${output_probe_command('vfmt-input')} | ${os.quoted_path(@VEXE)} -no-prod-options fmt')
 	assert result.exit_code == 0, result.output
 	assert result.output.replace('\r\n', '\n') == 'fn main() { println(1) }\n'
 }

@@ -8908,6 +8908,15 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 		&& tc.infix_operator_return_type(operator_method_op, lhs_type, rhs_type) != none {
 		return
 	}
+	// An untyped integer literal on the left takes the alias type of the right
+	// operand, exactly as it already does on the right (`m * 2`), so a declared
+	// operator method is not skipped (`2 * m`).
+	if tc.int_literal_value(lhs_id) != none && rhs_type is Alias
+		&& tc.type_has_infix_operator_method(rhs_type, operator_method_op)
+		&& tc.infix_operator_return_type(operator_method_op, rhs_type, lhs_type) != none {
+		tc.register_synth_type(lhs_id, rhs_type)
+		return
+	}
 	if node.op == .plus && is_string_concat_pair(lhs_type, rhs_type) {
 		tc.warn_alloc('string concatenation', id, node.pos)
 	}
@@ -14956,6 +14965,9 @@ fn (mut tc TypeChecker) check_block(id flat.NodeId, node flat.Node) {
 	tc.push_scope()
 	is_unsafe := node.value == 'unsafe'
 	if is_unsafe {
+		if tc.ravenscar_modules[tc.cur_module] {
+			tc.record_error_at(.compile_error, 'ravenscar prohibits unsafe blocks', id, node.pos)
+		}
 		tc.unsafe_depth++
 	}
 	$if ownership ? {

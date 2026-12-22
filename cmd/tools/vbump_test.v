@@ -1,6 +1,6 @@
 import os
 
-const vexe = @VEXE
+const bump_cmd = [@VEXE, '-no-prod-options', 'bump']
 const tfolder = os.join_path(os.vtmp_dir(), 'vbump_${os.getpid()}')
 
 fn testsuite_begin() {
@@ -80,7 +80,7 @@ fn run_bump_cases(cases []BumpTestCase, options []string) ! {
 		paths << path
 	}
 	for increment_index, increment in ['--patch', '--minor', '--major'] {
-		os.exec_or_exit([vexe, 'bump', increment, ...options, ...paths])
+		os.exec_or_exit([...bump_cmd, increment, ...options, ...paths])
 		for i, case in cases {
 			lines := os.read_lines(paths[i])!
 			expected := [case.expected_patch, case.expected_minor, case.expected_major]

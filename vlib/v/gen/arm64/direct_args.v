@@ -115,11 +115,27 @@ fn (mut g Gen) pass_descriptor(id int, arg DescriptorArg) {
 		return
 	}
 	if g.value_home_reg(id) == indirect_arg_home {
-		g.emit_value_address(id, 9)
-		g.unpack_descriptor(9, arg)
+		src := g.m.instrs[g.m.values[id].index].operands[0]
+		base := g.load_val(src, 9)
+		// Keep a pointer in an extra destination register alive until the last pair.
+		if base >= arg.extra && base < arg.extra + arg.words - 1 {
+			g.emit32(asm_mov_reg(Reg(9), Reg(base)))
+			g.unpack_descriptor(9, arg)
+		} else {
+			g.unpack_descriptor(base, arg)
+		}
 		return
 	}
 	off := g.stack_slot(id) or { panic('missing descriptor slot') }
+	// When no pair fits, one address calculation and three LDPs beat six
+	// scalar array loads. A string only benefits beyond the scaled LDR range.
+	from_sp := g.stack_size + g.transient_stack_size + off
+	if off < -512 - (arg.words - 2) * 8 && from_sp >= 512 && from_sp < 0x1000000
+		&& (arg.words == 6 || from_sp >= 32768) {
+		g.emit_lea_fp(9, off)
+		g.unpack_descriptor(9, arg)
+		return
+	}
 	for i := 0; i + 1 < arg.words; i += 2 {
 		if base, index := g.pair_slot(off + 8 * i) {
 			g.emit32(asm_ldp_offset(Reg(arg.reg(i)), Reg(arg.reg(i + 1)), base, index))

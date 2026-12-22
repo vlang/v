@@ -1,3 +1,4 @@
+// vtest build: !tinyc // -prod rejects TinyCC.
 // vtest vflags: -prod
 import io.fs
 

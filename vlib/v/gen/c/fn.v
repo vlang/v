@@ -2883,6 +2883,16 @@ fn (g &FlatGen) fn_decl_noreturn_prefix(node_id flat.NodeId) string {
 	return ''
 }
 
+// Earlier callers and users of cached modules see only the prototype.
+// For a live function the public name belongs to a generated dispatch
+// wrapper. The attribute belongs to its separately named implementation.
+fn (mut g FlatGen) write_forward_noreturn(id flat.NodeId, module_name string) {
+	prefix := g.fn_decl_noreturn_prefix(id)
+	if prefix != '' && !g.is_live_function(id, module_name) {
+		g.write(prefix)
+	}
+}
+
 // A `@[naked]` (or the older `@[_naked]`) body is the whole function: the
 // compiler must not wrap it in a prologue and epilogue, or the hand-written
 // `ret` returns through a frame it never set up. Keep it separate from
@@ -6553,9 +6563,12 @@ fn (mut g FlatGen) export_wrapper_call_args(node flat.Node, module_name string) 
 				abi_ct := g.c_extern_interop_type_name(abi_type) or {
 					g.c_extern_param_c_type(abi_type)
 				}
-				// Do not cast away a real pointee ABI mismatch, such as C int*
-				// versus V int* on a target where the latter stores 64-bit values.
-				if ct == abi_ct { args[index] = '(${ct})${args[index]}' }
+				// A V voidptr also accepts typed object pointers, as in the
+				// bare strlen wrapper. Keep mismatched typed pointees visible
+				// to the C compiler, such as C int* versus V i64*.
+				if ct == abi_ct || (ct == 'void*' && abi_ct.ends_with('*')) {
+					args[index] = '(${ct})${args[index]}'
+				}
 			}
 		}
 		index++
@@ -16981,12 +16994,12 @@ fn call_arg_is_generated_storage_pointer_arg(arg_idx int, node flat.Node) bool {
 		return true
 	}
 	return arg_idx == 2
-		&& (node.value.starts_with('__map_val_') || node.value.starts_with('__map_zero_'))
+		&& (node.value.starts_with('__Mv_') || node.value.starts_with('__map_zero_'))
 }
 
 fn generated_storage_pointer_arg_name(name string) bool {
 	return name.starts_with('__Av_') || name.starts_with('__vararg_')
-		|| name.starts_with('__map_val_')
+		|| name.starts_with('__Mv_')
 		|| name.starts_with('__map_zero_')
 }
 
@@ -18333,6 +18346,7 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 				g.write(g.exported_symbol_attribute())
 			}
 		}
+		g.write_forward_noreturn(item.node_id, item.module)
 		// Keep the prototype consistent with the definition for firmware
 		// attributes; both are valid on a C declaration.
 		g.write(g.fn_decl_naked_prefix(item.node_id))
@@ -18395,15 +18409,15 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		if !node.is_mut && (node.generic_params().len > 0 || node.value.contains('[')) {
 			continue
 		}
-		c_name := g.fn_c_name_in_module(cur_module, node.value)
-		if g.cache_decl_demand && !g.cache_decl_refs[c_name] {
+		symbol := g.fn_c_name_in_module(cur_module, node.value)
+		if g.cache_decl_demand && !g.cache_decl_refs[symbol] {
 			continue
 		}
 		items << FlatFnGenItem{
 			node_id: flat.NodeId(node_idx)
 			file:    cur_file
 			module:  cur_module
-			c_name:  c_name
+			c_name:  symbol
 		}
 	}
 	items.sort(a.c_name < b.c_name)
@@ -18419,6 +18433,7 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		g.tc.cur_module = item.module
 		ret_type := g.fn_node_return_type(node, item.module)
 		object_export_linkage := g.begin_object_export_linkage(qfn)
+		g.write_forward_noreturn(item.node_id, item.module)
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
 		g.write(g.fn_node_callconv_prefix(node))

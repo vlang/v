@@ -316,12 +316,15 @@ fn (mut g JsPackedGen) statement(n &flat.Node) ?string {
 		rhs := g.a.child_node(n, 1)
 		value := g.expr(rhs)?
 		name := g.bind(g.a.child_node(n, 0).value, value)
-		copy := if (value.len > 0 || value.record != '') && rhs.kind !in [.array_init, .struct_init] {
+		copy_suffix := if (value.len > 0 || value.record != '') && rhs.kind !in [
+			.array_init,
+			.struct_init,
+		] {
 			'.slice()'
 		} else {
 			''
 		}
-		return 'let ${name} = ${value.code}${copy};'
+		return 'let ${name} = ${value.code}${copy_suffix};'
 	}
 	if n.kind == .return_stmt && n.children_count == 1 {
 		value := g.expr(g.a.child_node(n, 0))?

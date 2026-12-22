@@ -25,7 +25,7 @@ fn (mut h HandshakeCore) reset_key_share(group NamedGroup) ! {
 	h.ecdhe_group = group
 	// Only the key for the selected group stays live.
 	h.priv_x25519 = unsafe { nil }
-	h.priv_p256 = none
+	h.free_p256_key()
 	match group {
 		.x25519 {
 			h.priv_x25519 = curve25519.PrivateKey.new()!
@@ -34,6 +34,15 @@ fn (mut h HandshakeCore) reset_key_share(group NamedGroup) ! {
 			h.priv_p256 = ecdsa.PrivateKey.new(nid: .prime256v1)!
 		}
 	}
+}
+
+// free_p256_key frees the C memory of the P-256 ephemeral private key, if any,
+// and drops it, so that it is freed exactly once.
+fn (mut h HandshakeCore) free_p256_key() {
+	if priv := h.priv_p256 {
+		priv.free()
+	}
+	h.priv_p256 = none
 }
 
 // public_key_bytes serializes the public half of the current ephemeral key in
@@ -52,6 +61,10 @@ fn (mut h HandshakeCore) public_key_bytes() ![]u8 {
 		.secp256r1 {
 			priv := h.priv_p256 or { return error('handshake: missing P-256 private key') }
 			pub_key := priv.public_key()!
+			// The mbedTLS key owns C memory that the GC does not track.
+			defer {
+				pub_key.free()
+			}
 			return pub_key.uncompressed_bytes()!
 		}
 	}
@@ -177,6 +190,9 @@ fn (mut h HandshakeCore) compute_shared_secret(server_share KeyShareEntry) ![]u8
 				nid: .prime256v1
 			) or {
 				return h.classify_failure(.illegal_parameter, 'handshake: P-256 key_share is not a valid uncompressed point on the curve (illegal_parameter)')
+			}
+			defer {
+				peer.free()
 			}
 			secret := priv.derive_shared_secret(peer) or {
 				return h.classify_failure(.illegal_parameter, 'handshake: P-256 ECDH operation failed')

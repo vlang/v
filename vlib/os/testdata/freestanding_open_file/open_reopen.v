@@ -2,7 +2,7 @@ module main
 
 import os
 
-// main is built with -freestanding and with -syscalls by open_file_freestanding_test.v. It
+// main is built with -freestanding and with -syscalls by open_file_modes_test.v. It
 // opens, writes and reads back the file named by its argument, then reopens it, printing each
 // outcome.
 fn main() {

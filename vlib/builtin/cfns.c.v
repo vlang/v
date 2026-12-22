@@ -144,7 +144,7 @@ $if windows {
 
 // Coverage and profiling writers call these without a V AST reference.
 @[markused]
-fn C.fopen(filename &char, mode &char) &C.FILE
+fn C.fopen(const_filename &char, const_mode &char) &C.FILE
 
 fn C.fileno(&C.FILE) i32
 
@@ -216,7 +216,7 @@ fn C.waitpid(pid i32, status &int, options i32) i32
 fn C.kill(pid i32, sig i32) i32
 
 @[markused]
-fn C.setenv(&char, &char, i32) i32
+fn C.setenv(const_name &char, const_value &char, overwrite i32) i32
 
 fn C.unsetenv(&char) i32
 

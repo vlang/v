@@ -115,7 +115,7 @@ fn main() {
 	assert returning.contains('return__dump_0;'), returning
 	// The label and value are joined with string__plus or a stack-buffered string_plus_many.
 	assert label.contains('eprintln(string__plus(')
-		|| label.contains('eprintln(({string__internal_symbol_join_'), label
+		|| label.contains('eprintln(({string__j'), label
 }
 
 fn test_dump_expr_respects_nop_dump_and_preserves_evaluation() {
@@ -460,10 +460,10 @@ fn test_imported_type_authority_for_if_expr_and_fixed_array_index() {
 	assert run.output.trim_space() == '39'
 
 	generated := os.read_file(bin + '.c') or { panic(err) }
-	assert generated.contains('dep__Color __if_val_'), generated
-	assert !generated.contains('\n\tColor __if_val_'), generated
-	assert !generated.contains('\nColor __if_val_'), generated
-	assert !generated.contains('main__Color __if_val_'), generated
+	assert generated.contains('dep__Color __Iv_'), generated
+	assert !generated.contains('\n\tColor __Iv_'), generated
+	assert !generated.contains('\nColor __Iv_'), generated
+	assert !generated.contains('main__Color __Iv_'), generated
 
 	assert generated.contains('fixture__Thing* ptrs[3] = {0};'), generated
 	assert generated.contains('fixture__Thing* item = ptrs[v_fixed_index(idx, 3)];'), generated

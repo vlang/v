@@ -143,6 +143,17 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			return g.functions[members[0]].result_record
 		}
+		// A call through a local or parameter, such as `predicate(x)`, names
+		// no declared function.
+		// A function of the same name is still a dependency: locals here are not
+		// scoped, so the local can be one of an inner block.
+		if callee.kind == .ident && callee.value in locals && target !in g.functions
+			&& target !in g.signatures && target !in g.override_groups {
+			for child in g.a.children_of(node)[1..] {
+				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+			}
+			return ''
+		}
 		if !scalar_cast_name(target) && target !in calls { calls << target }
 		for child in g.a.children_of(node)[1..] {
 			g.collect_calls(child, mut locals, mut calls, mut generic_calls)!

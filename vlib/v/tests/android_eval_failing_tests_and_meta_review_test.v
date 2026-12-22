@@ -8,7 +8,7 @@ fn test_android_print_keeps_its_prototype_with_system_headers() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
-	output := os.join_path(root, 'main.c')
+	arches := ['arm64', 'arm32', 'amd64']
 	for system_headers in [false, true] {
 		prefix := if system_headers { '#include <stdlib.h>\nfn C.rand() i32\n' } else { '' }
 		value := if system_headers { 'C.rand()' } else { '42' }
@@ -19,14 +19,20 @@ fn main() {
 	eprintln("value: \${value}")
 }
 ')!
-		for arch in ['arm64', 'arm32', 'amd64'] {
-			generated := cmdexec.run_in_merged_with_env(@VEXE,
+		mut builds := []thread os.Result{}
+		for arch in arches {
+			output := os.join_path(root, '${arch}.c')
+			builds << spawn cmdexec.run_in_merged_with_env(@VEXE,
 				['-nocache', '-os', 'android', '-arch', arch, '-gc', 'none', '-o', output, source], '', {
 					'VEXE':   @VEXE
 					'VFLAGS': ''
 				})
+		}
+		// Join all builds before rewriting the shared source for the next header mode.
+		for i, generated in builds.wait() {
+			arch := arches[i]
 			assert generated.exit_code == 0, generated.output
-			code := os.read_file(output)!
+			code := os.read_file(os.join_path(root, '${arch}.c'))!
 			declarations := code.split_into_lines().filter(it.starts_with('i32 android_print('))
 			assert declarations.len == 1, '${arch}, system_headers=${system_headers}: ${declarations}'
 			declaration := declarations[0]
@@ -451,31 +457,41 @@ fn main() {
 			compiler_args << ['-d', 'no_segfault_handler']
 		}
 	}
-	for mode in ['uncached', 'cold', 'warm'] {
-		os.write_file(source, if mode == 'warm' { warm_program } else { program })!
-		mut args := compiler_args.clone()
-		if mode == 'uncached' { args << '-nocache' }
-		args << ['-o', output, source]
-		build := cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
-		assert build.exit_code == 0, '${mode}: ${build.output}'
-		parsed := build.output.all_after_last('parsed .v files').trim_space().all_before(' ').int()
-		if mode == 'cold' {
-			assert parsed > 1, build.output
-			assert build.output.contains('Caching module namedfields...'), build.output
-			assert os.walk_ext(cache, '.vh').any(os.file_name(it).starts_with('namedfields_'))
-		} else if mode == 'warm' {
-			assert !build.output.contains('Caching module '), build.output
-			assert !build.output.contains('V3 module cache miss'), build.output
-			assert !build.output.contains('V3 module cache object miss'), build.output
-			assert !build.output.contains('V3 module cache dependency miss'), build.output
-			assert !build.output.contains('V3 module cache fallback'), build.output
-			// Only the entry should be parsed from source; imports must use cached headers.
-			assert parsed == 1, build.output
-		}
-		run := cmdexec.run_in_merged_with_env(output, [], '', environment)
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == expected, '${mode}: ${run.output}'
+	// Both initial builds read the same source. Only the cold build populates the cache.
+	os.write_file(source, program)!
+	uncached_output := os.join_path(root, 'uncached')
+	uncached_job := spawn cmdexec.run_in_merged_with_env(@VEXE, [...compiler_args, '-nocache',
+		'-o', uncached_output, source], '', environment)
+	args := [...compiler_args, '-o', output, source]
+	cold := cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
+	uncached := uncached_job.wait()
+	check_named_fields_build('uncached', uncached, uncached_output, environment, expected)
+	check_named_fields_build('cold', cold, output, environment, expected)
+
+	os.write_file(source, warm_program)!
+	warm := cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
+	check_named_fields_build('warm', warm, output, environment, expected)
+}
+
+fn check_named_fields_build(mode string, build os.Result, output string, environment map[string]string, expected string) {
+	assert build.exit_code == 0, '${mode}: ${build.output}'
+	parsed := build.output.all_after_last('parsed .v files').trim_space().all_before(' ').int()
+	if mode == 'cold' {
+		assert parsed > 1, build.output
+		assert build.output.contains('Caching module namedfields...'), build.output
+		assert os.walk_ext(environment['V3CACHE'], '.vh').any(os.file_name(it).starts_with('namedfields_'))
+	} else if mode == 'warm' {
+		assert !build.output.contains('Caching module '), build.output
+		assert !build.output.contains('V3 module cache miss'), build.output
+		assert !build.output.contains('V3 module cache object miss'), build.output
+		assert !build.output.contains('V3 module cache dependency miss'), build.output
+		assert !build.output.contains('V3 module cache fallback'), build.output
+		// Only the entry should be parsed from source; imports must use cached headers.
+		assert parsed == 1, build.output
 	}
+	run := cmdexec.run_in_merged_with_env(output, [], '', environment)
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == expected, '${mode}: ${run.output}'
 }
 
 fn test_meta_type_return_diagnostics() ! {

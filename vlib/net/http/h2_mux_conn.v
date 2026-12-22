@@ -1359,6 +1359,9 @@ fn (mut c H2MuxConn) reader_should_exit() bool {
 // is_transport_timeout_error recognizes read-timeout errors, which wake the
 // reader for shutdown checks rather than killing the connection.
 fn is_transport_timeout_error(err IError) bool {
+	if err.code() == net.err_timed_out_code {
+		return true
+	}
 	msg := err.msg().to_lower()
 	return msg.contains('timed out') || msg.contains('timeout')
 }

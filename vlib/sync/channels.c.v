@@ -209,7 +209,7 @@ pub fn (mut ch Channel) close(errs ...IError) {
 
 @[inline]
 fn (ch &Channel) closed_error() IError {
-	if ch.close_err !is None__ {
+	if ch.close_err !is none {
 		return ch.close_err
 	}
 	return error('channel closed')

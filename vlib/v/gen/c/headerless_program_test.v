@@ -102,6 +102,42 @@ fn test_headerless_test_statistics_without_importing_time() {
 	assert run.output.contains('1 passed'), run.output
 }
 
+fn test_headerless_os_declarations_pass_clang_diagnostics() {
+	$if !linux || freestanding {
+		return
+	}
+	clang := os.find_abs_path_of_executable('clang') or { return }
+	root := os.join_path(os.vtmp_dir(), 'headerless_os_decls_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	c_file := os.join_path(root, 'main.c')
+	// The first function calls the second through its forward declaration.
+	os.write_file(source, 'import os
+
+@[noreturn]
+fn fail_walk() {
+	stop_walk()
+}
+
+@[noreturn]
+fn stop_walk() {
+	panic("missing path")
+}
+
+fn main() {
+	if os.args.len < 2 { fail_walk() }
+	os.walk(os.args[1], fn (path string) { println(path) })
+}
+')!
+	generated := run_headerless_v(['-b', 'c', '-nocache', '-gc', 'none', '-o', c_file, source])
+	assert generated.exit_code == 0, generated.output
+	checked := cmdexec.run(clang, ['-fsyntax-only', '-Werror=format', '-Werror=invalid-noreturn',
+		'-Werror=macro-redefined', '-Werror=incompatible-library-redeclaration',
+		'-Werror=incompatible-pointer-types-discards-qualifiers', c_file])
+	assert checked.exit_code == 0, checked.output
+}
+
 fn test_posix_hello_world_c_has_no_includes() {
 	$if windows || freestanding || vinix {
 		return
@@ -112,13 +148,18 @@ fn test_posix_hello_world_c_has_no_includes() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'hello_world.v')
-	c_file := os.join_path(root, 'hello_world.c')
 	os.write_file(source, "println('Hello, World!')\n")!
-	for gc in ['none', 'boehm', 'boehm_leak'] {
+	collectors := ['none', 'boehm', 'boehm_leak']
+	mut runs := []thread os.Result{}
+	for gc in collectors {
 		program := os.join_path(root, 'hello_world_${gc}')
 		// An explicit C backend keeps the source file used by this build.
-		run := run_headerless_v(['-b', 'c', '-nocache', '-no-retry-compilation', '-gc', gc, '-o',
-			program, 'run', source])
+		runs << spawn run_headerless_v(['-b', 'c', '-nocache', '-no-retry-compilation', '-gc',
+			gc, '-o', program, 'run', source])
+	}
+	for i, run in runs.wait() {
+		gc := collectors[i]
+		program := os.join_path(root, 'hello_world_${gc}')
 		assert run.exit_code == 0, run.output
 		assert run.output == 'Hello, World!\n', run.output
 		code := os.read_file('${program}.c')!
@@ -129,8 +170,15 @@ fn test_posix_hello_world_c_has_no_includes() {
 	}
 	// These exercise the driver with a host, WebAssembly, and Windows target.
 	// The ordinary POSIX target matrix is checked by the literal-output generator tests.
-	for target in ['linux', 'wasm32_emscripten', 'windows'] {
-		generated := run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
+	targets := ['linux', 'wasm32_emscripten', 'windows']
+	mut builds := []thread os.Result{}
+	for target in targets {
+		c_file := os.join_path(root, 'hello_world_${target}.c')
+		builds << spawn run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
+	}
+	for i, generated in builds.wait() {
+		target := targets[i]
+		c_file := os.join_path(root, 'hello_world_${target}.c')
 		assert generated.exit_code == 0, generated.output
 		assert !os.read_file(c_file)!.contains('#include'), target
 	}
@@ -170,7 +218,7 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
-	c_file := os.join_path(root, 'main.c')
+	targets := ['freebsd', 'openbsd']
 	program := 'import os\nfn main() {\n executable := os.executable()\n assert os.is_file(executable)\n assert os.real_path(executable) == os.real_path(os.args[0])\n}\n'
 	for with_explicit_header in [false, true] {
 		os.write_file(source, if with_explicit_header {
@@ -178,9 +226,15 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 		} else {
 			program
 		})!
-		for target in ['freebsd', 'openbsd'] {
-			generated := run_headerless_target_v(['-nocache', '-gc', 'none', '-os', target, '-o',
-				c_file, source])
+		mut builds := []thread os.Result{}
+		for target in targets {
+			c_file := os.join_path(root, '${target}.c')
+			builds << spawn run_headerless_target_v(['-nocache', '-gc', 'none', '-os', target,
+				'-o', c_file, source])
+		}
+		for i, generated in builds.wait() {
+			target := targets[i]
+			c_file := os.join_path(root, '${target}.c')
 			assert generated.exit_code == 0, generated.output
 			code := os.read_file(c_file)!
 			assert code.contains('sysctl('), target
@@ -312,6 +366,18 @@ fn assert_self_c_compiler_owned_includes(code string) {
 	}
 }
 
+fn headerless_portable_self_c(root string) !string {
+	// Windows checks the Linux snapshot because its native C needs SDK headers.
+	// On Linux the target syntax checks also use this snapshot.
+	$if linux || windows {
+		return headerless_linux_bootstrap_c()
+	} $else {
+		portable := os.join_path(root, 'portable.c')
+		generate_headerless_self_c(portable, ['-cross'])!
+		return portable
+	}
+}
+
 fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	$if !(macos || linux || windows || freebsd || openbsd || dragonfly || android || termux || ios) || freestanding {
 		return
@@ -320,7 +386,14 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	c_file := os.join_path(root, 'v.c')
-	generate_headerless_self_c(c_file, ['-gc', 'none', '-prealloc', '-compile-backend', 'fastc'])!
+	native_job := spawn generate_headerless_self_c(c_file, ['-gc', 'none', '-prealloc',
+		'-compile-backend', 'fastc'])
+	portable_file := headerless_portable_self_c(root) or {
+		// Join the writer before the temporary directory is removed.
+		native_job.wait()!
+		panic(err)
+	}
+	native_job.wait()!
 	native := os.read_file(c_file)!
 	assert native.len > 0
 	// Windows host C is not headerless: builtin_windows.c.v and other Windows modules
@@ -331,15 +404,6 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 		assert_self_c_compiler_owned_includes(native)
 	}
 
-	// On Windows explicitly target Linux so the strict portable-header contract
-	// is tested too, rather than applying it to the SDK-backed Windows snapshot.
-	// On Linux the compiler snapshot is also used by the target syntax checks.
-	portable_file := $if linux || windows {
-		headerless_linux_bootstrap_c()!
-	} $else {
-		generate_headerless_self_c(c_file, ['-cross'])!
-		c_file
-	}
 	portable := os.read_file(portable_file)!
 	assert_self_c_directory_bindings(portable)
 	// Portable snapshots also carry a header-based variant for 32-bit hosts.
@@ -451,14 +515,14 @@ fn test_linux_generated_self_c_compiles_for_bootstrap_targets() {
 fn test_compiler_source_checks_for_32_bit_hosts() {
 	// A 32-bit host builds cmd/v with every backend, so an `int` literal that only
 	// fits 64 bits stops its `make` at v1 -> v2.
-	for os_name, arch in {
-		'linux':   'arm32'
-		'freebsd': 'x86'
-	} {
-		checked := run_headerless_target_v(['-nocache', '-os', os_name, '-arch', arch, '-check',
-			os.join_path(@VEXEROOT, 'cmd', 'v')])
-		assert checked.exit_code == 0, '${os_name}/${arch}: ${checked.output}'
-	}
+	source := os.join_path(@VEXEROOT, 'cmd', 'v')
+	linux_job := spawn run_headerless_target_v(['-nocache', '-os', 'linux', '-arch', 'arm32', '-check',
+		source])
+	freebsd := run_headerless_target_v(['-nocache', '-os', 'freebsd', '-arch', 'x86', '-check',
+		source])
+	linux := linux_job.wait()
+	assert linux.exit_code == 0, 'linux/arm32: ${linux.output}'
+	assert freebsd.exit_code == 0, 'freebsd/x86: ${freebsd.output}'
 }
 
 fn test_headerless_standard_modules_and_native_helpers() {
@@ -471,12 +535,17 @@ fn test_headerless_standard_modules_and_native_helpers() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nimport time\nimport math\nimport runtime\nimport sync\nfn main() {\n assert os.exec(["printf", "OK"]).output == "OK"\n assert time.now().year > 1970\n assert math.sqrt(9) == 3\n assert runtime.free_memory()! > 0\n assert runtime.used_memory()! > 0\n mut wg := sync.new_waitgroup()\n wg.go(fn () {})\n wg.wait()\n println("OK")\n}\n')!
 	c_file := os.join_path(root, 'main.c')
+	mut runs := []thread os.Result{}
+	for cc in ['tcc', 'clang'] {
+		program := os.join_path(root, 'main_${cc}')
+		runs << spawn run_headerless_target_v(['-nocache', '-cc', cc, '-thread-stack-size', '65536',
+			'-no-retry-compilation', '-o', program, 'run', source])
+	}
 	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
+	results := runs.wait()
 	assert generated.exit_code == 0, generated.output
 	assert os.read_file(c_file)!.split_into_lines().all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
-	for cc in ['tcc', 'clang'] {
-		run := run_headerless_target_v(['-nocache', '-cc', cc, '-thread-stack-size', '65536',
-			'-no-retry-compilation', 'run', source])
+	for run in results {
 		assert run.exit_code == 0, run.output
 		assert run.output == 'OK\n', run.output
 	}
@@ -521,12 +590,20 @@ fn test_cached_member_name_does_not_register_a_program_cleanup_hook() {
 	root := os.join_path(os.vtmp_dir(), 'cached_cleanup_member_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	for gc in ['none', 'boehm'] {
-		for message in ['first', 'second', 'second'] {
+	// Keep a stable source path per GC and finish both runs before each rewrite.
+	modes := ['none', 'boehm']
+	for message in ['first', 'second', 'second'] {
+		for gc in modes {
+			source := os.join_path(root, 'main_${gc}.v')
 			os.write_file(source, '@[translated]\nmodule main\nstruct Holder { _vcleanup int }\nfn main() { value := Holder{_vcleanup: 42}; println(value._vcleanup); println("${message}") }\n')!
-			run := run_headerless_host_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation', 'run',
-				source])
+		}
+		mut runs := []thread os.Result{}
+		for gc in modes {
+			source := os.join_path(root, 'main_${gc}.v')
+			runs << spawn run_headerless_host_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation',
+				'run', source])
+		}
+		for run in runs.wait() {
 			assert run.exit_code == 0, run.output
 			assert run.output == '42\n${message}\n', run.output
 		}

@@ -79,7 +79,8 @@ fn test_explicit_allocator_rejects_invalid_uses() ! {
 	source := os.join_path(work_dir, 'errors.v')
 	binary := os.join_path(work_dir, 'errors' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, allocator_errors_source)!
-	compile := os.exec([@VEXE, '-gc', 'none', '-o', binary, source])
+	// This one-off program only needs the panic messages and exit codes.
+	compile := os.exec([@VEXE, '-nocache', '-d', 'no_backtrace', '-gc', 'none', '-o', binary, source])
 	assert compile.exit_code == 0, compile.output
 	for case_name, message in {
 		'negative_heap':                     'negative allocation size'
