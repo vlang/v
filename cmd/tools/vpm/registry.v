@@ -544,9 +544,15 @@ pub fn handle_request(registry Registry, method string, path string, query map[s
 	}
 
 	// GET /advisories.json serves the security advisories this registry
-	// publishes for the modules it hosts.
+	// publishes for the modules it hosts. GET /advisories.json.sig serves the
+	// ed25519 signature over the exact bytes of that feed, so a client that
+	// pinned the registry key can tell a real feed from one injected into a
+	// mirror.
 	if path == '/advisories.json' && method == 'GET' {
 		return registry.advisories_json()
+	}
+	if path == '/advisories.json.sig' && method == 'GET' {
+		return json2.encode(registry.advisories_signature())
 	}
 
 	// GET /<module>/@v/<version>.zip streams the published archive. The bytes
@@ -670,6 +676,19 @@ pub fn (r &Registry) advisories_json() string {
 	data := os.read_file(path) or { return registry_error_body }
 	advisories := parse_advisories(data) or { return registry_error_body }
 	return json2.encode(advisories)
+}
+
+// advisories_signature signs the advisory feed exactly as it is served. An
+// unsigned registry, or one whose feed cannot be read, returns '', which a
+// client reads as "this registry does not vouch for the feed".
+pub fn (r &Registry) advisories_signature() string {
+	key := r.signing_key() or { return '' }
+	body := r.advisories_json()
+	if body == registry_error_body {
+		return ''
+	}
+	sig := ed25519.sign(key, body.bytes()) or { return '' }
+	return sig.hex()
 }
 
 // signature signs the canonical form of the index and returns a hex-encoded

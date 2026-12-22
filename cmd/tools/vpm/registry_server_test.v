@@ -84,6 +84,26 @@ fn test_the_client_pins_and_verifies_the_registry_key() {
 	assert os.read_file(registry_index_pin_path(running.base))!.trim_space() == srv_test_public_hex
 }
 
+// The advisory feed is signed exactly as served, so a client that pinned the
+// registry key can verify it without trusting the transport.
+fn test_the_advisory_feed_is_signed() {
+	os.setenv('VPM_REGISTRY_KEY', srv_test_seed_hex, true)
+	defer { os.unsetenv('VPM_REGISTRY_KEY') }
+	os.mkdir_all(os.join_path(srv_root, '.vpm-registry'))!
+	os.write_file(os.join_path(srv_root, '.vpm-registry', 'advisories.json'),
+		'[{"id":"CVE-1","module":"alpha","affected":"<1.0.0","severity":"high","summary":"demo","url":""}]')!
+	r := new_registry()
+	mut running := start_registry(r)!
+	defer { running.server.close() }
+	body := http.get('${running.base}/advisories.json')!.body
+	sig := json2.decode[string](http.get('${running.base}/advisories.json.sig')!.body)!
+	verify_signed_bytes(running.base, 'an advisory feed', srv_test_public_hex, body, sig)!
+	if _ := verify_signed_bytes(running.base, 'an advisory feed', srv_test_public_hex,
+		body + ' ', sig) {
+		assert false, 'an edited advisory feed verified'
+	}
+}
+
 fn test_registry_accepts_requests_after_an_empty_connection() {
 	mut running := start_registry(new_registry())!
 	defer { running.server.close() }

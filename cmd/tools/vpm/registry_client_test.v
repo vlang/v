@@ -835,14 +835,16 @@ fn test_registry_index_verification_covers_the_served_bytes() {
 		assert false, 'a valid signature was refused: ${err.msg()}'
 		return
 	}
-	if _ := verify_registry_index('https://registry.invalid', registry_test_public_hex, body + ' ',
-		sig) {
-		assert false, 'an edited index verified'
+	mut edited_verified := true
+	verify_registry_index('https://registry.invalid', registry_test_public_hex, body + ' ', sig) or {
+		edited_verified = false
 	}
-	if _ := verify_registry_index('https://registry.invalid', registry_other_public_hex, body,
-		sig) {
-		assert false, 'a signature verified under another key'
+	assert !edited_verified, 'an edited index verified'
+	mut wrong_key_verified := true
+	verify_registry_index('https://registry.invalid', registry_other_public_hex, body, sig) or {
+		wrong_key_verified = false
 	}
+	assert !wrong_key_verified, 'a signature verified under another key'
 }
 
 fn test_an_unsigned_registry_vouches_for_nothing() {

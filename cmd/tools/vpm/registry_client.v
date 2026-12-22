@@ -250,16 +250,24 @@ fn trusted_registry_key(url string, served string) !string {
 // verify_registry_index checks `signature` over the exact bytes of `body`
 // against `public_key`. The body is never re-encoded: the signature covers what
 // was served, so verifying a re-encoding would check a different document.
-fn verify_registry_index(url string, public_key string, body string, signature string) ! {
+// verify_signed_bytes checks `signature` over the exact bytes of `body`
+// against `public_key`. `what` names the document in the error, so a failed
+// advisory check does not read like a failed index check. The body is never
+// re-encoded: the signature covers what was served.
+fn verify_signed_bytes(url string, what string, public_key string, body string, signature string) ! {
 	key := hexcode.decode(public_key) or {
 		return error('the registry at `${url}` serves a public key that is not hex.')
 	}
 	sig := hexcode.decode(signature) or {
-		return error('the registry at `${url}` serves a signature that is not hex.')
+		return error('the registry at `${url}` serves ${what} signature that is not hex.')
 	}
 	if !(ed25519.verify(key, body.bytes(), sig) or { false }) {
-		return error('the registry at `${url}` served an index that does not match its signature.')
+		return error('the registry at `${url}` served ${what} that does not match its signature.')
 	}
+}
+
+fn verify_registry_index(url string, public_key string, body string, signature string) ! {
+	verify_signed_bytes(url, 'an index', public_key, body, signature)!
 }
 
 // fetch_registry_index returns the signed registry index at `url`, verifying it
