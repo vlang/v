@@ -10964,7 +10964,16 @@ fn (mut b Builder) build_assign(node flat.Node) {
 			addr := if lhs.kind == .selector {
 				b.build_selector_addr(lhs)
 			} else if lhs.kind == .prefix && lhs.children_count > 0 {
-				b.build_expr(b.a.child(&lhs, 0))
+				child := b.a.child(&lhs, 0)
+				ptr := b.build_expr(child)
+				// A mutable fixed array points to inline elements. Give the store the
+				// full array type so it copies the elements into the caller's storage.
+				if name := b.fixed_array_expr_type_name(child) {
+					array_type := b.resolve_struct_storage_type(name, b.cur_module)
+					b.emit1(.bitcast, b.m.type_store.get_ptr(array_type), ptr)
+				} else {
+					ptr
+				}
 			} else {
 				b.build_index_lvalue_addr(lhs_id, lhs, node.op)
 			}
