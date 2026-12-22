@@ -280,6 +280,27 @@ fn test_file_server_etag_and_if_none_match() {
 	assert other.body == 'hello world'
 }
 
+fn test_file_server_uses_a_custom_etag() {
+	mut s := file_server(file_server_test_fs(), FileServerOptions{
+		etag: fn (name string) ?string {
+			if name == 'hello.txt' {
+				return '"from-hash"'
+			}
+			return none
+		}
+	})
+	custom := s.handle(file_server_request(.get, '/hello.txt'))
+	assert (custom.header.get(.etag) or { '' }) == '"from-hash"'
+	not_modified := s.handle(file_server_request(.get, '/hello.txt', HeaderConfig{
+		key:   .if_none_match
+		value: '"from-hash"'
+	}))
+	assert not_modified.status_code == 304
+	fallback := s.handle(file_server_request(.get, '/page.css'))
+	assert fallback.header.contains(.etag)
+	assert (fallback.header.get(.etag) or { '' }) != '"from-hash"'
+}
+
 fn test_file_server_cache_control() {
 	root := file_server_test_fs()
 	mut cached := file_server(root, FileServerOptions{

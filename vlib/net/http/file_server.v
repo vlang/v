@@ -24,6 +24,10 @@ pub:
 	// mime_types overrides the Content-Type of an extension, e.g. `'.wasm': 'application/wasm'`.
 	// Keys are matched case-insensitively, with or without the leading dot.
 	mime_types map[string]string
+	// etag returns the entity tag of a served path, when the caller can compute
+	// one more cheaply than hashing the bytes (for example from a compile time
+	// content hash). Returning none falls back to hashing the served bytes.
+	etag fn (string) ?string = unsafe { nil }
 }
 
 // FileServer serves a filesystem over HTTP. It implements Handler.
@@ -50,6 +54,7 @@ pub fn file_server(root fs.FS, options FileServerOptions) FileServer {
 			cache_max_age: options.cache_max_age
 			precompressed: options.precompressed
 			mime_types:    mime_types
+			etag:          options.etag
 		}
 	}
 }
@@ -201,7 +206,11 @@ fn (s &FileServer) serve_file(req Request, name string) Response {
 		}
 	}
 	data := fs.read_file(s.root, served_name) or { return file_server_internal_error() }
-	etag := file_etag(data)
+	etag := if s.options.etag != unsafe { nil } {
+		s.options.etag(served_name) or { file_etag(data) }
+	} else {
+		file_etag(data)
+	}
 	mut header := new_header()
 	header.set(.etag, etag)
 	if content_encoding != '' {
