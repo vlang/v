@@ -7613,6 +7613,9 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		// `headerless_crypto_getrandom_helper` replaces getrandom_linux.h, and the
 		// headerless preamble owns SYS_getrandom, errno and getentropy's types.
 		'crypto/rand/internal/rand_darwin.c.v' { return include_arg == '<sys/random.h>' }
+		'crypto/rand/internal/rand_dragonfly.c.v', 'crypto/rand/internal/rand_ios.c.v' {
+			return include_arg == '<stdlib.h>'
+		}
 		'crypto/rand/internal/rand_linux.c.v', 'crypto/rand/internal/rand_android.c.v' {
 			return include_arg in ['<errno.h>', '<sys/random.h>', '<sys/syscall.h>', '<unistd.h>']
 				|| normalized_c_include_arg_path(include_arg) == root + '/vlib/crypto/rand/internal/getrandom_linux.h'
