@@ -16,9 +16,16 @@ fn find_interface_sum_escape_compiler() string {
 	return @VEXE
 }
 
-fn run_interface_sum_escape_fixture(source string, flags []string) os.Result {
-	return os.exec([interface_sum_escape_compiler, '-nocache', '-ownership', '-d', 'ownership',
-		'-gc', 'none', '-cc', 'clang', ...flags, source])
+const payload_modes = [['-no-parallel'], []string{}]
+const interface_sum_args = [interface_sum_escape_compiler, '-nocache', '-ownership', '-d', 'ownership',
+	'-gc', 'none', '-cc', 'clang']
+
+fn run_payload_modes(root string, source string, args []string) []os.Result {
+	return parallel.amap(payload_modes, fn [root, source, args] (mode []string) os.Result {
+		name := if mode.len == 0 { 'parallel' } else { 'serial' }
+		output := os.join_path(root, name)
+		return os.exec([...args, ...mode, '-o', output, 'run', source])
+	}, workers: 2)
 }
 
 struct InterfaceSumEscapeCase {
@@ -115,9 +122,12 @@ fn escaped_${i}() ${case.typ} {
 }
 ')!
 	}
-	for mode in [['-no-parallel'], []string{}] {
+	results := parallel.amap(payload_modes, fn [root] (mode []string) os.Result {
+		return os.exec([...interface_sum_args, ...mode, '-check', root])
+	}, workers: 2)
+	for index, out in results {
+		mode := payload_modes[index]
 		// Each file must report its own rejection in the shared compilation.
-		out := run_interface_sum_escape_fixture(root, [...mode, '-check'])
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		diagnostics := out.output.split_into_lines().filter(it.contains('cannot return a reference to local storage `local`'))
 		for i, case in cases {
@@ -183,8 +193,8 @@ fn main() {
 	if number is ValueTarget { assert number.target == 52 } else { panic("wrong number variant") }
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := run_interface_sum_escape_fixture(source, [...mode, 'run'])
+	for i, out in run_payload_modes(root, source, interface_sum_args) {
+		mode := payload_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }
@@ -207,8 +217,8 @@ fn main() {
 	assert (choice as CellPtr).value == 42
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := run_interface_sum_escape_fixture(source, [...mode, 'run'])
+	for i, out in run_payload_modes(root, source, interface_sum_args) {
+		mode := payload_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }
@@ -293,9 +303,8 @@ fn check_ownership_markers() {
 }
 ')!
 
-	for mode in [['-no-parallel'], []string{}] {
-		result := os.exec([@VEXE, '-no-memory-limit', '-nocache', '-ownership', '-d', 'ownership',
-			'-cc', 'clang', ...mode, 'run', root])
+	args := [@VEXE, '-no-memory-limit', '-nocache', '-ownership', '-d', 'ownership', '-cc', 'clang']
+	for result in run_payload_modes(root, root, args) {
 		assert result.exit_code == 0, result.output
 		assert result.output.split_into_lines() == ['ok', 'ownership markers'], result.output
 	}
