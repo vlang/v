@@ -2026,3 +2026,103 @@ fn test_slice_loop_bounds_that_write_are_rejected() ! {
 	program := generate_partial('slice_bound.v', slice_bound_effect_source, 64)!
 	assert program.skipped.any(it.function_name == 'check')
 }
+
+const embedded_field_source = 'struct Options {
+	pretty bool
+	depth  int
+}
+struct Enc {
+	Options
+	out []u8
+}
+fn C.get_enc() &Enc
+fn depth_of() int {
+	e := C.get_enc()
+	if e.pretty {
+		return e.depth
+	}
+	return 0
+}
+fn whole() bool {
+	e := C.get_enc()
+	o := e.Options
+	_ = o
+	return e.pretty
+}
+fn check() {
+	e := C.get_enc()
+	assert e.depth == 0
+}
+'
+
+// Fields of an embedded struct are promoted, as in V, and the embedded value
+// itself is read by its type name; both are unknown.
+fn test_fields_of_embedded_structs_of_unmodeled_values() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('embedded.c.v', embedded_field_source, 64)!
+	for name in ['depth_of', 'whole', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const fallible_mut_source = 'struct Pool {
+mut:
+	free []int
+	n    int
+}
+fn (mut p Pool) take() !int {
+	if p.free.len == 0 {
+		return error("empty")
+	}
+	p.n++
+	return p.free[0]
+}
+fn use(mut p Pool) !int {
+	x := p.take()!
+	return x
+}
+fn check(mut p Pool) {
+	p.n = 5
+	_ := p.take() or { 0 }
+	assert p.n == 5
+}
+'
+
+// A fallible call with `mut` arguments goes through its signature: the
+// arguments get fresh values.
+fn test_fallible_calls_with_mut_arguments() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('fallible_mut.v', fallible_mut_source, 64)!
+	for name in ['use', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const fallible_invariant_source = 'struct Span {
+mut:
+	lo int
+	hi int
+} invariant lo >= 0 && hi >= lo && hi - lo < 3
+fn (mut s Span) width() !int {
+	a := [0, 1, 2]
+	return a[s.hi - s.lo]
+}
+fn check() int {
+	mut s := Span{
+		lo: 0
+		hi: 1
+	}
+	s.hi = 10
+	x := s.width() or { 0 }
+	return x
+}
+'
+
+// The callee's proof assumes a struct invariant of its arguments, which only
+// an expanded call checks, so such a fallible call is not abstract.
+fn test_fallible_calls_with_invariant_arguments_are_not_abstract() ! {
+	program := generate_partial('fallible_invariant.v', fallible_invariant_source, 64)!
+	assert program.skipped.any(it.function_name == 'check')
+}

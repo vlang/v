@@ -630,7 +630,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		&& concrete == .void && g.can_abstract(target)
 		&& (g.has_element_address_argument(g.functions[target], argument_ids)
 			|| g.has_opaque_reference_argument(g.functions[target], argument_ids, state))
-		&& !g.has_range_parameter(g.functions[target])) {
+		&& !g.has_checked_parameter(g.functions[target])) {
 		// A skipped template is called through its generic signature, even
 		// with a scalar type argument.
 		if worker {
@@ -674,7 +674,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	}
 	if !is_group && !named && !worker && concrete == .void && declaration.requires.len == 0
 		&& g.can_abstract(target) && g.omits_or_names_arguments(declaration, argument_ids)
-		&& !g.has_range_parameter(declaration) {
+		&& !g.has_checked_parameter(declaration) {
 		// Defaults and named fields of a trailing `@[params]` struct, or a
 		// variadic tail, are matched to the declared signature only.
 		return g.abstract_call(node, target, argument_ids, mut state)
@@ -691,6 +691,12 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	mut_call := function.parameters.any(it.is_mut)
 	mut mut_targets := []string{}
 	if mut_call {
+		if function.return_mode != '' && !worker && !named && concrete == .void
+			&& g.can_abstract(target) && !g.has_checked_parameter(function) {
+			// A fallible call is not expanded; through its signature, its `mut`
+			// arguments get fresh values and its outcome is unknown.
+			return g.abstract_call(node, target, argument_ids, mut state)
+		}
 		if function.return_mode != '' || worker || named {
 			return g.failure(node, 'fallible, spawned or multiple-return calls with mut parameters are unsupported')
 		}
@@ -1164,6 +1170,26 @@ fn (g &Generator) omits_or_names_arguments(function Function, argument_ids []fla
 	}
 	return argument_ids.len != function.parameters.len
 		|| argument_ids.any(g.a.node(it).kind == .field_init)
+}
+
+// has_checked_parameter reports whether an argument needs a check that only
+// an expanded call makes: a range-typed value, or a struct with an
+// `invariant` that the callee's proof assumes.
+fn (g &Generator) has_checked_parameter(function Function) bool {
+	if g.has_range_parameter(function) { return true }
+	for parameter in function.parameters {
+		if parameter.record_name != '' && g.has_invariant(parameter.record_name) { return true }
+	}
+	return false
+}
+
+// has_invariant reports whether a struct declares an `invariant`.
+fn (g &Generator) has_invariant(record string) bool {
+	decl_id := g.struct_nodes[record] or { return false }
+	decl := g.a.node(decl_id)
+	if decl.children_count == 0 { return false }
+	clause := g.a.child_node(decl, decl.children_count - 1)
+	return clause.kind == .fn_contract && clause.value == 'invariant'
 }
 
 // has_range_parameter reports whether a parameter has an integer range type,

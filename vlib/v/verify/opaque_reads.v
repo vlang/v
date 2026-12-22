@@ -50,42 +50,58 @@ fn (g &Generator) opaque_operand(id flat.NodeId, state State) ?Value {
 // modeled; enums and every other type stay opaque.
 fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 	// Generic arguments do not change where a field is declared.
-	key := owner.type_name.all_before('[')
+	// A reference such as `&Node[T]` reads the fields of its target.
+	key := owner.type_name.trim_left('&').all_before('[')
 	if key == '' || key in g.interfaces { return none }
 	if fields := g.structs[key] {
-		field := fields[name] or { return none }
-		if field.typ.is_integer() || field.typ == .boolean || field.typ.is_float() {
-			// An enum value read from memory can be any value of its backing
-			// type; matches over it already allow values outside the members.
-			return OpaqueField{
-				typ:       field.typ
-				enum_name: field.enum_name
+		if field := fields[name] {
+			if field.typ.is_integer() || field.typ == .boolean || field.typ.is_float() {
+				// An enum value read from memory can be any value of its backing
+				// type; matches over it already allow values outside the members.
+				return OpaqueField{
+					typ:       field.typ
+					enum_name: field.enum_name
+				}
+			}
+			if field.typ == .text {
+				return OpaqueField{
+					typ: .text
+				}
+			}
+			if field.typ == .opaque && field.type_text != '' {
+				return OpaqueField{
+					typ:       .opaque
+					type_name: g.type_name_in(field.module_name, field.type_text)
+					pointer:   is_pointer_type(field.type_text)
+					pointee:   scalar_pointee(field.type_text)
+				}
 			}
 		}
-		if field.typ == .text {
-			return OpaqueField{
-				typ: .text
-			}
-		}
-		if field.typ == .opaque && field.type_text != '' {
-			return OpaqueField{
-				typ:       .opaque
-				type_name: g.type_name_in(field.module_name, field.type_text)
-				pointer:   is_pointer_type(field.type_text)
-				pointee:   scalar_pointee(field.type_text)
-			}
-		}
-		return none
+		// A field that the layout does not model is found in the declaration.
 	}
 	id := g.struct_nodes[key] or { return none }
 	file, _ := g.node_source(g.a.node(id))
 	module_name := g.modules[file]
+	mut embedded := []string{}
 	for field_id in g.a.children_of(g.a.node(id)) {
 		field := g.a.node(field_id)
-		if field.kind != .field_decl || field.value != name { continue }
+		if field.kind != .field_decl { continue }
+		if field.value != name {
+			flags := field.generic_params()[0] or { '' }
+			if flags.contains('e') && field.typ_text() != '' { embedded << field.typ_text() }
+			continue
+		}
 		flags := field.generic_params()[0] or { '' }
-		// An embedded struct is named by its type, not a field name.
-		if flags.contains('e') { return none }
+		// An embedded struct is named by its type, as `x.Log`; its value is
+		// unmodeled.
+		if flags.contains('e') {
+			text := field.typ_text()
+			if text == '' { return none }
+			return OpaqueField{
+				typ:       .opaque
+				type_name: g.type_name_in(module_name, text)
+			}
+		}
 		text := field.typ_text()
 		if text == '' { return none }
 		// A generic parameter such as `T` never names a type, even when a type
@@ -119,6 +135,15 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 			}
 		}
 		return opaque
+	}
+	// V promotes the fields of an embedded struct, as `c.sock.handle` from
+	// `Socket` in `TcpSocket`; V rejects ambiguous promotions.
+	for text in embedded {
+		inner := Value{
+			typ:       .opaque
+			type_name: g.type_name_in(module_name, text)
+		}
+		if found := g.opaque_field(inner, name) { return found }
 	}
 	return none
 }

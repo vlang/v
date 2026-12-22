@@ -644,11 +644,14 @@ of a `&u8` parameter, `key in m` for a map or array, and an integer, Boolean or 
 its struct type, as in `list.count` for a generic `List[T]`. An opaque dynamic array, such as a
 field `buf []u8`, reads as an array, so `b.buf[i]` is checked against `b.buf.len`; elements of
 other types are opaque and keep their type, as in `t.nodes[i].left`. An element of a nested
-array such as `[][]u8` is an opaque array whose `len` is unknown on every read. `m[key]` and
-`m[key] or { ... }` of an opaque map give a fresh value, a literal of an opaque struct such as
-`Box[int]{ v: x }` is opaque unless a default can run code, and `for x in s.items` loops over an
-opaque array. When the body can write memory, every iteration reads a new length and element,
-as V reads the field again. Reads of one path without an index agree until the next call or
+array such as `[][]u8` is an opaque array whose `len` is unknown on every read. Fields of an
+embedded struct are promoted, as `e.depth` from `Options` in `struct Enc { Options }`, and
+`e.Options` reads the embedded value; a reference such as `&Node[T]` reads its target's
+fields. `m[key]` and `m[key] or { ... }` of an opaque map give a fresh value, a literal of an
+opaque struct such as `Box[int]{ v: x }` is opaque unless a default can run code, and
+`for x in s.items` loops over an opaque array. When the body can write memory, every
+iteration reads a new length and element, as V reads the field again. Reads of one path
+without an index agree until the next call or
 write that can change memory, such as an element or field assignment, an append or an
 interpolation of a struct, whose `str` method can run any code; each loop iteration starts
 over. Operator overloads, `in` on opaque arrays or maps of struct elements, reads of missing
@@ -693,7 +696,9 @@ whenever the callee fails, whatever the callee is. A fallback for an opaque payl
 itself be opaque.
 
 A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
-own proof. By default a call gives the mutable local a fresh value of the same shape.
+own proof. By default a call gives the mutable local a fresh value of the same shape. An
+option or result call with `mut` arguments is an abstract call through its signature, unless
+a parameter has a range type or a struct `invariant`, which only an expanded call checks.
 A write frame can preserve fields and constrain the new value. A function is skipped when a
 `mut` parameter can share memory with another `mut`, reference, array or interface parameter: a
 struct with a field or nested struct of the other's type, a reference to a scalar of an array
