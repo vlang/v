@@ -770,11 +770,42 @@ fn test_named_generic_type_cast_retains_cast_behavior() {
 	check_and_run_generic_fixture(@VEXE, root, source, []string{})
 }
 
+struct BorrowedViewCase {
+	source         string
+	expected_error string
+}
+
+fn check_borrowed_views(root string, cases []BorrowedViewCase) ! {
+	modes := [['-no-parallel'], []string{}]
+	mut commands := [][]string{}
+	for i, fixture in cases {
+		dir := os.join_path(root, 'case_${i}')
+		os.mkdir(dir)!
+		source := os.join_path(dir, 'main.v')
+		os.write_file(source, fixture.source)!
+		for mode in modes {
+			args := [...borrowed_range_compiler_args, ...mode, '-check', source]
+			commands << args
+		}
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, result in results {
+		fixture := cases[i / modes.len]
+		if fixture.expected_error == '' {
+			assert result.exit_code == 0, '${commands[i]}: ${result.output}'
+		} else {
+			assert result.exit_code != 0, '${commands[i]}: ${fixture.source}'
+			assert result.output.contains(fixture.expected_error), '${commands[i]}: ${result.output}'
+		}
+	}
+}
+
 fn test_borrowed_field_returns_keep_their_source_live() {
 	root := os.join_path(os.vtmp_dir(), 'borrowed_field_return_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	buffer_code := "
 struct Buffer {
 mut:
@@ -802,33 +833,31 @@ fn (reference BufferRef['a]) as_slice['a]() &'a []u8 {
  return reference.buffer.as_slice()
 }
 "
-	for mode in [['-no-parallel'], []string{}] {
-		args := [...borrowed_range_compiler_args, ...mode, '-check', source]
-		os.write_file(source, buffer_code + "
+	check_borrowed_views(root, [
+		BorrowedViewCase{
+			source:         buffer_code + "
 fn escaped['a]() &'a []u8 {
  buffer := Buffer{bytes: [u8(1)]}
  return buffer.forwarded()
 }
 
 fn main() { println(escaped().len) }
-")!
-		escape := os.exec(args)
-		assert escape.exit_code != 0, '${mode}: ${escape.output}'
-		assert escape.output.contains('cannot return a reference to local storage `buffer`'), '${mode}: ${escape.output}'
-
-		os.write_file(source, buffer_code + '
+"
+			expected_error: 'cannot return a reference to local storage `buffer`'
+		},
+		BorrowedViewCase{
+			source:         buffer_code + '
 fn main() {
  mut buffer := Buffer{bytes: [u8(1)]}
  view := buffer.as_slice()
  buffer.clear()
  assert view.len == 1
 }
-')!
-		mutation := os.exec(args)
-		assert mutation.exit_code != 0, '${mode}: ${mutation.output}'
-		assert mutation.output.contains('borrowed as immutable'), '${mode}: ${mutation.output}'
-
-		os.write_file(source, buffer_code + '
+'
+			expected_error: 'borrowed as immutable'
+		},
+		BorrowedViewCase{
+			source: buffer_code + '
 fn main() {
  mut buffer := Buffer{bytes: [u8(1)]}
  {
@@ -840,17 +869,15 @@ fn main() {
  }
  buffer.clear()
 }
-')!
-		valid := os.exec(args)
-		assert valid.exit_code == 0, '${mode}: ${valid.output}'
-	}
+'
+		},
+	])!
 }
 
 fn test_unwrapped_views_keep_their_input_borrowed() {
 	root := os.join_path(os.vtmp_dir(), 'borrowed_option_view_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	view_code := "
 struct View['a] {
  bytes &'a []u8
@@ -861,21 +888,20 @@ fn view['a](bytes &'a []u8) ?View['a] {
  return View{bytes: bytes}
 }
 "
-	for mode in [['-no-parallel'], []string{}] {
-		args := [...borrowed_range_compiler_args, ...mode, '-check', source]
-		os.write_file(source, view_code + '
+	check_borrowed_views(root, [
+		BorrowedViewCase{
+			source:         view_code + '
 fn main() {
  mut bytes := [u8(1)]
  text := view(&bytes) or { panic("missing view") }
  bytes[0] = 2
  assert text.bytes.len == 1
 }
-')!
-		mutation := os.exec(args)
-		assert mutation.exit_code != 0, '${mode}: ${mutation.output}'
-		assert mutation.output.contains('`bytes` is borrowed by `text.bytes`'), '${mode}: ${mutation.output}'
-
-		os.write_file(source, view_code + '
+'
+			expected_error: '`bytes` is borrowed by `text.bytes`'
+		},
+		BorrowedViewCase{
+			source: view_code + '
 fn main() {
  mut bytes := [u8(1)]
  {
@@ -884,8 +910,7 @@ fn main() {
  }
  bytes[0] = 2
 }
-')!
-		valid := os.exec(args)
-		assert valid.exit_code == 0, '${mode}: ${valid.output}'
-	}
+'
+		},
+	])!
 }
