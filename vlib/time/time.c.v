@@ -108,7 +108,7 @@ pub fn unix_now() i64 {
 	$if vlibc ?&& !i386 {
 		return vlibc_now_realtime_ns() / 1_000_000_000
 	}
-	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+	$if freestanding && (linux || (macos && amd64)) && !native {
 		sec, _ := bare_realtime_parts()
 		return sec
 	} $else {
@@ -123,7 +123,7 @@ pub fn ticks() i64 {
 	$if vlibc ?&& !i386 {
 		return vlibc_now_realtime_ns() / 1_000_000
 	}
-	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+	$if freestanding && (linux || (macos && amd64)) && !native {
 		sec, nanos := bare_realtime_parts()
 		return sec * 1000 + i64(nanos / 1_000_000)
 	} $else $if windows {

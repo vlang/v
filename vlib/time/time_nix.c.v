@@ -73,7 +73,7 @@ pub fn (t Time) local() Time {
 	if t.is_local {
 		return t
 	}
-	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+	$if freestanding && (linux || (macos && amd64)) && !native {
 		return bare_local_from_unix(t.unix(), t.nanosecond)
 	} $else {
 		loc_tm := C.tm{}
@@ -121,7 +121,7 @@ fn vpc_now() u64 {
 // this should be implemented properly with support for leap seconds.
 // It uses the realtime clock to get and converts it to local time
 fn linux_now() Time {
-	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+	$if freestanding && (linux || (macos && amd64)) && !native {
 		sec, nanos := bare_realtime_parts()
 		return bare_local_from_unix(sec, nanos)
 	} $else {
