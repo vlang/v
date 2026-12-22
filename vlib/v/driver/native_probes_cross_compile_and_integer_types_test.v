@@ -31,22 +31,20 @@ fn test_uncached_c_output_does_not_probe_native_headers() {
 		directives << '#${directive} "@DIR/${name}"'
 	}
 	source := os.join_path(root, 'main.c.v')
-	output := os.join_path(root, 'main.c')
+	outputs := [os.join_path(root, 'main.c'), os.join_path(root, 'serial.c')]
 	os.write_file(source, 'module main
 import crypto.sha3
 ${directives.join('\n')}
 fn main() { println(sha3.sum512([]u8{})) }
 ')!
-	for serial in [false, true] {
-		mut args := ['-nocache', '-cc', c_compiler, '-o', output]
-		if serial {
-			args << '-no-parallel'
-		}
-		args << source
-		result := cmdexec.run(@VEXE, args)
+	args := ['-nocache', '-cc', c_compiler]
+	parallel_job := spawn cmdexec.run(@VEXE, [...args, '-o', outputs[0], source])
+	serial := cmdexec.run(@VEXE, [...args, '-o', outputs[1], '-no-parallel', source])
+	parallel_result := parallel_job.wait()
+	for i, result in [parallel_result, serial] {
 		assert result.exit_code == 0, result.output
 		assert !os.exists(probe_log), 'C emission unexpectedly invoked the native compiler'
-		generated := os.read_file(output)!
+		generated := os.read_file(outputs[i])!
 		assert generated.contains('v_')
 		assert generated.contains('sha3__sum512')
 		for header in headers {
