@@ -72,8 +72,19 @@ Gzip decompression reads all concatenated members and validates each member sepa
 
 A callback returning zero aborts decompression immediately. The returned count covers delivered
 bytes; unread compressed data and container checksums are not validated after an abort.
+Callback decompression keeps only the 32 KiB DEFLATE window and one output chunk, so a stream
+that expands to gigabytes is never held in memory. `decompress_with_callback_and_consumed`
+returns a `CallbackResult` with the delivered count and the input bytes consumed, which detects
+trailing data after a raw DEFLATE stream.
 `max_safe_inflate_output_len()` returns the largest output limit that can be enforced before the
 internal DEFLATE history array reaches its platform growth limit.
+
+`decompress_bounded`, `decompress_zlib_bounded` and `decompress_gzip_bounded` collect at most a
+caller-given number of output bytes. When a stream would produce more, they fail with
+`OutputLimitExceeded` instead of allocating further; the gzip limit is cumulative over all members.
+A negative limit, or one above `max_safe_inflate_output_len()`, is rejected before decoding, and a
+stream that fits the limit exactly is still fully validated (Adler-32, CRC-32 and size trailers,
+and no trailing data).
 
 Inflation rejects dynamic blocks without an end-of-block code, invalid or incomplete Huffman
 codes, and code-length repeats beyond the declared alphabets. A literals-only block may omit
