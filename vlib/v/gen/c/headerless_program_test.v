@@ -141,7 +141,17 @@ fn test_posix_hello_world_c_has_no_includes() {
 		runs << spawn run_headerless_v(['-b', 'c', '-nocache', '-no-retry-compilation', '-gc',
 			gc, '-o', program, 'run', source])
 	}
-	for i, run in runs.wait() {
+	// Generate C for the three targets while the host executables build.
+	// The ordinary POSIX target matrix is checked by the literal-output generator tests.
+	targets := ['linux', 'wasm32_emscripten', 'windows']
+	mut builds := []thread os.Result{}
+	for target in targets {
+		c_file := os.join_path(root, 'hello_world_${target}.c')
+		builds << spawn run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
+	}
+	run_results := runs.wait()
+	build_results := builds.wait()
+	for i, run in run_results {
 		gc := collectors[i]
 		program := os.join_path(root, 'hello_world_${gc}')
 		assert run.exit_code == 0, run.output
@@ -152,15 +162,7 @@ fn test_posix_hello_world_c_has_no_includes() {
 		assert code.contains('int puts(const char*'), gc
 		assert !code.contains('malloc') && !code.contains('GC_') && !code.contains('gc_'), gc
 	}
-	// These exercise the driver with a host, WebAssembly, and Windows target.
-	// The ordinary POSIX target matrix is checked by the literal-output generator tests.
-	targets := ['linux', 'wasm32_emscripten', 'windows']
-	mut builds := []thread os.Result{}
-	for target in targets {
-		c_file := os.join_path(root, 'hello_world_${target}.c')
-		builds << spawn run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
-	}
-	for i, generated in builds.wait() {
+	for i, generated in build_results {
 		target := targets[i]
 		c_file := os.join_path(root, 'hello_world_${target}.c')
 		assert generated.exit_code == 0, generated.output
