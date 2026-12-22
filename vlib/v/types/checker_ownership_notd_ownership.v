@@ -279,6 +279,10 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(_ flat.NodeId, _ OwnershipT
 }
 
 // ownership_struct_literal_fresh_fields requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_method_returns_receiver(_ string) bool {
+	return false
+}
+
 pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(_ flat.NodeId) []string {
 	return []string{}
 }

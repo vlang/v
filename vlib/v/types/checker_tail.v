@@ -14670,7 +14670,15 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		if int(recv_id) in tc.receiver_checked_by_resolve {
 			tc.receiver_checked_by_resolve.delete(int(recv_id))
 		} else {
-			tc.check_node(recv_id)
+			$if ownership ? {
+				// Like a value argument (see ownership_should_defer_call_arg_aggregate_consumption),
+				// a literal value receiver does not move its fields while it is checked. A
+				// method that can return its receiver keeps them, so they are moved.
+				tc.ownership_check_node_with_aggregate_consumption_mode(recv_id, info.params[0] !is Pointer
+					&& !tc.ownership_method_returns_receiver(info.name))
+			} $else {
+				tc.check_node(recv_id)
+			}
 		}
 		recv_type := tc.smartcast_type(recv_id) or {
 			tc.cached_expr_type(recv_id) or { tc.resolve_type(recv_id) }
