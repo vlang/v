@@ -87,6 +87,21 @@ should see something like this:
  parallel jobs.
 ```
 
+NB 6: Test batching:
+Compatible _test.v files of a module are compiled into one binary, and their
+tests run one file after another in it, which avoids repeating the
+parse/check/transform work of the module under test for every file. Files that
+change the environment or the working directory, read os.args, call exit, use
+before_each/after_each, or have native directives, run on their own. When a
+batch fails, its files are run again one by one, so failures are reported per
+file.
+These environment variables control it:
+    VTEST_BATCH_SIZE          Max files in a batch.
+    VTEST_MODULE_BATCH_SIZE   Max internal tests in a batch.
+    VTEST_NO_BATCH=1          Run every file on its own.
+    VTEST_BATCH_MEMORY_LIMIT   Memory limit of a batch in MiB (default 4096).
+    VTEST_LIST_UNITS=path     Run nothing; list the units to build in `path`.
+
 See [TESTS.md](https://github.com/vlang/v/blob/master/TESTS.md) for more
 information about how to test V itself.
 
