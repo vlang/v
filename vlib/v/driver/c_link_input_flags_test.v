@@ -2221,26 +2221,28 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 	}
 	assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).inputs == closure.inputs
 	assert_native_interface_closure_starts_the_compiler_once(&a, &prefs, compiler, &inputs, root)!
+	// Reuse compiler detection across cases. Manifest checks still run the preprocessor each time.
+	mut stats := CObjectCacheStats{}
 	configuration_names := ['MBEDTLS_CONFIG_FILE', 'MBEDTLS_USER_CONFIG_FILE',
 		'MBEDTLS_PSA_CRYPTO_CONFIG', 'MBEDTLS_PSA_CRYPTO_CONFIG_FILE',
 		'MBEDTLS_PSA_CRYPTO_USER_CONFIG_FILE']
 	for name in configuration_names {
-		assert v_native_interface_closure(&a, &prefs, ['-D${name}="custom.h"'], compiler, &inputs).unassignable != '', name
+		assert v_native_interface_closure_cached(&a, &prefs, ['-D${name}="custom.h"'], compiler, &inputs, '', mut stats).unassignable != '', name
 		for directive in ['define', 'undef'] {
 			mut configured := flat.FlatAst.new()
 			configured.add_node(flat.Node{ kind: .directive, value: directive, typ: flat.source_type_id('${name} "custom.h"') })
-			assert v_native_interface_closure(&configured, &prefs, [], compiler, &inputs).unassignable != '', '${directive} ${name}'
+			assert v_native_interface_closure_cached(&configured, &prefs, [], compiler, &inputs, '', mut stats).unassignable != '', '${directive} ${name}'
 		}
-		assert_native_interface_environment_override(name, &a, &prefs, compiler, &inputs)
+		assert_native_interface_environment_override(name, &a, &prefs, compiler, &inputs, mut stats)
 	}
 	for override in ['-Wp,-include,custom.h', '@custom.rsp'] {
-		assert v_native_interface_closure(&a, &prefs, [override], compiler, &inputs).unassignable != ''
+		assert v_native_interface_closure_cached(&a, &prefs, [override], compiler, &inputs, '', mut stats).unassignable != ''
 	}
 	mut first := V3ModuleCacheState{}
 	assert prepare_v_cache_external_inputs(mut first, &inputs, &closure)
 	assert v_external_input_digests_complete(&first)
 	os.write_file(nested, 'typedef int other_value;\n')!
-	changed := v_native_interface_closure(&a, &prefs, [], compiler, &inputs)
+	changed := v_native_interface_closure_cached(&a, &prefs, [], compiler, &inputs, '', mut stats)
 	mut second := V3ModuleCacheState{}
 	assert prepare_v_cache_external_inputs(mut second, &inputs, &changed)
 	assert v_external_input_digests_complete(&second)
@@ -2250,9 +2252,9 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 	assert v_native_interface_closure(&a, &prefs, [], 'tcc', &inputs).unassignable != ''
 	for macro_name in ['__DATE__', '__TIME__', '__TIMESTAMP__'] {
 		os.write_file(nested, 'static const char *probe_build = ${macro_name};\n')!
-		assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != '', macro_name
+		assert v_native_interface_closure_cached(&a, &prefs, [], compiler, &inputs, '', mut stats).unassignable != '', macro_name
 		os.write_file(nested, '#define PROBE_DELAYED ${macro_name}\n')!
-		assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != '', 'delayed ${macro_name}'
+		assert v_native_interface_closure_cached(&a, &prefs, [], compiler, &inputs, '', mut stats).unassignable != '', 'delayed ${macro_name}'
 		// Forced headers precede the probe's poison pragma. A guard keeps the
 		// later ordinary include from independently diagnosing the macro.
 		os.write_file(nested, '#ifndef PROBE_FORCED_HEADER\n#define PROBE_FORCED_HEADER\nstatic const char *probe_build = ${macro_name};\n#endif\n')!
@@ -2260,13 +2262,13 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 			['-Xclang', '-w', '-include', nested], ['-Xclang=-w', '-include', nested],
 			['-Xclang', '-Wno-date-time', '-include', nested], ['--no-warnings', '-include', nested],
 			['-Xclang', '--no-warnings', '-include', nested]] {
-			assert v_native_interface_closure(&a, &prefs, flags, compiler, &inputs).unassignable != '', '${macro_name}: ${flags}'
+			assert v_native_interface_closure_cached(&a, &prefs, flags, compiler, &inputs, '', mut stats).unassignable != '', '${macro_name}: ${flags}'
 		}
 	}
 	os.write_file(nested, 'typedef int other_value;\n')!
-	assert v_native_interface_closure(&a, &prefs, ['-w', '-include', nested], compiler, &inputs).unassignable == ''
+	assert v_native_interface_closure_cached(&a, &prefs, ['-w', '-include', nested], compiler, &inputs, '', mut stats).unassignable == ''
 	os.rm(nested)!
-	assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != ''
+	assert v_native_interface_closure_cached(&a, &prefs, [], compiler, &inputs, '', mut stats).unassignable != ''
 	assert !v_web_native_interface(os.join_path(root, 'thirdparty', 'zstd', 'zstd.c'), root)
 	assert !v_web_native_interface(os.join_path(root, 'thirdparty', 'mbedtls', 'include_other', 'x.h'), root)
 	assert !v_web_native_interface(os.join_path(root, 'thirdparty', 'mbedtls', 'include', 'x.c'), root)
@@ -2333,13 +2335,13 @@ fn test_windows_runtime_interface_digests_match_repository() {
 	}
 }
 
-fn assert_native_interface_environment_override(name string, a &flat.FlatAst, prefs &pref.Preferences, compiler string, inputs &cgen.CacheNativeInputs) {
+fn assert_native_interface_environment_override(name string, a &flat.FlatAst, prefs &pref.Preferences, compiler string, inputs &cgen.CacheNativeInputs, mut stats CObjectCacheStats) {
 	original := os.getenv_opt(name)
 	defer {
 		if value := original { os.setenv(name, value, true) } else { os.unsetenv(name) }
 	}
 	os.setenv(name, 'custom.h', true)
-	assert v_native_interface_closure(a, prefs, [], compiler, inputs).unassignable != '', name
+	assert v_native_interface_closure_cached(a, prefs, [], compiler, inputs, '', mut stats).unassignable != '', name
 }
 
 fn test_native_interface_diagnostics_preserve_operands_when_removing_warning_suppression() {
