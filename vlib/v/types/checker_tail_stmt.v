@@ -4614,7 +4614,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		child := tc.a.node(child_id)
 		if child.kind == .directive && child.value.starts_with('embed_invalid_compression:') {
 			compression_type := child.value.all_after(':')
-			tc.record_error_at(.unknown_type, 'not supported compression type: .${compression_type}. supported: .none, .zlib', child_id, child.pos)
+			tc.record_error_at(.unknown_type, 'not supported compression type: .${compression_type}. supported: .none, .zlib, .gzip', child_id, child.pos)
 			return
 		}
 	}

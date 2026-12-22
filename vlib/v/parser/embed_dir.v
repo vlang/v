@@ -168,7 +168,7 @@ fn (mut p Parser) parse_embed_dir_expr(embed_start int, is_glob bool) flat.NodeI
 			p.next()
 			continue
 		}
-		if p.tok == .name && p.lit in ['none', 'zlib'] && p.peek() in [.comma, .rpar] {
+		if p.tok == .name && p.lit in ['none', 'zlib', 'gzip'] && p.peek() in [.comma, .rpar] {
 			options.compression_type = p.lit
 			p.next()
 			continue
@@ -370,7 +370,7 @@ fn (mut p Parser) embed_file_entry_node(embed_start int, abs_path string, rel_na
 		hash = payload.hash
 		data_fields << p.embed_payload_fields(payload)
 	}
-	if compression_type !in ['none', 'zlib'] {
+	if compression_type !in ['none', 'zlib', 'gzip'] {
 		data_fields << p.a.add_node(flat.Node{
 			kind:  .directive
 			value: 'embed_invalid_compression:${compression_type}'

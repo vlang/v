@@ -10986,7 +10986,7 @@ their retained output does not depend on temporary object files. `-d no_incbin`
 selects it everywhere.
 
 `$embed_file` supports compression of the embedded file when compiling with `-prod`.
-Currently only one compression type is supported: `zlib`.
+The supported compression types are `zlib` and `gzip`.
 
 ```v ignore
 import os

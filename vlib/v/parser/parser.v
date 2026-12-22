@@ -1,5 +1,6 @@
 module parser
 
+import compress.gzip
 import compress.zlib
 import hash.fnv1a
 import os
@@ -9400,7 +9401,7 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 	if payload := p.embed_file_payload(apath, compression_type, embed_start) {
 		field_ids << p.embed_payload_fields(payload)
 	}
-	if compression_type !in ['none', 'zlib'] {
+	if compression_type !in ['none', 'zlib', 'gzip'] {
 		field_ids << p.a.add_node(flat.Node{
 			kind:  .directive
 			value: 'embed_invalid_compression:${compression_type}'
@@ -9479,13 +9480,15 @@ fn (mut p Parser) embed_file_payload(apath string, compression_type string, sour
 	}
 	mut payload_bytes := bytes
 	mut stored_compression := 'none'
+	mut compressed := []u8{}
 	if compression_type == 'zlib' {
-		if compressed := zlib.compress(bytes) {
-			if compressed.len < bytes.len {
-				payload_bytes = compressed.clone()
-				stored_compression = 'zlib'
-			}
-		}
+		compressed = zlib.compress(bytes) or { []u8{} }
+	} else if compression_type == 'gzip' {
+		compressed = gzip.compress(bytes) or { []u8{} }
+	}
+	if compressed.len > 0 && compressed.len < bytes.len {
+		payload_bytes = compressed.clone()
+		stored_compression = compression_type
 	}
 	// Flagged, so that the literal table skips it: only the embed codegen reads
 	// this node, and an interned copy would repeat the payload verbatim.
