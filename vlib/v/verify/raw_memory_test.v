@@ -304,3 +304,62 @@ fn check() {
 }',
 		config)! == [Status.proved, .proved]
 }
+
+fn test_postconditions_read_parameters_on_exit() ! {
+	config := raw_config() or { return }
+	statuses := fn [config] (source string) ![]Status {
+		program := generate_partial('exit.v', source, 64)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut result := []Status{}
+		for goal in program.obligations.filter(it.description.starts_with('postcondition')) {
+			result << check(goal, config)!.status
+		}
+		return result
+	}
+	assert statuses('struct Table {
+mut:
+	items []int
+}
+fn written(a []int) int
+	requires
+		a.len == 2
+	ensures
+		result == a[0]
+		a.len == 2
+{
+	x := a[0]
+	mut s := Table{items: a}
+	if s.items.len > 0 { s.items[0] = 9 }
+	return x
+}
+fn read(a []int) int
+	requires
+		a.len == 2
+	ensures
+		result == a[0]
+{
+	return a[0]
+}
+')! == [Status.disproved, .proved, .proved]
+}
+
+fn test_a_callee_beyond_the_budget_is_described_by_its_signature() ! {
+	config := raw_config() or { return }
+	assert raw_statuses('fn digits(s string) !int {
+	mut n := 0
+	for i in 0 .. s.len {
+		if s[i] == 45 { return error("bad") }
+		n = i
+	}
+	return n
+}
+fn check(s string) {
+	for i in 0 .. 3 {
+		n := digits(s) or { -1 }
+		assert n >= -1 || n < 0
+		assert n == -1
+		_ = i
+	}
+}',
+		config)!.filter(it == .proved).len == 3
+}

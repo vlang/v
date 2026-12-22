@@ -200,6 +200,8 @@ mut:
 	written_value OrderMark
 	// The outer `err` of each failure handler being translated.
 	err_scopes []ErrScope
+	// Fallible callees whose body could not be expanded at some call.
+	unexpandable map[string]bool
 	// Set once a call result can share memory with a local that the function
 	// can write directly. Such a write then refreshes shared results.
 	shares_locals bool
