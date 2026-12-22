@@ -297,17 +297,13 @@ fn testsuite_end() {
 	os.rmdir_all(capture_tmp) or {}
 }
 
-fn check_capture(name string, code string, serial bool) os.Result {
-	return check_capture_in_mode(name, code, serial, '-ownership')
-}
-
-fn check_capture_in_mode(name string, code string, serial bool, mode string) os.Result {
+fn check_capture(name string, code string, mode string) []os.Result {
 	source := os.join_path(capture_tmp, '${name}.v')
 	os.write_file(source, code) or { panic(err) }
-	return run_capture(source, serial, mode)
+	return run_capture(source, mode)
 }
 
-fn run_capture(source string, serial bool, mode string, flags ...string) os.Result {
+fn run_capture(source string, mode string, flags ...string) []os.Result {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
@@ -317,15 +313,22 @@ fn run_capture(source string, serial bool, mode string, flags ...string) os.Resu
 		@VEXE
 	}
 	vlib := os.join_path(capture_root, 'vlib')
-	mut args := ['-nocache', mode, '-d', 'ownership', '-path', '${vlib}|@vlib|@vmodules']
-	if serial {
-		args << '-no-parallel'
+	mut commands := [][]string{}
+	for serial in [true, false] {
+		mut args := ['-nocache', mode, '-d', 'ownership', '-path', '${vlib}|@vlib|@vmodules']
+		if serial {
+			args << '-no-parallel'
+		}
+		output := os.join_path(capture_tmp, '${os.file_name(source)}_${serial}')
+		args << [...flags, '-o', output, 'run', source]
+		commands << args
 	}
-	args << [...flags, 'run', source]
-	return cmdexec.run_in_merged_with_env(compiler, args, '', {
-		'VFLAGS':               ''
-		'VTOOLS_CACHE_VERBOSE': ''
-	})
+	return parallel.amap(commands, fn [compiler] (args []string) os.Result {
+		return cmdexec.run_in_merged_with_env(compiler, args, '', {
+			'VFLAGS':               ''
+			'VTOOLS_CACHE_VERBOSE': ''
+		})
+	}, workers: 2)
 }
 
 fn nested_array_lambda_capture(name string) string {
@@ -340,8 +343,7 @@ fn nested_array_lambda_capture(name string) string {
 fn test_autofree_nested_array_lambda_capture_can_be_regenerated_for_assertions() {
 	code := 'fn invoke(callback fn () string) string { return callback() }\n' +
 		nested_array_lambda_capture('main')
-	for serial in [true, false] {
-		result := check_capture_in_mode('nested_array_lambda', code, serial, '-autofree')
+	for result in check_capture('nested_array_lambda', code, '-autofree') {
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -390,8 +392,7 @@ ${after}'
 	accepted += '\n' + nested_array_lambda_capture('check_nested_array_lambda_capture') + '\n'
 	calls << '\tcheck_nested_array_lambda_capture()'
 	accepted += '\nfn main() {\n${calls.join('\n')}\n}\n'
-	for serial in [true, false] {
-		result := check_capture('aggregate_capture', accepted, serial)
+	for result in check_capture('aggregate_capture', accepted, '-ownership') {
 		assert result.exit_code == 0, result.output
 	}
 	rejections << capture_descendant_rejections()
@@ -453,8 +454,7 @@ fn main() {
  println("ok")
 }
 '
-	for serial in [true, false] {
-		result := check_capture('drop_descendants', code, serial)
+	for result in check_capture('drop_descendants', code, '-ownership') {
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space().ends_with('ok'), result.output
 	}
@@ -518,8 +518,7 @@ fn check_capture_rejections(declarations string, cases []CaptureRejection) ! {
 		calls << '\t${case.name}()'
 	}
 	os.write_file(os.join_path(batch, 'main.v'), 'module main\n\n${declarations}\nfn main() {\n${calls.join('\n')}\n}\n')!
-	for serial in [true, false] {
-		result := run_capture(batch, serial, '-ownership', '-nocolor')
+	for result in run_capture(batch, '-ownership', '-nocolor') {
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 		assert diagnostics.len == cases.len, result.output
@@ -531,12 +530,11 @@ fn check_capture_rejections(declarations string, cases []CaptureRejection) ! {
 }
 
 fn test_nested_local_shadowing_remains_an_error() {
-	for serial in [true, false] {
-		result := check_capture('local_shadow', r'fn main() {
+	for result in check_capture('local_shadow', r'fn main() {
  value := "outer"
  { value := "inner"; assert value == "inner" }
  assert value == "outer"
-}', serial)
+}', '-ownership') {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('redefinition of `value`'), result.output
 	}
