@@ -146,17 +146,8 @@ fn test_builder_interpolation_codegen_and_runtime() {
 	source := os.join_path(dir, 'main.v')
 	os.cp(os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata/builder_interpolation.vv'), source)!
 	binary := os.join_path(dir, 'program')
-	normal := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', binary, 'run', source])
-	assert normal.exit_code == 0, normal.output
-	assert normal.output.trim_space() == 'ok', normal.output
-	code := os.read_file(binary + '.c')!
-	line := code.all_after('void append_line(').all_after('void append_line(').all_before('\n}')
-	assert line.contains('v_i64_buf('), line
-	assert line.contains('v_builder_parts_alias('), line
-	assert !line.contains('int__str('), line
-	assert code.contains('v_f64_exp_buf(')
-	assert code.contains('v_numeric_pad_buf(')
-	for flags in [['-gc', 'none'], ['-prod'], ['-autofree']] {
+	mut commands := [[@VEXE, '-nocache', '-b', 'c', '-o', binary, 'run', source]]
+	for i, flags in [['-gc', 'none'], ['-prod'], ['-autofree']] {
 		mut args := [@VEXE, '-nocache']
 		args << flags
 		$if tinyc {
@@ -165,11 +156,23 @@ fn test_builder_interpolation_codegen_and_runtime() {
 				args << ['-cc', 'gcc']
 			}
 		}
-		args << ['run', source]
-		result := os.exec(args)
-		assert result.exit_code == 0, '${args}: ${result.output}'
+		args << ['-o', os.join_path(dir, 'variant_${i}'), 'run', source]
+		commands << args
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, result in results {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
 		assert result.output.trim_space() == 'ok', result.output
 	}
+	code := os.read_file(binary + '.c')!
+	line := code.all_after('void append_line(').all_after('void append_line(').all_before('\n}')
+	assert line.contains('v_i64_buf('), line
+	assert line.contains('v_builder_parts_alias('), line
+	assert !line.contains('int__str('), line
+	assert code.contains('v_f64_exp_buf(')
+	assert code.contains('v_numeric_pad_buf(')
 }
 
 fn test_character_interpolation_with_static_width() {
@@ -304,8 +307,8 @@ fn test_comptime_interface_callbacks_without_direct_call_warmup() {
 		},
 	]
 	callback_source := $embed_file('testdata/comptime_interface_callbacks/callbacks.vv').to_string()
-	mut failures := []string{}
-	for case in cases {
+	case_failures := parallel.amap(cases, fn [work_dir, callback_source] (case InterfaceCallbackCase) []string {
+		mut failures := []string{}
 		project := os.join_path(work_dir, case.name)
 		module_dir := os.join_path(project, 'callbacks')
 		os.mkdir_all(module_dir) or { panic(err) }
@@ -336,6 +339,11 @@ fn test_comptime_interface_callbacks_without_direct_call_warmup() {
 				failures << '${case.name}/${mode}: exit ${run.exit_code}\nexpected:\n${case.expected}\nactual:\n${actual}'
 			}
 		}
+		return failures
+	}, workers: 2)
+	mut failures := []string{}
+	for messages in case_failures {
+		failures << messages
 	}
 	// Exercise both failures even when auto-str fails first: the issue comments
 	// also report a panic when invoking an interface method from the callback.
@@ -420,12 +428,15 @@ fn meta_string_fixture(name string, source string) !(string, string) {
 }
 
 fn test_meta_formatted_strings_enforce_limits_before_allocating() {
-	for expression in [
+	expressions := [
 		'"\${value:16777217}"',
 		'"\${text:16777217r}"',
 		'"\${value:999999999999999999999999999999999999}"',
 		'"\${amount:.16777217f}"',
-	] {
+	]
+	mut roots := []string{}
+	mut commands := [][]string{}
+	for expression in expressions {
 		root, source := meta_string_fixture('limits', 'fn render() string {
 	value := 1
 	text := "x"
@@ -435,8 +446,17 @@ fn test_meta_formatted_strings_enforce_limits_before_allocating() {
 const result = $comptime(render())
 fn main() { println(result) }
 ')!
-		result := cmdexec.run_with_timeout(@VEXE, ['-o', os.join_path(root, 'program.c'), source], 180_000)
+		roots << root
+		commands << ['-o', os.join_path(root, 'program.c'), source]
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return cmdexec.run_with_timeout(@VEXE, args, 180_000)
+	}, workers: 4)
+	for root in roots {
 		os.rmdir_all(root)!
+	}
+	for i, result in results {
+		expression := expressions[i]
 		assert result.exit_code != 0, expression
 		assert !result.output.contains('timed out'), result.output
 		assert result.output.contains('16 MiB value limit'), result.output
