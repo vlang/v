@@ -1113,7 +1113,7 @@ struct FastcLocalScopeChange {
 }
 
 struct FastcFunctionDeferBlock {
-	flag  string
+	count string
 	lines []string
 }
 

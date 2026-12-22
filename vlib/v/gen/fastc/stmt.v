@@ -746,14 +746,14 @@ fn (mut g Parser) parse_defer() ! {
 		g.locals[name] = local
 	}
 	if is_function_defer {
-		flag := g.temporary_name('defer_active')
-		g.function_defer_declarations << 'bool ${flag} = false;'
+		count := g.temporary_name('defer_count')
+		g.function_defer_declarations << 'unsigned long long ${count} = 0;'
 		for assignment in capture_assignments {
 			g.write_line(assignment)
 		}
-		g.write_line('${flag} = true;')
+		g.write_line('${count}++;')
 		g.function_defer_blocks << FastcFunctionDeferBlock{
-			flag:  flag
+			count: count
 			lines: block
 		}
 		return
@@ -826,7 +826,7 @@ fn (mut g Parser) write_all_deferred_scopes() {
 fn (mut g Parser) write_function_deferred_blocks() {
 	for block_index := g.function_defer_blocks.len - 1; block_index >= 0; block_index-- {
 		block := g.function_defer_blocks[block_index]
-		g.write_line('if (${block.flag}) {')
+		g.write_line('for (; ${block.count} > 0; ${block.count}--) {')
 		for line in block.lines {
 			if g.capturing_defer {
 				g.captured_defer_lines << '\t' + line
@@ -853,7 +853,7 @@ fn (g &Parser) deferred_scopes_source() string {
 	}
 	for block_index := g.function_defer_blocks.len - 1; block_index >= 0; block_index-- {
 		block := g.function_defer_blocks[block_index]
-		lines << 'if (${block.flag}) {'
+		lines << 'for (; ${block.count} > 0; ${block.count}--) {'
 		lines << block.lines
 		lines << '}'
 	}
