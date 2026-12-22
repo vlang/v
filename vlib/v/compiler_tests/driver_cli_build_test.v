@@ -879,13 +879,6 @@ fn test_driver_accepts_dispatcher_arguments_and_runs_vsh_files() {
 	program := os.join_path(root, 'dispatcher_build.v')
 	binary := os.join_path(root, 'dispatcher_build')
 	os.write_file(program, "println('built')")!
-	build := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-cstrict', '-skip-running', 'build',
-		'-o', binary, program])
-	assert build.exit_code == 0, build.output
-	assert !os.exists(binary + '.c')
-	built := cmdexec.run(binary, [])
-	assert built.exit_code == 0, built.output
-	assert built.output == 'built\n', built.output
 	implicit_program := os.join_path(root, 'implicit_build.v')
 	implicit_binary_base := os.join_path(root, 'implicit_build')
 	mut implicit_binary := implicit_binary_base
@@ -895,13 +888,22 @@ fn test_driver_accepts_dispatcher_arguments_and_runs_vsh_files() {
 	implicit_c := implicit_binary_base + '.c'
 	os.write_file(implicit_program, "println('implicit')")!
 	os.write_file(implicit_c, 'existing C source')!
-	implicit_build := cmdexec.run(v_bin, ['-silent', '-no-parallel', implicit_program])
-	assert implicit_build.exit_code == 0, implicit_build.output
-	assert os.is_file(implicit_binary)
-	assert os.read_file(implicit_c)! == 'existing C source'
+	dispatcher_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-cstrict', '-skip-running',
+		'build', '-o', binary, program])
+	implicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', implicit_program])
 	showcc_binary := os.join_path(root, 'showcc_build')
 	showcc_build := cmdexec.run(v_bin, ['-silent', '-showcc', '-no-parallel', '-o', showcc_binary,
 		implicit_program])
+	build := dispatcher_job.wait()
+	implicit_build := implicit_job.wait()
+	assert build.exit_code == 0, build.output
+	assert !os.exists(binary + '.c')
+	built := cmdexec.run(binary, [])
+	assert built.exit_code == 0, built.output
+	assert built.output == 'built\n', built.output
+	assert implicit_build.exit_code == 0, implicit_build.output
+	assert os.is_file(implicit_binary)
+	assert os.read_file(implicit_c)! == 'existing C source'
 	assert showcc_build.exit_code == 0, showcc_build.output
 	assert showcc_build.output.contains('  > '), showcc_build.output
 	assert !showcc_build.output.contains('=== V compiler benchmark ==='), showcc_build.output
@@ -935,8 +937,13 @@ fn main() {
 }
 ')!
 	keep_c_environment['V3CACHE'] = os.join_path(root, 'keepc_cache')
+	run_program := os.join_path(root, 'implicit_run.v')
+	run_binary := run_program.all_before_last('.v')
+	os.write_file(run_program, "println('ran once')")!
+	run_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', run_program])
 	keep_c_module_build := run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-keepc',
 		keep_c_module_program], keep_c_environment)
+	implicit_run := run_job.wait()
 	assert keep_c_module_build.exit_code == 0, keep_c_module_build.output
 	keep_c_module_run := cmdexec.run(keep_c_module_binary, [])
 	assert keep_c_module_run.exit_code == 0, keep_c_module_run.output
@@ -947,10 +954,6 @@ fn main() {
 	kept_module_source := os.read_file(kept_module_files[0])!
 	assert kept_module_source.contains('keepcmod__message'), kept_module_source
 	assert kept_module_source.contains('cached module code retained'), kept_module_source
-	run_program := os.join_path(root, 'implicit_run.v')
-	run_binary := run_program.all_before_last('.v')
-	os.write_file(run_program, "println('ran once')")!
-	implicit_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', run_program])
 	assert implicit_run.exit_code == 0, implicit_run.output
 	assert implicit_run.output == 'ran once\n', implicit_run.output
 	assert !os.exists(run_binary + $if windows { '.exe' } $else { '' })
@@ -1105,10 +1108,6 @@ pub fn message() string {
 	explicit_run_source := os.join_path(root, 'explicit_run_script.vsh')
 	explicit_run_binary := driver_cli_executable(explicit_run_source.all_before_last('.vsh'))
 	os.write_file(explicit_run_source, "println('explicit run')")!
-	explicit_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', explicit_run_source])
-	assert explicit_run.exit_code == 0, explicit_run.output
-	assert explicit_run.output == 'explicit run\n', explicit_run.output
-	assert !os.exists(explicit_run_binary)
 	compile_only_source := os.join_path(root, 'compile_only.vsh')
 	compile_only_binary := driver_cli_executable(compile_only_source.all_before_last('.vsh'))
 	run_marker := os.join_path(root, 'compile_only_ran')
@@ -1116,7 +1115,12 @@ pub fn message() string {
 
 os.write_file('${run_marker}', 'ran')!
 ")!
+	explicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', explicit_run_source])
 	skip_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-skip-running', compile_only_source])
+	explicit_run := explicit_job.wait()
+	assert explicit_run.exit_code == 0, explicit_run.output
+	assert explicit_run.output == 'explicit run\n', explicit_run.output
+	assert !os.exists(explicit_run_binary)
 	assert skip_run.exit_code == 0, skip_run.output
 	assert os.is_file(compile_only_binary)
 	assert !os.exists(run_marker)
