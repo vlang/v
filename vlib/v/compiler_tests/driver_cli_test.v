@@ -540,15 +540,16 @@ fn test_standard_v_excludes_ownership_checker() {
 }
 ")!
 	output := os.join_path(root, 'no_ownership')
+	c_stat_source := os.join_path(root, 'c_stat.v')
+	os.write_file(c_stat_source, 'fn main() {\n\t_ := C.stat{}\n}\n')!
+	c_stat_output := os.join_path(root, 'c_stat')
+	c_stat_build := spawn cmdexec.run(v_bin, ['-o', c_stat_output, c_stat_source])
 	compile := cmdexec.run(v_bin, ['-o', output, source])
+	c_stat_compile := c_stat_build.wait()
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'no ownership\n'
-	c_stat_source := os.join_path(root, 'c_stat.v')
-	os.write_file(c_stat_source, 'fn main() {\n\t_ := C.stat{}\n}\n')!
-	c_stat_output := os.join_path(root, 'c_stat')
-	c_stat_compile := cmdexec.run(v_bin, ['-o', c_stat_output, c_stat_source])
 	assert c_stat_compile.exit_code == 0, c_stat_compile.output
 	assert_driver_cli_failure(v_bin, ['-ownership', source], 'ownership support is not compiled into this v3 executable')
 	assert_driver_cli_failure(v_bin, ['-d', 'ownership', source], 'ownership support is not compiled into this v3 executable')
@@ -927,33 +928,40 @@ fn main() {
 	assert !batch_command.contains("'${project_dir}"), batch_command
 	makefile := os.read_file(os.join_path(project_dir, 'Makefile'))!
 	assert makefile.contains(r'project $$with spaces'), makefile
-	$if windows {
-		batch_build := cmdexec.run(os.join_path(project_dir, 'build.bat'), [])
-		assert batch_build.exit_code == 0, batch_build.output
-	} $else {
-		make_build := cmdexec.run('make', ['-C', project_dir])
-		assert make_build.exit_code == 0, make_build.output
-		project_build := cmdexec.run('sh', [os.join_path(project_dir, 'build.sh')])
-		assert project_build.exit_code == 0, project_build.output
-		backslash_project_dir := os.join_path(root, r'project\backslash')
+	backslash_project_dir := os.join_path(root, r'project\backslash')
+	$if !windows {
 		backslash_generate := cmdexec.run(v_bin, ['-silent', '-generate-c-project',
 			backslash_project_dir, source])
 		assert backslash_generate.exit_code == 0, backslash_generate.output
-		backslash_build := cmdexec.run('sh', [
-			os.join_path(backslash_project_dir, 'build.sh'),
-		])
+	}
+	// Each project has its own output. Keep make and the script sequential within each one.
+	bin_output := os.join_path(root, 'effective_flags')
+	bin_dump := os.join_path(root, 'binary_flags.txt')
+	binary_build := spawn cmdexec.run(v_bin, ['-silent', '-cc', cc, '-prod', '-showcc', '-dump-c-flags',
+		bin_dump, '-o', bin_output, source])
+	mut compile := os.Result{}
+	$if windows {
+		batch_build := cmdexec.run(os.join_path(project_dir, 'build.bat'), [])
+		compile = binary_build.wait()
+		assert batch_build.exit_code == 0, batch_build.output
+	} $else {
+		make_job := spawn cmdexec.run('make', ['-C', project_dir])
+		backslash_build := cmdexec.run('sh', [os.join_path(backslash_project_dir, 'build.sh')])
+		make_build := make_job.wait()
+		compile = binary_build.wait()
+		assert make_build.exit_code == 0, make_build.output
 		assert backslash_build.exit_code == 0, backslash_build.output
-		backslash_make := cmdexec.run('make', ['-C', backslash_project_dir])
+
+		backslash_job := spawn cmdexec.run('make', ['-C', backslash_project_dir])
+		project_build := cmdexec.run('sh', [os.join_path(project_dir, 'build.sh')])
+		backslash_make := backslash_job.wait()
+		assert project_build.exit_code == 0, project_build.output
 		assert backslash_make.exit_code == 0, backslash_make.output
 	}
 	project_run := cmdexec.run(os.join_path(project_dir, 'effective_flags'), [])
 	assert project_run.exit_code == 0, project_run.output
 	assert project_run.output == '42\n', project_run.output
 
-	bin_output := os.join_path(root, 'effective_flags')
-	bin_dump := os.join_path(root, 'binary_flags.txt')
-	compile := cmdexec.run(v_bin, ['-silent', '-cc', cc, '-prod', '-showcc', '-dump-c-flags', bin_dump,
-		'-o', bin_output, source])
 	assert compile.exit_code == 0, compile.output
 	bin_flags := os.read_lines(bin_dump)!
 	for expected in ['-std=gnu11', '-O3', '-flto', '-w', '-Wno-int-conversion',
