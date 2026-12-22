@@ -484,9 +484,8 @@ fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'unsupported slice expression')
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
-	if value.typ != .text {
-		return g.failure(node, 'array slices share their buffer and are not supported')
-	}
+	if value.typ == .array { return g.array_view(node, value, mut state) }
+	if value.typ != .text { return g.failure(node, 'slicing requires an array or a string') }
 	start, length := g.slice_range(node, value, mut state)!
 	if value.text_parts + 1 > max_text_parts {
 		// A long chain of slices keeps the length and forgets the bytes.
@@ -494,6 +493,31 @@ fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
 	}
 	body := value.element_at('(bvadd i ${start})')
 	return g.text_value(node, body, length, -1, value.text_parts + 1)
+}
+
+// array_view models `a[low..high]`, which shares the buffer of `a`: its length
+// is exact and its elements are unknown. Writes to a local array refresh every
+// view, and unseen code that receives the view can write the array.
+fn (mut g Generator) array_view(node &flat.Node, value Value, mut state State) !Value {
+	if g.in_contract || g.constant_stack.len > 0 {
+		return g.failure(node, 'array slices share their buffer and are not supported here')
+	}
+	_, length := g.slice_range(node, value, mut state)!
+	if root := g.address_root(g.a.child(node, 0)) {
+		if binding := state.bindings[root] {
+			if binding.is_mut { g.share_local(node, root)! }
+			g.escaped[root] = true
+		}
+	}
+	g.shares_locals = true
+	term := g.fresh_array(value.element_type)
+	g.escaped_terms[term] = true
+	return Value{
+		...value
+		term:         term
+		length:       length
+		fixed_length: -1
+	}
 }
 
 // slice_range checks the bounds of `value[low..high]` and returns the start and

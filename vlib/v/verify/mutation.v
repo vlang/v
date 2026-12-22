@@ -245,7 +245,11 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		// `s.items[i] = v` of an unmodeled array or map. An array write panics
 		// out of bounds, so the index is checked against the snapshot length.
 		if node.op != .assign {
-			return g.failure(node, 'compound assignments into unmodeled memory are unsupported')
+			if container_kind(unmodeled.type_name) == 'map' {
+				return g.failure(node, 'compound assignments to an unmodeled map are unsupported')
+			}
+			g.unmodeled_update(node, mut state)!
+			return
 		}
 		match container_kind(unmodeled.type_name) {
 			'map' {

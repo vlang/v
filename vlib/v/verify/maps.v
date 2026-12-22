@@ -112,6 +112,15 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 		}
 	}
 	table := g.expression(g.a.child(node, 1), mut state)!
+	if table.typ == .array || (table.typ == .opaque && container_kind(table.type_name) == 'array') {
+		// `x in values` compares `x` with elements; the result is unknown.
+		g.forget_value(g.a.child(node, 0), mut state)!
+		if table.typ == .opaque || (table.element_type == .opaque
+			&& element_type_name(table.type_name) != 'string') {
+			g.unseen_effect(node, true, mut state)!
+		}
+		return g.fresh_scalar(g.source_text(node), .boolean)
+	}
 	if table.typ != .dictionary { return g.failure(node, 'expected a local map') }
 	value := g.map_lookup(table, g.a.child(node, 0), mut state)!
 	return Value{ typ: .boolean, term: value.present }

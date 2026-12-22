@@ -238,13 +238,21 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 	if return_bindings.len == 0 && result_name.starts_with('(') && result_name.ends_with(')') {
 		// Unnamed slots are numbered. Contracts cannot name them.
 		for i, part in result_name[1..result_name.len - 1].split(',') {
-			typ := g.scalar(node, part.trim_space())!
+			typ := g.scalar(node, part.trim_space()) or { Scalar.opaque }
 			if typ != .boolean && !typ.is_integer() && !typ.is_float() {
-				return g.failure(node, 'multiple returns require bool, integer or float slots')
+				// The values are checked when they are returned; callers know
+				// nothing about them.
+				return_bindings = []
+				break
 			}
 			return_bindings << ReturnBinding{ name: i.str(), typ: typ }
 		}
-		if return_bindings.len < 2 { return g.failure(node, 'unsupported multiple return type') }
+		if return_bindings.len < 2 {
+			return_bindings = []
+			if ensures.len > 0 {
+				return g.failure(node, 'postconditions cannot name unmodeled results')
+			}
+		}
 	}
 	mode := if result_name.starts_with('?') || result_name.starts_with('!') {
 		result_name[..1]
@@ -271,7 +279,9 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 		} else {
 			Scalar.opaque
 		}
-	} else if mode == '' && !result_name.starts_with('(') {
+	} else if mode == '' && result_name.starts_with('(') {
+		Scalar.opaque
+	} else if mode == '' {
 		// A result of an unmodeled type is opaque: only opaque values, such as
 		// abstract call results, can be returned, and callers cannot read it.
 		g.scalar(node, result_name) or { Scalar.opaque }
@@ -743,7 +753,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		&& (g.has_element_address_argument(g.functions[target], argument_ids)
 			|| g.has_opaque_reference_argument(g.functions[target], argument_ids, state))
 		&& !g.has_checked_parameter(g.functions[target])) || (named && target in g.functions
-		&& g.functions[target].return_mode != '' && g.functions[target].return_bindings.len == 0
+		&& g.functions[target].return_bindings.len == 0
 		&& g.can_abstract(target) && !g.has_checked_parameter(g.functions[target])) {
 		// A skipped template is called through its generic signature, even
 		// with a scalar type argument.

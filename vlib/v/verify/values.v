@@ -24,6 +24,9 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 			g.uses_floats = true
 			return g.define('((_ ${conversion} ${target.fp_format()}) RNE ${value.term})', target)
 		}
+		if value.typ == .opaque {
+			return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
+		}
 		if !value.typ.is_float() {
 			return g.failure(node, 'float casts require a floating-point operand')
 		}
@@ -52,6 +55,7 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 	if value.typ.is_float() {
 		return g.float_to_integer(node, value, target, mut state)
 	}
+	if value.typ == .opaque { return g.fresh_scalar(g.source_text(operand), target) }
 	if !value.typ.is_integer() {
 		return g.failure(node, 'integer casts require an integer operand')
 	}
