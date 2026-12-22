@@ -1,6 +1,6 @@
 module builtin
 
-$if amd64 || arm64 {
+$if amd64 || arm64 || i386 {
 	// vlibc_cas_u32 compares and exchanges a word with acquire/release ordering.
 	@[inline]
 	pub fn vlibc_cas_u32(ptr &u32, old u32, new u32) bool {
@@ -27,6 +27,15 @@ $if amd64 || arm64 {
 				; ; r (ptr)
 				; x4
 				  x5
+				  memory
+			}
+		} $else $if i386 {
+			one := u32(1)
+			asm volatile i386 {
+				lock add [ptr], one
+				; ; r (ptr)
+				    r (one)
+				; cc
 				  memory
 			}
 		} $else {

@@ -1,6 +1,5 @@
 module builtin
 
-$if !i386 {
 	// vlibc_fork creates a child process, returning its PID to the parent and zero to the child.
 	pub fn vlibc_fork() i64 {
 		$if arm64 {
@@ -66,4 +65,3 @@ $if !i386 {
 	pub fn vlibc_kill(pid i64, sig int) VlibcErrno {
 		return vlibc_sys_kill(pid, sig)
 	}
-}

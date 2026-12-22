@@ -1,6 +1,5 @@
 module builtin
 
-$if !i386 {
 	pub struct VlibcTimespec {
 	pub:
 		sec  i64
@@ -53,4 +52,3 @@ $if !i386 {
 		vlibc_sys_uname(&u)
 		return u
 	}
-}

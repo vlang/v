@@ -1,6 +1,5 @@
 module builtin
 
-$if !i386 {
 	// Read environment via /proc/self/environ (NUL-separated KEY=VALUE).
 	// vlibc_getenv returns an environment value and whether it was found.
 	pub fn vlibc_getenv(name string) (string, bool) {
@@ -83,4 +82,3 @@ $if !i386 {
 		}
 		return keys
 	}
-}

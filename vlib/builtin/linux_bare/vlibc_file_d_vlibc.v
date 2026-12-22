@@ -1,6 +1,5 @@
 module builtin
 
-$if !i386 {
 	pub struct VlibcStatxTime {
 	pub:
 		sec      i64
@@ -299,4 +298,3 @@ $if !i386 {
 		vlibc_close(fd)
 		return names, VlibcErrno.enoerror
 	}
-}

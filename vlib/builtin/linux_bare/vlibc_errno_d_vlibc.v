@@ -1,6 +1,5 @@
 module builtin
 
-$if !i386 {
 	pub enum VlibcErrno {
 		enoerror        = 0
 		eperm           = 1
@@ -141,4 +140,3 @@ $if !i386 {
 	pub fn vlibc_errno_str(e VlibcErrno) string {
 		return e.str()
 	}
-}

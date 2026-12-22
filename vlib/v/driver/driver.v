@@ -13968,7 +13968,7 @@ pub fn run(args []string) {
 	}
 	// JS and FastC dispatch before the common runtime-injection validation below.
 	if 'vlibc' in user_defines && backend != 'c' {
-		eprintln('`-d vlibc` requires the C backend and a supported Unix amd64/arm64 target')
+		eprintln('`-d vlibc` requires the C backend and a supported Unix amd64/arm64/i386 target')
 		exit(1)
 	}
 	if target_libc_headers && backend == 'js' {
@@ -15334,9 +15334,10 @@ pub fn run(args []string) {
 	if 'vlibc' in prefs.user_defines
 		&& (prefs.backend != 'c' || prefs.target.os !in ['linux', 'android', 'termux', 'vinix',
 			'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'macos', 'darwin', 'solaris']
-			|| prefs.target.arch !in ['amd64', 'arm64']
+			|| prefs.target.arch !in ['amd64', 'arm64', 'x86']
+			|| (prefs.target.arch == 'x86' && prefs.target.os !in ['linux', 'android', 'termux', 'vinix'])
 			|| (prefs.target.os in ['dragonfly', 'solaris'] && prefs.target.arch != 'amd64')) {
-		eprintln('`-d vlibc` requires the C backend and a supported Unix amd64/arm64 target')
+		eprintln('`-d vlibc` requires the C backend and a supported Unix amd64/arm64/i386 target')
 		exit(1)
 	}
 	builtin_dir := builtin_dir_for_vroot(prefs.vroot)

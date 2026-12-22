@@ -1,6 +1,5 @@
 module builtin
 
-$if !i386 {
 	// sockaddr_in layout (16 bytes): family u16, port u16 (BE), addr u32 (BE), zero[8]
 	pub struct VlibcSockAddrIn {
 	pub:
@@ -114,4 +113,3 @@ $if !i386 {
 	pub fn vlibc_shutdown(fd i64, how int) VlibcErrno {
 		return vlibc_sys_shutdown(fd, how)
 	}
-}

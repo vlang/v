@@ -321,7 +321,7 @@ fn test_vlibc_rejects_unsupported_backend_and_target() {
 			args << ['-o', os.join_path(root, 'out.c'), source]
 			result := os.exec(args)
 			assert result.exit_code != 0
-			assert result.output.contains('`-d vlibc` requires the C backend and a supported Unix amd64/arm64 target'), result.output
+			assert result.output.contains('`-d vlibc` requires the C backend and a supported Unix amd64/arm64/i386 target'), result.output
 		}
 	}
 }

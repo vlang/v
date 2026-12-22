@@ -4,7 +4,6 @@ module builtin
 // Gated behind -d vlibc (file suffix). Provides kernel-ABI syscalls for both
 // glibc and musl hosts (kernel ABI is identical, so no libc-specific code).
 
-$if !i386 {
 	// ---- errno ----
 	// VlibcErrno is defined in vlibc_errno_d_vlibc.v.
 
@@ -69,6 +68,67 @@ $if !i386 {
 		const vlibc_sys_nr_sendmsg = u64(211)
 		const vlibc_sys_nr_recvmsg = u64(212)
 		const vlibc_sys_nr_fork = u64(0) // use clone
+	} $else $if i386 {
+		const vlibc_sys_nr_openat = u64(295)
+		const vlibc_sys_nr_close = u64(6)
+		const vlibc_sys_nr_fchmodat = u64(306)
+		const vlibc_sys_nr_readlink = u64(85)
+		const vlibc_sys_nr_symlinkat = u64(304)
+		const vlibc_sys_nr_lseek = u64(19)
+		const vlibc_sys_nr_statx = u64(383)
+		const vlibc_sys_nr_getcwd = u64(183)
+		const vlibc_sys_nr_chdir = u64(12)
+		const vlibc_sys_nr_unlinkat = u64(301)
+		const vlibc_sys_nr_mkdirat = u64(296)
+		const vlibc_sys_nr_renameat = u64(302)
+		const vlibc_sys_nr_getdents64 = u64(220)
+		const vlibc_sys_nr_clock_gettime = u64(403) // clock_gettime64: VlibcTimespec is 64-bit
+		const vlibc_sys_nr_nanosleep = u64(407) // clock_nanosleep_time64
+		const vlibc_sys_nr_uname = u64(122)
+		const vlibc_sys_nr_getpid = u64(20)
+		const vlibc_sys_nr_getppid = u64(64)
+		const vlibc_sys_nr_gettid = u64(224)
+		const vlibc_sys_nr_getuid = u64(24)
+		const vlibc_sys_nr_geteuid = u64(49)
+		const vlibc_sys_nr_getgid = u64(47)
+		const vlibc_sys_nr_getegid = u64(50)
+		const vlibc_sys_nr_kill = u64(37)
+		const vlibc_sys_nr_tgkill = u64(270)
+		const vlibc_sys_nr_rt_sigaction = u64(174)
+		const vlibc_sys_nr_rt_sigprocmask = u64(175)
+		const vlibc_sys_nr_sigaltstack = u64(186)
+		const vlibc_sys_nr_set_tid_address = u64(258)
+		const vlibc_sys_nr_clone = u64(120)
+		const vlibc_sys_nr_exit = u64(1)
+		const vlibc_sys_nr_exit_group = u64(252)
+		const vlibc_sys_nr_execve = u64(11)
+		const vlibc_sys_nr_waitid = u64(284)
+		const vlibc_sys_nr_wait4 = u64(114)
+		const vlibc_sys_nr_fcntl = u64(55)
+		const vlibc_sys_nr_ioctl = u64(54)
+		const vlibc_sys_nr_pipe2 = u64(331)
+		const vlibc_sys_nr_dup2 = u64(63)
+		const vlibc_sys_nr_dup3 = u64(330)
+		const vlibc_sys_nr_mprotect = u64(125)
+		const vlibc_sys_nr_mmap = u64(90)
+		const vlibc_sys_nr_munmap = u64(91)
+		const vlibc_sys_nr_mremap = u64(163)
+		const vlibc_sys_nr_madvise = u64(219)
+		const vlibc_sys_nr_socket = u64(359)
+		const vlibc_sys_nr_socketpair = u64(360)
+		const vlibc_sys_nr_bind = u64(361)
+		const vlibc_sys_nr_listen = u64(363)
+		const vlibc_sys_nr_accept4 = u64(364)
+		const vlibc_sys_nr_connect = u64(362)
+		const vlibc_sys_nr_sendto = u64(369)
+		const vlibc_sys_nr_recvfrom = u64(371)
+		const vlibc_sys_nr_shutdown = u64(373)
+		const vlibc_sys_nr_getsockname = u64(367)
+		const vlibc_sys_nr_setsockopt = u64(366)
+		const vlibc_sys_nr_getsockopt = u64(365)
+		const vlibc_sys_nr_sendmsg = u64(370)
+		const vlibc_sys_nr_recvmsg = u64(372)
+		const vlibc_sys_nr_fork = u64(2)
 	} $else {
 		const vlibc_sys_nr_openat = u64(257)
 		const vlibc_sys_nr_close = u64(3)
@@ -240,11 +300,20 @@ $if !i386 {
 
 	// vlibc_sys_nanosleep requests a sleep and optionally reports the remaining duration.
 	pub fn vlibc_sys_nanosleep(req &VlibcTimespec, rem &VlibcTimespec) VlibcErrno {
-		rc := sys_call2(vlibc_sys_nr_nanosleep, u64(req), u64(rem))
-		if i64(rc) == 0 {
-			return VlibcErrno.enoerror
+		$if i386 {
+			// clock_nanosleep_time64(clockid, flags, request, remaining).
+			rc := sys_call4(vlibc_sys_nr_nanosleep, 0, 0, u64(req), u64(rem))
+			if i64(rc) == 0 {
+				return VlibcErrno.enoerror
+			}
+			return unsafe { VlibcErrno(-i64(rc)) }
+		} $else {
+			rc := sys_call2(vlibc_sys_nr_nanosleep, u64(req), u64(rem))
+			if i64(rc) == 0 {
+				return VlibcErrno.enoerror
+			}
+			return unsafe { VlibcErrno(-i64(rc)) }
 		}
-		return unsafe { VlibcErrno(-i64(rc)) }
 	}
 
 	// vlibc_sys_uname writes the kernel's system identification into buf.
@@ -526,4 +595,3 @@ $if !i386 {
 		}
 		return unsafe { VlibcErrno(-i64(rc)) }
 	}
-}
