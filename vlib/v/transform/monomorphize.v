@@ -14683,7 +14683,20 @@ fn (t &Transformer) subst_comptime_type_operand(raw string, args_ids []u32) stri
 		// outer sum type.
 		return clean
 	}
-	if !clean.contains('.') {
+	if clean.contains('.') {
+		parts := source_type_syntax(source_type_id(clean)).dotted_parts()
+		if parts.len > 1 {
+			mut owner := t.raw_var_type(source_type_name(parts[0]))
+			if owner != 0 {
+				owner = t.resolve_substituted_type_text(t.subst_type(owner, args_ids))
+				for field in parts[1..] {
+					owner = t.checker_struct_field_type_name(owner, source_type_name(field)) or { u32(0) }
+					if owner == 0 { break }
+				}
+				if owner != 0 { return source_type_name(owner) }
+			}
+		}
+	} else {
 		var_type := t.raw_var_type(clean)
 		if var_type != 0 {
 			value_type := if t.mut_param_values[clean] {
