@@ -5470,7 +5470,7 @@ fn (tc &TypeChecker) ownership_type_returns_string(typ Type) bool {
 		String {
 			return true
 		}
-		ResultType {
+		OptionType, ResultType {
 			return unalias_type(clean.base_type) is String
 		}
 		else {
@@ -19584,6 +19584,11 @@ fn (tc &TypeChecker) ownership_fresh_string_conditional(id flat.NodeId) bool {
 		if tc.a.node(source_id).kind != .call { return false }
 		return tc.ownership_fn_returns_fresh_string(tc.ownership_call_name(source_id))
 	}
+	// `f() or { ... }` owns its value when f returns fresh strings and the `or` block
+	// yields a literal or a fresh string.
+	if node.kind == .or_expr {
+		return tc.ownership_unwrapped_fresh_string(clean_id)
+	}
 	if node.kind == .match_stmt {
 		return tc.ownership_fresh_string_match(node)
 	}
@@ -19644,7 +19649,14 @@ pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(id flat.NodeId) bool {
 		return false
 	}
 	if node.value == '!' { return true }
-	return node.children_count > 1 && tc.ownership_fresh_string_branch(tc.a.child(node, 1))
+	if node.children_count < 2 { return false }
+	// An `or` block that returns gives the unwrapped value nothing.
+	block := tc.a.node(tc.a.child(node, 1))
+	if block.kind == .block && block.children_count > 0
+		&& tc.a.child_node(block, block.children_count - 1).kind == .return_stmt {
+		return true
+	}
+	return tc.ownership_fresh_string_branch(tc.a.child(node, 1))
 }
 
 // ownership_sum_constructor_payload reads only constructor syntax and declaration
