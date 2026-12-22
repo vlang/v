@@ -57,8 +57,13 @@ fn test_function_check_context_reset_detaches_shared_arrays_and_clears_semantic_
 	ctx.pointer_alias_break_states = pointer_states
 	ctx.pointer_alias_continue_states = pointer_states
 	ctx.scope_path_ended = true
-	ctx.scope_break_states = [[PreallocScopeState{ epoch_counter: 1 }]]
-	ctx.scope_continue_states = [[PreallocScopeState{ epoch_counter: 2 }]]
+	ctx.scope_loops = [
+		PreallocScopeLoop{
+			break_states:      [PreallocScopeState{ epoch_counter: 1 }]
+			continue_states:   [PreallocScopeState{ epoch_counter: 2 }]
+			inactive_continue: true
+		},
+	]
 	ctx.generic_params = params
 	ctx.node_id = 7
 	ctx.concrete_generic_receiver_specialization = true
@@ -80,8 +85,10 @@ fn test_function_check_context_reset_detaches_shared_arrays_and_clears_semantic_
 		'value': ['target']
 	}]]
 	assert cloned.scope_path_ended
-	assert cloned.scope_break_states == [[PreallocScopeState{ epoch_counter: 1 }]]
-	assert cloned.scope_continue_states == [[PreallocScopeState{ epoch_counter: 2 }]]
+	assert cloned.scope_loops.len == 1
+	assert cloned.scope_loops[0].break_states == [PreallocScopeState{ epoch_counter: 1 }]
+	assert cloned.scope_loops[0].continue_states == [PreallocScopeState{ epoch_counter: 2 }]
+	assert cloned.scope_loops[0].inactive_continue
 	assert cloned.method_value_locals['value']
 	assert cloned.preflight_option_layers[flat.NodeId(1)].keys == ['value']
 	assert cloned.preflight_option_layers[flat.NodeId(1)].restores_smartcasts

@@ -1,5 +1,7 @@
 module types
 
+import v.flat
+
 fn prealloc_test_state(stack []int, retired []int, dead []int, alloc map[string]int, counter int) PreallocScopeState {
 	mut dead_epochs := map[int]string{}
 	for epoch in dead {
@@ -190,4 +192,64 @@ fn test_merge_prealloc_scope_paths_skips_paths_that_left_the_loop() {
 	assert ended.path_ended
 	assert ended.alloc_locals == base.alloc_locals
 	assert ended.dead_epochs.len == 0
+}
+
+fn test_inactive_prealloc_scope_paths_only_follow_loop_exits() {
+	a := flat.FlatAst.new()
+	mut tc := TypeChecker.new(&a)
+	tc.begin_prealloc_scope_loop()
+	mut paths := tc.begin_prealloc_scope_paths()
+	assert isnil(paths.base)
+	// One branch leaves the loop, the other reaches the join.
+	tc.record_prealloc_scope_loop_exit(true, 0)
+	assert tc.fn_context.scope_path_ended
+	tc.add_prealloc_scope_path(mut paths)
+	tc.rewind_prealloc_scope_paths(paths)
+	assert !tc.fn_context.scope_path_ended
+	tc.add_prealloc_scope_path(mut paths)
+	tc.end_prealloc_scope_paths(paths)
+	assert !tc.fn_context.scope_path_ended
+	assert paths.states.len == 0
+	// Both branches leave the loop, so the joined path ended as well.
+	mut ended := tc.begin_prealloc_scope_paths()
+	for is_break in [true, false] {
+		tc.record_prealloc_scope_loop_exit(is_break, 0)
+		tc.add_prealloc_scope_path(mut ended)
+		tc.rewind_prealloc_scope_paths(ended)
+	}
+	tc.end_prealloc_scope_paths(ended)
+	assert tc.fn_context.scope_path_ended
+	assert tc.fn_context.scope_loops[0].inactive_break
+	assert tc.fn_context.scope_loops[0].inactive_continue
+	assert tc.fn_context.scope_loops[0].break_states.len == 0
+}
+
+fn test_prealloc_scope_paths_opened_before_the_first_epoch() {
+	a := flat.FlatAst.new()
+	for first_ended in [false, true] {
+		mut tc := TypeChecker.new(&a)
+		tc.begin_prealloc_scope_loop()
+		mut paths := tc.begin_prealloc_scope_paths()
+		if first_ended {
+			tc.record_prealloc_scope_loop_exit(true, 0)
+		}
+		tc.add_prealloc_scope_path(mut paths)
+		tc.rewind_prealloc_scope_paths(paths)
+		// The second branch opens the first epoch and invalidates it.
+		tc.fn_context.scope_epoch_counter = 1
+		tc.fn_context.scope_alloc_locals['p'] = 1
+		tc.fn_context.scope_dead_epochs[1] = 'arena.Arena.reset'
+		tc.add_prealloc_scope_path(mut paths)
+		tc.rewind_prealloc_scope_paths(paths)
+		assert tc.fn_context.scope_alloc_locals.len == 0
+		assert tc.fn_context.scope_dead_epochs.len == 0
+		tc.end_prealloc_scope_paths(paths)
+		assert !tc.fn_context.scope_path_ended
+		assert tc.fn_context.scope_alloc_locals['p'] == 1
+		assert 1 in tc.fn_context.scope_dead_epochs
+		// A later break of the same loop is recorded with its epochs.
+		tc.record_prealloc_scope_loop_exit(true, 0)
+		assert tc.fn_context.scope_loops[0].inactive_break == first_ended
+		assert tc.fn_context.scope_loops[0].break_states.len == 1
+	}
 }

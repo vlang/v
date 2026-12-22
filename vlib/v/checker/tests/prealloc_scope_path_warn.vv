@@ -606,6 +606,145 @@ fn loop_break_in_or_then_reset(values []int) {
 	}
 }
 
+// A nested `for {}` always runs its body, so the reassignment before its break
+// reaches the read: no warning.
+@[unsafe]
+fn loop_reassign_in_nested_infinite_loop() {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 4 {
+		for {
+			p = malloc(16)
+			break
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// The same holds for a retry loop, and a break of an inner loop or of the outer
+// loop does not reach the read either.
+@[unsafe]
+fn loop_reassign_in_retry_loop(ok bool) {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	outer: for _ in 0 .. 4 {
+		for {
+			for i in 0 .. 3 {
+				if i == 1 {
+					break
+				}
+				if i == 2 {
+					break outer
+				}
+			}
+			p = malloc(16)
+			if ok {
+				break
+			}
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// A break before the reassignment keeps the old value: the read is reported.
+@[unsafe]
+fn loop_break_before_nested_reassign(done bool) {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 4 {
+		for {
+			if done {
+				break
+			}
+			p = malloc(16)
+			break
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// A nested loop with a condition may not run its body: the read is reported.
+@[unsafe]
+fn loop_reassign_in_nested_conditional_loop(cond bool) {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 4 {
+		for cond {
+			p = malloc(16)
+			break
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// The first epoch opens inside a branch, after a sibling branch left the loop.
+// The read after the reset is reported, the one in the later epoch is not.
+@[unsafe]
+fn loop_first_epoch_after_break_branch(done bool) {
+	mut a := arena.new()
+	mut p := unsafe { &u8(nil) }
+	for {
+		if done {
+			break
+		} else {
+			a.push()
+			p = malloc(16)
+			q := malloc(16)
+			a.reset()
+			unsafe {
+				println(q[0])
+			}
+		}
+		a.push()
+		r := malloc(16)
+		unsafe {
+			println(r[0])
+		}
+		a.reset()
+	}
+	println(isnil(p))
+}
+
+// The first epoch opens midway through a loop body, after a `continue`.
+@[unsafe]
+fn loop_first_epoch_after_continue(done bool) {
+	mut a := arena.new()
+	for _ in 0 .. 2 {
+		if done {
+			continue
+		}
+		a.push()
+		p := malloc(16)
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		unsafe {
+			println(p[0])
+		}
+	}
+}
+
 fn main() {
 	unsafe {
 		branch_reset_one_path()
@@ -640,5 +779,11 @@ fn main() {
 		loop_reset_then_continue_or_break(false)
 		loop_reset_then_continue_outer(false)
 		loop_break_in_or_then_reset([1])
+		loop_reassign_in_nested_infinite_loop()
+		loop_reassign_in_retry_loop(true)
+		loop_break_before_nested_reassign(true)
+		loop_reassign_in_nested_conditional_loop(true)
+		loop_first_epoch_after_break_branch(true)
+		loop_first_epoch_after_continue(true)
 	}
 }
