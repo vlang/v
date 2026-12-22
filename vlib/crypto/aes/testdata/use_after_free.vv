@@ -1,0 +1,18 @@
+// Used by aes_free_test.v: it must stop with a panic, and never print `used`.
+import crypto.aes
+import os
+
+fn main() {
+	mut block := aes.new_cipher([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
+	if mut block is aes.AesCipher {
+		unsafe { block.free() }
+	}
+	mut out := []u8{len: aes.block_size}
+	input := []u8{len: aes.block_size}
+	if os.args[1] == 'encrypt' {
+		block.encrypt(mut out, input)
+	} else {
+		block.decrypt(mut out, input)
+	}
+	println('used: ${out}')
+}

@@ -8,8 +8,35 @@ on the AES block through `crypto.cipher`.
 - `aes.new_cipher(key) !cipher.Block` returns the raw AES block cipher.
 - `aes.new_aes_gcm(key) !&AesGcm` returns a GCM AEAD with `nonce_size()`,
   `overhead()`, `encrypt(plaintext, nonce, ad)` and `decrypt(ciphertext, nonce, ad)`.
-  `gcm.free()` releases the cipher state; the caller still owns the `&AesGcm` itself.
+  `unsafe { gcm.free() }` wipes the round keys and the GHASH key, then releases the cipher.
+  `encrypt` and `decrypt` return an error after it. The caller still owns the `&AesGcm` itself.
 - `aes.block_size` is the AES block size in bytes (16).
+- `aes.key_wrap(kek, key)` and `aes.key_unwrap(kek, wrapped)` implement AES Key Wrap (RFC 3394).
+  They wipe their own copies of the round keys and of the unwrapped key. The key that
+  `key_unwrap` returns is the caller's to wipe.
+
+## Wiping the key
+
+The round keys of a cipher are equivalent to its key. `aes.new_cipher` returns a
+`cipher.Block`, which has no `free` method, so check for `aes.AesCipher` to wipe them:
+
+```v
+import crypto.aes
+
+fn main() {
+	mut block := aes.new_cipher([]u8{len: 16, init: u8(index)})!
+	mut out := []u8{len: aes.block_size}
+	block.encrypt(mut out, []u8{len: aes.block_size})
+	if mut block is aes.AesCipher {
+		unsafe { block.free() }
+	}
+}
+```
+
+The cipher that `free` was called on panics if it is used again. A copy of the `AesCipher` made
+before `free`, for example with `block as aes.AesCipher`, does not: it still points at the round
+keys, which `free` wiped and released, so using it reads released memory. Do not keep such copies.
+Local working values on the stack and in registers are not wiped.
 
 The nonce must be unique for every message encrypted with the same key, and
 the additional data (`ad`) passed to `decrypt` must match the one used for
@@ -27,5 +54,6 @@ fn main() {
 	assert encrypted.len == plaintext.len + gcm.overhead()
 	decrypted := gcm.decrypt(encrypted, nonce, []u8{}) or { panic(err) }
 	assert decrypted == plaintext
+	unsafe { gcm.free() }
 }
 ```

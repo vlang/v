@@ -89,6 +89,16 @@ void key_scan_begin(void) {
 	key_scan_active = 1;
 }
 
+// key_scan_is_live reports whether `pointer` was allocated since `key_scan_begin` and not released.
+int key_scan_is_live(const void* pointer) {
+	for (int i = 0; i < key_scan_block_count; i++) {
+		if (key_scan_blocks[i].data == pointer) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
 // key_scan_end stops recording and returns one bit for each pattern that was found,
 // or all bits when the helper ran out of space and cannot tell.
 uint64_t key_scan_end(void) {

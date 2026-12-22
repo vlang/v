@@ -19,6 +19,8 @@ pub const gcm_tag_size = 16
 // gcm_nonce_size is the size of the GCM nonce in bytes (only support 96-bit nonce variant).
 pub const gcm_nonce_size = 12
 
+const gcm_used_after_free = 'AES-GCM: used after free'
+
 // maximum plaintext length per invocation GCM: MUST be <= 2^36 - 32 octets.
 const max_plaintext_size = u64(1) << 36 - 32
 
@@ -36,6 +38,8 @@ pub struct AesGcm implements cipher.AEAD {
 mut:
 	block cipher.Block
 	h     [16]u8 // GHASH subkey H = E(K, 0^128)
+	// freed is set by `free`, after which `encrypt` and `decrypt` fail
+	freed bool
 }
 
 // new_aes_gcm builds AES-GCM state for a 16, 24 or 32-byte key.
@@ -43,26 +47,34 @@ pub fn new_aes_gcm(key []u8) !&AesGcm {
 	if key.len != 16 && key.len != 24 && key.len != 32 {
 		return error('AES-GCM key must be 16, 24 or 32 bytes, got ${key.len}')
 	}
-	block := new_cipher(key)!
-	mut h := [16]u8{}
-	zero := [16]u8{}
-	block.encrypt(mut h[..], zero[..])
-	return &AesGcm{
-		block: block
-		h:     h
+	mut g := &AesGcm{
+		block: new_cipher(key)!
 	}
+	// H is computed in place: a local array that is sliced here is copied to the heap,
+	// where `free` does not wipe it.
+	zero := [16]u8{}
+	g.block.encrypt(mut g.h[..], zero[..])
+	return g
 }
 
-// free releases the resources held by the AES-GCM state. Do not use `g` after it.
+// free wipes the round keys and the GHASH subkey of `g`, which are equivalent to the key, then
+// releases the cipher. `encrypt` and `decrypt` return an error after it, and a second call does
+// nothing. The caller still owns the `&AesGcm` itself.
 @[unsafe]
 pub fn (mut g AesGcm) free() {
-	$if prealloc {
+	if g.freed {
 		return
 	}
+	g.freed = true
+	// unsafe: `g.h` is 16 bytes inside `g`.
+	unsafe { subtle.secure_zero_memory(&g.h[0], g.h.len) }
 	if g.block is AesCipher {
 		mut c := g.block as &AesCipher
+		// `AesCipher.free` wipes the round keys also with `-prealloc`.
 		c.free()
-		free(c)
+		$if !prealloc {
+			free(c)
+		}
 	}
 }
 
@@ -78,8 +90,12 @@ pub fn (g &AesGcm) overhead() int {
 
 // encrypt encrypts `plaintext` with the given 12-byte `nonce` and additional
 // authenticated data `ad`, returning ciphertext with the 16-byte tag appended.
+// It returns an error after `free`.
 @[direct_array_access]
 pub fn (g &AesGcm) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
+	if g.freed {
+		return error(gcm_used_after_free)
+	}
 	// In V language, unlike C and Go, int is always a 32 bit integer, so technically safe
 	// to assume if the arrays length not would exceed 32-bit integer (its maybe changed on the future).
 	// For safety purposes, we check agains the limit.
@@ -116,8 +132,12 @@ pub fn (g &AesGcm) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
 
 // decrypt verifies and decrypts `ciphertext` (which must include the trailing
 // 16-byte tag) using `nonce` and additional authenticated data `ad`.
+// It returns an error after `free`.
 @[direct_array_access]
 pub fn (g &AesGcm) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
+	if g.freed {
+		return error(gcm_used_after_free)
+	}
 	// Check the array size for safety
 	if u64(ciphertext.len) > max_ciphertext_size {
 		return error('AES-GCM decrypt: ciphertext size exceed the limit')

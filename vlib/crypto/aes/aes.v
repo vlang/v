@@ -11,21 +11,38 @@ import crypto.subtle
 // The AES block size in bytes.
 pub const block_size = 16
 
+const used_after_free = 'crypto.aes: cipher used after free, or not made by new_cipher'
+
 // AesCipher represents an AES encryption using a particular key.
 // It follows the API of golang's `cipher.Block` and is designed to
 // handle only one block of data at a time. In most cases, you
 // probably want to encrypt and decrypt using [[AesCbc](#AesCbc)]
-struct AesCipher {
+//
+// Its round keys are equivalent to the key. Call `free` to wipe them when you are done with the
+// key, for example with `if mut block is aes.AesCipher { unsafe { block.free() } }`.
+@[noinit]
+pub struct AesCipher {
 	block_size int = block_size
 mut:
 	enc []u32
 	dec []u32
 }
 
-// free the resources taken by the AesCipher `c`
+// free wipes the round keys of `c`, which are equivalent to the key, then releases them.
+// Do not use `c` after calling free: `encrypt` and `decrypt` panic then. A copy of `c` made before
+// does not panic: it still points at the round keys, which free wiped and released, so it reads
+// released memory.
 @[unsafe]
 pub fn (mut c AesCipher) free() {
+	// unsafe: each array owns `len` words.
+	unsafe {
+		subtle.secure_zero_memory(c.enc.data, c.enc.len * int(sizeof(u32)))
+		subtle.secure_zero_memory(c.dec.data, c.dec.len * int(sizeof(u32)))
+	}
 	$if prealloc {
+		// The memory is not released. Empty arrays make a later use panic.
+		c.enc = []u32{}
+		c.dec = []u32{}
 		return
 	}
 	c.enc.free()
@@ -61,7 +78,11 @@ pub fn (c &AesCipher) block_size() int {
 // NOTE: `dst` and `src` are both mutable for performance reasons.
 // NOTE: `dst` and `src` must both be pre-allocated to the correct length.
 // NOTE: `dst` and `src` may be the same (overlapping entirely).
+// It panics after `free`.
 pub fn (c &AesCipher) encrypt(mut dst []u8, src []u8) {
+	if c.enc.len == 0 {
+		panic(used_after_free)
+	}
 	if src.len < block_size {
 		panic('crypto.aes: input not full block')
 	}
@@ -80,7 +101,11 @@ pub fn (c &AesCipher) encrypt(mut dst []u8, src []u8) {
 // NOTE: `dst` and `src` are both mutable for performance reasons.
 // NOTE: `dst` and `src` must both be pre-allocated to the correct length.
 // NOTE: `dst` and `src` may be the same (overlapping entirely).
+// It panics after `free`.
 pub fn (c &AesCipher) decrypt(mut dst []u8, src []u8) {
+	if c.dec.len == 0 {
+		panic(used_after_free)
+	}
 	if src.len < block_size {
 		panic('crypto.aes: input not full block')
 	}
