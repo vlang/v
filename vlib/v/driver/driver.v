@@ -5406,8 +5406,20 @@ fn v_windows_executable_linker_flags(target_os string, c_compiler string, is_sha
 		if is_freestanding {
 			// A bare program brings its own PE entry point (v_windows_entry) and
 			// no CRT startup, so `-municode` would reference a wmainCRTStartup
-			// that is not linked. The console subsystem is the bare ABI for now.
-			return ['-Wl,--subsystem,console', '-Wl,--stack=33554432']
+			// that is not linked. The subsystem only selects the PE header kind;
+			// the same entry runs for both.
+			subsystem_flag := match subsystem {
+				.windows { '-Wl,--subsystem,windows' }
+				.console { '-Wl,--subsystem,console' }
+				.auto {
+					if windows_gui_app {
+						'-Wl,--subsystem,windows'
+					} else {
+						'-Wl,--subsystem,console'
+					}
+				}
+			}
+			return [subsystem_flag, '-Wl,--stack=33554432']
 		}
 		mut flags := ['-municode']
 		match subsystem {

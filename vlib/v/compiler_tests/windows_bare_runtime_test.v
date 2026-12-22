@@ -166,3 +166,42 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '[1, 3, 3, 5, 7, 9]', run.output
 }
+
+fn read_le_u16(data []u8, offset int) u16 {
+	return u16(data[offset]) | (u16(data[offset + 1]) << 8)
+}
+
+fn read_le_u32(data []u8, offset int) u32 {
+	return u32(data[offset]) | (u32(data[offset + 1]) << 8) | (u32(data[offset + 2]) << 16) | (u32(data[offset + 3]) << 24)
+}
+
+// The bare runtime honors -subsystem windows: the PE header marks a GUI image
+// and the process still runs V's own entry point.
+fn test_windows_freestanding_gui_subsystem_runs() {
+	$if !windows {
+		return
+	}
+	$if !amd64 {
+		return
+	}
+	cc := os.find_abs_path_of_executable('gcc') or { return }
+	root := os.join_path(os.vtmp_dir(), 'windows_bare_gui_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn main() {
+	exit(5)
+}
+')!
+	executable := os.join_path(root, 'main.exe')
+	build := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-freestanding', '-cc', cc,
+		'-subsystem', 'windows', '-o', executable, source])
+	assert build.exit_code == 0, build.output
+	data := os.read_bytes(executable)!
+	pe := int(read_le_u32(data, 0x3c))
+	subsystem := read_le_u16(data, pe + 24 + 68)
+	// IMAGE_SUBSYSTEM_WINDOWS_GUI; the console image is 3.
+	assert subsystem == 2, 'subsystem ${subsystem}'
+	run := os.exec([executable])
+	assert run.exit_code == 5, run.output
+}
