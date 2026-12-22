@@ -21057,7 +21057,7 @@ fn (mut t Transformer) try_expand_multi_return_decl(node Node) ?[]NodeId {
 		if expanded := t.expand_multi_return_match_decl(rhs_id, rhs, lhs_ids) { return expanded }
 	}
 	if rhs_types := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) {
-		tmp_name := t.new_temp('multi_ret')
+		tmp_name := t.new_temp('Mr')
 		mut result := []NodeId{}
 		new_rhs := t.transform_expr(rhs_id)
 		t.drain_pending(mut result)
@@ -21132,7 +21132,7 @@ fn (mut t Transformer) try_expand_multi_return_assign(node Node) ?[]NodeId {
 		}
 	}
 	if rhs_types := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) {
-		tmp_name := t.new_temp('multi_ret')
+		tmp_name := t.new_temp('Mr')
 		mut result := []NodeId{}
 		new_rhs := t.transform_expr(rhs_id)
 		t.drain_pending(mut result)
@@ -31446,7 +31446,7 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
 	mut match_prelude := []NodeId{}
 
 	if needs_temp {
-		tmp_name := t.new_temp('match_tmp')
+		tmp_name := t.new_temp('Mt')
 		mut match_type := t.node_type(match_expr_id)
 		outer_pending := t.take_pending()
 		transformed_match_expr := if match_expr.kind == .or_expr
@@ -31636,7 +31636,7 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
 	mut actual_expr_id := match_expr_id
 	mut result := []NodeId{}
 	if needs_temp {
-		tmp_name := t.new_temp('match_tmp')
+		tmp_name := t.new_temp('Mt')
 		mut match_type := t.node_type(match_expr_id)
 		transformed_match_expr := if match_expr.kind == .or_expr
 			&& t.is_optional_type_name(match_type) {
