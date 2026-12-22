@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import json2
 import os
 import v.cmdexec
@@ -256,6 +257,20 @@ fn check_addressed_range_rejections_batched(root string, expressions []string) !
 	}
 }
 
+fn run_indexing_modes(root string, target ...string) ([][]string, []os.Result) {
+	mut commands := [][]string{}
+	for ownership in [[]string{}, ['-ownership', '-d', 'ownership']] {
+		for mode in [[]string{}, ['-no-parallel']] {
+			binary := os.join_path(root, 'case_${commands.len}')
+			commands << [@VEXE, '-no-memory-limit', '-nocache', ...ownership, ...mode, '-o', binary,
+				...target]
+		}
+	}
+	return commands, parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+}
+
 fn test_borrowed_array_indexing_and_match_postfixes() {
 	root := os.join_path(os.vtmp_dir(), 'borrowed_container_annotation_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -303,12 +318,9 @@ fn check_match_postfixes() {
 	assert (match() or { panic(err) }).bytes()[1] == `b`
 }
 ')!
-	for ownership in [[]string{}, ['-ownership', '-d', 'ownership']] {
-		for mode in [[]string{}, ['-no-parallel']] {
-			result := os.exec([@VEXE, '-no-memory-limit', '-nocache', ...ownership, ...mode, '-o',
-				os.join_path(root, 'case'), 'run', root])
-			assert result.exit_code == 0, '${ownership} ${mode}: ${result.output}'
-		}
+	commands, results := run_indexing_modes(root, 'run', root)
+	for i, result in results {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
 	}
 }
 
@@ -327,13 +339,10 @@ fn main() {
 	assert value(&byte) == 1
 }
 ')!
-	for ownership in ['', '-ownership -d ownership'] {
-		for parallel in ['', '-no-parallel'] {
-			binary := os.join_path(root, 'case')
-			result := os.execute('${os.quoted_path(@VEXE)} -no-memory-limit -nocache ${ownership} ${parallel} -o ${os.quoted_path(binary)} ${os.quoted_path(source)}')
-			assert result.exit_code != 0, result.output
-			assert result.output.contains('pointer indexing is only allowed in `unsafe` blocks'), result.output
-		}
+	commands, results := run_indexing_modes(root, source)
+	for i, result in results {
+		assert result.exit_code != 0, '${commands[i]}: ${result.output}'
+		assert result.output.contains('pointer indexing is only allowed in `unsafe` blocks'), '${commands[i]}: ${result.output}'
 	}
 }
 
