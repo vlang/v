@@ -1,7 +1,7 @@
 struct Scope[T] {
-	before fn () T
+	before fn () T = fn () T { return T{} }
 	specs  []fn (T) T
-	after  fn (T)
+	after  fn (T) = fn (_ T) {}
 }
 
 fn test_generics_struct_anon_fn_fields() {

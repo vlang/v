@@ -380,12 +380,18 @@ fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visit
 	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
 	key := ownership_temporary_generic_result_key(flat.NodeId(decl.idx), tc.resolve_type(id).source_type_id())
 	if proof := tc.ownership.temporary_generic_results[key] { return proof }
-	if proof := tc.ownership.temporary_summaries[decl.idx] { return proof.independent_result }
+	if proof := tc.ownership.temporary_summaries[decl.idx] {
+		// The summary of a generic `!T` or `?T` result says nothing about this call's type.
+		if tc.ownership.temporaries_ready || !tc.ownership_result_payload_is_unknown(proof.result_type) {
+			return proof.independent_result
+		}
+	}
 	// Recurse only during summary construction, while all bodies are intact.
 	if tc.ownership.temporaries_ready || visiting.len == 0 { return false }
 	result := tc.fn_ret_types[name] or { return false }
 	mut result_type := result.source_type_id()
-	if tc.type_text_has_generic_placeholder(result_type) {
+	if tc.type_text_has_generic_placeholder(result_type)
+		|| tc.ownership_result_payload_is_unknown(result_type) {
 		// A generic callee such as `arc.new[T]` is proven for the concrete
 		// result type of this call, not for its placeholder signature.
 		result_type = tc.resolve_type(id).source_type_id()
@@ -423,6 +429,27 @@ fn (tc &TypeChecker) ownership_independent_clone(id flat.NodeId, typ Type) bool 
 	return tc.ownership_copy_has_independent_storage(typ, mut seen)
 }
 
+// ownership_result_payload_is_unknown reports whether `typ` is an option or result of an
+// unknown type, as the signature of a generic function that returns `!T` or `?T` has.
+fn (tc &TypeChecker) ownership_result_payload_is_unknown(typ u32) bool {
+	if typ == 0 { return false }
+	result := unalias_type(tc.parse_type(typ))
+	return (result is OptionType || result is ResultType)
+		&& unalias_type(unwrap_option_or_result(result)) is Unknown
+}
+
+// ownership_proof_is_in_generic_body reports whether the innermost declaration of a
+// return proof is generic. The checker marks a borrowed value to be cloned in the
+// template, but an instance can lose that mark and return the borrowed value itself.
+fn (tc &TypeChecker) ownership_proof_is_in_generic_body(visiting []flat.NodeId) bool {
+	if visiting.len == 0 { return false }
+	for param in tc.infer_decl_generic_param_ids(*tc.a.node(visiting.last())) {
+		// A lifetime parameter makes no instances.
+		if !flat.source_type_name(param).starts_with('^') { return true }
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, expected u32, visiting []flat.NodeId, depth int) bool {
 	if !tc.valid_node_id(id) || depth >= 48 || expected == 0 {
 		return false
@@ -436,6 +463,19 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 			name := tc.resolved_call_name(id) or { '' }
 			if name in ['error', 'builtin.error', 'error_with_code', 'builtin.error_with_code'] {
 				return tc.ownership_fn_declared_in_builtin(name)
+			}
+			// A function that returns an `IError`, such as `return my_error(msg)`, gives
+			// an error, which has no payload, as `error()` does.
+			if typ is ResultType && name != '' {
+				if ret := tc.fn_ret_types[name] {
+					clean_ret := unalias_type(ret)
+					if clean_ret is Interface && clean_ret.source_type_id() in [
+						ownership_source_ierror,
+						ownership_source_builtin_ierror,
+					] {
+						return true
+					}
+				}
 			}
 		}
 		if node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.optional)
@@ -461,10 +501,13 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 				flat.source_type_syntax(expected).raw_base(), visiting, depth + 1))
 		}
 		typ = unalias_type(tc.parse_type(flat.source_type_syntax(expected).raw_base()))
+		// The payload of a generic signature can still own storage in an instance.
+		if typ is Unknown { return false }
 		// Unwrapping a borrowed optional interface clones the concrete payload.
 		// The fallback and every implementation must also be independent.
 		if typ is Interface && node.kind == .or_expr && node.children_count == 2
-			&& tc.ownership_expr_is_borrowed_projection(tc.a.child(&node, 0)) {
+			&& tc.ownership_expr_is_borrowed_projection(tc.a.child(&node, 0))
+			&& !tc.ownership_proof_is_in_generic_body(visiting) {
 			impls := tc.interface_impl_names(typ.source_type_id())
 			if impls.len == 0 { return false }
 			for impl in impls {
@@ -491,7 +534,8 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	}
 	if !tc.ownership_type_requires_destruction(typ) { return true }
 	// typ is the payload of an option or result.
-	if node.kind in [.ident, .selector, .index] && tc.ownership_independent_clone(id, typ) {
+	if node.kind in [.ident, .selector, .index] && tc.ownership_independent_clone(id, typ)
+		&& !tc.ownership_proof_is_in_generic_body(visiting) {
 		return true
 	}
 	match node.kind {
@@ -589,6 +633,18 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		}
 		.block, .match_branch {
 			return node.children_count > 0 && tc.ownership_value_has_independent_storage(tc.a.child(&node, node.children_count - 1), expected, visiting, depth + 1)
+		}
+		.or_expr {
+			// `f() or { fallback }`, `f()!` and `f()?` give the value of the call, or of the
+			// fallback when it does not return or panic.
+			if node.children_count == 0
+				|| !tc.ownership_value_has_independent_storage(tc.a.child(&node, 0), expected, visiting, depth + 1) {
+				return false
+			}
+			if node.value in ['!', '?'] || node.children_count < 2 { return true }
+			fallback := tc.a.child(&node, 1)
+			return tc.stmt_definitely_returns(fallback)
+				|| tc.ownership_value_has_independent_storage(fallback, expected, visiting, depth + 1)
 		}
 		.if_expr, .match_stmt {
 			if node.children_count < if node.kind == .if_expr { 3 } else { 2 } { return false }
@@ -823,10 +879,12 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 		return false
 	}
 	fn_node := tc.a.node(declaration)
-	if fn_node.skip_ownership_drops()
-		|| tc.declaration_has_attribute(declaration, 'manualfree') {
+	if fn_node.skip_ownership_drops() {
 		return false
 	}
+	// A `@[manualfree]` body makes no implicit copies, so it gets the stricter check of
+	// ownership_manualfree_param_only_read.
+	is_manualfree := tc.declaration_has_attribute(declaration, 'manualfree')
 	mut parameter := ''
 	mut current := 0
 	for j in 0 .. fn_node.children_count {
@@ -839,6 +897,19 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 		current++
 	}
 	if parameter == '' { return false }
+	if is_manualfree {
+		// An alias of `string` can define its own `clone` and operators, which can keep the
+		// argument.
+		if param_type !is String { return false }
+		mut has_statement := false
+		for j in 0 .. fn_node.children_count {
+			body := tc.a.child(fn_node, j)
+			if tc.a.node(body).kind == .param { continue }
+			has_statement = true
+			if !tc.ownership_manualfree_param_only_read(body, parameter) { return false }
+		}
+		return has_statement
+	}
 	mut has_body := false
 	for j in 0 .. fn_node.children_count {
 		body := tc.a.child(fn_node, j)
@@ -847,6 +918,82 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 		if !tc.ownership_param_does_not_escape(body, parameter, param_type, depth) { return false }
 	}
 	return has_body
+}
+
+// ownership_manualfree_param_only_read reports a `@[manualfree]` body that only reads the
+// string parameter: as a map key (`m[key]`, which a map copies when it stores a key), as the
+// receiver of the builtin `key.clone()`, in a comparison with another `string`, or for `key.len`.
+// Any other use of the parameter can keep it, also an operator that an alias type defines.
+fn (tc &TypeChecker) ownership_manualfree_param_only_read(id flat.NodeId, parameter string) bool {
+	if !tc.valid_node_id(id) || !tc.ownership_expr_mentions_name(id, parameter) {
+		return true
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.ident {
+			return false
+		}
+		.fn_literal, .lambda_expr, .spawn_expr {
+			return false
+		}
+		.index {
+			if node.children_count == 2 && node.value != 'range' {
+				base_id := tc.a.child(node, 0)
+				key := tc.a.child_node(node, 1)
+				if key.kind == .ident && key.value == parameter
+					&& unalias_type(tc.resolve_type(base_id)) is Map {
+					return tc.ownership_manualfree_param_only_read(base_id, parameter)
+				}
+			}
+		}
+		.call {
+			if node.children_count == 1 {
+				callee := tc.a.child_node(node, 0)
+				if callee.kind == .selector && callee.value == 'clone' && callee.children_count == 1 {
+					recv := tc.a.child_node(callee, 0)
+					if recv.kind == .ident && recv.value == parameter {
+						// A generic template can leave the call unresolved. The receiver is
+						// exactly `string`, so it still names the builtin method.
+						if resolved := tc.resolved_call_name(id) {
+							if resolved != 'string.clone' { return false }
+						}
+						return tc.ownership_fn_declared_in_builtin('string.clone')
+					}
+				}
+			}
+		}
+		.selector {
+			if node.value == 'len' && node.children_count == 1 {
+				base := tc.a.child_node(node, 0)
+				if base.kind == .ident && base.value == parameter {
+					return true
+				}
+			}
+		}
+		.infix {
+			if node.op in [.eq, .ne, .lt, .gt, .le, .ge] && node.children_count == 2 {
+				for i in 0 .. 2 {
+					operand := tc.a.child_node(node, i)
+					if operand.kind == .ident && operand.value == parameter {
+						other := tc.a.child(node, 1 - i)
+						if tc.resolve_type(other) !is String { return false }
+						continue
+					}
+					if !tc.ownership_manualfree_param_only_read(tc.a.child(node, i), parameter) {
+						return false
+					}
+				}
+				return true
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_manualfree_param_only_read(tc.a.child(node, i), parameter) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_param_value_has_nothing_to_free reports a value that a drop does not

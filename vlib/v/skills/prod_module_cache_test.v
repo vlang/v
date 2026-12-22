@@ -164,13 +164,19 @@ fn test_windows_c_compiler_target_inference_and_explicit_overrides() {
 	for offset := 0; offset < cases.len; offset += 3 {
 		stop := if offset + 3 < cases.len { offset + 3 } else { cases.len }
 		batch := cases[offset..stop]
-		mut workers := []thread os.Result{}
+		// Finish writing every stub before spawning. On Linux a child can inherit
+		// another stub's writable descriptor and prevent its execution (ETXTBSY).
+		mut compilers := []string{cap: batch.len}
 		for i, tc in batch {
 			dir := os.join_path(root, i.str())
 			os.mkdir_all(dir)!
 			marker := os.join_path(dir, 'probe.txt')
 			os.rm(marker) or {}
-			compiler := write_windows_c_target_stub(dir, marker, tc.triple)
+			compilers << write_windows_c_target_stub(dir, marker, tc.triple)
+		}
+		mut workers := []thread os.Result{}
+		for i, tc in batch {
+			compiler := compilers[i]
 			source := os.join_path(root, '${tc.name}.v')
 			output := os.join_path(root, '${tc.name}.c')
 			os.write_file(source, windows_c_target_source(tc.arch))!
