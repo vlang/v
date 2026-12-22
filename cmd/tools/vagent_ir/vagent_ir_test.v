@@ -150,7 +150,9 @@ fn test_target_parameters_are_in_the_ir() {
 fn test_values_for_type() {
 	assert values_for_type('int').len == 5
 	assert values_for_type('int')[0] == '0'
-	assert values_for_type('string').len == 4
+	assert values_for_type('string').len == 7
+	assert '127' in values_for_type('i8')
+	assert '255' in values_for_type('u8')
 	assert values_for_type('bool') == ['true', 'false']
 	assert values_for_type('Request').len == 1
 	assert values_for_type('[]int').len == 2
@@ -188,10 +190,32 @@ fn test_corpus_from_ir() {
 		os.rm(ir_path) or {}
 	}
 	cases := corpus_from_ir(ir_path, 64) or { panic(err) }
-	assert cases.len == 20 // 5 int values x 4 string values
+	assert cases.len == 42 // 6 int values (5 boundaries + the limit constant) x 7 strings
 	assert cases[0].args == ['0', '']
 	capped := corpus_from_ir(ir_path, 7) or { panic(err) }
 	assert capped.len == 7
+	// The `limit = 10` constant seeds the int values.
+	assert '10' in merged_values(ir, 'int')
+	assert cases.any(it.args == ['10', 'a'])
+}
+
+fn test_pairwise_corpus_from_ir() {
+	ir := typed_ir()
+	ir_path := os.join_path(os.vtmp_dir(), 'vagent_ir_pairwise_${os.getpid()}.json')
+	os.write_file(ir_path, json2.encode(ir)) or { panic(err) }
+	defer {
+		os.rm(ir_path) or {}
+	}
+	cases := pairwise_corpus_from_ir(ir_path, 64) or { panic(err) }
+	// Every int/string pair; the baseline is one of them: 6 * 7.
+	assert cases.len == 42
+	assert cases[0].args == ['0', '']
+	mut seen := map[string]bool{}
+	for c in cases {
+		key := c.args.join('|')
+		assert key !in seen
+		seen[key] = true
+	}
 }
 
 const stdin_echo_source = 'module main

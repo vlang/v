@@ -8,6 +8,7 @@ module main
 import flag
 import json2
 import os
+import strconv
 
 // TestCase is one invocation of the programs under test.
 pub struct TestCase {
@@ -208,19 +209,43 @@ fn mutate_cases(seeds []TestCase) []TestCase {
 	return out
 }
 
-// values_for_type returns boundary argv values for a scalar V type. Types it
-// does not model yield one empty value.
+// values_for_type returns boundary argv values for a scalar V type, using the
+// width of the type. Types it does not model yield one empty value.
 fn values_for_type(typ string) []string {
 	clean := typ.trim_space()
 	if clean.starts_with('[]') || clean.starts_with('?') {
 		return ['', 'a']
 	}
 	return match clean {
-		'int', 'i64', 'i32', 'i16', 'i8', 'u64', 'u32', 'u16', 'u8' {
+		'int' {
 			['0', '1', '-1', '2147483647', '-2147483648']
 		}
+		'i64' {
+			['0', '1', '-1', '9223372036854775807', '-9223372036854775808']
+		}
+		'i32' {
+			['0', '1', '-1', '2147483647', '-2147483648']
+		}
+		'i16' {
+			['0', '1', '-1', '32767', '-32768']
+		}
+		'i8' {
+			['0', '1', '-1', '127', '-128']
+		}
+		'u64' {
+			['0', '1', '18446744073709551615']
+		}
+		'u32' {
+			['0', '1', '4294967295']
+		}
+		'u16' {
+			['0', '1', '65535']
+		}
+		'u8' {
+			['0', '1', '255']
+		}
 		'string' {
-			['', 'a', '/health', 'hello world']
+			['', 'a', '/health', 'hello world', '"', "'", 'x'.repeat(64)]
 		}
 		'bool' {
 			['true', 'false']
@@ -237,6 +262,51 @@ fn values_for_type(typ string) []string {
 	}
 }
 
+// constant_seeds turns the IR's scalar constants into candidate values for `typ`.
+fn constant_seeds(ir AgentIr, typ string) []string {
+	mut seeds := []string{}
+	is_string := typ.trim_space() == 'string'
+	is_bool := typ.trim_space() == 'bool'
+	is_number := typ.trim_space() in ['int', 'i64', 'i32', 'i16', 'i8', 'u64', 'u32', 'u16',
+		'u8', 'f32', 'f64']
+	for c in ir.constants {
+		value := c.value
+		if is_string && value.len >= 2 && value[0] == `'` && value[value.len - 1] == `'` {
+			seeds << value[1..value.len - 1]
+		} else if is_bool && value in ['true', 'false'] {
+			seeds << value
+		} else if is_number {
+			if _ := strconv.parse_int(value, 10, 64) {
+				seeds << value
+			}
+		}
+	}
+	return seeds
+}
+
+// merged_values returns the type boundaries plus the IR constants, deduplicated.
+fn merged_values(ir AgentIr, typ string) []string {
+	mut values := values_for_type(typ)
+	for seed in constant_seeds(ir, typ) {
+		if seed !in values {
+			values << seed
+		}
+	}
+	return values
+}
+
+// add_unique_case appends a case unless an identical argument vector exists.
+fn add_unique_case(mut seen map[string]bool, mut cases []TestCase, args []string, limit int) bool {
+	key := args.join('\u0000')
+	if key !in seen {
+		seen[key] = true
+		cases << TestCase{
+			args: args
+		}
+	}
+	return cases.len >= limit
+}
+
 // corpus_from_ir treats the target's parameters as positional argv and builds
 // the cartesian product of their boundary values, capped at `limit`.
 fn corpus_from_ir(ir_path string, limit int) ![]TestCase {
@@ -248,7 +318,7 @@ fn corpus_from_ir(ir_path string, limit int) ![]TestCase {
 	mut cases := []TestCase{}
 	cases << TestCase{}
 	for param in ir.target.params {
-		values := values_for_type(param.typ)
+		values := merged_values(ir, param.typ)
 		mut next := []TestCase{}
 		for base in cases {
 			for value in values {
@@ -267,6 +337,43 @@ fn corpus_from_ir(ir_path string, limit int) ![]TestCase {
 			}
 		}
 		cases = next.clone()
+	}
+	return cases
+}
+
+// pairwise_corpus_from_ir varies two parameters at a time, holding the rest at
+// their first value. It keeps the corpus small when the full product explodes.
+fn pairwise_corpus_from_ir(ir_path string, limit int) ![]TestCase {
+	text := os.read_file(ir_path)!
+	ir := json2.decode[AgentIr](text)!
+	if ir.target.params.len == 0 {
+		return default_cases()
+	}
+	mut value_sets := [][]string{}
+	mut baseline := []string{}
+	for param in ir.target.params {
+		values := merged_values(ir, param.typ)
+		value_sets << values
+		baseline << values[0]
+	}
+	mut seen := map[string]bool{}
+	mut cases := []TestCase{}
+	if add_unique_case(mut seen, mut cases, baseline.clone(), limit) {
+		return cases
+	}
+	for i in 0 .. value_sets.len {
+		for j in i + 1 .. value_sets.len {
+			for first in value_sets[i] {
+				for second in value_sets[j] {
+					mut args := baseline.clone()
+					args[i] = first
+					args[j] = second
+					if add_unique_case(mut seen, mut cases, args, limit) {
+						return cases
+					}
+				}
+			}
+		}
 	}
 	return cases
 }
@@ -354,6 +461,7 @@ fn cmd_verify(args []string) {
 	candidate := fp.string('candidate', 0, '', 'the specialized program')
 	cases_path := fp.string('cases', 0, '', 'JSON array of {"args": [...], "stdin": "..."} cases')
 	from_ir := fp.string('from-ir', 0, '', 'generate the corpus from an Agent IR file')
+	pairwise := fp.bool('pairwise', 0, false, 'from the IR, vary two parameters at a time')
 	fuzz := fp.int('fuzz', 0, 0, 'append this many deterministic random cases')
 	seed := fp.int('seed', 0, 0, 'seed for --fuzz')
 	do_mutate := fp.bool('mutate', 0, false, 'append mutated versions of every seed case')
@@ -370,9 +478,16 @@ fn cmd_verify(args []string) {
 			exit(2)
 		}
 	} else if from_ir != '' {
-		corpus_from_ir(from_ir, 64) or {
-			eprintln('verify: cannot build the corpus from IR: ${err.msg()}')
-			exit(2)
+		if pairwise {
+			pairwise_corpus_from_ir(from_ir, 64) or {
+				eprintln('verify: cannot build the pairwise corpus from IR: ${err.msg()}')
+				exit(2)
+			}
+		} else {
+			corpus_from_ir(from_ir, 64) or {
+				eprintln('verify: cannot build the corpus from IR: ${err.msg()}')
+				exit(2)
+			}
 		}
 	} else {
 		default_cases()
