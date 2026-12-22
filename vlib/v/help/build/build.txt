@@ -236,11 +236,9 @@ NB: the build flags are shared with the run command too:
   -prof, -profile <file.txt>
     Compile the executable with all functions profiled.
     The profile results will be stored in `file.txt`.
-    The format is 4 fields, separated by a space, for each v function:
-      a) how many times it was called
-      b) how much *nanoseconds in total* it took
-      c) an average for each function (i.e. (b) / (a) )
-      d) the function name
+    Each row contains the call count, total time (ms), self time excluding
+    callees (ms), average total time per call (ns) and function name.
+    Inspect or compare reports with `v profile`. See `v help profile`.
 
     NB: you can also combine this command with `run` command.
         For example - `v -prof prof.txt run main.v`
@@ -258,19 +256,12 @@ NB: the build flags are shared with the run command too:
         (V constants, and module init() functions are evaluated before `main()` is called)
 
     NB: You can also select specific functions for profiling. For example:
-        v -profile-fns println,i64_str -profile - run examples/hanoi.v
-        In this case, the profile counters will be updated only for them,
-        *and* for the functions that they call.
-        The profile result (after the program finishes), will look similar to this:
-          127          0.721ms           5680ns println
-          127          0.693ms           5456ns _writeln_to_fd
-          127          0.565ms           4449ns _write_buf_to_fd
-          127          0.045ms            353ns _v_malloc
-          127          0.017ms            131ns malloc_noscan
-          127          0.017ms            133ns _v_free
-          127          0.014ms            113ns vmemmove
-          127          0.110ms            866ns i64_str
-          127          0.016ms            127ns tos
+        v -profile-fns main__hanoi -profile - run examples/hanoi.v
+        This profiles main__hanoi and the functions called from it.
+        Some rows of the report might look like this:
+          127          1.144ms          0.011ms           9010ns main__hanoi
+          127          0.177ms          0.013ms           1396ns main__move
+          127          0.088ms          0.007ms            694ns builtin__println
 
   -e <code>, -e=<code>
     Compile and run inline V source as a script. Compiler options go before -e; arguments

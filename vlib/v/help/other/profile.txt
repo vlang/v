@@ -1,0 +1,29 @@
+Inspect a V -profile report, or compare two reports by function name.
+
+  v profile [options] REPORT
+  v profile --base BEFORE AFTER
+
+  --sort KEY        Single report: self (default), total, calls or avg.
+                    Comparison: self (default), calls, volume or cost.
+  --filter TEXT     Keep names containing TEXT (case sensitive).
+  --limit N         Show the first N matches (default 20; 0 shows all).
+  -i, --interactive Enter the shell after printing the table.
+
+Shell commands: sort KEY, filter TEXT, filter (clear), limit N, help, quit.
+For example:
+  v -profile first.txt run examples/hanoi.v
+  v profile -i --filter main__ first.txt
+  v profile --base first.txt --sort cost second.txt
+
+A single report ranks the largest values first. Self excludes time in callees;
+total and avg include them. Comparisons rank by magnitude of change, either
+direction. Deltas are AFTER minus BEFORE. Ties use function name order.
+
+For functions in both reports, split the change in self time into:
+  volume = change in calls * mean of the two self times per call
+  cost   = change in self time per call * mean of the two call counts
+These add up to the self delta before rounding. New and gone rows have no
+per-call comparison. Names must be unique within each five-column report.
+
+Compare like workloads and builds. The split describes counters, not causes:
+times are rounded, instrumentation costs time and threaded counts can race.
