@@ -78,6 +78,8 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 			continue
 		}
 		value := g.expression(expr_id, mut state)!
+		// A `str` method assumes the struct's invariant.
+		if value.typ == .record { g.record_invariant(child, value, mut state, false)! }
 		if value.typ in [.channel, .worker, .reference, .dictionary] {
 			return g.failure(child, 'interpolating maps, handles or references is unsupported')
 		}

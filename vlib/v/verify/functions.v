@@ -379,6 +379,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.function_name = function.name
 	g.return_mode = function.return_mode
 	g.return_type = function.result_type
+	g.return_payload = g.payload_type_name(function)
 	g.return_element = function.result_element
 	g.return_fixed = function.result_fixed
 	g.return_bindings = function.return_bindings
@@ -614,6 +615,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			state)
 	}
 	argument_ids << g.a.children_of(node)[1..]
+	argument_ids = argument_ids.map(g.unwrap_value(it))
+	for id in argument_ids { g.check_forwarded_arrays(id, state)! }
 	if callee.kind == .index && concrete == .void {
 		// An explicit instantiation other than a scalar one uses the generic
 		// signature only, whose type parameters are unmodeled.
@@ -731,6 +734,11 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			binding, referenced := g.reference_argument(parameter, argument_ids[index], mut state, mut
 				argument_bindings)!
 			argument_bindings[parameter.name] = Binding{ value: binding }
+			if pointed := state.bindings[referenced] {
+				if pointed.value.typ == .record {
+					g.record_invariant(node, pointed.value, mut state, false)!
+				}
+			}
 			if referenced in reference_targets.values() {
 				// Two parameters would alias one local; each copy is independent.
 				return g.failure(node, 'the same local is passed by reference twice')
@@ -1096,20 +1104,167 @@ fn (g &Generator) same_interface(a Function, b Function) bool {
 	return true
 }
 
-// function_value_call translates a call through a function-typed parameter,
-// such as `predicate(x)`, as an abstract call through the declared type. The
+// payload_type_name names the declared payload type of a fallible function.
+fn (g &Generator) payload_type_name(function Function) string {
+	node := g.a.node(function.node)
+	text := node.typ_text()
+	if !text.starts_with('?') && !text.starts_with('!') { return '' }
+	file, _ := g.node_source(node)
+	return g.type_name_in(g.modules[file], text[1..]).trim_left('&')
+}
+
+// function_type returns the text of a function type and the module whose names
+// it uses, following aliases such as `type Handler = fn (int) bool`.
+fn (g &Generator) function_type(module_name string, text string) ?(string, string) {
+	mut current := text
+	mut current_module := module_name
+	for _ in 0 .. 8 {
+		if current.starts_with('fn ') || current.starts_with('fn(') {
+			return current, current_module
+		}
+		key := g.type_name_in(current_module, current)
+		target := g.aliases[key] or { return none }
+		file, _ := g.node_source(g.a.node(g.alias_nodes[key]))
+		current_module = g.modules[file]
+		current = target
+	}
+	return none
+}
+
+// function_field returns a value for the function-typed field `name` of a
+// struct value, through which `s.name(x)` is an abstract call.
+fn (g &Generator) function_field(owner Value, name string) ?Value {
+	key := match owner.typ {
+		.record { owner.record_name }
+		.opaque { owner.type_name.trim_left('&').all_before('[') }
+		else { '' }
+	}
+	id := g.struct_nodes[key] or { return none }
+	decl := g.a.node(id)
+	file, _ := g.node_source(decl)
+	module_name := g.modules[file]
+	generics := decl.generic_params()
+	mut embedded := []string{}
+	for field_id in g.a.children_of(decl) {
+		field := g.a.node(field_id)
+		if field.kind != .field_decl { continue }
+		flags := field.generic_params()[0] or { '' }
+		if flags.contains('e') {
+			if field.typ_text() != '' { embedded << field.typ_text() }
+			continue
+		}
+		if field.value != name { continue }
+		// The call would not check a precondition of the default function.
+		if field.children_count > 0 && !g.is_nil(g.a.child(field, 0)) {
+			default_value := g.a.child_node(field, 0)
+			signature := g.signatures[qualified_function(module_name, default_value.value)] or {
+				return none
+			}
+			if default_value.kind != .ident || signature.has_requires { return none }
+		}
+		// A type parameter of the struct names no type.
+		text := if generics.len > 0 {
+			replace_type_names(field.typ_text(), generics, unresolved_type)
+		} else {
+			field.typ_text()
+		}
+		fn_type, fn_module := g.function_type(module_name, text)?
+		return Value{
+			typ:       .opaque
+			fn_type:   fn_type
+			fn_module: fn_module
+		}
+	}
+	for text in embedded {
+		inner := Value{
+			typ:       .opaque
+			type_name: g.type_name_in(module_name, text)
+		}
+		if found := g.function_field(inner, name) { return found }
+	}
+	return none
+}
+
+// takes_checked_type reports whether a parameter of a signature has a type
+// whose values need a check that an abstract call does not make: an integer
+// range, or a struct `invariant`. The proof of the function that runs, such
+// as an interface implementation, assumes them.
+fn (g &Generator) takes_checked_type(signature Signature) bool {
+	for parameter in signature.parameters {
+		// `T` can be any such type that the program declares.
+		names := type_names(parameter.typ)
+		if names.any(it == unresolved_type || it in g.current_generics)
+			&& g.declares_checked_types() {
+			return true
+		}
+		if g.checked_type(signature.module_name, parameter.typ, true) { return true }
+	}
+	return false
+}
+
+// declares_checked_types reports whether any loaded source declares an integer
+// range or a struct with an `invariant`.
+fn (g &Generator) declares_checked_types() bool {
+	for _, id in g.alias_nodes {
+		if g.a.node(id).integer_range() != '' { return true }
+	}
+	for name, _ in g.struct_nodes {
+		if g.has_invariant(name) { return true }
+	}
+	return false
+}
+
+// mentions_range reports whether a type names an integer range, also as a
+// type argument, as in `Box[Percent]`.
+fn (g &Generator) mentions_range(module_name string, typ string) bool {
+	for name in type_names(typ) {
+		if name in builtin_type_names { continue }
+		if (name in g.alias_nodes && g.range_alias(name))
+			|| g.checked_type(module_name, name, false) {
+			return true
+		}
+	}
+	return false
+}
+
+// checked_type reports whether a type is or contains, as `[]T` does, an
+// integer range or, with `invariants`, a struct with an `invariant`.
+fn (g &Generator) checked_type(module_name string, typ string, invariants bool) bool {
+	mut text := typ
+	for text != '' {
+		if text.starts_with('...') {
+			text = text[3..]
+		} else if text[0] in [`&`, `?`, `!`] {
+			text = text[1..]
+		} else if text[0] == `[` {
+			text = text.all_after_first(']')
+		} else {
+			break
+		}
+	}
+	if text in builtin_type_names { return false }
+	key := g.type_name_in(module_name, text)
+	if key in g.alias_nodes && g.range_alias(key) { return true }
+	return invariants
+		&& (g.has_invariant(key) || g.has_invariant(g.resolved_type_text(module_name, text)))
+}
+
+// function_value_call translates a call through a function-typed parameter or
+// field, such as `predicate(x)`, as an abstract call through the declared type. The
 // function value can be any function or closure of the caller's, so it can
 // write any memory the caller exposed, like an opaque argument.
 fn (mut g Generator) function_value_call(node &flat.Node, callee Value, restricted bool, mut state State) !Value {
 	if callee.fn_type == '' || restricted {
 		return g.failure(node, 'calls through local bindings are unsupported')
 	}
-	file, _ := g.node_source(node)
-	signature := fn_type_signature(callee.fn_type, g.modules[file]) or {
+	signature := fn_type_signature(callee.fn_type, callee.fn_module) or {
 		return g.failure(node, 'unsupported function type `${callee.fn_type}`')
 	}
+	if g.takes_checked_type(signature) {
+		return g.failure(node, 'function values with range or invariant parameters are unsupported')
+	}
 	// Results resolve in the module that spells the type.
-	name := 'fn value ${g.modules[file]} ${callee.fn_type}'
+	name := 'fn value ${callee.fn_module} ${callee.fn_type}'
 	g.signatures[name] = signature
 	g.receiver_carries_pointers = true
 	return g.abstract_call_with(node, name, signature, g.a.children_of(node)[1..], mut state)

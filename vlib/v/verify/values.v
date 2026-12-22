@@ -101,10 +101,23 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 	}
 	condition := g.expression(g.a.child(node, 0), mut state)!
 	if condition.typ != .boolean { return g.failure(node, 'if condition must have type bool') }
-	mut yes := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, condition.term) }
-	mut no := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(condition.term)) }
-	mut left := g.value_branch(g.a.child(node, 1), mut yes)!
-	mut right := g.value_branch(g.a.child(node, 2), mut no)!
+	return g.join_value_branches(node, condition.term, g.a.child(node, 1), g.a.child(node, 2),
+		false, mut state)
+}
+
+// join_value_branches evaluates two branches of a conditional expression and
+// selects the value of the one that `condition` takes. V gives both branches of
+// an `if` one type, but it compiles only one branch of an `$if`, whose value
+// keeps its own type, so `same_type` requires that the types agree.
+fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then_id flat.NodeId, else_id flat.NodeId, same_type bool, mut state State) !Value {
+	mut yes := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, condition) }
+	mut no := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(condition)) }
+	mut left := g.value_branch(then_id, mut yes)!
+	mut right := g.value_branch(else_id, mut no)!
+	if same_type && (left.typ != right.typ || left.enum_name != right.enum_name
+		|| left.alias_name != right.alias_name || left.rune_literal != right.rune_literal) {
+		return g.failure(node, 'the branches of a compile-time conditional value have different types')
+	}
 	if left.typ != right.typ {
 		if left.is_literal && right.typ.is_integer() {
 			left = g.coerce(node, left, right.typ, false)!
@@ -116,10 +129,10 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 	}
 	if left.typ == .text {
 		// Either string, byte by byte, with the length of the taken branch.
-		g.merge_states(node, condition.term, yes, no, mut state)!
-		body := '(ite ${condition.term} ${left.element_at('i')} ${right.element_at('i')})'
+		g.merge_states(node, condition, yes, no, mut state)!
+		body := '(ite ${condition} ${left.element_at('i')} ${right.element_at('i')})'
 		known := if left.fixed_length == right.fixed_length { left.fixed_length } else { -1 }
-		return g.text_value(node, body, '(ite ${condition.term} ${left.length} ${right.length})',
+		return g.text_value(node, body, '(ite ${condition} ${left.length} ${right.length})',
 			known, left.text_parts + right.text_parts + 1)
 	}
 	if !left.typ.is_scalar() {
@@ -127,14 +140,15 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 	}
 	left = g.stored_value(left)
 	right = g.stored_value(right)
-	g.merge_states(node, condition.term, yes, no, mut state)!
-	return g.define('(ite ${condition.term} ${left.term} ${right.term})', left.typ)
+	g.merge_states(node, condition, yes, no, mut state)!
+	return g.define('(ite ${condition} ${left.term} ${right.term})', left.typ)
 }
 
 fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .if_expr { return g.if_value(node, mut state) }
 	if node.kind == .match_stmt { return g.scalar_match(node, true, mut state) }
+	if node.kind == .comptime_if { return g.comptime_value(node, mut state) }
 	if node.kind != .block || node.value != '' || node.children_count == 0 {
 		return g.failure(node, 'unsupported value branch')
 	}

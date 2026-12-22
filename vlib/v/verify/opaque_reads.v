@@ -320,6 +320,11 @@ fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 	// An enum member, as `.implicit`, is a constant with no effects.
 	if g.a.node(id).kind == .enum_val { return }
 	if _ := g.opaque_operand(id, state) { return }
+	inner := g.unwrap_value(id)
+	if inner != id {
+		g.forget_value(inner, mut state)!
+		return
+	}
 	node := g.a.node(id)
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		operand_id := g.a.child(node, 0)
@@ -350,7 +355,10 @@ fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 			return
 		}
 	}
+	g.check_forwarded_arrays(id, state)!
 	value := g.expression(id, mut state)!
+	// Code that later receives the struct assumes its invariant.
+	if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 	if value.typ in [.dictionary, .channel, .worker] {
 		// Local maps and handles cannot be refreshed after unseen writes.
 		return g.failure(node, 'a map or handle cannot become an unmodeled value')
@@ -695,6 +703,13 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	decl_id := g.struct_nodes[type_name.all_before('[')] or {
 		return g.failure(node, 'unsupported struct literal')
 	}
+	// V checks the range of a field value, which no obligation would cover.
+	decl_file, _ := g.node_source(g.a.node(decl_id))
+	if g.mentions_range(g.modules[file], node.value_text())
+		|| g.a.children_of(g.a.node(decl_id)).any(g.a.node(it).kind == .field_decl
+			&& g.checked_type(g.modules[decl_file], g.a.node(it).typ_text(), false)) {
+		return g.failure(node, 'unmodeled struct literals with range-typed fields are unsupported')
+	}
 	mut initialized := map[string]bool{}
 	for id in g.a.children_of(node) {
 		initialized[g.a.node(id).value] = true
@@ -980,6 +995,17 @@ fn (g &Generator) writes_unmodeled_memory(lhs flat.NodeId, state State) bool {
 // forgotten. The memory can alias anything exposed to unseen code, so the
 // write acts like an unseen call.
 fn (mut g Generator) unmodeled_write(node &flat.Node, mut state State) ! {
+	// A write to a field that an invariant can constrain would not be checked.
+	target := g.a.child_node(node, 0)
+	if target.kind == .selector {
+		for record, decl_id in g.struct_nodes {
+			if g.has_invariant(record)
+				&& g.a.children_of(g.a.node(decl_id)).any(g.a.node(it).kind == .field_decl
+					&& g.a.node(it).value == target.value) {
+				return g.failure(node, 'a write to an unmodeled struct can break an invariant of `${record}`')
+			}
+		}
+	}
 	g.check_local_effect(node)!
 	g.forget_value(g.a.child(node, 1), mut state)!
 	g.unseen_effect(node, true, mut state)!

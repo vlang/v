@@ -28,7 +28,7 @@ fn function_value_statuses(program Program, name string, config SolverConfig) ![
 
 fn test_calls_through_function_parameters_are_abstract_calls() ! {
 	config := function_values_config() or { return }
-	program := generate_partial('values.v', '@[no_profile]
+	program := generate_partial('values.v', '@[no_profile; no_trace; reused]
 fn apply(f fn (int) int, x int) int {
 	k := x
 	y := f(x)
