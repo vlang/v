@@ -7789,6 +7789,9 @@ fn (mut tc TypeChecker) ownership_prescan_return_aggregate_literal_descendants(f
 	if !tc.valid_node_id(id) {
 		return false
 	}
+	if base_suffix == '' && tc.ownership_return_slot_wraps_value(fn_name, slot_idx, id) {
+		return false
+	}
 	node := tc.a.nodes[int(id)]
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		child_id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
@@ -15959,6 +15962,10 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 		// `x := values[i]`, and copies a clone of it.
 		tc.ownership_mark_owned(lhs_name, init_type, pos)
 		marked = true
+	} else if tc.ownership_clone_value_param_field_store('&.', base_id) {
+		// The caller still owns the field of its argument, so the update copies it.
+		tc.ownership_mark_owned(lhs_name, init_type, pos)
+		marked = true
 	} else if base_name.len > 0 {
 		tc.ownership_reject_global_move(base_name, pos, lhs_name, false)
 		mut st := tc.ownership_state()
@@ -17662,12 +17669,36 @@ fn (mut tc TypeChecker) ownership_mark_fn_param_descendant_from_expr(fn_name str
 	return false
 }
 
+// ownership_return_slot_wraps_value reports a returned value that the result
+// wraps, such as `Leaf{}` that a function returns as the sum type `Expr`. The
+// fields of the value are not paths of the result: the sum owns the value as a
+// whole, and its drop frees the value.
+fn (tc &TypeChecker) ownership_return_slot_wraps_value(fn_name string, slot_idx int, id flat.NodeId) bool {
+	mut return_type := tc.fn_ret_types[fn_name] or { return false }
+	if return_type is MultiReturn {
+		if slot_idx >= return_type.types.len { return false }
+		return_type = return_type.types[slot_idx]
+	}
+	clean_return := unalias_type(return_type)
+	if clean_return !is SumType { return false }
+	return !semantic_types_equal(unalias_type(tc.resolve_type(id)), clean_return)
+}
+
 fn (mut tc TypeChecker) ownership_mark_return_aggregate_literal_descendants(fn_name string, slot_idx int, base_suffix string, expr_id flat.NodeId, pos flat.NodeId) bool {
 	if fn_name == '' || slot_idx < 0 || !tc.valid_node_id(expr_id) {
 		return false
 	}
 	id := tc.ownership_unwrap_expr(expr_id)
 	if !tc.valid_node_id(id) {
+		return false
+	}
+	if base_suffix == '' && tc.ownership_return_slot_wraps_value(fn_name, slot_idx, id) {
+		// The parts of a literal are still moved or copied into the sum.
+		if tc.autofree_mode {
+			tmp_name := '${fn_name}__return_sum_${slot_idx}_${int(pos)}'
+			tc.ownership_mark_aggregate_literal_storage(tmp_name, id, pos, false)
+			tc.ownership_clear_temp_storage(tmp_name)
+		}
 		return false
 	}
 	node := tc.a.nodes[int(id)]
@@ -22622,7 +22653,7 @@ fn (mut tc TypeChecker) ownership_clone_value_param_field_store(target_name stri
 	}
 	clean_id := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .selector
-		|| !tc.ownership_expr_projects_value_param(clean_id) {
+		|| !tc.ownership_expr_projects_value_param_storage(clean_id, true) {
 		return false
 	}
 	typ := tc.resolve_type(clean_id)
@@ -23378,6 +23409,13 @@ fn (mut tc TypeChecker) ownership_mark_returned_assoc_param_base(id flat.NodeId)
 // directly by a visible by-value parameter, rather than by an owned descendant or a local
 // that shadows the parameter's name.
 fn (tc &TypeChecker) ownership_expr_projects_value_param(id flat.NodeId) bool {
+	return tc.ownership_expr_projects_value_param_storage(id, false)
+}
+
+// ownership_expr_projects_value_param_storage is ownership_expr_projects_value_param, and
+// with `allow_owned` it also accepts a parameter whose fields a caller passes as owned
+// values. Under -autofree the caller frees its argument in that case too.
+fn (tc &TypeChecker) ownership_expr_projects_value_param_storage(id flat.NodeId, allow_owned bool) bool {
 	mut cur := id
 	mut has_projection := false
 	for tc.valid_node_id(cur) {
@@ -23387,7 +23425,7 @@ fn (tc &TypeChecker) ownership_expr_projects_value_param(id flat.NodeId) bool {
 			continue
 		}
 		if node.kind == .ident {
-			if !has_projection || node.value in tc.ownership.owned_vars {
+			if !has_projection || (!allow_owned && node.value in tc.ownership.owned_vars) {
 				return false
 			}
 			param_owner := tc.fn_context.value_param_owners[node.value] or { return false }
@@ -23403,7 +23441,7 @@ fn (tc &TypeChecker) ownership_expr_projects_value_param(id flat.NodeId) bool {
 			return false
 		}
 		name := tc.ownership_expr_ident_name(cur)
-		if name.len > 0 && name in tc.ownership.owned_vars {
+		if !allow_owned && name.len > 0 && name in tc.ownership.owned_vars {
 			return false
 		}
 		base := tc.a.child(&node, 0)
