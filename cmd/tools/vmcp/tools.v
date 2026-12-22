@@ -54,6 +54,7 @@ pub fn tool_specs_for(with_vls bool) []ToolSpec {
 	specs << spec_symbol_at()
 	specs << spec_references()
 	specs << spec_stdlib_doc()
+	specs << spec_doc()
 	// Does it build, and do its contracts hold.
 	specs << spec_check()
 	specs << spec_build()
@@ -85,7 +86,8 @@ pub fn tool_specs_for(with_vls bool) []ToolSpec {
 // register_all registers every tool the workspace permits.
 pub fn register_all(mut server mcp.Server, ws &Workspace) ! {
 	mut registered := 0
-	for spec in tool_specs() {
+	specs := if ws.compact { [spec_check(), spec_stdlib_doc()] } else { tool_specs() }
+	for spec in specs {
 		if ws.read_only && !spec.read_only() {
 			continue
 		}

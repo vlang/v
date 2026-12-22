@@ -2511,6 +2511,12 @@ fn (s string) at(idx int) u8 {
 			panic_n2('string index out of range(idx,s.len):', idx, s.len)
 		}
 	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, u64(idx), 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
+	}
 	return unsafe { s.str[idx] }
 }
 
@@ -2520,6 +2526,12 @@ fn (s string) at_i64(idx i64) u8 {
 		if idx < 0 || idx >= i64(s.len) {
 			panic_n2('string index out of range(idx,s.len):', idx, s.len)
 		}
+	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, u64(idx), 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
 	}
 	return unsafe { s.str[int(idx)] }
 }
@@ -2531,6 +2543,12 @@ fn (s string) at_u64(idx u64) u8 {
 			panic('string index out of range(idx,s.len): ' + idx.str() + ', ' +
 				impl_i64_to_string(s.len))
 		}
+	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, idx, 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
 	}
 	return unsafe { s.str[int(idx)] }
 }
@@ -2546,6 +2564,12 @@ fn (s string) at_with_check(idx int) ?u8 {
 	if idx < 0 || idx >= s.len {
 		return none
 	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, u64(idx), 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
+	}
 	unsafe {
 		return s.str[idx]
 	}
@@ -2557,6 +2581,12 @@ $if !v3_backend ? {
 		if idx < 0 || idx >= i64(s.len) {
 			return none
 		}
+		$if checked_unsafe ? {
+			mut result := u8(0)
+			addr := cu_checked_offset(s.str, u64(idx), 1, false)
+			unsafe { vmemcpy(&result, addr, 1) }
+			return result
+		}
 		unsafe {
 			return s.str[int(idx)]
 		}
@@ -2566,6 +2596,12 @@ $if !v3_backend ? {
 	fn (s string) at_with_check_u64(idx u64) ?u8 {
 		if idx >= u64(s.len) {
 			return none
+		}
+		$if checked_unsafe ? {
+			mut result := u8(0)
+			addr := cu_checked_offset(s.str, idx, 1, false)
+			unsafe { vmemcpy(&result, addr, 1) }
+			return result
 		}
 		unsafe {
 			return s.str[int(idx)]

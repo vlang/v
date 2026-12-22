@@ -1603,6 +1603,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 	mut unsafe_alias_paths := []map[string]bool{}
 	pointer_alias_base := snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
 	mut pointer_alias_paths := []map[string][]string{}
+	mut prealloc_paths := tc.begin_prealloc_scope_paths()
 	// One in-place scan for the whole match: the old per-condition
 	// source_text_for_node(...).contains(...) copied the entire match span
 	// (thousands of lines for dispatch tables) once per condition.
@@ -1620,8 +1621,12 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 		tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base.clone()
 		tc.fn_context.pointer_binding_value_keys =
 			snapshot_pointer_binding_value_keys(pointer_alias_base)
+		tc.rewind_prealloc_scope_paths(prealloc_paths)
 		if branch.kind != .match_branch {
 			tc.check_node(branch_id)
+			if !tc.stmt_definitely_returns(branch_id) {
+				tc.add_prealloc_scope_path(mut prealloc_paths)
+			}
 			continue
 		}
 		n_conds := if branch.value == 'else' { 0 } else { branch.value.int() }
@@ -1757,6 +1762,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base.clone()
 				tc.fn_context.pointer_binding_value_keys =
 					snapshot_pointer_binding_value_keys(pointer_alias_base)
+				tc.rewind_prealloc_scope_paths(prealloc_paths)
 				pattern_source_id_6 := tc.match_type_pattern(tc.a.node(tc.a.child(branch, j))) or { continue }
 
 				smartcast_type_source_id := tc.sum_variant_type_for_pattern(subject_type.source_type_id(), pattern_source_id_6) or {
@@ -1775,6 +1781,9 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				tc.pop_scope()
 				$if ownership ? {
 					tc.ownership_end_branch(branch_id)
+				}
+				if !tc.match_branch_definitely_returns(branch) {
+					tc.add_prealloc_scope_path(mut prealloc_paths)
 				}
 			}
 			tc.smartcasts = saved_smartcasts
@@ -1837,14 +1846,17 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 		if !tc.match_branch_definitely_returns(branch) {
 			unsafe_alias_paths << tc.fn_context.unsafe_reference_alias_owners.clone()
 			pointer_alias_paths << snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
+			tc.add_prealloc_scope_path(mut prealloc_paths)
 		}
 	}
 	if !tc.match_has_else_or_exhaustive_coverage(node) {
 		unsafe_alias_paths << unsafe_alias_base.clone()
 		pointer_alias_paths << snapshot_pointer_binding_value_keys(pointer_alias_base)
+		tc.add_prealloc_scope_base(mut prealloc_paths)
 	}
 	tc.fn_context.unsafe_reference_alias_owners = intersect_unsafe_reference_alias_states(unsafe_alias_paths, unsafe_alias_base)
 	tc.fn_context.pointer_binding_value_keys = merge_pointer_binding_snapshots(pointer_alias_paths, pointer_alias_base)
+	tc.end_prealloc_scope_paths(prealloc_paths)
 	if missing_non_else {
 		tc.record_match_requires_non_else(node)
 	}
@@ -7383,6 +7395,15 @@ fn (mut tc TypeChecker) register_c_selector(id flat.NodeId, node flat.Node) bool
 }
 
 fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module] && node.children_count == 1 {
+		base := tc.a.child_node(node, 0)
+		if base.kind == .ident && tc.has_active_import(base.value) && !tc.name_has_local_binding(base.value) {
+			if _ := tc.global_type_for_selector(node) {
+				tc.record_value_error(.compile_error, 'ravenscar prohibits access to imported mutable globals', id)
+				return
+			}
+		}
+	}
 	if node.children_count == 0 || tc.reject_nonkeyword_enum_selector_escape(id, node) {
 		return
 	}
@@ -9298,6 +9319,11 @@ fn (t &Type) is_meta_type() bool {
 fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	name := node.value_text()
 	if name.len == 0 {
+		return
+	}
+	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module]
+		&& tc.ident_is_global_binding(name) && !tc.bare_name_is_const_owned_over_global(name) {
+		tc.record_value_error(.compile_error, 'ravenscar prohibits access to mutable globals', id)
 		return
 	}
 	if tc.fn_context.closure_forbidden_captures[name]
@@ -12056,6 +12082,9 @@ fn (tc &TypeChecker) const_uint_value_in_module(name string, module_name string,
 
 // const_int_value_in_module supports const int value handling for a specific module.
 pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name string, seen []string) ?int {
+	if key := tc.main_const_key(name) {
+		return tc.const_int_value_in_module(key, 'main', seen)
+	}
 	if name in seen {
 		return none
 	}
@@ -16708,7 +16737,7 @@ fn (mut tc TypeChecker) record_promoted_method_value(owner_id u32, method string
 // embedded_method_value_owner is the embedded struct whose method a struct promotes,
 // `Base` for `Plain.describe` or `Holder[int]` for `IntHolder.get`, found as
 // embedded_method_call_info finds it. An ambiguous method has none, as its call.
-fn (tc &TypeChecker) embedded_method_value_owner(struct_name_id u32, method string) ?u32 {
+pub fn (tc &TypeChecker) embedded_method_value_owner(struct_name_id u32, method string) ?u32 {
 	if tc.embedded_method_candidates(struct_name_id, method).len > 1 {
 		return none
 	}
@@ -20741,6 +20770,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					return typ
 				}
 			}
+			if key := tc.main_const_key(name) {
+				return tc.const_types[key] or { builtin_void_type }
+			}
 			// A `.vsh` script uses `os` constants such as `args` unqualified.
 			if key := tc.vsh_os_const_key(name) {
 				if typ := tc.const_types[key] {
@@ -21159,9 +21191,6 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				return builtin_void_type
 			}
 			if node.op in [.plus, .minus] {
-				if node.op == .minus && lt is Pointer && rt is Pointer {
-					return builtin_int_type
-				}
 				if lt is Pointer && (rt_raw.is_integer()
 					|| (tc.node_is_in_translated_file(id) && translated_integer_type(rt_raw))) {
 					return lt_raw
@@ -21173,6 +21202,17 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			}
 			if operator_ret := tc.infix_operator_return_type(node.op, lt, rt) {
 				return operator_ret
+			}
+			// An untyped integer literal on the left of an alias's operator method
+			// takes the alias type, matching the right-literal case (`m * 2`).
+			if rt is Alias && tc.int_literal_value(lhs_id) != none
+				&& tc.type_has_infix_operator_method(rt, node.op) {
+				if operator_ret := tc.infix_operator_return_type(node.op, rt, lt) {
+					return operator_ret
+				}
+			}
+			if node.op == .minus && lt is Pointer && rt is Pointer {
+				return builtin_int_type
 			}
 			if node.op == .right_shift_unsigned {
 				if tc.node_is_in_translated_file(id) {
@@ -22333,7 +22373,7 @@ fn (tc &TypeChecker) optional_c_type_name(typ &Type) string {
 	if inner_ct == 'int' {
 		return prefix
 	}
-	return '${prefix}_${inner_ct.replace('*', 'ptr').replace(' ', '_')}'
+	return naming.optional_payload_name(inner_ct, typ is ResultType)
 }
 
 // resolve_type_name_for_method resolves resolve type name for method information for types.

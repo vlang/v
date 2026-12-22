@@ -16,6 +16,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 0 {
 				return g.failure(node, 'unsupported identifier expression')
 			}
+			if node.value in string_pseudo_variables {
+				return g.fresh_text(node.value)
+			}
 			if binding := state.bindings[node.value] {
 				if binding.value.typ == .opaque {
 					return g.failure(node, '`${node.value}` has a type outside the verification model')
@@ -136,6 +139,32 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 2 {
 				return g.failure(node, 'unsupported binary expression')
 			}
+			if node.op in [.eq, .ne] {
+				left_node := g.a.child_node(node, 0)
+				right_node := g.a.child_node(node, 1)
+				// `f() != none` tests whether an option call has a value.
+				fallible := if right_node.kind == .none_expr && left_node.kind in [
+					.call,
+					.index,
+				] {
+					g.a.child(node, 0)
+				} else if left_node.kind == .none_expr && right_node.kind in [.call, .index] {
+					g.a.child(node, 1)
+				} else {
+					flat.empty_node
+				}
+				if fallible != flat.empty_node {
+					outcome := g.outcome(fallible, mut state)!
+					if outcome.present == '' {
+						return g.failure(node, 'only an option call compares with `none`')
+					}
+					return g.define(if node.op == .ne {
+						outcome.present
+					} else {
+						negate(outcome.present)
+					}, .boolean)
+				}
+			}
 			if result := g.opaque_nil_comparison(node, state) { return result }
 			if result := g.c_global_comparison(node, mut state) { return result }
 			pointer := g.pointer_infix(node, mut state)!
@@ -220,6 +249,8 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.selector(node, mut state)
 		}
 		.struct_init { return g.struct_literal(node, mut state) }
+		.assoc { return g.struct_update(node, mut state) }
+		.comptime_if { return g.comptime_value(node, mut state) }
 		.or_expr { return g.handle_outcome(node, mut state) }
 		.map_init { return g.map_literal(node, mut state) }
 		.in_expr { return g.map_contains(node, mut state) }
@@ -246,6 +277,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.failure(node, 'unsupported verification expression `block`')
 		}
 		.char_literal { return g.rune_literal(node) }
+		.is_expr { return g.type_check(node, state) }
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
 		}
@@ -340,8 +372,16 @@ fn (mut g Generator) pointer_infix(node &flat.Node, mut state State) !Value {
 	}
 	if node.op !in [.plus, .minus, .eq, .ne, .lt, .le, .gt, .ge] { return skip }
 	left := g.opaque_operand(g.a.child(node, 0), state) or { return skip }
-	if !left.pointer { return skip }
 	right_id := g.a.child(node, 1)
+	if !left.pointer {
+		// Two unmodeled values, as generic `T` operands, compare to an
+		// unknown result; `binary` runs a possible overload as unseen code.
+		if node.op in [.plus, .minus] { return skip }
+		right := g.opaque_operand(right_id, state) or { return skip }
+		// An overload with `&` receivers would get the operands' addresses.
+		g.escape_operand_roots(node, state)
+		return g.binary(node, node.op, left, right, mut state)
+	}
 	if node.op in [.plus, .minus] {
 		if _ := g.opaque_operand(right_id, state) {
 			return skip
@@ -373,6 +413,9 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if left.typ == .record && right.typ == .record && left.record_name == right.record_name
 		&& left.interface_name == '' && right.interface_name == '' {
+		// An overload assumes the invariant of both operands.
+		g.record_invariant(node, left, mut state, false)!
+		g.record_invariant(node, right, mut state, false)!
 		return g.operator_overload(node, op, left, mut state)
 	}
 	if left.typ == .opaque {
@@ -383,6 +426,7 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 				typ:       .opaque
 				type_name: left.type_name
 				pointer:   left.pointer
+				pointee:   left.pointee
 			}
 		}
 		if op in [.eq, .ne, .lt, .le, .gt, .ge] && right.typ == .opaque {

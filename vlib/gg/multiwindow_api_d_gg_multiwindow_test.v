@@ -2094,62 +2094,12 @@ fn test_multiwindow_user_program_mock_window_operations() {
 	compile := os.exec(args)
 	multiwindow_assert_command_ok('compile child mock window smoke',
 		args.map(os.quoted_path(it)).join(' '), compile)
-	for scenario in ['window_info', 'enumeration', 'event_callback', 'queued_events'] {
+	for scenario in ['window_info', 'enumeration', 'event_callback', 'queued_events', 'async_post'] {
 		run_args := [bin_path, scenario]
 		run := os.exec(run_args)
 		multiwindow_assert_command_ok('run child ${scenario} smoke',
 			run_args.map(os.quoted_path(it)).join(' '), run)
 	}
-}
-
-fn test_multiwindow_async_background_work_posts_owner_mutation() {
-	vlib_dir := os.dir(@DIR)
-	source_path, bin_path := multiwindow_temp_paths('gg_multiwindow_async_post_smoke')
-	source := "import context
-import gg
-import x.async as xasync
-
-fn main() {
-	mut app := gg.new_app(backend: .mock, queue_size: 2)!
-	created := chan gg.WindowId{cap: 1}
-	mut task := xasync.run[int](fn (mut ctx context.Context) !int {
-		_ = ctx
-		mut total := 0
-		for i in 0 .. 6 {
-			total += i
-		}
-		return total
-	})!
-	result := task.wait()!
-	assert result == 15
-	app.post(fn [created, result] (mut app gg.App) ! {
-		assert result == 15
-		win := app.create_window(title: 'Created from async result')!
-		created <- win
-	})!
-	assert app.drain_pending(1)! == 1
-	win := <-created
-	assert app.window_exists(win)
-	events := app.drain_events()!
-	assert events.len == 1
-	assert events[0].kind == .window_created
-	assert events[0].window == win
-	app.stop()!
-}
-"
-	os.write_file(source_path, source) or { panic(err) }
-	defer {
-		os.rm(source_path) or {}
-		os.rm(bin_path) or {}
-	}
-
-	cmd := '${os.quoted_path(@VEXE)}${multiwindow_child_v_flags()} -path "${vlib_dir}|@vlib|@vmodules" -o ${os.quoted_path(bin_path)} ${os.quoted_path(source_path)}'
-	compile := os.exec([@VEXE, ...(os.split_args(multiwindow_child_v_flags()) or { panic(err) }),
-		'-path', '${vlib_dir}' + '|@vlib|@vmodules', '-o', bin_path, source_path])
-	multiwindow_assert_command_ok('compile child async post smoke', cmd, compile)
-	run_cmd := os.quoted_path(bin_path)
-	run := os.exec(os.split_args(run_cmd) or { panic(err) })
-	multiwindow_assert_command_ok('run child async post smoke', run_cmd, run)
 }
 
 fn test_multiwindow_checked_in_example_compiles_without_running() {

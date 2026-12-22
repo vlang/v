@@ -19,6 +19,9 @@ pub:
 	is_dependency bool
 	// Signature files, such as `builtin`, only describe callees for abstract calls.
 	signatures_only bool
+	// A signature file of a declaration that this build leaves out, as in
+	// `impl_d_flag.v`. It only describes functions no other source declares.
+	is_inactive bool
 }
 
 // SkippedFunction describes a function for which no proof is claimed.
@@ -114,7 +117,14 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut dependency_files := map[string]bool{}
 	mut signature_parser := parser.Parser.new(prefs)
 	mut signature_modules := map[string]string{}
+	mut inactive_parser := parser.Parser.new(prefs)
+	mut inactive_modules := map[string]string{}
 	for input in sources {
+		if input.is_inactive {
+			inactive_parser.parse_text(input.file, input.source)
+			inactive_modules[input.file] = input.module_name
+			continue
+		}
 		if input.signatures_only {
 			signature_parser.parse_text(input.file, input.source)
 			signature_modules[input.file] = input.module_name
@@ -132,6 +142,11 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		imports[input.file] = input.imports
 		dependency_files[input.file] = input.is_dependency
 	}
+	p.lower_modules(0)
+	for file, name in modules {
+		if name != '' { p.a.resolved_module_dirs[name] = os.dir(file) }
+	}
+	p.lower_imported_features()
 	check_parse_diagnostics(p)!
 	mut a := p.a
 	mut functions := []flat.NodeId{}
@@ -266,10 +281,50 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		modules:      modules
 	}
 	g.file_imports = imports.clone()
+	for raw in a.file_node_ids {
+		file_node := a.node(flat.NodeId(raw))
+		module_name := modules[file_node.value]
+		for child in a.children_of(file_node) {
+			import_node := a.node(child)
+			if import_node.kind != .import_decl || import_node.children_count == 0 { continue }
+			mut symbols := g.selective_imports[module_name]
+			for symbol_id in a.children_of(import_node) {
+				symbol := a.node(symbol_id).value_text()
+				if symbol == '' { continue }
+				symbols[symbol] = if symbol in symbols && symbols[symbol] != import_node.value {
+					''
+				} else {
+					import_node.value
+				}
+			}
+			g.selective_imports[module_name] = symbols
+		}
+	}
 	// Signatures let a call to a skipped or unavailable function be abstracted.
 	// They also show which aliases overload operators, before types resolve.
 	collect_signatures(signature_parser.a, signature_modules, true, mut g.signatures)
 	collect_signatures(a, modules, false, mut g.signatures)
+	mut inactive_signatures := map[string]Signature{}
+	collect_signatures(inactive_parser.a, inactive_modules, true, mut inactive_signatures)
+	// Types that these files declare can carry ranges or invariants, also
+	// through aliases, which are not loaded.
+	inactive_types := inactive_parser.a.nodes.filter(it.kind in [.type_decl, .struct_decl]).map(it.value)
+	for name, signature in inactive_signatures {
+		if name in g.signatures || name in declarations
+			|| signature.parameters.any(type_names(it.typ).any(it.all_after_last('.') in inactive_types)) {
+			continue
+		}
+		g.signatures[name] = signature
+	}
+	for raw in inactive_parser.a.file_node_ids {
+		file_node := inactive_parser.a.node(flat.NodeId(raw))
+		for id in inactive_parser.a.children_of(file_node) {
+			node := inactive_parser.a.node(id)
+			if node.kind != .fn_decl || node.op != .arrow { continue }
+			name := qualified_function(inactive_modules[file_node.value], node.value)
+			if name in g.signatures && name !in declarations { public_functions[name] = true }
+		}
+	}
 	g.collect_structs(false, attributes)!
 	c_decls := g.standard_c_decls()
 	// The compiler accepts one declaration per target-specific file of a family,
@@ -297,6 +352,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for file, module_name in modules {
 		g.constant_scopes[file] = constants[module_name]
 	}
+	g.module_constants = constants.clone()
 	mut failures := map[string]string{}
 	mut function_modules := map[string]string{}
 	for id in functions {
@@ -661,7 +717,9 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 			owner := a.node(owner_id)
 			if owner.kind == .ident && owner.value in imports && owner.value !in locals {
 				name := qualified_function(imports[owner.value], callee.value)
-				if name !in declarations { return error('unavailable imported function `${name}`') }
+				if name !in declarations && name !in public_functions {
+					return error('unavailable imported function `${name}`')
+				}
 				if !public_functions[name] {
 					return error('imported function `${name}` is not public')
 				}
@@ -810,11 +868,13 @@ fn is_neutral_module_attribute(attr string) bool {
 
 // is_neutral_function_attribute reports whether a function attribute leaves the
 // function's V semantics unchanged. Bounds and overflow goals stay in force for
-// `direct_array_access` and `ignore_overflow`. Conditional (`if flag ?`),
-// `noreturn`, export and calling-convention attributes remain unsupported.
+// `direct_array_access` and `ignore_overflow`. A call to a `noreturn` function
+// is still treated as one that can return, which only adds paths. Conditional
+// (`if flag ?`), export and calling-convention attributes remain unsupported.
 fn is_neutral_function_attribute(attr string) bool {
 	return attribute_name(attr) in ['inline', 'noinline', 'direct_array_access', 'ignore_overflow',
-		'manualfree', 'markused', 'unsafe', 'must_use', 'deprecated', 'deprecated_after']
+		'manualfree', 'markused', 'unsafe', 'must_use', 'deprecated', 'deprecated_after', 'no_profile',
+		'no_trace', 'reused', 'noreturn']
 }
 
 // directive_changes_v_semantics reports whether a `#` directive can change the C

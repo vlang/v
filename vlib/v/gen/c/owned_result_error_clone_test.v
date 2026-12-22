@@ -167,7 +167,7 @@ fn test_owned_result_error_clone_supplies_supported_omitted_arguments() {
 			assert !code.contains('v_panic('), code
 			match tail_kind {
 				'optional' {
-					assert code.contains(', (__v_option_i64){.ok = false})'), code
+					assert code.contains(', (__Vo_i64){.ok = false})'), code
 				}
 				'variadic' {
 					assert code.contains(', new_array_from_c_array(0, 0, sizeof(bool), (bool[]){0}))'), code

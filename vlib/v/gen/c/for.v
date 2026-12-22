@@ -303,7 +303,7 @@ fn (mut g FlatGen) gen_for_in(node flat.Node) {
 			mut idx_var := ''
 			if has_index {
 				if idx_binding_name == '_' {
-					idx_var = '__for_idx_${g.tmp_count}'
+					idx_var = '__Fi_${g.tmp_count}'
 					g.tmp_count++
 				} else {
 					idx_var = g.c_loop_local_name(idx_binding_name)
@@ -493,7 +493,7 @@ fn (mut g FlatGen) gen_for_in(node flat.Node) {
 				g.indent++
 				// The loop condition proves the index is in bounds. Reread data on each
 				// iteration because the body can grow or replace the array.
-				if g.force_bounds_checking {
+				if g.force_bounds_checking || g.checked_unsafe {
 					if node.op == .amp {
 						g.writeln('${c_elem}* ${elem_var} = (${c_elem}*)array_get(${container_str}, ${idx_var});')
 					} else {

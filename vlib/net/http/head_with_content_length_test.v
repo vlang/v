@@ -34,6 +34,7 @@ fn test_server_can_restart_after_stop() {
 	mut server := &Server{
 		addr:                 '127.0.0.1:0'
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       10 * time.millisecond
 		show_startup_message: false
 		on_running:           stop_restart_test_server
@@ -48,6 +49,7 @@ fn test_server_can_restart_after_close() {
 	mut server := &Server{
 		addr:                 '127.0.0.1:0'
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       10 * time.millisecond
 		show_startup_message: false
 		on_running:           close_restart_test_server
@@ -63,6 +65,7 @@ fn test_server_can_restart_after_closing_an_explicit_listener() {
 	mut server := &Server{
 		listener:             listener
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       10 * time.millisecond
 		show_startup_message: false
 		on_running:           close_restart_test_server
@@ -137,6 +140,7 @@ fn test_shutdown_closes_queued_connection_without_serving() ! {
 		addr:                 '127.0.0.1:0'
 		handler:              handler
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       50 * time.millisecond
 		read_timeout:         5 * time.second
 		read_header_timeout:  5 * time.second
@@ -268,6 +272,7 @@ fn start_remote_addr_server() !(&Server, thread) {
 	ready := chan bool{cap: 1}
 	mut server := &Server{
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       ratimeout
 		handler:              RemoteAddrHandler{}
 		addr:                 ''
@@ -301,7 +306,7 @@ fn raw_request(addr string, head string) !string {
 	conn.set_write_timeout(5 * time.second)
 	conn.write_string(head)!
 	mut raw := []u8{}
-	mut tmp := []u8{len: 4096}
+	mut tmp := [4096]u8{}
 	for {
 		n := conn.read(mut tmp) or { break }
 		if n <= 0 {
@@ -685,6 +690,7 @@ fn test_reverse_proxy_end_to_end() {
 		handler:              UpstreamBackendHandler{}
 		show_startup_message: false
 		worker_num:           1
+		pool_channel_slots:   1
 		accept_timeout:       50 * time.millisecond
 	}
 	upstream_addr := upstream.listener.addr()!.str()
@@ -1290,7 +1296,7 @@ fn assert_http_read_timeout_code(method Method) ! {
 	fetch(
 		method:       method
 		url:          'http://${address}/'
-		read_timeout: 50 * time.millisecond
+		read_timeout: 20 * time.millisecond
 		max_retries:  1
 	) or { received_code = err.code() }
 	release <- true
@@ -1306,7 +1312,7 @@ fn test_http_read_timeout_uses_same_code_for_get_and_post() ! {
 
 const write_timeout_test_cert = $embed_file('../testdata/localhost_test_cert.pem').to_string()
 const write_timeout_test_key = $embed_file('../testdata/localhost_test_key.pem').to_string()
-const tls_write_test_timeout = 125 * time.millisecond
+const tls_write_test_timeout = 80 * time.millisecond
 const tls_write_test_handshake_limit = 10 * time.second
 const tls_write_test_peer_limit = 3 * time.second
 
@@ -1367,7 +1373,7 @@ fn assert_stalled_tls_write_times_out(pooled bool) ! {
 	conn.set_read_timeout(2 * time.second)
 	mut socket := net.tcp_socket_from_handle_raw(conn.handle)
 	socket.set_option_int(.send_buf_size, 4096)!
-	payload := []u8{len: 2 * 1024 * 1024, init: u8(65)}
+	payload := []u8{len: 2 * 1024 * 1024}
 	mut code := 0
 	start := time.now()
 	if pooled {

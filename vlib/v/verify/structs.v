@@ -297,7 +297,13 @@ fn (g &Generator) type_key_at(node &flat.Node, name string) string {
 		}
 		return name
 	}
-	return qualified_function(g.modules[file], name)
+	module_name := g.modules[file]
+	// `import m { Foo }` names `m.Foo`; see `selective_type_names`.
+	if module_name in g.selective_imports && name in g.selective_imports[module_name] {
+		resolved := g.selective_type_names(module_name, name)
+		return if resolved == unresolved_type { unresolved_type } else { resolved }
+	}
+	return qualified_function(module_name, name)
 }
 
 fn (mut g Generator) fresh_scalar(name string, typ Scalar) Value {
@@ -348,30 +354,117 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	for leaf in g.record_leaves(name, '', 0) {
 		g.store_zero_leaf(mut fields, leaf)
 	}
+	// Omitted fields take their defaults, which can run code, also inside
+	// unmodeled field types. That code is unseen and can run before or after
+	// the explicit initializers. The modeled leaves of such fields only have
+	// literal defaults; the code creates their unmodeled parts.
+	mut explicit := map[string]bool{}
+	children := g.a.children_of(node)
+	names := g.initialized_fields(name, children)
+	for field_name in names { explicit[field_name] = true }
+	runs_code := g.omitted_fields_run_code(name, explicit)
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	mut initialized := map[string]bool{}
-	for id in g.a.children_of(node) {
+	for index, id in children {
 		init := g.a.node(id)
-		if init.kind != .field_init || init.children_count != 1 || init.value in initialized
+		field_name := names[index]
+		if init.kind != .field_init || init.children_count != 1 || field_name in initialized
 			|| g.contains_value_branch(id) {
 			return g.failure(init, 'expected unique named scalar field initializers')
 		}
-		field := layout[init.value] or { return g.failure(init, 'unknown struct field `${init.value}`') }
+		field := layout[field_name] or { return g.failure(init, 'unknown struct field `${field_name}`') }
 		if field.typ == .opaque {
 			g.forget_value(g.a.child(init, 0), mut state)!
-			initialized[init.value] = true
+			initialized[field_name] = true
 			continue
 		}
 		value := g.expecting_enum(g.a.child(init, 0), field.enum_name, mut state)!
-		g.set_field(init, mut fields, init.value, field, value)!
-		initialized[init.value] = true
+		g.set_field(init, mut fields, field_name, field, value)!
+		initialized[field_name] = true
 	}
-	// Omitted fields take their defaults, which can run code, also inside
-	// unmodeled field types.
-	if g.omitted_fields_run_code(name, initialized) {
-		return g.failure(node, 'a struct literal with computed defaults is unsupported')
-	}
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	result := Value{ typ: .record, record_name: name, fields: fields }
 	g.record_invariant(node, result, mut state, false)!
+	return result
+}
+
+// initialized_fields names the field that each initializer of a literal sets.
+// A positional initializer, as in `Size{w, h}`, sets the field declared at
+// its position; one without such a field keeps an empty name.
+fn (g &Generator) initialized_fields(record string, inits []flat.NodeId) []string {
+	mut declared := []string{}
+	if decl_id := g.struct_nodes[record] {
+		for field_id in g.a.children_of(g.a.node(decl_id)) {
+			field := g.a.node(field_id)
+			if field.kind == .field_decl { declared << field.value }
+		}
+	}
+	mut names := []string{cap: inits.len}
+	for index, id in inits {
+		name := g.a.node(id).value
+		names << if name == '' && index < declared.len { declared[index] } else { name }
+	}
+	return names
+}
+
+// struct_update translates `T{ ...base, field: value }`: a copy of `base`,
+// taken before the field values are evaluated, with those fields replaced.
+fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
+	if node.children_count == 0 { return g.failure(node, 'unsupported struct update') }
+	children := g.a.children_of(node)
+	file, _ := g.node_source(node)
+	type_name := g.type_name_in(g.modules[file], node.value_text())
+	base := if opaque := g.opaque_operand(children[0], state) {
+		opaque
+	} else {
+		g.expression(children[0], mut state)!
+	}
+	name := g.record_type(node, node.value_text())
+	if name in g.interfaces { return g.failure(node, 'unsupported struct update') }
+	if base.typ == .opaque {
+		// A base of the same type supplies every other field, so no default runs.
+		if base.type_name.trim_left('&') != type_name || type_name == '' {
+			return g.failure(node, 'a struct update requires a base of the same type')
+		}
+	} else if base.typ != .record || base.record_name != name || base.interface_name != '' {
+		return g.failure(node, 'a struct update requires a base of the same type')
+	}
+	mut result := if base.typ == .record {
+		base
+	} else if name != '' {
+		g.symbolic_record(name, g.source_text(g.a.node(children[0])))
+	} else {
+		Value{
+			typ:       .opaque
+			type_name: type_name
+		}
+	}
+	mut fields := result.fields.clone()
+	mut initialized := map[string]bool{}
+	for id in children[1..] {
+		init := g.a.node(id)
+		if init.kind != .field_init || init.children_count != 1 || init.value == ''
+			|| init.value in initialized || g.contains_value_branch(id) {
+			return g.failure(init, 'expected unique named scalar field initializers')
+		}
+		initialized[init.value] = true
+		value_id := g.a.child(init, 0)
+		field := g.structs[name][init.value] or { StructField{ typ: .opaque } }
+		if name != '' && init.value !in g.structs[name] {
+			return g.failure(init, 'unknown struct field `${init.value}`')
+		}
+		if field.typ == .opaque {
+			g.forget_value(value_id, mut state)!
+			continue
+		}
+		value := g.expecting_enum(value_id, field.enum_name, mut state)!
+		g.set_field(init, mut fields, init.value, field, value)!
+	}
+	result = Value{
+		...result
+		fields: fields
+	}
+	if result.typ == .record { g.record_invariant(node, result, mut state, false)! }
 	return result
 }
 

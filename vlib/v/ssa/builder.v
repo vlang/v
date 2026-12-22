@@ -146,6 +146,7 @@ mut:
 	sum_type_variants        flat.SourceTypeListBindings
 	sum_type_canonical       flat.SourceTypeBindings
 	enum_types               map[u32]bool
+	enum_backing_types       map[u32]u32
 	flag_enum_types          map[u32]bool
 	enum_values              map[string]int
 	enum_member_values       map[string]int
@@ -216,6 +217,7 @@ mut:
 	// Bounds checks of array, string and fixed array indexes (see bounds_check.v).
 	bounds_checks       bool
 	force_bounds_checks bool
+	checked_unsafe      bool
 	// `@[direct_array_access]` declarations by node index and by source position;
 	// the position also covers the concrete copies of generic functions.
 	direct_array_access_nodes     map[int]bool
@@ -281,6 +283,8 @@ pub:
 	literal_output         bool // driver-proved literal printing; requires a checker
 	bounds_checks          bool // panic on out-of-range array, string and fixed array indexes
 	force_bounds_checks    bool // `-force-bounds-checking`: ignore `@[direct_array_access]`
+	checked_unsafe         bool // `-checked-unsafe`: keep index checks in `unsafe` and `@[direct_array_access]`
+	freestanding           bool // no libc: plain globals replace pthread-key thread locals
 	// c_constants holds values of `C.NAME` constants that the driver read from
 	// the program's C headers with the C compiler (see the arm64 driver's
 	// arm64_probe_c_constants): name -> value text.
@@ -355,6 +359,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 		sum_type_variants:        flat.SourceTypeListBindings{}
 		sum_type_canonical:       flat.SourceTypeBindings{}
 		enum_types:               map[u32]bool{}
+		enum_backing_types:       map[u32]u32{}
 		flag_enum_types:          map[u32]bool{}
 		enum_values:              map[string]int{}
 		enum_member_values:       map[string]int{}
@@ -376,6 +381,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 		use_native_c_sources:     opts.use_native_c_sources
 		bounds_checks:            opts.bounds_checks
 		force_bounds_checks:      opts.force_bounds_checks
+		checked_unsafe:           opts.checked_unsafe
 		c_constants:              opts.c_constants
 		c_struct_layouts:         opts.c_struct_layouts
 	}
@@ -485,7 +491,9 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 		b.build_native_test_main(opts.test_files, opts.test_run_only)
 		b.build_native_initialization()
 	}
-	if b.target_lowers_atomics() { b.lower_native_thread_locals() }
+	// A freestanding program links no libc, so there is no pthread TLS to lower
+	// thread-local variables onto; its single-threaded runtime uses globals.
+	if b.target_lowers_atomics() && !opts.freestanding { b.lower_native_thread_locals() }
 	if b.m.target.ptr_size == 4 { b.canonicalize_internal_function_refs() }
 	if b.m.target.ptr_size == 8 { b.materialize_native_string_literals() }
 	return b.m
@@ -653,6 +661,7 @@ fn (mut b Builder) register_types() {
 				field_names:   field_names
 				is_union:      'union' in node.typ_text().split(',')
 				is_packed:     is_packed
+				is_c_struct:   node.value_text().starts_with('C.')
 				alignment:     c_align
 				size:          c_size
 				field_offsets: c_offsets
@@ -1007,7 +1016,7 @@ fn (mut b Builder) ssa_type_from_checker_type(typ types.Type) TypeID {
 		return b.option_type_id_with_payload(typ.base_type.source_type_id(), payload, true)
 	}
 	if typ is types.Enum {
-		return b.i32_type
+		return b.enum_ssa_type(typ.name_id)
 	}
 	if typ is types.MultiReturn {
 		return b.register_multi_return_type(typ)
@@ -1185,6 +1194,7 @@ fn (mut b Builder) register_enum_values(node flat.Node, module_name string) {
 	}
 	for enum_name in enum_names {
 		b.enum_types[enum_name] = true
+		b.enum_backing_types[enum_name] = node.enum_backing_type_id()
 		if is_flag_enum {
 			b.flag_enum_types[enum_name] = true
 		}
@@ -10955,7 +10965,16 @@ fn (mut b Builder) build_assign(node flat.Node) {
 			addr := if lhs.kind == .selector {
 				b.build_selector_addr(lhs)
 			} else if lhs.kind == .prefix && lhs.children_count > 0 {
-				b.build_expr(b.a.child(&lhs, 0))
+				child := b.a.child(&lhs, 0)
+				ptr := b.build_expr(child)
+				// A mutable fixed array points to inline elements. Give the store the
+				// full array type so it copies the elements into the caller's storage.
+				if name := b.fixed_array_expr_type_name(child) {
+					array_type := b.resolve_struct_storage_type(name, b.cur_module)
+					b.emit1(.bitcast, b.m.type_store.get_ptr(array_type), ptr)
+				} else {
+					ptr
+				}
 			} else {
 				b.build_index_lvalue_addr(lhs_id, lhs, node.op)
 			}
@@ -12514,10 +12533,7 @@ fn (b &Builder) enum_value_for_type(type_name_id u32, member string) ?int {
 	return b.enum_field_value_for_type(type_name_id, member, true)
 }
 
-fn (b &Builder) enum_field_value_for_type(type_name_id u32, member string, as_flag_bit bool) ?int {
-	if type_name_id == 0 || type_name_id in [flat.source_type_int, flat.source_type_unknown] {
-		return none
-	}
+fn (b &Builder) enum_base_type_id(type_name_id u32) u32 {
 	mut resolved_enum_id := ssa_pointer_base_source_type(type_name_id)
 	for _ in 0 .. 32 {
 		if target_source_id := b.type_alias_target(resolved_enum_id) {
@@ -12528,6 +12544,14 @@ fn (b &Builder) enum_field_value_for_type(type_name_id u32, member string, as_fl
 		}
 		break
 	}
+	return resolved_enum_id
+}
+
+fn (b &Builder) enum_field_value_for_type(type_name_id u32, member string, as_flag_bit bool) ?int {
+	if type_name_id == 0 || type_name_id in [flat.source_type_int, flat.source_type_unknown] {
+		return none
+	}
+	resolved_enum_id := b.enum_base_type_id(type_name_id)
 	resolved_enum_name := flat.source_type_name(resolved_enum_id)
 	raw_member := member.trim_left('.')
 	member_keys := enum_member_lookup_keys(raw_member)
@@ -12968,6 +12992,16 @@ fn (b &Builder) is_fixed_array_type_name(type_name_id u32) bool {
 	if shape.has(.leading_bracket) {
 		return syntax.first_bracket_raw_inner() != 0 && syntax.first_bracket_base() != 0
 	}
+	if syntax.postfix_dims().len > 1 {
+		for dim in syntax.postfix_dims() {
+			length := flat.source_type_name(dim).replace('_', '')
+			if !b.is_decimal_int_text(length) && b.lookup_const_expr(length) == none
+				&& b.const_int_text_value(length) == none {
+				return false
+			}
+		}
+		return true
+	}
 	if !shape.has(.bracketed) || !flat.source_type_query(type_name_id).has(.bracket_suffix)
 		|| syntax.generic_base() == 0 {
 		if target := b.type_alias_target(type_name_id) {
@@ -12992,6 +13026,12 @@ fn (b &Builder) fixed_array_elem_type_name(type_name_id u32) u32 {
 	syntax := flat.source_type_syntax(type_name_id)
 	if shape.has(.leading_bracket) {
 		if syntax.first_bracket_base() != 0 { return syntax.first_bracket_base() }
+	} else if syntax.postfix_dims().len > 1 {
+		mut elem := syntax.postfix_base()
+		for i := syntax.postfix_dims().len - 1; i > 0; i-- {
+			elem = flat.source_type_composition_two(.fixed_array_suffix, syntax.postfix_dims()[i], elem)
+		}
+		return elem
 	} else if shape.has(.bracketed) && flat.source_type_query(type_name_id).has(.bracket_suffix)
 		&& syntax.generic_base() != 0 {
 		return syntax.generic_base()
@@ -13014,6 +13054,8 @@ fn (b &Builder) resolved_fixed_array_len_text(type_name_id u32) ?string {
 	syntax := flat.source_type_syntax(type_name_id)
 	raw_len_id := if flat.source_type_shape(type_name_id).has(.leading_bracket) {
 		syntax.first_bracket_raw_inner()
+	} else if syntax.postfix_dims().len > 1 {
+		syntax.postfix_dims()[0]
 	} else {
 		syntax.receiver_app_inner()
 	}
@@ -13177,6 +13219,21 @@ fn (mut p ConstIntTextParser) unary(b &Builder) ?i64 {
 			}
 		}
 		return clean.i64()
+	}
+	// An integer cast such as the `int(k)` of `[2][int(k)]int`.
+	p.skip_space()
+	if p.pos < p.text.len && p.text[p.pos] == `(` {
+		value := p.unary(b)?
+		return match word {
+			'i8' { i64(i8(value)) }
+			'i16' { i64(i16(value)) }
+			'i32' { i64(i32(value)) }
+			'u8', 'byte' { i64(u8(value)) }
+			'u16' { i64(u16(value)) }
+			'u32' { i64(u32(value)) }
+			'int', 'i64', 'isize', 'u64', 'usize', 'uint' { value }
+			else { none }
+		}
 	}
 	expr_id := b.lookup_const_expr(word)?
 	value := b.const_int_literal_value(expr_id)?
@@ -13604,7 +13661,12 @@ fn (mut b Builder) build_option_value(opt_typ TypeID, ok bool, raw_value ValueID
 			if b.is_pointer_type(value_typ) && b.is_pointer_type(value_type) {
 				value = b.emit1(.bitcast, value_typ, value)
 			} else {
+				// Integers (including the i128/u128 wide storage) go through
+				// coerce_int_value; floats need the general numeric coercion.
 				value = b.coerce_int_value(value, value_typ)
+				if b.value_type(value) != value_typ {
+					value = b.coerce_value_for_type(value, value_typ)
+				}
 				if b.value_type(value) != value_typ {
 					value = b.default_value_for_type(value_typ)
 				}
@@ -14418,6 +14480,17 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 	} else {
 		b.build_expr(rhs_id)
 	}
+	if node.op in [.eq, .ne] {
+		// Only enum values require a load. Integer zero compares against the address.
+		if b.is_pointer_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs))
+			&& (rhs_node.kind == .enum_val || b.is_enum_type_name(b.enum_base_type_id(rhs_type_name_source_id_2))) {
+			lhs = b.emit1(.load, b.deref_type(lhs), lhs)
+		}
+		if b.is_pointer_type(b.value_type(rhs)) && b.is_int_type(b.value_type(lhs))
+			&& (lhs_node.kind == .enum_val || b.is_enum_type_name(b.enum_base_type_id(lhs_type_name_source_id))) {
+			rhs = b.emit1(.load, b.deref_type(rhs), rhs)
+		}
+	}
 	if node.op in [.amp, .pipe, .xor] {
 		if b.is_pointer_type(b.value_type(lhs)) && b.is_flag_enum_expr(lhs_id) {
 			lhs = b.emit1(.load, b.deref_type(lhs), lhs)
@@ -14508,25 +14581,37 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 				rhs = b.coerce_comparison_literal(rhs_id, rhs, b.value_type(lhs))
 			}
 			if b.is_int_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs)) {
-				if b.is_unsigned_type(b.value_type(lhs)) != b.is_unsigned_type(b.value_type(rhs)) {
-					if types.is_custom_integer(b.tc.resolve_type(lhs_id))
-						|| types.is_custom_integer(b.tc.resolve_type(rhs_id)) {
-						return b.build_mixed_integer_comparison(node.op, lhs, rhs)
-					}
-					width := int_max(b.scalar_type_width(b.value_type(lhs)), b.scalar_type_width(b.value_type(rhs)))
+				// The C backend compares an integer such as an u40 by value, in a translated file too.
+				custom := types.is_custom_integer(b.tc.resolve_type(lhs_id))
+					|| types.is_custom_integer(b.tc.resolve_type(rhs_id))
+				if !custom && b.m.target.ptr_size == 8
+					&& (b.is_unsigned_64_bit_constant(lhs_id) || b.is_unsigned_64_bit_constant(rhs_id)) {
+					lhs = b.coerce_numeric_value(lhs, b.u64_type)
+					rhs = b.coerce_numeric_value(rhs, b.u64_type)
+				}
+				lhs_unsigned := b.is_unsigned_type(b.value_type(lhs))
+				rhs_unsigned := b.is_unsigned_type(b.value_type(rhs))
+				if !custom && (lhs_unsigned != rhs_unsigned
+					|| (b.m.target.ptr_size == 8 && !lhs_unsigned
+						&& (b.is_unsigned_in_v(lhs_id) || b.is_unsigned_in_v(rhs_id)))) {
 					if b.m.target.ptr_size == 8 {
-						common_unsigned := b.m.type_store.get_uint(width)
-						lhs = b.coerce_numeric_value(lhs, common_unsigned)
-						rhs = b.coerce_numeric_value(rhs, common_unsigned)
-					}
-					lhs_value := b.m.values[lhs]
-					rhs_value := b.m.values[rhs]
-					if lhs_value.kind == .constant && !lhs_value.name.starts_with('-')
-						&& !b.is_unsigned_type(b.value_type(lhs)) {
-						lhs = b.coerce_numeric_value(lhs, b.m.type_store.get_uint(width))
-					} else if rhs_value.kind == .constant && !rhs_value.name.starts_with('-')
-						&& !b.is_unsigned_type(b.value_type(rhs)) {
-						rhs = b.coerce_numeric_value(rhs, b.m.type_store.get_uint(width))
+						if c_lhs, c_rhs := b.convert_as_c(id, lhs_id, lhs, rhs_id, rhs) {
+							lhs = c_lhs
+							rhs = c_rhs
+						} else {
+							lhs, rhs = b.convert_as_checked(lhs_id, lhs, rhs_id, rhs)
+						}
+					} else {
+						width := int_max(b.scalar_type_width(b.value_type(lhs)), b.scalar_type_width(b.value_type(rhs)))
+						lhs_value := b.m.values[lhs]
+						rhs_value := b.m.values[rhs]
+						if lhs_value.kind == .constant && !lhs_value.name.starts_with('-')
+							&& !b.is_unsigned_type(b.value_type(lhs)) {
+							lhs = b.coerce_numeric_value(lhs, b.m.type_store.get_uint(width))
+						} else if rhs_value.kind == .constant && !rhs_value.name.starts_with('-')
+							&& !b.is_unsigned_type(b.value_type(rhs)) {
+							rhs = b.coerce_numeric_value(rhs, b.m.type_store.get_uint(width))
+						}
 					}
 				}
 				if b.is_unsigned_type(b.value_type(lhs)) != b.is_unsigned_type(b.value_type(rhs)) {
@@ -14584,15 +14669,21 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 			// particular, u8 * i64 must promote the byte before multiplication
 			// instead of truncating the signed result back to u8.
 			mut result := b.global_constant_type(id)
-			if b.is_int_type(result) {
+			if rune_operation := b.rune_operation_in_c(id) {
+				result = b.c_integer_type_id(rune_operation)
+				if c_lhs, c_rhs := b.convert_to_common_c_type(lhs_id, lhs, rhs_id, rhs) {
+					lhs = c_lhs
+					rhs = c_rhs
+				}
+			} else if b.is_int_type(result) {
 				lhs_value_type := b.value_type(lhs)
 				rhs_value_type := b.value_type(rhs)
 				if b.is_int_type(lhs_value_type) {
 					// An untyped integer literal beside a 32-bit operand does not widen
 					// + - * / % & | ^ when literal_is_32_bit_in_c lists it: `u32(x) - 1` stays
 					// u32 and wraps at 32 bits. Any other literal still widens it, as before this
-					// rule (`x + 4294967296`, `x + -2147483648`), and so does any literal
-					// beside an 8- or 16-bit operand: `x + 1` with x u8 255 is 256 in a wider slot.
+					// rule (`x + 4294967296`, `x + -2147483648`). Beside an 8- or 16-bit operand see
+					// narrow_operation_type; `/ % & | ^` give a wider result there.
 					// Beside a 64-bit operand the operation is 64 bits either way. In a @[translated]
 					// file the checker types a literal on the left of an i32 as `int`, so `1 - x`
 					// stays 64 bits there, as before. Shifts are left to the rule above, which takes
@@ -14624,7 +14715,9 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 						&& !b.literal_fits_32_bit_operand(rhs_id, b.is_unsigned_type(lhs_value_type)) {
 						result = lhs_value_type
 					}
-					if width > b.scalar_type_width(result) {
+					if narrow := b.narrow_operation_type(id, node.op) {
+						result = narrow
+					} else if width > b.scalar_type_width(result) {
 						unsigned := b.is_unsigned_type(lhs_value_type)
 							&& (node.op in [.left_shift, .right_shift, .right_shift_unsigned]
 								|| b.is_unsigned_type(rhs_value_type))
@@ -14733,6 +14826,255 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 	}
 	result_type := if node.op in [.eq, .ne, .lt, .gt, .le, .ge] { b.i1_type } else { lhs_type }
 	return b.emit2(op, result_type, lhs, rhs)
+}
+
+// CInteger is the type that C gives an integer expression after integer promotion. `untyped` is set
+// when the expression is made of literals and constants declared as such.
+struct CInteger {
+	width    int
+	unsigned bool
+	untyped  bool
+}
+
+// convert_as_c converts both operands of a comparison between a signed and an unsigned integer to
+// the type C compares them in, or returns none where they are compared by value. As in the C backend
+// (gen_mixed_sign_integer_comparison), C converts them in a @[translated] file, and in every file
+// where one of them is a char.
+fn (mut b Builder) convert_as_c(id flat.NodeId, lhs_id flat.NodeId, lhs ValueID, rhs_id flat.NodeId, rhs ValueID) ?(ValueID, ValueID) {
+	if !b.is_char(lhs_id) && !b.is_char(rhs_id) && !types.node_is_in_translated_file(b.a, b.tc, id) {
+		return none
+	}
+	return b.convert_to_common_c_type(lhs_id, lhs, rhs_id, rhs)
+}
+
+// convert_to_common_c_type converts two integers to the type C compares them in, or returns none when one
+// of them is no integer. Each first gets its own C type: the value of `a` - 100 is a rune natively and a
+// negative int in C.
+fn (mut b Builder) convert_to_common_c_type(lhs_id flat.NodeId, lhs ValueID, rhs_id flat.NodeId, rhs ValueID) ?(ValueID, ValueID) {
+	lhs_c := b.c_integer(lhs_id) or { return none }
+	rhs_c := b.c_integer(rhs_id) or { return none }
+	common := b.c_integer_type_id(common_c_integer(lhs_c, rhs_c))
+	own_lhs := b.coerce_numeric_value(lhs, b.c_integer_type_id(lhs_c))
+	own_rhs := b.coerce_numeric_value(rhs, b.c_integer_type_id(rhs_c))
+	return b.coerce_numeric_value(own_lhs, common), b.coerce_numeric_value(own_rhs, common)
+}
+
+// integer_type_in_v returns the type of an integer expression in V, or none where it is not an integer.
+fn (mut b Builder) integer_type_in_v(id flat.NodeId) ?TypeID {
+	typ := types.unalias_type(b.tc.resolve_type(id))
+	if !typ.is_integer() { return none }
+	checked := b.ssa_type_from_checker_type(typ)
+	if !b.is_int_type(checked) { return none }
+	return checked
+}
+
+// is_unsigned_in_v reports whether an integer expression has an unsigned type in V. On a 64-bit target
+// `u - c` with u u32 and a constant c is held as an i64.
+fn (mut b Builder) is_unsigned_in_v(id flat.NodeId) bool {
+	typ := b.integer_type_in_v(id) or { return false }
+	return b.is_unsigned_type(typ)
+}
+
+// convert_as_checked gives the operands of a comparison in a normal file their types in V, which may
+// differ from the types their values are held in. The C backend compares by value only where the types in
+// V differ in sign: `u + n` with u u32 and n int is an u32, though its value is computed as an i64.
+// Where their signs in V agree, C compares the operands in its own types: `u + n` is an i64 there, and
+// `sizeof` is 64 bits wide though it is an u32 in V.
+fn (mut b Builder) convert_as_checked(lhs_id flat.NodeId, lhs ValueID, rhs_id flat.NodeId, rhs ValueID) (ValueID, ValueID) {
+	lhs_checked := b.integer_type_in_v(lhs_id) or { return lhs, rhs }
+	rhs_checked := b.integer_type_in_v(rhs_id) or { return lhs, rhs }
+	if b.is_unsigned_type(lhs_checked) == b.is_unsigned_type(rhs_checked) {
+		if c_lhs, c_rhs := b.convert_to_common_c_type(lhs_id, lhs, rhs_id, rhs) {
+			return c_lhs, c_rhs
+		}
+	}
+	lhs_type := b.rune_type_in_c(lhs_id) or { lhs_checked }
+	rhs_type := b.rune_type_in_c(rhs_id) or { rhs_checked }
+	return b.coerce_numeric_value(lhs, lhs_type), b.coerce_numeric_value(rhs, rhs_type)
+}
+
+// rune_type_in_c returns the type that C gives an expression whose type in V is rune, or none for any other.
+// A rune literal is an int in C, and so is `c - zero` with c u8 and `const zero = `0``: -43 for a c of 5.
+fn (mut b Builder) rune_type_in_c(id flat.NodeId) ?TypeID {
+	if !b.is_rune(id) { return none }
+	typ := b.c_integer(id)?
+	return b.c_integer_type_id(typ)
+}
+
+// has_custom_integer_operand reports whether an operand of the operation is an integer such as an i12. The C
+// backend gives `x - zero` with x i12 the type it has in V, a rune.
+fn (b &Builder) has_custom_integer_operand(node flat.Node) bool {
+	return types.is_custom_integer(b.tc.resolve_type(b.a.child(&node, 0)))
+		|| types.is_custom_integer(b.tc.resolve_type(b.a.child(&node, 1)))
+}
+
+// rune_operation_in_c returns the type C gives an operation with an operand that is a rune in V and an int in C,
+// such as `c - zero`, or none for any other. In a normal file `/` and `%` beside a rune
+// literal stay unsigned, as in the C backend.
+fn (b &Builder) rune_operation_in_c(id flat.NodeId) ?CInteger {
+	node := b.a.nodes[int(id)]
+	if node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor]
+		|| b.has_custom_integer_operand(node) {
+		return none
+	}
+	if !b.is_rune(b.a.child(&node, 0)) && !b.is_rune(b.a.child(&node, 1)) {
+		// c_integer walks the whole operand, which for every `+` of a long sum takes seconds.
+		return none
+	}
+	mut operands := [2]CInteger{}
+	mut found := false
+	for i in 0 .. 2 {
+		operand_id := b.a.child(&node, i)
+		operands[i] = b.c_integer(operand_id)?
+		if b.is_rune(operand_id) && !operands[i].unsigned {
+			if node.op in [.div, .mod] && b.a.nodes[int(operand_id)].kind == .char_literal
+				&& !types.node_is_in_translated_file(b.a, b.tc, id) {
+				return none
+			}
+			found = true
+		}
+	}
+	return if found { common_c_integer(operands[0], operands[1]) } else { none }
+}
+
+fn (mut b Builder) c_integer_type_id(typ CInteger) TypeID {
+	return if typ.unsigned {
+		b.m.type_store.get_uint(typ.width)
+	} else {
+		b.m.type_store.get_int(typ.width)
+	}
+}
+
+// common_c_integer is C's usual arithmetic conversion of two promoted integer types.
+fn common_c_integer(x CInteger, y CInteger) CInteger {
+	width := int_max(x.width, y.width)
+	return CInteger{
+		width:    width
+		unsigned: (x.unsigned && x.width == width) || (y.unsigned && y.width == width)
+		untyped:  x.untyped && y.untyped
+	}
+}
+
+fn (b &Builder) is_rune(id flat.NodeId) bool {
+	return types.unalias_type(b.tc.resolve_type(id)) is types.Rune
+}
+
+fn (b &Builder) is_char(id flat.NodeId) bool {
+	return types.unalias_type(b.tc.resolve_type(id)) is types.Char
+}
+
+// c_integer returns the type that C gives the expression, or none when it is not an integer. An `int` is
+// 32 bits wide in a @[translated] file and 64 in others. Constants, sums, products and bitwise operators
+// follow C's rules; any other expression has its type in V.
+fn (b &Builder) c_integer(id flat.NodeId) ?CInteger {
+	if !b.valid_node_id(id) { return none }
+	node := b.a.nodes[int(id)]
+	match node.kind {
+		.int_literal { return c_integer_literal(node.value_text()) }
+		.char_literal { return CInteger{ width: 32, untyped: true } }
+		.sizeof_expr, .offsetof_expr { return CInteger{ width: 64, unsigned: true } }
+		.paren { return b.c_integer(b.a.child(&node, 0)) }
+		.prefix {
+			if node.op in [.plus, .minus, .bit_not] {
+				return b.c_integer(b.a.child(&node, 0))
+			}
+		}
+		.infix {
+			if node.op in [.plus, .minus, .mul] && b.is_literal_arithmetic(id) {
+				rhs := b.c_integer(b.a.child(&node, 1))?
+				return common_c_integer(CInteger{ width: 64, untyped: true }, rhs)
+			}
+			if node.op in [.plus, .minus, .mul, .amp, .pipe, .xor] && !b.has_custom_integer_operand(node) {
+				lhs := b.c_integer(b.a.child(&node, 0))?
+				rhs := b.c_integer(b.a.child(&node, 1))?
+				return common_c_integer(lhs, rhs)
+			}
+			if node.op in [.div, .mod] {
+				if typ := b.rune_operation_in_c(id) { return typ }
+			}
+		}
+		.ident, .selector {
+			if node.kind != .ident || b.vars.get(node.value_text()) == none {
+				if value := b.global_constant_expr(node) {
+					return b.c_integer(value)
+				}
+			}
+		}
+		else {}
+	}
+	mut typ := *types.unalias_type(b.tc.resolve_type(id))
+	if typ is types.Enum {
+		typ = b.tc.enum_storage_type(typ)
+	}
+	if typ is types.Rune { return CInteger{ width: 32, unsigned: true } }
+	if typ is types.Char { return CInteger{ width: 32 } }
+	if typ is types.ISize { return CInteger{ width: 64 } }
+	if typ is types.USize { return CInteger{ width: 64, unsigned: true } }
+	if typ is types.Primitive && typ.props.has(.integer) {
+		mut width := int(typ.size)
+		if width == 0 {
+			width = if types.node_is_in_translated_file(b.a, b.tc, id) { 32 } else { 64 }
+		}
+		return CInteger{
+			width:    int_max(width, 32)
+			unsigned: width >= 32 && typ.props.has(.unsigned)
+		}
+	}
+	return none
+}
+
+// is_literal_arithmetic reports whether an expression of a normal file is built from integer literals
+// only. The C backend casts the left operand of a sum or product of them to i64, so
+// `0xffff_ffff_ffff_ffff - 1` is -2 there.
+fn (b &Builder) is_literal_arithmetic(id flat.NodeId) bool {
+	if !b.valid_node_id(id) { return false }
+	node := b.a.nodes[int(id)]
+	if node.kind == .int_literal { return !types.node_is_in_translated_file(b.a, b.tc, id) }
+	if node.kind !in [.paren, .prefix, .infix] || node.children_count == 0 { return false }
+	for i in 0 .. node.children_count {
+		if !b.is_literal_arithmetic(b.a.child(&node, i)) { return false }
+	}
+	return true
+}
+
+// c_integer_literal is the type of an integer literal in C: the first of int, unsigned int (not for a
+// decimal literal), long long and unsigned long long that holds it.
+fn c_integer_literal(source string) ?CInteger {
+	text := source.replace('_', '')
+	base := util.v_literal_parse_base(text)
+	value := strconv.parse_uint(text, base, 64) or { return none }
+	if value <= u64(max_i32) { return CInteger{ width: 32, untyped: true } }
+	if base != 10 && value <= u64(max_u32) {
+		return CInteger{ width: 32, unsigned: true, untyped: true }
+	}
+	return CInteger{ width: 64, unsigned: value > u64(max_i64), untyped: true }
+}
+
+// is_unsigned_64_bit_constant reports whether the operand is an untyped integer constant with a
+// literal above the i64 range. In a signed type its value reads as negative; in C it is unsigned.
+// A cast decides the type itself: `i64(0xffff_ffff_ffff_ffff)` is -1.
+fn (b &Builder) is_unsigned_64_bit_constant(id flat.NodeId) bool {
+	typ := b.c_integer(id) or { return false }
+	return typ.untyped && typ.unsigned && typ.width == 64
+}
+
+// narrow_operation_type returns the type of a `+`, `-` or `*` that is an i8, u8, i16 or u16 in V. Its
+// result wraps in that type, as in the C backend (narrow_int_operation_c_type): `x + 1` with x u8 255
+// is 0, also in an i64 slot. In a @[translated] file the checker makes `x + 1` an int.
+fn (mut b Builder) narrow_operation_type(id flat.NodeId, op flat.Op) ?TypeID {
+	if op !in [.plus, .minus, .mul] { return none }
+	node := b.a.nodes[int(id)]
+	lhs := b.tc.resolve_type(b.a.child(&node, 0))
+	rhs := b.tc.resolve_type(b.a.child(&node, 1))
+	if types.infix_integer_promotion_type(lhs, rhs) == none {
+		// No type holds both, as with i8 and u32: the sum stays as wide as its wider operand.
+		return none
+	}
+	typ := b.tc.resolve_type(id)
+	if typ is types.Primitive && typ.props.has(.integer) && typ.size in [u16(8), 16] {
+		return b.ssa_type_from_checker_type(typ)
+	}
+	return none
 }
 
 fn (mut b Builder) build_mixed_integer_comparison(op flat.Op, lhs ValueID, rhs ValueID) ValueID {
@@ -15177,6 +15519,13 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		}
 	}
 	target_type := b.resolve_type(target_name_id)
+	if b.value_type(value) == b.i32_type {
+		source := types.unalias_type(b.tc.resolve_type(child_id))
+		if source is types.Enum && b.tc.enum_storage_type(source) == types.Type(types.u32_) {
+			// Enum values are held as i32. One stored `as u32` is not negative.
+			value = b.coerce_numeric_value(value, b.u32_type)
+		}
+	}
 	// A positive literal can occupy the unsigned half of i64 before a float cast.
 	if b.m.target.ptr_size == 4 && b.is_float_type(target_type) && child.kind == .int_literal {
 		value = b.m.get_or_add_const(b.u64_type, child.value_text())
@@ -15672,7 +16021,7 @@ fn (mut b Builder) build_short_circuit(node flat.Node) ValueID {
 	return b.emit1(.load, b.i1_type, result_alloca)
 }
 
-fn (mut b Builder) build_prefix(node flat.Node, _id flat.NodeId) ValueID {
+fn (mut b Builder) build_prefix(node flat.Node, id flat.NodeId) ValueID {
 	if node.value == 'shared' {
 		return b.build_lvalue_addr(b.a.child(&node, 0))
 	}
@@ -15717,12 +16066,19 @@ fn (mut b Builder) build_prefix(node flat.Node, _id flat.NodeId) ValueID {
 	if node.op == .amp && child.kind == .prefix && child.op == .mul {
 		return b.build_expr(b.a.child(&child, 0))
 	}
-	val := b.build_expr(child_id)
+	mut val := b.build_expr(child_id)
 	if b.is_multi_type(b.value_type(val)) && node.op in [.minus, .plus, .bit_not] {
 		typ := b.value_type(val)
 		if node.op == .plus { return val }
 		if node.op == .bit_not { return b.multi_operation(.xor, val, b.multi_int(-1), typ) }
 		return b.multi_operation(.minus, b.multi_literal('0', typ), val, typ)
+	}
+	if node.op in [.minus, .bit_not] && b.is_int_type(b.value_type(val))
+		&& b.scalar_type_width(b.value_type(val)) in [8, 16]
+		&& !types.is_custom_integer(b.tc.resolve_type(child_id))
+		&& types.node_is_in_translated_file(b.a, b.tc, id) {
+		// C promotes the operand to int: `-x` with x u8 1 is -1.
+		val = b.coerce_numeric_value(val, b.i32_type)
 	}
 	if b.value_type(val) == b.wide_integer_type() && node.op !in [.amp, .mul] {
 		match node.op {
@@ -15940,6 +16296,12 @@ fn (mut b Builder) build_selector_addr(node flat.Node) ValueID {
 	}
 	if base.kind == .selector {
 		base_addr := b.build_selector_addr(base)
+		return b.get_field_ptr(base_addr, node.value_text())
+	}
+	// A lowered map lookup is a dereference of the entry pointer. Keep
+	// that address for field updates instead of copying the struct.
+	if base.kind == .prefix && base.op == .mul && base.children_count == 1 {
+		base_addr := b.build_lvalue_addr(base_id)
 		return b.get_field_ptr(base_addr, node.value_text())
 	}
 	if base.kind == .index {
@@ -16237,6 +16599,8 @@ fn (mut b Builder) build_thread_array_wait(threads_id flat.NodeId, thread_type u
 	b.emit2(.store, b.void_type, zero, i_alloca)
 	loop := b.m.add_block(b.cur_func, 'thread_array_wait_loop')
 	body := b.m.add_block(b.cur_func, 'thread_array_wait_body')
+	join := b.m.add_block(b.cur_func, 'thread_array_wait_join')
+	step := b.m.add_block(b.cur_func, 'thread_array_wait_step')
 	done := b.m.add_block(b.cur_func, 'thread_array_wait_done')
 	b.emit1(.jmp, b.void_type, ValueID(loop))
 
@@ -16250,6 +16614,11 @@ fn (mut b Builder) build_thread_array_wait(threads_id flat.NodeId, thread_type u
 	handle_raw := b.emit2(.add, ptr_i8, data, handle_offset)
 	handle_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(b.u64_type), handle_raw)
 	handle := b.emit1(.load, b.u64_type, handle_ptr)
+	// Empty slots have no pthread to join. array_new already zeroed their results.
+	empty := b.emit2(.eq, b.i1_type, handle, b.m.get_or_add_const(b.u64_type, '0'))
+	b.emit3(.br, b.void_type, empty, ValueID(step), ValueID(join))
+
+	b.cur_block = join
 	join_ref := b.m.add_value(.func_ref, b.void_type, 'pthread_join', b.fn_ids['pthread_join'])
 	status := b.emit3(.call, b.i32_type, join_ref, handle, result_slot)
 	b.check_thread_status(status)
@@ -16266,6 +16635,9 @@ fn (mut b Builder) build_thread_array_wait(threads_id flat.NodeId, thread_type u
 		free_ref := b.m.add_value(.func_ref, b.void_type, 'free', b.fn_ids['free'])
 		b.emit2(.call, b.void_type, free_ref, box_raw)
 	}
+	b.emit1(.jmp, b.void_type, ValueID(step))
+
+	b.cur_block = step
 	next_i := b.emit2(.add, b.i64_type, i_val, one)
 	b.emit2(.store, b.void_type, next_i, i_alloca)
 	b.emit1(.jmp, b.void_type, ValueID(loop))
@@ -16752,7 +17124,13 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 			panic('ssa: unknown function `${actual_name}` (called from `${caller}` in module `${b.cur_module}`)')
 		}
 	}
-	fn_ref := b.m.add_value(.func_ref, b.void_type, resolved_name, fn_idx)
+	// Native backends also use the reference name to resolve direct calls.
+	ref_name := if is_c_call && !b.m.funcs[fn_idx].is_c_extern {
+		b.m.funcs[fn_idx].name
+	} else {
+		resolved_name
+	}
+	fn_ref := b.m.add_value(.func_ref, b.void_type, ref_name, fn_idx)
 	ret_type := b.m.funcs[fn_idx].typ
 
 	mut param_types := []TypeID{}
@@ -17154,6 +17532,13 @@ fn (mut b Builder) register_interface_method_stub_for(name string, base_id flat.
 	return stub_id
 }
 
+struct InterfaceDispatchTarget {
+	method_id   int
+	dispatch_id TypeID
+	impl        u32
+	owner       u32
+}
+
 fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id u32, func_name string, method string, param_types []TypeID, ret_type TypeID) {
 	impl_ids := b.tc.interface_impl_names(interface_id)
 	old_func := b.cur_func
@@ -17191,8 +17576,7 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 
 	mut cases := []BlockID{}
 	mut checks := []BlockID{}
-	mut methods := []int{}
-	mut concrete_types := []TypeID{}
+	mut targets := []InterfaceDispatchTarget{}
 	for impl_id in impl_ids {
 		impl_name := flat.source_type_name(impl_id).trim_left('&').trim_space()
 		if impl_name == 'array' || impl_name.starts_with('[]') {
@@ -17202,14 +17586,22 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 			// `C.array.<method>` symbols in native backends.
 			continue
 		}
-		method_id := b.interface_concrete_method_id(impl_id, method) or { continue }
+		mut owner := flat.source_type_id(impl_name)
+		method_id := b.interface_concrete_method_id(impl_id, method) or {
+			owner = b.tc.embedded_method_value_owner(owner, method) or { continue }
+			b.interface_concrete_method_id(owner, method) or { continue }
+		}
 		if method_id == func_id {
 			continue
 		}
 		checks << b.m.add_block(func_id, 'interface_${method}_check_${cases.len}')
 		cases << b.m.add_block(func_id, 'interface_${method}_case_${cases.len}')
-		methods << method_id
-		concrete_types << b.interface_dispatch_id(interface_type, impl_id)
+		targets << InterfaceDispatchTarget{
+			method_id:   method_id
+			dispatch_id: b.interface_dispatch_id(interface_type, impl_id)
+			impl:        flat.source_type_id(impl_name)
+			owner:       owner
+		}
 	}
 	default_block := b.m.add_block(func_id, 'interface_${method}_default')
 	if checks.len == 0 {
@@ -17224,9 +17616,10 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 		return
 	}
 	b.block_instr1(.jmp, entry, b.void_type, ValueID(checks[0]))
-	for index, method_id in methods {
+	for index, target in targets {
+		method_id := target.method_id
 		b.cur_block = checks[index]
-		concrete_type := concrete_types[index]
+		concrete_type := target.dispatch_id
 		type_const := b.m.get_or_add_const(b.i32_type, '${concrete_type}')
 		matches := b.block_instr2(.eq, checks[index], b.i1_type, concrete_typ, type_const)
 		next := if index + 1 < checks.len {
@@ -17249,15 +17642,26 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 			}
 		}
 		if method_params.len == 0 {
-			method_params << b.resolve_type(impl_ids[index])
+			method_params << b.resolve_type(target.owner)
 		}
 		mut call_args := []ValueID{}
 		call_args << b.m.add_value(.func_ref, b.void_type, b.m.funcs[method_id].name, method_id)
+		// The interface stores the outer object even when the method belongs
+		// to a later embed. Adjust its address before adapting the receiver.
+		mut address := object
+		if target.owner != target.impl {
+			outer := b.emit1(.bitcast, b.m.type_store.get_ptr(b.resolve_type(target.impl)), object)
+			field := flat.source_type_name(target.owner).all_after_last('.').all_before('[')
+			address = b.get_field_ptr(outer, field)
+			if b.is_pointer_type(b.deref_type(address)) {
+				address = b.emit1(.load, b.deref_type(address), address)
+			}
+		}
 		receiver_type := method_params[0]
 		receiver := if b.is_pointer_type(receiver_type) {
-			b.emit1(.bitcast, receiver_type, object)
+			b.emit1(.bitcast, receiver_type, address)
 		} else {
-			receiver_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(receiver_type), object)
+			receiver_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(receiver_type), address)
 			b.emit1(.load, receiver_type, receiver_ptr)
 		}
 		call_args << receiver
@@ -17497,6 +17901,16 @@ fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_typ
 			array_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(param_type), value)
 			return b.emit1(.load, param_type, array_ptr)
 		}
+	}
+	// Tuple returns and destructuring assignments can both introduce
+	// an option wrapper. Values that already are options, or pointers to
+	// options (e.g. stores through a `mut ?T` parameter slot), pass through.
+	// Fixed-array payloads arrive as storage pointers; their existing paths
+	// copy the elements, so they are not wrapped here.
+	if value_type != param_type && int(id) >= 0 && b.is_option_type(param_type)
+		&& !b.is_option_or_option_ptr_type(value_type)
+		&& !b.is_fixed_array_option(param_type) {
+		return b.build_option_value(param_type, b.a.nodes[int(id)].kind != .none_expr, value)
 	}
 	if b.is_multi_type(param_type) {
 		// The i128 and u128 storage types are identical. Use the source
@@ -19828,6 +20242,11 @@ fn (mut b Builder) index_elem_type(id flat.NodeId, node flat.Node) TypeID {
 	if node.children_count > 0 {
 		base_type := b.checked_expr_type_name(b.a.child(&node, 0))
 		elem_type := indexed_elem_type_name(base_type)
+		if b.is_fixed_array_type_name(elem_type) {
+			// A fixed row occupies its full width in the dynamic array, even
+			// though a local fixed array is represented by an element pointer.
+			return b.resolve_struct_storage_type(elem_type, b.cur_module)
+		}
 		if elem_type != 0 {
 			return b.resolve_type(elem_type)
 		}
@@ -19847,6 +20266,11 @@ fn (mut b Builder) index_elem_type(id flat.NodeId, node flat.Node) TypeID {
 
 fn (mut b Builder) build_storable_field_value(expr_id flat.NodeId, field_type_name_id u32, field_type TypeID) ValueID {
 	value := b.build_field_value(expr_id, field_type_name_id)
+	// Nested fixed arrays have element pointers as local values and inline
+	// rows as struct fields. Load the complete array before storing it.
+	if b.is_fixed_array_type_name(field_type_name_id) {
+		return b.fixed_array_value(value, field_type)
+	}
 	if b.is_interface_type_id(field_type) && b.value_type(value) != field_type {
 		source_id := b.checked_expr_type_name(expr_id)
 		source_name := flat.source_type_name(source_id).trim_left('&?!')
@@ -20729,7 +21153,7 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 		return b.map_type
 	}
 	if b.is_enum_type_name(name_id) {
-		return b.i32_type
+		return b.enum_ssa_type(name_id)
 	}
 	if canonical_source_id := b.canonical_sum_type_name(name_id) {
 		if typ := b.registered_struct_type(canonical_source_id) {
@@ -20742,7 +21166,7 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 		qualified_name := flat.source_type_composition_two(.qualified,
 			flat.source_type_id(b.cur_module), short_name)
 		if qualified_name in b.enum_types {
-			return b.i32_type
+			return b.enum_ssa_type(qualified_name)
 		}
 		if typ := b.struct_types[qualified_name] {
 			return typ
@@ -20837,7 +21261,11 @@ fn normalize_primitive_type_id(name u32) u32 {
 }
 
 fn (mut b Builder) option_type_id(base_name_id u32, is_result bool) TypeID {
-	base_typ := b.resolve_type(base_name_id)
+	base_typ := if b.is_fixed_array_type_name(base_name_id) {
+		b.resolve_struct_storage_type(base_name_id, b.cur_module)
+	} else {
+		b.resolve_type(base_name_id)
+	}
 	return b.option_type_id_with_payload(base_name_id, base_typ, is_result)
 }
 
@@ -20912,6 +21340,25 @@ fn (b &Builder) option_payload_type_name(id flat.NodeId) u32 {
 	return name
 }
 
+// is_option_or_option_ptr_type reports whether typ_id is an option or a pointer to one.
+fn (b &Builder) is_option_or_option_ptr_type(typ_id TypeID) bool {
+	if b.is_option_type(typ_id) {
+		return true
+	}
+	if typ_id <= 0 || typ_id >= b.m.type_store.types.len {
+		return false
+	}
+	typ := b.m.type_store.types[typ_id]
+	return typ.kind == .ptr_t && b.is_option_type(typ.elem_type)
+}
+
+// is_fixed_array_option reports whether the option typ_id wraps a fixed array.
+fn (b &Builder) is_fixed_array_option(typ_id TypeID) bool {
+	payload := b.option_value_type(typ_id)
+	return payload > 0 && payload < b.m.type_store.types.len
+		&& b.m.type_store.types[payload].kind == .array_t
+}
+
 fn (b &Builder) is_option_type(typ_id TypeID) bool {
 	if typ_id <= 0 || typ_id >= b.m.type_store.types.len {
 		return false
@@ -20939,6 +21386,31 @@ fn (b &Builder) is_enum_type_name(name_id u32) bool {
 		return false
 	}
 	return flat.source_type_syntax(name_id).first_dot_suffix() in b.enum_types
+}
+
+// enum_backing_type_id returns the declared backing type of an enum name, or 0
+// for an enum without `as` and for names that are not enums.
+fn (b &Builder) enum_backing_type_id(name_id u32) u32 {
+	if name_id in b.enum_backing_types {
+		return b.enum_backing_types[name_id]
+	}
+	short := flat.source_type_syntax(name_id).first_dot_suffix()
+	if short in b.enum_backing_types {
+		return b.enum_backing_types[short]
+	}
+	return 0
+}
+
+// enum_ssa_type lowers an enum to the SSA type of its declared backing type.
+// Without `as` the enum keeps the i32 storage the native backend has always
+// used, but `enum E as u32` must stay unsigned: a 0x8000_0000 member
+// sign-extended out of i32 no longer equals its own constant.
+fn (mut b Builder) enum_ssa_type(name_id u32) TypeID {
+	backing := b.enum_backing_type_id(name_id)
+	if backing != 0 {
+		return b.resolve_type(backing)
+	}
+	return b.i32_type
 }
 
 fn (b &Builder) enum_autostr_fn_name(type_name_id u32) ?string {
@@ -20991,6 +21463,26 @@ fn (mut b Builder) resolve_c_decl_type(name_id u32) TypeID {
 	}
 	if flat.source_type_query(name_id).has(.c_prefix) {
 		return b.resolve_c_decl_type(flat.source_type_syntax(name_id).first_dot_suffix())
+	}
+	shape_function := shape.has(.function_compact) || shape.has(.function_spaced)
+	if shape_function {
+		// A C function pointer member keeps its signature so ABI checks and
+		// indirect calls can see which arguments and result it passes.
+		syntax := flat.source_type_syntax(name_id)
+		mut params := []TypeID{cap: syntax.function_params().len}
+		for param in syntax.function_params() {
+			params << b.resolve_c_decl_type(param)
+		}
+		ret_type := if syntax.function_has_result() {
+			b.resolve_c_decl_type(syntax.function_result())
+		} else {
+			b.void_type
+		}
+		return b.m.type_store.register(Type{
+			kind:     .func_t
+			params:   params
+			ret_type: ret_type
+		})
 	}
 	if name_id == flat.source_type_int { return b.i32_type }
 	// uint is USize (C size_t), so it keeps normal target-width resolution.
@@ -21473,9 +21965,11 @@ fn (mut b Builder) register_synthetic_function(name string, ret TypeID, params [
 }
 
 fn (mut b Builder) register_synthetic_c_function(name string, ret TypeID, params []TypeID) int {
-	func_id := b.register_synthetic_function(name, ret, params)
-	fn_type := b.fn_types[name]
 	extern_name := 'C.${name}'
+	// Only the C-qualified call should reach the helper when V owns the bare name.
+	synthetic_name := if b.source_fn_names[name] { extern_name } else { name }
+	func_id := b.register_synthetic_function(synthetic_name, ret, params)
+	fn_type := b.fn_types[synthetic_name]
 	b.fn_ids[extern_name] = func_id
 	b.fn_types[extern_name] = fn_type
 	b.c_fn_ids[name] = func_id
