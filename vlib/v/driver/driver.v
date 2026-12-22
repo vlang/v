@@ -13747,6 +13747,12 @@ pub fn run(args []string) {
 			exit(1)
 		}
 	}
+	if checked_unsafe && is_native_ssa_backend(backend) {
+		// The `checked_unsafe` define selects builtin's checked allocator, which
+		// calls C lock helpers that the native backends do not link. They keep
+		// only the SSA index bounds checks (`prefs.checked_unsafe`).
+		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
+	}
 	if compiler_errors.json_output() {
 		// The details of a diagnostic are text, whatever `-color` asked for.
 		ansi.set_colors_enabled(false)
