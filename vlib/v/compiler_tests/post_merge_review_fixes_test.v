@@ -6529,46 +6529,49 @@ fn test_imported_call_rejections() {
 
 fn test_late_resolution_and_promoted_init_regressions() {
 	v_bin := build_v3()
-	fixed_c_struct_eq_out := run_good_project(v_bin, 'fixed_array_c_struct_equality', {
+	mut projects := []NativeReviewProject{}
+	projects << NativeReviewProject{'fixed_array_c_struct_equality', 'true', {
 		'v.mod':  "Module { name: 'fixed_array_c_struct_equality' }\n"
 		'shim.h': 'struct v_lowercase_tag { int value; };\n'
 		'main.v': 'module main\n\n#include "shim.h"\n\nfn main() {\n\tleft := [2]C.v_lowercase_tag{}\n\tright := [2]C.v_lowercase_tag{}\n\tprintln(left == right)\n}\n'
-	}, 'main.v')
-	assert fixed_c_struct_eq_out == 'true'
-	include_out := run_good_project(v_bin, 'quoted_source_include_from_include_dir', {
+	}}
+	projects << NativeReviewProject{'quoted_source_include_from_include_dir', '42', {
 		'v.mod':          "Module { name: 'quoted_source_include_from_include_dir' }\n"
 		'include/shim.c': 'int answer_from_shim(void) { return 42; }\n'
 		'main.v':         'module main\n\n#flag -I @DIR/include\n#include "shim.c"\n\nfn C.answer_from_shim() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_shim()))\n}\n'
-	}, 'main.v')
-	assert include_out == '42'
-	guarded_include_out := run_good_project(v_bin, 'guarded_quoted_source_include', {
+	}}
+	projects << NativeReviewProject{'guarded_quoted_source_include', '94\n5', {
 		'v.mod':         "Module { name: 'guarded_quoted_source_include' }\n"
 		'packed.c':      'typedef struct { char first; int second; } V3ReviewPacked;\nint v_review_packed_size(void) { return sizeof(V3ReviewPacked); }\n'
 		'shim.c':        'int answer_from_guarded_shim(void) { return V3_GUARDED_SHIM_VALUE; }\n'
 		'toplevel.c':    'int answer_from_toplevel_shim(void) { return V3_TOPLEVEL_SHIM_VALUE; }\n'
 		'specialized.c': '#if V3_SOURCE_VARIANT == 1\nint answer_from_source_variant_one(void) { return 1; }\n#elif V3_SOURCE_VARIANT == 2\nint answer_from_source_variant_two(void) { return 2; }\n#endif\n'
 		'main.v':        'module main\n\n#define V3_TOPLEVEL_SHIM_VALUE 46\n#include "toplevel.c"\n#undef V3_TOPLEVEL_SHIM_VALUE\n\n#define V3_GUARDED_SOURCE\n#ifdef V3_GUARDED_SOURCE\n#define V3_GUARDED_SHIM_VALUE 45\n#include "shim.c"\n#undef V3_GUARDED_SHIM_VALUE\n#endif\n\n#define V3_SOURCE_VARIANT 1\n#include "specialized.c"\n#undef V3_SOURCE_VARIANT\n#define V3_SOURCE_VARIANT 2\n#include "specialized.c"\n#undef V3_SOURCE_VARIANT\n\n#pragma pack(push, 1)\n#include "packed.c"\n#pragma pack(pop)\n\nfn C.answer_from_guarded_shim() int\nfn C.answer_from_toplevel_shim() int\nfn C.answer_from_source_variant_one() int\nfn C.answer_from_source_variant_two() int\nfn C.v_review_packed_size() int\n\nfn main() {\n\tprintln(int_str(C.answer_from_guarded_shim() + C.answer_from_toplevel_shim() + C.answer_from_source_variant_one() + C.answer_from_source_variant_two()))\n\tprintln(int_str(C.v_review_packed_size()))\n}\n'
-	}, 'main.v')
-	assert guarded_include_out == '94\n5'
-	guarded_header_before_source_out := run_good_project(v_bin, 'guarded_header_before_source_include', {
+	}}
+	projects << NativeReviewProject{'guarded_header_before_source_include', '50', {
 		'v.mod':   "Module { name: 'guarded_header_before_source_include' }\n"
 		'types.h': 'typedef struct { int value; } V3GuardedHeaderType;\n'
 		'impl.c':  'V3GuardedHeaderType v_make_guarded_header_type(void) { return (V3GuardedHeaderType){50}; }\nint v_guarded_header_type_value(V3GuardedHeaderType value) { return value.value; }\n'
 		'main.v':  'module main\n\n#define V3_USE_GUARDED_HEADER\n#ifdef V3_USE_GUARDED_HEADER\n#include "types.h"\n#include "impl.c"\n#endif\n\nstruct GuardedHeaderHolder {\n\tvalue C.V3GuardedHeaderType\n}\n\nfn C.v_make_guarded_header_type() C.V3GuardedHeaderType\nfn C.v_guarded_header_type_value(C.V3GuardedHeaderType) int\n\nfn main() {\n\tholder := GuardedHeaderHolder{\n\t\tvalue: C.v_make_guarded_header_type()\n\t}\n\tprintln(int_str(C.v_guarded_header_type_value(holder.value)))\n}\n'
-	}, 'main.v')
-	assert guarded_header_before_source_out == '50'
-	source_type_out := run_good_project(v_bin, 'source_include_type_before_v_declaration', {
+	}}
+	projects << NativeReviewProject{'source_include_type_before_v_declaration', '51', {
 		'v.mod':  "Module { name: 'source_include_type_before_v_declaration' }\n"
 		'shim.c': 'typedef struct { int value; } V3SourceType;\nint v_source_type_value(V3SourceType value) { return value.value; }\n'
 		'main.v': 'module main\n\n#include "shim.c"\n\n@[typedef]\nstruct C.V3SourceType {\n\tvalue int\n}\n\nstruct SourceTypeHolder {\n\tvalue C.V3SourceType\n}\n\nfn C.v_source_type_value(C.V3SourceType) int\n\nfn main() {\n\tholder := SourceTypeHolder{\n\t\tvalue: C.V3SourceType{\n\t\t\tvalue: 51\n\t\t}\n\t}\n\tprintln(int_str(C.v_source_type_value(holder.value)))\n}\n'
-	}, 'main.v')
-	assert source_type_out == '51'
-	inactive_objective_c_out := run_good_project(v_bin, 'inactive_objective_c_source', {
+	}}
+	projects << NativeReviewProject{'inactive_objective_c_source', '60', {
 		'v.mod':      "Module { name: 'inactive_objective_c_source' }\n"
 		'disabled.m': '#error inactive Objective-C source must not be compiled\n'
 		'main.v':     'module main\n\n#ifdef V3_NEVER_DEFINED\n#include "disabled.m"\n#endif\n\nfn main() {\n\tprintln(int_str(60))\n}\n'
-	}, 'main.v')
-	assert inactive_objective_c_out == '60'
+	}}
+	projects << NativeReviewProject{'inactive_defined_objective_c_guard', '63', {
+		'v.mod':      "Module { name: 'inactive_defined_objective_c_guard' }\n"
+		'disabled.m': '#error defined() guarded Objective-C source must not be compiled\n'
+		'main.v':     'module main\n\n#if defined(V3_NEVER_DEFINED_FOR_OBJECTIVE_C)\n#include "disabled.m"\n#endif\n\n#if 0\n#elif 0\n#include "disabled.m"\n#endif\n\n#if 1\n#elif 0\n#else\n#include "disabled.m"\n#endif\n\n#ifdef __OBJC__\n#error inactive guards must not enable Objective-C\n#endif\n\nfn main() {\n\tprintln(int_str(63))\n}\n'
+	}}
+	check_native_review_projects(v_bin, '', projects)
+
+	// This case also checks the compiler output for an unwanted source context.
 	inactive_objective_cpp := run_good_project_result(v_bin, 'inactive_objective_cpp_source', '', {
 		'v.mod':        "Module { name: 'inactive_objective_cpp_source' }\n"
 		'disabled.mm':  '#error inactive Objective-C++ source must not be compiled\n'
@@ -6577,13 +6580,6 @@ fn test_late_resolution_and_promoted_init_regressions() {
 	}, 'main.v')
 	assert inactive_objective_cpp.run_output == '65'
 	assert !inactive_objective_cpp.compile_output.contains('v_native_source_context_'), inactive_objective_cpp.compile_output
-
-	inactive_defined_guard_out := run_good_project(v_bin, 'inactive_defined_objective_c_guard', {
-		'v.mod':      "Module { name: 'inactive_defined_objective_c_guard' }\n"
-		'disabled.m': '#error defined() guarded Objective-C source must not be compiled\n'
-		'main.v':     'module main\n\n#if defined(V3_NEVER_DEFINED_FOR_OBJECTIVE_C)\n#include "disabled.m"\n#endif\n\n#if 0\n#elif 0\n#include "disabled.m"\n#endif\n\n#if 1\n#elif 0\n#else\n#include "disabled.m"\n#endif\n\n#ifdef __OBJC__\n#error inactive guards must not enable Objective-C\n#endif\n\nfn main() {\n\tprintln(int_str(63))\n}\n'
-	}, 'main.v')
-	assert inactive_defined_guard_out == '63'
 }
 
 fn supports_review_objective_c_projects() bool {
