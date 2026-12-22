@@ -467,19 +467,21 @@ fn main() { _ = invalid(1) }
 	}
 }
 
-fn run_mut_receiver_reference_return(name string, source string, ownership bool, compiler_flags ...string) os.Result {
-	root := os.join_path(os.vtmp_dir(),
-		'v_mut_receiver_reference_return_${name}_${ownership}_${os.getpid()}')
+fn run_mut_receiver_reference_return(name string, source string, compiler_flags ...string) []os.Result {
+	root := os.join_path(os.vtmp_dir(), 'v_mut_receiver_reference_return_${name}_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	path := os.join_path(root, 'main.v')
-	out := os.join_path(root, 'out')
 	os.write_file(path, source) or { panic(err) }
-	flags := if ownership { ['-d', 'ownership', '-ownership'] } else { []string{} }
-	return os.exec([@VEXE, '-no-memory-limit', '-nocache', ...flags, ...compiler_flags, '-o', out,
-		'run', path])
+	mut commands := [][]string{}
+	for flags in [[]string{}, ['-d', 'ownership', '-ownership']] {
+		out := os.join_path(root, if flags.len == 0 { 'regular' } else { 'ownership' })
+		commands << [@VEXE, '-no-memory-limit', '-nocache', ...flags, ...compiler_flags, '-o',
+			out, 'run', path]
+	}
+	return run_ownership_commands(commands)
 }
 
 fn test_mut_receiver_reference_return_is_borrowed_in_ownership_mode() {
@@ -509,15 +511,11 @@ fn main() {
 	assert builder.value == 44
 }
 '
-	for ownership in [false, true] {
-		result := run_mut_receiver_reference_return('builder', source, ownership)
-		if ownership {
-			assert result.exit_code == 0, result.output
-		} else {
-			assert result.exit_code != 0, result.output
-			assert result.output.contains('might be stored on stack'), result.output
-		}
-	}
+	results := run_mut_receiver_reference_return('builder', source)
+	regular, ownership := results[0], results[1]
+	assert regular.exit_code != 0, regular.output
+	assert regular.output.contains('might be stored on stack'), regular.output
+	assert ownership.exit_code == 0, ownership.output
 }
 
 fn test_generic_mut_receiver_reference_return_is_borrowed_in_ownership_mode() {
@@ -540,8 +538,7 @@ fn main() {
 	assert builder.value == 43
 }
 '
-	for ownership in [false, true] {
-		result := run_mut_receiver_reference_return('generic', source, ownership)
+	for result in run_mut_receiver_reference_return('generic', source) {
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -582,10 +579,8 @@ fn main() {
 	check_immutable()
 }
 '
-	for ownership in [false, true] {
-		// Keep both diagnostics visible if VFLAGS supplies a lower limit.
-		result := run_mut_receiver_reference_return('restrictions', source, ownership, '-message-limit',
-			'-1')
+	// Keep both diagnostics visible if VFLAGS supplies a lower limit.
+	for result in run_mut_receiver_reference_return('restrictions', source, '-message-limit', '-1') {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('might be stored on stack. Consider declaring `ParameterBuilder` as `@[heap]`'), result.output
 		assert result.output.contains('`builder` is immutable, declare it with `mut`'), result.output
