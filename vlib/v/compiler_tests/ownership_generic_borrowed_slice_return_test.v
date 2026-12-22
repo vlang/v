@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const generic_borrowed_slice_rejection_source = r"struct Resource implements Drop {
@@ -55,6 +56,16 @@ fn main() {
 }
 "
 
+const slice_compiler_args = [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
+	'none', '-ownership']
+const slice_modes = [['-no-parallel'], []string{}]
+
+fn run_slice_commands(commands [][]string) []os.Result {
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+}
+
 // A generic function returning T from a borrowed slice must report the same
 // missing-clone diagnostic as a non-generic function instead of compiling and
 // returning a zero placeholder (#34607).
@@ -62,19 +73,22 @@ fn test_ownership_generic_borrowed_slice_return_is_rejected() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_generic_borrowed_slice_return_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	mut commands := [][]string{}
 	for fixture, source in {
 		'generic_fn': generic_borrowed_slice_rejection_source
 		'stack_peek': generic_stack_rejection_source
 	} {
 		path := os.join_path(root, '${fixture}.v')
-		out_path := os.join_path(root, fixture)
 		os.write_file(path, source)!
-		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
-				'none', '-ownership', ...mode, '-o', out_path, path])
-			assert out.exit_code != 0, '${fixture} ${mode}: expected compilation to fail'
-			assert out.output.contains('cannot return an independent array element: `Resource` requires ownership destruction but has no `clone()` method'), '${fixture} ${mode}: ${out.output}'
+		for mode in slice_modes {
+			output := os.join_path(root, '${fixture}_${commands.len}')
+			command := [...slice_compiler_args, ...mode, '-o', output, path]
+			commands << command
 		}
+	}
+	for i, out in run_slice_commands(commands) {
+		assert out.exit_code != 0, '${commands[i]}: expected compilation to fail'
+		assert out.output.contains('cannot return an independent array element: `Resource` requires ownership destruction but has no `clone()` method'), '${commands[i]}: ${out.output}'
 	}
 }
 
@@ -84,9 +98,14 @@ fn test_ownership_generic_borrowed_slice_return_with_clone_works() {
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
 	os.write_file(path, generic_borrowed_slice_cloneable_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
-			'none', '-ownership', ...mode, 'run', path])
+	mut commands := [][]string{}
+	for mode in slice_modes {
+		output := os.join_path(root, 'program_${commands.len}')
+		command := [...slice_compiler_args, ...mode, '-o', output, 'run', path]
+		commands << command
+	}
+	for i, out in run_slice_commands(commands) {
+		mode := slice_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.trim_space() == 'ok', '${mode}: ${out.output}'
 	}

@@ -33,7 +33,9 @@ fn test_emscripten_c_output_keeps_the_c_stdin_readers() {
 	assert !c_code.contains('os__wasm_read')
 	assert !c_code.contains('unknown__')
 	assert !c_code.contains('WASM')
-	clang := os.find_abs_path_of_executable('clang') or { return }
+	// On Windows only Emscripten provides the target's POSIX headers.
+	compiler := if os.user_os() == 'windows' { 'emcc' } else { 'clang' }
+	clang := os.find_abs_path_of_executable(compiler) or { return }
 	check := os.exec([clang, '-fsyntax-only', '-w', c_file])
 	assert check.exit_code == 0, check.output
 }

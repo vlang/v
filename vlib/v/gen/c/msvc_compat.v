@@ -169,7 +169,7 @@ fn msvc_type_names(src string) (map[string]bool, map[string]bool) {
 					structs[parts[2]] = true
 				} else if parts.len > 3 && parts[0] == 'struct' && line.contains('}') {
 					// One-line definitions such as the option types:
-					// `typedef struct __v_option_i64 { bool ok; i64 value; } __v_option_i64;`
+					// `typedef struct __Vo_i64 { bool ok; i64 value; } __Vo_i64;`
 					name := line[..line.len - 1].all_after_last('}').trim_space()
 					if msvc_is_ident(name) {
 						structs[name] = true

@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import json2
 import os
 import v.cmdexec
@@ -7,11 +8,16 @@ import v.tempname
 const addressed_range_compiler_args = [@VEXE, '-no-memory-limit', '-nocache', '-cc', 'clang', '-gc',
 	'none']
 
+struct AddressedRangeBuild {
+	args      []string
+	output    string
+	ownership bool
+}
+
 fn test_addressed_string_ranges_keep_headers_and_retained_sources() {
 	root := os.join_path(os.vtmp_dir(), 'addressed_string_range_header_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	headers := '@[has_globals]
 module main
 
@@ -125,6 +131,7 @@ fn check_retained_sources() {
 	assert owner == "abcdef"
 }
 '
+	mut builds := []AddressedRangeBuild{}
 	for ownership in [false, true] {
 		code := if ownership {
 			headers.replace_once('fn main() {\n', 'fn check_headers() {\n') + '\n' + retained + '
@@ -138,21 +145,34 @@ fn main() {
 		} else {
 			headers
 		}
-		os.write_file(source, code)!
 		kind := if ownership { 'ownership' } else { 'regular' }
+		dir := os.join_path(root, kind)
+		os.mkdir(dir)!
+		source := os.join_path(dir, 'main.v')
+		os.write_file(source, code)!
 		flags := if ownership { ['-ownership'] } else { []string{} }
 		for mode in [['-no-parallel'], []string{}] {
 			mode_name := if mode.len > 0 { 'serial' } else { 'parallel' }
 			name := 'program_${kind}_${mode_name}'
 			output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
-			compile := os.exec([...addressed_range_compiler_args, ...flags, ...mode, '-o', output,
-				source])
-			assert compile.exit_code == 0, '${kind} ${mode}: ${compile.output}'
-			run := os.exec([output])
-			assert run.exit_code == 0, '${kind} ${mode}: ${run.output}'
-			if ownership {
-				assert run.output.trim_space().split_into_lines() == ['headers', 'retained sources'], '${kind} ${mode}: ${run.output}'
+			builds << AddressedRangeBuild{
+				args:      [...addressed_range_compiler_args, ...flags, ...mode, '-o', output,
+					source]
+				output:    output
+				ownership: ownership
 			}
+		}
+	}
+	results := parallel.amap(builds, fn (build AddressedRangeBuild) os.Result {
+		return os.exec(build.args)
+	}, workers: 4)
+	for i, compile in results {
+		build := builds[i]
+		assert compile.exit_code == 0, '${build.args}: ${compile.output}'
+		run := os.exec([build.output])
+		assert run.exit_code == 0, '${build.output}: ${run.output}'
+		if build.ownership {
+			assert run.output.trim_space().split_into_lines() == ['headers', 'retained sources'], '${build.output}: ${run.output}'
 		}
 	}
 }
@@ -182,6 +202,15 @@ fn main() {
 	}
 }
 '
+}
+
+const addressed_range_modes = [['-no-parallel'], []string{}]
+
+fn check_addressed_range_modes(input string, flags []string) []os.Result {
+	return parallel.amap(addressed_range_modes, fn [input, flags] (mode []string) os.Result {
+		return os.exec([...addressed_range_compiler_args, '-ownership', ...mode, ...flags, '-check',
+			input])
+	}, workers: 2)
 }
 
 fn test_ownership_addressed_string_ranges_reject_temporary_sources() {
@@ -215,9 +244,7 @@ fn test_ownership_addressed_string_ranges_reject_temporary_sources() {
 	source := os.join_path(root, 'main.v')
 	for expression in expressions {
 		os.write_file(source, addressed_range_rejection_fixture(expression))!
-		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([...addressed_range_compiler_args, '-ownership', ...mode, '-check',
-				source])
+		for out in check_addressed_range_modes(source, []string{}) {
 			assert out.exit_code != 0, '${expression}: ${out.output}'
 			assert out.output.contains(addressed_range_rejection_error), '${expression}: ${out.output}'
 		}
@@ -235,10 +262,9 @@ fn check_addressed_range_rejections_batched(root string, expressions []string) !
 		imports << 'import ${name} as _'
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
-	for mode in [['-no-parallel'], []string{}] {
-		// Each fixture can report two errors, so use JSON to avoid the text diagnostic limit.
-		out := os.exec([...addressed_range_compiler_args, '-ownership', ...mode, '-json-errors',
-			'-check', root])
+	// Each fixture can report two errors, so use JSON to avoid the text diagnostic limit.
+	for mode_index, out in check_addressed_range_modes(root, ['-json-errors']) {
+		mode := addressed_range_modes[mode_index]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		mut rejected := map[string]bool{}
 		for line in out.output.split_into_lines() {
@@ -254,6 +280,20 @@ fn check_addressed_range_rejections_batched(root string, expressions []string) !
 			assert 'range_case_${i}.v' in rejected, '${mode}: ${expression}: ${out.output}'
 		}
 	}
+}
+
+fn run_indexing_modes(root string, target ...string) ([][]string, []os.Result) {
+	mut commands := [][]string{}
+	for ownership in [[]string{}, ['-ownership', '-d', 'ownership']] {
+		for mode in [[]string{}, ['-no-parallel']] {
+			binary := os.join_path(root, 'case_${commands.len}')
+			commands << [@VEXE, '-no-memory-limit', '-nocache', ...ownership, ...mode, '-o', binary,
+				...target]
+		}
+	}
+	return commands, parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
 }
 
 fn test_borrowed_array_indexing_and_match_postfixes() {
@@ -303,12 +343,9 @@ fn check_match_postfixes() {
 	assert (match() or { panic(err) }).bytes()[1] == `b`
 }
 ')!
-	for ownership in [[]string{}, ['-ownership', '-d', 'ownership']] {
-		for mode in [[]string{}, ['-no-parallel']] {
-			result := os.exec([@VEXE, '-no-memory-limit', '-nocache', ...ownership, ...mode, '-o',
-				os.join_path(root, 'case'), 'run', root])
-			assert result.exit_code == 0, '${ownership} ${mode}: ${result.output}'
-		}
+	commands, results := run_indexing_modes(root, 'run', root)
+	for i, result in results {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
 	}
 }
 
@@ -327,13 +364,10 @@ fn main() {
 	assert value(&byte) == 1
 }
 ')!
-	for ownership in ['', '-ownership -d ownership'] {
-		for parallel in ['', '-no-parallel'] {
-			binary := os.join_path(root, 'case')
-			result := os.execute('${os.quoted_path(@VEXE)} -no-memory-limit -nocache ${ownership} ${parallel} -o ${os.quoted_path(binary)} ${os.quoted_path(source)}')
-			assert result.exit_code != 0, result.output
-			assert result.output.contains('pointer indexing is only allowed in `unsafe` blocks'), result.output
-		}
+	commands, results := run_indexing_modes(root, source)
+	for i, result in results {
+		assert result.exit_code != 0, '${commands[i]}: ${result.output}'
+		assert result.output.contains('pointer indexing is only allowed in `unsafe` blocks'), '${commands[i]}: ${result.output}'
 	}
 }
 
@@ -585,14 +619,23 @@ fn main() {
  println("ok")
 }
 ')!
-	for mode in ['-no-parallel', ''] {
+	mut commands := [][]string{}
+	mut outputs := []string{}
+	for mode in [['-no-parallel'], []string{}] {
 		for gc_mode in ['vgc', 'none'] {
 			output := os.join_path(root, 'program_${if mode.len > 0 { 'serial' } else { 'parallel' }}_${gc_mode}')
-			compile := os.execute('${os.quoted_path(@VEXE)} -no-memory-limit -nocache -ownership -cc clang ${mode} -gc ${gc_mode} -no-prealloc -o ${os.quoted_path(output)} ${os.quoted_path(source)}')
-			assert compile.exit_code == 0, '${mode} ${gc_mode}: ${compile.output}'
-			run := os.execute(os.quoted_path(output))
-			assert run.exit_code == 0, '${mode} ${gc_mode}: ${run.output}'
-			assert run.output.trim_space() == 'ok', run.output
+			outputs << output
+			commands << [@VEXE, '-no-memory-limit', '-nocache', '-ownership', '-cc', 'clang', ...mode,
+				'-gc', gc_mode, '-no-prealloc', '-o', output, source]
 		}
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, compile in results {
+		assert compile.exit_code == 0, '${commands[i]}: ${compile.output}'
+		run := os.exec([outputs[i]])
+		assert run.exit_code == 0, '${outputs[i]}: ${run.output}'
+		assert run.output.trim_space() == 'ok', run.output
 	}
 }

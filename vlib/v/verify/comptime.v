@@ -199,3 +199,29 @@ fn (mut g Generator) comptime_else(id flat.NodeId, mut state State) ! {
 		g.statement(id, mut state)!
 	}
 }
+
+// comptime_value translates `$if` used as an expression, whose value is the
+// one of the branch that the build selects.
+fn (mut g Generator) comptime_value(node &flat.Node, mut state State) !Value {
+	if node.children_count != 2 {
+		return g.failure(node, 'a compile-time conditional value requires an else branch')
+	}
+	mut atoms := []string{}
+	condition := comptime_condition(node.value, mut atoms) or { return g.failure(node, err.msg()) }
+	then_id := g.a.child(node, 0)
+	else_id := g.a.child(node, 1)
+	if condition in ['true', 'false'] {
+		// The other branch is not part of the program.
+		outer_names := state.bindings.keys()
+		value := g.value_branch(if condition == 'true' { then_id } else { else_id }, mut state)!
+		for name in state.bindings.keys() {
+			if name !in outer_names { state.bindings.delete(name) }
+		}
+		return value
+	}
+	for atom in atoms {
+		declaration := '(declare-fun ${atom} () Bool)'
+		if declaration !in g.definitions { g.definitions << declaration }
+	}
+	return g.join_value_branches(node, condition, then_id, else_id, true, mut state)
+}

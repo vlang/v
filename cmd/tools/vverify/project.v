@@ -131,6 +131,27 @@ fn load_verification_project(paths []string) !VerificationProject {
 			}
 		}
 	}
+	// Code such as `$if flag ? { run_with_flag() }` calls functions of a file
+	// that this build leaves out. Their signatures let the caller be checked.
+	mut flag_directories := module_directories.clone()
+	if builtin_directory != '' { flag_directories['builtin'] = builtin_directory }
+	for module_name, directory in flag_directories {
+		for name in os.ls(directory) or { []string{} } {
+			if !name.ends_with('.v') || !name.contains('_d_') || name.ends_with('_test.v')
+				|| name.ends_with('.js.v') || !c_backend_source(name) {
+				continue
+			}
+			file := os.real_path(os.join_path(directory, name))
+			if file in seen || sources.any(it.file == file) { continue }
+			sources << verify.SourceFile{
+				file:            file
+				source:          os.read_file(file)!
+				module_name:     module_name
+				signatures_only: true
+				is_inactive:     true
+			}
+		}
+	}
 	return VerificationProject{sources, root_modules, module_directories, import_directories}
 }
 

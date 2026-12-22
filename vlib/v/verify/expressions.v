@@ -178,15 +178,29 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 					left := g.enum_member(left_node, right.enum_name)!
 					return g.binary(node, node.op, left, right, mut state)
 				}
-				left := g.size_or_value(g.a.child(node, 0), mut state)!
-				right := if right_node.kind == .enum_val {
+				left_id := g.a.child(node, 0)
+				right_id := g.a.child(node, 1)
+				active := g.can_change(left_id) || g.can_change(right_id)
+				start := g.order_mark(active, state)
+				mut left := g.size_or_value(left_id, mut state)!
+				middle := g.order_mark(active, state)
+				mut right := if right_node.kind == .enum_val {
 					g.enum_member(right_node, left.enum_name)!
 				} else {
-					g.size_or_value(g.a.child(node, 1), mut state)!
+					g.size_or_value(right_id, mut state)!
+				}
+				if active {
+					left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
+					right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
 				}
 				return g.binary(node, node.op, left, right, mut state)
 			}
-			left := g.expression(g.a.child(node, 0), mut state)!
+			left_id := g.a.child(node, 0)
+			right_id := g.a.child(node, 1)
+			active := node.op !in [.logical_and, .logical_or]
+				&& (g.can_change(left_id) || g.can_change(right_id))
+			start := g.order_mark(active, state)
+			mut left := g.expression(left_id, mut state)!
 			if node.op in [.logical_and, .logical_or] {
 				if left.typ != .boolean {
 					return g.failure(node, 'boolean operator requires bool operands')
@@ -199,7 +213,12 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				g.merge_states(node, guard, evaluated, skipped, mut state)!
 				return result
 			}
-			right := g.expression(g.a.child(node, 1), mut state)!
+			middle := g.order_mark(active, state)
+			mut right := g.expression(right_id, mut state)!
+			if active {
+				left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
+				right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
+			}
 			result := g.binary(node, node.op, left, right, mut state)!
 			// `Flag.a | Flag.b` is still a value of the flag enum.
 			if node.op in [.pipe, .amp, .xor] && left.enum_name != ''
@@ -249,6 +268,8 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.selector(node, mut state)
 		}
 		.struct_init { return g.struct_literal(node, mut state) }
+		.assoc { return g.struct_update(node, mut state) }
+		.comptime_if { return g.comptime_value(node, mut state) }
 		.or_expr { return g.handle_outcome(node, mut state) }
 		.map_init { return g.map_literal(node, mut state) }
 		.in_expr { return g.map_contains(node, mut state) }
@@ -411,6 +432,9 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if left.typ == .record && right.typ == .record && left.record_name == right.record_name
 		&& left.interface_name == '' && right.interface_name == '' {
+		// An overload assumes the invariant of both operands.
+		g.record_invariant(node, left, mut state, false)!
+		g.record_invariant(node, right, mut state, false)!
 		return g.operator_overload(node, op, left, mut state)
 	}
 	if left.typ == .opaque {
