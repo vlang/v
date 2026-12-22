@@ -799,6 +799,16 @@ fn string_range_move_fixture(name string, creation string) string {
 '
 }
 
+fn check_string_range_modes(source string) []os.Result {
+	return parallel.amap(storage_modes, fn [source] (mode string) os.Result {
+		mut args := string_range_move_args.clone()
+		if mode != '' {
+			args << mode
+		}
+		return os.exec([...args, '-check', source])
+	}, workers: 2)
+}
+
 fn test_ownership_allocating_string_ranges_transfer_ownership() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_string_range_moves_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -813,8 +823,8 @@ fn test_ownership_allocating_string_ranges_transfer_ownership() {
 	for creation in creations {
 		os.write_file(source, string_range_move_declarations +
 			string_range_move_fixture('main', creation))!
-		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([...string_range_move_args, ...mode, '-check', source])
+		for i, out in check_string_range_modes(source) {
+			mode := storage_modes[i]
 			assert out.exit_code != 0, '${creation} ${mode}: ${out.output}'
 			assert out.output.contains(string_range_move_error), '${creation} ${mode}: ${out.output}'
 		}
@@ -831,14 +841,20 @@ fn check_string_range_moves_batched(root string, creations []string) ! {
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n' +
 		string_range_move_declarations + 'fn main() {\n${calls.join('\n')}\n}\n')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([...string_range_move_args, ...mode, '-check', root])
+	for mode_index, out in check_string_range_modes(root) {
+		mode := storage_modes[mode_index]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		diagnostics := out.output.split_into_lines().filter(it.contains('error: ${string_range_move_error}'))
 		for i, creation in creations {
 			assert diagnostics.any(it.contains('range_case_${i}.v:')), '${creation} ${mode}: ${out.output}'
 		}
 	}
+}
+
+fn check_string_storage_modes(source string, flags ...string) []os.Result {
+	return parallel.amap(storage_modes, fn [source, flags] (mode string) os.Result {
+		return run_owned_string_storage(source, mode, '-check', ...flags)
+	}, workers: 2)
 }
 
 fn test_ownership_stack_string_receiver_views_keep_local_storage_diagnostics() {
@@ -871,8 +887,7 @@ fn escaped_holder() Holder {
 		source := os.join_path(root, 'main.v')
 		for _, fixture in fixtures {
 			os.write_file(source, fixture + 'fn main() {}\n')!
-			for mode in ['-no-parallel', ''] {
-				result := run_owned_string_storage(source, mode, '-check')
+			for result in check_string_storage_modes(source) {
 				assert result.exit_code != 0, result.output
 				assert result.output.contains(expected), result.output
 			}
@@ -883,8 +898,7 @@ fn escaped_holder() Holder {
 	for file, fixture in fixtures {
 		os.write_file(os.join_path(root, file), fixture)!
 	}
-	for mode in ['-no-parallel', ''] {
-		result := run_owned_string_storage(root, mode, '-check', '-nocolor')
+	for result in check_string_storage_modes(root, '-nocolor') {
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines()
 		for file, _ in fixtures {
