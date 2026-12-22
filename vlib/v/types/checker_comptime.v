@@ -15106,7 +15106,7 @@ fn (mut tc TypeChecker) check_for_stmt(id flat.NodeId, node flat.Node) {
 	tc.fn_context.pointer_alias_break_states << []map[string][]string{}
 	tc.fn_context.pointer_alias_continue_states << []map[string][]string{}
 	unreachable_id := tc.check_loop_statements(node, 3)
-	tc.report_prealloc_scope_loop_reads(prealloc_base, node, 1)
+	tc.report_prealloc_scope_loop_reads(prealloc_base, node, 3)
 	unsafe_alias_break_states := tc.fn_context.unsafe_alias_break_states.pop()
 	pointer_alias_break_states := tc.fn_context.pointer_alias_break_states.pop()
 	pointer_alias_continue_states := tc.fn_context.pointer_alias_continue_states.pop()

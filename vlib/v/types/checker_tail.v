@@ -2868,46 +2868,153 @@ fn merge_prealloc_epoch_slots(mut merged PreallocScopeState, lists [][]int, mut 
 	return out
 }
 
-// report_prealloc_scope_loop_reads closes one conservative loop pass: an epoch
-// that was live at the loop head and is dead after the body is treated as dead
-// at the start of the next iteration, so reads that are only reached again on
-// that iteration are reported. There is no fixed point and no branch history.
-fn (mut tc TypeChecker) report_prealloc_scope_loop_reads(base PreallocScopeState, node flat.Node, walk_start int) {
+// report_prealloc_scope_loop_reads closes one conservative loop pass: a value
+// that was live at the loop head and whose record is dead after the body is
+// treated as dead at the start of the next iteration, so reads that are only
+// reached again on that iteration are reported, unless the loop reassigns the
+// name before them. The record after the body is the one that counts, because
+// a branch join in the body can move a live name to a fresh epoch.
+// There is no fixed point and no branch history.
+fn (mut tc TypeChecker) report_prealloc_scope_loop_reads(base PreallocScopeState, node flat.Node, body_start int) {
 	if base.alloc_locals.len == 0 || tc.fn_context.scope_dead_epochs.len == 0 {
 		return
 	}
-	mut next_iteration_names := map[string]bool{}
-	for name, epoch in base.alloc_locals {
-		if epoch in tc.fn_context.scope_dead_epochs && epoch !in base.dead_epochs {
-			next_iteration_names[name] = true
+	mut names := map[string]bool{}
+	for name, base_epoch in base.alloc_locals {
+		if base_epoch in base.dead_epochs {
+			continue
+		}
+		epoch := tc.fn_context.scope_alloc_locals[name] or { continue }
+		if epoch in tc.fn_context.scope_dead_epochs {
+			names[name] = true
 		}
 	}
-	if next_iteration_names.len == 0 {
+	if names.len == 0 {
 		return
 	}
-	// The condition and the post statement run again before the body, so they
-	// are walked too; the init runs once and is skipped.
-	for i in walk_start .. node.children_count {
-		tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, i), next_iteration_names)
+	if node.kind == .for_in_stmt {
+		// The container is evaluated once, and the bindings are fresh values.
+		tc.drop_for_in_binding_names(node, mut names)
+	} else {
+		// The next iteration runs the post statement and then the condition
+		// before the body; the init runs once and is skipped.
+		tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, 2), mut names)
+		tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, 1), mut names)
+	}
+	for i in body_start .. node.children_count {
+		tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, i), mut names)
 	}
 }
 
-// warn_prealloc_scope_loop_reads reports reads of a name in a loop body whose
-// allocation epoch is dead at the end of the body. A warning already reported
-// on the first pass is deduplicated by record_warning_at.
-fn (mut tc TypeChecker) warn_prealloc_scope_loop_reads(id flat.NodeId, names map[string]bool) {
-	node := tc.a.node(id)
+// drop_for_in_binding_names removes the key and value bindings of a `for in`
+// loop from `names`.
+fn (tc &TypeChecker) drop_for_in_binding_names(node flat.Node, mut names map[string]bool) {
+	for i in 0 .. 2 {
+		binding := tc.a.child_node(&node, i)
+		if binding.kind == .ident {
+			names.delete(binding.value)
+		}
+	}
+}
+
+// warn_prealloc_scope_loop_reads reports reads of `names`, which hold a dead
+// value from the previous iteration, in execution order. An assignment replaces
+// that value, so the name is dropped for the code after it. A warning already
+// reported on the first pass is deduplicated by record_warning_at.
+fn (mut tc TypeChecker) warn_prealloc_scope_loop_reads(id flat.NodeId, mut names map[string]bool) {
+	if names.len == 0 || !tc.valid_node_id(id) {
+		return
+	}
+	node := *tc.a.node(id)
 	match node.kind {
-		.fn_decl, .fn_literal, .lambda_expr { return }
+		.fn_decl, .fn_literal, .lambda_expr {}
 		.ident {
 			if node.value in names {
-				tc.warn_prealloc_scope_dead_read(id, *node)
+				tc.warn_prealloc_scope_dead_read(id, node)
 			}
 		}
-		else {}
-	}
-	for i in 0 .. node.children_count {
-		tc.warn_prealloc_scope_loop_reads(tc.a.child(node, i), names)
+		.assign, .decl_assign {
+			// All right-hand sides are evaluated before any target is written.
+			lhs_ids := tc.multi_assign_lhs_ids(node)
+			mut written := []string{}
+			for child_id in tc.a.children_of(&node) {
+				child := tc.a.node(child_id)
+				if child.kind == .ident && child_id in lhs_ids {
+					if node.kind == .decl_assign || node.op == .assign {
+						written << child.value
+					}
+					continue
+				}
+				tc.warn_prealloc_scope_loop_reads(child_id, mut names)
+			}
+			for name in written {
+				names.delete(name)
+			}
+		}
+		.if_expr, .match_stmt {
+			tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, 0), mut names)
+			before := names.clone()
+			covers_all_paths := if node.kind == .if_expr {
+				node.children_count > 2
+			} else {
+				tc.match_has_else_or_exhaustive_coverage(node)
+			}
+			if covers_all_paths {
+				names.clear()
+			}
+			for i in 1 .. node.children_count {
+				branch_id := tc.a.child(&node, i)
+				mut branch_names := before.clone()
+				tc.warn_prealloc_scope_loop_reads(branch_id, mut branch_names)
+				if tc.stmt_definitely_returns(branch_id) || tc.branch_tail_never_returns(branch_id) {
+					continue
+				}
+				// A name keeps the old value after the join when any path kept it.
+				for name, _ in branch_names {
+					names[name] = true
+				}
+			}
+		}
+		.for_stmt, .for_in_stmt {
+			// A nested body may not run, so its assignments do not reach the code
+			// after the loop. The post statement runs after the body.
+			mut body_start := 3
+			if node.kind == .for_in_stmt {
+				body_start = int_min(node.value.int(), int(node.children_count))
+			}
+			mut body_names := names.clone()
+			for i in 0 .. body_start {
+				if node.kind == .for_in_stmt && i < 2 {
+					continue
+				}
+				if node.kind == .for_stmt && i == 2 {
+					continue
+				}
+				tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, i), mut body_names)
+			}
+			if node.kind == .for_in_stmt {
+				tc.drop_for_in_binding_names(node, mut body_names)
+			}
+			for i in body_start .. node.children_count {
+				tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, i), mut body_names)
+			}
+			if node.kind == .for_stmt {
+				tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, 2), mut body_names)
+			}
+		}
+		.or_expr {
+			// The fallback only runs on failure.
+			tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, 0), mut names)
+			mut fallback_names := names.clone()
+			for i in 1 .. node.children_count {
+				tc.warn_prealloc_scope_loop_reads(tc.a.child(&node, i), mut fallback_names)
+			}
+		}
+		else {
+			for child_id in tc.a.children_of(&node) {
+				tc.warn_prealloc_scope_loop_reads(child_id, mut names)
+			}
+		}
 	}
 }
 
