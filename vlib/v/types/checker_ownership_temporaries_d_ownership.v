@@ -104,16 +104,39 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	wraps_payload := result !is Array
 	mut buffer := independent && payload is Array
 	for value in returns {
-		independent = independent && tc.ownership_value_has_independent_storage(value, typ, path, 0)
+		cloned_param := tc.ownership_returned_mut_array_param(decl, value, payload)
+		independent = independent
+			&& (cloned_param || tc.ownership_value_has_independent_storage(value, typ, path, 0))
 		if buffer && wraps_payload && tc.ownership_return_is_error(value) {
 			continue
 		}
-		buffer = buffer && (tc.ownership_fresh_array_buffer(value, false)
+		buffer = buffer && (cloned_param || tc.ownership_fresh_array_buffer(value, false)
 			|| tc.ownership_call_returns_fresh_buffer(value, path)
 			|| tc.ownership_returned_local_fresh_buffer(decl, value, path))
 		if !independent && !buffer { break }
 	}
 	return independent, buffer
+}
+
+// ownership_returned_mut_array_param reports `return values` of a `mut values []T`
+// parameter. With -autofree the return clones the array and its elements (see
+// array_storage_source_is_mut_param in the transformer), so the result owns its storage.
+fn (tc &TypeChecker) ownership_returned_mut_array_param(decl flat.Node, value flat.NodeId, payload Type) bool {
+	if !tc.autofree_mode || payload !is Array || !tc.ownership_type_requires_destruction(payload) {
+		return false
+	}
+	id := tc.ownership_unwrap_expr(value)
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind != .ident { return false }
+	for i in 0 .. decl.children_count {
+		param := tc.a.child_node(&decl, i)
+		if param.kind == .param && param.value == node.value {
+			// An explicit `mut values &[]T` keeps the identity of the caller's array.
+			return param.is_mut && param.op != .amp
+		}
+	}
+	return false
 }
 
 // ownership_return_is_error reports whether a return value of a `![]T` or `?[]T`

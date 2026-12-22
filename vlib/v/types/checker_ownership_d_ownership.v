@@ -6866,6 +6866,27 @@ fn (tc &TypeChecker) ownership_reads_visible_value_parameter(id flat.NodeId) boo
 // one path and a new string on another, so -autofree gives the caller a copy of
 // the parameter: the caller then owns every result, and frees its argument and
 // the result separately.
+// ownership_autofree_returns_mut_array_param_copy reports `return values` of a `mut values
+// []T` parameter in a function that returns an array. The return clones the array (see
+// array_storage_source_is_mut_param in the transformer), so the caller owns the result.
+fn (tc &TypeChecker) ownership_autofree_returns_mut_array_param_copy(fn_name string, param_idx int, typ Type) bool {
+	if !tc.autofree_mode || !tc.ownership_call_param_is_mut(fn_name, param_idx) {
+		return false
+	}
+	param := unalias_type(typ)
+	array := unalias_type(if param is Pointer { *param.base_type } else { param })
+	if array !is Array || !tc.ownership_type_requires_destruction(array) {
+		return false
+	}
+	mut ret := unalias_type(tc.fn_ret_types[fn_name] or { return false })
+	if ret is OptionType {
+		ret = unalias_type(*ret.base_type)
+	} else if ret is ResultType {
+		ret = unalias_type(*ret.base_type)
+	}
+	return ret is Array && ret.source_type_id() == array.source_type_id()
+}
+
 fn (tc &TypeChecker) ownership_autofree_returns_string_param_copy(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
 	if !tc.autofree_mode || unalias_type(typ) !is String {
 		return false
@@ -8081,6 +8102,12 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 		for pi, pname in param_names {
 			if name == pname && tc.ownership_autofree_returns_string_param_copy(fn_name, pi,
 				expr_id, local_types[pname] or { Type(void_) }) {
+				tc.ownership_state().mark_fn_return_owned(fn_name)
+				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
+				return
+			}
+			if name == pname && tc.ownership_autofree_returns_mut_array_param_copy(fn_name, pi,
+				local_types[pname] or { Type(void_) }) {
 				tc.ownership_state().mark_fn_return_owned(fn_name)
 				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
 				return
