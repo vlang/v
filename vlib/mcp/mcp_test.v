@@ -2,6 +2,7 @@ module mcp
 
 import io
 import net
+import json2 as json
 import net.http
 import os
 import strings
@@ -363,8 +364,10 @@ fn assert_client_2026_input_retry(result_json string) ! {
 		id:     '1'
 		result: result_json
 	}.encode()
+	// The retry is an independent request, so it gets a fresh id: 1 was the
+	// first call, 2 the lazy discover probe, 3 the retry.
 	complete := Response{
-		id:     '1'
+		id:     '3'
 		result: '{"content":"done","isError":false,"resultType":"complete"}'
 	}.encode()
 	mut transport := &MockTransport{
@@ -397,6 +400,8 @@ fn assert_client_2026_input_retry(result_json string) ! {
 	assert transport.sent.len == 3
 	retry := decode_request(transport.sent[2])!
 	assert retry.method == 'tools/call'
+	assert retry.id == '3'
+	assert retry.id != decode_request(transport.sent[1])!.id
 	assert retry.params.contains('"inputResponses"')
 	assert retry.params.contains('"ask"')
 	assert retry.params.contains('"action":"accept"')
@@ -1202,4 +1207,119 @@ fn test_parse_accept_prefers_the_higher_q_value() {
 	assert equal.json
 	assert equal.sse
 	assert !equal.prefers_sse()
+}
+
+fn test_client_2026_merges_reserved_meta_into_an_existing_meta() {
+	mut transport := &MockTransport{}
+	mut client := new_client(transport, ClientConfig{
+		stateless_2026:   true
+		protocol_version: protocol_version_2026_07_28
+		client_info:      Implementation{
+			name:    'c'
+			version: '1'
+		}
+	})
+	request := client.inject_stateless_meta(Request{
+		id:     '1'
+		method: 'tools/call'
+		params: '{"name":"echo","_meta":{"progressToken":"tok-1"}}'
+	})
+	// A single `_meta` member: most JSON parsers keep only one of two and
+	// silently drop the other.
+	assert request.params.count('"_meta"') == 1, request.params
+	meta := json.decode_standard[MetaParams](request.params)!
+	assert meta.meta.protocol_version == protocol_version_2026_07_28
+	assert meta.meta.progress_token.contains('tok-1')
+	assert meta.meta.client_info.len != 0
+	assert meta.meta.client_capabilities.len != 0
+}
+
+fn test_client_2026_retries_an_input_required_with_only_request_state() {
+	mut transport := &MockTransport{
+		incoming: [
+			Response{
+				id:     '2'
+				result: '{"supportedVersions":["2026-07-28"],"capabilities":"{}"}'
+			}.encode(),
+			Response{
+				id:     '1'
+				result: '{"resultType":"input_required","requestState":"retry-later"}'
+			}.encode(),
+			Response{
+				id:     '3'
+				result: '{"resultType":"complete","content":[]}'
+			}.encode(),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		stateless_2026:   true
+		protocol_version: protocol_version_2026_07_28
+	})
+	reply := client.request_message('tools/call', ToolCallParams{
+		name:      'x'
+		arguments: '{}'
+	})!
+	assert reply.error.code == 0
+	assert transport.sent.len == 3
+	first := decode_request(transport.sent[1])!
+	retry := decode_request(transport.sent[2])!
+	assert first.id == '1'
+	assert retry.id == '3'
+	assert retry.id != first.id
+	assert retry.params.contains('"requestState":"retry-later"')
+	assert !retry.params.contains('"inputResponses"')
+}
+
+fn test_client_2026_rejects_an_unknown_result_type() {
+	mut transport := &MockTransport{
+		incoming: [
+			Response{
+				id:     '2'
+				result: '{"supportedVersions":["2026-07-28"],"capabilities":"{}"}'
+			}.encode(),
+			Response{
+				id:     '1'
+				result: '{"resultType":"bogus","tools":[]}'
+			}.encode(),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		stateless_2026:   true
+		protocol_version: protocol_version_2026_07_28
+	})
+	mut rejected := false
+	client.request_message('tools/list', empty) or {
+		rejected = true
+		assert err.msg().contains('resultType')
+	}
+	assert rejected
+}
+
+fn test_http_error_response_reports_the_status() {
+	mut header := http.new_header()
+	header.set(.content_type, 'application/json')
+	header.set(.www_authenticate, 'Bearer resource_metadata="http://127.0.0.1/.well-known/oauth-protected-resource"')
+	response := http.Response{
+		status_code: 401
+		body:        '{"error":"invalid_token"}'
+		header:      header
+	}
+	mut reported := false
+	error_response_messages(response) or {
+		reported = true
+		assert err.msg().contains('HTTP 401')
+		assert err.msg().contains('WWW-Authenticate')
+		assert err.msg().contains('invalid_token')
+	}
+	assert reported
+
+	// A 4xx carrying a real JSON-RPC error keeps it as the answer.
+	error_response := http.Response{
+		status_code: 400
+		body:        '{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"Invalid Request"}}'
+		header:      header
+	}
+	messages := error_response_messages(error_response)!
+	assert messages.len == 1
+	assert decode_response(messages[0])!.error.code == invalid_request.code
 }
