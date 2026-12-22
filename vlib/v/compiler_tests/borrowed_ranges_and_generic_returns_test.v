@@ -158,6 +158,26 @@ fn check_array_ranges() {
 '
 }
 
+fn build_ownership_fixtures(root string, input string, extra_flags []string) []string {
+	mut outputs := []string{}
+	mut commands := [][]string{}
+	for mode in [['-no-parallel'], []string{}] {
+		name := if mode.len > 0 { 'program_serial' } else { 'program_parallel' }
+		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
+		outputs << output
+		args := [...borrowed_range_compiler_args, ...extra_flags, '-cc', 'clang', ...mode, '-o',
+			output, input]
+		commands << args
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 2)
+	for i, result in results {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
+	}
+	return outputs
+}
+
 fn test_borrowed_array_and_string_range_references() {
 	root := os.join_path(os.vtmp_dir(), 'borrowed_range_references_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -165,26 +185,21 @@ fn test_borrowed_array_and_string_range_references() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, '@[has_globals]\nmodule main\n\nimport os\n\n' +
 		borrowed_array_range_fixture() + '\n' + borrowed_string_range_fixture())!
-	for mode in [['-no-parallel'], []string{}] {
-		name := if mode.len > 0 { 'program_serial' } else { 'program_parallel' }
-		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
-		compile := os.exec([...borrowed_range_compiler_args, '-cc', 'clang', ...mode, '-o', output,
-			source])
-		assert compile.exit_code == 0, '${mode}: ${compile.output}'
+	for output in build_ownership_fixtures(root, source, []string{}) {
 		array_run := os.exec([output, 'arrays'])
-		assert array_run.exit_code == 0, '${mode}: ${array_run.output}'
-		assert array_run.output.trim_space().split_into_lines() == ['range owner', 'parameter header'], '${mode}: ${array_run.output}'
+		assert array_run.exit_code == 0, '${output}: ${array_run.output}'
+		assert array_run.output.trim_space().split_into_lines() == ['range owner', 'parameter header'], '${output}: ${array_run.output}'
 		run := os.exec([output])
-		assert run.exit_code == 0, '${mode}: ${run.output}'
-		assert run.output.trim_space().split_into_lines() == ['headers', 'evaluation order'], '${mode}: ${run.output}'
+		assert run.exit_code == 0, '${output}: ${run.output}'
+		assert run.output.trim_space().split_into_lines() == ['headers', 'evaluation order'], '${output}: ${run.output}'
 		valid := os.exec([output, '1', '3'])
-		assert valid.exit_code == 0, '${mode}: ${valid.output}'
-		assert valid.output.trim_space() == 'bounds', '${mode}: ${valid.output}'
+		assert valid.exit_code == 0, '${output}: ${valid.output}'
+		assert valid.output.trim_space() == 'bounds', '${output}: ${valid.output}'
 		for bounds in [[-1, 2], [0, 5], [3, 2], [5, 5], [0, -1]] {
 			start, end := bounds[0], bounds[1]
 			invalid := os.exec([output, start.str(), end.str()])
-			assert invalid.exit_code != 0, '${mode}: ${bounds}: ${invalid.output}'
-			assert invalid.output.contains('substr(${start}, ${end}) out of bounds (len=4) s=abcd'), '${mode}: ${bounds}: ${invalid.output}'
+			assert invalid.exit_code != 0, '${output}: ${bounds}: ${invalid.output}'
+			assert invalid.output.contains('substr(${start}, ${end}) out of bounds (len=4) s=abcd'), '${output}: ${bounds}: ${invalid.output}'
 		}
 	}
 }
@@ -584,13 +599,9 @@ fn check_heap_receivers() {
  assert drops == 8
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		output := os.join_path(root, 'program_${mode.len}')
-		compile := os.exec([@VEXE, '-no-memory-limit', '-nocache', '-ownership', '-d', 'ownership',
-			'-cc', 'clang', ...mode, '-o', output, root])
-		assert compile.exit_code == 0, '${mode}: ${compile.output}'
+	for output in build_ownership_fixtures(root, root, ['-d', 'ownership']) {
 		run := os.exec([output])
-		assert run.exit_code == 0, '${mode}: ${run.output}'
+		assert run.exit_code == 0, '${output}: ${run.output}'
 	}
 }
 
