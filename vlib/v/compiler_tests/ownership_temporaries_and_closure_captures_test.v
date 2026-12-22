@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import os
 import v.cmdexec
 import v.tempname
@@ -167,6 +168,12 @@ fn main() {
 }
 "
 
+fn run_interpolation_commands(commands [][]string) []os.Result {
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 2)
+}
+
 fn test_autofree_releases_owned_interpolation_parts_after_joining() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_interpolation_temporary_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -177,9 +184,14 @@ fn test_autofree_releases_owned_interpolation_parts_after_joining() {
 	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
 		extra_args << ['-cc', 'clang', '-cflags', '-fsanitize=address -g']
 	}
+	mut commands := [][]string{}
 	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, 'run', source])
+		output := os.join_path(root, if mode.len > 0 { 'serial' } else { 'parallel' })
+		commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o', output, 'run', source]
+	}
+	for i, out in run_interpolation_commands(commands) {
+		mode := commands[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'direct':         1
@@ -210,8 +222,6 @@ fn test_interpolation_part_cleanup_respects_manualfree_and_default_mode() {
 	root := os.join_path(os.vtmp_dir(), 'interpolation_temporary_opt_out_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main.c')
 	body := r"fn cols(n int) string {
 	return 'c'.repeat(n)
 }
@@ -222,13 +232,22 @@ fn main() {
 	assert value == 'x ccc y'
 }
 "
+	mut commands := [][]string{}
+	mut outputs := []string{}
 	for manual in [false, true] {
+		name := if manual { 'manual' } else { 'default' }
+		source := os.join_path(root, '${name}.v')
+		output := os.join_path(root, '${name}.c')
+		outputs << output
 		program := if manual { body.replace('fn main()', '@[manualfree]\nfn main()') } else { body }
 		os.write_file(source, program)!
 		flags := if manual { ['-autofree'] } else { []string{} }
-		compiled := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
-			'none', ...flags, '-o', output, source])
-		assert compiled.exit_code == 0, compiled.output
+		commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc', 'none',
+			...flags, '-o', output, source]
+	}
+	for i, compiled in run_interpolation_commands(commands) {
+		assert compiled.exit_code == 0, '${commands[i]}: ${compiled.output}'
+		output := outputs[i]
 		generated := os.read_file(output)!
 		mut main_lines := []string{}
 		mut in_main := false
