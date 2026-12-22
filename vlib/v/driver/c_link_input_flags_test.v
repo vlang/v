@@ -1370,31 +1370,44 @@ fn test_flag_object_rebuilds_when_header_search_environment_changes() ! {
 			args << ['-d', 'no_segfault_handler']
 		}
 	}
-	// Finish each pair before changing the SDK so repeated builds exercise reuse.
-	for value in [1, 1, 2, 2, 1] {
-		mut builds := []thread os.Result{}
-		for name in names {
-			mut environment := {
-				'VFLAGS':         ''
-				'CPATH':          ''
-				'C_INCLUDE_PATH': ''
-				'VTMP':           os.join_path(root, 'tmp_${name}')
-				'V3CACHE':        os.join_path(root, 'cache_${name}')
-			}
+	// Each cache must see the SDK changes in order, but the two caches are independent.
+	values := [1, 1, 2, 2, 1]
+	results := parallel.amap(names, fn [root, args, values] (name string) []HeaderSearchResult {
+		program := os.join_path(root, 'program_${name}')
+		app := os.join_path(root, name)
+		command := [...args, '-o', program, app]
+		mut environment := {
+			'VFLAGS':         ''
+			'CPATH':          ''
+			'C_INCLUDE_PATH': ''
+			'VTMP':           os.join_path(root, 'tmp_${name}')
+			'V3CACHE':        os.join_path(root, 'cache_${name}')
+		}
+		mut probes := []HeaderSearchResult{}
+		for value in values {
 			environment[name] = os.join_path(root, 'sdk${value}')
-			program := os.join_path(root, 'program_${name}')
-			app := os.join_path(root, name)
-			builds << spawn cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', program, app], @VEXEROOT, environment)
+			build := cmdexec.run_in_merged_with_env(@VEXE, command, @VEXEROOT, environment)
+			if build.exit_code != 0 {
+				probes << HeaderSearchResult{ build: build }
+				break
+			}
+			probes << HeaderSearchResult{build, cmdexec.run(program, [])}
 		}
-		for i, result in builds.wait() {
-			name := names[i]
-			program := os.join_path(root, 'program_${name}')
-			assert result.exit_code == 0, result.output
-			run := cmdexec.run(program, [])
-			assert run.exit_code == 0, run.output
-			assert run.output.trim_space() == value.str(), '${name}: ${run.output}'
+		return probes
+	}, workers: 2)
+	for i, probes in results {
+		for j, probe in probes {
+			assert probe.build.exit_code == 0, probe.build.output
+			assert probe.run.exit_code == 0, probe.run.output
+			assert probe.run.output.trim_space() == values[j].str(), '${names[i]}: ${probe.run.output}'
 		}
+		assert probes.len == values.len, names[i]
 	}
+}
+
+struct HeaderSearchResult {
+	build os.Result
+	run   os.Result
 }
 
 fn test_compile_input_args_are_the_compile_args_without_output_inputs_and_link_options() {
