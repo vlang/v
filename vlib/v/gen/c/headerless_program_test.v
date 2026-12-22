@@ -312,24 +312,6 @@ fn main() {
 	assert dlopen_run.output == 'OK\n', dlopen_run.output
 }
 
-fn test_headerless_runtime_prototypes_survive_warm_module_cache() {
-	$if windows || freestanding || vinix {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_cached_runtime_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	// Different bodies reuse builtin interfaces while rebuilding the program prefix.
-	for message in ['first', 'second'] {
-		os.write_file(source, 'fn main() { println("${message}") }\nfn cleanup() { println("cleanup") }\n')!
-		run := run_headerless_host_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation', 'run',
-			source])
-		assert run.exit_code == 0, run.output
-		assert run.output == '${message}\ncleanup\n', run.output
-	}
-}
-
 fn assert_self_c_directory_bindings(code string) {
 	assert code.starts_with('DIR* fdopendir(') || code.contains('\nDIR* fdopendir('), 'the CLI needs the pointer-returning POSIX fdopendir binding'
 	assert code.starts_with('DIR* opendir(') || code.contains('\nDIR* opendir('), 'the CLI needs the pointer-returning POSIX opendir binding'
@@ -576,29 +558,40 @@ fn test_runtime_bindings_survive_unrelated_system_headers() {
 	assert run.output == 'OK\n', run.output
 }
 
-fn test_cached_member_name_does_not_register_a_program_cleanup_hook() {
+fn test_headerless_cached_cleanup_hooks_and_member_names() {
 	$if windows || freestanding || vinix {
 		return
 	}
 	root := os.join_path(os.vtmp_dir(), 'cached_cleanup_member_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	// Keep a stable source path per GC and finish both runs before each rewrite.
+	// Rebuild the real cleanup hook with a changed body. The similarly named
+	// member also gets an unchanged third build to exercise a cache hit.
+	hook := os.join_path(root, 'hook.v')
 	modes := ['none', 'boehm']
-	for message in ['first', 'second', 'second'] {
+	for round, message in ['first', 'second', 'second'] {
 		for gc in modes {
 			source := os.join_path(root, 'main_${gc}.v')
 			os.write_file(source, '@[translated]\nmodule main\nstruct Holder { _vcleanup int }\nfn main() { value := Holder{_vcleanup: 42}; println(value._vcleanup); println("${message}") }\n')!
 		}
 		mut runs := []thread os.Result{}
+		mut expected := []string{}
+		if round < 2 {
+			os.write_file(hook, 'fn main() { println("${message}") }\nfn cleanup() { println("cleanup") }\n')!
+			runs << spawn run_headerless_host_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation',
+				'run', hook])
+			expected << '${message}\ncleanup\n'
+		}
 		for gc in modes {
 			source := os.join_path(root, 'main_${gc}.v')
 			runs << spawn run_headerless_host_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation',
 				'run', source])
+			expected << '42\n${message}\n'
 		}
-		for run in runs.wait() {
+		// Finish every run before rewriting any of the stable source paths.
+		for i, run in runs.wait() {
 			assert run.exit_code == 0, run.output
-			assert run.output == '42\n${message}\n', run.output
+			assert run.output == expected[i], run.output
 		}
 	}
 }
