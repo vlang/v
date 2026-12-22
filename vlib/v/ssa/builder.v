@@ -281,6 +281,7 @@ pub:
 	literal_output         bool // driver-proved literal printing; requires a checker
 	bounds_checks          bool // panic on out-of-range array, string and fixed array indexes
 	force_bounds_checks    bool // `-force-bounds-checking`: ignore `@[direct_array_access]`
+	freestanding           bool // no libc: plain globals replace pthread-key thread locals
 	// c_constants holds values of `C.NAME` constants that the driver read from
 	// the program's C headers with the C compiler (see the arm64 driver's
 	// arm64_probe_c_constants): name -> value text.
@@ -486,7 +487,9 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 		b.build_native_test_main(opts.test_files, opts.test_run_only)
 		b.build_native_initialization()
 	}
-	if b.target_lowers_atomics() { b.lower_native_thread_locals() }
+	// A freestanding program links no libc, so there is no pthread TLS to lower
+	// thread-local variables onto; its single-threaded runtime uses globals.
+	if b.target_lowers_atomics() && !opts.freestanding { b.lower_native_thread_locals() }
 	if b.m.target.ptr_size == 4 { b.canonicalize_internal_function_refs() }
 	if b.m.target.ptr_size == 8 { b.materialize_native_string_literals() }
 	return b.m

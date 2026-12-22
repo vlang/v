@@ -18403,6 +18403,7 @@ pub fn run(args []string) {
 				use_native_c_sources: true
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				freestanding:         'freestanding' in prefs.user_defines
 				target:               ssa.TargetData{
 					os:   prefs.target.os
 					arch: 'amd64'
@@ -18684,6 +18685,7 @@ pub fn run(args []string) {
 				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				freestanding:         'freestanding' in prefs.user_defines
 				c_constants:          arm64_ssa_c_constants
 				c_struct_layouts:     arm64_ssa_c_struct_layouts
 				target:               ssa.TargetData{
