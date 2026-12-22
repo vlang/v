@@ -205,11 +205,13 @@ fn cu_registry_find(ptr u64) CuRangeLookup {
 }
 
 fn cu_check_access(ptr voidptr, size int, write bool) {
-	if ptr == unsafe { nil } {
-		cu_panic('null pointer access')
-	}
+	// A zero-length access touches nothing: C allows a null pointer then,
+	// as in memcpy(dst, src, 0).
 	if size <= 0 {
 		return
+	}
+	if ptr == unsafe { nil } {
+		cu_panic('null pointer access')
 	}
 	addr := unsafe { u64(ptr) }
 	cu_lock()

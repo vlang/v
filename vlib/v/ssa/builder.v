@@ -17376,6 +17376,9 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	if resolved_name in ['new_map', 'new_map_aligned'] && args.len >= 7 {
 		args = b.fix_native_map_callback_args(node, mut args)
 	}
+	if is_c_call {
+		b.emit_c_call_buffer_checks(resolved_name, args)
+	}
 	result := b.m.add_instr(.call, b.cur_block, ret_type, args)
 	if b.call_never_returns(id, resolved_name, is_c_call) {
 		b.end_never_returning_call()

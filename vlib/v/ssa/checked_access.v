@@ -1,5 +1,7 @@
 module ssa
 
+import v.flat
+
 // emit_checked_index validates `index` for `base[index]`, where an element is
 // `elem_size` bytes, against the checked allocator's live-range registry, and
 // returns the index unchanged in its original type. The registry check anchors
@@ -58,4 +60,65 @@ fn (b &Builder) in_checked_unsafe_runtime() bool {
 		return false
 	}
 	return b.m.funcs[b.cur_func].name.starts_with('cu_')
+}
+
+// emit_c_buffer_check validates `size` bytes at `ptr` against the tracked
+// allocation before a C call reads or writes them. A constant zero size is
+// skipped: C allows a null pointer when the length is zero.
+fn (mut b Builder) emit_c_buffer_check(ptr ValueID, size ValueID, write bool) {
+	if b.m.values[size].kind == .constant && b.m.values[size].name == '0' {
+		return
+	}
+	name := if write { 'cu_check_write' } else { 'cu_check_read' }
+	fn_id := b.fn_ids[name] or { return }
+	ptr_type := b.resolve_type(flat.source_type_voidptr)
+	base := if b.value_type(ptr) == ptr_type {
+		ptr
+	} else {
+		b.emit1(.bitcast, ptr_type, ptr)
+	}
+	int_type := b.resolve_type(flat.source_type_int)
+	len := b.coerce_int_value(size, int_type)
+	fn_ref := b.m.add_value(.func_ref, b.void_type, name, fn_id)
+	b.emit3(.call, b.void_type, fn_ref, base, len)
+}
+
+// emit_c_call_buffer_checks validates the buffer arguments of the C library
+// calls whose size argument SSA knows, before the call runs. Unknown calls,
+// and the checked runtime itself, are left alone.
+fn (mut b Builder) emit_c_call_buffer_checks(name string, args []ValueID) {
+	if !b.checked_unsafe || b.in_checked_unsafe_runtime() {
+		return
+	}
+	short := if name.starts_with('C.') { name[2..] } else { name }
+	match short {
+		'memcpy', 'memmove' {
+			if args.len >= 4 {
+				b.emit_c_buffer_check(args[1], args[3], true)
+				b.emit_c_buffer_check(args[2], args[3], false)
+			}
+		}
+		'memset' {
+			if args.len >= 4 {
+				b.emit_c_buffer_check(args[1], args[3], true)
+			}
+		}
+		'memcmp' {
+			if args.len >= 4 {
+				b.emit_c_buffer_check(args[1], args[3], false)
+				b.emit_c_buffer_check(args[2], args[3], false)
+			}
+		}
+		'read' {
+			if args.len >= 4 {
+				b.emit_c_buffer_check(args[2], args[3], true)
+			}
+		}
+		'write' {
+			if args.len >= 4 {
+				b.emit_c_buffer_check(args[2], args[3], false)
+			}
+		}
+		else {}
+	}
 }

@@ -33,6 +33,18 @@ fn test_amd64_checked_unsafe_pointer_access() {
 				expected:  'out of bounds pointer access'
 				exit_code: 1
 			},
+			CheckedAccessCase{
+				name:      'c_memcpy_oob'
+				body:      'p := unsafe { malloc(8) }\nsrc := unsafe { malloc(8) }\nunsafe { C.memcpy(p, src, 16) }'
+				expected:  'out of bounds memory write'
+				exit_code: 1
+			},
+			CheckedAccessCase{
+				name:      'c_memcpy_ok'
+				body:      'p := unsafe { malloc(16) }\nsrc := unsafe { malloc(16) }\nunsafe { C.memcpy(p, src, 16) }'
+				expected:  ''
+				exit_code: 0
+			},
 		]
 		for c in cases {
 			os.write_file(source, 'fn main() {\n${c.body}\n}\n')!
