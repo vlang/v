@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 // -autofree frees the buffers that a local array outgrows only when nothing else
@@ -320,7 +321,11 @@ fn test_autofree_frees_outgrown_buffers_of_unshared_local_arrays() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, grow_fixture)!
 	c_file := os.join_path(root, 'main.c')
-	gen := os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', '-o', c_file, source])
+	output := os.join_path(root, 'app')
+	results := parallel.amap([c_file, output], fn [source] (target string) os.Result {
+		return os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', '-o', target, source])
+	}, workers: 2)
+	gen, build := results[0], results[1]
 	assert gen.exit_code == 0, gen.output
 	c := os.read_file(c_file)!
 	for name, array_name in {
@@ -333,19 +338,16 @@ fn test_autofree_frees_outgrown_buffers_of_unshared_local_arrays() {
 	} {
 		body := c_fn_body(c, name)
 		assert body.contains('array__own_grown_buffers(&${array_name})'), '${name}:\n${body}'
-	}
-	for name in ['ints', 'items', 'nested_return'] {
-		// The returned array goes back to sharing semantics before it is returned.
-		body := c_fn_body(c, name)
-		assert body.contains('array__share_grown_buffers(&'), '${name}:\n${body}'
+		if name in ['ints', 'items', 'nested_return'] {
+			// Returned arrays go back to sharing semantics before being returned.
+			assert body.contains('array__share_grown_buffers(&'), '${name}:\n${body}'
+		}
 	}
 	for name in ['copied', 'sliced', 'element_kept', 'self_push', 'grown_in_loop', 'captured',
 		'ref_arg', 'ref_int_arg', 'ref_method_arg', 'interface_arg', 'nested_kept'] {
 		body := c_fn_body(c, name)
 		assert !body.contains('own_grown_buffers'), '${name}:\n${body}'
 	}
-	output := os.join_path(root, 'app')
-	build := os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', '-o', output, source])
 	assert build.exit_code == 0, build.output
 	run := os.exec([output])
 	assert run.exit_code == 0, run.output

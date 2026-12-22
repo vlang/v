@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 import time
 import v.cmdexec
@@ -36,12 +37,21 @@ fn test_driver_doc_detection_skips_all_option_values() {
 	v_bin := build_driver_cli_v3()
 	source := os.join_path(root, 'app.v')
 	os.write_file(source, "fn main() { println('option-value-doc') }\n")!
-	for define_option in ['-d', '-define'] {
-		define_case := os.join_path(root, define_option.trim_left('-'))
-		os.mkdir_all(define_case)!
-		define := run_driver_in_work_folder(v_bin, ['-silent', define_option, 'doc', 'run', source], define_case)
-		assert define.exit_code == 0, '${define_option}: ${define.output}'
-		assert define.output == 'option-value-doc\n', define.output
+	options := ['-d', '-define', '-cov', '-coverage']
+	// Give each run its own source path, implicit executable and coverage directory.
+	for option in options {
+		work_dir := os.join_path(root, option.trim_left('-'))
+		os.mkdir_all(work_dir)!
+		os.cp(source, os.join_path(work_dir, 'app.v'))!
+	}
+	results := parallel.amap(options, fn [v_bin, root] (option string) os.Result {
+		work_dir := os.join_path(root, option.trim_left('-'))
+		return run_driver_in_work_folder(v_bin, ['-silent', option, 'doc', 'run',
+			os.join_path(work_dir, 'app.v')], work_dir)
+	}, workers: 4)
+	for i, result in results {
+		assert result.exit_code == 0, '${options[i]}: ${result.output}'
+		assert result.output == 'option-value-doc\n', result.output
 	}
 
 	project_case := os.join_path(root, 'project_case')
@@ -49,15 +59,6 @@ fn test_driver_doc_detection_skips_all_option_values() {
 	project := run_driver_in_work_folder(v_bin, ['-silent', '-generate-c-project', 'doc', source], project_case)
 	assert project.exit_code == 0, project.output
 	assert os.is_file(os.join_path(project_case, 'doc', 'app.c'))
-
-	for coverage_option in ['-cov', '-coverage'] {
-		coverage_case := os.join_path(root, coverage_option.trim_left('-'))
-		os.mkdir_all(coverage_case)!
-		coverage := run_driver_in_work_folder(v_bin, ['-silent', coverage_option, 'doc', 'run',
-			source], coverage_case)
-		assert coverage.exit_code == 0, '${coverage_option}: ${coverage.output}'
-		assert coverage.output == 'option-value-doc\n', coverage.output
-	}
 
 	file_list_case := os.join_path(root, 'file_list_case')
 	os.mkdir_all(os.join_path(file_list_case, 'doc'))!
@@ -192,6 +193,25 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 	}
 }
 
+struct DriverDefineCase {
+	output   string
+	flags    []string
+	expected string
+}
+
+fn check_driver_defines(v_bin string, source string, cases []DriverDefineCase) {
+	builds := parallel.amap(cases, fn [v_bin, source] (variant DriverDefineCase) os.Result {
+		return cmdexec.run(v_bin, [...variant.flags, '-o', variant.output, source])
+	}, workers: 2)
+	for i, variant in cases {
+		compile := builds[i]
+		assert compile.exit_code == 0, '${variant.flags}: ${compile.output}'
+		run := cmdexec.run(variant.output, [])
+		assert run.exit_code == 0, '${variant.flags}: ${run.output}'
+		assert run.output == variant.expected, '${variant.flags}: ${run.output}'
+	}
+}
+
 fn test_driver_valued_define_activates_optional_flag_and_source_suffix() {
 	root := os.join_path(os.vtmp_dir(), 'v_driver_valued_define_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -226,15 +246,11 @@ fn feature_source() string {
 	return 'source:off'
 }
 ")!
-	for define_option in ['-d', '-define'] {
-		output := os.join_path(root, 'app_${define_option.trim_left('-')}')
-		compile := cmdexec.run(v_bin, ['-nocache', define_option, 'feature=enabled', '-o', output,
-			project])
-		assert compile.exit_code == 0, '${define_option}: ${compile.output}'
-		run := cmdexec.run(output, [])
-		assert run.exit_code == 0, '${define_option}: ${run.output}'
-		assert run.output == 'optional:on\nsource:on\nenabled\n', '${define_option}: ${run.output}'
-	}
+	expected := 'optional:on\nsource:on\nenabled\n'
+	check_driver_defines(v_bin, project, [
+		DriverDefineCase{os.join_path(root, 'app_d'), ['-nocache', '-d', 'feature=enabled'], expected},
+		DriverDefineCase{os.join_path(root, 'app_define'), ['-nocache', '-define', 'feature=enabled'], expected},
+	])
 }
 
 fn test_driver_explicit_silent_define_is_distinct_from_internal_quiet_mode() {
@@ -248,17 +264,10 @@ fn test_driver_explicit_silent_define_is_distinct_from_internal_quiet_mode() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "@[if silent ?]\nfn print_silent_attribute() {\n\tprintln('attribute silent')\n}\n\nfn main() {\n\t\$if silent ? {\n\t\tprintln('silent')\n\t} \$else {\n\t\tprintln('not silent')\n\t}\n\tprint_silent_attribute()\n}\n")!
 
-	for option, expected in {
-		'-silent':                  'silent\nattribute silent\n'
-		'-macos-v3-internal-quiet': 'not silent\n'
-	} {
-		output := os.join_path(root, option.trim_left('-'))
-		compile := cmdexec.run(v_bin, [option, '-o', output, source])
-		assert compile.exit_code == 0, '${option}: ${compile.output}'
-		run := cmdexec.run(output, [])
-		assert run.exit_code == 0, '${option}: ${run.output}'
-		assert run.output == expected, '${option}: ${run.output}'
-	}
+	check_driver_defines(v_bin, source, [
+		DriverDefineCase{os.join_path(root, 'silent'), ['-silent'], 'silent\nattribute silent\n'},
+		DriverDefineCase{os.join_path(root, 'macos-v3-internal-quiet'), ['-macos-v3-internal-quiet'], 'not silent\n'},
+	])
 }
 
 fn test_driver_compiles_inline_assembly() {
@@ -1131,13 +1140,20 @@ fn test_driver_platform_pseudo_uses_selected_target_arch() {
 	}
 }
 ")!
-	for target_arch, platform in {
+	platforms := {
 		'x86_64': 'amd64'
 		'arm64':  'arm64'
-	} {
-		output := os.join_path(root, 'platform_${platform}.c')
-		compile := cmdexec.run(v_bin, ['-nocache', '-no-parallel', '-os', 'macos', '-arch',
-			target_arch, '-o', output, source])
+	}
+	targets := platforms.keys()
+	results := parallel.amap(targets, fn [v_bin, root, source] (target_arch string) os.Result {
+		output := os.join_path(root, 'platform_${target_arch}.c')
+		return cmdexec.run(v_bin, ['-nocache', '-no-parallel', '-os', 'macos', '-arch', target_arch,
+			'-o', output, source])
+	}, workers: 2)
+	for i, target_arch in targets {
+		platform := platforms[target_arch]
+		output := os.join_path(root, 'platform_${target_arch}.c')
+		compile := results[i]
 		assert compile.exit_code == 0, compile.output
 		generated_c := os.read_file(output)!
 		// String literals are declared with the `_SL(id, "text", len)` macro (f2b0baa611).
@@ -1232,9 +1248,21 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	source := os.join_path(root, 'hello.v')
 	os.write_file(source, "fn main() { message := 'ok'; println(message) }\n") or { panic(err) }
 
+	internal_define_source := os.join_path(root, 'internal_define.v')
+	os.write_file(internal_define_source, "fn main() {\n\tmessage := 'runtime'\n\tprintln(message)\n\t\$if v3_backend ? {\n\t\tprintln('v3_backend_leaked_to_user')\n\t} \$else {\n\t\tprintln('v3_backend_stays_internal')\n\t}\n}\n")!
+	internal_define_c := os.join_path(root, 'internal_define.c')
+	c_output := os.join_path(root, 'hello.c')
+	c_build := spawn cmdexec.run(v_bin, ['-no-memory-limit', '-o', c_output, source])
+	internal_define_build := spawn cmdexec.run(v_bin, ['-prealloc', '-o', internal_define_c,
+		internal_define_source])
+	verbose_output := os.join_path(root, 'hello_verbose.c')
+	verbose_build := spawn cmdexec.run(v_bin, ['-nocache', '-v', '-o', verbose_output, source])
 	path_output := os.join_path(root, 'hello_path')
 	path_compile := cmdexec.run(v_bin, ['-path', '${driver_cli_vlib_dir}|@vlib|@vmodules', '-o',
 		path_output, source])
+	c_compile := c_build.wait()
+	internal_define_compile := internal_define_build.wait()
+	verbose_compile := verbose_build.wait()
 	assert path_compile.exit_code == 0, path_compile.output
 	mut expected_path_output := path_output
 	$if windows {
@@ -1249,8 +1277,6 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	assert help.exit_code == 0
 	assert help.output.contains('-cc <compiler>')
 	assert help.output.contains('-no-memory-limit             disable the 10176 MiB user-build memory safety limit')
-	c_output := os.join_path(root, 'hello.c')
-	c_compile := cmdexec.run(v_bin, ['-no-memory-limit', '-o', c_output, source])
 	assert c_compile.exit_code == 0, c_compile.output
 	assert !c_compile.output.contains('[ttime]'), c_compile.output
 	assert c_compile.output == '', c_compile.output
@@ -1259,11 +1285,6 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	// The Windows builtin includes <io.h> and <fcntl.h>, so C for Windows takes the system
 	// libc preamble, which names the fixed-width types of <stdint.h> (see cgen `preamble`).
 	assert c_source.contains($if windows { 'typedef int8_t i8;' } $else { 'typedef signed char i8;' })
-	internal_define_source := os.join_path(root, 'internal_define.v')
-	os.write_file(internal_define_source, "fn main() {\n\tmessage := 'runtime'\n\tprintln(message)\n\t\$if v3_backend ? {\n\t\tprintln('v3_backend_leaked_to_user')\n\t} \$else {\n\t\tprintln('v3_backend_stays_internal')\n\t}\n}\n")!
-	internal_define_c := os.join_path(root, 'internal_define.c')
-	internal_define_compile := cmdexec.run(v_bin, ['-prealloc', '-o', internal_define_c,
-		internal_define_source])
 	assert internal_define_compile.exit_code == 0, internal_define_compile.output
 	internal_define_output := os.read_file(internal_define_c)!
 	// builtin_init starts the arena under `prealloc && v3_backend`, except on Windows, whose
@@ -1272,8 +1293,6 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	assert internal_define_output.contains(arena_start)
 	assert internal_define_output.contains('v3_backend_stays_internal')
 	assert !internal_define_output.contains('v3_backend_leaked_to_user')
-	verbose_output := os.join_path(root, 'hello_verbose.c')
-	verbose_compile := cmdexec.run(v_bin, ['-nocache', '-v', '-o', verbose_output, source])
 	assert verbose_compile.exit_code == 0, verbose_compile.output
 	assert verbose_compile.output.contains('[ttime]'), verbose_compile.output
 	compat_output := os.join_path(root, 'hello_compat')
@@ -1291,24 +1310,6 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	os.write_file(debug_source, "fn main() {\n\t\$if debug {\n\t\tprintln('debug')\n\t} \$else {\n\t\tprintln('release')\n\t}\n}\n") or {
 		panic(err)
 	}
-	release_output := os.join_path(root, 'debug_comptime_release')
-	release_compile := cmdexec.run(v_bin, ['-o', release_output, debug_source])
-	assert release_compile.exit_code == 0, release_compile.output
-	release_run := cmdexec.run(release_output, [])
-	assert release_run.exit_code == 0, release_run.output
-	assert release_run.output.trim_space() == 'release'
-	debug_output := os.join_path(root, 'debug_comptime_debug')
-	debug_compile := cmdexec.run(v_bin, ['-g', '-o', debug_output, debug_source])
-	assert debug_compile.exit_code == 0, debug_compile.output
-	debug_run := cmdexec.run(debug_output, [])
-	assert debug_run.exit_code == 0, debug_run.output
-	assert debug_run.output.trim_space() == 'debug'
-	wasm_c_output := os.join_path(root, 'hello_emscripten.c')
-	wasm_compile := cmdexec.run(v_bin, ['-os', 'wasm32_emscripten', '-o', wasm_c_output, source])
-	assert wasm_compile.exit_code == 0, wasm_compile.output
-	assert os.is_file(wasm_c_output)
-	assert_driver_cli_failure(v_bin, ['-os', 'wasm32_emscripten', '-arch', 'arm64', '-o',
-		wasm_c_output, source], 'target OS `wasm32_emscripten` requires architecture `wasm32`')
 	bits_source := os.join_path(root, 'bits_fallback.v')
 	os.write_file(bits_source, 'import math.bits
 
@@ -1320,7 +1321,29 @@ fn main() {
 		panic(err)
 	}
 	bits_output := os.join_path(root, 'bits_fallback')
+	// These four builds have distinct outputs. Join them before checking results or reusing paths.
+	release_output := os.join_path(root, 'debug_comptime_release')
+	release_build := spawn cmdexec.run(v_bin, ['-o', release_output, debug_source])
+	debug_output := os.join_path(root, 'debug_comptime_debug')
+	debug_build := spawn cmdexec.run(v_bin, ['-g', '-o', debug_output, debug_source])
+	wasm_c_output := os.join_path(root, 'hello_emscripten.c')
+	wasm_build := spawn cmdexec.run(v_bin, ['-os', 'wasm32_emscripten', '-o', wasm_c_output, source])
 	bits_compile := cmdexec.run(v_bin, ['-prod', '-o', bits_output, bits_source])
+	release_compile := release_build.wait()
+	debug_compile := debug_build.wait()
+	wasm_compile := wasm_build.wait()
+	assert release_compile.exit_code == 0, release_compile.output
+	release_run := cmdexec.run(release_output, [])
+	assert release_run.exit_code == 0, release_run.output
+	assert release_run.output.trim_space() == 'release'
+	assert debug_compile.exit_code == 0, debug_compile.output
+	debug_run := cmdexec.run(debug_output, [])
+	assert debug_run.exit_code == 0, debug_run.output
+	assert debug_run.output.trim_space() == 'debug'
+	assert wasm_compile.exit_code == 0, wasm_compile.output
+	assert os.is_file(wasm_c_output)
+	assert_driver_cli_failure(v_bin, ['-os', 'wasm32_emscripten', '-arch', 'arm64', '-o',
+		wasm_c_output, source], 'target OS `wasm32_emscripten` requires architecture `wasm32`')
 	assert bits_compile.exit_code == 0, bits_compile.output
 	bits_run := cmdexec.run(bits_output, [])
 	assert bits_run.exit_code == 0, bits_run.output
@@ -1336,19 +1359,20 @@ fn main() {
 	os.write_file(file_list_main, 'module main\n\nfn main() { println(file_list_root_value() + file_list_nested_value()) }\n') or {
 		panic(err)
 	}
+	// vab passes `-dump-modules <file>`; the value must not become a second input path.
+	dump_modules_file := os.join_path(root, 'dump.modules')
+	dump_defines_file := os.join_path(root, 'dump.defines')
+	dump_build := spawn cmdexec.run(v_bin, ['-nocache', '-dump-modules', dump_modules_file,
+		'-dump-defines', dump_defines_file, '-d', 'dump_probe', '-o', c_output, bits_source])
 	file_list_output := os.join_path(root, 'file_list_output')
 	file_list_compile := cmdexec.run(v_bin, ['-nocache', '-o', file_list_output, file_list_main,
 		'-file-list', file_list_dir])
+	dump_compile := dump_build.wait()
 	assert file_list_compile.exit_code == 0, file_list_compile.output
 	file_list_run := cmdexec.run(file_list_output, [])
 	assert file_list_run.exit_code == 0, file_list_run.output
 	assert file_list_run.output.trim_space() == '42'
 
-	// vab passes `-dump-modules <file>`; the value must not become a second input path.
-	dump_modules_file := os.join_path(root, 'dump.modules')
-	dump_defines_file := os.join_path(root, 'dump.defines')
-	dump_compile := cmdexec.run(v_bin, ['-nocache', '-dump-modules', dump_modules_file, '-dump-defines',
-		dump_defines_file, '-d', 'dump_probe', '-o', c_output, bits_source])
 	assert dump_compile.exit_code == 0, dump_compile.output
 	dumped_modules := os.read_lines(dump_modules_file)!
 	assert 'main' in dumped_modules, dumped_modules.str()
@@ -1398,8 +1422,11 @@ fn main() {
 		// to be built by the deliberately failing compiler first.
 		false_cc_source := os.join_path(root, 'false_cc.v')
 		os.write_file(false_cc_source, "fn main() { println('ok') }\n")!
+		custom_prod_build := spawn cmdexec.run(v_bin, ['-prod', '-no-prod-options', '-showcc',
+			'-cc', false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), false_cc_source])
 		cc_result := cmdexec.run(v_bin, ['-prod', '-showcc', '-cc', false_exe, '-o',
 			os.join_path(root, 'false_cc'), false_cc_source])
+		custom_prod_result := custom_prod_build.wait()
 		assert cc_result.exit_code != 0
 		plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
 		feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
@@ -1407,8 +1434,6 @@ fn main() {
 		assert cc_result.output.contains('-O3'), cc_result.output
 		assert cc_result.output.contains('-flto'), cc_result.output
 		assert !cc_result.output.contains('-O2'), cc_result.output
-		custom_prod_result := cmdexec.run(v_bin, ['-prod', '-no-prod-options', '-showcc', '-cc',
-			false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), false_cc_source])
 		assert custom_prod_result.exit_code != 0
 		assert !custom_prod_result.output.contains('-O3'), custom_prod_result.output
 		assert !custom_prod_result.output.contains('-flto'), custom_prod_result.output
@@ -1506,13 +1531,25 @@ fn test_driver_cli_cross_refusal_matrix() {
 	// C output has no link step, so it never hits the toolchain refusal: both
 	// `-os cross` (portable snapshot) and a foreign `-os` emit C successfully.
 	// The content assert proves user code was emitted, not just an empty file.
-	for target in ['cross', foreign_os] {
+	targets := ['cross', foreign_os]
+	builds := parallel.amap(targets, fn [v_bin, root, source] (target string) os.Result {
 		c_output := os.join_path(root, 'hello_${target}.c')
-		c_compile := cmdexec.run(v_bin, ['-o', c_output, '-os', target, source])
+		return cmdexec.run(v_bin, ['-o', c_output, '-os', target, source])
+	}, workers: 2)
+	for i, target in targets {
+		c_output := os.join_path(root, 'hello_${target}.c')
+		c_compile := builds[i]
 		assert c_compile.exit_code == 0, c_compile.output
 		assert os.is_file(c_output)
 		assert os.read_file(c_output)!.contains('"ok"'), c_output
 	}
+}
+
+struct OptLevelProbe {
+	name     string
+	extra    []string
+	want     []string
+	unwanted []string
 }
 
 fn test_driver_cli_opt_level_flags() {
@@ -1544,40 +1581,37 @@ fn test_driver_cli_opt_level_flags() {
 	if false_exe := os.find_abs_path_of_executable('false') {
 		// Exercise the final C compiler command without needing runtime objects
 		// to be built by the deliberately failing compiler first.
-		check_opt_level := fn (v_bin string, false_exe string, root string, source string, extra []string, want []string, unwanted []string) {
-			mut args := ['-showcc', '-cc', false_exe, '-o', os.join_path(root, 'opt_probe')]
-			args << extra
-			args << source
-			result := cmdexec.run(v_bin, args)
+		probes := [
+			// An explicit level travels verbatim and never enables LTO on its own.
+			OptLevelProbe{'speed', ['-O2'], ['-O2'], ['-O3', '-flto']},
+			OptLevelProbe{'size', ['-Os'], ['-Os'], ['-O3', '-flto']},
+			// Repeating the same level is accepted.
+			OptLevelProbe{'repeat', ['-O2', '-O2'], ['-O2'], ['-O3', '-flto']},
+			// An explicit level replaces the production default but keeps LTO.
+			OptLevelProbe{'prod', ['-prod', '-O1'], ['-O1', '-flto'], ['-O3', '-O2']},
+			// -no-prod-options drops automatic flags but keeps the explicit level.
+			OptLevelProbe{'explicit', ['-prod', '-no-prod-options', '-Oz'], ['-Oz'], ['-O3', '-flto']},
+		]
+		results := parallel.amap(probes, fn [v_bin, false_exe, root, source] (probe OptLevelProbe) os.Result {
+			target := os.join_path(root, 'opt_probe_' + probe.name)
+			return cmdexec.run(v_bin, ['-showcc', '-cc', false_exe, '-o', target, ...probe.extra,
+				source])
+		}, workers: 4)
+		for i, probe in probes {
+			result := results[i]
 			assert result.exit_code != 0
 			// The C command itself must be on display: bare flag substrings
 			// also match driver diagnostics, which prove nothing was compiled.
 			plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
 			feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
 			assert result.output.contains(plain_command) || result.output.contains(feature_command), result.output
-			for flag in want {
+			for flag in probe.want {
 				assert result.output.contains(flag), result.output
 			}
-			for flag in unwanted {
+			for flag in probe.unwanted {
 				assert !result.output.contains(flag), result.output
 			}
 		}
-		// An explicit level travels verbatim and never enables LTO on its own.
-		check_opt_level(v_bin, false_exe, root, source, ['-O2'], ['-O2'], ['-O3', '-flto'])
-		check_opt_level(v_bin, false_exe, root, source, ['-Os'], ['-Os'], ['-O3', '-flto'])
-		// Repeating the same level is accepted: only differing levels conflict.
-		check_opt_level(v_bin, false_exe, root, source, ['-O2', '-O2'], ['-O2'], [
-			'-O3',
-			'-flto',
-		])
-		// With -prod the explicit level replaces the default but keeps the rest.
-		check_opt_level(v_bin, false_exe, root, source, ['-prod', '-O1'], ['-O1', '-flto'], [
-			'-O3',
-			'-O2',
-		])
-		// -prod -no-prod-options drops the automatic flags but keeps the explicit level.
-		check_opt_level(v_bin, false_exe, root, source, ['-prod', '-no-prod-options', '-Oz'],
-			['-Oz'], ['-O3', '-flto'])
 		// The same level through -cflags agrees with the explicit one: a real
 		// build succeeds. (showcc with a deliberately failing -cc cannot be
 		// used here: runtime objects under novel user flags miss the object
@@ -1586,21 +1620,13 @@ fn test_driver_cli_opt_level_flags() {
 		$if windows {
 			same_output += '.exe'
 		}
-		same := cmdexec.run(v_bin, ['-O2', '-cflags', '-O2', '-o', same_output, source])
-		assert same.exit_code == 0, same.output
-		assert os.is_file(same_output)
-		same_run := cmdexec.run(same_output, [])
-		assert same_run.exit_code == 0, same_run.output
-		assert same_run.output.trim_space() == 'ok'
+		same_build := spawn cmdexec.run(v_bin, ['-O2', '-cflags', '-O2', '-o', same_output, source])
 		// A CFLAGS-carried level composes the same way: differing refuses,
 		// agreeing reaches the C command.
 		mut cflags_conflict := os.environ()
 		cflags_conflict['CFLAGS'] = '-O3'
 		conflict := run_driver_with_environment(v_bin, ['-O1', '-o', os.join_path(root,
 			'cflags_conflict'), source], cflags_conflict)
-		assert conflict.exit_code != 0, conflict.output
-		assert conflict.output.contains('conflicting optimization levels'), conflict.output
-		assert conflict.output.contains('(from CFLAGS)'), conflict.output
 		mut cflags_same := os.environ()
 		cflags_same['CFLAGS'] = '-O1'
 		mut agreed_output := os.join_path(root, 'cflags_same')
@@ -1609,6 +1635,15 @@ fn test_driver_cli_opt_level_flags() {
 		}
 		agreed := run_driver_with_environment(v_bin, ['-O1', '-o', agreed_output, source],
 			cflags_same)
+		same := same_build.wait()
+		assert same.exit_code == 0, same.output
+		assert os.is_file(same_output)
+		same_run := cmdexec.run(same_output, [])
+		assert same_run.exit_code == 0, same_run.output
+		assert same_run.output.trim_space() == 'ok'
+		assert conflict.exit_code != 0, conflict.output
+		assert conflict.output.contains('conflicting optimization levels'), conflict.output
+		assert conflict.output.contains('(from CFLAGS)'), conflict.output
 		assert agreed.exit_code == 0, agreed.output
 		agreed_run := cmdexec.run(agreed_output, [])
 		assert agreed_run.exit_code == 0, agreed_run.output

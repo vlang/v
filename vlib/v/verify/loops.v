@@ -158,6 +158,13 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			return
 		}
 	}
+	// `for k, v in m` over an unmodeled map binds unknown keys and values.
+	if unmodeled := g.opaque_operand(owner_id, state) {
+		if container_kind(unmodeled.type_name) == 'map' {
+			g.map_iterations(node, key, value_id, owner_id, unmodeled, body, mut state)!
+			return
+		}
+	}
 	// V reads a field such as `s.items` again on every iteration, so a body
 	// that can write sees a new snapshot of its length and elements each time.
 	if owner.kind == .selector {
@@ -178,6 +185,52 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		if owner.kind == .call && g.memory_writes != writes {
 			return g.failure(node, 'the body of a loop over a call result can write memory')
 		}
+		return
+	}
+	// V stores a call result in a temporary once, so its length is fixed. A
+	// body that writes can change a shared buffer, but each element is read
+	// once, at its own iteration, so unknown contents cover every order.
+	if owner.kind == .call {
+		array := g.expression(owner_id, mut state)!
+		if array.typ !in [.array, .text] {
+			return g.failure(owner, 'array iteration requires an array')
+		}
+		g.uses_arrays = true
+		g.iterate_array(node, key, value_id, Value{
+			...array
+			term: if array.element_type == .opaque {
+				array.term
+			} else {
+				g.fresh_array(array.element_type)
+			}
+		}, body, mut state)!
+		return
+	}
+	// `for x in a[1..]` evaluates the slice once; it shares `a`'s buffer, which
+	// the body can change, and each element is read once, so unknown contents
+	// cover every order.
+	if owner.kind == .index && owner.value == 'range' && owner.children_count in [2, 3]
+		&& owner.op == .none {
+		// V slices the array after evaluating the bounds, so a bound that can
+		// write memory, such as `a[f(mut a)..]`, could change its length.
+		for bound in g.a.children_of(owner)[1..] {
+			if g.may_write(bound) {
+				return g.failure(owner, 'a slice bound of a loop must not write memory')
+			}
+		}
+		source := g.expression(g.a.child(owner, 0), mut state)!
+		if source.typ != .array || source.element_type == .opaque {
+			return g.failure(owner, 'array iteration requires an immutable array binding')
+		}
+		_, length := g.slice_range(owner, source, mut state)!
+		g.uses_arrays = true
+		g.iterate_array(node, key, value_id, Value{
+			typ:          .array
+			element_type: source.element_type
+			term:         g.fresh_array(source.element_type)
+			length:       length
+			fixed_length: -1
+		}, body, mut state)!
 		return
 	}
 	binding := state.bindings[owner.value] or {
@@ -464,5 +517,91 @@ fn (g &Generator) is_reread_bound(id flat.NodeId) bool {
 			node.children_count == 2 && node.value == '' && g.a.children_of(node).all(g.is_reread_bound(it))
 		}
 		else { false }
+	}
+}
+
+// map_iterations expands `for k, v in m` over an unmodeled map. Every
+// iteration binds a key and a value of unknown contents. A body that can
+// write memory can add or remove entries, so every iteration then reads the
+// map's length again.
+fn (mut g Generator) map_iterations(node &flat.Node, key_name string, value_id flat.NodeId, owner_id flat.NodeId, owner Value, body []flat.NodeId, mut state State) ! {
+	if value_id == flat.empty_node {
+		return g.failure(node, 'a loop over a map needs key and value bindings')
+	}
+	value_name := g.loop_binding(value_id, state)!
+	if key_name == value_name && key_name != '_' {
+		return g.failure(node, 'map iteration bindings must be distinct')
+	}
+	key_type := map_key_type_name(owner.type_name)
+	value_type := map_value_type_name(owner.type_name)
+	if key_type == '' || value_type == '' {
+		return g.failure(node, 'unsupported map type in a loop')
+	}
+	writes := body.any(g.may_write(it))
+	steps := g.range_steps_left
+	if steps == 0 {
+		return g.failure(node, 'symbolic range loop expansion budget exceeded')
+	}
+	g.range_steps_left = 0
+	label := g.source_text(g.a.node(owner_id))
+	mut length := g.fresh_length('${label}.len')
+	mut index := '(_ bv0 ${g.word_bits})'
+	mut active := 'true'
+	mut breaks := []State{}
+	for _ in 0 .. steps {
+		if writes { length = g.fresh_length('${label}.len') }
+		guard := g.define('(bvslt ${index} ${length})', .boolean).term
+		active = g.path_and(active, guard)
+		mut iteration := State{
+			bindings: state.bindings.clone()
+			path:     g.path_and(state.path, active)
+		}
+		skipped := State{
+			bindings: state.bindings.clone()
+			path:     g.path_and(state.path, negate(active))
+		}
+		if key_name !in ['', '_'] {
+			iteration.bindings[key_name] = Binding{
+				value: g.fresh_of_type(node, key_type, '${label} key')!
+			}
+		}
+		if value_name !in ['', '_'] {
+			iteration.bindings[value_name] = Binding{
+				value: g.fresh_of_type(node, value_type, '${label} value')!
+			}
+		}
+		breaks << g.range_iteration(node, '', '', Value{}, body, index, mut iteration)!
+		g.merge_states(node, active, iteration, skipped, mut state)!
+		index = g.define('(bvadd ${index} (_ bv1 ${g.word_bits}))', .integer).term
+	}
+	if writes { length = g.fresh_length('${label}.len') }
+	next_guard := g.define('(bvslt ${index} ${length})', .boolean).term
+	finished := negate(g.path_and(active, next_guard))
+	g.obligation(node, 'symbolic loop expansion is sufficient: ${g.source_text(node)}', finished, state.path)
+	state.path = g.path_and(state.path, finished)
+	for exited in breaks {
+		g.join_range_exit(node, exited, mut state)!
+	}
+}
+
+// fresh_length is an unknown nonnegative `int`.
+fn (mut g Generator) fresh_length(label string) string {
+	half := g.fresh_scalar(label, .integer)
+	return g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer).term
+}
+
+// fresh_of_type gives an unknown value of a type named like a map key or
+// value: a builtin scalar, a string, or an unmodeled value of that type.
+fn (mut g Generator) fresh_of_type(node &flat.Node, type_name string, label string) !Value {
+	if type_name == 'string' { return g.fresh_text(label) }
+	if type_name in snapshot_element_names {
+		typ := g.scalar(node, type_name)!
+		return g.fresh_scalar(label, typ)
+	}
+	return Value{
+		typ:       .opaque
+		type_name: type_name
+		pointer:   is_pointer_type(type_name)
+		pointee:   scalar_pointee(type_name)
 	}
 }

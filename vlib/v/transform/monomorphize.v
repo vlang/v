@@ -6848,7 +6848,7 @@ fn (mut t Transformer) specialized_call_target_type_text(decl GenericFnDecl, typ
 fn (mut t Transformer) retype_generic_call_literal_arg(arg_id NodeId, param_type_id u32) NodeId {
 	if arg_id < 0 || param_type_id == u32(0) { return arg_id }
 	node := t.node_value(arg_id)
-	option_wrapper := source_type_id('__v_option') in source_type_syntax(param_type_id).underscore_prefixes()
+	option_wrapper := source_type_syntax(param_type_id).c_option_prefix()
 	if node.kind == .none_expr {
 		if t.is_optional_type_name(param_type_id) {
 			return t.make_optional_none(t.resolve_substituted_type_text(t.qualify_optional_type(param_type_id)))
@@ -10882,7 +10882,7 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
 	node := t.checked_node(id) or { return id }
 	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
 	if !isnil(t.tc) && clone_id != id {
-		t.tc.note_generated_borrowed_projection_copy(id, clone_id)
+		t.tc.note_generated_ownership_copy(id, clone_id)
 	}
 	t.copy_cloned_resolution(id, clone_id)
 	if node.kind == .decl_assign {
@@ -15862,10 +15862,10 @@ fn generic_type_arg_prefix_from_suffix(suffix string) ?GenericTypeSuffixPart {
 		}
 	}
 	for prefix, kind in {
-		'ptr_':        flat.SourceTypeComposition.pointer
-		'Option_':     flat.SourceTypeComposition.option
-		'__v_option_': flat.SourceTypeComposition.option
-		'Result_':     flat.SourceTypeComposition.result
+		'ptr_':    flat.SourceTypeComposition.pointer
+		'Option_': flat.SourceTypeComposition.option
+		'__Vo_':   flat.SourceTypeComposition.option
+		'Result_': flat.SourceTypeComposition.result
 	} {
 		if clean.starts_with(prefix) {
 			inner := generic_type_arg_prefix_from_suffix(clean[prefix.len..]) or { return none }
@@ -15919,10 +15919,10 @@ fn generic_type_arg_from_suffix_parse(suffix string) u32 {
 	clean := trimmed_transform_text(suffix)
 	if clean.len == 0 { return 0 }
 	for prefix, kind in {
-		'ptr_':        flat.SourceTypeComposition.pointer
-		'Option_':     flat.SourceTypeComposition.option
-		'__v_option_': flat.SourceTypeComposition.option
-		'Result_':     flat.SourceTypeComposition.result
+		'ptr_':    flat.SourceTypeComposition.pointer
+		'Option_': flat.SourceTypeComposition.option
+		'__Vo_':   flat.SourceTypeComposition.option
+		'Result_': flat.SourceTypeComposition.result
 	} {
 		if clean.starts_with(prefix) {
 			inner := generic_type_arg_from_suffix_with_containers_parse(clean[prefix.len..])

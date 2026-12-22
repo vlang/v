@@ -11,7 +11,7 @@ fn (self FnHolder1[T]) call(a int) int {
 }
 
 struct FnHolder2[T] {
-	func fn (int) int
+	func fn (int) int @[required]
 }
 
 fn (self FnHolder2[T]) call(a int) int {
