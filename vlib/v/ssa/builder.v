@@ -17697,6 +17697,20 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 }
 
 fn (b &Builder) interface_concrete_method_id(impl_id u32, method string) ?int {
+	if direct := b.direct_interface_method_id(impl_id, method) { return direct }
+	if b.tc == unsafe { nil } { return none }
+	// An alias can inherit a method while retaining its own dispatch tag.
+	mut owner := impl_id
+	mut seen := []u32{}
+	for owner !in seen {
+		seen << owner
+		owner = b.tc.type_aliases.type_id(owner) or { return none }
+		if inherited := b.direct_interface_method_id(owner, method) { return inherited }
+	}
+	return none
+}
+
+fn (b &Builder) direct_interface_method_id(impl_id u32, method string) ?int {
 	impl_name := flat.source_type_name(impl_id).trim_left('&')
 	short_name := impl_name.all_after_last('.')
 	for candidate in [
