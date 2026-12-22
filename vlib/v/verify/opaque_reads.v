@@ -1084,8 +1084,10 @@ fn (mut g Generator) global_read(node &flat.Node, name string) ?Value {
 	decl := g.a.node(id)
 	text := decl.typ_text()
 	if text == '' {
-		// The type comes from the initializer.
-		return Value{ typ: .opaque }
+		return Value{
+			typ:       .opaque
+			type_name: g.initializer_type(module_name, decl)
+		}
 	}
 	if text == 'string' { return g.fresh_text(name) }
 	if text in snapshot_element_names {
@@ -1096,6 +1098,20 @@ fn (mut g Generator) global_read(node &flat.Node, name string) ?Value {
 		typ:       .opaque
 		type_name: g.type_name_in(module_name, text)
 	}
+}
+
+// initializer_type names the type of a global declared as `x = Foo{}` or
+// `x = &Foo{}`; it is empty for other initializers.
+fn (g &Generator) initializer_type(module_name string, decl &flat.Node) string {
+	if decl.children_count == 0 || int(g.a.child(decl, 0)) < 0 { return '' }
+	mut value := g.a.child_node(decl, 0)
+	mut prefix := ''
+	if value.kind == .prefix && value.op == .amp && value.children_count == 1 {
+		prefix = '&'
+		value = g.a.child_node(value, 0)
+	}
+	if value.kind != .struct_init { return '' }
+	return g.type_name_in(module_name, prefix + value.value_text())
 }
 
 // global_kind reports how a `__global` named at `node` reads: '' when it is no

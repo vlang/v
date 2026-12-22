@@ -153,7 +153,7 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 		return g.raw_pointer(node, value, state)
 	}
 	// An element of an unmodeled array, as in `t.nodes[i].left`.
-	if value.typ == .opaque && value.type_name != '' {
+	if value.typ == .opaque {
 		return g.opaque_selector(node, value, mut state)
 	}
 	if value.typ == .reference {

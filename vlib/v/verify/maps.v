@@ -205,6 +205,9 @@ fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value
 		effects := g.effects_since(before, state)
 		for id in g.a.children_of(g.a.child_node(node, 1)) { g.check_order(id, effects, state)! }
 	}
+	// `needs(n) in [10 / n]` can evaluate an element first.
+	established := state.path
+	if active { state.path = before.path }
 	if !needle.typ.is_scalar() {
 		return g.failure(node, 'membership in an array literal requires a scalar value')
 	}
@@ -224,6 +227,7 @@ fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value
 		state.path = g.path_and(state.path, '(or ${matched} ${element_state.path})')
 		matched = g.define('(or ${matched} ${equal.term})', .boolean).term
 	}
+	if active { state.path = g.path_and(established, state.path) }
 	return Value{
 		typ:  .boolean
 		term: matched
