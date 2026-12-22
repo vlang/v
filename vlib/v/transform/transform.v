@@ -15625,14 +15625,16 @@ fn (mut t Transformer) transform_return_child(child_id NodeId, child_index int, 
 			return t.clone_borrowed_storage_projection(return_child_id, t.transform_expr_for_type(return_child_id, target_type), target_type)
 		}
 		if t.sum_types.contains(resolved_payload_type) {
-			return t.clone_borrowed_storage_projection(return_child_id, t.wrap_sum_value_for_storage(return_child_id, resolved_payload_type), resolved_payload_type)
+			clone_source := t.branch_value_clone_source(return_child_id, resolved_payload_type)
+			return t.clone_borrowed_storage_projection(clone_source, t.wrap_sum_value_for_storage(return_child_id, resolved_payload_type), t.returned_clone_type(return_child_id, clone_source, resolved_payload_type))
 		}
 		return t.transform_return_value_for_storage(return_child_id, payload_type)
 	}
 	resolved_target_type := t.resolve_sum_name(target_type)
 	if target_type != 0 && t.sum_types.contains(resolved_target_type) {
 		sum_storage_type_source_id, _ := t.concrete_sum_name_and_variants(target_type)
-		return t.clone_borrowed_storage_projection(return_child_id, t.transform_sum_value_for_storage(return_child_id, sum_storage_type_source_id), sum_storage_type_source_id)
+		clone_source := t.branch_value_clone_source(return_child_id, sum_storage_type_source_id)
+		return t.clone_borrowed_storage_projection(clone_source, t.transform_sum_value_for_storage(return_child_id, sum_storage_type_source_id), sum_storage_type_source_id)
 	}
 	if target_type != 0 {
 		return t.transform_return_value_for_storage(return_child_id, target_type)
@@ -15642,11 +15644,24 @@ fn (mut t Transformer) transform_return_child(child_id NodeId, child_index int, 
 
 fn (mut t Transformer) transform_return_value_for_storage(source_id NodeId, target_type u32) NodeId {
 	clone_const_map := is_map_type(t.normalize_type_alias(target_type)) && t.returned_const_map(source_id)
+	clone_source := t.branch_value_clone_source(source_id, target_type)
 	value := t.transform_expr_for_type(source_id, target_type)
 	if clone_const_map {
 		return t.make_compiler_default_borrowed_clone_value(value, target_type, true)
 	}
-	return t.clone_borrowed_storage_projection(source_id, value, target_type)
+	return t.clone_borrowed_storage_projection(clone_source, value, t.returned_clone_type(source_id,
+		clone_source, target_type))
+}
+
+// returned_clone_type returns the type of the copy that a returned value gets. In
+// `return if c { unsafe { opt } } else { ... }` the block forwards a whole Option or Result,
+// so the copy keeps that wrapper instead of having the payload type.
+fn (t &Transformer) returned_clone_type(source_id NodeId, clone_source NodeId, target_type u32) u32 {
+	if clone_source != source_id {
+		source_type := t.node_type(clone_source)
+		if t.is_optional_type_name(source_type) { return t.qualify_optional_type(source_type) }
+	}
+	return target_type
 }
 
 fn (t &Transformer) return_child_target_type(child_index int, total_children int) u32 {

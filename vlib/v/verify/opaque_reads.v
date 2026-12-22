@@ -113,7 +113,7 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 			pointer:   is_pointer_type(text)
 			pointee:   scalar_pointee(text)
 			type_name: g.type_name_in(module_name, if generic {
-				replace_type_names(text, generics, unresolved_type)
+				instance_type(text, generics, owner.type_name)
 			} else {
 				text
 			})
@@ -316,18 +316,28 @@ fn (mut g Generator) opaque_nil_comparison(node &flat.Node, state State) ?Value 
 // later write memory the value points to, so a local array or a local whose
 // address is taken escapes.
 fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
-	if g.is_nil(id) { return }
+	g.forgotten_value(id, mut state)!
+}
+
+// forgotten_value is `forget_value`, and returns the value with what is known
+// about its type.
+fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
+	address := Value{
+		typ:     .opaque
+		pointer: true
+	}
+	if g.is_nil(id) { return address }
 	// An enum member, as `.implicit`, is a constant with no effects.
-	if g.a.node(id).kind == .enum_val { return }
-	if _ := g.opaque_operand(id, state) { return }
+	if g.a.node(id).kind == .enum_val { return Value{ typ: .integer } }
+	if value := g.opaque_operand(id, state) { return value }
 	inner := g.unwrap_value(id)
 	if inner != id {
-		g.forget_value(inner, mut state)!
-		return
+		return g.forgotten_value(inner, mut state)!
 	}
 	node := g.a.node(id)
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		operand_id := g.a.child(node, 0)
+		if g.is_global_address(operand_id, state) { return address }
 		root := g.address_root(operand_id) or {
 			return g.failure(node, 'an address must point into a local variable')
 		}
@@ -338,21 +348,24 @@ fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 			return g.failure(node, 'unsupported address of a map or handle')
 		}
 		if binding.value.typ == .reference {
+			if g.a.node(g.unwrap_value(operand_id)).kind == .ident {
+				// A write through `&r` could point `r` to another object.
+				return g.failure(node, 'the address of a reference is unsupported')
+			}
 			g.escaped[binding.value.target] = true
-			return
+			return address
 		}
-		if binding.value.typ == .opaque { return }
+		if binding.value.typ == .opaque { return address }
 		operand := g.a.node(operand_id)
 		if operand.kind != .ident { g.expression(operand_id, mut state)! }
 		g.escaped[root] = true
 		if operand.kind != .index { g.escaped_headers[root] = true }
-		return
+		return address
 	}
 	if node.kind == .cast_expr && node.children_count == 1 {
 		// A cast between unmodeled types, such as `&u8(voidptr(p))`.
 		if g.unmodeled_cast(node) {
-			g.forget_value(g.a.child(node, 0), mut state)!
-			return
+			return g.unmodeled_cast_value(node, mut state)!
 		}
 	}
 	g.check_forwarded_arrays(id, state)!
@@ -364,6 +377,7 @@ fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 		return g.failure(node, 'a map or handle cannot become an unmodeled value')
 	}
 	g.escape_value(value, state)
+	return value
 }
 
 // escape_value marks the locals that an evaluated value can point to as
@@ -568,7 +582,8 @@ fn element_type_name(type_name string) string {
 	// A nested array keeps the prefix, as `mod.[]Foo`, so that its own
 	// elements name `mod.Foo`.
 	if element.starts_with('[') { return '${prefix}${element}' }
-	if prefix == '' || element.all_before('[').contains('.') || element in builtin_type_names
+	if prefix == '' || element.starts_with(unresolved_type)
+		|| element.all_before('[').contains('.') || element in builtin_type_names
 		|| element == 'string' {
 		return element
 	}
@@ -700,6 +715,9 @@ fn map_value_type_name(type_name string) string {
 fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) !Value {
 	file, _ := g.node_source(node)
 	type_name := g.type_name_in(g.modules[file], node.value_text())
+	if container_text(type_name) == 'string' && 'string' in g.struct_nodes {
+		return g.string_header(node, mut state)
+	}
 	decl_id := g.struct_nodes[type_name.all_before('[')] or {
 		return g.failure(node, 'unsupported struct literal')
 	}
@@ -718,13 +736,20 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	// the explicit initializers.
 	runs_code := g.literal_runs_code(decl_id, g.modules[file], node.value_text(), initialized)
 	if runs_code { g.unseen_effect(node, true, mut state)! }
-	for id in g.a.children_of(node) {
+	children := g.a.children_of(node)
+	record := type_name.all_before('[')
+	active := children.len > 1 && children.any(g.can_change(it))
+		&& !g.writes_fields_in_order(record, g.initialized_fields(record, children))
+	mut marks := [g.order_mark(active, state)]
+	for id in children {
 		init := g.a.node(id)
 		if init.kind != .field_init || init.children_count != 1 {
 			return g.failure(init, 'unsupported struct literal field')
 		}
 		g.forget_value(g.a.child(init, 0), mut state)!
+		if active { marks << g.order_mark(true, state) }
 	}
+	if active { g.check_operand_order(children, marks, state)! }
 	if runs_code { g.unseen_effect(node, true, mut state)! }
 	return Value{
 		typ:       .opaque
@@ -732,8 +757,82 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	}
 }
 
+// string_header translates `string{ str: p, len: n }`, as `builtin` builds
+// strings from raw memory: the length is modeled and the bytes are unknown.
+fn (mut g Generator) string_header(node &flat.Node, mut state State) !Value {
+	mut length := '(_ bv0 ${g.word_bits})'
+	mut seen := map[string]bool{}
+	for id in g.a.children_of(node) {
+		init := g.a.node(id)
+		if init.kind != .field_init || init.children_count != 1 || init.value !in [
+			'str',
+			'len',
+			'is_lit',
+		]
+			|| seen[init.value] || g.contains_value_branch(id) {
+			return g.failure(init, 'unsupported string literal field')
+		}
+		seen[init.value] = true
+		if init.value == 'len' {
+			value := g.expression(g.a.child(init, 0), mut state)!
+			length = g.stored_value(g.coerce(init, value, .integer, false)!).term
+			// A string with a negative length breaks what every reader assumes.
+			nonnegative := '(bvsge ${length} (_ bv0 ${g.word_bits}))'
+			g.safety(init, 'string length is not negative', nonnegative, mut state)
+			state.path = g.path_and(state.path, nonnegative)
+		} else {
+			g.forget_value(g.a.child(init, 0), mut state)!
+		}
+	}
+	g.uses_arrays = true
+	result := Value{
+		typ:          .text
+		element_type: .unsigned8
+		term:         g.fresh_array(.unsigned8)
+		length:       length
+	}
+	g.share_result(node, result, state)!
+	return result
+}
+
 // A name that no type has, standing for a generic parameter.
 const unresolved_type = '__generic__'
+
+// instance_type replaces the type parameters of a struct in the type of one of
+// its fields: by those of the function being checked, as in `Node[T]`, or by
+// `unresolved_type`.
+fn instance_type(text string, generics []string, owner string) string {
+	base := owner.trim_left('&')
+	type_args := if base.contains('[') && base.ends_with(']') {
+		split_type_arguments(base.all_after('[').all_before_last(']'))
+	} else {
+		[]string{}
+	}
+	mut result := text
+	for index, name in generics {
+		argument := if type_args.len == generics.len { type_args[index] } else { '' }
+		known := argument.starts_with(unresolved_type) && argument != unresolved_type
+			&& type_names(argument).len == 1
+		result = replace_type_names(result, [name], if known { argument } else { unresolved_type })
+	}
+	return result
+}
+
+// own_type_names replaces the type parameters of the function being checked by
+// names that no type has. Unlike `unresolved_type`, each stands for one type.
+fn own_type_names(text string, generics []string) string {
+	mut result := text
+	for name in generics {
+		result = replace_type_names(result, [name], '${unresolved_type}${name}')
+	}
+	return result
+}
+
+// has_unknown_name reports whether a type mentions a name that can stand for
+// different types, such as the type parameter of a callee.
+fn has_unknown_name(text string) bool {
+	return type_names(text).any(it.all_after_last('.') == unresolved_type)
+}
 
 // replace_type_names replaces the names `from` in a type such as `map[K][]V`.
 fn replace_type_names(text string, from []string, to string) string {
@@ -759,9 +858,11 @@ fn replace_type_names(text string, from []string, to string) string {
 // resolves import aliases: in a file with `import foo as bar`, `bar.Node` is
 // `foo.Node`. An alias with different meanings across the module's files makes
 // the type unresolvable.
-fn (g &Generator) type_name_in(module_name string, raw string) string {
+fn (g &Generator) type_name_in(module_name string, declared string) string {
+	// A `shared` object has the fields and methods of its type.
+	raw := declared.trim_string_left('shared ')
 	text := if g.current_generics.len > 0 {
-		replace_type_names(raw, g.current_generics, unresolved_type)
+		own_type_names(raw, g.current_generics)
 	} else {
 		raw
 	}
@@ -979,6 +1080,21 @@ fn (g &Generator) global_kind(node &flat.Node, name string) string {
 	return 'opaque'
 }
 
+// is_global_address reports whether `id`, the operand of `&`, is a `__global`
+// or a field of one. An element of a global needs a bounds check.
+fn (g &Generator) is_global_address(id flat.NodeId, state State) bool {
+	mut node := g.a.node(id)
+	for node.kind in [.selector, .paren] && node.children_count == 1 {
+		node = g.a.child_node(node, 0)
+	}
+	if node.kind != .ident || node.children_count != 0 || node.value in state.bindings {
+		return false
+	}
+	file, _ := g.node_source(node)
+	declaration := g.global_decls[g.modules[file]][node.value] or { return false }
+	return declaration != flat.empty_node
+}
+
 // writes_unmodeled_memory reports whether `lhs`, a field selection, writes a
 // field that the proof does not model: a field of an unmodeled value, or an
 // unmodeled field of a modeled struct.
@@ -1008,6 +1124,7 @@ fn (mut g Generator) unmodeled_write(node &flat.Node, mut state State) ! {
 	}
 	g.check_local_effect(node)!
 	g.forget_value(g.a.child(node, 1), mut state)!
+	g.written_value = g.order_mark(g.can_change(g.a.child(node, 1)), state)
 	g.unseen_effect(node, true, mut state)!
 }
 

@@ -2,6 +2,19 @@ module verify
 
 import v.flat
 
+// callee_id returns what a call names. The method of `x.method[T](y)` is below
+// the index that lists the type arguments; such a call only uses the signature
+// of the method, whose type parameters are unmodeled.
+fn (g &Generator) callee_id(call &flat.Node) flat.NodeId {
+	id := g.a.child(call, 0)
+	callee := g.a.node(id)
+	if callee.kind == .index && callee.children_count >= 2 && callee.op == .none
+		&& callee.value == '' && g.a.child_node(callee, 0).kind == .selector {
+		return g.a.child(callee, 0)
+	}
+	return id
+}
+
 // The flat parser represents f[T](x) as a call whose target is an index.
 // A declared template with a builtin scalar type argument is specialized.
 // Any other explicit instantiation of a known function returns `Scalar.void`

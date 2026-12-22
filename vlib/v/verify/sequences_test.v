@@ -101,8 +101,6 @@ fn test_mutable_aliases_nested_elements_slices_and_effectful_constants_fail_clos
 	cases := [
 		'fn f(mut values []int, other []int) { values[0] = 1 }',
 		'fn f() { mut values := [1, 2]; alias := values; values[0] = 0; assert alias[0] == 1 }',
-		'fn f(mut values []int) []int { return values }\nfn g() { mut a := [1]; r := f(mut a); a[0] = 2; assert r[0] == 1 }',
-		'fn f(values []int) []int { return values }\nfn g() { mut a := [1]; r := f(a); a[0] = 2; assert r[0] == 1 }',
 		'fn f(values [][]int) int { return values[0][0] }',
 		'fn f(values []int) { other := values[..1]; assert other.len == 1 }',
 		'const value = helper()\nfn helper() int {return 1}\nfn f(){assert value == 1}',

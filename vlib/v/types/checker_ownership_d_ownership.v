@@ -343,6 +343,7 @@ mut:
 	frames                         []OwnershipFrame
 	branch_groups                  []OwnershipBranchGroup
 	pending_value_branch_groups    []OwnershipBranchGroup
+	conditional_result_root        flat.NodeId = flat.empty_node
 	pending_loop_label             string
 	deferred_aggregate_consumption map[int]int
 	index_move_reads               map[int]bool
@@ -6518,12 +6519,13 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 }
 
 // Match the independent copy inserted when a by-value parameter is stored in an
-// aggregate. Strings acquire their own buffer; explicit user destructors retain
-// their existing transfer policy.
+// aggregate (see ownership_clone_autofree_aggregate_alias). Strings acquire their own
+// buffer. A type with an explicit destructor is copied only when it also has a clone.
 fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
 	if !tc.autofree_mode || unalias_type(typ) is Pointer
 		|| !tc.ownership_type_requires_destruction(typ)
-		|| (typ !is String && tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none)
+		|| (typ !is String && tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none
+			&& !tc.ownership_custom_drops_have_clone(typ))
 		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
 		return false
 	}
@@ -15838,7 +15840,10 @@ fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rh
 		return true
 	}
 	mut moved_sources := []OwnershipConditionalMoveSource{}
+	prev_root := tc.ownership_state().conditional_result_root
+	tc.ownership_state().conditional_result_root = cond_id
 	mut marked := tc.ownership_collect_conditional_result(lhs_name, cond_id, lhs_type, pos, mut moved_sources)
+	tc.ownership_state().conditional_result_root = prev_root
 	for move in moved_sources {
 		target_name := lhs_name + move.target_suffix
 		tc.ownership_reject_global_move(move.source, pos, target_name, false)
@@ -16226,6 +16231,15 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			tc.ownership_mark_owned(lhs_name, tc.resolve_type(id), pos)
 			return true
 		}
+		// A local that only some branches yield stays the owner on the other paths. Under
+		// `-autofree` its branch gives the result a copy, so the local is still dropped
+		// after the paths join.
+		if tc.autofree_mode && node.kind == .ident && name in tc.ownership_state().owned_vars
+			&& !tc.ownership_conditional_yields_name(tc.ownership_state().conditional_result_root,
+				name, 0) && tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
+			tc.ownership_mark_owned(lhs_name, source_type, pos)
+			return true
+		}
 		if tc.ownership_collect_named_conditional_move_sources(name, mut moved_sources) {
 			return true
 		}
@@ -16354,6 +16368,60 @@ fn (mut tc TypeChecker) ownership_autofree_clone_branch_name(expr_id flat.NodeId
 	st.borrowed_projection_actions[int(expr_id)] = .clone_value
 	st.borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+// ownership_conditional_yields_name reports whether every branch of the `if`, `match` or
+// `or` expression `id`, including nested ones, yields the local `name` itself.
+fn (tc &TypeChecker) ownership_conditional_yields_name(id flat.NodeId, name string, depth int) bool {
+	if depth > 32 || !tc.valid_node_id(id) {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	node := tc.a.nodes[int(clean_id)]
+	match node.kind {
+		.if_expr {
+			if node.children_count < 3 {
+				return false
+			}
+			else_id := tc.a.child(&node, 2)
+			else_tail := if tc.valid_node_id(else_id) && tc.a.nodes[int(else_id)].kind == .if_expr {
+				else_id
+			} else {
+				tc.branch_tail_expr_id(else_id)
+			}
+			return tc.ownership_conditional_yields_name(tc.branch_tail_expr_id(tc.a.child(&node, 1)),
+				name, depth + 1) && tc.ownership_conditional_yields_name(else_tail, name, depth + 1)
+		}
+		.match_stmt {
+			mut branches := 0
+			for i in 1 .. node.children_count {
+				branch_id := tc.a.child(&node, i)
+				if !tc.valid_node_id(branch_id) || tc.a.nodes[int(branch_id)].kind != .match_branch {
+					continue
+				}
+				branches++
+				if !tc.ownership_conditional_yields_name(tc.branch_tail_expr_id(branch_id), name,
+					depth + 1) {
+					return false
+				}
+			}
+			return branches > 0
+		}
+		.or_expr {
+			if node.children_count < 2 || node.value in ['!', '?'] {
+				return false
+			}
+			return tc.ownership_conditional_yields_name(tc.a.child(&node, 0), name, depth + 1)
+				&& tc.ownership_conditional_yields_name(tc.branch_tail_expr_id(tc.a.child(&node, 1)),
+					name, depth + 1)
+		}
+		.ident {
+			return node.value == name
+		}
+		else {
+			return false
+		}
+	}
 }
 
 fn (mut tc TypeChecker) ownership_collect_named_conditional_move_sources(name string, mut moved_sources []OwnershipConditionalMoveSource) bool {

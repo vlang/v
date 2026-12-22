@@ -76,7 +76,7 @@ fn caller(xs []string, d int) int {
 	assert division.all('hard' !in it.dependencies)
 }
 
-fn test_abstract_calls_reject_ambiguous_signatures_and_shared_handles() ! {
+fn test_abstract_calls_with_ambiguous_results_and_shared_handles() ! {
 	program := abstract_program('fn C.value() int
 fn C.value() u32
 fn ambiguous() int { return C.value() }
@@ -95,7 +95,8 @@ fn handles() {
 	C.send(c)
 }
 ')!
-	assert abstract_skip_reason(program, 'ambiguous') != ''
+	// The declarations disagree, so the result is any `int`.
+	assert abstract_skip_reason(program, 'ambiguous') == ''
 	// V lets a callee write an immutable map through a `mut` field.
 	assert abstract_skip_reason(program, 'sharing').contains('maps')
 	assert abstract_skip_reason(program, 'handles').contains('channel')

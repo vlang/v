@@ -84,7 +84,8 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		if node.children_count < 1 || node.value_text() != '' {
 			return g.failure(node, 'unsupported call expression')
 		}
-		callee := g.a.child_node(node, 0)
+		callee_id := g.callee_id(node)
+		callee := g.a.node(callee_id)
 		mut target := callee.value
 		if _ := g.c_builtin_call(callee) {
 			for child in g.a.children_of(node)[1..] {
@@ -101,7 +102,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			&& 'C' !in locals {
 			// `C.name(...)` calls a C prototype; it is translated as an abstract call.
 			target = 'C.${callee.value}'
-			g.method_targets[int(g.a.child(node, 0))] = target
+			g.method_targets[int(callee_id)] = target
 		} else if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls, mut generic_calls)!
 			if owner == '' && callee.value in ['clone', 'wait'] && node.children_count == 1 {
@@ -111,7 +112,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			if owner == '' {
 				// Resolved against builtin signatures once the receiver type is known.
-				g.abstract_methods[int(g.a.child(node, 0))] = callee.value
+				g.abstract_methods[int(callee_id)] = callee.value
 				for child in g.a.children_of(node)[1..] {
 					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 				}
@@ -127,20 +128,21 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			if target !in g.functions && target !in g.signatures && target !in g.override_groups
 				&& g.function_field(record, callee.value) != none {
 				// `s.callback(x)` calls the function that a field holds.
-				g.abstract_methods[int(g.a.child(node, 0))] = callee.value
+				g.abstract_methods[int(callee_id)] = callee.value
 				for child in g.a.children_of(node)[1..] {
 					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 				}
 				return ''
 			}
-			g.method_targets[int(g.a.child(node, 0))] = target
+			g.method_targets[int(callee_id)] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {
 			return g.failure(node, 'unsupported indirect call')
 		}
 		if target == 'error' && target !in g.functions && target !in locals && is_literal_error(g.a, node) {
 			return ''
 		}
-		if g.is_builtin_panic(node, callee.value in locals) {
+		if g.is_builtin_panic(node, callee.value in locals)
+			|| g.is_builtin_exit(node, callee.value in locals) {
 			for child in g.a.children_of(node)[1..] {
 				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 			}
@@ -245,7 +247,20 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.capture_inline_exit(state.path, Value{ typ: .void, present: present })
 	}
 	state.path = g.inline_exit.path
-	return g.inline_exit.value
+	result := if function.body.any(g.a.node(it).kind == .defer_stmt) {
+		g.rewritten_buffers(g.inline_exit.value)
+	} else {
+		g.inline_exit.value
+	}
+	if result.typ == .opaque && result.type_name == ''
+		&& !is_pointer_type(g.a.node(function.node).typ_text().trim_left('?!')) {
+		// The payload keeps the declared type, not that of one returned value.
+		return Value{
+			...result
+			type_name: g.return_payload
+		}
+	}
+	return result
 }
 
 fn (mut g Generator) capture_inline_exit(path string, value Value) {

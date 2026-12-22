@@ -42,7 +42,13 @@ fn test_eval_integer_parsing() ! {
 }
 ')!
 	parse_path := os.join_path(eval_cli_dir, 'parse.v')
+	// Reuse the builtin width assertions without initializing unrelated test data.
+	source := os.read_file(os.join_path(@VROOT, 'vlib', 'builtin', 'string_int_test.v'))!
+	start := source.index('fn test_string_int_uses_target_width() {') or { return error('missing target width test') }
+	end := source.index_after('\n}', start) or { return error('missing target width test terminator') }
 	os.write_file(parse_path, 'import strconv
+
+${source[start..end + 2]}
 
 fn main() {
 	assert "7".i64() == i64(7)
@@ -57,13 +63,6 @@ fn main() {
 	assert strconv.parse_int("0x_f", 0, 0)! == i64(15)
 	underscored := strconv.parse_int("1_000", 10, 64) or { i64(-1) }
 	assert underscored == -1
-	println("parsed")
-}
-')!
-	width_path := os.join_path(eval_cli_dir, 'width.v')
-	source := os.read_file(os.join_path(@VROOT, 'vlib', 'builtin', 'string_int_test.v'))!
-	os.write_file(width_path, source + '
-fn main() {
 	test_string_int_uses_target_width()
 	println("parsed")
 }
@@ -74,7 +73,6 @@ fn main() {
 		[@VEXE, '-b', 'c', '-o', exe, path],
 		[eval_cli_compiler, '-b', 'eval', path],
 		[eval_cli_compiler, '-b', 'eval', parse_path],
-		[eval_cli_compiler, '-b', 'eval', width_path],
 	]
 	results := parallel.amap(commands, os.exec, workers: 4)
 	for i, result in results {
@@ -83,9 +81,7 @@ fn main() {
 	c := os.exec([exe])
 	assert c.exit_code == 0, c.output
 	assert results[1].output == c.output
-	for result in results[2..] {
-		assert result.output.trim_space() == 'parsed'
-	}
+	assert results[2].output.trim_space() == 'parsed', results[2].output
 }
 
 fn assert_linux_arm64_object(path string) {
