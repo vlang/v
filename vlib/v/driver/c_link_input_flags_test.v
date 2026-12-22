@@ -1111,12 +1111,21 @@ fn test_native_source_language_flags() {
 fn write_joined_cpp_fixture(root string, extension string) !string {
 	os.mkdir_all(root)!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'joined_cpp_flag' }\n")!
-	os.write_file(os.join_path(root, 'joined.c'), '#include <string>
-extern "C" int joined_cpp_probe(void) { std::string value(128, \'v\'); return int(value.size()); }
+	// Explicit operator calls keep the C++ runtime dependency even when the optimizer
+	// would elide a new-expression followed by delete.
+	for name, value in {
+		'joined':    128
+		'separated': 129
+	} {
+		os.write_file(os.join_path(root, '${name}.c'), '#include <new>
+extern "C" int ${name}_cpp_probe(void) {
+	void *p = ::operator new(${value}, std::nothrow);
+	if (!p) return -1;
+	::operator delete(p);
+	return ${value};
+}
 ')!
-	os.write_file(os.join_path(root, 'separated.c'), '#include <string>
-extern "C" int separated_cpp_probe(void) { std::string value(129, \'v\'); return int(value.size()); }
-')!
+	}
 	os.write_file(os.join_path(root, 'probe.h'), 'int joined_cpp_probe(void);\nint separated_cpp_probe(void);\n')!
 	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, 'module main
