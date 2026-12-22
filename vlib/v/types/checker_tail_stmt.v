@@ -22361,7 +22361,7 @@ fn (tc &TypeChecker) optional_c_type_name(typ &Type) string {
 	if inner_ct == 'int' {
 		return prefix
 	}
-	return '${prefix}_${inner_ct.replace('*', 'ptr').replace(' ', '_')}'
+	return naming.optional_payload_name(inner_ct, typ is ResultType)
 }
 
 // resolve_type_name_for_method resolves resolve type name for method information for types.

@@ -240,11 +240,11 @@ fn main() {
 		}
 	})
 	array_body := or_review_c_body(c_source, 'void array_optional_element_fallback_run(')
-	assert array_body.contains('__v_option_i64 __arr_opt_'), 'missing loaded optional temp'
+	assert array_body.contains('__Vo_i64 __arr_opt_'), 'missing loaded optional temp'
 	assert array_body.contains('i64 err = 7;'), 'explicit outer err was not preserved'
 	assert !array_body.contains('IError err = __arr_opt_'), 'element failure branch binds an Option error'
 	map_body := or_review_c_body(c_source, 'void map_optional_element_fallback_run(')
-	assert map_body.contains('__v_option_i64 __map_opt_'), 'missing loaded map optional temp'
+	assert map_body.contains('__Vo_i64 __map_opt_'), 'missing loaded map optional temp'
 	assert map_body.contains('i64 err = 7;'), 'explicit outer err was not preserved'
 	assert !map_body.contains('IError err = __map_opt_'), 'map element failure branch binds an Option error'
 }

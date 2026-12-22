@@ -4707,7 +4707,7 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 	}
 	recv_ct := g.tc.c_type(params[0])
 	// Use the method's ABI return type (matching `cname`'s signature and the callback
-	// fn-pointer typedef): an option/result is `__v_option_T`, a fixed array its
+	// fn-pointer typedef): an option/result is `__Vo_T`, a fixed array its
 	// `_v_ret_*` wrapper — not the bare `c_type` (`__v_option`/`Array_fixed_*`).
 	ret_ct := g.fn_return_type_name(ret)
 	base_pointer_depth := cgen_type_pointer_depth(base_type)
@@ -4929,7 +4929,7 @@ fn (mut g FlatGen) gen_spawn_expr(node flat.Node) {
 	// The spawned call's return type: heap-captured by the wrapper so a later
 	// `[]thread T .wait()` can recover the value (void callees just return NULL).
 	// Use the callee's ABI return type, not the bare value type: an option/result
-	// return is `__v_option_T` (not the generic `__v_option`, whose payload is `int`) and a
+	// return is `__Vo_T` (not the generic `__v_option`, whose payload is `int`) and a
 	// fixed-array return is its `_v_ret_*` wrapper struct. The wrapper mallocs and
 	// assigns this type, and `[]thread T.wait()` must read back the same layout.
 	mut ret_type := g.tc.resolve_type(call_id)
@@ -7681,7 +7681,7 @@ fn (mut g FlatGen) gen_block_expr_value_then_defers(value_id flat.NodeId, defer_
 	if none_id := g.block_expr_none_value(value_id) {
 		// A `none` reads nothing and has no effect, so the defers may run before it. Its own
 		// type is the generic Option, not the one the context writes it as (`(?int, int)`
-		// writes `__v_option_i64`), so it gets no temporary. A nested block ending in `none`
+		// writes `__Vo_i64`), so it gets no temporary. A nested block ending in `none`
 		// is run for its statements and defers first.
 		if none_id != value_id {
 			g.gen_expr(value_id)
