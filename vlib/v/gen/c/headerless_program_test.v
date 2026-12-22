@@ -148,7 +148,7 @@ fn test_posix_hello_world_c_has_no_includes() {
 	}
 }
 
-fn test_headerless_statistics_and_bodyless_libc_bindings() {
+fn test_headerless_statistics_libc_and_boehm() {
 	$if windows || freestanding || vinix {
 		return
 	}
@@ -175,13 +175,23 @@ fn main() {
 	C.puts(c"OK")
 }
 ')!
+	thread_source, dlopen_source := write_headerless_boehm_sources(root)!
 	stats_job := spawn run_headerless_target_v(['-nocache', '-cc', 'clang', '-stats', stats_source])
-	libc := run_headerless_target_v(['-nocache', '-gc', 'none', 'run', libc_source])
+	libc_job := spawn run_headerless_target_v(['-nocache', '-gc', 'none', 'run', libc_source])
+	thread_job := spawn run_headerless_host_v(['-nocache', '-gc', 'boehm', 'run', thread_source])
+	dlopen_run := run_headerless_host_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run',
+		dlopen_source])
+	thread_run := thread_job.wait()
+	libc := libc_job.wait()
 	stats := stats_job.wait()
 	assert stats.exit_code == 0, stats.output
 	assert stats.output.contains('1 passed'), stats.output
 	assert libc.exit_code == 0, libc.output
 	assert libc.output == 'OK\n', libc.output
+	assert thread_run.exit_code == 0, thread_run.output
+	assert thread_run.output == 'OK\n', thread_run.output
+	assert dlopen_run.exit_code == 0, dlopen_run.output
+	assert dlopen_run.output == 'OK\n', dlopen_run.output
 }
 
 fn test_bsd_executable_uses_native_sysctl_ownership() {
@@ -238,15 +248,7 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 	}
 }
 
-fn test_headerless_boehm_spawned_threads_and_dlopen() {
-	$if windows || freestanding || vinix {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_boehm_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
+fn write_headerless_boehm_sources(root string) !(string, string) {
 	thread_source := os.join_path(root, 'threads.v')
 	os.write_file(thread_source, 'fn churn() {
 	for i in 0 .. 8 {
@@ -278,14 +280,7 @@ fn main() {
  println("OK")
 }
 ')!
-	thread_job := spawn run_headerless_host_v(['-nocache', '-gc', 'boehm', 'run', thread_source])
-	dlopen_run := run_headerless_host_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run',
-		dlopen_source])
-	thread_run := thread_job.wait()
-	assert thread_run.exit_code == 0, thread_run.output
-	assert thread_run.output == 'OK\n', thread_run.output
-	assert dlopen_run.exit_code == 0, dlopen_run.output
-	assert dlopen_run.output == 'OK\n', dlopen_run.output
+	return thread_source, dlopen_source
 }
 
 fn assert_self_c_directory_bindings(code string) {
