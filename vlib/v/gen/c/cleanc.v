@@ -22674,7 +22674,7 @@ fn (mut g FlatGen) system_libc_preamble() {
 	g.writeln('\tcontext->start = start; context->arg = arg; context->result = NULL;')
 	g.writeln('\tresult.context = context;')
 	g.writeln('\tresult.handle = ${g.windows_spawn_create_fn()}(NULL, __v_thread_stack_size, __v_windows_thread_start, context, 0, NULL);')
-	g.writeln('\tif (!result.handle) { DWORD error = GetLastError(); free(context); if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %lu\\n", (unsigned long)error); abort(); }')
+	g.writeln('\tif (!result.handle) { DWORD error = GetLastError(); __v_thread_free(context); if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %lu\\n", (unsigned long)error); abort(); }')
 	g.writeln('\treturn result;')
 	g.writeln('}')
 	g.writeln('static void* __v_thread_join(__v_thread thread) {')
@@ -22709,20 +22709,32 @@ fn (mut g FlatGen) system_libc_preamble() {
 	g.writeln('#endif')
 }
 
-// windows_spawn_create_fn names the call that creates a Windows spawn thread. Under Boehm
+// windows_spawn_create_fn names the call that creates a Windows spawn thread. Under vgc it is
+// vgc's own function, which registers the thread before it starts to run. Under Boehm
 // it is GC_CreateThread, which registers the thread with the collector; a thread from plain
 // CreateThread is unknown to it and aborts the next collection. This unit does not include
 // gc.h, so gc.h's own CreateThread redirect never applies here.
 fn (g &FlatGen) windows_spawn_create_fn() string {
-	if 'gcboehm' in g.compile_defines && g.target.os == 'windows' {
-		return 'GC_CreateThread'
+	if g.target.os == 'windows' {
+		if 'gcboehm' in g.compile_defines {
+			return 'GC_CreateThread'
+		}
+		if g.uses_vgc_threads() {
+			// The macro that thread_allocation_helpers defines.
+			return '__v_vgc_create_thread'
+		}
 	}
 	return 'CreateThread'
 }
 
+// uses_vgc_threads reports whether vgc's functions that start threads are part of the program.
+fn (g &FlatGen) uses_vgc_threads() bool {
+	return 'vgc' in g.compile_defines && g.has_builtins && !g.no_builtin
+}
+
 // thread_allocation_helpers emits allocator helpers for spawn argument/result
-// wrappers. Under Boehm these wrappers must be scanned GC roots until the worker
-// is joined; libc malloc memory is invisible to the collector.
+// wrappers. Under Boehm and vgc these wrappers must be scanned GC roots until the
+// worker is joined; libc malloc memory is invisible to the collector.
 fn (mut g FlatGen) thread_allocation_helpers() {
 	// portable_native_runtime_helpers embeds the boehm helpers as `static` definitions in
 	// object-file and cross C output. Declare them here with that linkage, before the first
@@ -22761,9 +22773,28 @@ fn (mut g FlatGen) thread_allocation_helpers() {
 		g.writeln('#define dlopen v_gc_dlopen')
 		g.inlined_c_active_macros['dlopen'] = true
 	}
+	if g.uses_vgc_threads() {
+		// Defined in vlib/builtin/vgc_d_vgc.c.v. They take pointers for the sizes and flags,
+		// because this can come before every typedef of V and of windows.h. The names of the
+		// Windows macro's parameters are the ones of CreateThread.
+		g.writeln('void* vgc_root_alloc(void* size);')
+		g.writeln('void vgc_root_free(void* ptr);')
+		if g.target.os == 'windows' {
+			g.writeln('void* vgc_create_thread(void* security, void* stack_size, void* start, void* arg, void* flags, void* id);')
+			g.writeln('#define __v_vgc_create_thread(security, stack_size, start, arg, flags, id) ((HANDLE)vgc_create_thread((void*)(security), (void*)(size_t)(stack_size), (void*)(start), (void*)(arg), (void*)(size_t)(flags), (void*)(id)))')
+		} else {
+			g.writeln('int vgc_pthread_create(void* thread, void* attr, void* start, void* arg);')
+			g.writeln('#define pthread_create vgc_pthread_create')
+			g.inlined_c_active_macros['pthread_create'] = true
+		}
+	}
 	g.writeln('static void* __v_thread_alloc(size_t size) {')
 	g.writeln('#if defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
 	g.writeln('\tvoid* p = v_gc_malloc_uncollectable(size);')
+	if g.uses_vgc_threads() {
+		g.writeln('#elif defined(CUSTOM_DEFINE_vgc)')
+		g.writeln('\tvoid* p = vgc_root_alloc((void*)size);')
+	}
 	g.writeln('#else')
 	g.writeln('\tvoid* p = malloc(size);')
 	g.writeln('#endif')
@@ -22773,6 +22804,10 @@ fn (mut g FlatGen) thread_allocation_helpers() {
 	g.writeln('static void __v_thread_free(void* ptr) {')
 	g.writeln('#if defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
 	g.writeln('\tv_gc_free(ptr);')
+	if g.uses_vgc_threads() {
+		g.writeln('#elif defined(CUSTOM_DEFINE_vgc)')
+		g.writeln('\tvgc_root_free(ptr);')
+	}
 	g.writeln('#else')
 	g.writeln('\tfree(ptr);')
 	g.writeln('#endif')
@@ -23542,7 +23577,7 @@ fn (mut g FlatGen) headerless_thread_runtime() {
 	g.writeln('\tcontext->start = start; context->arg = arg; context->result = NULL;')
 	g.writeln('\tresult.context = context;')
 	g.writeln('\tresult.handle = ${g.windows_spawn_create_fn()}(NULL, __v_thread_stack_size, __v_windows_thread_start, context, 0, NULL);')
-	g.writeln('\tif (!result.handle) { DWORD error = GetLastError(); free(context); if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %lu\\n", (unsigned long)error); abort(); }')
+	g.writeln('\tif (!result.handle) { DWORD error = GetLastError(); __v_thread_free(context); if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %lu\\n", (unsigned long)error); abort(); }')
 	g.writeln('\treturn result;')
 	g.writeln('}')
 	g.writeln('static void* __v_thread_join(__v_thread thread) {')

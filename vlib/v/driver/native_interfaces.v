@@ -94,7 +94,8 @@ fn v_pinned_web_native_interfaces_digests_cached(vroot string, mut digests map[s
 
 // These compiler-shipped headers declare inline helpers over system types only:
 // `pthread_helper.h` (pthread wrappers whose out-of-line copies `v.workers` links
-// from the separate `pthread_helper.o` #flag object) and `cmdexec_poll.h` (a
+// from the separate `pthread_helper.o` #flag object; with `-gc vgc` they call a
+// function of `builtin` to start a thread) and `cmdexec_poll.h` (a
 // `poll` wrapper) and the Linux getrandom wrapper used by net.websocket.
 // No cached unit owns native state through them. Like the
 // mbedTLS contract above, this one is explicit: V never opens a header to infer it.
@@ -104,7 +105,7 @@ fn v_pinned_web_native_interfaces_digests_cached(vroot string, mut digests map[s
 // its digest is updated.
 const v_compiler_native_interfaces = {
 	'vlib/crypto/rand/internal/getrandom_linux.h': '35509072de889e8606a94ba0e25f4d7663d239216c7dd46ab018a0dfacb76a46'
-	'vlib/v/pthread_helper.h':                     '9ae3ff4201f3d0f224eb6522710d09a1424456d0caa6e9e37f2a75a5a41a74ae'
+	'vlib/v/pthread_helper.h':                     '2a0137b5298db0d69d91b6d6b7b2831b37de17adb34ddd2ccb53ec747f9f0420'
 	'vlib/v/cmdexec/cmdexec_poll.h':               '84e10482377fb00a9b9e7705dea55d3797a07d2f7df459be2886b7933ab31e90'
 }
 
