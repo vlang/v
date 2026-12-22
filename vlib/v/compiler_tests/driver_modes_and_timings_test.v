@@ -238,7 +238,7 @@ int main(void) {
 
 	cross_c_source := os.join_path(root, 'cross_target.v')
 	cross_c_output := os.join_path(root, 'cross_target.c')
-	os.write_file(cross_c_source, 'fn main() {}\n')!
+	os.write_file(cross_c_source, 'fn main() { println(42) }\n')!
 	cross_target_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
 	cross_c_compile := run_driver_review_process(v_bin, ['-nocache', '-os', cross_target_os, '-o',
 		cross_c_output, cross_c_source], driver_review_environment())
