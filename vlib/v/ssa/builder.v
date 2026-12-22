@@ -17515,6 +17515,13 @@ fn (mut b Builder) register_interface_method_stub_for(name string, base_id flat.
 	return stub_id
 }
 
+struct InterfaceDispatchTarget {
+	method_id   int
+	dispatch_id TypeID
+	impl        u32
+	owner       u32
+}
+
 fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id u32, func_name string, method string, param_types []TypeID, ret_type TypeID) {
 	impl_ids := b.tc.interface_impl_names(interface_id)
 	old_func := b.cur_func
@@ -17552,8 +17559,7 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 
 	mut cases := []BlockID{}
 	mut checks := []BlockID{}
-	mut methods := []int{}
-	mut concrete_types := []TypeID{}
+	mut targets := []InterfaceDispatchTarget{}
 	for impl_id in impl_ids {
 		impl_name := flat.source_type_name(impl_id).trim_left('&').trim_space()
 		if impl_name == 'array' || impl_name.starts_with('[]') {
@@ -17563,14 +17569,22 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 			// `C.array.<method>` symbols in native backends.
 			continue
 		}
-		method_id := b.interface_concrete_method_id(impl_id, method) or { continue }
+		mut owner := flat.source_type_id(impl_name)
+		method_id := b.interface_concrete_method_id(impl_id, method) or {
+			owner = b.tc.embedded_method_value_owner(owner, method) or { continue }
+			b.interface_concrete_method_id(owner, method) or { continue }
+		}
 		if method_id == func_id {
 			continue
 		}
 		checks << b.m.add_block(func_id, 'interface_${method}_check_${cases.len}')
 		cases << b.m.add_block(func_id, 'interface_${method}_case_${cases.len}')
-		methods << method_id
-		concrete_types << b.interface_dispatch_id(interface_type, impl_id)
+		targets << InterfaceDispatchTarget{
+			method_id:   method_id
+			dispatch_id: b.interface_dispatch_id(interface_type, impl_id)
+			impl:        flat.source_type_id(impl_name)
+			owner:       owner
+		}
 	}
 	default_block := b.m.add_block(func_id, 'interface_${method}_default')
 	if checks.len == 0 {
@@ -17585,9 +17599,10 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 		return
 	}
 	b.block_instr1(.jmp, entry, b.void_type, ValueID(checks[0]))
-	for index, method_id in methods {
+	for index, target in targets {
+		method_id := target.method_id
 		b.cur_block = checks[index]
-		concrete_type := concrete_types[index]
+		concrete_type := target.dispatch_id
 		type_const := b.m.get_or_add_const(b.i32_type, '${concrete_type}')
 		matches := b.block_instr2(.eq, checks[index], b.i1_type, concrete_typ, type_const)
 		next := if index + 1 < checks.len {
@@ -17610,15 +17625,26 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 			}
 		}
 		if method_params.len == 0 {
-			method_params << b.resolve_type(impl_ids[index])
+			method_params << b.resolve_type(target.owner)
 		}
 		mut call_args := []ValueID{}
 		call_args << b.m.add_value(.func_ref, b.void_type, b.m.funcs[method_id].name, method_id)
+		// The interface stores the outer object even when the method belongs
+		// to a later embed. Adjust its address before adapting the receiver.
+		mut address := object
+		if target.owner != target.impl {
+			outer := b.emit1(.bitcast, b.m.type_store.get_ptr(b.resolve_type(target.impl)), object)
+			field := flat.source_type_name(target.owner).all_after_last('.').all_before('[')
+			address = b.get_field_ptr(outer, field)
+			if b.is_pointer_type(b.deref_type(address)) {
+				address = b.emit1(.load, b.deref_type(address), address)
+			}
+		}
 		receiver_type := method_params[0]
 		receiver := if b.is_pointer_type(receiver_type) {
-			b.emit1(.bitcast, receiver_type, object)
+			b.emit1(.bitcast, receiver_type, address)
 		} else {
-			receiver_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(receiver_type), object)
+			receiver_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(receiver_type), address)
 			b.emit1(.load, receiver_type, receiver_ptr)
 		}
 		call_args << receiver
