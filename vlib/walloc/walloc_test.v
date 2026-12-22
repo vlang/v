@@ -18,6 +18,7 @@ fn check_pattern(p &u8, size int, seed u8) {
 
 fn test_small_alloc_sizes() {
 	mut w := new_walloc()
+	defer { w.release_simulation() }
 	sizes := [1, 2, 3, 5, 8, 9, 15, 17, 24, 33, 40, 48, 64, 80, 100, 128, 200, 248, 255, 256]
 	mut ptrs := []voidptr{cap: sizes.len}
 	unsafe {
@@ -43,6 +44,7 @@ fn test_small_alloc_sizes() {
 
 fn test_small_freelist_reuse_many() {
 	mut w := new_walloc()
+	defer { w.release_simulation() }
 	mut ptrs := []voidptr{cap: 1000}
 	unsafe {
 		for _ in 0 .. 1000 {
@@ -71,6 +73,7 @@ fn test_small_freelist_reuse_many() {
 
 fn test_zero_size_and_nil_free() {
 	mut w := new_walloc()
+	defer { w.release_simulation() }
 	unsafe {
 		p := w.malloc(0)
 		assert p != nil
@@ -82,6 +85,7 @@ fn test_zero_size_and_nil_free() {
 
 fn test_large_alloc() {
 	mut w := new_walloc()
+	defer { w.release_simulation() }
 	sizes := [257, 300, 1000, 4096, 70000, 200000]
 	mut ptrs := []voidptr{cap: sizes.len}
 	unsafe {
@@ -103,6 +107,7 @@ fn test_large_alloc() {
 
 fn test_calloc_zeroed() {
 	mut w := new_walloc()
+	defer { w.release_simulation() }
 	unsafe {
 		for s in [1, 16, 300, 5000] {
 			p := w.calloc(uint(s))
@@ -127,6 +132,7 @@ fn test_calloc_zeroed() {
 
 fn test_large_best_fit_and_merge() {
 	mut w := new_walloc()
+	defer { w.release_simulation() }
 	unsafe {
 		a := w.malloc(1000)
 		b := w.malloc(2000)
@@ -159,6 +165,7 @@ fn test_large_best_fit_and_merge() {
 
 fn test_split_repurpose_to_small_freelist() {
 	mut w := new_walloc()
+	defer { w.release_simulation() }
 	unsafe {
 		a := w.malloc(1000)
 		assert a != nil
@@ -184,6 +191,7 @@ fn test_split_repurpose_to_small_freelist() {
 
 fn test_head_split_across_page_boundary() {
 	mut w := new_walloc()
+	defer { w.release_simulation() }
 	unsafe {
 		a := w.malloc(1000)
 		assert a != nil
@@ -240,6 +248,7 @@ fn test_head_split_across_page_boundary() {
 
 fn test_grow_and_oom() {
 	mut w := new_walloc()
+	defer { w.release_simulation() }
 	unsafe {
 		// force several linear-memory grows (16MiB reservation)
 		mut ptrs := []voidptr{}
@@ -263,6 +272,7 @@ fn test_grow_and_oom() {
 
 fn test_stress_mixed() {
 	mut w := new_walloc()
+	defer { w.release_simulation() }
 	mut state := u64(0x853c49e6748fea9b)
 	mut live := []voidptr{}
 	mut live_sizes := []int{}

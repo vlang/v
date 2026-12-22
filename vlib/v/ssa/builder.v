@@ -840,6 +840,10 @@ fn native_c_struct_abi(struct_name string, target TargetData) ?NativeCStructAbi 
 }
 
 fn native_c_struct_field_type(struct_name string, field_name string) ?u32 {
+	// These POSIX fields use the platform word size, unlike a C int.
+	if struct_name == 'C.timespec' && field_name in ['tv_sec', 'tv_nsec'] {
+		return flat.source_type_isize
+	}
 	if struct_name == 'C.tm' && field_name == 'tm_gmtoff' {
 		return flat.source_type_i64
 	}
