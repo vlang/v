@@ -866,10 +866,12 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 		return false
 	}
 	fn_node := tc.a.node(declaration)
-	if fn_node.skip_ownership_drops()
-		|| tc.declaration_has_attribute(declaration, 'manualfree') {
+	if fn_node.skip_ownership_drops() {
 		return false
 	}
+	// A `@[manualfree]` body makes no implicit copies, so it gets the stricter check of
+	// ownership_manualfree_param_only_read.
+	is_manualfree := tc.declaration_has_attribute(declaration, 'manualfree')
 	mut parameter := ''
 	mut current := 0
 	for j in 0 .. fn_node.children_count {
@@ -882,6 +884,19 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 		current++
 	}
 	if parameter == '' { return false }
+	if is_manualfree {
+		// An alias of `string` can define its own `clone` and operators, which can keep the
+		// argument.
+		if param_type !is String { return false }
+		mut has_statement := false
+		for j in 0 .. fn_node.children_count {
+			body := tc.a.child(fn_node, j)
+			if tc.a.node(body).kind == .param { continue }
+			has_statement = true
+			if !tc.ownership_manualfree_param_only_read(body, parameter) { return false }
+		}
+		return has_statement
+	}
 	mut has_body := false
 	for j in 0 .. fn_node.children_count {
 		body := tc.a.child(fn_node, j)
@@ -890,6 +905,82 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 		if !tc.ownership_param_does_not_escape(body, parameter, param_type, depth) { return false }
 	}
 	return has_body
+}
+
+// ownership_manualfree_param_only_read reports a `@[manualfree]` body that only reads the
+// string parameter: as a map key (`m[key]`, which a map copies when it stores a key), as the
+// receiver of the builtin `key.clone()`, in a comparison with another `string`, or for `key.len`.
+// Any other use of the parameter can keep it, also an operator that an alias type defines.
+fn (tc &TypeChecker) ownership_manualfree_param_only_read(id flat.NodeId, parameter string) bool {
+	if !tc.valid_node_id(id) || !tc.ownership_expr_mentions_name(id, parameter) {
+		return true
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.ident {
+			return false
+		}
+		.fn_literal, .lambda_expr, .spawn_expr {
+			return false
+		}
+		.index {
+			if node.children_count == 2 && node.value != 'range' {
+				base_id := tc.a.child(node, 0)
+				key := tc.a.child_node(node, 1)
+				if key.kind == .ident && key.value == parameter
+					&& unalias_type(tc.resolve_type(base_id)) is Map {
+					return tc.ownership_manualfree_param_only_read(base_id, parameter)
+				}
+			}
+		}
+		.call {
+			if node.children_count == 1 {
+				callee := tc.a.child_node(node, 0)
+				if callee.kind == .selector && callee.value == 'clone' && callee.children_count == 1 {
+					recv := tc.a.child_node(callee, 0)
+					if recv.kind == .ident && recv.value == parameter {
+						// A generic template can leave the call unresolved. The receiver is
+						// exactly `string`, so it still names the builtin method.
+						if resolved := tc.resolved_call_name(id) {
+							if resolved != 'string.clone' { return false }
+						}
+						return tc.ownership_fn_declared_in_builtin('string.clone')
+					}
+				}
+			}
+		}
+		.selector {
+			if node.value == 'len' && node.children_count == 1 {
+				base := tc.a.child_node(node, 0)
+				if base.kind == .ident && base.value == parameter {
+					return true
+				}
+			}
+		}
+		.infix {
+			if node.op in [.eq, .ne, .lt, .gt, .le, .ge] && node.children_count == 2 {
+				for i in 0 .. 2 {
+					operand := tc.a.child_node(node, i)
+					if operand.kind == .ident && operand.value == parameter {
+						other := tc.a.child(node, 1 - i)
+						if tc.resolve_type(other) !is String { return false }
+						continue
+					}
+					if !tc.ownership_manualfree_param_only_read(tc.a.child(node, i), parameter) {
+						return false
+					}
+				}
+				return true
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_manualfree_param_only_read(tc.a.child(node, i), parameter) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_param_value_has_nothing_to_free reports a value that a drop does not
