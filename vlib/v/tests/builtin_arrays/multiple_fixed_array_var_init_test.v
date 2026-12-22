@@ -41,7 +41,19 @@ fn test_multiple_fixed_array_var_init() {
 }
 
 fn test_rectangular_fixed_array_cell_defaults() {
-	cells := [2][3]Cell{}
+	mut cells := [2][3]Cell{}
+	assert cells.len == 2
+	assert cells[0].len == 3
 	assert cells[0][0].mut_value == 10
 	assert cells[1][2].mut_value == 10
+	for i in 0 .. 2 {
+		for j in 0 .. 3 {
+			cells[i][j].mut_value = i * 10 + j
+		}
+	}
+	for i in 0 .. 2 {
+		for j in 0 .. 3 {
+			assert cells[i][j].mut_value == i * 10 + j
+		}
+	}
 }

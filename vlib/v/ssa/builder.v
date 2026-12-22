@@ -12971,7 +12971,8 @@ fn (b &Builder) is_fixed_array_type_name(type_name_id u32) bool {
 	if syntax.postfix_dims().len > 1 {
 		for dim in syntax.postfix_dims() {
 			length := flat.source_type_name(dim).replace('_', '')
-			if !b.is_decimal_int_text(length) && b.lookup_const_expr(length) == none {
+			if !b.is_decimal_int_text(length) && b.lookup_const_expr(length) == none
+				&& b.const_int_text_value(length) == none {
 				return false
 			}
 		}
@@ -13194,6 +13195,21 @@ fn (mut p ConstIntTextParser) unary(b &Builder) ?i64 {
 			}
 		}
 		return clean.i64()
+	}
+	// An integer cast such as the `int(k)` of `[2][int(k)]int`.
+	p.skip_space()
+	if p.pos < p.text.len && p.text[p.pos] == `(` {
+		value := p.unary(b)?
+		return match word {
+			'i8' { i64(i8(value)) }
+			'i16' { i64(i16(value)) }
+			'i32' { i64(i32(value)) }
+			'u8', 'byte' { i64(u8(value)) }
+			'u16' { i64(u16(value)) }
+			'u32' { i64(u32(value)) }
+			'int', 'i64', 'isize', 'u64', 'usize', 'uint' { value }
+			else { none }
+		}
 	}
 	expr_id := b.lookup_const_expr(word)?
 	value := b.const_int_literal_value(expr_id)?
