@@ -6427,8 +6427,10 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 	}
 	if clean_shape.has(.channel_type) {
 		channel_value := if is_ref { t.make_prefix(.mul, expr) } else { expr }
-		return t.make_call_typed('v_chan_str', [channel_value,
+		call := t.make_call_typed('v_chan_str', [channel_value,
 			t.make_string_literal(source_type_name(transform_trimmed_type_id(raw_base(clean_typ))))], flat.source_type_string)
+		t.a.nodes[call].flags |= flat.node_flag_channel_str
+		return call
 	}
 	if clean_shape.has(.function_compact) || clean_shape.has(.function_spaced) {
 		return t.make_string_literal(stringify_fn_type_display(clean_typ))
