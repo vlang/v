@@ -37,12 +37,21 @@ fn test_driver_doc_detection_skips_all_option_values() {
 	v_bin := build_driver_cli_v3()
 	source := os.join_path(root, 'app.v')
 	os.write_file(source, "fn main() { println('option-value-doc') }\n")!
-	for define_option in ['-d', '-define'] {
-		define_case := os.join_path(root, define_option.trim_left('-'))
-		os.mkdir_all(define_case)!
-		define := run_driver_in_work_folder(v_bin, ['-silent', define_option, 'doc', 'run', source], define_case)
-		assert define.exit_code == 0, '${define_option}: ${define.output}'
-		assert define.output == 'option-value-doc\n', define.output
+	options := ['-d', '-define', '-cov', '-coverage']
+	// Give each run its own source path, implicit executable and coverage directory.
+	for option in options {
+		work_dir := os.join_path(root, option.trim_left('-'))
+		os.mkdir_all(work_dir)!
+		os.cp(source, os.join_path(work_dir, 'app.v'))!
+	}
+	results := parallel.amap(options, fn [v_bin, root] (option string) os.Result {
+		work_dir := os.join_path(root, option.trim_left('-'))
+		return run_driver_in_work_folder(v_bin, ['-silent', option, 'doc', 'run',
+			os.join_path(work_dir, 'app.v')], work_dir)
+	}, workers: 4)
+	for i, result in results {
+		assert result.exit_code == 0, '${options[i]}: ${result.output}'
+		assert result.output == 'option-value-doc\n', result.output
 	}
 
 	project_case := os.join_path(root, 'project_case')
@@ -50,15 +59,6 @@ fn test_driver_doc_detection_skips_all_option_values() {
 	project := run_driver_in_work_folder(v_bin, ['-silent', '-generate-c-project', 'doc', source], project_case)
 	assert project.exit_code == 0, project.output
 	assert os.is_file(os.join_path(project_case, 'doc', 'app.c'))
-
-	for coverage_option in ['-cov', '-coverage'] {
-		coverage_case := os.join_path(root, coverage_option.trim_left('-'))
-		os.mkdir_all(coverage_case)!
-		coverage := run_driver_in_work_folder(v_bin, ['-silent', coverage_option, 'doc', 'run',
-			source], coverage_case)
-		assert coverage.exit_code == 0, '${coverage_option}: ${coverage.output}'
-		assert coverage.output == 'option-value-doc\n', coverage.output
-	}
 
 	file_list_case := os.join_path(root, 'file_list_case')
 	os.mkdir_all(os.join_path(file_list_case, 'doc'))!
@@ -1132,13 +1132,20 @@ fn test_driver_platform_pseudo_uses_selected_target_arch() {
 	}
 }
 ")!
-	for target_arch, platform in {
+	platforms := {
 		'x86_64': 'amd64'
 		'arm64':  'arm64'
-	} {
-		output := os.join_path(root, 'platform_${platform}.c')
-		compile := cmdexec.run(v_bin, ['-nocache', '-no-parallel', '-os', 'macos', '-arch',
-			target_arch, '-o', output, source])
+	}
+	targets := platforms.keys()
+	results := parallel.amap(targets, fn [v_bin, root, source] (target_arch string) os.Result {
+		output := os.join_path(root, 'platform_${target_arch}.c')
+		return cmdexec.run(v_bin, ['-nocache', '-no-parallel', '-os', 'macos', '-arch', target_arch,
+			'-o', output, source])
+	}, workers: 2)
+	for i, target_arch in targets {
+		platform := platforms[target_arch]
+		output := os.join_path(root, 'platform_${target_arch}.c')
+		compile := results[i]
 		assert compile.exit_code == 0, compile.output
 		generated_c := os.read_file(output)!
 		// String literals are declared with the `_SL(id, "text", len)` macro (f2b0baa611).
