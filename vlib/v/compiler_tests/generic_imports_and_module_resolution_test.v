@@ -393,9 +393,10 @@ fn helper() {}
 		panic(err)
 	}
 
-	for flags in ['-no-parallel', '-building-v'] {
-		result := os.exec([@VEXE, '-nocache', ...(os.split_args(flags) or { panic(err) }), '-o',
-			output, root])
+	results := parallel.amap(['-no-parallel', '-building-v'], fn [root, output] (flag string) os.Result {
+		return os.exec([@VEXE, '-nocache', flag, '-o', output + flag, root])
+	}, workers: 2)
+	for result in results {
 		assert result.exit_code != 0, result.output
 		for unresolved in [module_name, empty_module_name] {
 			message := 'cannot import module "${unresolved}" (not found)'
@@ -414,7 +415,6 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 	root := os.join_path(os.vtmp_dir(), 'v_modules_layout_project_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	output := os.join_path(root, 'program')
 	hint := 'the virtual `modules/` directory is no longer searched for modules.'
 
 	// A plain import moves the module directory itself. The project directory
@@ -422,14 +422,6 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 	plain_root := os.join_path(root, 'plain project')
 	write_modules_layout_module(plain_root, os.join_path('modules', 'helper'), 'helper')
 	write_modules_layout_main(plain_root, 'helper')
-	plain := os.exec([@VEXE, '-nocache', '-o', output, os.join_path(plain_root, 'main.v')])
-	assert plain.exit_code != 0, plain.output
-	assert plain.output.contains('cannot import module "helper" (not found)'), plain.output
-	assert plain.output.contains(hint), plain.output
-	plain_real := os.real_path(plain_root)
-	plain_source := os.join_path(plain_real, 'modules', 'helper')
-	plain_target := os.join_path(plain_real, 'helper')
-	assert plain.output.contains(modules_layout_expected_move(plain_source, plain_target)), plain.output
 
 	// A source file buried in the project does not reach the directory either:
 	// the walk up from it looks for the module's path under each level, not for a
@@ -440,13 +432,6 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 		panic(err)
 	}
 	write_modules_layout_main(os.join_path(nested_root, 'src'), 'helper')
-	nested := os.exec([@VEXE, '-nocache', '-o', output, '${nested_root}' + '/src/main.v'])
-	assert nested.exit_code != 0, nested.output
-	assert nested.output.contains('cannot import module "helper" (not found)'), nested.output
-	assert nested.output.contains(hint), nested.output
-	nested_real := os.real_path(nested_root)
-	assert nested.output.contains(modules_layout_expected_move(os.join_path(nested_real,
-		'modules', 'helper'), os.join_path(nested_real, 'helper'))), nested.output
 
 	// A directory whose only source is disabled for this build is not a module
 	// the move would recover, so it must not be advertised as one.
@@ -457,10 +442,6 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 		panic(err)
 	}
 	write_modules_layout_main(disabled_root, 'disabled_helper')
-	disabled := os.exec([@VEXE, '-nocache', '-o', output, '${disabled_root}' + '/main.v'])
-	assert disabled.exit_code != 0, disabled.output
-	assert disabled.output.contains('cannot import module "disabled_helper" (not found)'), disabled.output
-	assert !disabled.output.contains(hint), disabled.output
 
 	// A `modules/` directory above the importer's own project belongs to whatever
 	// lives there, not to the importer. Resolution would not have taken it, so the
@@ -473,7 +454,36 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 		panic(err)
 	}
 	write_modules_layout_main(foreign_app, 'stranger')
-	foreign := os.exec([@VEXE, '-nocache', '-o', output, '${foreign_app}' + '/main.v'])
+
+	projects := [plain_root, os.join_path(nested_root, 'src'), disabled_root, foreign_app]
+	results := parallel.amap(projects, fn (project string) os.Result {
+		return os.exec([@VEXE, '-nocache', '-o', os.join_path(project, 'program'),
+			os.join_path(project, 'main.v')])
+	}, workers: 4)
+
+	plain := results[0]
+	assert plain.exit_code != 0, plain.output
+	assert plain.output.contains('cannot import module "helper" (not found)'), plain.output
+	assert plain.output.contains(hint), plain.output
+	plain_real := os.real_path(plain_root)
+	plain_source := os.join_path(plain_real, 'modules', 'helper')
+	plain_target := os.join_path(plain_real, 'helper')
+	assert plain.output.contains(modules_layout_expected_move(plain_source, plain_target)), plain.output
+
+	nested := results[1]
+	assert nested.exit_code != 0, nested.output
+	assert nested.output.contains('cannot import module "helper" (not found)'), nested.output
+	assert nested.output.contains(hint), nested.output
+	nested_real := os.real_path(nested_root)
+	assert nested.output.contains(modules_layout_expected_move(os.join_path(nested_real,
+		'modules', 'helper'), os.join_path(nested_real, 'helper'))), nested.output
+
+	disabled := results[2]
+	assert disabled.exit_code != 0, disabled.output
+	assert disabled.output.contains('cannot import module "disabled_helper" (not found)'), disabled.output
+	assert !disabled.output.contains(hint), disabled.output
+
+	foreign := results[3]
 	assert foreign.exit_code != 0, foreign.output
 	assert foreign.output.contains('cannot import module "stranger" (not found)'), foreign.output
 	assert !foreign.output.contains(hint), foreign.output
