@@ -592,21 +592,23 @@ fn test_macos_linux_cross_compile_selects_postgres_sysroot_headers() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main.c')
 	os.write_file(source, 'import db.pg\nfn main() { println(pg.Config{}) }\n')!
-	old_vflags := os.getenv_opt('VFLAGS')
-	os.unsetenv('VFLAGS')
-	defer {
-		if value := old_vflags {
-			os.setenv('VFLAGS', value, true)
-		}
-	}
 	// C output exercises conditional headers without requiring a cross toolchain or libpq.
-	for target_os in ['macos', 'linux'] {
-		build := cmdexec.run(@VEXE, ['-nocache', '-cc', 'clang', '-os', target_os, '-o', output,
-			source])
+	targets := ['macos', 'linux']
+	mut builds := []thread os.Result{}
+	mut outputs := []string{}
+	for target_os in targets {
+		output := os.join_path(root, '${target_os}.c')
+		outputs << output
+		builds << spawn cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-cc', 'clang', '-os',
+			target_os, '-o', output, source], '', {
+			'VFLAGS': ''
+		})
+	}
+	for i, build in builds.wait() {
+		target_os := targets[i]
 		assert build.exit_code == 0, build.output
-		c_source := os.read_file(output)!
+		c_source := os.read_file(outputs[i])!
 		assert c_source.contains('#include <libpq/libpq-fe.h>') == (target_os == 'linux')
 		assert c_source.contains('#include <libpq/pg_config.h>') == (target_os == 'linux')
 		assert c_source.contains('#include <libpq-fe.h>') == (target_os == 'macos')
