@@ -6915,6 +6915,72 @@ fn (tc &TypeChecker) ownership_autofree_returns_value_param_copy_in_body(id flat
 	return tc.ownership_autofree_copies_value_parameter(id, typ)
 }
 
+// ownership_autofree_returns_mixed_param_copy reports `return p` of a by-value parameter
+// in a named function that also returns another value, such as a new struct. The caller
+// cannot tell which one it gets, so under -autofree the return copies `p`, and the caller
+// owns every result. A function that returns only its parameters keeps the caller-side
+// handling (see ownership_autofree_returns_value_param_copy_in_body).
+fn (tc &TypeChecker) ownership_autofree_returns_mixed_param_copy(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || unalias_type(typ) is String
+		|| !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	if _ := tc.ownership_fn_literal_node(fn_name) { return false }
+	mut ret := unalias_type(tc.fn_ret_types[fn_name] or { return false })
+	if ret is OptionType {
+		ret = unalias_type(*ret.base_type)
+	} else if ret is ResultType {
+		ret = unalias_type(*ret.base_type)
+	}
+	if ret.source_type_id() != unalias_type(typ).source_type_id() { return false }
+	return tc.ownership_autofree_copies_parameter_storage(fn_name, param_idx, id, typ)
+		&& tc.ownership_fn_returns_non_param_value(fn_name)
+}
+
+// ownership_autofree_returns_mixed_param_copy_in_body is
+// ownership_autofree_returns_mixed_param_copy for a return in the body of the current
+// function.
+fn (tc &TypeChecker) ownership_autofree_returns_mixed_param_copy_in_body(id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || !tc.ownership_reads_visible_value_parameter(id) { return false }
+	fn_name := tc.ownership.cur_fn
+	name := tc.a.node(tc.ownership_unwrap_expr(id)).value
+	param_idx := tc.ownership_param_index(fn_name, name) or { return false }
+	return tc.ownership_autofree_returns_mixed_param_copy(fn_name, param_idx, id, typ)
+}
+
+// ownership_fn_returns_non_param_value reports a `return` in the named function whose value
+// is not one of its parameters. It reads the declaration, so it gives the same answer
+// before and after the body is checked.
+fn (tc &TypeChecker) ownership_fn_returns_non_param_value(fn_name string) bool {
+	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
+	fn_node := tc.a.node(flat.NodeId(decl.idx))
+	mut params := map[string]bool{}
+	for i in 0 .. fn_node.children_count {
+		child := tc.a.child_node(fn_node, i)
+		if child.kind == .param { params[child.value] = true }
+	}
+	for i in 0 .. fn_node.children_count {
+		child_id := tc.a.child(fn_node, i)
+		if tc.a.node(child_id).kind == .param { continue }
+		if tc.ownership_has_non_param_return(child_id, params) { return true }
+	}
+	return false
+}
+
+fn (tc &TypeChecker) ownership_has_non_param_return(id flat.NodeId, params map[string]bool) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] { return false }
+	if node.kind == .return_stmt && node.children_count == 1 {
+		value := tc.a.node(tc.ownership_unwrap_expr(tc.a.child(node, 0)))
+		if !(value.kind == .ident && params[value.value]) { return true }
+	}
+	for i in 0 .. node.children_count {
+		if tc.ownership_has_non_param_return(tc.a.child(node, i), params) { return true }
+	}
+	return false
+}
+
 // ownership_autofree_copies_value_parameter reports whether `id` reads a visible
 // by-value parameter whose storage -autofree copies when it is stored (see
 // ownership_autofree_copies_parameter_storage).
@@ -8080,6 +8146,12 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 	if name.len > 0 {
 		for pi, pname in param_names {
 			if name == pname && tc.ownership_autofree_returns_string_param_copy(fn_name, pi,
+				expr_id, local_types[pname] or { Type(void_) }) {
+				tc.ownership_state().mark_fn_return_owned(fn_name)
+				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
+				return
+			}
+			if name == pname && tc.ownership_autofree_returns_mixed_param_copy(fn_name, pi,
 				expr_id, local_types[pname] or { Type(void_) }) {
 				tc.ownership_state().mark_fn_return_owned(fn_name)
 				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
@@ -22151,7 +22223,8 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 	if !tc.ownership_expr_projects_value_param(clean_id) {
 		if !(tc.ownership_autofree_copies_returned_receiver(st.cur_fn, clean_id, typ)
 			|| tc.ownership_autofree_returns_string_param_copy_in_body(clean_id, typ)
-			|| tc.ownership_autofree_returns_value_param_copy_in_body(clean_id, typ))
+			|| tc.ownership_autofree_returns_value_param_copy_in_body(clean_id, typ)
+			|| tc.ownership_autofree_returns_mixed_param_copy_in_body(clean_id, typ))
 			|| !tc.ownership_reads_visible_value_parameter(clean_id) {
 			return
 		}
