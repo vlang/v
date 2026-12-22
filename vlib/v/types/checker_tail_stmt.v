@@ -1857,7 +1857,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 	}
 	tc.fn_context.unsafe_reference_alias_owners = intersect_unsafe_reference_alias_states(unsafe_alias_paths, unsafe_alias_base)
 	tc.fn_context.pointer_binding_value_keys = merge_pointer_binding_snapshots(pointer_alias_paths, pointer_alias_base)
-	tc.restore_prealloc_scope_state(merge_prealloc_scope_paths(prealloc_base, prealloc_paths))
+	tc.join_prealloc_scope_paths(prealloc_base, prealloc_paths)
 	if missing_non_else {
 		tc.record_match_requires_non_else(node)
 	}

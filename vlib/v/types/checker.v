@@ -885,6 +885,9 @@ mut:
 	scope_retired_epochs             []int          // popped epochs whose memory is still live
 	scope_dead_epochs                map[int]string // epoch -> call that invalidated it
 	scope_epoch_counter              int
+	scope_path_ended                 bool                   // a break or continue left the current path
+	scope_break_states               [][]PreallocScopeState // per open loop: states at its breaks
+	scope_continue_states            [][]PreallocScopeState // per open loop: states at its continues
 	local_decl_rhs_indexed           bool
 	local_decl_rhs_pending           bool
 	local_decl_rhs_range_lo          int = -1
@@ -959,6 +962,9 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.scope_retired_epochs = []int{}
 	ctx.scope_dead_epochs.clear()
 	ctx.scope_epoch_counter = 0
+	ctx.scope_path_ended = false
+	ctx.scope_break_states = [][]PreallocScopeState{}
+	ctx.scope_continue_states = [][]PreallocScopeState{}
 	ctx.bool_condition_exprs.clear()
 	ctx.preflight_option_layers.clear()
 	// Nested snapshots and declaration generic parameters can share backing
@@ -1022,6 +1028,9 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		scope_retired_epochs:                     src.scope_retired_epochs.clone()
 		scope_dead_epochs:                        src.scope_dead_epochs.clone()
 		scope_epoch_counter:                      src.scope_epoch_counter
+		scope_path_ended:                         src.scope_path_ended
+		scope_break_states:                       clone_prealloc_loop_states(src.scope_break_states)
+		scope_continue_states:                    clone_prealloc_loop_states(src.scope_continue_states)
 		local_decl_rhs_indexed:                   src.local_decl_rhs_indexed
 		local_decl_rhs_pending:                   src.local_decl_rhs_pending
 		local_decl_rhs_range_lo:                  src.local_decl_rhs_range_lo

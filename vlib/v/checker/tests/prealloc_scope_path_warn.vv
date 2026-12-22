@@ -428,6 +428,184 @@ fn loop_reset_after_body_join(cond bool) {
 	}
 }
 
+// The path that resets the arena leaves the loop, so no iteration reads `p`
+// after the reset.
+@[unsafe]
+fn loop_reset_then_break(done bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for {
+		unsafe {
+			println(p[0])
+		}
+		if done {
+			a.reset()
+			break
+		}
+	}
+}
+
+// The same with an unconditional break.
+@[unsafe]
+fn loop_reset_then_break_always() {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for {
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		break
+	}
+}
+
+// The same in a `match` branch.
+@[unsafe]
+fn loop_reset_then_break_in_match() {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for i in 0 .. 5 {
+		unsafe {
+			println(p[0])
+		}
+		match i {
+			3 {
+				a.reset()
+				break
+			}
+			else {}
+		}
+	}
+}
+
+// A labelled break leaves both loops.
+@[unsafe]
+fn loop_reset_then_break_outer(done bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	outer: for {
+		unsafe {
+			println(p[0])
+		}
+		for _ in 0 .. 2 {
+			if done {
+				a.reset()
+				break outer
+			}
+		}
+	}
+}
+
+// An `or` block that leaves the loop does not reach the code after it.
+@[unsafe]
+fn loop_reset_then_break_in_or(values []int) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for i in 0 .. 5 {
+		unsafe {
+			println(p[0])
+		}
+		value := values[i] or {
+			a.reset()
+			break
+		}
+		println(value)
+	}
+}
+
+// The state at the break reaches the code after the loop: the read is reported.
+@[unsafe]
+fn loop_read_after_break(done bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for {
+		if done {
+			a.reset()
+			break
+		}
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// A `continue` does reach the next iteration: the read is reported.
+@[unsafe]
+fn loop_reset_then_continue(cond bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for _ in 0 .. 2 {
+		unsafe {
+			println(p[0])
+		}
+		if cond {
+			a.reset()
+			continue
+		}
+	}
+}
+
+// The `continue` counts even when the end of the body leaves the loop.
+@[unsafe]
+fn loop_reset_then_continue_or_break(cond bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for {
+		unsafe {
+			println(p[0])
+		}
+		if cond {
+			a.reset()
+			continue
+		}
+		break
+	}
+}
+
+// A labelled `continue` reaches the next iteration of the outer loop.
+@[unsafe]
+fn loop_reset_then_continue_outer(cond bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	outer: for _ in 0 .. 2 {
+		unsafe {
+			println(p[0])
+		}
+		for {
+			if cond {
+				a.reset()
+				continue outer
+			}
+			break
+		}
+	}
+}
+
+// A break in an `or` block does not hide a reset later in the body.
+@[unsafe]
+fn loop_break_in_or_then_reset(values []int) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for i in 0 .. 5 {
+		unsafe {
+			println(p[0])
+		}
+		value := values[i] or { break }
+		println(value)
+		a.reset()
+	}
+}
+
 fn main() {
 	unsafe {
 		branch_reset_one_path()
@@ -452,5 +630,15 @@ fn main() {
 		loop_reassign_one_branch(true)
 		loop_reassign_in_post()
 		loop_reset_after_body_join(true)
+		loop_reset_then_break(true)
+		loop_reset_then_break_always()
+		loop_reset_then_break_in_match()
+		loop_reset_then_break_outer(true)
+		loop_reset_then_break_in_or([1])
+		loop_read_after_break(true)
+		loop_reset_then_continue(true)
+		loop_reset_then_continue_or_break(false)
+		loop_reset_then_continue_outer(false)
+		loop_break_in_or_then_reset([1])
 	}
 }

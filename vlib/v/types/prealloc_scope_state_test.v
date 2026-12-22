@@ -174,3 +174,20 @@ fn test_merge_prealloc_scope_paths_never_keeps_a_dead_open_slot() {
 	// p is dead on the reset path, so its read is still reported.
 	assert merged.alloc_locals['p'] == 1
 }
+
+fn test_merge_prealloc_scope_paths_skips_paths_that_left_the_loop() {
+	base := prealloc_test_state([1], [], [], {
+		'p': 1
+	}, 1)
+	mut break_path := prealloc_test_state([], [], [1], {
+		'p': 1
+	}, 1)
+	break_path.path_ended = true
+	merged := merge_prealloc_scope_paths(base, [break_path, base])
+	assert merged == base
+	// No path reaches the join, so the joined path ended as well.
+	ended := merge_prealloc_scope_paths(base, [break_path])
+	assert ended.path_ended
+	assert ended.alloc_locals == base.alloc_locals
+	assert ended.dead_epochs.len == 0
+}
