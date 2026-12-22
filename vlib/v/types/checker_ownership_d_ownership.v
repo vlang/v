@@ -5512,6 +5512,11 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		if tc.ownership_prescan_return_carries_no_string(expr_id) {
 			return false, true, false
 		}
+		// A returned string constant is cloned for the caller (see
+		// ownership_expr_reads_const_storage), so the caller owns the result.
+		if tc.autofree_mode && tc.ownership_prescan_returns_const_string(expr_id) {
+			return true, true, false
+		}
 		if tc.ownership_expr_is_fresh_string(expr_id)
 			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id)
 			|| tc.ownership_prescan_param_str_call(fn_node, expr_id)
@@ -5594,6 +5599,18 @@ fn (mut tc TypeChecker) ownership_prescan_unresolved_string_concat(fn_node flat.
 		ResultType { ret.base_type is String }
 		else { false }
 	}
+}
+
+// ownership_prescan_returns_const_string reports a return of a module constant of type string.
+fn (mut tc TypeChecker) ownership_prescan_returns_const_string(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) { return false }
+	node := tc.a.node(clean_id)
+	if node.kind != .ident || !tc.ownership_ident_names_const(node.value) { return false }
+	typ := tc.const_types[node.value] or {
+		tc.const_types[tc.qualify_name(node.value)] or { return false }
+	}
+	return unalias_type(typ) is String
 }
 
 // ownership_prescan_return_carries_no_string reports a `return error(...)`, `return none` or
