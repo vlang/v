@@ -17501,8 +17501,11 @@ fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_typ
 	// Tuple returns and destructuring assignments can both introduce
 	// an option wrapper. Values that already are options, or pointers to
 	// options (e.g. stores through a `mut ?T` parameter slot), pass through.
+	// Fixed-array payloads arrive as storage pointers; their existing paths
+	// copy the elements, so they are not wrapped here.
 	if value_type != param_type && int(id) >= 0 && b.is_option_type(param_type)
-		&& !b.is_option_or_option_ptr_type(value_type) {
+		&& !b.is_option_or_option_ptr_type(value_type)
+		&& !b.is_fixed_array_option(param_type) {
 		return b.build_option_value(param_type, b.a.nodes[int(id)].kind != .none_expr, value)
 	}
 	if b.is_multi_type(param_type) {
@@ -20926,6 +20929,13 @@ fn (b &Builder) is_option_or_option_ptr_type(typ_id TypeID) bool {
 	}
 	typ := b.m.type_store.types[typ_id]
 	return typ.kind == .ptr_t && b.is_option_type(typ.elem_type)
+}
+
+// is_fixed_array_option reports whether the option typ_id wraps a fixed array.
+fn (b &Builder) is_fixed_array_option(typ_id TypeID) bool {
+	payload := b.option_value_type(typ_id)
+	return payload > 0 && payload < b.m.type_store.types.len
+		&& b.m.type_store.types[payload].kind == .array_t
 }
 
 fn (b &Builder) is_option_type(typ_id TypeID) bool {

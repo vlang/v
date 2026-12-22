@@ -41,3 +41,30 @@ fn test_multi_return_wraps_option_elements() {
 	assert n == none
 	assert s == none
 }
+
+struct OptFixedField {
+	f ?[3]u8
+}
+
+const opt_fixed_const = OptFixedField{
+	f: [u8(4), 5, 6]!
+}
+
+fn opt_fixed_field_eq(opt OptFixedField) bool {
+	if opt.f != none {
+		return opt.f == [u8(2), 2, 2]!
+	}
+	return false
+}
+
+fn test_const_optional_fixed_array_field_keeps_payload() {
+	if v := opt_fixed_const.f {
+		assert v == [u8(4), 5, 6]!
+	} else {
+		assert false
+	}
+}
+
+fn test_smartcast_optional_fixed_array_field_compares_payload() {
+	assert opt_fixed_field_eq(OptFixedField{ f: [u8(2), 2, 2]! })
+}
