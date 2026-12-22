@@ -691,6 +691,12 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	mut_call := function.parameters.any(it.is_mut)
 	mut mut_targets := []string{}
 	if mut_call {
+		if function.return_mode != '' && !worker && !named && concrete == .void
+			&& g.can_abstract(target) && !g.has_range_parameter(function) {
+			// A fallible call is not expanded; through its signature, its `mut`
+			// arguments get fresh values and its outcome is unknown.
+			return g.abstract_call(node, target, argument_ids, mut state)
+		}
 		if function.return_mode != '' || worker || named {
 			return g.failure(node, 'fallible, spawned or multiple-return calls with mut parameters are unsupported')
 		}

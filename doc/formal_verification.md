@@ -696,7 +696,8 @@ whenever the callee fails, whatever the callee is. A fallback for an opaque payl
 itself be opaque.
 
 A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
-own proof. By default a call gives the mutable local a fresh value of the same shape.
+own proof. By default a call gives the mutable local a fresh value of the same shape. An
+option or result call with `mut` arguments is an abstract call through its signature.
 A write frame can preserve fields and constrain the new value. A function is skipped when a
 `mut` parameter can share memory with another `mut`, reference, array or interface parameter: a
 struct with a field or nested struct of the other's type, a reference to a scalar of an array

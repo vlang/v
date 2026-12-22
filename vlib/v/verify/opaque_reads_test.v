@@ -2065,3 +2065,37 @@ fn test_fields_of_embedded_structs_of_unmodeled_values() ! {
 	}
 	assert statuses(program, 'check', config)!.any(it != .proved)
 }
+
+const fallible_mut_source = 'struct Pool {
+mut:
+	free []int
+	n    int
+}
+fn (mut p Pool) take() !int {
+	if p.free.len == 0 {
+		return error("empty")
+	}
+	p.n++
+	return p.free[0]
+}
+fn use(mut p Pool) !int {
+	x := p.take()!
+	return x
+}
+fn check(mut p Pool) {
+	p.n = 5
+	_ := p.take() or { 0 }
+	assert p.n == 5
+}
+'
+
+// A fallible call with `mut` arguments goes through its signature: the
+// arguments get fresh values.
+fn test_fallible_calls_with_mut_arguments() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('fallible_mut.v', fallible_mut_source, 64)!
+	for name in ['use', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
