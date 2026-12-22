@@ -100,14 +100,14 @@ const cached_module_function_names = ['adler32.checksum', 'adler32.sum', 'base64
 	'os.win_volume_len', 'os.write_file', 'overflow.add_i8', 'rand.init', 'regex.regex_opt', 'sha1.sum',
 	'sha256.hexhash', 'sha256.sum', 'sha256.sum224', 'sha256.sum256', 'sha3.sum224', 'sha3.sum256',
 	'sha3.sum384', 'sha3.sum512', 'sha512.sum384', 'sha512.sum512', 'sha512.sum512_224',
-	'sha512.sum512_256', 'sync.channel_select', 'sync.channel_select_lang', 'sync.cpanic',
-	'sync.cpanic_errno', 'sync.new_channel_st', 'sync.should_be_zero', 'term.black', 'term.blue',
-	'term.bold', 'term.cyan', 'term.dim', 'term.format', 'term.format_esc', 'term.format_rgb',
-	'term.green', 'term.magenta', 'term.red', 'term.reset', 'term.underline', 'term.white',
-	'term.yellow', 'time.now', 'time.parse', 'time.parse_duration', 'time.parse_format', 'time.sleep',
-	'time.ticks', 'time.vpc_now', 'time.vpc_now_darwin', 'toml.decode', 'toml.encode', 'toml.parse_text',
-	'urllib.parse', 'utf8.validate_str', 'xml.escape_text', 'xml.unescape_text', 'yaml.decode',
-	'yaml.encode']
+	'sha512.sum512_256', 'sync.channel_select', 'sync.channel_select_lang', 'sync.channel_str',
+	'sync.cpanic', 'sync.cpanic_errno', 'sync.new_channel_st', 'sync.should_be_zero', 'term.black',
+	'term.blue', 'term.bold', 'term.cyan', 'term.dim', 'term.format', 'term.format_esc',
+	'term.format_rgb', 'term.green', 'term.magenta', 'term.red', 'term.reset', 'term.underline',
+	'term.white', 'term.yellow', 'time.now', 'time.parse', 'time.parse_duration', 'time.parse_format',
+	'time.sleep', 'time.ticks', 'time.vpc_now', 'time.vpc_now_darwin', 'toml.decode', 'toml.encode',
+	'toml.parse_text', 'urllib.parse', 'utf8.validate_str', 'xml.escape_text', 'xml.unescape_text',
+	'yaml.decode', 'yaml.encode']
 
 // cached_function_name_patterns are the names that a stage of the compiler puts
 // together when it runs, as far as its string literals show them: a name with

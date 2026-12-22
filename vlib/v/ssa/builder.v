@@ -16653,6 +16653,13 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	fn_node_id := b.a.child(&node, 0)
 	fn_node := b.a.nodes[int(fn_node_id)]
 	fn_name := fn_node.value_text()
+	if node.flags & flat.node_flag_channel_str != 0 && b.target_lowers_atomics() {
+		if helper := b.channel_function_ref('sync.channel_str') {
+			channel := b.build_expr(b.a.child(&node, 1))
+			elem := b.build_expr(b.a.child(&node, 2))
+			return b.emit3(.call, b.str_type, helper, channel, elem)
+		}
+	}
 	if fn_node.kind == .selector && fn_name in ['try_push', 'try_pop'] {
 		if value := b.build_channel_try_call(node, fn_node) {
 			return value

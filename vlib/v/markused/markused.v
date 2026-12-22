@@ -4291,7 +4291,7 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 	}
 	if scan.needs_channel_str_helpers && !scan.enqueued_groups.has(.channel_string) {
 		scan.enqueued_groups.set(.channel_string)
-		for helper in ['string__plus', 'int.str', 'int__str'] {
+		for helper in ['string__plus', 'int.str', 'int__str', 'sync.channel_str'] {
 			enqueue(helper, mut used, mut queue)
 		}
 	}
