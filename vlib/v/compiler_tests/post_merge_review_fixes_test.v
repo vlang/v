@@ -72,6 +72,24 @@ fn run_good_with_c(v_bin string, name string, src string) (string, string) {
 	return out, c_source
 }
 
+struct ReviewFlagCase {
+	name     string
+	flags    string
+	expected string
+}
+
+fn check_review_flag_cases(v_bin string, source string, cases []ReviewFlagCase) {
+	builds := parallel.amap(cases, fn [v_bin, source] (variant ReviewFlagCase) os.Result {
+		return compile_good_project(v_bin, variant.name, variant.flags, {
+			'main.v': source
+		}, 'main.v')
+	}, workers: 2)
+	for i, variant in cases {
+		result := run_compiled_project(variant.name, builds[i])
+		assert result.run_output == variant.expected, variant.name
+	}
+}
+
 fn run_good_with_flags(v_bin string, name string, flags string, src string) string {
 	good_src := '${tmp_test_path(name)}.v'
 	os.write_file(good_src, src) or { panic(err) }
@@ -3650,10 +3668,10 @@ fn main() {
 	println(int_str(top_level_value()))
 }
 '
-	without_define := run_good(v_bin, 'comptime_custom_threads_default', source)
-	assert without_define == 'optional disabled\n7\ndefine enabled\n41\n7'
-	with_define := run_good_with_flags(v_bin, 'comptime_custom_threads_enabled', '-d threads', source)
-	assert with_define == 'optional enabled\n41\ndefine enabled\n41\n41'
+	check_review_flag_cases(v_bin, source, [
+		ReviewFlagCase{'comptime_custom_threads_default', '', 'optional disabled\n7\ndefine enabled\n41\n7'},
+		ReviewFlagCase{'comptime_custom_threads_enabled', '-d threads', 'optional enabled\n41\ndefine enabled\n41\n41'},
+	])
 }
 
 fn test_top_level_comptime_if_threads_prunes_inactive_declarations_before_collect() {
@@ -3839,8 +3857,10 @@ fn main() {
 	println("ok")
 }
 '
-	assert run_good_with_flags(v_bin, 'empty_array_headers_prealloc', '-gc none -prealloc -nocache', source) == 'ok'
-	assert run_good_with_flags(v_bin, 'empty_array_headers_malloc', '-gc none -no-prealloc -nocache', source) == 'ok'
+	check_review_flag_cases(v_bin, source, [
+		ReviewFlagCase{'empty_array_headers_prealloc', '-gc none -prealloc -nocache', 'ok'},
+		ReviewFlagCase{'empty_array_headers_malloc', '-gc none -no-prealloc -nocache', 'ok'},
+	])
 }
 
 fn test_or_staging_does_not_construct_unused_defaults() {
