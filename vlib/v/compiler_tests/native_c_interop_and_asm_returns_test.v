@@ -181,11 +181,11 @@ fn update_pair(object &Object, delta &Delta) {
 }
 ')!
 	args := [@VEXE, '-no-retry-compilation', '-translated', '-gc', 'none', '-cc', @CCOMPILER]
-	normal := os.exec([...args, 'run', root])
-	assert normal.exit_code == 0, normal.output
-
+	normal_job := spawn os.exec([...args, 'run', root])
 	binary := os.join_path(root, 'callbacks')
 	serial := os.exec([...args, '-no-parallel', '-nocache', '-b', 'c', '-o', binary, 'run', root])
+	normal := normal_job.wait()
+	assert normal.exit_code == 0, normal.output
 	assert serial.exit_code == 0, serial.output
 	c_path := binary + '.c'
 	c_source := os.read_file(c_path)!
@@ -306,12 +306,18 @@ fn main() {
 	assert state.calls == 2
 }
 ')!
-	for flags in [[]string{}, ['-no-parallel', '-nocache']] {
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['-no-retry-compilation', '-gc', 'none',
-			'-cc', @CCOMPILER, ...flags, 'run', root], '', {
+	modes := [[]string{}, ['-no-parallel', '-nocache']]
+	mut jobs := []thread os.Result{}
+	for i, flags in modes {
+		output := os.join_path(root, 'callback_${i}')
+		jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, ['-no-retry-compilation', '-gc', 'none',
+			'-cc', @CCOMPILER, ...flags, '-o', output, 'run', root], '', {
 			'VFLAGS': ''
 		})
-		assert result.exit_code == 0, '${flags}: ${result.output}'
+	}
+	results := jobs.wait()
+	for i, result in results {
+		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
 	}
 }
 
