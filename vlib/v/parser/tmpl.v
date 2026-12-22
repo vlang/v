@@ -476,7 +476,7 @@ fn tmpl_line_content(line string, mode TmplMode, helper string) string {
 	mut rewritten_line := line
 	if mode != .html {
 		// `$html` has no veb `@expr(...)` interpolation syntax: leave `@` text as
-		// written so a simple-state `.txt`/`.svg` template keeps `@include(...)` literal.
+		// written. `@include(...)` calls are expanded before line content rendering.
 		rewritten_line = rewrite_complex_template_at_expressions(rewritten_line)
 	}
 	rewritten_line = escape_bare_tmpl_dollar_interpolations(rewritten_line)
@@ -1125,8 +1125,7 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, mode
 	source.write_string(tmpl_str_start)
 
 	mut state := TmplState.simple
-	template_ext := os.file_ext(template_file)
-	if template_ext.to_lower_ascii() == '.html' {
+	if is_html_template_path(template_file) {
 		state = .html
 	}
 	mut in_html_comment := false
@@ -1877,7 +1876,7 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	mut controls := []TemplateControlSourceMap{cap: source_lines.len}
 	mut has_control := []bool{cap: source_lines.len}
 	if mode == .html {
-		simple_text := os.file_ext(template_path).to_lower_ascii() != '.html'
+		simple_text := !is_html_template_path(template_path)
 		html_plans := p.typed_html_plans_for_remap(root_path, source_lines, simple_text)
 		for idx, source_line in source_lines {
 			if idx >= html_plans.len {
@@ -1911,12 +1910,8 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 				mut inline_mode := ''
 				if d.has_inline_body {
 					offset := if d.inline_body_pos >= 0 { d.inline_body_pos } else { 0 }
-					expanded := if !simple_text {
-						p.expand_html_template_calls_offset(d.inline_body, source_line.path,
-							source_line.line, false, offset)
-					} else {
-						d.inline_body
-					}
+					expanded := p.expand_html_template_calls_offset(d.inline_body, source_line.path,
+						source_line.line, false, offset)
 					inline_plain = tmpl_line_content(expanded, .text, '')
 					inline_mode = tmpl_line_content(expanded, mode, helper)
 				}

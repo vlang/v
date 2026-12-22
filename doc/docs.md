@@ -11156,10 +11156,13 @@ output:
 `$` is always literal text in `$html`: `${name}` is rendered as written and is not
 interpolated, so JS template literals inside `<script>` need no escaping. HTML comments
 in `.html` templates, including multi-line comments, are literal: `@{...}` inside
-`<!-- ... -->` is not interpolated. Write `@@` for a literal `@`. A `.txt`/`.svg` file
-passed to `$html` is compiled in simple text mode: `@{...}` is still escaped, but
-`@include(...)` is literal and the `@` diagnostics above do not run. `@endif` and
-`@endfor` are accepted as aliases of `@end`.
+`<!-- ... -->` is not interpolated. Write `@@` for a literal `@`. `.html` and `.htm`
+files passed to `$html` use HTML mode; every other extension (`.txt`, `.svg`, etc.) uses
+simple text mode: `@{...}`, control directives, and `@include(...)` still work, but HTML
+tags, comments, and raw-text elements are not parsed and the `@` diagnostics above do not
+run. Write `@@include(...)` for a literal `@include(...)` in simple text mode. In `.svg`,
+`<script>`, `<style>`, and CDATA are not treated as raw text: directives and `@{...}`
+interpolation apply inside them as in the rest of the template. `@endif` and `@endfor` are accepted as aliases of `@end`.
 `@js`/`@css` are `$tmpl`/veb conveniences, not `$html` directives: write
 `<script src="...">` / `<link rel="stylesheet" href="...">` explicitly. `@import`
 inside `<style>` or after the first content line is plain CSS; `@import` in the

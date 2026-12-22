@@ -44,6 +44,14 @@ fn resolve_html_template_path_in(base_dir string, path string) ?string {
 	return none
 }
 
+// is_html_template_path reports whether path uses the HTML template mode. `.html` and
+// `.htm` templates parse tags, comments and raw-text elements; every other extension uses
+// simple text mode.
+fn is_html_template_path(path string) bool {
+	ex := os.file_ext(path).to_lower_ascii()
+	return ex == '.html' || ex == '.htm'
+}
+
 // html_template_path_candidates lists, in order, the places a `$html`/`@include` path may
 // point to: the path as written when absolute, then relative to `base_dir`, to its
 // `templates/` subdirectory, to the nearest `templates/` root (veb keeps shared partials
@@ -696,7 +704,7 @@ fn parse_template_header_lines_with_probe(path string, lines []string, mut probe
 	mut diagnostics := []TemplateHeaderDiagnostic{}
 	mut in_comment := false
 	mut in_header := true
-	simple_text := os.file_ext(path).to_lower_ascii() != '.html'
+	simple_text := !is_html_template_path(path)
 	mut content_plans := []TypedHtmlLinePlan{}
 	mut content_plans_ready := false
 	mut params_seen := false

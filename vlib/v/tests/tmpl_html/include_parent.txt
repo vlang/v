@@ -1,0 +1,6 @@
+@params name string
+parent @include('include_partial.txt', name)
+@if true
+ON
+@end
+@foo

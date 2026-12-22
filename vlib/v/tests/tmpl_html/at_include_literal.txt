@@ -1,2 +1,2 @@
-<div>@include('card.html', item)</div>
+<div>@@include('card.html', item)</div>
 <p>@{'<x>'}</p>

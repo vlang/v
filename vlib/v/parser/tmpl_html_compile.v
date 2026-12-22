@@ -53,12 +53,8 @@ fn (mut p Parser) render_typed_html_segments(plan TypedHtmlLinePlan, mode TmplMo
 					p.report_typed_html_text_diagnostics(plan.path, plan.line, text, seg.start,
 						simple_text)
 				}
-				expanded := if !simple_text {
-					p.expand_html_template_calls_offset(text, plan.path, plan.line, report,
-						seg.start)
-				} else {
-					text
-				}
+				expanded := p.expand_html_template_calls_offset(text, plan.path, plan.line,
+					report, seg.start)
 				out.write_string(tmpl_line_content(expanded, mode, helper))
 			}
 		}
@@ -75,11 +71,7 @@ fn (mut p Parser) render_typed_html_inline_body(plan TypedHtmlLinePlan, body str
 		offset = 0
 	}
 	p.report_typed_html_text_diagnostics(plan.path, plan.line, body, offset, simple_text)
-	expanded := if !simple_text {
-		p.expand_html_template_calls_offset(body, plan.path, plan.line, true, offset)
-	} else {
-		body
-	}
+	expanded := p.expand_html_template_calls_offset(body, plan.path, plan.line, true, offset)
 	return tmpl_line_content(expanded, mode, helper)
 }
 
@@ -156,7 +148,7 @@ fn (mut p Parser) compile_html_template_file(template_file string, bname string,
 	}
 	root_path := os.real_path(template_file)
 	p.add_node(flat.typed_template_input_node(root_path))
-	simple_text := os.file_ext(template_file).to_lower_ascii() != '.html'
+	simple_text := !is_html_template_path(template_file)
 	mut skip_lines := map[int]bool{}
 	for line in header.import_lines {
 		skip_lines[line] = true

@@ -73,9 +73,28 @@ fn test_html_header_import_is_not_rendered() {
 	assert out.trim_space() == '<p>x</p>'
 }
 
-fn test_html_on_txt_keeps_include_call_literal() {
+fn test_html_on_txt_escapes_include_call() {
 	out := $html('tmpl_html/at_include_literal.txt').str()
 	assert out.contains("@include('card.html', item)")
+	assert out.contains('<p>&lt;x&gt;</p>')
+}
+
+fn test_html_on_txt_includes_typed_partial() {
+	out := $html('tmpl_html/include_parent.txt', '<x>').str()
+	assert out.contains('parent [&lt;x&gt;]')
+	assert out.contains('ON')
+	assert out.contains('@foo')
+}
+
+fn test_html_on_svg_includes_typed_partial() {
+	out := $html('tmpl_html/include_parent.svg', '<x>').str()
+	assert out.trim_space() == '<text>[&lt;x&gt;]\n</text>'
+}
+
+fn test_html_on_htm_uses_html_mode() {
+	out := $html('tmpl_html/htm_mode.htm', true, '<x>').str()
+	assert out.contains('@if ok')
+	assert out.contains('@end')
 	assert out.contains('<p>&lt;x&gt;</p>')
 }
 

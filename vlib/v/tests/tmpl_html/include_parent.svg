@@ -1,0 +1,2 @@
+@params name string
+<text>@include('include_partial.txt', name)</text>
