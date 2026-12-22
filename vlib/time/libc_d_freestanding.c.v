@@ -361,12 +361,12 @@ $if linux && (amd64 || arm64) && !v_bare_no_startup ? {
 		mut stamp := C.timespec{}
 		if C.clock_gettime(2, &stamp) != 0 { return -1 }
 		scale := i64(C.v_time_clocks_per_second())
-		fraction := stamp.tv_nsec * scale / 1_000_000_000
-		if stamp.tv_sec > (bare_max_epoch - fraction) / scale {
+		fraction := i64(stamp.tv_nsec) * scale / 1_000_000_000
+		if i64(stamp.tv_sec) > (bare_max_epoch - fraction) / scale {
 			C.v_time_errno_set(i32(C.EOVERFLOW))
 			return -1
 		}
-		return stamp.tv_sec * scale + fraction
+		return i64(stamp.tv_sec) * scale + fraction
 	}
 	fn c_time_digits(mut buffer [26]u8, position int, number int, width int, space bool) {
 		mut value := number

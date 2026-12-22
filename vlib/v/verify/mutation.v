@@ -5,11 +5,13 @@ import v.flat
 // Dynamic array assignment can share storage. Only a fresh literal or clone
 // may become mutable, and no local may keep an alias to a mutable array.
 fn (g &Generator) check_array_source(id flat.NodeId, mutable bool, state State) ! {
-	node := g.a.node(id)
-	if node.kind == .paren && node.children_count == 1 {
-		g.check_array_source(g.a.child(node, 0), mutable, state)!
+	inner := g.unwrap_value(id)
+	if inner != id {
+		g.check_array_source(inner, mutable, state)!
 		return
 	}
+	node := g.a.node(id)
+	g.check_forwarded_arrays(id, state)!
 	if node.kind in [.array_literal, .array_init] { return }
 	if node.kind == .call && node.children_count == 1 {
 		callee := g.a.child_node(node, 0)
@@ -17,6 +19,42 @@ fn (g &Generator) check_array_source(id flat.NodeId, mutable bool, state State) 
 	}
 	if mutable || (node.kind == .ident && state.bindings[node.value].is_mut) {
 		return g.failure(node, 'mutable array aliases are unsupported, use .clone()')
+	}
+}
+
+// unwrap_value removes parentheses and `unsafe` around one expression, which
+// name the same storage as the expression inside.
+fn (g &Generator) unwrap_value(id flat.NodeId) flat.NodeId {
+	mut current := id
+	for int(current) >= 0 && int(current) < g.a.nodes.len {
+		node := g.a.node(current)
+		if node.kind == .paren && node.children_count == 1 && node.value == '' {
+			current = g.a.child(node, 0)
+		} else if node.kind == .block && node.value == 'unsafe' && node.children_count == 1
+			&& g.a.child_node(node, 0).kind == .expr_stmt
+			&& g.a.child_node(node, 0).children_count == 1 {
+			current = g.a.child(g.a.child_node(node, 0), 0)
+		} else {
+			break
+		}
+	}
+	return current
+}
+
+// check_forwarded_arrays rejects a branch, handler or block whose value can be
+// a local dynamic array, as `$if x { a } $else { b }` or `f() or { a }`. The
+// result shares the buffer of a local that the expression does not name.
+fn (g &Generator) check_forwarded_arrays(id flat.NodeId, state State) ! {
+	node := g.a.node(g.unwrap_value(id))
+	if node.kind !in [.block, .comptime_if, .if_expr, .match_stmt, .or_expr] { return }
+	// The call in `f(a) or { b }` or `f(a)!` checks its own arguments.
+	children := g.a.children_of(node)
+	parts := if node.kind == .or_expr && children.len > 0 { children[1..] } else { children }
+	for name, binding in state.bindings {
+		if binding.value.typ == .array && binding.value.fixed_length < 0
+			&& parts.any(g.mentions_ident(it, name)) {
+			return g.failure(node, 'the value can share storage with the array `${name}`')
+		}
 	}
 }
 
@@ -106,8 +144,10 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	if element == .opaque {
 		// Elements of other types are not modeled; `init` is still checked.
 		if init_id != flat.empty_node { g.forget_value(init_id, mut filled)! }
+		// The declared type names the methods of `[]string{}` and the like.
 		return Value{
 			typ:          .array
+			type_name:    if fixed { '' } else { g.type_name_in(g.modules[file], text) }
 			element_type: element
 			term:         g.fresh_array(element)
 			length:       length

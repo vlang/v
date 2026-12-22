@@ -1197,7 +1197,7 @@ mut:
 	optional_types_ready           bool
 	fixed_array_ret_wrappers       map[string]bool // bare fixed-array c_type name -> has a return wrapper struct
 	emitted_fixed_array_typedefs   map[string]bool // bare fixed-array typedefs already written (shared across passes)
-	concrete_optional_abi_fns      map[string]bool // emitted fn names whose option/result params use __v_option_T ABI
+	concrete_optional_abi_fns      map[string]bool // emitted fn names whose option/result params use __Vo_T ABI
 	fixed_array_typedefs_needed    map[string]FixedArrayTypedefInfo
 	fixed_array_typedefs_ready     bool
 	no_sum_pointer_slots           bool
@@ -20346,7 +20346,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							&& (g.direct_array_access || g.unsafe_depth > 0)
 						// Honor forced checks on generated loop accesses even in unsafe blocks.
 						direct := if node.is_in_range_index() {
-							!g.force_bounds_checking
+							!g.force_bounds_checking && !g.checked_unsafe
 						} else {
 							skip_bounds_check
 						}
@@ -20407,7 +20407,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.write('))')
 						} else if unalias_type(base_type) is types.String {
 							if (g.checked_unsafe || (!g.direct_array_access && g.unsafe_depth == 0))
-								&& !(node.is_in_range_index() && !g.force_bounds_checking) {
+								&& !(node.is_in_range_index() && !g.force_bounds_checking && !g.checked_unsafe) {
 								index_id := g.a.child(node, 1)
 								helper := g.string_index_helper(index_id)
 								g.write('${helper}(')
@@ -22146,6 +22146,10 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#endif')
 	g.writeln(string_literal_macro_define)
 	g.writeln(scalar_array_push_macro)
+	// Keep repeated map callback lists short. A pasted _w name still expands
+	// to the target's pointer-width callback when compiling portable C.
+	g.writeln('#define __internal_symbol_ms() map_hash_string, map_eq_string, map_clone_string, map_free_string')
+	g.writeln('#define __internal_symbol_mi(N) map_hash_int_##N, map_eq_int_##N, map_clone_int_##N, map_free_nop')
 	g.writeln('#if !defined(VNORETURN)')
 	g.writeln('#if defined(__TINYC__)')
 	g.writeln('#define VNORETURN __attribute__((noreturn))')
@@ -28072,7 +28076,7 @@ fn (mut g FlatGen) fn_capture_shared_global_c_type(name string) ?string {
 	return '${g.shared_wrapper_c_name(qualified)}*'
 }
 
-// global_init_optional_c_type returns the concrete `__v_option_T` / `__v_result_T`
+// global_init_optional_c_type returns the concrete `__Vo_T` / `__Vr_T`
 // C name a global must be declared with. A declared-by-type global
 // (`__global ( g ?int )`) has no initializer, but every use of it is typed, so the
 // declared option/result type is the authority; falling back to the generic

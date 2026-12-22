@@ -7920,3 +7920,246 @@ fn main() {
 		assert result.exit_code == 0, '${name}: ${result.output}'
 	}
 }
+
+// A map index read in a generic function moves the value out of its entry, as
+// the same read in a concrete function does. Lowering a specialization must
+// clear the source slot, or replacing the entry frees storage that the moved
+// value still uses (#35315).
+fn test_ownership_generic_map_index_read_moves_out() {
+	v_bin := ownership_compiler
+	name := 'generic_map_index_move'
+	source := r"
+fn run[T]() {
+	mut m := map[string][]int{}
+	mut a := m['k'] or { []int{} }
+	a << 1
+	m['k'] = a
+	mut b := m['k'] or { []int{} }
+	b << 2
+	m['k'] = b
+	println(m)
+}
+
+fn main() {
+	run[int]()
+}
+"
+	for mode in [['-no-parallel'], []string{}] {
+		dir_name := '${name}_${mode.len}'
+		result := run_ownership_check_with_flags(v_bin, dir_name, source, ['-ownership', ...mode])
+		assert result.exit_code == 0, result.output
+		c_only := run_ownership_check_c_only(v_bin, '${dir_name}_c', source)
+		assert c_only.exit_code == 0, c_only.output
+		generated := os.read_file(os.join_path(ownership_work_dir, '${dir_name}_c', 'out.c')) or {
+			panic(err)
+		}
+		body := generated_fn_body(generated, 'void run_T_v_int(void) {')
+		mut cleared := 0
+		for line in body.split_into_lines() {
+			trimmed := line.trim_space()
+			// Match any map slot clear, not one temporary name, so a rename of the
+			// generated map pointer temporaries does not break this test.
+			if trimmed.starts_with('*(Array*)(') && trimmed.contains('= __new_array_noscan(') {
+				cleared++
+			}
+		}
+		// One clear for each of the two moved-out reads.
+		assert cleared >= 2, body
+		run := os.exec([os.join_path(ownership_work_dir, dir_name, 'out')])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == "{'k': [1, 2]}", run.output
+	}
+}
+
+// A second read of a map entry that a generic function already moved out must be
+// rejected as in a concrete function. The specialization lowers the first read
+// as a move and clears the entry, so accepting the second read would silently
+// return an empty value.
+fn test_ownership_generic_map_index_reread_reports_use_of_moved() {
+	v_bin := ownership_compiler
+	source := r"
+fn read_arr[T](m map[string][]T) int {
+	a := m['k'] or { []T{} }
+	b := m['k'] or { []T{} }
+	return a.len + b.len
+}
+
+fn main() {
+	println(read_arr[int]({'k': [1, 2]}))
+}
+"
+	result := run_ownership_check(v_bin, 'generic_map_index_reread', source)
+	assert result.exit_code != 0, 'expected a use-of-moved error: ${result.output}'
+	assert result.output.contains('use of moved value: `m[k]`'), result.output
+}
+
+const generic_collection_resource = r"
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+"
+
+// A generic specialization must report the same missing-clone diagnostics as a
+// concrete collection method call instead of lowering to an alias, a
+// placeholder or a skipped copy (#35345, #35346).
+fn test_ownership_generic_collection_methods_report_missing_clone() {
+	v_bin := ownership_compiler
+	rejection := '`Resource` requires ownership destruction but has no `clone()` method'
+	fixtures := {
+		'array_clone':   [
+			r"fn clone_generic[T](arr &[]T) []T {
+	return arr.clone()
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = clone_generic[Resource](&a)
+}",
+			'cannot clone array elements: ${rejection}',
+		]
+		'array_reverse': [
+			r"fn reverse_generic[T](arr &[]T) []T {
+	return arr.reverse()
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = reverse_generic[Resource](&a)
+}",
+			'cannot reverse array elements: ${rejection}',
+		]
+		'array_repeat':  [
+			r"fn repeat_generic[T](arr []T) []T {
+	return arr.repeat(2)
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = repeat_generic[Resource](a)
+}",
+			'cannot repeat array elements: ${rejection}',
+		]
+		'array_filter':  [
+			r"fn filter_generic[T](arr []T) []T {
+	return arr.filter(true)
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = filter_generic[Resource](a)
+}",
+			'cannot filter array elements: ${rejection}',
+		]
+		'array_map':     [
+			r"fn map_generic[T](arr []T) []T {
+	return arr.map(it)
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = map_generic[Resource](a)
+}",
+			'cannot clone borrowed array.map result: ${rejection}',
+		]
+		'array_spread':  [
+			r"fn spread_generic[T](arr []T) []T {
+	return [...arr]
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	_ = spread_generic[Resource](a)
+}",
+			'cannot clone array spread elements: ${rejection}',
+		]
+		'map_clone':     [
+			r"fn clone_generic[T](m &map[string]T) map[string]T {
+	return m.clone()
+}
+
+fn main() {
+	m := {'a': Resource{id: 7}}
+	_ = clone_generic[Resource](&m)
+}",
+			'cannot clone map values: ${rejection}',
+		]
+		'map_values':    [
+			r"fn values_generic[T](m &map[string]T) []T {
+	return m.values()
+}
+
+fn main() {
+	m := {'a': Resource{id: 7}}
+	_ = values_generic[Resource](&m)
+}",
+			'cannot return independent map values: ${rejection}',
+		]
+		'map_spread':    [
+			r"fn spread_generic[T](m map[string]T) map[string]T {
+	return map[string]T{...m}
+}
+
+fn main() {
+	m := {'a': Resource{id: 7}}
+	_ = spread_generic[Resource](m)
+}",
+			'cannot clone map spread values: ${rejection}',
+		]
+	}
+	for fixture, data in fixtures {
+		result := run_ownership_check(v_bin, 'generic_collection_${fixture}',
+			generic_collection_resource + data[0])
+		assert result.exit_code != 0, '${fixture}: expected a missing-clone error'
+		assert result.output.contains(data[1]), '${fixture}: ${result.output}'
+	}
+}
+
+// Cloneable Drop elements must keep compiling through generic specializations,
+// and a generic array.repeat must mark its owned helper used (#35345, #35346, #35347).
+fn test_ownership_generic_collection_methods_with_clone_work() {
+	v_bin := ownership_compiler
+	name := 'generic_collection_cloneable'
+	source := r"
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+fn (mut r Resource) clone() Resource {
+	return Resource{id: r.id}
+}
+
+fn clone_generic[T](arr &[]T) []T {
+	return arr.clone()
+}
+
+fn repeat_generic[T](arr []T) []T {
+	return arr.repeat(2)
+}
+
+fn clone_map[T](m &map[string]T) map[string]T {
+	return m.clone()
+}
+
+fn values_map[T](m &map[string]T) []T {
+	return m.values()
+}
+
+fn main() {
+	a := [Resource{id: 1}]
+	println(clone_generic[Resource](&a).len)
+	println(repeat_generic[Resource](a).len)
+	m := {'a': Resource{id: 7}}
+	println(clone_map[Resource](&m)['a'].id)
+	println(values_map[Resource](&m)[0].id)
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['1', '2', '7', '7'], run.output
+}

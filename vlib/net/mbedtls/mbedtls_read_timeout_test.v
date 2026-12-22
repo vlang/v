@@ -32,6 +32,8 @@ fn test_ssl_expired_read_deadline_uses_net_timeout_code() ! {
 	conn.read(mut data) or {
 		assert err.code() == net.err_timed_out_code
 		assert err.msg().contains('read deadline exceeded')
+		// net.http's H2 pooled reader treats such errors as benign poll wake-ups.
+		assert err.msg().contains('timed out')
 		return
 	}
 	assert false, 'an expired deadline must fail before reading'

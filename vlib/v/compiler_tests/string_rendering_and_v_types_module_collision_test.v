@@ -1,15 +1,52 @@
+import arrays.parallel
 import os
 import v.cmdexec
 import v.tempname
 
-fn bytes_lowering_function(source string, name string) string {
+struct StringFixtureC {
+	source  string
+	headers []string
+}
+
+fn (c StringFixtureC) body(name string) string {
 	marker := '${name}('
-	for line in source.split_into_lines() {
-		if line.len > 0 && !line[0].is_space() && line.contains(marker) && line.ends_with(' {') {
-			return source.all_after(line).all_before('\n}')
+	for line in c.headers {
+		if line.contains(marker) {
+			return c.source.all_after(line).all_before('\n}')
 		}
 	}
 	panic('missing generated function ${name}')
+}
+
+fn build_string_fixtures(root string, source string, modes []string) !([]string, StringFixtureC) {
+	mut binaries := []string{cap: modes.len}
+	mut commands := [][]string{cap: modes.len + 1}
+	for i, mode in modes {
+		binary := os.join_path(root, 'program_${i}' + $if windows { '.exe' } $else { '' })
+		binaries << binary
+		compiler := if mode == '-prod' && @CCOMPILER in ['tinyc', 'tcc'] {
+			'cc'
+		} else {
+			@CCOMPILER
+		}
+		mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-cc', compiler]
+		if mode != '' { args << mode.split(' ') }
+		args << ['-o', binary, source]
+		commands << args
+	}
+	generated := os.join_path(root, 'main.c')
+	commands << [@VEXE, '-nocache', '-o', generated, source]
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, result in results[..modes.len] {
+		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
+	}
+	codegen := results.last()
+	assert codegen.exit_code == 0, codegen.output
+	c := os.read_file(generated)!
+	headers := c.split_into_lines().filter(it.len > 0 && !it[0].is_space() && it.ends_with(' {'))
+	return binaries, StringFixtureC{ source: c, headers: headers }
 }
 
 fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
@@ -18,45 +55,24 @@ fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.cp(os.join_path(os.dir(@FILE), 'testdata', 'string_bytes_lowering.vv'), source)!
-	generated := os.join_path(root, 'main.c')
-	codegen := os.exec([@VEXE, '-nocache', '-o', generated, source])
-	assert codegen.exit_code == 0, codegen.output
-	c := os.read_file(generated)!
+	modes := ['', '-prod', '-autofree']
+	binaries, c := build_string_fixtures(root, source, modes)!
 	for name in ['byte_sum', 'byte_find', 'byte_control', 'literal_loop', 'small_set', 'large_set',
 		'not_set', 'empty_set', 'contains_set', 'wide_small', 'wide_large'] {
-		body := bytes_lowering_function(c, name)
+		body := c.body(name)
 		assert !body.contains('string__bytes('), '${name}: ${body}'
 	}
-	assert bytes_lowering_function(c, 'large_set').contains('string__contains_u8(')
+	assert c.body('large_set').contains('string__contains_u8(')
 	for name in ['snapshot_loop', 'callback_loop', 'mutable_loop', 'scalar_alias_loop',
 		'local_alias_loop', 'unsafe_function_loop'] {
-		assert bytes_lowering_function(c, name).contains('string__bytes('), name
+		assert c.body(name).contains('string__bytes('), name
 	}
-	for mode in ['', '-prod', '-autofree'] {
-		binary := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
-		compiler := if mode == '-prod' && @CCOMPILER in ['tinyc', 'tcc'] {
-			'cc'
-		} else {
-			@CCOMPILER
-		}
-		mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-cc', compiler]
-		if mode != '' { args << mode }
-		args << ['-o', binary, source]
-		compiled := os.exec(args)
-		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
+	for i, mode in modes {
+		binary := binaries[i]
 		ran := os.exec([binary])
 		assert ran.exit_code == 0, '${mode}: ${ran.output}'
 		assert ran.output.trim_space() == 'ok', ran.output
 	}
-}
-
-fn slice_consumer_function(source string, name string) string {
-	for line in source.split_into_lines() {
-		if line.len > 0 && !line[0].is_space() && line.contains('${name}(') && line.ends_with(' {') {
-			return source.all_after(line).all_before('\n}')
-		}
-	}
-	panic('missing generated function ${name}')
 }
 
 fn test_immediate_string_slice_consumers() {
@@ -65,52 +81,46 @@ fn test_immediate_string_slice_consumers() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.cp(os.join_path(os.dir(@FILE), 'testdata', 'string_slice_consumers.vv'), source)!
-	generated := os.join_path(root, 'main.c')
-	codegen := os.exec([@VEXE, '-nocache', '-o', generated, source])
-	assert codegen.exit_code == 0, codegen.output
-	c := os.read_file(generated)!
+	modes := ['', '-prod', '-autofree', '-gc none']
+	binaries, c := build_string_fixtures(root, source, modes)!
 	for name in ['slice_equal', 'slice_reversed', 'slice_unequal', 'slice_open', 'slice_empty',
 		'slice_unicode', 'emit_range', 'emit_open', 'copy_range', 'discarded_copy', 'ordered_equal',
 		'ordered_write', 'ordered_copy', 'guarded_equal', 'guarded_or', 'snapshot_header'] {
-		body := slice_consumer_function(c, name)
+		body := c.body(name)
 		assert body.contains('string__substr_borrowed('), '${name}: ${body}'
 		assert !body.contains('string__substr('), '${name}: ${body}'
 	}
 	// Nested copies keep their owning snapshot and original position.
 	for name in ['nested_copy', 'copy_after_read'] {
-		body := slice_consumer_function(c, name)
+		body := c.body(name)
 		assert body.contains('string__substr('), '${name}: ${body}'
 		assert !body.contains('string__substr_borrowed('), '${name}: ${body}'
 	}
-	assert slice_consumer_function(c, 'emit_range').contains('write_string_borrowed(')
+	assert c.body('emit_range').contains('write_string_borrowed(')
 	// Rewritten propagation expressions lack the source ancestry needed by the
 	// immediate-consumer proof and deliberately retain the ordinary slice.
 	for name in ['saved_slice', 'stored_slice', 'compare_variable', 'retained_slice', 'deferred_slice',
 		'propagated_bound', 'custom_builder'] {
-		assert slice_consumer_function(c, name).contains('string__substr('), name
+		assert c.body(name).contains('string__substr('), name
 	}
-	for mode in ['', '-prod', '-autofree', '-gc none'] {
-		binary := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
-		compiler := if mode == '-prod' && @CCOMPILER in ['tinyc', 'tcc'] {
-			'cc'
-		} else {
-			@CCOMPILER
-		}
-		mut args := [@VEXE, '-nocache', '-no-retry-compilation', '-cc', compiler]
-		if mode != '' { args << mode.split(' ') }
-		args << ['-o', binary, source]
-		built := os.exec(args)
-		assert built.exit_code == 0, '${mode}: ${built.output}'
+	for i, mode in modes {
+		binary := binaries[i]
 		run_args := if mode == '-autofree' { [binary, 'ownership'] } else { [binary] }
 		ran := os.exec(run_args)
 		assert ran.exit_code == 0 && ran.output.trim_space() == 'ok', '${mode}: ${ran.output}'
+		mut invalid_commands := [][]string{}
 		for consumer in ['equal', 'write', 'copy'] {
 			for bounds in [['-1', '2'], ['0', '4'], ['2', '1'], ['4', '4'], ['0', '-1']] {
-				invalid := os.exec([binary, consumer, ...bounds])
-				assert invalid.exit_code != 0, '${mode} ${consumer} ${bounds}: ${invalid.output}'
-				assert invalid.output.contains('out of bounds'), invalid.output
-				assert !invalid.output.contains('after-invalid-range'), invalid.output
+				invalid_commands << [binary, consumer, ...bounds]
 			}
+		}
+		invalid_results := parallel.amap(invalid_commands, fn (args []string) os.Result {
+			return os.exec(args)
+		}, workers: 4)
+		for j, invalid in invalid_results {
+			assert invalid.exit_code != 0, '${mode} ${invalid_commands[j]}: ${invalid.output}'
+			assert invalid.output.contains('out of bounds'), invalid.output
+			assert !invalid.output.contains('after-invalid-range'), invalid.output
 		}
 		empty := os.exec([binary, 'empty', '4', '4'])
 		assert empty.exit_code != 0 && empty.output.contains('out of bounds'), empty.output
@@ -136,17 +146,8 @@ fn test_builder_interpolation_codegen_and_runtime() {
 	source := os.join_path(dir, 'main.v')
 	os.cp(os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata/builder_interpolation.vv'), source)!
 	binary := os.join_path(dir, 'program')
-	normal := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', binary, 'run', source])
-	assert normal.exit_code == 0, normal.output
-	assert normal.output.trim_space() == 'ok', normal.output
-	code := os.read_file(binary + '.c')!
-	line := code.all_after('void append_line(').all_after('void append_line(').all_before('\n}')
-	assert line.contains('v_i64_buf('), line
-	assert line.contains('v_builder_parts_alias('), line
-	assert !line.contains('int__str('), line
-	assert code.contains('v_f64_exp_buf(')
-	assert code.contains('v_numeric_pad_buf(')
-	for flags in [['-gc', 'none'], ['-prod'], ['-autofree']] {
+	mut commands := [[@VEXE, '-nocache', '-b', 'c', '-o', binary, 'run', source]]
+	for i, flags in [['-gc', 'none'], ['-prod'], ['-autofree']] {
 		mut args := [@VEXE, '-nocache']
 		args << flags
 		$if tinyc {
@@ -155,11 +156,23 @@ fn test_builder_interpolation_codegen_and_runtime() {
 				args << ['-cc', 'gcc']
 			}
 		}
-		args << ['run', source]
-		result := os.exec(args)
-		assert result.exit_code == 0, '${args}: ${result.output}'
+		args << ['-o', os.join_path(dir, 'variant_${i}'), 'run', source]
+		commands << args
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, result in results {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
 		assert result.output.trim_space() == 'ok', result.output
 	}
+	code := os.read_file(binary + '.c')!
+	line := code.all_after('void append_line(').all_after('void append_line(').all_before('\n}')
+	assert line.contains('v_i64_buf('), line
+	assert line.contains('v_builder_parts_alias('), line
+	assert !line.contains('int__str('), line
+	assert code.contains('v_f64_exp_buf(')
+	assert code.contains('v_numeric_pad_buf(')
 }
 
 fn test_character_interpolation_with_static_width() {
@@ -294,8 +307,8 @@ fn test_comptime_interface_callbacks_without_direct_call_warmup() {
 		},
 	]
 	callback_source := $embed_file('testdata/comptime_interface_callbacks/callbacks.vv').to_string()
-	mut failures := []string{}
-	for case in cases {
+	case_failures := parallel.amap(cases, fn [work_dir, callback_source] (case InterfaceCallbackCase) []string {
+		mut failures := []string{}
 		project := os.join_path(work_dir, case.name)
 		module_dir := os.join_path(project, 'callbacks')
 		os.mkdir_all(module_dir) or { panic(err) }
@@ -326,6 +339,11 @@ fn test_comptime_interface_callbacks_without_direct_call_warmup() {
 				failures << '${case.name}/${mode}: exit ${run.exit_code}\nexpected:\n${case.expected}\nactual:\n${actual}'
 			}
 		}
+		return failures
+	}, workers: 2)
+	mut failures := []string{}
+	for messages in case_failures {
+		failures << messages
 	}
 	// Exercise both failures even when auto-str fails first: the issue comments
 	// also report a panic when invoking an interface method from the callback.
@@ -361,8 +379,9 @@ fn test_reflected_method_can_call_html_parser() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.cp(@VEXEROOT + '/vlib/v/compiler_tests/testdata/reflected_method_html.vv', source)!
-	for mode in ['parallel', 'serial', 'cached'] {
-		output := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	modes := ['parallel', 'serial', 'cached']
+	builds := parallel.amap(modes, fn [root, source] (mode string) os.Result {
+		output := os.join_path(root, 'app_${mode}' + $if windows { '.exe' } $else { '' })
 		mut args := [@VEXE, '-o', output]
 		if mode != 'cached' {
 			args << '-nocache'
@@ -371,7 +390,11 @@ fn test_reflected_method_can_call_html_parser() {
 			args << '-no-parallel'
 		}
 		args << source
-		compiled := os.exec(args)
+		return os.exec(args)
+	}, workers: 3)
+	for i, mode in modes {
+		output := os.join_path(root, 'app_${mode}' + $if windows { '.exe' } $else { '' })
+		compiled := builds[i]
 		assert compiled.exit_code == 0, compiled.output
 		assert !compiled.output.contains('unsupported node kind'), compiled.output
 		run := os.exec([output])
@@ -405,12 +428,15 @@ fn meta_string_fixture(name string, source string) !(string, string) {
 }
 
 fn test_meta_formatted_strings_enforce_limits_before_allocating() {
-	for expression in [
+	expressions := [
 		'"\${value:16777217}"',
 		'"\${text:16777217r}"',
 		'"\${value:999999999999999999999999999999999999}"',
 		'"\${amount:.16777217f}"',
-	] {
+	]
+	mut roots := []string{}
+	mut commands := [][]string{}
+	for expression in expressions {
 		root, source := meta_string_fixture('limits', 'fn render() string {
 	value := 1
 	text := "x"
@@ -420,8 +446,17 @@ fn test_meta_formatted_strings_enforce_limits_before_allocating() {
 const result = $comptime(render())
 fn main() { println(result) }
 ')!
-		result := cmdexec.run_with_timeout(@VEXE, ['-o', os.join_path(root, 'program.c'), source], 180_000)
+		roots << root
+		commands << ['-o', os.join_path(root, 'program.c'), source]
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return cmdexec.run_with_timeout(@VEXE, args, 180_000)
+	}, workers: 4)
+	for root in roots {
 		os.rmdir_all(root)!
+	}
+	for i, result in results {
+		expression := expressions[i]
 		assert result.exit_code != 0, expression
 		assert !result.output.contains('timed out'), result.output
 		assert result.output.contains('16 MiB value limit'), result.output

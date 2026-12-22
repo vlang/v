@@ -150,7 +150,7 @@ fn (mut g FlatGen) gen_struct_field_expr(value_id flat.NodeId, expected types.Ty
 	if g.gen_pointer_value_struct_field(value_id, expected) {
 		return
 	}
-	// A `mut opt ?T` parameter is stored as `__v_option_T*` in C. Struct fields
+	// A `mut opt ?T` parameter is stored as `__Vo_T*` in C. Struct fields
 	// hold the option value itself, so read through that ABI pointer before the
 	// generic optional conversion path treats it as an already-materialized
 	// option.
@@ -7074,8 +7074,8 @@ fn (mut g FlatGen) gen_map_init_for_type(node flat.Node, map_type types.Map) {
 fn (mut g FlatGen) write_new_map(key_type types.Type, value_type types.Type) {
 	c_key := g.map_key_sizeof_target(key_type)
 	c_val := g.value_sizeof_target(value_type)
-	hash_fn, eq_fn, clone_fn, free_fn := g.map_callback_names(key_type)
-	args := 'sizeof(${c_key}), sizeof(${c_val}), ${hash_fn}, ${eq_fn}, ${clone_fn}, ${free_fn}'
+	callbacks := g.map_callback_args(key_type)
+	args := 'sizeof(${c_key}), sizeof(${c_val}), ${callbacks}'
 	if g.tc.requires_aligned_allocation(key_type) || g.tc.requires_aligned_allocation(value_type) {
 		g.write('new_map_aligned(${args}, V_ALIGNOF(${c_key}), V_ALIGNOF(${c_val}))')
 		return
@@ -7118,20 +7118,20 @@ fn (mut g FlatGen) map_key_temp_c_type(key_type types.Type) string {
 	return g.value_c_type(key_type)
 }
 
-// map_callback_names supports map callback names handling for FlatGen.
-fn (g &FlatGen) map_callback_names(key_type types.Type) (string, string, string, string) {
+// map_callback_args emits the hash, equality, clone and free arguments in runtime order.
+fn (g &FlatGen) map_callback_args(key_type types.Type) string {
 	// Aliases have the same key representation and callbacks as their base type.
 	clean_key := unalias_type(key_type)
 	if clean_key is types.Primitive && types.is_custom_integer(clean_key) {
 		base := 'vbi_key_${clean_key.size}'
-		return '${base}_hash', '${base}_eq', '${base}_clone', 'map_free_nop'
+		return '${base}_hash, ${base}_eq, ${base}_clone, map_free_nop'
 	}
 	if clean_key is types.String {
-		return 'map_hash_string', 'map_eq_string', 'map_clone_string', 'map_free_string'
+		return '__internal_symbol_ms()'
 	}
 	if clean_key is types.ArrayFixed {
 		base := '${g.tc.c_type(clean_key)}_map_key'
-		return '${base}_hash', '${base}_eq', '${base}_clone', '${base}_free'
+		return '${base}_hash, ${base}_eq, ${base}_clone, ${base}_free'
 	}
 	c_key := if clean_key is types.Enum {
 		g.enum_storage_c_type(clean_key)
@@ -7145,7 +7145,7 @@ fn (g &FlatGen) map_callback_names(key_type types.Type) (string, string, string,
 		map_integer_callback_size_suffix(clean_key, c_key, g.target.pointer_bits)
 	}
 
-	return 'map_hash_int_${size_suffix}', 'map_eq_int_${size_suffix}', 'map_clone_int_${size_suffix}', 'map_free_nop'
+	return '__internal_symbol_mi(${size_suffix})'
 }
 
 // pointer_width_suffix names the runtime helpers for values as wide as a pointer in
@@ -7801,7 +7801,7 @@ fn (mut g FlatGen) struct_decls() {
 			}
 			// An interface struct embeds its declared data fields by value, so the
 			// field types must be fully defined first (same constraint as structs).
-			// Option/result fields embed their payload by value in the __v_option_T
+			// Option/result fields embed their payload by value in the __Vo_T
 			// typedef, so the dependency is the payload type, not the wrapper.
 			for field in g.tc.interface_field_list(name_id) {
 				if interface_field_type_contains_self_by_value(field.typ, name_id) {

@@ -13751,6 +13751,12 @@ pub fn run(args []string) {
 			exit(1)
 		}
 	}
+	if checked_unsafe && is_native_ssa_backend(backend) {
+		// The `checked_unsafe` define selects builtin's checked allocator, which
+		// calls C lock helpers that the native backends do not link. They keep
+		// only the SSA index bounds checks (`prefs.checked_unsafe`).
+		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
+	}
 	if compiler_errors.json_output() {
 		// The details of a diagnostic are text, whatever `-color` asked for.
 		ansi.set_colors_enabled(false)
@@ -14659,6 +14665,12 @@ pub fn run(args []string) {
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.checked_unsafe = checked_unsafe
+	if checked_unsafe && backend in ['amd64', 'arm64'] {
+		// The native backends currently implement the bounds-check half of the
+		// mode. Say so instead of letting a hardening build believe that the
+		// allocator and pointer checks are active.
+		eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only; manual memory and pointer checks are not enforced yet')
+	}
 	prefs.enable_globals = enable_globals_compat
 	// Older bootstrap compilers still require the stdlib's compatibility headers.
 	if backend != 'fastc' {
@@ -18415,6 +18427,8 @@ pub fn run(args []string) {
 				use_native_c_sources: true
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				checked_unsafe:       prefs.checked_unsafe
+				freestanding:         'freestanding' in prefs.user_defines
 				target:               ssa.TargetData{
 					os:   prefs.target.os
 					arch: 'amd64'
@@ -18696,6 +18710,8 @@ pub fn run(args []string) {
 				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				checked_unsafe:       prefs.checked_unsafe
+				freestanding:         'freestanding' in prefs.user_defines
 				c_constants:          arm64_ssa_c_constants
 				c_struct_layouts:     arm64_ssa_c_struct_layouts
 				target:               ssa.TargetData{
@@ -27829,7 +27845,7 @@ fn implicit_import_file_flags(a &flat.FlatAst, first int, end int) u8 {
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
 				|| (node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.channel_type))
-				|| (node.kind == .ident && node.source_value != 0 && type_text_is_channel(node.source_value))
+				|| (node.kind in [.ident, .array_init] && node.source_value != 0 && type_text_is_channel(node.source_value))
 				|| (node.kind == .infix && node.op == .arrow)
 				|| (node.kind == .prefix && node.op == .arrow)
 				|| (node.typ != 0 && type_text_is_channel(node.typ)) {
@@ -27926,7 +27942,7 @@ fn scan_implicit_imports(a &flat.FlatAst, end_node int, mut scan ImplicitImportS
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
 				|| (node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.channel_type))
-				|| (node.kind == .ident && node.source_value != 0 && type_text_is_channel(node.source_value))
+				|| (node.kind in [.ident, .array_init] && node.source_value != 0 && type_text_is_channel(node.source_value))
 				|| (node.kind == .infix && node.op == .arrow)
 				|| (node.kind == .prefix && node.op == .arrow)
 				|| (node.typ != 0 && type_text_is_channel(node.typ)) {

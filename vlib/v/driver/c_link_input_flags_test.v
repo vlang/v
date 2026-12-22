@@ -225,70 +225,65 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 		outputs << output
 		commands << plan.compiler_args(output, [], [])
 	}
-	builds := parallel.amap(commands, fn [compiler] (args []string) os.Result {
-		return cmdexec.run(compiler, args)
-	}, workers: 3)
-	for i, built in builds {
-		assert built.exit_code == 0, built.output
-		ran := cmdexec.run(outputs[i], [])
-		assert ran.exit_code == 0, ran.output
+	// Queue the V builds ahead of the shorter direct compiler jobs.
+	mut jobs := trailing_native_language_jobs(os.join_path(root, 'ldflags'), compiler, ext)!
+	for i, args in commands {
+		jobs << [[compiler, ...args], [outputs[i]]]
 	}
 	if archiver := os.find_abs_path_of_executable('ar') {
 		output := os.join_path(root, 'main' + ext)
 		object := os.join_path(root, 'plain.o')
 		library := os.join_path(root, 'libplain.a')
-		compiled := cmdexec.run(compiler, ['-c', '-o', object, c_source])
-		assert compiled.exit_code == 0, compiled.output
-		archived := cmdexec.run(archiver, ['rcs', library, object])
-		assert archived.exit_code == 0, archived.output
 		plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
 			target_os:           os.user_os()
 			c_compiler:          compiler
 			environment_c_flags: ['-xc++']
 			dependencies:        ['-xnone', library]
 		})
-		built := cmdexec.run(compiler, plan.compiler_args(output, [cpp_source], []))
-		assert built.exit_code == 0, built.output
-		ran := cmdexec.run(output, [])
-		assert ran.exit_code == 0, ran.output
+		// Start the longer archive job first so it overlaps the direct builds.
+		jobs.prepend([
+			[compiler, '-c', '-o', object, c_source],
+			[archiver, 'rcs', library, object],
+			[compiler, ...plan.compiler_args(output, [cpp_source], [])],
+			[output],
+		])
+	}
+	builds := parallel.amap(jobs, fn (steps [][]string) []os.Result {
+		mut results := []os.Result{}
+		for step in steps {
+			result := cmdexec.run(step[0], step[1..])
+			results << result
+			if result.exit_code != 0 {
+				break
+			}
+		}
+		return results
+	}, workers: 4)
+	for results in builds {
+		for result in results {
+			assert result.exit_code == 0, result.output
+		}
 	}
 }
 
-fn test_trailing_native_language_reaches_sources_passed_through_ldflags() {
-	compiler := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'cc' }) or {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'v_trailing_language_${os.getpid()}_${time.now().unix_nano()}')
+// The trailing -x language in -cflags must reach sources passed through -ldflags.
+fn trailing_native_language_jobs(root string, compiler string, ext string) ![][][]string {
 	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or { panic(err) }
-	}
-	if !link_test_compiles_cpp(compiler, root) {
-		return
-	}
 	source := os.join_path(root, 'main.v')
 	cpp_source := os.join_path(root, 'template.c')
 	c_source := os.join_path(root, 'plain.c')
 	os.write_file(source, 'fn main() {}\n')!
 	os.write_file(cpp_source, 'template<int N> int answer() { return N; }\nextern "C" int template_answer(void) { return answer<42>(); }\n')!
 	os.write_file(c_source, 'int class(void) { return 42; }\n')!
-	vexe := @VEXE
 	args := link_fixture_compiler_args(compiler)
-	mut builds := []thread os.Result{}
-	mut outputs := []string{}
+	mut jobs := [][][]string{}
 	for i, flags in [['-x c++', cpp_source], ['-xc++', cpp_source], ['-x c++ -x none', c_source],
 		['-xc++ -xnone', c_source]] {
-		output := os.join_path(root, 'main_${i}' + $if windows { '.exe' } $else { '' })
-		outputs << output
-		builds << spawn cmdexec.run(vexe, ['-no-std', ...args, '-cflags', flags[0], '-ldflags',
-			os.quoted_path(flags[1]), '-o', output, source])
+		output := os.join_path(root, 'main_${i}' + ext)
+		jobs << [[@VEXE, '-no-std', ...args, '-cflags', flags[0], '-ldflags', os.quoted_path(flags[1]),
+			'-o', output, source], [output]]
 	}
-	for i, built in builds.wait() {
-		output := outputs[i]
-		assert built.exit_code == 0, built.output
-		ran := cmdexec.run(output, [])
-		assert ran.exit_code == 0, ran.output
-	}
+	return jobs
 }
 
 fn test_joined_compile_flags_are_not_native_input_files() {
@@ -846,7 +841,7 @@ fn test_publish_v_parallel_c_cache_object_copies_before_replacing() {
 	assert os.ls(cache_dir)! == ['cached.o']
 }
 
-fn test_v_parallel_cc_compiles_and_runs_multiple_c_units() {
+fn test_v_parallel_cc_splits_plain_program_but_keeps_insert_and_test_harness_whole() {
 	$if bsd || linux {
 		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_${os.getpid()}')
 		os.rmdir_all(root) or {}
@@ -858,14 +853,49 @@ fn test_v_parallel_cc_compiles_and_runs_multiple_c_units() {
 		output := os.join_path_single(root, 'main')
 		// The runtime headers shipped with V do not keep a program in one unit.
 		os.write_file(source, 'fn twice(value int) int { return value * 2 }\nfn main() { println(twice(21)) }\n')!
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert build.output.contains('unit_0.c'), build.output
-		assert build.output.contains('unit_1.c'), build.output
-		assert !build.output.contains('warning: -parallel-cc'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-		assert run_result.output.trim_space() == '42'
+
+		insert_dir := os.join_path_single(root, 'insert')
+		os.mkdir_all(insert_dir)!
+		insert_source := os.join_path_single(insert_dir, 'main.v')
+		header := os.join_path_single(insert_dir, 'implementation.h')
+		insert_output := os.join_path_single(insert_dir, 'main')
+		os.write_file(header, 'int v_parallel_implementation(void) { return 21; }\n')!
+		os.write_file(insert_source, '#insert "@DIR/implementation.h"\n\nfn C.v_parallel_implementation() int\n\nfn twice(value int) int { return value * 2 }\nfn main() { println(twice(C.v_parallel_implementation())) }\n')!
+
+		// A test file also compiles the other V files in its directory.
+		harness_dir := os.join_path_single(root, 'harness_test')
+		os.mkdir_all(harness_dir)!
+		harness_source := os.join_path_single(harness_dir, 'harness_test.v')
+		harness_output := os.join_path_single(harness_dir, 'harness')
+		os.write_file(harness_source, 'fn twice(value int) int { return value * 2 }\n\nfn test_twice() { assert twice(21) == 42 }\n')!
+
+		plain_job := spawn v_parallel_cc_test_build(source, output)
+		insert_job := spawn v_parallel_cc_test_build(insert_source, insert_output)
+		harness_build := v_parallel_cc_test_build(harness_source, harness_output)
+		plain_build := plain_job.wait()
+		insert_build := insert_job.wait()
+		assert plain_build.exit_code == 0, plain_build.output
+		assert plain_build.output.contains('unit_0.c'), plain_build.output
+		assert plain_build.output.contains('unit_1.c'), plain_build.output
+		assert !plain_build.output.contains('warning: -parallel-cc'), plain_build.output
+		plain_run := cmdexec.run(output, [])
+		assert plain_run.exit_code == 0, plain_run.output
+		assert plain_run.output.trim_space() == '42'
+
+		assert insert_build.exit_code == 0, insert_build.output
+		assert !insert_build.output.contains('unit_0.c'), insert_build.output
+		assert insert_build.output.contains('src.c'), insert_build.output
+		insert_run := cmdexec.run(insert_output, [])
+		assert insert_run.exit_code == 0, insert_run.output
+		assert insert_run.output.trim_space() == '42'
+
+		// The harness counters `assert` writes are `static` definitions inside the
+		// program body, so a split unit that only references them would not
+		// compile. The build has to stay in one translation unit.
+		assert harness_build.exit_code == 0, harness_build.output
+		assert !harness_build.output.contains('unit_1.c'), harness_build.output
+		harness_run := cmdexec.run(harness_output, [])
+		assert harness_run.exit_code == 0, harness_run.output
 	}
 }
 
@@ -900,51 +930,6 @@ fn test_v_parallel_cc_compiles_and_runs_a_split_c_fixture() {
 	}
 }
 
-fn test_v_parallel_cc_falls_back_for_uninspected_insert() {
-	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_insert_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path_single(root, 'main.v')
-		header := os.join_path_single(root, 'implementation.h')
-		output := os.join_path_single(root, 'main')
-		os.write_file(header, 'int v_parallel_implementation(void) { return 21; }\n')!
-		os.write_file(source, '#insert "@DIR/implementation.h"\n\nfn C.v_parallel_implementation() int\n\nfn twice(value int) int { return value * 2 }\nfn main() { println(twice(C.v_parallel_implementation())) }\n')!
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert !build.output.contains('unit_0.c'), build.output
-		assert build.output.contains('src.c'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-		assert run_result.output.trim_space() == '42'
-	}
-}
-
-fn test_v_parallel_cc_keeps_test_binaries_in_one_unit() {
-	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_test_harness_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path_single(root, 'harness_test.v')
-		output := os.join_path_single(root, 'harness')
-		os.write_file(source, 'fn twice(value int) int { return value * 2 }\n\nfn test_twice() { assert twice(21) == 42 }\n')!
-		// The harness counters `assert` writes are `static` definitions inside the
-		// program body, so a split unit that only references them would not
-		// compile. The build has to stay in one translation unit.
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert !build.output.contains('unit_1.c'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-	}
-}
-
 fn test_v_parallel_cc_does_not_shadow_user_parallel_header() {
 	$if bsd || linux {
 		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_header_${os.getpid()}')
@@ -958,7 +943,16 @@ fn test_v_parallel_cc_does_not_shadow_user_parallel_header() {
 		output := os.join_path_single(root, 'main')
 		os.write_file(header, '#ifndef V3_USER_PARALLEL_H\n#define V3_USER_PARALLEL_H\nstatic inline int v_user_parallel_header_value(void) { return 42; }\n#endif\n')!
 		os.write_file(source, '#flag -I @DIR\n#include "parallel.h"\n\nfn C.v_user_parallel_header_value() int\n\nfn main() { println(C.v_user_parallel_header_value()) }\n')!
-		build := v_parallel_cc_test_build(source, output)
+		showcc_job := spawn v_parallel_cc_test_build(source, output)
+		// The fallback is visible without -showcc, but -silent and ordinary builds
+		// do not emit a parallel-compilation warning.
+		variants := [['-parallel-cc'], ['-parallel-cc', '-silent'], []string{}]
+		mut builds := []thread os.Result{}
+		for i, flags in variants {
+			builds << spawn v_parallel_cc_test_compile(source, '${output}_${i}', ...flags)
+		}
+		build := showcc_job.wait()
+		results := builds.wait()
 		assert build.exit_code == 0, build.output
 		assert !build.output.contains('unit_0.c'), build.output
 		assert build.output.contains('src.c'), build.output
@@ -968,14 +962,7 @@ fn test_v_parallel_cc_does_not_shadow_user_parallel_header() {
 		run_result := cmdexec.run(output, [])
 		assert run_result.exit_code == 0, run_result.output
 		assert run_result.output.trim_space() == '42'
-		// The fallback is visible without -showcc, but -silent and ordinary builds
-		// do not emit a parallel-compilation warning.
-		variants := [['-parallel-cc'], ['-parallel-cc', '-silent'], []string{}]
-		mut builds := []thread os.Result{}
-		for i, flags in variants {
-			builds << spawn v_parallel_cc_test_compile(source, '${output}_${i}', ...flags)
-		}
-		for i, result in builds.wait() {
+		for i, result in results {
 			flags := variants[i]
 			assert result.exit_code == 0, result.output
 			if flags == ['-parallel-cc'] {
@@ -998,70 +985,41 @@ fn test_v_parallel_cc_falls_back_for_native_static_state() {
 		defer {
 			os.rmdir_all(root) or {}
 		}
-		source := os.join_path_single(root, 'main.v')
-		header := os.join_path_single(root, 'state.h')
-		output := os.join_path_single(root, 'main')
-		os.write_file(header, 'static int v_parallel_state;\nstatic inline int v_parallel_next(void) { return ++v_parallel_state; }\n')!
-		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v_parallel_next() int\n\nfn first() int { return C.v_parallel_next() }\nfn second() int { return C.v_parallel_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert !build.output.contains('unit_0.c'), build.output
-		assert build.output.contains('src.c'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-		assert run_result.output.trim_space() == '1\n2'
-	}
-}
-
-fn test_v_parallel_cc_falls_back_for_native_function_local_static_state() {
-	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_local_static_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path_single(root, 'main.v')
-		header := os.join_path_single(root, 'state.h')
-		output := os.join_path_single(root, 'main')
-		os.write_file(header, 'static inline int v_parallel_local_next(void) {\n\tstatic int state;\n\treturn ++state;\n}\n')!
-		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v_parallel_local_next() int\n\nfn first() int { return C.v_parallel_local_next() }\nfn second() int { return C.v_parallel_local_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert !build.output.contains('unit_0.c'), build.output
-		assert build.output.contains('src.c'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-		assert run_result.output.trim_space() == '1\n2'
-	}
-}
-
-fn test_v_parallel_cc_falls_back_for_macro_generated_function_local_static_state() {
-	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_macro_static_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path_single(root, 'main.v')
-		header := os.join_path_single(root, 'state.h')
-		output := os.join_path_single(root, 'main')
-		os.write_file(header, '#define DEF(name) \\
+		headers := {
+			'v_parallel_next':       'static int v_parallel_state;\nstatic inline int v_parallel_next(void) { return ++v_parallel_state; }\n'
+			'v_parallel_local_next': 'static inline int v_parallel_local_next(void) {\n\tstatic int state;\n\treturn ++state;\n}\n'
+			'v_parallel_macro_next': '#define DEF(name) \\
 	static inline int name(void) { \\
 		static int state; \\
 		return ++state; \\
 	}
 DEF(v_parallel_macro_next)
-')!
-		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v_parallel_macro_next() int\n\nfn first() int { return C.v_parallel_macro_next() }\nfn second() int { return C.v_parallel_macro_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert !build.output.contains('unit_0.c'), build.output
-		assert build.output.contains('src.c'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-		assert run_result.output.trim_space() == '1\n2'
+'
+		}
+		// Keep each header in its own build so every form must trigger fallback on its own.
+		mut dirs := []string{}
+		for symbol, header in headers {
+			dir := os.join_path_single(root, symbol)
+			os.mkdir_all(dir)!
+			os.write_file(os.join_path_single(dir, 'state.h'), header)!
+			os.write_file(os.join_path_single(dir, 'main.v'), '#flag -I @DIR\n#include "state.h"\n\nfn C.${symbol}() int\n\nfn first() int { return C.${symbol}() }\nfn second() int { return C.${symbol}() }\nfn main() { println(first())\nprintln(second()) }\n')!
+			dirs << dir
+		}
+		mut builds := []thread os.Result{}
+		for dir in dirs {
+			builds << spawn v_parallel_cc_test_build(os.join_path_single(dir, 'main.v'),
+				os.join_path_single(dir, 'main'))
+		}
+		for i, build in builds.wait() {
+			symbol := os.base(dirs[i])
+			output := os.join_path_single(dirs[i], 'main')
+			assert build.exit_code == 0, '${symbol}: ${build.output}'
+			assert !build.output.contains('unit_0.c'), '${symbol}: ${build.output}'
+			assert build.output.contains('src.c'), '${symbol}: ${build.output}'
+			run_result := cmdexec.run(output, [])
+			assert run_result.exit_code == 0, '${symbol}: ${run_result.output}'
+			assert run_result.output.trim_space() == '1\n2', symbol
+		}
 	}
 }
 
@@ -1106,64 +1064,68 @@ fn test_v_parallel_cc_falls_back_for_coverage_and_profile_state() {
 	}
 }
 
-// source_language_test_compiles_cpp reports whether `compiler` can compile C++. A C
-// compiler driver such as gcc runs a separately installed C++ front end (cc1plus),
-// which an image may lack.
-fn source_language_test_compiles_cpp(compiler string, root string) bool {
-	probe := os.join_path(root, 'cpp_probe.cpp')
-	os.write_file(probe, 'template<int N> int probe() { return N; }\nint value() { return probe<0>(); }\n') or {
-		return false
-	}
-	return cmdexec.run(compiler, ['-fsyntax-only', '-x', 'c++', probe]).exit_code == 0
-}
-
-fn run_source_language_fixture(compiler string, source string) os.Result {
+fn source_language_command(compiler string, source string) []string {
 	mut args := ['-gc', 'none', '-nocache', '-no-retry-compilation', '-cc', compiler]
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-d', 'glibc']
 		}
 	}
-	return cmdexec.run(os.join_path(@VMODROOT, 'v'), [...args, 'run', source])
+	return [@VEXE, ...args, 'run', source]
 }
 
-fn test_joined_cpp_hashflag_selects_language_and_links_runtime() {
-	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
-	// programs with, so use the MinGW gcc there.
-	compiler := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'v joined cpp flag ${os.getpid()}_${time.now().unix_nano()}')
+fn test_native_source_language_flags() {
+	root := os.join_path(os.vtmp_dir(), 'v source language ${os.getpid()}_${time.now().unix_nano()}')
 	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or { panic(err) } }
+	// Windows Clang usually targets the MSVC ABI, so use MinGW gcc there.
+	joined := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { '' }
+	mixed := os.find_abs_path_of_executable('gcc') or {
+		os.find_abs_path_of_executable('clang') or { '' }
 	}
-	if !source_language_test_compiles_cpp(compiler, root) {
-		return
+	mut commands := [][]string{}
+	joined_ok := joined != '' && link_test_compiles_cpp(joined, root)
+	if joined_ok {
+		// Keep direct sources and prebuilt objects in separate directories.
+		for extension in ['c', 'o'] {
+			source := write_joined_cpp_fixture(os.join_path(root, extension), extension)!
+			commands << source_language_command(joined, source)
+		}
 	}
-	// Isolate the object build from the direct source build, including generated files.
-	extensions := ['c', 'o']
-	mut sources := []string{}
-	for extension in extensions {
-		sources << write_joined_cpp_fixture(os.join_path(root, extension), extension)!
+	mixed_ok := if mixed == joined {
+		joined_ok
+	} else {
+		mixed != '' && link_test_compiles_cpp(mixed, root)
 	}
-	results := parallel.amap(sources, fn [compiler] (source string) os.Result {
-		return run_source_language_fixture(compiler, source)
-	}, workers: 2)
+	if mixed_ok {
+		commands << mixed_source_language_commands(os.join_path(root, 'mixed'), mixed)!
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return cmdexec.run(args[0], args[1..])
+	}, workers: 4)
 	for i, result in results {
-		assert result.exit_code == 0, '${extensions[i]}: ${result.output}'
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
 	}
 }
 
 fn write_joined_cpp_fixture(root string, extension string) !string {
 	os.mkdir_all(root)!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'joined_cpp_flag' }\n")!
-	os.write_file(os.join_path(root, 'joined.c'), '#include <string>
-extern "C" int joined_cpp_probe(void) { std::string value(128, \'v\'); return int(value.size()); }
+	// Explicit operator calls keep the C++ runtime dependency even when the optimizer
+	// would elide a new-expression followed by delete.
+	for name, value in {
+		'joined':    128
+		'separated': 129
+	} {
+		os.write_file(os.join_path(root, '${name}.c'), '#include <new>
+extern "C" int ${name}_cpp_probe(void) {
+	void *p = ::operator new(${value}, std::nothrow);
+	if (!p) return -1;
+	::operator delete(p);
+	return ${value};
+}
 ')!
-	os.write_file(os.join_path(root, 'separated.c'), '#include <string>
-extern "C" int separated_cpp_probe(void) { std::string value(129, \'v\'); return int(value.size()); }
-')!
+	}
 	os.write_file(os.join_path(root, 'probe.h'), 'int joined_cpp_probe(void);\nint separated_cpp_probe(void);\n')!
 	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, 'module main
@@ -1192,7 +1154,7 @@ fn test_joined_explicit_cpp_language_compiles_c_named_source() {
 	defer {
 		os.rmdir_all(root) or { panic(err) }
 	}
-	if !source_language_test_compiles_cpp(compiler, root) {
+	if !link_test_compiles_cpp(compiler, root) {
 		return
 	}
 	source := os.join_path(root, 'template.c')
@@ -1205,26 +1167,14 @@ fn test_joined_explicit_cpp_language_compiles_c_named_source() {
 	assert result.exit_code == 0, result.output
 }
 
-fn test_flag_c_sources_keep_c_language_beside_cpp_sources() {
-	compiler := os.find_abs_path_of_executable('gcc') or {
-		os.find_abs_path_of_executable('clang') or { return }
-	}
-	root := os.join_path(os.vtmp_dir(), 'v c source language ${os.getpid()}_${time.now().unix_nano()}')
+fn mixed_source_language_commands(root string, compiler string) ![][]string {
 	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or { panic(err) }
-	}
-	if !source_language_test_compiles_cpp(compiler, root) {
-		return
-	}
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_language_probe' }\n")!
 	os.write_file(os.join_path(root, 'my_test_cshim.c'), '#ifdef __cplusplus\n#error expected C language\n#endif\nint probe_is_c_mode(void) { return _Generic(0, int: 101, default: 0); }\n')!
 	os.write_file(os.join_path(root, 'my_test_cppshim.C'), 'template<typename T> int cpp_probe(T) { return 202; }\nextern "C" int probe_is_cpp_mode(void) { return cpp_probe(0); }\n')!
 	os.write_file(os.join_path(root, 'probe.h'), 'int probe_is_c_mode(void);\nint probe_is_cpp_mode(void);\n')!
 	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, 'module main\n#flag "@VMODROOT/my_test_cshim.c"\n#flag "@VMODROOT/my_test_cppshim.C"\n#include "@VMODROOT/probe.h"\nfn C.probe_is_c_mode() int\nfn C.probe_is_cpp_mode() int\nfn main() {\n\tassert C.probe_is_c_mode() == 101\n\tassert C.probe_is_cpp_mode() == 202\n}\n')!
-	result := run_source_language_fixture(compiler, source)
-	assert result.exit_code == 0, result.output
 	// Simulate a Windows 8.3 alias changing the extension to .C after language
 	// selection. C11's _Generic must still reach the compiler in C mode.
 	alias := os.join_path(root, 'MY_TES~1.C')
@@ -1232,8 +1182,7 @@ fn test_flag_c_sources_keep_c_language_beside_cpp_sources() {
 	os.cp(c_source, alias)!
 	mut args := ['-std=c11', '-fsyntax-only']
 	args << c_source_language_flags([c_source]).map(if it == c_source { alias } else { it })
-	aliased := cmdexec.run(compiler, args)
-	assert aliased.exit_code == 0, aliased.output
+	return [source_language_command(compiler, source), [compiler, ...args]]
 }
 
 // The objects that prebuild_c_link_objects builds ahead of the link loop are those that the
@@ -1295,8 +1244,12 @@ fn test_cold_build_links_the_objects_that_it_compiles_ahead() ! {
 	assert cmdexec.run(binary, []).output.trim_space() == '10'
 }
 
-fn native_environment_keys(compiler string) []string {
-	mut stats := CObjectCacheStats{}
+fn native_environment_keys(compiler string, version os.Result) []string {
+	mut stats := CObjectCacheStats{
+		compiler_answers: {
+			compiler: version
+		}
+	}
 	_, identity := c_object_compiler_identity(compiler, mut stats)
 	flags := CObjectFlagPlan{}
 	target := pref.host_target()
@@ -1311,23 +1264,25 @@ fn native_environment_keys(compiler string) []string {
 
 fn test_native_cache_keys_cover_header_and_toolchain_environment() {
 	compiler := os.find_abs_path_of_executable('clang') or { return }
+	// Hold the compiler version fixed so only the environment can change the keys.
+	version := v_c_compiler_version(compiler, '')
 	for name in ['CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH', 'INCLUDE',
 		'CL', '_CL_', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsInstallDir', 'UCRTVersion'] {
 		saved := os.getenv_opt(name)
 		os.setenv(name, '/first-sdk', true)
-		first := native_environment_keys(compiler)
-		assert native_environment_keys(compiler) == first
+		first := native_environment_keys(compiler, version)
+		assert native_environment_keys(compiler, version) == first
 		os.setenv(name, '/second-sdk', true)
-		second := native_environment_keys(compiler)
+		second := native_environment_keys(compiler, version)
 		for index, key in first {
 			assert second[index] != key, '${name}, cache key ${index}'
 		}
 		$if !windows {
 			// Windows removes environment variables when their value is empty.
 			os.setenv(name, '', true)
-			empty := native_environment_keys(compiler)
+			empty := native_environment_keys(compiler, version)
 			os.unsetenv(name)
-			unset := native_environment_keys(compiler)
+			unset := native_environment_keys(compiler, version)
 			assert empty != unset, name
 		}
 		if value := saved {
@@ -1375,31 +1330,44 @@ fn test_flag_object_rebuilds_when_header_search_environment_changes() ! {
 			args << ['-d', 'no_segfault_handler']
 		}
 	}
-	// Finish each pair before changing the SDK so repeated builds exercise reuse.
-	for value in [1, 1, 2, 2, 1] {
-		mut builds := []thread os.Result{}
-		for name in names {
-			mut environment := {
-				'VFLAGS':         ''
-				'CPATH':          ''
-				'C_INCLUDE_PATH': ''
-				'VTMP':           os.join_path(root, 'tmp_${name}')
-				'V3CACHE':        os.join_path(root, 'cache_${name}')
-			}
+	// Each cache must see the SDK changes in order, but the two caches are independent.
+	values := [1, 1, 2, 2, 1]
+	results := parallel.amap(names, fn [root, args, values] (name string) []HeaderSearchResult {
+		program := os.join_path(root, 'program_${name}')
+		app := os.join_path(root, name)
+		command := [...args, '-o', program, app]
+		mut environment := {
+			'VFLAGS':         ''
+			'CPATH':          ''
+			'C_INCLUDE_PATH': ''
+			'VTMP':           os.join_path(root, 'tmp_${name}')
+			'V3CACHE':        os.join_path(root, 'cache_${name}')
+		}
+		mut probes := []HeaderSearchResult{}
+		for value in values {
 			environment[name] = os.join_path(root, 'sdk${value}')
-			program := os.join_path(root, 'program_${name}')
-			app := os.join_path(root, name)
-			builds << spawn cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', program, app], @VEXEROOT, environment)
+			build := cmdexec.run_in_merged_with_env(@VEXE, command, @VEXEROOT, environment)
+			if build.exit_code != 0 {
+				probes << HeaderSearchResult{ build: build }
+				break
+			}
+			probes << HeaderSearchResult{build, cmdexec.run(program, [])}
 		}
-		for i, result in builds.wait() {
-			name := names[i]
-			program := os.join_path(root, 'program_${name}')
-			assert result.exit_code == 0, result.output
-			run := cmdexec.run(program, [])
-			assert run.exit_code == 0, run.output
-			assert run.output.trim_space() == value.str(), '${name}: ${run.output}'
+		return probes
+	}, workers: 2)
+	for i, probes in results {
+		for j, probe in probes {
+			assert probe.build.exit_code == 0, probe.build.output
+			assert probe.run.exit_code == 0, probe.run.output
+			assert probe.run.output.trim_space() == values[j].str(), '${names[i]}: ${probe.run.output}'
 		}
+		assert probes.len == values.len, names[i]
 	}
+}
+
+struct HeaderSearchResult {
+	build os.Result
+	run   os.Result
 }
 
 fn test_compile_input_args_are_the_compile_args_without_output_inputs_and_link_options() {
@@ -1510,6 +1478,9 @@ fn test_missing_native_library_reports_the_required_file() {
 	source := os.join_path(root, 'main.c.v')
 	output := os.join_path(root, 'main' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, 'module main\n#flag "@DIR/libmissing.a"\nfn main() {}\n')!
+	// Keep the option probes independent of the source-level #flag.
+	option_source := os.join_path(root, 'options.c.v')
+	os.write_file(option_source, 'module main\nfn main() {}\n')!
 	compiler := $if windows { 'gcc' } $else { 'cc' }
 	// Only linking needs the library. Give each output mode its own path.
 	generated_c := os.join_path(root, 'generated.c')
@@ -1517,23 +1488,6 @@ fn test_missing_native_library_reports_the_required_file() {
 	c_job := spawn cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-o', generated_c, source])
 	object_job := spawn cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler, '-o',
 		generated_object, source])
-	result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler,
-		'-o', output, source], root, {
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	generated := c_job.wait()
-	object := object_job.wait()
-	assert result.exit_code == 1, result.output
-	assert result.output.contains('C library file `'), result.output
-	assert result.output.contains('libmissing.a` was not found.'), result.output
-	assert result.output.contains('Build or restore this native library'), result.output
-	assert !os.exists(output)
-	assert generated.exit_code == 0, generated.output
-	assert os.is_file(generated_c)
-	assert object.exit_code == 0, object.output
-	assert os.is_file(generated_object)
-	os.write_file(source, 'module main\nfn main() {}\n')!
 	missing := os.join_path(root, 'another missing.a')
 	mut jobs := []thread os.Result{}
 	for i, option in ['-cflags', '-ldflags', 'CFLAGS'] {
@@ -1548,10 +1502,27 @@ fn test_missing_native_library_reports_the_required_file() {
 		} else {
 			args << [option, '"${missing}"']
 		}
-		args << source
+		args << option_source
 		jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, args, root, environment)
 	}
-	for failed in jobs.wait() {
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler,
+		'-o', output, source], root, {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	generated := c_job.wait()
+	object := object_job.wait()
+	failures := jobs.wait()
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('C library file `'), result.output
+	assert result.output.contains('libmissing.a` was not found.'), result.output
+	assert result.output.contains('Build or restore this native library'), result.output
+	assert !os.exists(output)
+	assert generated.exit_code == 0, generated.output
+	assert os.is_file(generated_c)
+	assert object.exit_code == 0, object.output
+	assert os.is_file(generated_object)
+	for failed in failures {
 		assert failed.exit_code == 1, failed.output
 		assert failed.output.contains('C library file `${missing}` was not found.'), failed.output
 	}
@@ -1618,6 +1589,13 @@ fn fastc_unavailable(output string) string {
 	return ''
 }
 
+struct PostLinkBuild {
+	flags  []string
+	source string
+	cwd    string
+	output string
+}
+
 // Every path that puts the output in place reports its move: the C backend, FastC with TinyCC and
 // FastC with Clang each return their own result, and the Clang one used to leave the step out.
 fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
@@ -1638,22 +1616,46 @@ fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
 			println('not run: -b fastc -cc clang (no clang on PATH)')
 		}
 	}
-	mut ran := []string{}
+	// A path with nothing to quote is shown as it is.
+	plain_root := os.join_path(root, 'plain')
+	os.mkdir_all(plain_root)!
+	plain_source := os.join_path(plain_root, 'main.v')
+	os.write_file(plain_source, 'fn main() { println("linked") }')!
+	plain_name := 'plain_program' + suffix
 	flags := ['-showcc', '-v']
+	mut builds := []PostLinkBuild{}
 	for index, toolchain in toolchains {
-		name := if toolchain.len == 0 { 'the C backend' } else { toolchain.join(' ') }
-		mut jobs := []thread os.Result{}
-		mut outputs := []string{}
 		for flag in flags {
 			executable := os.join_path(root, 'program_${index}${flag}${suffix}')
-			outputs << executable
-			jobs << spawn os.exec([@VEXE, ...toolchain, flag, '-gc', 'none', '-nocache', '-o',
-				executable, source])
+			builds << PostLinkBuild{
+				output: executable
+				flags:  [...toolchain, flag]
+				source: source
+			}
 		}
-		results := jobs.wait()
+	}
+	plain_index := builds.len
+	builds << PostLinkBuild{
+		flags:  ['-showcc']
+		output: plain_name
+		source: 'main.v'
+		cwd:    plain_root
+	}
+	builds << PostLinkBuild{
+		output: os.join_path(root, 'quiet' + suffix)
+		source: source
+	}
+	results := parallel.amap(builds, fn (build PostLinkBuild) os.Result {
+		return cmdexec.run_in_merged(@VEXE, [...build.flags, '-gc', 'none', '-nocache', '-o',
+			build.output, build.source], build.cwd)
+	}, workers: 4)
+	mut ran := []string{}
+	for index, toolchain in toolchains {
+		name := if toolchain.len == 0 { 'the C backend' } else { toolchain.join(' ') }
 		for i, flag in flags {
-			result := results[i]
-			executable := outputs[i]
+			job := index * flags.len + i
+			result := results[job]
+			executable := builds[job].output
 			if result.exit_code != 0 && toolchain.len > 0 {
 				why := fastc_unavailable(result.output)
 				if why != '' {
@@ -1677,17 +1679,8 @@ fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
 	assert ran.contains('the C backend -v')
 	checked := ran.join(', ')
 	println('checked: ${checked}')
-	// A path with nothing to quote is shown as it is.
-	plain_root := os.join_path(root, 'plain')
-	os.mkdir_all(plain_root)!
-	plain_source := os.join_path(plain_root, 'main.v')
-	os.write_file(plain_source, 'fn main() { println("linked") }')!
-	plain_name := 'plain_program' + suffix
-	plain_job := spawn cmdexec.run_in_merged(@VEXE, ['-showcc', '-gc', 'none', '-nocache', '-o',
-		plain_name, 'main.v'], plain_root)
-	executable := os.join_path(root, 'quiet' + suffix)
-	quiet := os.exec([@VEXE, '-gc', 'none', '-nocache', '-o', executable, source])
-	plain := plain_job.wait()
+	plain := results[plain_index]
+	quiet := results.last()
 	assert plain.exit_code == 0, plain.output
 	plain_moves := plain.output.split_into_lines().filter(it.starts_with('  > mv ')
 		&& it.ends_with(' ${plain_name}'))
@@ -2237,26 +2230,28 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 	}
 	assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).inputs == closure.inputs
 	assert_native_interface_closure_starts_the_compiler_once(&a, &prefs, compiler, &inputs, root)!
+	// Reuse compiler detection across cases. Manifest checks still run the preprocessor each time.
+	mut stats := CObjectCacheStats{}
 	configuration_names := ['MBEDTLS_CONFIG_FILE', 'MBEDTLS_USER_CONFIG_FILE',
 		'MBEDTLS_PSA_CRYPTO_CONFIG', 'MBEDTLS_PSA_CRYPTO_CONFIG_FILE',
 		'MBEDTLS_PSA_CRYPTO_USER_CONFIG_FILE']
 	for name in configuration_names {
-		assert v_native_interface_closure(&a, &prefs, ['-D${name}="custom.h"'], compiler, &inputs).unassignable != '', name
+		assert v_native_interface_closure_cached(&a, &prefs, ['-D${name}="custom.h"'], compiler, &inputs, '', mut stats).unassignable != '', name
 		for directive in ['define', 'undef'] {
 			mut configured := flat.FlatAst.new()
 			configured.add_node(flat.Node{ kind: .directive, value: directive, typ: flat.source_type_id('${name} "custom.h"') })
-			assert v_native_interface_closure(&configured, &prefs, [], compiler, &inputs).unassignable != '', '${directive} ${name}'
+			assert v_native_interface_closure_cached(&configured, &prefs, [], compiler, &inputs, '', mut stats).unassignable != '', '${directive} ${name}'
 		}
-		assert_native_interface_environment_override(name, &a, &prefs, compiler, &inputs)
+		assert_native_interface_environment_override(name, &a, &prefs, compiler, &inputs, mut stats)
 	}
 	for override in ['-Wp,-include,custom.h', '@custom.rsp'] {
-		assert v_native_interface_closure(&a, &prefs, [override], compiler, &inputs).unassignable != ''
+		assert v_native_interface_closure_cached(&a, &prefs, [override], compiler, &inputs, '', mut stats).unassignable != ''
 	}
 	mut first := V3ModuleCacheState{}
 	assert prepare_v_cache_external_inputs(mut first, &inputs, &closure)
 	assert v_external_input_digests_complete(&first)
 	os.write_file(nested, 'typedef int other_value;\n')!
-	changed := v_native_interface_closure(&a, &prefs, [], compiler, &inputs)
+	changed := v_native_interface_closure_cached(&a, &prefs, [], compiler, &inputs, '', mut stats)
 	mut second := V3ModuleCacheState{}
 	assert prepare_v_cache_external_inputs(mut second, &inputs, &changed)
 	assert v_external_input_digests_complete(&second)
@@ -2266,23 +2261,34 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 	assert v_native_interface_closure(&a, &prefs, [], 'tcc', &inputs).unassignable != ''
 	for macro_name in ['__DATE__', '__TIME__', '__TIMESTAMP__'] {
 		os.write_file(nested, 'static const char *probe_build = ${macro_name};\n')!
-		assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != '', macro_name
+		assert v_native_interface_closure_cached(&a, &prefs, [], compiler, &inputs, '', mut stats).unassignable != '', macro_name
 		os.write_file(nested, '#define PROBE_DELAYED ${macro_name}\n')!
-		assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != '', 'delayed ${macro_name}'
+		assert v_native_interface_closure_cached(&a, &prefs, [], compiler, &inputs, '', mut stats).unassignable != '', 'delayed ${macro_name}'
 		// Forced headers precede the probe's poison pragma. A guard keeps the
 		// later ordinary include from independently diagnosing the macro.
 		os.write_file(nested, '#ifndef PROBE_FORCED_HEADER\n#define PROBE_FORCED_HEADER\nstatic const char *probe_build = ${macro_name};\n#endif\n')!
-		for flags in [['-include', nested], ['-w', '-include', nested],
+		variants := [['-include', nested], ['-w', '-include', nested],
 			['-Xclang', '-w', '-include', nested], ['-Xclang=-w', '-include', nested],
 			['-Xclang', '-Wno-date-time', '-include', nested], ['--no-warnings', '-include', nested],
-			['-Xclang', '--no-warnings', '-include', nested]] {
-			assert v_native_interface_closure(&a, &prefs, flags, compiler, &inputs).unassignable != '', '${macro_name}: ${flags}'
+			['-Xclang', '--no-warnings', '-include', nested]]
+		// Finish all flag variants before rewriting the shared header for the next macro.
+		tinycc := c_object_compiler_is_tinycc(compiler, mut stats)
+		rejected := parallel.amap(variants, fn [a, prefs, compiler, inputs, tinycc] (flags []string) bool {
+			mut local := CObjectCacheStats{
+				tinycc_compilers: {
+					compiler: tinycc
+				}
+			}
+			return v_native_interface_closure_cached(&a, &prefs, flags, compiler, &inputs, '', mut local).unassignable != ''
+		}, workers: 4)
+		for i, flags in variants {
+			assert rejected[i], '${macro_name}: ${flags}'
 		}
 	}
 	os.write_file(nested, 'typedef int other_value;\n')!
-	assert v_native_interface_closure(&a, &prefs, ['-w', '-include', nested], compiler, &inputs).unassignable == ''
+	assert v_native_interface_closure_cached(&a, &prefs, ['-w', '-include', nested], compiler, &inputs, '', mut stats).unassignable == ''
 	os.rm(nested)!
-	assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != ''
+	assert v_native_interface_closure_cached(&a, &prefs, [], compiler, &inputs, '', mut stats).unassignable != ''
 	assert !v_web_native_interface(os.join_path(root, 'thirdparty', 'zstd', 'zstd.c'), root)
 	assert !v_web_native_interface(os.join_path(root, 'thirdparty', 'mbedtls', 'include_other', 'x.h'), root)
 	assert !v_web_native_interface(os.join_path(root, 'thirdparty', 'mbedtls', 'include', 'x.c'), root)
@@ -2349,13 +2355,13 @@ fn test_windows_runtime_interface_digests_match_repository() {
 	}
 }
 
-fn assert_native_interface_environment_override(name string, a &flat.FlatAst, prefs &pref.Preferences, compiler string, inputs &cgen.CacheNativeInputs) {
+fn assert_native_interface_environment_override(name string, a &flat.FlatAst, prefs &pref.Preferences, compiler string, inputs &cgen.CacheNativeInputs, mut stats CObjectCacheStats) {
 	original := os.getenv_opt(name)
 	defer {
 		if value := original { os.setenv(name, value, true) } else { os.unsetenv(name) }
 	}
 	os.setenv(name, 'custom.h', true)
-	assert v_native_interface_closure(a, prefs, [], compiler, inputs).unassignable != '', name
+	assert v_native_interface_closure_cached(a, prefs, [], compiler, inputs, '', mut stats).unassignable != '', name
 }
 
 fn test_native_interface_diagnostics_preserve_operands_when_removing_warning_suppression() {
