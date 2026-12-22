@@ -100,6 +100,9 @@ fn reference_normalize_path_in_builder(mut sb strings.Builder) {
 	sb.go_back_to(write)
 }
 
+// All draw bounds in the two path generators are below 16.
+const path_draw_masks = []u32{len: 16, init: (u32(1) << (bits.len_32(u32(index)) + 1)) - 1}
+
 struct PathGenerator {
 mut:
 	rng wyrand.WyRandRNG
@@ -109,7 +112,7 @@ mut:
 // so the local generator reproduces the same seeded path pairs.
 @[inline]
 fn (mut gen PathGenerator) draw(bound int) int {
-	mask := (u32(1) << (bits.len_32(u32(bound)) + 1)) - 1
+	mask := path_draw_masks[bound]
 	for {
 		value := int(gen.rng.u32() & mask)
 		if value < bound {
@@ -120,11 +123,15 @@ fn (mut gen PathGenerator) draw(bound int) int {
 
 // path_of_special_bytes is a text of up to `max` of the bytes that
 // os.join_path_single treats in a way of their own, and of two letters.
+@[direct_array_access]
 fn (mut gen PathGenerator) path_of_special_bytes(mut sb strings.Builder, max int) {
 	alphabet := 'ab../\\:'
 	sb.clear()
-	for _ in 0 .. gen.draw(max + 1) {
-		sb.write_u8(alphabet[gen.draw(alphabet.len)])
+	length := gen.draw(max + 1)
+	// Reserve once and initialize every byte before the builder is read.
+	unsafe { sb.grow_len(length) }
+	for i in 0 .. length {
+		sb[i] = alphabet[gen.draw(alphabet.len)]
 	}
 }
 
