@@ -1311,8 +1311,9 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 		return (tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_expr_creates_owned_value(source)
 			|| tc.ownership_fn_returns_fresh_string(name))
-			&& tc.ownership_call_result_source_args(source).len == 0
-			&& tc.ownership_independent_call_storage(source, []flat.NodeId{})
+			&& ((tc.ownership_call_result_source_args(source).len == 0
+				&& tc.ownership_independent_call_storage(source, []flat.NodeId{}))
+				|| tc.ownership_call_result_copies_params(name))
 	}
 	return false
 }
@@ -1569,6 +1570,21 @@ pub fn (mut tc TypeChecker) ownership_mapped_value_is_fresh(id flat.NodeId, inpu
 	}
 	return tc.ownership_checked_fresh_string(source) || tc.ownership_expr_creates_owned_value(source)
 		|| tc.ownership_independent_call_storage(source, []flat.NodeId{})
+}
+
+// ownership_call_result_copies_params reports a function whose result comes only from parts
+// of its by-value parameters, such as `return t.columns[i]`. Under -autofree that result
+// is a copy, which the check of the body marks as owned (see
+// ownership_discarded_call_is_owned). The copy clones everything that its drop frees,
+// and a drop does not follow a reference field that the copy shares, so the caller
+// frees it as it frees `c := t.column(name)`.
+fn (tc &TypeChecker) ownership_call_result_copies_params(name string) bool {
+	if isnil(tc.ownership) || !tc.autofree_mode { return false }
+	key := tc.fn_ownership_names[name] or { name }
+	st := tc.ownership
+	return st.ownership_fn_returns_param[key].len == 0 && st.ownership_fn_return_params[key].len == 0
+		&& st.ownership_fn_return_param_descs[key].len > 0 && st.ownership_fns[key]
+		&& 0 in st.ownership_fn_return_slots[key]
 }
 
 // ownership_discarded_call_is_owned requires a positive return proof. A destructible
