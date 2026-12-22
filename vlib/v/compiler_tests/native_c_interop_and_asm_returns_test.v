@@ -56,11 +56,15 @@ fn C.take_guid(value C.DeviceGUID) u32
 fn C.ordinary_call(value u32) u32
 ')!
 	args := [@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER]
-	normal := os.exec([...args, 'run', source])
-	assert normal.exit_code == 0, normal.output
-
+	normal_job := spawn os.exec([...args, 'run', source])
+	windows_c_path := os.join_path(root, 'windows.c')
+	windows_job := spawn os.exec([@VEXE, '-no-retry-compilation', '-os', 'windows', '-cc', 'msvc',
+		'-gc', 'none', '-o', windows_c_path, source])
 	binary := os.join_path(root, 'native_casts')
 	serial := os.exec([...args, '-no-parallel', '-nocache', '-b', 'c', '-o', binary, 'run', source])
+	normal := normal_job.wait()
+	windows_generated := windows_job.wait()
+	assert normal.exit_code == 0, normal.output
 	assert serial.exit_code == 0, serial.output
 	c_source := os.read_file(binary + '.c')!
 	start := c_source.index('((DeviceGUID[1]){') or { panic(c_source) }
@@ -80,9 +84,6 @@ fn C.ordinary_call(value u32) u32
 		strict_run := os.exec([strict_exe])
 		assert strict_run.exit_code == 0, strict_run.output
 	}
-	windows_c_path := os.join_path(root, 'windows.c')
-	windows_generated := os.exec([@VEXE, '-no-retry-compilation', '-os', 'windows', '-cc', 'msvc',
-		'-gc', 'none', '-o', windows_c_path, source])
 	assert windows_generated.exit_code == 0, windows_generated.output
 	windows_c := os.read_file(windows_c_path)!
 	assert windows_c.contains(native_expr), windows_c
