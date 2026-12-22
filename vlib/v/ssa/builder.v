@@ -17499,8 +17499,10 @@ fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_typ
 		}
 	}
 	// Tuple returns and destructuring assignments can both introduce
-	// an option wrapper. An already wrapped element must pass through.
-	if value_type != param_type && int(id) >= 0 && b.is_option_type(param_type) {
+	// an option wrapper. Values that already are options, or pointers to
+	// options (e.g. stores through a `mut ?T` parameter slot), pass through.
+	if value_type != param_type && int(id) >= 0 && b.is_option_type(param_type)
+		&& !b.is_option_or_option_ptr_type(value_type) {
 		return b.build_option_value(param_type, b.a.nodes[int(id)].kind != .none_expr, value)
 	}
 	if b.is_multi_type(param_type) {
@@ -20912,6 +20914,18 @@ fn (b &Builder) option_payload_type_name(id flat.NodeId) u32 {
 		return syntax.raw_base()
 	}
 	return name
+}
+
+// is_option_or_option_ptr_type reports whether typ_id is an option or a pointer to one.
+fn (b &Builder) is_option_or_option_ptr_type(typ_id TypeID) bool {
+	if b.is_option_type(typ_id) {
+		return true
+	}
+	if typ_id <= 0 || typ_id >= b.m.type_store.types.len {
+		return false
+	}
+	typ := b.m.type_store.types[typ_id]
+	return typ.kind == .ptr_t && b.is_option_type(typ.elem_type)
 }
 
 fn (b &Builder) is_option_type(typ_id TypeID) bool {
