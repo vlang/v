@@ -102,6 +102,11 @@ fn asm_sub_imm(rd Reg, rn Reg, imm u32) u32 {
 	return 0xD1000000 | (imm << 10) | (u32(rn) << 5) | u32(rd)
 }
 
+// subs rd, rn, #imm12
+fn asm_subs_imm(rd Reg, rn Reg, imm u32) u32 {
+	return 0xF1000000 | (imm << 10) | (u32(rn) << 5) | u32(rd)
+}
+
 // sub rd, rn, #imm12, lsl #12
 fn asm_sub_imm_lsl12(rd Reg, rn Reg, imm u32) u32 {
 	return 0xD1400000 | (imm << 10) | (u32(rn) << 5) | u32(rd)

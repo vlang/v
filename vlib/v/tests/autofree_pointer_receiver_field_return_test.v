@@ -117,8 +117,10 @@ fn test_autofree_frees_array_field_of_pointer_receiver() {
 	}
 }
 
-// The clone shares a `&T` field with the receiver, so it must not be dropped
-// when the element has a handwritten free() that releases that field.
+// A copy of the field would share the `&T` field that the element's handwritten
+// free() releases. Since #35248, -autofree rejects copying a value with a custom
+// free() but no clone() out of borrowed storage (as strict ownership does),
+// instead of keeping such a copy undropped.
 const autofree_receiver_field_custom_free_source = r"struct Res {
 mut:
 	freed &int = unsafe { nil }
@@ -167,7 +169,7 @@ fn main() {
 }
 "
 
-fn test_autofree_keeps_receiver_field_with_custom_free() {
+fn test_autofree_rejects_receiver_field_copy_with_custom_free() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_receiver_field_custom_free_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
@@ -175,7 +177,6 @@ fn test_autofree_keeps_receiver_field_with_custom_free() {
 	os.write_file(source, autofree_receiver_field_custom_free_source) or { panic(err) }
 	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
 		'-gc', 'none', 'run', source])
-	assert out.exit_code == 0, out.output
-	assert out.output.contains('freed: 0\n'), out.output
-	assert out.output.contains('nn\n'), out.output
+	assert out.exit_code != 0, out.output
+	assert out.output.contains('cannot copy borrowed `[]RCol` value: `Res` requires ownership destruction but has no compatible `clone()` method'), out.output
 }

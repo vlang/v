@@ -31,6 +31,8 @@ BEGIN {
 		}
 		before_previous_line = previous_line
 		previous_line = line
+		if (line ~ /^#define[ \t]+fsys_darwin_path_max[ \t]+1024([ \t]|$)/) darwin_path_max_defined = 1
+		if (line ~ />=[ \t]+fsys_darwin_path_max/) darwin_path_max_used = 1
 		if (line ~ /^u32 flat__source_type_usize;$/) legacy_uint = 1
 		if (line ~ /^u32 flat__source_type_uint;$/) native_uint = 1
 		if (line ~ /^static int v_linux_memory_file\(const char[ \t]*\*/) memory_file_const = 1
@@ -44,6 +46,15 @@ BEGIN {
 	close(ARGV[1])
 	repair_macho_hash = portable_snapshot && portable_macho_hash && portable_macho_signer && !native_macho_hash
 	repair_macho_signer = portable_snapshot && portable_macho_hash && portable_macho_signer && !native_macho_signer
+	# A platform-guarded V constant was omitted from some cross-generated
+	# snapshots, leaving its raw name in Darwin-only expressions.
+	if (darwin_path_max_used && !darwin_path_max_defined) {
+		print "#if defined(__APPLE__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)"
+		print "#ifndef fsys_darwin_path_max"
+		print "#define fsys_darwin_path_max 1024"
+		print "#endif"
+		print "#endif"
+	}
 }
 
 # Fresh Termux builds run the downloaded compiler before the fixed driver exists.

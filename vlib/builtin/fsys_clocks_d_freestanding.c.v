@@ -1,6 +1,6 @@
 module builtin
 
-$if (linux || (macos && amd64)) && !native && !i386 {
+$if (linux || (macos && amd64)) && !native {
 	struct FSysClockStamp {
 	mut:
 		seconds     i64

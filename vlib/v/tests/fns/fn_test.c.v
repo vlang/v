@@ -142,7 +142,7 @@ fn test(n int) int {
 }
 
 struct MySt {
-	f MyFn
+	f MyFn @[required]
 }
 
 fn test_fn_type_call() {

@@ -568,7 +568,8 @@ fn (mut g Gen) collect_user_fns() []FnInfo {
 			// Keep the statement kinds aligned with SSA's top_level_stmt_ids.
 			if child.kind in [.expr_stmt, .assign, .decl_assign, .selector_assign, .index_assign,
 				.for_stmt, .for_in_stmt, .if_expr, .assert_stmt, .defer_stmt, .block] {
-				g.collect_call_keys(child_id, '', file_node.value, candidates, mut script_keys)
+				g.collect_call_keys(child_id, '', file_node.value, candidates, mut script_keys,
+					0)
 			}
 		}
 	}
@@ -618,11 +619,33 @@ fn (mut g Gen) collect_user_fns() []FnInfo {
 // or referenced inside f's body. Runtime functions outside candidates are ignored.
 fn (g &Gen) called_candidate_keys(f FnInfo, candidates map[string]FnInfo) []string {
 	mut keys := []string{}
-	g.collect_call_keys(f.node_id, f.module, f.file, candidates, mut keys)
+	g.collect_call_keys(f.node_id, f.module, f.file, candidates, mut keys, 0)
 	return keys
 }
 
-fn (g &Gen) collect_call_keys(id flat.NodeId, cur_mod string, cur_file string, candidates map[string]FnInfo, mut keys []string) {
+// selector_path rebuilds the dotted text of a selector chain rooted at an
+// ident: `m5` for the base of `m5.names`. It returns '' when the chain has any
+// other shape.
+fn (g &Gen) selector_path(node &flat.Node) string {
+	if node.kind == .ident {
+		return node.value
+	}
+	if node.kind == .selector && node.children_count > 0 {
+		base := g.selector_path(g.a.child_node(node, 0))
+		if base.len == 0 {
+			return ''
+		}
+		return '${base}.${node.value}'
+	}
+	return ''
+}
+
+// const_expansion_depth_limit bounds following const initializers that name
+// other consts. A valid program cannot cycle, but the walk must not hang if the
+// checker ever let one through.
+const const_expansion_depth_limit = 8
+
+fn (g &Gen) collect_call_keys(id flat.NodeId, cur_mod string, cur_file string, candidates map[string]FnInfo, mut keys []string, depth int) {
 	node := g.a.nodes[int(id)]
 	if name := g.tc.resolved_fn_value_name(id) {
 		for key in [name, name.replace('__', '.'), qualified_fn_key(cur_mod, name)] {
@@ -632,8 +655,33 @@ fn (g &Gen) collect_call_keys(id flat.NodeId, cur_mod string, cur_file string, c
 			}
 		}
 	}
+	// SSA expands a const reference to its initializer where it is used, so a
+	// call inside that initializer has no node in this body to be found from.
+	// Follow the reference into the initializer, in the module that owns it.
+	if depth < const_expansion_depth_limit && node.kind in [.ident, .selector] {
+		path := g.selector_path(&node)
+		if path.len > 0 {
+			mut const_keys := [path]
+			if path.contains('.') {
+				const_keys << path.all_after_last('.')
+			} else if cur_mod.len > 0 {
+				const_keys << '${cur_mod}.${path}'
+			}
+			for const_key in const_keys {
+				if expr_id := g.tc.const_exprs[const_key] {
+					expr := g.a.nodes[int(expr_id)]
+					owner_file := g.a.source_files[int(expr.pos.id)] or { break }
+					owner_mod := g.module_path_for_file(owner_file.name)
+					g.collect_call_keys(expr_id, owner_mod, owner_file.name, candidates,
+						mut keys, depth + 1)
+					break
+				}
+			}
+		}
+	}
 	if node.kind == .call && node.children_count > 0 {
-		for key in g.resolve_call_keys(g.a.child_node(&node, 0), cur_mod, cur_file) {
+		callee := g.a.child_node(&node, 0)
+		for key in g.resolve_call_keys(callee, cur_mod, cur_file) {
 			if key in candidates {
 				keys << key
 				break
@@ -643,7 +691,7 @@ fn (g &Gen) collect_call_keys(id flat.NodeId, cur_mod string, cur_file string, c
 	for i in 0 .. node.children_count {
 		cid := g.a.child(&node, i)
 		if int(cid) >= 0 {
-			g.collect_call_keys(cid, cur_mod, cur_file, candidates, mut keys)
+			g.collect_call_keys(cid, cur_mod, cur_file, candidates, mut keys, depth)
 		}
 	}
 }
@@ -2499,24 +2547,6 @@ fn (g &Gen) resolve_module_alias(cur_file string, name string) string {
 		}
 	}
 	return name
-}
-
-// selector_path rebuilds the dotted text of a selector chain rooted at an
-// ident: `crypto.rand` for the base of `crypto.rand.read`. It returns '' when
-// the chain has any other shape, so a call on a non-module expression is left
-// to the existing resolution.
-fn (g &Gen) selector_path(node &flat.Node) string {
-	if node.kind == .ident {
-		return node.value
-	}
-	if node.kind == .selector && node.children_count > 0 {
-		base := g.selector_path(g.a.child_node(node, 0))
-		if base.len == 0 {
-			return ''
-		}
-		return '${base}.${node.value}'
-	}
-	return ''
 }
 
 // ---- print intrinsics ----

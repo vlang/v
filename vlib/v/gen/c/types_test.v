@@ -1026,6 +1026,20 @@ fn test_optional_builtin_typedef_ignores_nominal_name_collisions() {
 	assert g.sb.str().contains('u64 value; } __v_option_u64;')
 }
 
+fn test_optional_enum_typedef_ignores_struct_name_collisions() {
+	mut ast := &flat.FlatAst{}
+	mut tc := types.TypeChecker.new(ast)
+	tc.enum_names[flat.source_type_id('input.Key')] = true
+	tc.structs[flat.source_type_id('config.Key')] = []types.StructField{}
+	mut g := FlatGen.new()
+	g.a = ast
+	g.tc = &tc
+
+	assert g.stale_missing_qualified_struct_c_type('input__Key')
+	assert g.emit_optional_typedef('__v_option_input__Key', 'input__Key')
+	assert g.sb.str().contains('input__Key value; } __v_option_input__Key;')
+}
+
 fn test_optional_sum_typedef_ignores_struct_name_collisions() {
 	mut ast := &flat.FlatAst{}
 	mut tc := types.TypeChecker.new(ast)

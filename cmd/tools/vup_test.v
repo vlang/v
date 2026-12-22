@@ -1,8 +1,11 @@
+import arrays
 import os
+import v.cmdexec
 import v.skills
 
 const vexe = @VEXE
 const vroot = os.dir(vexe)
+const vup_report_dir = os.join_path(os.vtmp_dir(), 'vup_report_${os.getpid()}')
 const vup_test_tools_dir = os.join_path(os.abs_path(os.vtmp_dir()), 'vup_test_tools_${os.getpid()}')
 
 fn testsuite_begin() {
@@ -102,16 +105,20 @@ fn rebundle(fake_vroot string, name string) ! {
 		'---\nname: ${name}\ndescription: Test the ${name} skill.\n---\n\n# ${name}\n\nNew body.\n')!
 }
 
-// vup_report_fixture builds a checkout `v up` can run against without a network:
+// vup_report_fixture adds the real tool to the checkout. Host simulations build their own.
+fn vup_report_fixture() !(string, string, string, string) {
+	root, home, bin_dir := vup_report_checkout(vup_report_dir)!
+	return root, home, vup_test_tool('vup')!, bin_dir
+}
+
+// vup_report_checkout builds a checkout `v up` can run against without a network:
 // stand-ins for git and make, a compiler stub reporting one fixed revision, and
 // an empty home directory for the skills. The checkout holds bundles for
 // `alpha`, `beta` and `gamma`, so a test can install them and then decide which
 // of them go stale and which are edited in place.
-//
-// It returns the checkout, the home directory, the built tool, and a PATH
-// holding only the stand-ins.
-fn vup_report_fixture() !(string, string, string, string) {
-	mut root := os.join_path(os.vtmp_dir(), 'vup_report_${os.getpid()}')
+// It returns the checkout, the home directory and a PATH holding only the stand-ins.
+fn vup_report_checkout(path string) !(string, string, string) {
+	mut root := path
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	// Match the checkout's physical path when macOS exposes /tmp through /private/tmp.
@@ -161,7 +168,7 @@ fn vup_report_fixture() !(string, string, string, string) {
 		'\n  echo "alpha: updated 2 file(s)"\n  echo "beta was edited" >&2\n  exit 1\nfi\n' +
 		'echo "V 0.5.2 abcdef0"\nexit 0\n')!
 
-	return root, home, vup_test_tool('vup')!, bin_dir
+	return root, home, bin_dir
 }
 
 // run_vup runs the built tool with only the stand-ins on PATH and `home` as the
@@ -172,16 +179,19 @@ fn run_vup(root string, home string, tool string, bin_dir string, extra ...strin
 	return os.exec(args)
 }
 
-fn test_vup_preserves_caches_without_updates_and_wipes_after_rebuilds() ! {
-	$if windows {
-		return
-	}
-	root, home, tool, bin_dir := vup_report_fixture()!
-	defer {
-		os.rmdir_all(root) or {}
-	}
+struct VupCacheFixture {
+	command     []string
+	log         string
+	cache       string
+	tmp         string
+	v3cache     string
+	targets     []string
+	config_dirs []string
+}
+
+fn vup_cache_fixture(name string, tool string, wipe_tool string) !VupCacheFixture {
+	root, home, bin_dir := vup_report_checkout(os.join_path(vup_test_tools_dir, name))!
 	write_executable(os.join_path(bin_dir, 'cc'), '#!/bin/sh\nexit 0\n')!
-	wipe_tool := vup_test_tool('vwipe-cache')!
 	log := os.join_path(root, 'compiler_calls.log')
 	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
 		'printf "%s\\n" "\$*" >> ' + os.quoted_path(log) + '\n' +
@@ -195,44 +205,96 @@ fn test_vup_preserves_caches_without_updates_and_wipes_after_rebuilds() ! {
 	targets := [cache, tmp, v3cache, tools, tools + '.untrusted-old',
 		os.join_path(xdg_cache, 'v', 'tools'), os.join_path(home, '.vtools'),
 		os.join_path(home, '.v', 'tools')]
-	// Repeat the already-current path, and exercise forced rebuilds and verbose updates too.
-	for options in [[]string{}, []string{}, ['-skip_current'], ['-prod'], ['-skip_v_self'], ['-v']] {
-		should_wipe := options.any(it in ['-skip_current', '-prod', '-skip_v_self'])
-		for target in targets {
-			os.mkdir_all(target)!
-			os.write_file(os.join_path(target, 'stale'), 'old cache data')!
-		}
-		// Historical configurations, including test selectors, must never be replayed.
-		for i in 0 .. 128 {
-			dir := os.join_path(v3cache, 'v3_module_cache_deadbeef', 'configuration_${i}')
-			os.mkdir_all(dir)!
-			os.write_file(os.join_path(dir, 'stale'), '-gc none -run-only test_selected')!
-		}
-		os.write_file(log, '')!
-		result := os.exec(['env', 'PATH=${bin_dir}', 'HOME=${home}', 'XDG_CACHE_HOME=${xdg_cache}',
-			'VCACHE=${cache}', 'VTMP=${tmp}', 'V3CACHE=${v3cache}', 'VTOOLS_CACHE_DIR=${tools}',
-			'VEXE=' + os.join_path(root, 'v'), tool, ...options])
-		assert result.exit_code == 0, result.output
-		for target in targets {
-			assert os.exists(os.join_path(target, 'stale')) == !should_wipe, target
-		}
-		if should_wipe {
-			assert os.ls(cache)!.len == 0
-			assert os.ls(tmp)!.len == 0
-			assert os.ls(v3cache)!.len == 0
-		} else {
-			for i in 0 .. 128 {
-				assert os.read_file(os.join_path(v3cache, 'v3_module_cache_deadbeef',
-					'configuration_${i}', 'stale'))! == '-gc none -run-only test_selected'
-			}
-		}
-		calls := os.read_file(log)!.split_into_lines()
-		assert calls.filter(it == 'wipe-cache').len == if should_wipe { 1 } else { 0 }, calls.str()
-		assert !calls.any(it.contains('vup_cache_refresh_') || it.contains('-run-only')), calls.str()
-		assert !result.output.contains('Refreshing module cache'), result.output
-		assert !result.output.contains('build configurations checked'), result.output
-		assert result.output.contains('was wiped.') == should_wipe, result.output
+	config_root := os.join_path(v3cache, 'v3_module_cache_deadbeef')
+	config_dirs := []string{len: 128, init: os.join_path(config_root, 'configuration_${index}')}
+	command := ['env', 'PATH=${bin_dir}', 'HOME=${home}', 'XDG_CACHE_HOME=${xdg_cache}',
+		'VCACHE=${cache}', 'VTMP=${tmp}', 'V3CACHE=${v3cache}', 'VTOOLS_CACHE_DIR=${tools}',
+		'VEXE=' + os.join_path(root, 'v'), tool]
+	return VupCacheFixture{
+		command:     command
+		log:         log
+		cache:       cache
+		tmp:         tmp
+		v3cache:     v3cache
+		targets:     targets
+		config_dirs: config_dirs
 	}
+}
+
+fn (f VupCacheFixture) seed() ! {
+	for target in f.targets {
+		os.mkdir_all(target)!
+		os.write_file(os.join_path(target, 'stale'), 'old cache data')!
+	}
+	// Historical configurations, including test selectors, must never be replayed.
+	for dir in f.config_dirs {
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'stale'), '-gc none -run-only test_selected')!
+	}
+}
+
+fn (f VupCacheFixture) check_update(result os.Result, should_wipe bool) ! {
+	assert result.exit_code == 0, result.output
+	for target in f.targets {
+		assert os.exists(os.join_path(target, 'stale')) == !should_wipe, target
+	}
+	if should_wipe {
+		assert os.ls(f.cache)!.len == 0
+		assert os.ls(f.tmp)!.len == 0
+		assert os.ls(f.v3cache)!.len == 0
+	} else {
+		for dir in f.config_dirs {
+			assert os.read_file(os.join_path(dir, 'stale'))! == '-gc none -run-only test_selected'
+		}
+	}
+
+	calls := os.read_file(f.log)!.split_into_lines()
+	assert calls.filter(it == 'wipe-cache').len == if should_wipe { 1 } else { 0 }, calls.str()
+	assert !calls.any(it.contains('vup_cache_refresh_') || it.contains('-run-only')), calls.str()
+	assert !result.output.contains('Refreshing module cache'), result.output
+	assert !result.output.contains('build configurations checked'), result.output
+	assert result.output.contains('was wiped.') == should_wipe, result.output
+}
+
+fn test_vup_preserves_caches_without_updates_and_wipes_after_rebuilds() ! {
+	$if windows {
+		return
+	}
+	// Build the two independent tools concurrently on a cold run.
+	os.mkdir_all(vup_test_tools_dir)!
+	wipe_build := spawn vup_test_tool('vwipe-cache')
+	tool := vup_test_tool('vup') or {
+		wipe_build.wait() or {}
+		return err
+	}
+	wipe_tool := wipe_build.wait()!
+	primary := vup_cache_fixture('current', tool, wipe_tool)!
+	primary.seed()!
+	// Repeat the already-current path against the same cache.
+	for _ in 0 .. 2 {
+		os.write_file(primary.log, '')!
+		primary.check_update(os.exec(primary.command), false)!
+	}
+	// Each forced rebuild needs its own checkout, compiler log and wipe targets.
+	fixtures := [primary, vup_cache_fixture('prod', tool, wipe_tool)!,
+		vup_cache_fixture('skip_self', tool, wipe_tool)!]
+	options := ['-skip_current', '-prod', '-skip_v_self']
+	for i, fixture in fixtures {
+		if i != 0 {
+			fixture.seed()!
+		}
+		os.write_file(fixture.log, '')!
+	}
+	mut workers := []thread os.Result{}
+	for i, fixture in fixtures {
+		workers << spawn os.exec([...fixture.command, options[i]])
+	}
+	for i, result in workers.wait() {
+		fixtures[i].check_update(result, true)!
+	}
+	primary.seed()!
+	os.write_file(primary.log, '')!
+	primary.check_update(os.exec([...primary.command, '-v']), false)!
 }
 
 fn test_vup_resolves_relative_cache_paths_before_entering_checkout() ! {
@@ -352,125 +414,187 @@ fn test_vup_wipes_caches_when_the_checkout_changes_without_rebuilding() ! {
 	assert !os.read_file(log)!.contains('v wipe-cache\n')
 }
 
-fn test_vup_wipes_default_cache_from_relative_vmodules() ! {
-	$if windows {
-		return
-	}
-	root, home, tool, bin_dir := vup_report_fixture()!
-	previous_dir := os.getwd()
-	defer {
-		os.chdir(previous_dir) or {}
-		os.rmdir_all(root) or {}
-	}
+struct VupRelativeCacheCase {
+	args           []string
+	project        string
+	caller_cache   string
+	checkout_cache string
+}
+
+fn vup_relative_cache_case(tool string, option string) !VupRelativeCacheCase {
+	root, home, bin_dir := vup_report_checkout(os.join_path(vup_test_tools_dir, 'relative_${option}'))!
 	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
 		'if [ "\$1" = "wipe-cache" ]; then exec ' + os.quoted_path(vexe) + ' wipe-cache; fi\n' +
 		'echo "V 0.5.2 abcdef0"\nexit 0\n')!
 	project := os.join_path(root, 'project')
 	os.mkdir_all(project)!
-	os.chdir(project)!
 	caller_cache := os.join_path(project, '.vmodules with spaces', '.cache')
 	checkout_cache := os.join_path(root, '.vmodules with spaces', '.cache')
-	for options in [['-prod'], ['-skip_current']] {
-		for cache in [caller_cache, checkout_cache] {
-			os.mkdir_all(cache)!
-			os.write_file(os.join_path(cache, 'stale'), 'cached object')!
-		}
-		result := os.exec(['env', '-u', 'VCACHE', 'PATH=${bin_dir}', 'HOME=${home}',
-			'XDG_CACHE_HOME=' + os.join_path(home, '.cache'), 'VEXE=' + os.join_path(root, 'v'),
-			'VMODULES=.vmodules with spaces${os.path_delimiter}.other modules',
-			'VTMP=' + os.join_path(root, 'tmp'), 'V3CACHE=' + os.join_path(root, 'v3cache'),
-			'VTOOLS_CACHE_DIR=' + os.join_path(root, 'tools'), tool, ...options])
+	for cache in [caller_cache, checkout_cache] {
+		os.mkdir_all(cache)!
+		os.write_file(os.join_path(cache, 'stale'), 'cached object')!
+	}
+	args := ['-u', 'VCACHE', 'PATH=${bin_dir}', 'HOME=${home}',
+		'XDG_CACHE_HOME=' + os.join_path(home, '.cache'), 'VEXE=' + os.join_path(root, 'v'),
+		'VMODULES=.vmodules with spaces${os.path_delimiter}.other modules',
+		'VTMP=' + os.join_path(root, 'tmp'), 'V3CACHE=' + os.join_path(root, 'v3cache'),
+		'VTOOLS_CACHE_DIR=' + os.join_path(root, 'tools'), tool, option]
+	return VupRelativeCacheCase{
+		args:           args
+		project:        project
+		caller_cache:   caller_cache
+		checkout_cache: checkout_cache
+	}
+}
+
+fn test_vup_wipes_default_cache_from_relative_vmodules() ! {
+	$if windows {
+		return
+	}
+	tool := vup_test_tool('vup')!
+	cases := [vup_relative_cache_case(tool, '-prod')!, vup_relative_cache_case(tool, '-skip_current')!]
+	// Resolve relative VMODULES from each child project without changing the test process's cwd.
+	mut workers := []thread os.Result{}
+	for c in cases {
+		workers << spawn cmdexec.run_in_merged('env', c.args, c.project)
+	}
+	for i, result in workers.wait() {
+		caller_cache := cases[i].caller_cache
 		assert result.exit_code == 0, result.output
 		assert !os.exists(os.join_path(caller_cache, 'stale')), result.output
-		assert os.read_file(os.join_path(checkout_cache, 'stale'))! == 'cached object'
+		assert os.read_file(os.join_path(cases[i].checkout_cache, 'stale'))! == 'cached object'
 		assert result.output.contains('V cache folder ${caller_cache} was wiped.'), result.output
 	}
+}
+
+struct VupCacheFailureCase {
+	command []string
+	cache   string
+}
+
+fn vup_cache_failure_case(path string, cleanup string, operation string, option string) !VupCacheFailureCase {
+	root, home, bin_dir := vup_report_checkout(path)!
+	tool := vup_test_tool('vup')!
+	locked := os.join_path(root, 'cache', 'locked')
+	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
+		'if [ "\$1" = "wipe-cache" ]; then exec ' + os.quoted_path(cleanup) + ' wipe-cache; fi\n' +
+		'echo "V 0.5.2 abcdef0"\nexit 0\n')!
+	cache := if operation == 'remove' {
+		os.mkdir_all(locked)!
+		os.write_file(os.join_path(locked, 'object.o'), 'cached object')!
+		os.chmod(locked, 0o500)!
+		os.dir(locked)
+	} else {
+		blocker := os.join_path(root, 'not_a_directory')
+		os.write_file(blocker, 'a file cannot contain a cache directory')!
+		os.join_path(blocker, 'cache')
+	}
+	command := ['env', 'PATH=${bin_dir}', 'HOME=${home}',
+		'XDG_CACHE_HOME=' + os.join_path(home, '.cache'), 'VEXE=' + os.join_path(root, 'v'),
+		'VCACHE=${cache}', 'VTMP=' + os.join_path(root, 'tmp'),
+		'V3CACHE=' + os.join_path(root, 'v3cache'), 'VTOOLS_CACHE_DIR=' + os.join_path(root, 'tools'),
+		tool, option]
+	return VupCacheFailureCase{command, cache}
 }
 
 fn test_vup_reports_real_cache_filesystem_failures() ! {
 	$if windows {
 		return
 	}
-	root, home, tool, bin_dir := vup_report_fixture()!
-	locked := os.join_path(root, 'cache', 'locked')
-	defer {
-		os.chmod(locked, 0o700) or {}
-		os.rmdir_all(root) or {}
-	}
 	wipe_tool := vup_test_tool('vwipe-cache')!
-	// Exercise both the compiler's built-in command and the standalone tool.
-	for cleanup in [vexe, wipe_tool] {
-		write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
-			'if [ "\$1" = "wipe-cache" ]; then exec ' + os.quoted_path(cleanup) + ' wipe-cache; fi\n' +
-			'echo "V 0.5.2 abcdef0"\nexit 0\n')!
-		for operation in ['remove', 'create'] {
-			if operation == 'remove' && os.getuid() == 0 { continue }
-			cache := if operation == 'remove' {
-				os.mkdir_all(locked)!
-				os.write_file(os.join_path(locked, 'object.o'), 'cached object')!
-				os.chmod(locked, 0o500)!
-				os.dir(locked)
-			} else {
-				blocker := os.join_path(root, 'not_a_directory')
-				os.write_file(blocker, 'a file cannot contain a cache directory')!
-				os.join_path(blocker, 'cache')
+	mut paths := []string{}
+	defer {
+		for path in paths {
+			os.chmod(os.join_path(path, 'cache', 'locked'), 0o700) or {}
+			os.rmdir_all(path) or {}
+		}
+	}
+	for operation in ['remove', 'create'] {
+		if operation == 'remove' && os.getuid() == 0 { continue }
+		// Run both wipe implementations and update modes in independent checkouts.
+		mut cases := []VupCacheFailureCase{}
+		for i, cleanup in [vexe, wipe_tool] {
+			for option in ['-prod', '-skip_current'] {
+				path := os.join_path(vup_test_tools_dir, 'failure_${operation}_${i}_${option}')
+				paths << path
+				cases << vup_cache_failure_case(path, cleanup, operation, option)!
 			}
-			for options in [['-prod'], ['-skip_current']] {
-				result := os.exec(['env', 'PATH=${bin_dir}', 'HOME=${home}',
-					'XDG_CACHE_HOME=' + os.join_path(home, '.cache'),
-					'VEXE=' + os.join_path(root, 'v'), 'VCACHE=${cache}',
-					'VTMP=' + os.join_path(root, 'tmp'), 'V3CACHE=' + os.join_path(root, 'v3cache'),
-					'VTOOLS_CACHE_DIR=' + os.join_path(root, 'tools'), tool, ...options])
-				assert result.exit_code != 0, result.output
-				assert result.output.contains('could not ${operation} V cache folder ${cache}:'), result.output
-				assert result.output.contains('v up: wiping caches failed'), result.output
-				assert !result.output.contains('V cache folder ${cache} was wiped.'), result.output
-			}
+		}
+		mut workers := []thread os.Result{}
+		for c in cases {
+			workers << spawn os.exec(c.command)
+		}
+		for i, result in workers.wait() {
+			cache := cases[i].cache
+			assert result.exit_code != 0, result.output
+			assert result.output.contains('could not ${operation} V cache folder ${cache}:'), result.output
+			assert result.output.contains('v up: wiping caches failed'), result.output
+			assert !result.output.contains('V cache folder ${cache} was wiped.'), result.output
 			if operation == 'remove' {
-				assert os.read_file(os.join_path(locked, 'object.o'))! == 'cached object'
+				locked := os.join_path(cache, 'locked')
 				os.chmod(locked, 0o700)!
+				assert os.read_file(os.join_path(locked, 'object.o'))! == 'cached object'
 			}
 		}
 	}
+}
+
+struct VupDeferredFixture {
+	command []string
+	log     string
+	bin_dir string
+}
+
+fn vup_deferred_fixture(path string, tool string) !VupDeferredFixture {
+	root, home, bin_dir := vup_report_checkout(path)!
+	command := ['env', 'PATH=${bin_dir}', 'HOME=${home}', 'VEXE=' + os.join_path(root, 'v'),
+		'VUP_TEST_HOST=windows', 'VUP_DEFER_CACHE_WIPE=1', tool]
+	install(root, os.join_path(home, '.agents', 'skills'), 'alpha')!
+	rebundle(root, 'alpha')!
+	log := os.join_path(root, 'calls.log')
+	os.write_file(log, '')!
+	return VupDeferredFixture{command, log, bin_dir}
 }
 
 fn test_vup_requests_deferred_windows_cleanup_only_after_success() ! {
 	$if windows {
 		return
 	}
-	root, home, _, bin_dir := vup_report_fixture()!
-	defer { os.rmdir_all(root) or {} }
 	tool := vup_host_fixture()!
-	command := ['env', 'PATH=${bin_dir}', 'HOME=${home}', 'VEXE=' + os.join_path(root, 'v'),
-		'VUP_TEST_HOST=windows', 'VUP_DEFER_CACHE_WIPE=1', tool]
-	install(root, os.join_path(home, '.agents', 'skills'), 'alpha')!
-	rebundle(root, 'alpha')!
-	log := os.join_path(root, 'calls.log')
-	for options in [[]string{}, ['-skip_current'], ['-prod'], ['-h'], ['--unknown']] {
-		os.write_file(log, '')!
-		result := os.exec([...command, ...options])
-		expected := if options.len == 0 || '-h' in options {
-			0
-		} else if '--unknown' in options {
-			1
-		} else {
-			80
-		}
+	root := os.join_path(vup_test_tools_dir, 'deferred')
+	defer { os.rmdir_all(root) or {} }
+	// Keep each update's compiler log and installed skills in its own checkout.
+	primary := vup_deferred_fixture(os.join_path(root, 'current'), tool)!
+	skip := vup_deferred_fixture(os.join_path(root, 'skip'), tool)!
+	prod := vup_deferred_fixture(os.join_path(root, 'prod'), tool)!
+	mut workers := []thread os.Result{}
+	workers << spawn os.exec(primary.command)
+	workers << spawn os.exec([...skip.command, '-skip_current'])
+	workers << spawn os.exec([...prod.command, '-prod'])
+	logs := [primary.log, skip.log, prod.log]
+	for i, result in workers.wait() {
+		// Only the two forced rebuilds request deferred cleanup.
+		expected := if i == 0 { 0 } else { 80 }
 		assert result.exit_code == expected, result.output
-		calls := os.read_file(log)!
+		calls := os.read_file(logs[i])!
 		assert !calls.contains('wipe-cache'), calls
-		if options.len == 0 || expected == 80 {
-			assert result.output.contains('Current V version:'), result.output
-			assert result.output.contains('skills: can be refreshed: alpha'), result.output
-		} else {
-			assert calls == '', calls
-		}
+		assert result.output.contains('Current V version:'), result.output
+		assert result.output.contains('skills: can be refreshed: alpha'), result.output
+	}
+	for option in ['-h', '--unknown'] {
+		os.write_file(primary.log, '')!
+		result := os.exec([...primary.command, option])
+		expected := if option == '-h' { 0 } else { 1 }
+		assert result.exit_code == expected, result.output
+		calls := os.read_file(primary.log)!
+		assert !calls.contains('wipe-cache'), calls
+		assert calls == '', calls
 	}
 	// TCC refresh uses gmake on the BSDs and Solaris, and make on other Unix hosts.
 	for make_name in ['make', 'gmake'] {
-		write_executable(os.join_path(bin_dir, make_name), '#!/bin/sh\nexit 9\n')!
+		write_executable(os.join_path(primary.bin_dir, make_name), '#!/bin/sh\nexit 9\n')!
 	}
-	failed := os.exec(command)
+	failed := os.exec(primary.command)
 	assert failed.exit_code == 1, failed.output
 	assert !failed.output.contains('Current V version:') || failed.output.contains('Updating TCC *failed*.'), failed.output
 }
@@ -494,18 +618,49 @@ fn test_vup_reports_cache_wipe_failures() ! {
 	}
 }
 
+struct VupRebuildFixture {
+	root     string
+	sources  string
+	log      string
+	ref_path string
+	command  []string
+}
+
+fn vup_rebuild_fixture(path string, repo string, git string, hash string, tool string) !VupRebuildFixture {
+	root, home, bin_dir := vup_report_checkout(path)!
+	sources := os.join_path(root, 'source comparison')
+	os.cp_all(repo, sources, false)!
+	for name in ['cc', 'clang', 'gcc', 'tcc'] {
+		write_executable(os.join_path(bin_dir, name), '#!/bin/sh\nexit 0\n')!
+	}
+	log := os.join_path(root, 'calls.log')
+	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
+		'printf "v %s\\n" "\$*" >> ' + os.quoted_path(log) + '\n' +
+		'echo "V 0.5.2 ${hash[..7]}"\nexit 0\n')!
+	write_executable(os.join_path(bin_dir, 'git'), '#!/bin/sh\n' +
+		'if [ "\$1" = "-C" ]; then\n  echo "1111111111111111111111111111111111111111"\nfi\n' +
+		'if [ "\$1" = "diff" ]; then\n  exec ' + os.quoted_path(git) + ' -C ' +
+		os.quoted_path(sources) + ' "\$@"\nfi\nexit 0\n')!
+	return VupRebuildFixture{
+		root:     root
+		sources:  sources
+		log:      log
+		ref_path: os.join_path(root, '.git', 'refs', 'heads', 'master')
+		command:  ['env', 'PATH=${bin_dir}', 'HOME=${home}', 'VEXE=' + os.join_path(root, 'v'),
+			tool]
+	}
+}
+
 fn test_vup_rebuilds_for_transitive_dependencies_and_honors_rebuild_options() ! {
 	$if windows {
 		return
 	}
-	root, home, tool, bin_dir := vup_report_fixture()!
+	tool := vup_test_tool('vup')!
+	root := os.join_path(vup_test_tools_dir, 'rebuild')
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	git := os.find_abs_path_of_executable('git')!
-	for name in ['cc', 'clang', 'gcc', 'tcc'] {
-		write_executable(os.join_path(bin_dir, name), '#!/bin/sh\nexit 0\n')!
-	}
 	sources := os.join_path(root, 'source comparison')
 	os.mkdir_all(sources)!
 	paths := ['cmd/v/v.v', 'vlib/crypto/sha256/sha256.v', 'vlib/runtime/runtime.v', 'vlib/sync/sync.v',
@@ -526,38 +681,50 @@ fn test_vup_rebuilds_for_transitive_dependencies_and_honors_rebuild_options() ! 
 	revision := os.exec([git, '-C', sources, 'rev-parse', 'HEAD'])
 	assert revision.exit_code == 0, revision.output
 	hash := revision.output.trim_space()
-	// Keep the fixture's checkout revision different from the compiler revision.
-	os.write_file(os.join_path(root, '.git', 'refs', 'heads', 'master'),
-		'0000000000000000000000000000000000000001\n')!
-	log := os.join_path(root, 'calls.log')
-	write_executable(os.join_path(root, 'v'), '#!/bin/sh\n' +
-		'printf "v %s\\n" "\$*" >> ' + os.quoted_path(log) + '\n' +
-		'echo "V 0.5.2 ${hash[..7]}"\nexit 0\n')!
-	write_executable(os.join_path(bin_dir, 'git'), '#!/bin/sh\n' +
-		'if [ "\$1" = "-C" ]; then\n  echo "1111111111111111111111111111111111111111"\nfi\n' +
-		'if [ "\$1" = "diff" ]; then\n  exec ' + os.quoted_path(git) + ' -C ' +
-		os.quoted_path(sources) + ' "\$@"\nfi\nexit 0\n')!
-	for path in paths {
-		os.write_file(os.join_path(sources, path), 'changed\n')!
-		os.write_file(log, '')!
-		result := run_vup(root, home, tool, bin_dir)!
-		assert result.exit_code == 0, '${path}: ${result.output}'
-		calls := os.read_file(log)!
-		should_rebuild := !path.ends_with('_test.v') && !path.ends_with('.md')
-		assert calls.contains('v self\n') == should_rebuild, '${path}: ${calls}'
-		assert calls.contains('v wipe-cache\n') == should_rebuild, '${path}: ${calls}'
-		assert result.output.contains('not recompiling V.') == !should_rebuild, result.output
-		os.write_file(os.join_path(sources, path), 'original\n')!
+	// Reuse one isolated checkout per concurrent update so each diff sees only one change.
+	options := ['-prod', '-skip_current', '-skip_v_self']
+	different_hash := '0000000000000000000000000000000000000001'
+	mut fixtures := []VupRebuildFixture{}
+	for option in options {
+		fixture := vup_rebuild_fixture(os.join_path(root, option), sources, git, hash, tool)!
+		os.write_file(fixture.ref_path, different_hash + '\n')!
+		fixtures << fixture
 	}
-	for checkout_hash in ['0000000000000000000000000000000000000001', hash] {
-		os.write_file(os.join_path(root, '.git', 'refs', 'heads', 'master'), checkout_hash + '\n')!
-		for option in ['-prod', '-skip_current', '-skip_v_self'] {
-			os.write_file(log, '')!
-			result := run_vup(root, home, tool, bin_dir, option)!
+	for batch in arrays.chunk(paths, fixtures.len) {
+		for i, path in batch {
+			os.write_file(os.join_path(fixtures[i].sources, path), 'changed\n')!
+			os.write_file(fixtures[i].log, '')!
+		}
+		mut workers := []thread os.Result{}
+		for fixture in fixtures[..batch.len] {
+			workers << spawn os.exec(fixture.command)
+		}
+		for i, result in workers.wait() {
+			path := batch[i]
+			assert result.exit_code == 0, '${path}: ${result.output}'
+			calls := os.read_file(fixtures[i].log)!
+			should_rebuild := !path.ends_with('_test.v') && !path.ends_with('.md')
+			assert calls.contains('v self\n') == should_rebuild, '${path}: ${calls}'
+			assert calls.contains('v wipe-cache\n') == should_rebuild, '${path}: ${calls}'
+			assert result.output.contains('not recompiling V.') == !should_rebuild, result.output
+			os.write_file(os.join_path(fixtures[i].sources, path), 'original\n')!
+		}
+	}
+	for checkout_hash in [different_hash, hash] {
+		for fixture in fixtures {
+			os.write_file(fixture.ref_path, checkout_hash + '\n')!
+			os.write_file(fixture.log, '')!
+		}
+		mut workers := []thread os.Result{}
+		for i, fixture in fixtures {
+			workers << spawn os.exec([...fixture.command, options[i]])
+		}
+		for i, result in workers.wait() {
+			option := options[i]
 			assert result.exit_code == 0, result.output
 			assert !result.output.contains('not recompiling V.'), result.output
 			assert !result.output.contains('V is already updated.'), result.output
-			calls := os.read_file(log)!
+			calls := os.read_file(fixtures[i].log)!
 			if option == '-skip_v_self' {
 				assert calls.contains('make \n'), calls
 			} else {
@@ -565,28 +732,28 @@ fn test_vup_rebuilds_for_transitive_dependencies_and_honors_rebuild_options() ! 
 			}
 		}
 	}
-	os.write_file(os.join_path(root, '.git', 'refs', 'heads', 'master'),
-		'0000000000000000000000000000000000000001\n')!
+	first := fixtures[0]
+	os.write_file(first.ref_path, different_hash + '\n')!
 	// An unavailable revision must conservatively rebuild, rather than skip.
-	os.rm(os.join_path(sources, '.git', 'HEAD'))!
-	os.write_file(log, '')!
-	result := run_vup(root, home, tool, bin_dir)!
+	os.rm(os.join_path(first.sources, '.git', 'HEAD'))!
+	os.write_file(first.log, '')!
+	result := os.exec(first.command)
 	assert result.exit_code == 0, result.output
-	assert os.read_file(log)!.contains('v self\n')
+	assert os.read_file(first.log)!.contains('v self\n')
 	// The filesystem revision is also needed before the same-revision shortcut.
-	os.rm(os.join_path(root, '.git', 'HEAD'))!
-	os.write_file(log, '')!
-	unknown_checkout := run_vup(root, home, tool, bin_dir)!
+	os.rm(os.join_path(first.root, '.git', 'HEAD'))!
+	os.write_file(first.log, '')!
+	unknown_checkout := os.exec(first.command)
 	assert unknown_checkout.exit_code == 0, unknown_checkout.output
 	assert !unknown_checkout.output.contains('V is already updated.'), unknown_checkout.output
-	assert os.read_file(log)!.contains('v self\n')
+	assert os.read_file(first.log)!.contains('v self\n')
 }
 
 fn test_vup_preserves_native_windows_arm64_on_bootstrap_rebuild() ! {
 	$if windows {
 		return
 	}
-	root, home, _, bin_dir := vup_report_fixture()!
+	root, home, bin_dir := vup_report_checkout(vup_report_dir)!
 	defer { os.rmdir_all(root) or {} }
 	tool := vup_host_fixture()!
 	command := ['env', 'PATH=${bin_dir}', 'HOME=${home}', 'VEXE=' + os.join_path(root, 'v'),
@@ -821,27 +988,40 @@ fn test_refresh_candidates_holds_back_an_install_with_no_record() ! {
 	assert held_back == ['alpha'], held_back.str()
 }
 
+struct VupWindowsTarget {
+	arch string
+	cc   string
+}
+
 fn test_vup_generates_windows_c_without_handle_type_errors() ! {
 	test_root := os.join_path(os.vtmp_dir(), 'vup_windows_handles_${os.getpid()}')
 	os.mkdir_all(test_root)!
 	defer {
 		os.rmdir_all(test_root) or {}
 	}
-	compiler := vexe
 	source := os.join_path(vroot, 'cmd', 'tools', 'vup.v')
-	for cc in ['msvc', 'gcc', 'tcc'] {
-		c_file := os.join_path(test_root, 'vup_${cc}.c')
-		// Generating C exercises the Windows checker without needing a Windows SDK.
-		result := os.exec([compiler, '-g', '-gc', 'none', '-nocache', '-os', 'windows', '-arch',
-			'amd64', '-cc', cc, '-o', c_file, source])
-		assert result.exit_code == 0, result.output
-		assert os.is_file(c_file)
+	targets := [
+		VupWindowsTarget{'amd64', 'msvc'},
+		VupWindowsTarget{'amd64', 'gcc'},
+		VupWindowsTarget{'amd64', 'tcc'},
+		VupWindowsTarget{'arm64', 'msvc'},
+	]
+	// Generating C exercises the Windows checker without needing a Windows SDK.
+	// Limit concurrent compilers to two and join both before checking their outputs.
+	for batch in arrays.chunk(targets, 2) {
+		mut workers := []thread os.Result{}
+		mut files := []string{}
+		for target in batch {
+			c_file := os.join_path(test_root, 'vup_${target.arch}_${target.cc}.c')
+			files << c_file
+			workers << spawn os.exec([vexe, '-g', '-gc', 'none', '-nocache', '-os', 'windows',
+				'-arch', target.arch, '-cc', target.cc, '-o', c_file, source])
+		}
+		for i, result in workers.wait() {
+			assert result.exit_code == 0, '${files[i]}: ${result.output}'
+			assert os.is_file(files[i])
+		}
 	}
-	arm64 := os.join_path(test_root, 'vup_arm64.c')
-	arm64_result := os.exec([compiler, '-g', '-gc', 'none', '-nocache', '-os', 'windows', '-arch',
-		'arm64', '-cc', 'msvc', '-o', arm64, source])
-	assert arm64_result.exit_code == 0, arm64_result.output
-	assert os.is_file(arm64)
 }
 
 fn write_executable(path string, content string) ! {

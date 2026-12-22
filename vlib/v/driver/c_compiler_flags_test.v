@@ -81,31 +81,36 @@ fn test_clang_lifetime_workaround_reaches_native_builds_and_c_projects() {
 	root := os.join_path(os.vtmp_dir(), 'v_clang_lifetime_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	wrapper := os.join_path(root, 'clang-wrapper')
 	source := os.join_path(root, 'main.v')
-	program := os.join_path(root, 'program')
 	os.write_file(source, "fn main() { assert ' hello '.trim_space() == 'hello' }\n")!
-	for version in ['14.0.6', '19.1.7'] {
+	versions := ['14.0.6', '19.1.7']
+	for version in versions {
+		wrapper := os.join_path(root, 'clang-wrapper-${version}')
 		os.write_file(wrapper, '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "clang version ${version}"\n  exit 0\nfi\nexec ${os.quoted_path(clang)} "$@"\n')!
 		os.chmod(wrapper, 0o700)!
+	}
+	mut builds := []thread os.Result{}
+	mut exports := []thread os.Result{}
+	for version in versions {
+		wrapper := os.join_path(root, 'clang-wrapper-${version}')
+		program := os.join_path(root, 'program_${version}')
+		project := os.join_path(root, 'project_${version}')
 		args := ['-nocache', '-gc', 'none', '-cc', wrapper, '-cflags', '-O2', '-showcc']
-		mut build_args := args.clone()
-		build_args << ['-o', program, source]
-		built := cmdexec.run_in(@VEXE, build_args, root)
+		builds << spawn cmdexec.run_in(@VEXE, [...args, '-o', program, source], root)
+		exports << spawn cmdexec.run_in(@VEXE, [...args, '-generate-c-project', project, '-o',
+			program + '.c', source], root)
+	}
+	build_results := builds.wait()
+	export_results := exports.wait()
+	for i, version in versions {
+		program := os.join_path(root, 'program_${version}')
+		project := os.join_path(root, 'project_${version}')
+		built := build_results[i]
 		assert built.exit_code == 0, built.output
 		assert built.output.contains('-disable-lifetime-markers') == (version == '14.0.6'), built.output
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output
-		project := os.join_path(root, 'project_${version}')
-		mut export_args := args.clone()
-		export_args << [
-			'-generate-c-project',
-			project,
-			'-o',
-			os.join_path(root, 'program.c'),
-			source,
-		]
-		exported := cmdexec.run_in(@VEXE, export_args, root)
+		exported := export_results[i]
 		assert exported.exit_code == 0, exported.output
 		makefile := os.read_file(os.join_path(project, 'Makefile'))!
 		assert makefile.contains('-disable-lifetime-markers') == (version == '14.0.6'), makefile
@@ -535,7 +540,7 @@ fn test_v_tcc_linux_output_declares_backtrace() {
 	}
 	source := os.join_path(root, 'main.v')
 	output := os.join_path(root, 'main.c')
-	os.write_file(source, 'fn main() {}\n')!
+	os.write_file(source, 'fn main() { print_backtrace() }\n')!
 	old_vflags := os.getenv_opt('VFLAGS')
 	os.unsetenv('VFLAGS')
 	defer {
