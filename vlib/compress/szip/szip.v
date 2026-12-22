@@ -826,6 +826,105 @@ pub fn (mut z Zip) extract_entry(path string) ! {
 	os.write_file_array(path, data) or { return error('szip: cannot extract entry: ${err.msg()}') }
 }
 
+// StreamingSink is the state of the callback that writes a deflated entry to
+// its output file: the running checksum and length of what has been written,
+// and the size the header declares, past which decoding is stopped.
+struct StreamingSink {
+mut:
+	file   os.File
+	limit  u64
+	total  u64
+	crc    u32
+	failed bool
+}
+
+// streaming_sink_write writes one decoded chunk and records it in the running
+// checksum and length. It returns 0, which aborts decoding, when the chunk would
+// pass the declared size or cannot be written.
+fn streaming_sink_write(chunk []u8, userdata voidptr) int {
+	mut sink := &StreamingSink(userdata)
+	if sink.total + u64(chunk.len) > sink.limit {
+		sink.failed = true
+		return 0
+	}
+	n := sink.file.write(chunk) or {
+		sink.failed = true
+		return 0
+	}
+	if n != chunk.len {
+		sink.failed = true
+		return 0
+	}
+	sink.crc = crc_table.update(sink.crc, chunk)
+	sink.total += u64(chunk.len)
+	return chunk.len
+}
+
+// extract_entry_streaming writes the current archive entry to `path` chunk by
+// chunk, so the whole uncompressed entry is never held in memory: a deflated
+// entry is decoded through a callback that writes and checksums each chunk as
+// it arrives, and decoding stops as soon as the output passes the size the
+// header declares. The declared size and checksum are verified at the end, and
+// a file left by a failure is removed rather than kept as a partial entry.
+pub fn (mut z Zip) extract_entry_streaming(path string) ! {
+	if z.current < 0 || z.current >= z.entries.len {
+		return error('szip: no current entry')
+	}
+	e := z.entries[z.current]
+	if !e.sealed {
+		os.write_file_array(path, e.data) or {
+			return error('szip: cannot extract entry: ${err.msg()}')
+		}
+		return
+	}
+	if !e.retained || !z.file_open {
+		return error('szip: entry has already been written to the archive')
+	}
+	z.limits.check_entry(e.name, e.csize, e.size, z.total_read)!
+	mut out := os.create(path) or { return error('szip: cannot extract entry: ${err.msg()}') }
+	mut complete := false
+	defer {
+		out.close()
+		if !complete {
+			os.rm(path) or {}
+		}
+	}
+	raw := z.read_raw_entry(z.current)!
+	mut written := u64(0)
+	mut crc := u32(0)
+	if e.method == 0 {
+		n := out.write(raw) or { return error('szip: cannot extract entry: ${err.msg()}') }
+		if n != raw.len {
+			return error('szip: cannot extract entry: short write')
+		}
+		crc = crc_table.update(0, raw)
+		written = u64(raw.len)
+	} else if e.method == 8 {
+		mut sink := StreamingSink{
+			file:  out
+			limit: e.size
+		}
+		deflate.decompress_with_callback(raw, streaming_sink_write, &sink) or {
+			return error('szip: deflate failed: ${err.msg()}')
+		}
+		if sink.failed {
+			return error('szip: entry is larger than its header says')
+		}
+		crc = sink.crc
+		written = sink.total
+	} else {
+		return error('szip: unsupported method ${e.method}')
+	}
+	if written != e.size || crc != e.crc32 {
+		return error('szip: entry size or checksum mismatch')
+	}
+	if e.is_dir && written != 0 {
+		return error('szip: directory entry contains data')
+	}
+	z.total_read += written
+	complete = true
+}
+
 // write_entry appends bytes to the currently open writable entry. The entry is
 // compressed once, when it is closed.
 pub fn (mut z Zip) write_entry(data []u8) ! {
@@ -1186,7 +1285,7 @@ pub fn extract_zip_to_dir(file string, dir string) !bool {
 			dirs << i
 		} else {
 			os.mkdir_all(os.dir(target))!
-			z.extract_entry(target)!
+			z.extract_entry_streaming(target)!
 			restore_metadata(target, z.entries[i])!
 		}
 		z.close_entry()
