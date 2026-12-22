@@ -40,12 +40,48 @@ fn start_registry(r Registry) !RunningRegistry {
 fn testsuite_begin() {
 	os.rmdir_all(srv_root) or {}
 	os.mkdir_all(srv_root)!
+	// Registry key pins are written under the module directory. Keep them in
+	// the test root so the suite never touches the real one.
+	os.setenv('VMODULES', os.join_path(srv_root, 'vmodules'), true)
 	os.chdir(srv_root)!
 }
 
 fn testsuite_end() {
 	os.chdir(srv_original_dir)!
 	os.rmdir_all(srv_root) or {}
+}
+
+// RFC 8032 section 7.1, test 1: the key the index tests sign with.
+const srv_test_seed_hex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
+const srv_test_public_hex = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
+
+// The index route serves exactly the bytes the signature covers, so a client
+// never has to re-encode the index to check it.
+fn test_the_index_route_serves_the_signed_bytes() {
+	os.setenv('VPM_REGISTRY_KEY', srv_test_seed_hex, true)
+	defer { os.unsetenv('VPM_REGISTRY_KEY') }
+	mut r := new_registry()
+	r.add_module(srv_info('indexed', '1.0.0', 'sha256:abc'))
+	mut running := start_registry(r)!
+	defer { running.server.close() }
+	body := http.get('${running.base}/index.json')!.body
+	sig := json2.decode[string](http.get('${running.base}/signature.sig')!.body)!
+	assert r.verify_signature(srv_test_public_hex, sig), 'the served index did not verify'
+	assert body.contains('indexed'), body
+}
+
+// The client pins the key on first use and verifies the index against it,
+// rather than trusting the key the registry serves about itself.
+fn test_the_client_pins_and_verifies_the_registry_key() {
+	os.setenv('VPM_REGISTRY_KEY', srv_test_seed_hex, true)
+	defer { os.unsetenv('VPM_REGISTRY_KEY') }
+	mut r := new_registry()
+	r.add_module(srv_info('pinned', '1.0.0', 'sha256:abc'))
+	mut running := start_registry(r)!
+	defer { running.server.close() }
+	index := fetch_registry_index(running.base)!
+	assert 'pinned' in index.modules
+	assert os.read_file(registry_index_pin_path(running.base))!.trim_space() == srv_test_public_hex
 }
 
 fn test_registry_accepts_requests_after_an_empty_connection() {

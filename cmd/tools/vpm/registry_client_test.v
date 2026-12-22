@@ -1,6 +1,7 @@
 module main
 
 import crypto.ed25519
+import encoding.hex as hexcode
 import json2
 import net.http
 import os
@@ -568,7 +569,8 @@ fn test_a_placeholder_archive_base_fails_clearly() {
 		assert err.msg().contains('placeholder archive base'), err.msg()
 		// Version list, metadata, then configuration: that order is what tells a
 		// registry that holds the module from one that missed.
-		assert registry.log.requests() == ['/alpha/@v/list', '/alpha/@v/1.0.0.info', '/config.json'], registry.log.requests().join(', ')
+		assert registry.log.requests() == ['/alpha/@v/list', '/index.json', '/alpha/@v/1.0.0.info',
+			'/config.json'], registry.log.requests().join(', ')
 		return
 	}
 	assert false, 'a registry whose archive base is a placeholder was read as installable'
@@ -791,6 +793,56 @@ fn new_demo_registry() Registry {
 	mut r := new_registry()
 	r.add_module(signing_demo_info('alpha', '1.0.0'))
 	return r
+}
+
+// A pin is only a trust anchor if the server cannot replace it. First use
+// records the served key; a changed or dropped key is refused.
+fn test_registry_key_decision_refuses_a_changed_or_dropped_key() {
+	first := registry_key_decision('', 'abcd', false) or {
+		assert false, 'first use was refused: ${err.msg()}'
+		''
+	}
+	assert first == 'abcd'
+	kept := registry_key_decision('abcd', 'abcd', true) or {
+		assert false, 'the pinned key was refused: ${err.msg()}'
+		''
+	}
+	assert kept == 'abcd'
+	if _ := registry_key_decision('abcd', 'ef01', false) {
+		assert false, 'a changed key was accepted'
+	}
+	if _ := registry_key_decision('abcd', '', false) {
+		assert false, 'a dropped key was accepted'
+	}
+	if _ := registry_key_decision('', '', true) {
+		assert false, 'an unsigned default registry was accepted'
+	}
+	unsigned := registry_key_decision('', '', false) or {
+		assert false, 'an unsigned non-default registry was refused: ${err.msg()}'
+		''
+	}
+	assert unsigned == ''
+}
+
+// The verifier checks the bytes that were served, against the key that was
+// pinned, so an edited index and an unrelated key both fail.
+fn test_registry_index_verification_covers_the_served_bytes() {
+	seed := hexcode.decode(registry_test_seed_hex)!
+	key := ed25519.new_key_from_seed(seed)
+	body := '{"modules":{}}'
+	sig := ed25519.sign(key, body.bytes())!.hex()
+	verify_registry_index('https://registry.invalid', registry_test_public_hex, body, sig) or {
+		assert false, 'a valid signature was refused: ${err.msg()}'
+		return
+	}
+	if _ := verify_registry_index('https://registry.invalid', registry_test_public_hex, body + ' ',
+		sig) {
+		assert false, 'an edited index verified'
+	}
+	if _ := verify_registry_index('https://registry.invalid', registry_other_public_hex, body,
+		sig) {
+		assert false, 'a signature verified under another key'
+	}
 }
 
 fn test_an_unsigned_registry_vouches_for_nothing() {

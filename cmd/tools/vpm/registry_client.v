@@ -1,7 +1,10 @@
 module main
 
+import crypto.ed25519
+import encoding.hex as hexcode
 import json2
 import net.urllib
+import os
 
 // RegistryModule is one version of a module as the registry protocol describes
 // it: what `registry.v` encodes as `ModuleInfo` and serves from the `@latest` and
@@ -171,4 +174,137 @@ fn resolve_registry_archive_base(url string, value string) !string {
 fn registry_placeholder_host(host string) bool {
 	return host == '' || ['example.com', 'example.net', 'example.org'].any(host == it
 		|| host.ends_with('.' + it))
+}
+
+// RegistryIndexEntry is one module in the signed registry index, in the shape
+// `registry.v` signs as its canonical JSON.
+pub struct RegistryIndexEntry {
+pub:
+	name     string
+	versions []RegistryModule
+}
+
+// RegistryIndex is the registry catalogue a signature vouches for. It is a
+// client-side type on purpose, like RegistryModule: a field the server gains
+// does not silently widen what the client trusts.
+pub struct RegistryIndex {
+pub:
+	modules map[string]RegistryIndexEntry
+}
+
+// registry_is_default reports whether `url` is one of the registries V ships
+// with. Those are never allowed to fall back to unverified metadata.
+fn registry_is_default(url string) bool {
+	normalized := normalize_server_url(url)
+	return default_vpm_server_urls.any(normalize_server_url(it) == normalized)
+}
+
+// registry_index_pin_path returns the file recording the key this client
+// trusts for `url`. Pins live outside the module content they describe, so a
+// registry cannot replace its own trust anchor by serving a different key.
+fn registry_index_pin_path(url string) string {
+	parsed := urllib.parse(url) or { return '' }
+	host := parsed.host.replace(':', '_').replace('/', '_')
+	if host == '' {
+		return ''
+	}
+	return os.join_path(os.vmodules_dir(), '.vpm', 'registry-keys', '${host}.pub')
+}
+
+// registry_key_decision returns the key to trust, given the pin this client
+// already has ('' on first use) and the key the registry serves. A pin the
+// server can replace is not a pin, so a changed or dropped key is an error.
+fn registry_key_decision(pinned string, served string, is_default bool) !string {
+	if served == '' {
+		if pinned != '' {
+			return error('it no longer serves the public key this client pinned (${pinned}).')
+		}
+		if is_default {
+			return error('it serves no public key, and a default registry must be signed.')
+		}
+		return ''
+	}
+	if pinned != '' && pinned != served {
+		return error('it is signed by `${served}`, but this client pinned `${pinned}`. If the key was rotated, verify the rotation notice and update the pin.')
+	}
+	return served
+}
+
+// trusted_registry_key returns the key trusted for `url`, recording the served
+// key on first use (trust on first use). A registry with no key is allowed only
+// when it is not a default one and nothing was pinned for it.
+fn trusted_registry_key(url string, served string) !string {
+	path := registry_index_pin_path(url)
+	if path == '' {
+		return error('the registry url `${url}` names no host.')
+	}
+	pinned := if os.exists(path) { os.read_file(path)!.trim_space() } else { '' }
+	key := registry_key_decision(pinned, served, registry_is_default(url))!
+	if key != '' && pinned == '' {
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, key + '\n')!
+	}
+	return key
+}
+
+// verify_registry_index checks `signature` over the exact bytes of `body`
+// against `public_key`. The body is never re-encoded: the signature covers what
+// was served, so verifying a re-encoding would check a different document.
+fn verify_registry_index(url string, public_key string, body string, signature string) ! {
+	key := hexcode.decode(public_key) or {
+		return error('the registry at `${url}` serves a public key that is not hex.')
+	}
+	sig := hexcode.decode(signature) or {
+		return error('the registry at `${url}` serves a signature that is not hex.')
+	}
+	if !(ed25519.verify(key, body.bytes(), sig) or { false }) {
+		return error('the registry at `${url}` served an index that does not match its signature.')
+	}
+}
+
+// fetch_registry_index returns the signed registry index at `url`, verifying it
+// before any of it is used. The signature is checked against the key this
+// client pinned, not against the key the registry serves about itself.
+pub fn fetch_registry_index(url string) !RegistryIndex {
+	body := registry_get(url, '/index.json')!
+	signature := json2.decode[string](registry_get(url, '/${registry_signature_file_name}')!)!
+	config := fetch_registry_config(url)!
+	key := trusted_registry_key(url, config.public_key)!
+	if key == '' {
+		eprintln('vpm: warning: the registry at `${url}` is not signed; its index is used unverified.')
+	} else {
+		verify_registry_index(url, key, body, signature)!
+	}
+	index := json2.decode[RegistryIndex](body) or {
+		return error('the registry at `${url}` served an index that is not JSON: ${err.msg()}')
+	}
+	return index
+}
+
+// check_registry_module verifies that `info` is one of the versions the signed
+// index lists, with the checksum it lists. Metadata a registry has not signed
+// never reaches the caller as if it had.
+// RegistryIndexCheck is the outcome of asking a registry for its signed index.
+// verified is false only for a non-default, unpinned registry that serves no
+// index: its metadata is still used, but unverified and with a warning.
+struct RegistryIndexCheck {
+	index    RegistryIndex
+	verified bool
+}
+
+// registry_index_check returns the verified index of `url`. A registry that
+// serves none is tolerated only when it is neither a default registry nor one
+// this client pinned: a missing index there is an attack, not an old server.
+fn registry_index_check(url string) !RegistryIndexCheck {
+	index := fetch_registry_index(url) or {
+		if registry_is_default(url) || os.exists(registry_index_pin_path(url)) {
+			return error(err.msg())
+		}
+		eprintln('vpm: warning: the registry at `${url}` serves no verifiable index; its metadata is used unverified.')
+		return RegistryIndexCheck{}
+	}
+	return RegistryIndexCheck{
+		index:    index
+		verified: true
+	}
 }

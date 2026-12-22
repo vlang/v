@@ -552,9 +552,14 @@ pub fn handle_request(registry Registry, method string, path string, query map[s
 	// GET /<module>/@v/<version>.zip streams the published archive. The bytes
 	// are verified against the checksum the index recorded before being served,
 	// so a corrupted or tampered store is caught here rather than at the client.
-	// GET /signature.sig serves the ed25519 signature over the registry index.
-	// A client that knows the public key can tell a mirror apart from the
+	// GET /index.json serves the exact bytes the registry signs, so a client
+	// can verify the signature without re-encoding the index into a different
+	// document. GET /signature.sig serves the ed25519 signature over it. A
+	// client that knows the public key can tell a mirror apart from the
 	// origin, because a mirror has no key to sign with.
+	if path == '/index.json' && method == 'GET' {
+		return registry.canonical_json()
+	}
 	if path == '/${registry_signature_file_name}' && method == 'GET' {
 		return json2.encode(registry.signature())
 	}
