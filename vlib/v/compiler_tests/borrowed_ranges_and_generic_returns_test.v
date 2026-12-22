@@ -252,15 +252,22 @@ fn escaped['a](values []Resource) &'a []Resource { return &values[1..] }",
 	check_borrowed_range_rejections(root, [...escapes, ...borrowed_range_source_loan_rejections()])!
 }
 
+const ownership_check_modes = [['-no-parallel'], []string{}]
+
+fn check_ownership_modes(args []string, input string) []os.Result {
+	return parallel.amap(ownership_check_modes, fn [args, input] (mode []string) os.Result {
+		return os.exec([...args, ...mode, '-check', input])
+	}, workers: 2)
+}
+
 fn check_borrowed_range_rejections(root string, cases []BorrowedRangeRejection) ! {
-	modes := [['-no-parallel'], []string{}]
 	// Custom flags can change import resolution or limit diagnostics.
 	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
 		source := os.join_path(root, 'main.v')
 		for case in cases {
 			os.write_file(source, case.source)!
-			for mode in modes {
-				compile := os.exec([...borrowed_range_compiler_args, ...mode, '-check', source])
+			for i, compile in check_ownership_modes(borrowed_range_compiler_args, source) {
+				mode := ownership_check_modes[i]
 				assert compile.exit_code != 0, '${mode}: ${case.source}\n${compile.output}'
 				assert compile.output.contains(case.expected), '${mode}: ${case.source}\n${compile.output}'
 			}
@@ -277,10 +284,10 @@ fn check_borrowed_range_rejections(root string, cases []BorrowedRangeRejection) 
 		imports << 'import ${name} as _'
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
-	for mode in modes {
-		// A single check must report every fixture's error past the default display limit.
-		compile := os.exec([...borrowed_range_compiler_args, ...mode, '-message-limit', '100',
-			'-check', root])
+	// A single check must report every fixture's error past the default display limit.
+	args := [...borrowed_range_compiler_args, '-message-limit', '100']
+	for mode_index, compile in check_ownership_modes(args, root) {
+		mode := ownership_check_modes[mode_index]
 		assert compile.exit_code != 0, '${mode}: ${compile.output}'
 		diagnostics := compile.output.split_into_lines().filter(it.contains('error: '))
 		for i, case in cases {
@@ -762,9 +769,9 @@ fn main() { _ = Stats{}; owner := model.new_sink(7); _ = invalid(&owner); check_
 fn invalid_missing_method[T](sink &marked_model.Sink[T]) int { return sink.stats().missing_method() }
 fn check_missing_method() { owner := marked_model.new_sink(7); _ = invalid_missing_method(&owner) }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		check := os.exec([compiler, '-no-memory-limit', '-nocache', '-gc', 'none', '-ownership',
-			...mode, '-check', root])
+	args := [compiler, '-no-memory-limit', '-nocache', '-gc', 'none', '-ownership']
+	for i, check in check_ownership_modes(args, root) {
+		mode := ownership_check_modes[i]
 		assert check.exit_code != 0, '${mode}: ${check.output}'
 		diagnostics := check.output.split_into_lines().filter(it.contains('error: unknown method or field:'))
 		assert diagnostics.any(it.contains('main.v:') && it.contains('.clone`')), '${mode}: ${check.output}'
