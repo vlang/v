@@ -108,6 +108,7 @@ fn main() {
 	time.sleep(2 * time.millisecond)
 	b := time.sys_mono_now()
 	println(b > a && b - a < 5_000_000_000)
+	println(time.unix(1700000000).local().unix() == 1700000000)
 }
 ')!
 	exe := os.join_path(dir, 'main')
@@ -116,7 +117,7 @@ fn main() {
 	assert build.exit_code == 0, build.output
 	run := os.exec([exe])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'true\ntrue', run.output
+	assert run.output.trim_space() == 'true\ntrue\ntrue', run.output
 }
 
 // spawn, channels and the futex sync shim must actually run on i386. Like the
