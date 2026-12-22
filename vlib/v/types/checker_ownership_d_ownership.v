@@ -6213,7 +6213,18 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 	}
 	if node.kind == .array_literal {
 		for i in 0 .. node.children_count {
-			if !tc.ownership_prescan_fresh_array_element(tc.a.child(node, i), local_types) {
+			elem_id := tc.a.child(node, i)
+			elem := tc.a.node(tc.ownership_unwrap_expr(elem_id))
+			// A named element is moved into the literal, or cloned by it when its
+			// owner keeps it (see ownership_consume_array_literal_element), so the
+			// literal owns its copy alone.
+			if elem.kind == .ident && elem.value.len > 0 {
+				elem_type := local_types[elem.value] or { tc.resolve_type(elem_id) }
+				if elem_type !is Unknown && tc.ownership_type_requires_destruction(elem_type) {
+					continue
+				}
+			}
+			if !tc.ownership_prescan_fresh_array_element(elem_id, local_types) {
 				return false
 			}
 		}
