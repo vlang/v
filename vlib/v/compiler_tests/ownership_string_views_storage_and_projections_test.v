@@ -83,11 +83,33 @@ fn check_ownership_string_view_rejections(root string, declarations string, case
 	}
 }
 
+fn compile_string_views(root string, serial_code string, parallel_code string, run_fixture bool) ![]os.Result {
+	// The fallback check belongs to a different compiler mode in each test.
+	mut commands := [][]string{}
+	for mode in storage_modes {
+		output := storage_executable(root, mode)
+		source := output + '.v'
+		os.write_file(source, if mode == '' { parallel_code } else { serial_code })!
+		mut args := [...ownership_string_view_args, '-cc', 'clang']
+		if mode != '' {
+			args << mode
+		}
+		args << ['-o', output]
+		if run_fixture {
+			args << 'run'
+		}
+		args << source
+		commands << args
+	}
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 2)
+}
+
 fn test_ownership_string_views_and_returned_fallbacks_preserve_storage() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_string_views_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	views := 'import os
 import encoding.utf8
 
@@ -185,14 +207,13 @@ fn main() {
 	CHECK_FALLBACK
 }
 '
-	for mode in [['-no-parallel'], []string{}] {
-		// The default-mode fixtures exercise their original string cleanup separately.
-		serial := mode.len > 0
-		check := if serial { '\tcheck_cloned_returned_fallback()\n' } else { '' }
-		extra := if serial { ownership_string_returned_fallback_check } else { '' }
-		os.write_file(source, views.replace('\tCHECK_FALLBACK\n', check) + extra)!
-		out := os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-cc', 'clang', ...mode,
-			'run', source])
+	serial_views := views.replace('\tCHECK_FALLBACK\n', '\tcheck_cloned_returned_fallback()\n') +
+		ownership_string_returned_fallback_check
+	parallel_views := views.replace('\tCHECK_FALLBACK\n', '')
+	results := compile_string_views(root, serial_views, parallel_views, true)!
+	for i, out in results {
+		mode := storage_modes[i]
+		serial := mode != ''
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		expected := if serial { ['ok', 'fallback'] } else { ['ok'] }
 		assert out.output.trim_space().split_into_lines() == expected, out.output
@@ -245,7 +266,6 @@ fn test_ownership_string_call_boundaries_and_fallback_preserve_storage() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_string_view_mixed_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	declarations := 'fn identity(value string) string { return value }
 fn read(value string) (int, voidptr) {
 	return value.len, unsafe { voidptr(value.str) }
@@ -330,23 +350,17 @@ fn main() {
 	check_owned_last()
 }
 '
-	for mode in [['-no-parallel'], []string{}] {
-		serial := mode.len > 0
-		code := if serial {
-			fixture
-		} else {
-			fixture.replace_once('fn main() {\n', 'fn main() {
+	parallel_fixture := fixture.replace_once('fn main() {\n', 'fn main() {
 	if arguments().len > 1 {
 		check_cloned_returned_fallback()
 		return
 	}
 ') + ownership_string_returned_fallback_check
-		}
-		os.write_file(source, code)!
-		name := if serial { 'program_serial' } else { 'program_parallel' }
-		executable := os.join_path(root, name + $if windows { '.exe' } $else { '' })
-		build := os.exec([...ownership_string_view_args, '-cc', 'clang', ...mode, '-o', executable,
-			source])
+	builds := compile_string_views(root, fixture, parallel_fixture, false)!
+	for i, build in builds {
+		mode := storage_modes[i]
+		serial := mode != ''
+		executable := storage_executable(root, mode)
 		assert build.exit_code == 0, '${mode}: ${build.output}'
 		out := os.exec([executable])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
