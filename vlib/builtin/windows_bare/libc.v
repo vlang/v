@@ -269,9 +269,62 @@ fn __exit(code int) {
 	C.ExitProcess(u32(code))
 }
 
+// qsort_swap exchanges two elements of `size` raw bytes.
+fn qsort_swap(first &u8, second &u8, size int) {
+	for i in 0 .. size {
+		temporary := unsafe { first[i] }
+		unsafe {
+			first[i] = second[i]
+			second[i] = temporary
+		}
+	}
+}
+
+// qsort_sift restores the max-heap property of the subtree rooted at `root`
+// within the first `end` elements. Elements are compared through the caller's
+// C callback, which receives pointers to the element storage.
+fn qsort_sift(base &u8, root int, end int, size int, compare FnSortCB) {
+	mut current := root
+	for {
+		child := 2 * current + 1
+		if child > end {
+			break
+		}
+		if child + 1 <= end
+			&& compare(voidptr(base + child * size), voidptr(base + (child + 1) * size)) < 0 {
+			child++
+		}
+		if compare(voidptr(base + current * size), voidptr(base + child * size)) >= 0 {
+			break
+		}
+		qsort_swap(base + current * size, base + child * size, size)
+		current = child
+	}
+}
+
+// __qsort is the C qsort ABI over the bare heap. An iterative heapsort keeps
+// bounded stack space and needs no allocation, matching the other bare
+// runtimes, and the callback is the only thing C supplies.
 @[export: 'qsort']
 fn __qsort(base voidptr, nmemb uint, size uint, sort_cb C.qsort_callback_func) {
-	panic('qsort() is not yet implemented in `-freestanding`')
+	if nmemb < 2 || size == 0 {
+		return
+	}
+	compare := unsafe { FnSortCB(sort_cb) }
+	count := int(nmemb)
+	item := int(size)
+	bytes := unsafe { &u8(base) }
+	mut start := count / 2 - 1
+	for start >= 0 {
+		qsort_sift(bytes, start, count - 1, item, compare)
+		start--
+	}
+	mut end := count - 1
+	for end > 0 {
+		qsort_swap(bytes, bytes + end * item, item)
+		qsort_sift(bytes, 0, end - 1, item, compare)
+		end--
+	}
 }
 
 // system_alloc backs dlmalloc with VirtualAlloc: reserve and commit in one call,

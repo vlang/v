@@ -130,3 +130,39 @@ fn main() {
 	assert lines[13] == 'ticks: true', run.output
 	assert lines[14] == 'removed: true', run.output
 }
+
+// The bare C qsort ABI sorts the caller's elements through its comparison
+// callback, without a CRT implementation behind it.
+fn test_windows_freestanding_qsort_runs() {
+	$if !windows {
+		return
+	}
+	$if !amd64 {
+		return
+	}
+	cc := os.find_abs_path_of_executable('gcc') or { return }
+	root := os.join_path(os.vtmp_dir(), 'windows_bare_qsort_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn C.qsort(voidptr, uint, uint, voidptr)
+
+fn less(a &int, b &int) int {
+	return *a - *b
+}
+
+fn main() {
+	mut values := [5, 3, 9, 1, 7, 3]
+	C.qsort(values.data, uint(values.len), uint(sizeof(int)), less)
+	println(values)
+	assert values == [1, 3, 3, 5, 7, 9]
+}
+')!
+	executable := os.join_path(root, 'main.exe')
+	build := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-freestanding', '-cc', cc, '-o',
+		executable, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec([executable])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '[1, 3, 3, 5, 7, 9]', run.output
+}
