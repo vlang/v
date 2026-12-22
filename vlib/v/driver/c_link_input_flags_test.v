@@ -1524,6 +1524,9 @@ fn test_missing_native_library_reports_the_required_file() {
 	source := os.join_path(root, 'main.c.v')
 	output := os.join_path(root, 'main' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, 'module main\n#flag "@DIR/libmissing.a"\nfn main() {}\n')!
+	// Keep the option probes independent of the source-level #flag.
+	option_source := os.join_path(root, 'options.c.v')
+	os.write_file(option_source, 'module main\nfn main() {}\n')!
 	compiler := $if windows { 'gcc' } $else { 'cc' }
 	// Only linking needs the library. Give each output mode its own path.
 	generated_c := os.join_path(root, 'generated.c')
@@ -1531,23 +1534,6 @@ fn test_missing_native_library_reports_the_required_file() {
 	c_job := spawn cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-o', generated_c, source])
 	object_job := spawn cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler, '-o',
 		generated_object, source])
-	result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler,
-		'-o', output, source], root, {
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	generated := c_job.wait()
-	object := object_job.wait()
-	assert result.exit_code == 1, result.output
-	assert result.output.contains('C library file `'), result.output
-	assert result.output.contains('libmissing.a` was not found.'), result.output
-	assert result.output.contains('Build or restore this native library'), result.output
-	assert !os.exists(output)
-	assert generated.exit_code == 0, generated.output
-	assert os.is_file(generated_c)
-	assert object.exit_code == 0, object.output
-	assert os.is_file(generated_object)
-	os.write_file(source, 'module main\nfn main() {}\n')!
 	missing := os.join_path(root, 'another missing.a')
 	mut jobs := []thread os.Result{}
 	for i, option in ['-cflags', '-ldflags', 'CFLAGS'] {
@@ -1562,10 +1548,27 @@ fn test_missing_native_library_reports_the_required_file() {
 		} else {
 			args << [option, '"${missing}"']
 		}
-		args << source
+		args << option_source
 		jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, args, root, environment)
 	}
-	for failed in jobs.wait() {
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler,
+		'-o', output, source], root, {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
+	generated := c_job.wait()
+	object := object_job.wait()
+	failures := jobs.wait()
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('C library file `'), result.output
+	assert result.output.contains('libmissing.a` was not found.'), result.output
+	assert result.output.contains('Build or restore this native library'), result.output
+	assert !os.exists(output)
+	assert generated.exit_code == 0, generated.output
+	assert os.is_file(generated_c)
+	assert object.exit_code == 0, object.output
+	assert os.is_file(generated_object)
+	for failed in failures {
 		assert failed.exit_code == 1, failed.output
 		assert failed.output.contains('C library file `${missing}` was not found.'), failed.output
 	}
