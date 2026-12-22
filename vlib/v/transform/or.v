@@ -572,13 +572,25 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 		then_block = t.make_block([opt_decl,
 			t.make_if(ok_cond, t.make_block([assign_found]), opt_else_block)])
 	} else {
-		index_value := if wrap_found_value {
-			t.make_optional_some(index_value0, result_type)
-		} else {
-			index_value0
+		// The element stays in the array, which is still used afterwards, so the
+		// bound local needs its own copy. A read that ownership analysis decided to
+		// move out of the slot keeps the value as it is.
+		move_found_value := !isnil(t.tc) && t.tc.ownership_index_read_moves_value(expr_id)
+			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(info.value_type))
+		mut found_stmts := []NodeId{}
+		mut acquired := index_value0
+		if !move_found_value {
+			acquired = t.clone_borrowed_projection(expr_id, acquired, info.value_type)
+			t.drain_pending(mut found_stmts)
 		}
+		index_value := if wrap_found_value {
+			t.make_optional_some(acquired, result_type)
+		} else {
+			acquired
+		}
+		found_stmts << t.make_named_assign(val_name, index_value)
 		// Only the explicit fallback has a checker scope; the successful lookup is synthetic.
-		then_block = t.make_block_skip_scope_drops([t.make_named_assign(val_name, index_value)])
+		then_block = t.make_block_skip_scope_drops(found_stmts)
 	}
 	mut opt_else := flat.empty_node
 	if info.base_optional {
