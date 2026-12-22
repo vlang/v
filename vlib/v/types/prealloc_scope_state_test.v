@@ -34,12 +34,19 @@ fn test_merge_prealloc_scope_paths_is_conservative() {
 	// A name tracked on any path stays tracked, so its read is still checked.
 	assert merged.alloc_locals['p'] == 1
 	assert 'q' in merged.alloc_locals
-	// The counter is the maximum, so a later epoch cannot reuse a dead number.
-	assert merged.epoch_counter == 3
-	// The paths disagree on the stack, so the longest one is kept and retired
-	// epochs are unioned.
-	assert merged.epoch_stack == [1, 2]
-	assert merged.retired_epochs == [1]
+	// The counter is at least the maximum, so a later epoch cannot reuse a
+	// dead number.
+	assert merged.epoch_counter >= 3
+	// The paths disagree on both open slots (the reset path has none), so both
+	// become fresh live epochs and the stack keeps the deepest path's depth.
+	assert merged.epoch_stack.len == 2
+	assert merged.retired_epochs.len == 0
+	for epoch in merged.epoch_stack {
+		assert epoch > 3
+		assert epoch !in merged.dead_epochs
+	}
+	// q moved with its top slot, so the next reset invalidates it.
+	assert merged.alloc_locals['q'] == merged.epoch_stack.last()
 }
 
 fn test_merge_prealloc_scope_paths_prefers_dead_epoch() {
@@ -62,7 +69,8 @@ fn test_merge_prealloc_scope_paths_keeps_shared_stack() {
 	merged := merge_prealloc_scope_paths(base, [path_a, path_b])
 	assert merged.epoch_stack == [1]
 	assert 2 in merged.dead_epochs
-	assert merged.retired_epochs == [2]
+	// A retired epoch the path already reset is not open on any path.
+	assert merged.retired_epochs.len == 0
 }
 
 fn test_merge_prealloc_scope_paths_inactive_joins() {
@@ -122,4 +130,47 @@ fn test_merge_prealloc_scope_paths_drops_names_every_path_dropped() {
 	path_b := prealloc_test_state([1], [], [], map[string]int{}, 1)
 	merged := merge_prealloc_scope_paths(base, [path_a, path_b])
 	assert 'p' !in merged.alloc_locals
+}
+
+fn test_merge_prealloc_scope_paths_uneven_stacks_share_the_top_slot() {
+	base := prealloc_test_state([1, 2], [], [], {
+		'p': 1
+	}, 2)
+	// One path reset epoch 2; the other pushed and popped epoch 3.
+	reset_path := prealloc_test_state([1], [], [2], {
+		'p': 1
+	}, 2)
+	pushed_path := prealloc_test_state([1, 2], [3], [], {
+		'p': 1
+	}, 3)
+	for paths in [[reset_path, pushed_path], [pushed_path, reset_path]] {
+		merged := merge_prealloc_scope_paths(base, paths)
+		// The next reset kills epoch 1 on the reset path, so p must sit in the
+		// merged top slot whichever branch came first.
+		assert merged.epoch_stack.len == 2
+		assert merged.retired_epochs.len == 1
+		assert merged.alloc_locals['p'] == merged.epoch_stack.last()
+		for epoch in merged.epoch_stack {
+			assert epoch !in merged.dead_epochs
+		}
+	}
+}
+
+fn test_merge_prealloc_scope_paths_never_keeps_a_dead_open_slot() {
+	base := prealloc_test_state([1], [], [], {
+		'p': 1
+	}, 1)
+	live_path := prealloc_test_state([1], [], [], {
+		'p': 1
+	}, 1)
+	reset_path := prealloc_test_state([], [], [1], {
+		'p': 1
+	}, 1)
+	merged := merge_prealloc_scope_paths(base, [live_path, reset_path])
+	assert 1 in merged.dead_epochs
+	// A later malloc is recorded under the top slot, which must be live.
+	assert merged.epoch_stack.len == 1
+	assert merged.epoch_stack[0] !in merged.dead_epochs
+	// p is dead on the reset path, so its read is still reported.
+	assert merged.alloc_locals['p'] == 1
 }
