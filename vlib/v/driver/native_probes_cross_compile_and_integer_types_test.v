@@ -382,11 +382,14 @@ fn test_fastc_does_not_warn_about_a_mention_in_a_comment_or_string() {
 	assert !built.output.contains('is deprecated; use'), built.output
 }
 
-fn test_nested_explicit_generic_arguments_use_canonical_integer_names() {
-	root := os.join_path(os.vtmp_dir(), 'nested_legacy_integer_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
+fn test_legacy_generic_arguments_and_modern_integer_library_calls() {
+	root := os.join_path(os.vtmp_dir(), 'integer_calls_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
+	legacy := os.join_path(root, 'legacy')
+	modern := os.join_path(root, 'modern')
+	os.mkdir_all(legacy) or { panic(err) }
+	os.mkdir_all(modern) or { panic(err) }
+	os.write_file(os.join_path(legacy, 'main.v'), 'module main
 struct Box[T] { value T }
 fn identity[T](value T) T { return value }
 fn main() {
@@ -396,18 +399,7 @@ fn main() {
 	assert nested.value.value == 456
 }
 ') or { panic(err) }
-	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-o', program, root])
-	assert built.exit_code == 0, built.output
-	ran := cmdexec.run(program, [])
-	assert ran.exit_code == 0, ran.output
-}
-
-fn test_modern_integer_library_calls_do_not_emit_legacy_type_warnings() {
-	root := os.join_path(os.vtmp_dir(), 'modern_integer_libraries_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
+	os.write_file(os.join_path(modern, 'main.v'), 'module main
 import strconv
 import sync
 import encoding.binary
@@ -419,11 +411,18 @@ fn main() {
 	assert binary.encode_binary(int(-42))!.len == 8
 }
 ') or { panic(err) }
-	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-nocache', '-o', program,
-		root])
-	assert built.exit_code == 0, built.output
-	assert !built.output.contains('is deprecated; use'), built.output
-	ran := cmdexec.run(program, [])
-	assert ran.exit_code == 0, ran.output
+
+	flags := deprecated_integer_runtime_flags()
+	legacy_program := os.join_path(legacy, 'program')
+	modern_program := os.join_path(modern, 'program')
+	legacy_job := spawn cmdexec.run(@VEXE, [...flags, '-o', legacy_program, legacy])
+	modern_build := cmdexec.run(@VEXE, [...flags, '-nocache', '-o', modern_program, modern])
+	legacy_build := legacy_job.wait()
+	assert legacy_build.exit_code == 0, legacy_build.output
+	assert modern_build.exit_code == 0, modern_build.output
+	assert !modern_build.output.contains('is deprecated; use'), modern_build.output
+	for program in [legacy_program, modern_program] {
+		ran := cmdexec.run(program, [])
+		assert ran.exit_code == 0, ran.output
+	}
 }
