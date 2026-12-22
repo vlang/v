@@ -1,6 +1,8 @@
 module main
 
+import arrays.parallel
 import os
+import v.cmdexec
 
 struct TestingScriptCase {
 	name     string
@@ -73,32 +75,28 @@ fn test_testing_script_rejects_empty_real_runner_selections() {
 		TestingScriptCase{ name: 'teamcity_match', args: [suite, '--fn', 'test_codex_one'], expected: ['one'], reporter: 'teamcity' },
 		TestingScriptCase{ name: 'teamcity_empty', args: [suite, '--file', '__codex_missing*'], code: 1, reporter: 'teamcity' },
 	]
-	for item in cases {
-		proof := os.join_path(root, item.name)
-		mut environment := os.environ()
-		environment['PATH'] = @VEXEROOT + os.path_delimiter + os.getenv('PATH')
-		environment['VEXE'] = @VEXE
-		// Reuse each reporter's runner without waiting on other suites' vtest builds.
-		environment['VTOOLS_CACHE_DIR'] = os.join_path(root, 'tools')
-		// Runner summaries may contain ANSI color escapes even in captured output.
-		environment['VCOLORS'] = 'always'
+	// Each case writes its own proof files. Limit concurrent nested test runners.
+	results := parallel.amap(cases, fn [gate, root] (item TestingScriptCase) os.Result {
 		// Strict test sessions remove VFLAGS before running test binaries.
-		environment['VFLAGS'] = '-no-prod-options -gc none -cc ${os.quoted_path(@CCOMPILER)} -d wrapper_proof=present'
+		mut flags := '-no-prod-options -gc none -cc ${os.quoted_path(@CCOMPILER)} -d wrapper_proof=present'
 		if item.reporter != '' {
-			environment['VFLAGS'] += ' -test-runner ${item.reporter}'
+			flags += ' -test-runner ${item.reporter}'
 		}
-		environment['TESTING_SCRIPT_PROOF'] = proof
-		mut process := os.new_process(gate)
-		process.set_environment(environment)
-		process.set_args(item.args)
-		process.set_redirect_stdio_merged()
-		process.set_stdin_path(os.path_devnull)
-		process.run()
-		output := process.stdout_slurp()
-		process.wait()
-		code := process.code
-		process.close()
-		assert code == item.code, '${item.name}: ${output}'
+		return cmdexec.run_in_merged_with_env(gate, item.args, '', {
+			'PATH':                 @VEXEROOT + os.path_delimiter + os.getenv('PATH')
+			'VEXE':                 @VEXE
+			// Reuse each reporter's runner without waiting on other suites' vtest builds.
+			'VTOOLS_CACHE_DIR':     os.join_path(root, 'tools')
+			// Runner summaries may contain ANSI color escapes even in captured output.
+			'VCOLORS':              'always'
+			'VFLAGS':               flags
+			'TESTING_SCRIPT_PROOF': os.join_path(root, item.name)
+		})
+	}, workers: 3)
+	for i, item in cases {
+		proof := os.join_path(root, item.name)
+		output := results[i].output
+		assert results[i].exit_code == item.code, '${item.name}: ${output}'
 		mut executed := []string{}
 		for name in ['one', 'two', 'three'] {
 			if os.exists(proof + '.' + name) {

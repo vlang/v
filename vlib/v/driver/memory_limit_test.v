@@ -45,6 +45,7 @@ fn test_memory_limit_cli_validation_and_guard() {
 	source := os.join_path(root, 'main.v')
 	output := os.join_path(root, 'main.c')
 	os.write_file(source, 'fn main() {}\n')!
+	mut formatters := []thread os.Result{}
 	// The spellings use the same value parser. Exercise each bad value once at
 	// the CLI, with a missing operand, invalid operand and overflow for each alias.
 	for option, invalid_values in {
@@ -71,11 +72,18 @@ fn test_memory_limit_cli_validation_and_guard() {
 		limited := cmdexec.run(@VEXE, ['-silent', option, limit, '-o', output, source])
 		assert limited.exit_code != 0, limited.output
 		assert limited.output.contains('limit: 1 MiB'), limited.output
-		for value in ['0', '0K'] {
-			unlimited := cmdexec.run(@VEXE, ['-silent', option, value, '-o', output, source])
-			assert unlimited.exit_code == 0, unlimited.output
-		}
-		formatted := cmdexec.run(@VEXE, [option, '1G', 'fmt', '-verify', '-inprocess', source])
+
+		// Each spelling builds a separate formatter for a single verification.
+		formatters << spawn cmdexec.run(@VEXE, ['-no-prod-options', option, '1G', 'fmt', '-verify',
+			'-inprocess', source])
+		zero_job := spawn cmdexec.run(@VEXE, ['-silent', option, '0', '-o', output, source])
+		zero_k := cmdexec.run(@VEXE, ['-silent', option, '0K', '-o', os.join_path(root, 'zero_k.c'),
+			source])
+		zero := zero_job.wait()
+		assert zero.exit_code == 0, zero.output
+		assert zero_k.exit_code == 0, zero_k.output
+	}
+	for formatted in formatters.wait() {
 		assert formatted.exit_code == 0, formatted.output
 	}
 }

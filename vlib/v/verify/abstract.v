@@ -25,6 +25,9 @@ struct Signature {
 	// A generic result spelled as a bare type parameter `T`, with the index
 	// of the first parameter declared as exactly `T`; V infers `T` from it.
 	result_from int = -1
+	// The declaration has a `requires` clause, which an abstract call would
+	// leave unchecked.
+	has_requires bool
 }
 
 // merge_signature combines two declarations of one function. Parameter names
@@ -53,6 +56,7 @@ fn merge_signature(name string, previous Signature, current Signature) Signature
 	}
 	return Signature{
 		...previous
+		has_requires:   previous.has_requires || current.has_requires
 		parameters:     parameters
 		result_unknown: previous.result_unknown || current.result_unknown
 			|| previous.result != current.result
@@ -71,7 +75,8 @@ fn type_key(module_name string, text string) string {
 	} else {
 		name.all_before('[')
 	}
-	if name == '' || base.contains('.') || module_name in ['', 'main', 'builtin'] {
+	if name == '' || base.contains('.') || base.starts_with(unresolved_type) || module_name in ['',
+		'main', 'builtin'] {
 		return name
 	}
 	return '${module_name}.${name}'
@@ -154,9 +159,10 @@ fn collect_interface_signatures(a &flat.FlatAst, node &flat.Node, module_name st
 		parameters << signature.parameters
 		signature = Signature{
 			...signature
-			parameters:  parameters
-			module_name: module_name
-			decl:        if unqualified { flat.empty_node } else { id }
+			parameters:   parameters
+			has_requires: signature.has_requires || node.flags & flat.node_flag_spec_interface != 0
+			module_name:  module_name
+			decl:         if unqualified { flat.empty_node } else { id }
 		}
 		if previous := signatures[name] {
 			signatures[name] = merge_signature(name, previous, signature)
@@ -203,9 +209,11 @@ fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
 		}
 	}
 	return Signature{
-		parameters:  parameters
-		result_from: result_from
-		result:      if generics.len > 0 {
+		has_requires: a.children_of(node).any(a.node(it).kind == .fn_contract
+			&& a.node(it).value == 'requires')
+		parameters:   parameters
+		result_from:  result_from
+		result:       if generics.len > 0 {
 			replace_type_names(node.typ_text(), generics, unresolved_type)
 		} else {
 			node.typ_text()
@@ -213,10 +221,12 @@ fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
 	}
 }
 
-// check_array_result_sharing rejects a call whose dynamic array result can share
-// storage with a mutable local array argument. A later write through either
-// name would change the other, which fresh results do not model.
-fn (g &Generator) check_array_result_sharing(node &flat.Node, argument_ids []flat.NodeId, state State) ! {
+// check_array_result_sharing reports whether a call's dynamic array result can
+// share storage with a mutable local array argument. A later write to the local
+// then gives the result fresh contents; the result itself cannot be written,
+// since V code can only bind it to an immutable name here.
+fn (mut g Generator) check_array_result_sharing(node &flat.Node, argument_ids []flat.NodeId, state State) !bool {
+	mut shares := false
 	for id in argument_ids {
 		argument := g.a.node(id)
 		// `a`, `&a[0]` or `s.items` can point into a mutable local.
@@ -229,19 +239,144 @@ fn (g &Generator) check_array_result_sharing(node &flat.Node, argument_ids []fla
 		binding := state.bindings[root] or { continue }
 		if binding.is_mut && ((binding.value.typ == .array && binding.value.fixed_length < 0)
 			|| (binding.value.typ == .record && operand != id)) {
-			return g.failure(node, 'an array or string result can share storage with the mutable `${root}`')
+			g.share_local(node, root)!
+			// Unseen code that receives the result can write the local through it.
+			g.escaped[root] = true
+			shares = true
+		}
+	}
+	return shares
+}
+
+// holds_buffer reports whether a value is, or has a field that is, a dynamic
+// array or a string, whose bytes can belong to another local.
+fn (g &Generator) holds_buffer(value Value) bool {
+	return match value.typ {
+		.text { true }
+		.array { value.fixed_length < 0 }
+		.record { g.record_leaves(value.record_name, '', 0).any(it.field.typ == .text) }
+		else { false }
+	}
+}
+
+// share_local records that a call result can share memory with a local that
+// the function can write directly.
+fn (mut g Generator) share_local(node &flat.Node, name string) ! {
+	if g.in_induction || g.in_value_branch || g.in_contract || g.constant_stack.len > 0 {
+		return g.failure(node, 'an array or string result can share storage with the mutable `${name}`')
+	}
+	g.shares_locals = true
+}
+
+// writes_local_memory reports whether a statement itself writes a local that
+// another value can share memory with.
+fn (g &Generator) writes_local_memory(node &flat.Node, state State) bool {
+	mut targets := []flat.NodeId{}
+	match node.kind {
+		.index_assign, .selector_assign, .asm_stmt { return true }
+		.assign, .decl_assign {
+			for index, child in g.a.children_of(node) {
+				if index % 2 == 0 || node.value != '' { targets << child }
+			}
+		}
+		.expr_stmt {
+			if node.children_count != 1 { return false }
+			expr := g.a.child_node(node, 0)
+			if is_append(expr) { return true }
+			if expr.kind != .postfix || expr.children_count != 1 { return false }
+			targets << g.a.child(expr, 0)
+		}
+		else {
+			return false
+		}
+	}
+	for target in targets {
+		root := g.address_root(target) or { return true }
+		if g.a.node(target).kind != .ident { return true }
+		binding := state.bindings[root] or { continue }
+		if node.kind != .decl_assign && (binding.value.typ in [.record, .reference]
+			|| g.escaped[root]) {
+			return true
+		}
+	}
+	return false
+}
+
+// is_shared_view reports whether a local can be a view of memory that the
+// function writes directly. V code only binds a call result that is a dynamic
+// array to an immutable name; a mutable array local owns its buffer.
+fn (g &Generator) is_shared_view(binding Binding) bool {
+	return g.shares_locals && !binding.is_mut && binding.value.typ == .array
+		&& binding.value.fixed_length < 0
+}
+
+// refresh_shared gives fresh contents to every string and every array view,
+// after a direct write to a local whose memory they can share. Lengths are
+// copies, which the write cannot change.
+fn (mut g Generator) refresh_shared(node &flat.Node, mut state State) ! {
+	// An invariant loop refreshes the shared values at its head too.
+	if !g.in_induction || g.in_value_branch || g.in_contract || g.constant_stack.len > 0 {
+		g.check_local_effect(node)!
+	}
+	// `s.name = x` sets the field itself, whose bytes are those of `x`.
+	mut assigned := ''
+	mut assigned_root := ''
+	if node.kind == .selector_assign && node.children_count > 0 {
+		assigned = g.field_key(g.a.child(node, 0)) or { '' }
+		assigned_root = g.address_root(g.a.child(node, 0)) or { '' }
+	}
+	for name, binding in state.bindings.clone() {
+		value := binding.value
+		if value.typ == .text || (value.typ == .array && g.escaped_terms[value.term])
+			|| g.is_shared_view(binding) {
+			fresh := g.loop_sequence('${name} after write', value, false, mut state)
+			if g.escaped_terms[value.term] { g.escaped_terms[fresh.term] = true }
+			state.bindings[name] = Binding{
+				...binding
+				value: Value{
+					...value
+					term:         fresh.term
+					fixed_length: -1
+				}
+			}
+		} else if value.typ == .record {
+			mut fields := value.fields.clone()
+			for leaf in g.record_leaves(value.record_name, '', 0) {
+				if leaf.field.typ != .text || (name == assigned_root && leaf.key == assigned) {
+					continue
+				}
+				fields[leaf.key] = g.fresh_array(.unsigned8)
+			}
+			state.bindings[name] = Binding{
+				...binding
+				value: Value{
+					...value
+					fields: fields
+				}
+			}
 		}
 	}
 }
 
 // share_result records that an array or string result of a call can share
 // memory with its arguments or with escaped locals. Later unseen calls give it
-// fresh values, but direct writes to a mutable escaped local would not, so
-// such locals rule the call out.
+// fresh values, and so do direct writes to a mutable escaped local.
 fn (mut g Generator) share_result(node &flat.Node, result Value, state State) ! {
+	// Elements of an unmodeled type, as in `[]string`, read as fresh values,
+	// and the length is a copy, so sharing their buffer changes no proof.
+	if result.typ == .array && result.element_type == .opaque {
+		if result.term != '' { g.escaped_terms[result.term] = true }
+		return
+	}
+	// A `mut` parameter names the caller's memory, which the callee can reach.
+	mut parameters := map[string]bool{}
+	for parameter in g.functions[g.function_name].parameters {
+		if parameter.is_mut { parameters[parameter.name] = true }
+	}
 	for name, binding in state.bindings {
-		if g.escaped[name] && binding.is_mut && binding.value.typ in [.array, .record] {
-			return g.failure(node, 'an array or string result can share storage with the mutable escaped `${name}`')
+		if (g.escaped[name] || parameters[name]) && binding.is_mut
+			&& binding.value.typ in [.array, .record] {
+			g.share_local(node, name)!
 		}
 	}
 	if result.term != '' { g.escaped_terms[result.term] = true }
@@ -249,13 +384,37 @@ fn (mut g Generator) share_result(node &flat.Node, result Value, state State) ! 
 
 fn (g &Generator) can_abstract(name string) bool {
 	signature := g.signatures[name] or { return false }
+	// Neither a precondition nor the range check that V makes for an argument
+	// would be proved.
+	if signature.has_requires
+		|| signature.parameters.any(g.checked_type(signature.module_name, it.typ, false)) {
+		return false
+	}
 	return !signature.ambiguous && name !in g.override_groups
+}
+
+// resolved_type_text follows aliases, as `type ConnRef = &Conn`, to the type
+// they name.
+fn (g &Generator) resolved_type_text(module_name string, text string) string {
+	mut current := text
+	mut current_module := module_name
+	for _ in 0 .. 8 {
+		if current.starts_with('&') { return current }
+		key := g.type_name_in(current_module, current)
+		target := g.aliases[key] or { return current }
+		alias_file, _ := g.node_source(g.a.node(g.alias_nodes[key]))
+		current_module = g.modules[alias_file]
+		current = target
+	}
+	return current
 }
 
 // implicit_address reports whether V passes the address of a local, or of
 // a place inside one, to the reference parameter without an explicit `&`.
-fn (g &Generator) implicit_address(parameter SignatureParameter, id flat.NodeId, state State) bool {
-	if parameter.is_mut || !parameter.typ.starts_with('&') { return false }
+fn (g &Generator) implicit_address(parameter SignatureParameter, module_name string, id flat.NodeId, state State) bool {
+	if parameter.is_mut || !g.resolved_type_text(module_name, parameter.typ).starts_with('&') {
+		return false
+	}
 	argument := g.a.node(id)
 	if argument.kind !in [.ident, .selector, .index, .paren] { return false }
 	root := g.address_root(id) or { return false }
@@ -395,10 +554,11 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	if wanted && results.len < 2 {
 		return g.failure(node, 'call to `${name}` does not return several results')
 	}
-	shared_result := results.any(it.starts_with('[]') || it == 'string')
-	if shared_result {
-		g.check_array_result_sharing(node, matched.map(it.id), state)!
-	}
+	// `?[]int` and `!string` payloads share storage like plain results.
+	shared_result := !copies_receiver(name, signature)
+		&& results.any(it.trim_left('?!').starts_with('[]') || it.trim_left('?!') == 'string')
+	shares_argument := shared_result
+		&& g.check_array_result_sharing(node, matched.map(g.unwrap_value(it.id)), state)!
 	g.current_calls_unseen = true
 	g.memory_write()
 	defer {
@@ -414,6 +574,8 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	g.receiver_carries_pointers = false
 	mut writes_references := false
 	mut changed_fields := []ChangedField{}
+	// Locals that later unseen calls can write, once this call has run.
+	mut escape_after := []string{}
 	// Explicit type arguments, as in `max[int](x, 1000)`, decide `T`.
 	explicit := node.kind == .call && node.children_count > 0
 		&& g.a.child_node(node, 0).kind == .index
@@ -421,10 +583,15 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	// from. An untyped literal can take its type from another argument.
 	mut inferred := Value{}
 	mut has_inferred := false
+	operands := matched.map(it.id)
+	active := operands.len > 1 && operands.any(g.can_change(it))
+	mut marks := [g.order_mark(active, state)]
 	for index, pair in matched {
+		if active && index > 0 { marks << g.order_mark(true, state) }
 		parameter := pair.parameter
-		argument_id := pair.id
+		argument_id := g.unwrap_value(pair.id)
 		argument := g.a.node(argument_id)
+		g.check_forwarded_arrays(argument_id, state)!
 		// An opaque value or field is not modeled itself, but it can alias
 		// modeled memory, as `a.data` does for an array `a`.
 		if _ := g.forwarded_opaque(argument_id, state) {
@@ -433,17 +600,41 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		}
 		// V passes the address of a struct value to a `&T` parameter or
 		// receiver, as in `c.add()` for `fn (c &Counter) add()`.
-		implicit := g.implicit_address(parameter, argument_id, state)
+		implicit := g.implicit_address(parameter, signature.module_name, argument_id, state)
+		is_address := argument.kind == .prefix && argument.op == .amp && argument.children_count == 1
+		// Unseen code can assume a struct's invariant or break it. By value the
+		// invariant is checked below; a reference is not modeled that closely.
+		if record := g.record_path(if is_address { g.a.child(argument, 0) } else { argument_id },
+			state)
+		{
+			is_reference := argument.kind == .ident
+				&& state.bindings[argument.value].value.typ == .reference
+			if (parameter.is_mut || is_address || implicit || is_reference)
+				&& g.has_invariant(record.record_name) {
+				return g.failure(argument, 'abstract calls cannot receive a reference to a struct with an invariant')
+			}
+		}
 		if implicit || (argument.kind == .prefix && argument.op == .amp
 			&& argument.children_count == 1) {
 			// `&x`, `&x.f` or `&x.items[i]`: the operand is checked like a read,
 			// and the local it points into gets a fresh value after the call.
 			operand_id := if implicit { argument_id } else { g.a.child(argument, 0) }
-			root := g.address_root(operand_id) or {
+			mut root := g.address_root(operand_id) or {
 				return g.failure(argument, 'an address argument must point into a local variable')
 			}
-			binding := state.bindings[root] or {
+			mut binding := state.bindings[root] or {
 				return g.failure(argument, 'an address argument must point into a local variable')
+			}
+			if binding.value.typ == .reference && g.a.node(operand_id).kind == .selector {
+				// `&r.x` points into the object behind the reference `r`.
+				root = binding.value.target
+				binding = state.bindings[root] or {
+					return g.failure(argument, 'reference target is out of scope')
+				}
+				if binding.value.typ != .record || g.has_invariant(binding.value.record_name) {
+					return g.failure(argument, 'abstract calls cannot receive this reference')
+				}
+				writes_references = true
 			}
 			if binding.value.typ in [.reference, .channel, .worker, .dictionary] {
 				return g.failure(argument, 'abstract calls cannot receive maps, handles or references')
@@ -499,6 +690,9 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					}
 					g.check_local_effect(node)!
 					changed << argument.value
+					// The callee can keep a pointer into a `mut` argument, such as
+					// `&b[0]`, and a later unseen call can write through it.
+					escape_after << argument.value
 					if g.carries_pointers(binding.value) { receives_opaque = true }
 					continue
 				}
@@ -542,6 +736,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 				return g.failure(argument, 'a mut argument of an abstract call must be a local variable')
 			}
 			g.check_local_effect(node)!
+			escape_after << root
 			changed_fields << ChangedField{
 				root:   root
 				key:    key
@@ -555,16 +750,24 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		}
 		// An enum shorthand such as `.not_found` takes the parameter's enum.
 		enum_name := pair.enum_name
+		// `sizeof` runs nothing, and the callee's result does not use its value.
+		if argument.kind == .sizeof_expr { continue }
+		// An enum member of an enum the proof does not model is a constant
+		// the callee receives; it has no effects.
+		if argument.kind == .enum_val && enum_name !in g.enums { continue }
 		value := if enum_name in g.enums {
 			g.expecting_enum(argument_id, enum_name, mut state)!
 		} else {
 			g.expression(argument_id, mut state)!
 		}
 		if index == signature.result_from && index < argument_ids.len && !explicit
-			&& argument_id == argument_ids[index] && !value.is_literal
+			&& pair.id == argument_ids[index] && !value.is_literal
 			&& (value.typ.is_integer() || value.typ.is_float() || value.typ == .boolean) {
 			inferred = value
 			has_inferred = true
+		}
+		if value.typ == .record {
+			g.record_invariant(argument, value, mut state, false)!
 		}
 		if value.typ in [.channel, .worker] {
 			return g.failure(argument, 'abstract calls cannot receive channel or thread handles')
@@ -576,6 +779,13 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		// carry a pointer that an earlier call kept.
 		if g.carries_pointers(value) { receives_opaque = true }
 	}
+	if active {
+		// The result does not use the values, but an argument such as `a[i]` has
+		// checks that must hold whichever argument C evaluates first.
+		marks << g.order_mark(true, state)
+		g.check_operand_order(operands.map(if g.can_panic(it) { it } else { flat.empty_node }),
+			marks, state)!
+	}
 	if results.len > 1 {
 		mut outputs := []Value{}
 		for typ in results {
@@ -586,8 +796,12 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			} else {
 				g.abstract_value(node, name, typ, mut state)!
 			}
-			if shared_result && (receives_opaque || writes_references || changed.len > 0
+			if shared_result && (shares_argument || receives_opaque || writes_references || changed.len > 0
 				|| changed_fields.len > 0) {
+				g.share_result(node, output, state)!
+			}
+			if output.typ == .record && g.holds_buffer(output) {
+				g.check_array_result_sharing(node, matched.map(g.unwrap_value(it.id)), state)!
 				g.share_result(node, output, state)!
 			}
 			outputs << output
@@ -610,8 +824,12 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	} else {
 		g.abstract_value(node, name, signature.result, mut state)!
 	}
-	if results.len == 1 && shared_result && (receives_opaque || writes_references
+	if results.len == 1 && shared_result && (shares_argument || receives_opaque || writes_references
 		|| changed.len > 0 || changed_fields.len > 0) {
+		g.share_result(node, result, state)!
+	}
+	if result.typ == .record && g.holds_buffer(result) {
+		g.check_array_result_sharing(node, matched.map(g.unwrap_value(it.id)), state)!
 		g.share_result(node, result, state)!
 	}
 	// Only the call's own effects trust `builtin`; its arguments were done.
@@ -624,6 +842,9 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	g.unseen_builtin = saved_builtin
 	for field in changed_fields {
 		g.havoc_field(field, mut state)
+	}
+	for local in escape_after {
+		g.escaped[local] = true
 	}
 	return result
 }
@@ -706,8 +927,11 @@ fn (mut g Generator) builtin_abstract_value(node &flat.Node, name string, typ st
 	if typ.starts_with('?') || typ.starts_with('!') {
 		present := g.fresh_scalar('result of ${name} succeeded', .boolean)
 		return Value{
-			typ:     .opaque
-			present: present.term
+			typ:       .opaque
+			type_name: g.type_name_in(g.signatures[name].module_name, core)
+			pointer:   is_pointer_type(core)
+			pointee:   scalar_pointee(core)
+			present:   present.term
 		}
 	}
 	return Value{
@@ -732,6 +956,20 @@ fn (g &Generator) alias_method(alias string, method string) string {
 	return ''
 }
 
+// range_alias reports whether an alias, or an alias it names, has an integer
+// range such as `int in 0..10`.
+fn (g &Generator) range_alias(alias string) bool {
+	mut key := alias
+	for _ in 0 .. 8 {
+		node := g.alias_nodes[key] or { return false }
+		if g.a.node(node).integer_range() != '' { return true }
+		next := g.alias_key(g.a.node(node), g.aliases[key])
+		if next == '' { return false }
+		key = next
+	}
+	return true
+}
+
 // builtin_elements reports whether an array type such as `[]int` or `[4]u8`
 // has elements of a builtin scalar type, which has no user `str` method.
 fn builtin_elements(type_name string) bool {
@@ -751,10 +989,17 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 	if typ in ['', 'void'] { return Value{ typ: .void } }
 	if typ.starts_with('?') || typ.starts_with('!') {
 		mut payload := g.abstract_value_in(node, context, name, typ[1..], mut state)!
-		if payload.typ !in [.void, .boolean, .text, .array] && !payload.typ.is_integer()
+		if payload.typ !in [.void, .boolean, .text, .array, .opaque] && !payload.typ.is_integer()
 			&& !payload.typ.is_float() {
-			// Handlers join payloads with a conditional; keep other payloads opaque.
-			payload = Value{ typ: .opaque }
+			// Handlers join payloads with a conditional; keep other payloads
+			// opaque, of their declared type, so their methods resolve.
+			inner := typ[1..]
+			payload = Value{
+				typ:       .opaque
+				type_name: g.type_name_in(g.signatures[name].module_name, inner)
+				pointer:   is_pointer_type(inner)
+				pointee:   scalar_pointee(inner)
+			}
 		}
 		present := g.fresh_scalar('${label} succeeded', .boolean)
 		return Value{ ...payload, present: present.term }
@@ -795,7 +1040,11 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 	}
 	scalar := g.scalar(context, typ) or { return opaque }
 	if scalar.is_integer() || scalar == .boolean || scalar.is_float() {
-		return g.fresh_scalar(label, scalar)
+		// An alias such as `time.Duration` keeps its name for its methods.
+		return Value{
+			...g.fresh_scalar(label, scalar)
+			alias_name: g.alias_key(context, typ)
+		}
 	}
 	return opaque
 }
@@ -827,6 +1076,25 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 		&& '${receiver.type_name}.${method}' in g.signatures {
 		return '${receiver.type_name}.${method}'
 	}
+	// A local array such as `mut buf := []u8{}` has no declared type name; a
+	// method of `[]u8` or `[]rune` is found by its element type.
+	if receiver.typ == .array && receiver.fixed_length < 0 && receiver.alias_name == '' {
+		mut elements := [receiver.element_type.name()]
+		if receiver.element_type == .unsigned { elements << 'rune' }
+		for element in elements {
+			if receiver.element_type != .opaque && '[]${element}.${method}' in g.signatures {
+				return '[]${element}.${method}'
+			}
+		}
+	}
+	// `[]string` in module `m` is `m.[]string`; its methods are builtin's.
+	if receiver.typ == .array && receiver.fixed_length < 0 && receiver.alias_name == '' {
+		text := container_text(receiver.type_name)
+		if text.starts_with('[]') && text[2..] in builtin_type_names
+			&& '${text}.${method}' in g.signatures {
+			return '${text}.${method}'
+		}
+	}
 	type_name := match receiver.typ {
 		.text { 'string' }
 		.array { 'array' }
@@ -845,7 +1113,11 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 			}
 		}
 		else {
-			if receiver.typ.is_integer() || receiver.typ.is_float() || receiver.typ == .boolean {
+			if receiver.typ == .unsigned && '${receiver.typ.name()}.${method}' !in g.signatures
+				&& 'rune.${method}' in g.signatures {
+				// A `rune` is a `u32`; V only accepts the call on a rune.
+				'rune'
+			} else if receiver.typ.is_integer() || receiver.typ.is_float() || receiver.typ == .boolean {
 				receiver.typ.name()
 			} else {
 				''
@@ -861,8 +1133,9 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 	if restricted || callee.children_count != 1 {
 		return g.failure(node, 'unsupported method receiver')
 	}
-	receiver_id := g.a.child(callee, 0)
+	receiver_id := g.unwrap_value(g.a.child(callee, 0))
 	receiver := g.a.node(receiver_id)
+	g.check_forwarded_arrays(receiver_id, state)!
 	if root := g.address_root(receiver_id) {
 		if g.smart_cast_roots[root] {
 			return g.failure(node, 'methods of a value checked with `is` are unsupported')
@@ -896,6 +1169,11 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 			'(= ${masked} ${flag.term})'
 		}, .boolean)
 	}
+	if method in ['filter', 'any', 'all', 'count', 'map'] && node.children_count == 2
+		&& value.alias_name == '' && (value.typ == .array
+		|| (value.typ == .opaque && container_kind(value.type_name) == 'array')) {
+		return g.element_predicate_call(node, value, method, mut state)
+	}
 	target := g.abstract_method_target(value, method)
 	if method == 'str' && node.children_count == 1 && value.typ == .array
 		&& value.alias_name == '' && builtin_elements(value.type_name) {
@@ -907,8 +1185,31 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 			'reverse'] {
 		return g.array_order_method(node, receiver, value, method, mut state)
 	}
+	if value.alias_name == '' && node.children_count == 2 && method in ['contains', 'index',
+		'last_index']
+		&& target !in g.signatures && has_builtin_elements(value) {
+		return g.array_search_call(node, value, method, mut state)
+	}
+	if target !in g.signatures {
+		// `s.callback(x)` calls the function that a field holds.
+		if field := g.function_field(value, method) {
+			return g.function_value_call(node, field, false, mut state)
+		}
+	}
 	if target == '' || !g.can_abstract(target) {
 		return g.failure(callee, 'unsupported method receiver')
+	}
+	// The method that runs can be a checked one, whose proof assumes the
+	// ranges and invariants of its parameters.
+	if (target in g.functions && g.functions[target].requires.len > 0)
+		|| (target in g.functions || g.is_interface_method(target))
+			&& g.takes_checked_type(g.signatures[target]) {
+		return g.failure(callee, 'methods with preconditions, range or invariant parameters are unsupported here')
+	}
+	// V checks a range-typed receiver, as `type Small = int in 0..10`, when
+	// the method is entered; an abstract call would not.
+	if value.alias_name != '' && g.range_alias(value.alias_name) {
+		return g.failure(callee, 'methods of range-typed aliases are unsupported here')
 	}
 	mut argument_ids := [receiver_id]
 	argument_ids << g.a.children_of(node)[1..]
@@ -917,7 +1218,12 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	// The receiver was evaluated above; pass the remaining arguments only.
 	signature := g.signatures[target]
-	if signature.parameters.len == 0 || signature.parameters[0].is_mut {
+	// A `__global` of an unmodeled type, as `default_rng.u32()` on a
+	// `&PRNG`, is read afresh at every use, so writes to it change nothing the
+	// proof models; it can point to any memory the caller exposed.
+	unmodeled_global := receiver.kind == .ident && receiver.children_count == 0
+		&& receiver.value !in state.bindings && g.global_kind(receiver, receiver.value) == 'opaque'
+	if signature.parameters.len == 0 || (signature.parameters[0].is_mut && !unmodeled_global) {
 		return g.failure(callee, 'a mut receiver of an abstract call must be a local variable')
 	}
 	if signature.parameters[0].typ.starts_with('&') {
@@ -926,13 +1232,134 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 			return g.failure(callee, 'a reference receiver of an abstract call must be a local variable')
 		}
 	}
-	g.receiver_carries_pointers = g.carries_pointers(value)
+	g.receiver_carries_pointers = g.carries_pointers(value) || unmodeled_global
 		|| signature.parameters[0].typ.starts_with('&')
 	return g.abstract_call_with(node, target, Signature{
 		...signature
 		parameters:  signature.parameters[1..]
 		result_from: signature.result_from - 1
 	}, argument_ids[1..], mut state)
+}
+
+// is_interface_method reports whether a signature is declared by an interface.
+fn (g &Generator) is_interface_method(name string) bool {
+	return name.all_before_last('.') in g.interfaces
+		|| (g.signatures[name].decl != flat.empty_node
+			&& g.a.node(g.signatures[name].decl).kind == .interface_field)
+}
+
+// has_builtin_elements reports whether a value is an array of a builtin scalar
+// type or of strings.
+fn has_builtin_elements(value Value) bool {
+	if value.typ == .array && value.element_type != .opaque { return true }
+	text := container_text(value.type_name)
+	return value.typ in [.array, .opaque] && text.starts_with('[')
+		&& text.all_after_first(']') in builtin_type_names
+}
+
+// array_search_call translates `a.contains(x)`, `a.index(x)` and
+// `a.last_index(x)` for elements of a builtin type, whose comparison runs no
+// V code. The answer is unknown, but an index is -1 or inside the array.
+fn (mut g Generator) array_search_call(node &flat.Node, array Value, method string, mut state State) !Value {
+	argument := g.a.child(node, 1)
+	if _ := g.opaque_operand(argument, state) {} else { g.expression(argument, mut state)! }
+	if method == 'contains' { return g.fresh_scalar(g.source_text(node), .boolean) }
+	found := g.fresh_scalar(g.source_text(node), .integer)
+	minus_one := '(bvnot (_ bv0 ${g.word_bits}))'
+	mut inside := '(bvsge ${found.term} (_ bv0 ${g.word_bits}))'
+	if array.typ == .array && array.length != '' {
+		inside = '(and ${inside} (bvslt ${found.term} ${array.length}))'
+	}
+	return g.define('(ite ${inside} ${found.term} ${minus_one})', .integer)
+}
+
+// element_predicate_call translates `a.filter(e)`, `a.any(e)`, `a.all(e)`,
+// `a.count(e)` and `a.map(e)` for an expression `e` over `it`. The expression
+// is checked once for an arbitrary element of the array's type, which covers
+// every element, and its effects apply. The result is unknown: a Boolean, a
+// count, or a new array.
+fn (mut g Generator) element_predicate_call(node &flat.Node, array Value, method string, mut state State) !Value {
+	body_id := g.a.child(node, 1)
+	body := g.a.node(body_id)
+	// V runs the body once per element, so a body that assigns to a local
+	// is not one expression evaluated once.
+	if g.assigns_locals(body_id) {
+		return g.failure(node, 'a predicate over `it` that assigns is unsupported')
+	}
+	// A function name, as `a.map(encode)`, or a closure is not an `it` body.
+	if body.kind in [.fn_literal, .lambda_expr] || (body.kind == .ident && body.children_count == 0
+		&& (body.value in g.functions || body.value in g.signatures || body.value in state.bindings)) {
+		return g.failure(node, 'unsupported method receiver')
+	}
+	element_name := if array.typ == .array && array.element_type != .opaque {
+		''
+	} else {
+		element_type_name(array.type_name)
+	}
+	element := if array.typ == .array && array.element_type != .opaque {
+		g.fresh_scalar('it', array.element_type)
+	} else if element_name == 'string' {
+		g.fresh_text('it')
+	} else if element_name in builtin_type_names && element_name != 'rune' {
+		g.fresh_scalar('it', g.scalar(node, element_name)!)
+	} else {
+		Value{
+			typ:       .opaque
+			type_name: element_name
+			pointer:   is_pointer_type(element_name)
+		}
+	}
+	saved := state.bindings['it'] or { Binding{} }
+	had_it := 'it' in state.bindings
+	state.bindings['it'] = Binding{
+		value: element
+	}
+	result := g.expression(body_id, mut state) or {
+		if had_it { state.bindings['it'] = saved } else { state.bindings.delete('it') }
+		return err
+	}
+	if had_it { state.bindings['it'] = saved } else { state.bindings.delete('it') }
+	if method != 'map' && result.typ != .boolean {
+		return g.failure(node, 'expected a Boolean condition over `it`')
+	}
+	return match method {
+		'any', 'all' {
+			g.fresh_scalar(g.source_text(node), .boolean)
+		}
+		'count' {
+			g.fresh_scalar(g.source_text(node), .integer)
+		}
+		'filter' {
+			Value{
+				typ:       .opaque
+				type_name: array.type_name
+			}
+		}
+		else {
+			// `a.map(it.name)` is a `[]string` for a string body.
+			Value{
+				typ:       .opaque
+				type_name: if result.typ == .text && result.alias_name == '' {
+					'[]string'
+				} else {
+					''
+				}
+			}
+		}
+	}
+}
+
+fn (g &Generator) assigns_locals(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.assign, .decl_assign, .selector_assign, .index_assign]
+		|| (node.kind == .postfix && node.op in [.inc, .dec]) {
+		return true
+	}
+	for child in g.a.children_of(node) {
+		if g.assigns_locals(child) { return true }
+	}
+	return false
 }
 
 // forwarded_opaque returns the value of a plain local or parameter of an
@@ -1018,14 +1445,35 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 		return g.failure(node, 'struct operator `${symbol}` cannot be abstracted')
 	}
 	result := g.abstract_value(node, name, signature.result, mut state)!
+	// An overload with `&` receivers gets the addresses of its operands.
+	if signature.parameters.any(it.typ.starts_with('&')) {
+		g.escape_operand_roots(node, state)
+	}
 	// The overload is user code, like any abstract call.
 	g.unseen_effect(node, g.carries_pointers(left), mut state)!
 	return result
 }
 
+// escape_operand_roots marks the locals that the operands of a binary
+// expression live in as escaped, as when an operator overload receives their
+// addresses.
+fn (mut g Generator) escape_operand_roots(node &flat.Node, state State) {
+	for operand in g.a.children_of(node) {
+		root := g.address_root(operand) or { continue }
+		binding := state.bindings[root] or { continue }
+		target := if binding.value.typ == .reference { binding.value.target } else { root }
+		g.escaped[target] = true
+	}
+}
+
 // escaped_header reports whether the address of a whole array local, which
 // exposes its length, was passed to an abstract call.
 fn (g &Generator) escaped_header(name string) bool {
+	// A `mut` array parameter is the caller's array, whose header any code
+	// holding a pointer to it can change, as `p << x` does.
+	if entry := g.entry_bindings[name] {
+		if entry.is_mut && entry.value.typ == .array { return true }
+	}
 	return g.escaped_headers[name]
 }
 
@@ -1034,6 +1482,11 @@ fn (g &Generator) escaped_header(name string) bool {
 // argument, every local exposed to unseen code. Arrays that share a buffer,
 // such as `c := b`, keep sharing one fresh value.
 fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_length map[string]bool, receives_opaque bool, writes_references bool, mut state State) ! {
+	// `builtin` code that receives no pointers only uses memory of its own.
+	if g.unseen_builtin && !receives_opaque && !writes_references && written.len == 0 {
+		return
+	}
+	g.memory_effects++
 	mut changed := written.clone()
 	mut keep := keep_length.clone()
 	// Unseen code can write through a pointer that an earlier call kept, so
@@ -1041,7 +1494,8 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 	// exposed to every unseen call.
 	for binding_name, binding in state.bindings {
 		if (g.escaped[binding_name] || (binding.value.term != ''
-			&& g.escaped_terms[binding.value.term])) && binding_name !in changed {
+			&& (g.escaped_terms[binding.value.term]
+				|| g.is_shared_view(binding)))) && binding_name !in changed {
 			g.check_local_effect(node)!
 			changed << binding_name
 			if binding.value.typ in [.array, .text] && binding.value.fixed_length < 0 {
@@ -1103,6 +1557,27 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 			keep[exposed] = !g.escaped_header(exposed)
 		}
 	}
+	// A string field of a struct local has bytes that unseen code can write
+	// like those of a string local; its length stays.
+	if !g.unseen_builtin {
+		for binding_name, binding in state.bindings {
+			if binding_name in changed || binding.value.typ != .record { continue }
+			leaves := g.record_leaves(binding.value.record_name, '', 0).filter(it.field.typ == .text)
+			if leaves.len == 0 { continue }
+			g.check_local_effect(node)!
+			mut fields := binding.value.fields.clone()
+			for leaf in leaves {
+				fields[leaf.key] = g.fresh_array(.unsigned8)
+			}
+			state.bindings[binding_name] = Binding{
+				...binding
+				value: Value{
+					...binding.value
+					fields: fields
+				}
+			}
+		}
+	}
 	mut done := map[string]bool{}
 	for variable in changed {
 		if done[variable] { continue }
@@ -1124,6 +1599,8 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 		}
 		for name in sharing {
 			before := state.bindings[name]
+			// The refreshed value still shares its memory.
+			if g.escaped_terms[before.value.term] { g.escaped_terms[fresh.term] = true }
 			state.bindings[name] = Binding{
 				is_mut: before.is_mut
 				value:  Value{
@@ -1139,6 +1616,8 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 			value:  fresh
 		}
 	}
+	// The callee can write a local that a string or an array view shares.
+	if g.shares_locals { g.refresh_shared(node, mut state)! }
 }
 
 // carries_pointers reports whether a value can hold a pointer that the verifier
@@ -1275,6 +1754,13 @@ fn (g &Generator) contains_closure(id flat.NodeId) bool {
 // Free functions such as `vmemcpy` and C prototypes write raw memory.
 fn trusts_strings(name string, signature Signature) bool {
 	return signature.module_name == 'builtin' && name.contains('.') && !name.starts_with('C.')
+}
+
+// copies_receiver reports whether an abstract call is a method of `builtin`
+// whose string result is always in a new buffer, which no argument shares.
+fn copies_receiver(name string, signature Signature) bool {
+	return signature.module_name == 'builtin' && name in ['[]string.join', '[]string.join_lines',
+		'[]u8.bytestr', '[]u8.hex', '[]rune.string']
 }
 
 // declared_generics lists the type parameters of a function: its own and,

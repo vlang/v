@@ -6,11 +6,10 @@ import v.pref
 import v.verify
 
 struct VerificationProject {
-	experimental_ranges bool
-	sources             []verify.SourceFile
-	root_modules        []string
-	module_directories  map[string]string
-	import_directories  map[string]string
+	sources            []verify.SourceFile
+	root_modules       []string
+	module_directories map[string]string
+	import_directories map[string]string
 }
 
 // inputs returns the project's own sources, without signature-only files.
@@ -132,7 +131,28 @@ fn load_verification_project(paths []string) !VerificationProject {
 			}
 		}
 	}
-	return VerificationProject{false, sources, root_modules, module_directories, import_directories}
+	// Code such as `$if flag ? { run_with_flag() }` calls functions of a file
+	// that this build leaves out. Their signatures let the caller be checked.
+	mut flag_directories := module_directories.clone()
+	if builtin_directory != '' { flag_directories['builtin'] = builtin_directory }
+	for module_name, directory in flag_directories {
+		for name in os.ls(directory) or { []string{} } {
+			if !name.ends_with('.v') || !name.contains('_d_') || name.ends_with('_test.v')
+				|| name.ends_with('.js.v') || !c_backend_source(name) {
+				continue
+			}
+			file := os.real_path(os.join_path(directory, name))
+			if file in seen || sources.any(it.file == file) { continue }
+			sources << verify.SourceFile{
+				file:            file
+				source:          os.read_file(file)!
+				module_name:     module_name
+				signatures_only: true
+				is_inactive:     true
+			}
+		}
+	}
+	return VerificationProject{sources, root_modules, module_directories, import_directories}
 }
 
 fn check_project_sources(project VerificationProject) ! {
@@ -198,7 +218,7 @@ fn compile_project_snapshot(project VerificationProject, backend_function string
 		} else {
 			root_paths[module_name]
 		}
-		output = compile_snapshot(root, directory, search_paths, copied, backend_function, project.experimental_ranges)!
+		output = compile_snapshot(root, directory, search_paths, copied, backend_function)!
 		if backend_function != '' { break }
 	}
 	for input in in_place {

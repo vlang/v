@@ -307,6 +307,115 @@ fn test_cross_output_keeps_an_explicit_boehm_gc() {
 	}
 }
 
+fn test_cross_executable_refuses_explicit_boehm_gc() {
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_gc_refuse_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, runtime_program) or { panic(err) }
+	out := os.join_path(dir, 'out')
+	target_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
+	result := os.exec([vexe, '-gc', 'boehm', '-os', target_os, '-o', out, src])
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('error: `-gc boehm` cannot keep the Boehm GC when cross-compiling ${target_os}/'), result.output
+	assert result.output.contains('-gc none'), result.output
+}
+
+fn test_cross_executable_warns_when_boehm_is_default() {
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_gc_warn_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, runtime_program) or { panic(err) }
+	out := os.join_path(dir, 'out')
+	foreign_os := if os.user_os() == 'freebsd' { 'openbsd' } else { 'freebsd' }
+	result := os.exec([vexe, '-os', foreign_os, '-o', out, src])
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('warning: cross-compiling ${foreign_os}/'), result.output
+	assert result.output.contains('without a garbage collector'), result.output
+}
+
+fn test_cross_gc_diagnostic_is_only_for_executables_of_valid_targets() {
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_gc_scope_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, runtime_program) or { panic(err) }
+	out := os.join_path(dir, 'out')
+	target_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
+	// `-o -` writes C to stdout: an explicit mode reaches it, as for `-o out.c`.
+	explicit := os.exec([vexe, '-gc', 'boehm', '-os', target_os, '-o', '-', src])
+	assert explicit.exit_code == 0, explicit.output
+	assert explicit.output.contains('\n#define CUSTOM_DEFINE_gcboehm\n')
+	assert !explicit.output.contains('cannot keep the Boehm GC')
+	implicit := os.exec([vexe, '-os', target_os, '-o', '-', src])
+	assert implicit.exit_code == 0, implicit.output
+	assert !implicit.output.contains('without a garbage collector')
+	assert !implicit.output.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n')
+	// An unknown target is reported as such.
+	bogus := os.exec([vexe, '-gc', 'boehm', '-os', 'bogus', '-o', out, src])
+	assert bogus.exit_code != 0, bogus.output
+	assert bogus.output.contains('unsupported target OS `bogus`'), bogus.output
+	assert !bogus.output.contains('cannot keep the Boehm GC'), bogus.output
+	// The missing C compiler stops these builds after the collector is selected.
+	// A native freestanding build has no collector by default either.
+	missing_cc := os.join_path(dir, 'missing_cc')
+	for flags in [['-freestanding'], ['-w']] {
+		mut args := [vexe]
+		args << flags
+		args << ['-cc', missing_cc, '-os', target_os, '-arch', 'arm64', '-o', out, src]
+		result := os.exec(args)
+		assert !result.output.contains('without a garbage collector'), result.output
+	}
+}
+
+fn test_macos_to_linux_keeps_boehm_without_an_explicit_architecture() {
+	$if !macos {
+		return
+	}
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_gc_linux_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	// An incomplete sysroot stops the build after the collector is selected, without a
+	// download or a run of the C compiler.
+	os.mkdir_all(os.join_path(dir, 'linuxroot')) or { panic(err) }
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, runtime_program) or { panic(err) }
+	old_vmodules := os.getenv_opt('VMODULES')
+	os.setenv('VMODULES', dir, true)
+	defer {
+		if value := old_vmodules {
+			os.setenv('VMODULES', value, true)
+		} else {
+			os.unsetenv('VMODULES')
+		}
+		os.rmdir_all(dir) or {}
+	}
+	for flags in [[]string{}, ['-gc', 'boehm']] {
+		mut args := [vexe]
+		args << flags
+		args << ['-os', 'linux', '-o', os.join_path(dir, 'out'), src]
+		result := os.exec(args)
+		assert result.output.contains('sysroot'), result.output
+		assert !result.output.contains('cannot keep the Boehm GC'), result.output
+		assert !result.output.contains('without a garbage collector'), result.output
+	}
+	// The bundled collector is selected for the implicit amd64 target. C source without an
+	// explicit mode still has no collector.
+	explicit := cross_generate_with('-os linux -gc boehm', 'gc_linux', runtime_program)
+	assert explicit.contains('\n#define CUSTOM_DEFINE_use_bundled_libgc\n')
+	implicit := cross_generate_with('-os linux', 'gc_linux_default', runtime_program)
+	assert !implicit.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n')
+}
+
 fn test_cross_output_keeps_a_target_only_first_existing_link_input() {
 	// An active `$first_existing` whose path exists only on the target must not stop the
 	// generation or be dropped: it is the module's link input, and a headerless binding of
@@ -654,7 +763,7 @@ fn main() {
 		guard_error := msvc_only_header_guard_error(c_code)
 		assert guard_error == '', '-cc ${ccompiler}: ${guard_error}'
 		assert c_code.contains('#define _SL(id, s, n) static const string id = {(u8*)s, n, 1}')
-		definitions := c_code.split_into_lines().filter(it.starts_with('_SL(_str_'))
+		definitions := c_code.split_into_lines().filter(it.starts_with('_SL(_s'))
 		assert definitions.len > 0, '-cc ${ccompiler}: missing literal table'
 		assert definitions.any(it.ends_with(', "snapshot literal", 16);')), '-cc ${ccompiler}: missing snapshot literal'
 		for definition in definitions {

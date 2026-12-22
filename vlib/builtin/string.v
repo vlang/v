@@ -480,6 +480,145 @@ pub fn (s string) replace_each(vals []string) string {
 		eprintln('string.replace_each(): odd number of strings')
 		return s.clone()
 	}
+	mut fixed_width := true
+	for i := 0; i < vals.len; i += 2 {
+		if vals[i].len > 1 {
+			return s.replace_each_general(vals)
+		}
+		if vals[i + 1].len != 1 {
+			fixed_width = false
+		}
+	}
+	if fixed_width {
+		return s.translate_bytes(vals)
+	}
+	return s.replace_each_byte(vals)
+}
+
+// For byte-to-byte translations the output size is known. Fill the table
+// backwards so the first rule for each byte takes precedence.
+@[direct_array_access]
+fn (s string) translate_bytes(vals []string) string {
+	mut table := [256]u8{}
+	for i in 0 .. 256 {
+		table[i] = u8(i)
+	}
+	for i := vals.len - 2; i >= 0; i -= 2 {
+		if vals[i].len != 0 {
+			table[vals[i][0]] = vals[i + 1][0]
+		}
+	}
+	if s.len == max_int {
+		panic('string.replace_each(): result is too large')
+	}
+	// Each input byte writes one output byte, followed by a terminator.
+	mut buf := unsafe { malloc_string_buffer(s.len + 1) }
+	for i, c in s {
+		unsafe { buf[i] = table[c] }
+	}
+	unsafe {
+		buf[s.len] = 0
+		return tos(buf, s.len)
+	}
+}
+
+// Single-byte matches cannot overlap unless their keys are identical. Count the
+// input once, then apply length changes in pair order just like replace_each.
+@[direct_array_access]
+fn (s string) replace_each_byte(vals []string) string {
+	mut counts := [256]int{}
+	if vals.len == 2 {
+		// A single key needs only a scalar count, which can be vectorized.
+		if vals[0].len == 0 {
+			return s.clone()
+		}
+		counts[vals[0][0]] = s.count(vals[0])
+	} else {
+		for c in s {
+			counts[c]++
+		}
+	}
+	// Replacement indices are odd, so zero means "copy the original byte".
+	mut replacements := [256]int{}
+	mut new_len := s.len
+	mut matches := 0
+	mut last_rule := 0
+	for i := 0; i < vals.len; i += 2 {
+		if vals[i].len == 0 {
+			continue
+		}
+		c := vals[i][0]
+		if counts[c] == 0 || replacements[c] != 0 {
+			continue
+		}
+		matches += counts[c]
+		last_rule = i
+		replacements[c] = i + 1
+		delta := vals[i + 1].len - 1
+		if delta > 0 && counts[c] > (max_int - 1 - new_len) / delta {
+			panic('string.replace_each(): result is too large')
+		}
+		new_len += counts[c] * delta
+	}
+	if matches == 0 {
+		return s.clone()
+	}
+	if new_len == max_int {
+		panic('string.replace_each(): result is too large')
+	}
+	// For one sparse key, skip long unchanged spans with the byte search.
+	// Dense matches are cheaper to handle inline than with two copies per hit.
+	key := vals[last_rule][0]
+	if matches == counts[key] && matches <= s.len / 32 {
+		return s.replace_sparse_byte(key, vals[last_rule + 1], new_len)
+	}
+	// Each byte contributes exactly the length accounted for above, plus a
+	// single trailing NUL for the whole string.
+	mut buf := unsafe { malloc_string_buffer(new_len + 1) }
+	mut pos := 0
+	for c in s {
+		idx := replacements[c]
+		if idx == 0 {
+			unsafe { buf[pos] = c }
+			pos++
+		} else {
+			with := vals[idx]
+			unsafe { vmemcpy(buf + pos, with.str, with.len) }
+			pos += with.len
+		}
+	}
+	unsafe {
+		buf[new_len] = 0
+		return tos(buf, new_len)
+	}
+}
+
+fn (s string) replace_sparse_byte(key u8, with string, new_len int) string {
+	// The caller counted every occurrence and checked the exact output size.
+	mut buf := unsafe { malloc_string_buffer(new_len + 1) }
+	mut start := 0
+	mut pos := 0
+	for start < s.len {
+		offset := string_index_byte(unsafe { s.str + start }, s.len - start, key)
+		if offset < 0 {
+			unsafe { vmemcpy(buf + pos, s.str + start, s.len - start) }
+			break
+		}
+		unsafe {
+			vmemcpy(buf + pos, s.str + start, offset)
+			vmemcpy(buf + pos + offset, with.str, with.len)
+		}
+		pos += offset + with.len
+		start += offset + 1
+	}
+	unsafe {
+		buf[new_len] = 0
+		return tos(buf, new_len)
+	}
+}
+
+@[direct_array_access]
+fn (s string) replace_each_general(vals []string) string {
 	mut new_len := s.len
 	mut idxs := []RepIndex{cap: 6}
 	mut consumed := []bool{len: s.len}
@@ -2511,6 +2650,12 @@ fn (s string) at(idx int) u8 {
 			panic_n2('string index out of range(idx,s.len):', idx, s.len)
 		}
 	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, u64(idx), 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
+	}
 	return unsafe { s.str[idx] }
 }
 
@@ -2520,6 +2665,12 @@ fn (s string) at_i64(idx i64) u8 {
 		if idx < 0 || idx >= i64(s.len) {
 			panic_n2('string index out of range(idx,s.len):', idx, s.len)
 		}
+	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, u64(idx), 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
 	}
 	return unsafe { s.str[int(idx)] }
 }
@@ -2531,6 +2682,12 @@ fn (s string) at_u64(idx u64) u8 {
 			panic('string index out of range(idx,s.len): ' + idx.str() + ', ' +
 				impl_i64_to_string(s.len))
 		}
+	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, idx, 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
 	}
 	return unsafe { s.str[int(idx)] }
 }
@@ -2546,6 +2703,12 @@ fn (s string) at_with_check(idx int) ?u8 {
 	if idx < 0 || idx >= s.len {
 		return none
 	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, u64(idx), 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
+	}
 	unsafe {
 		return s.str[idx]
 	}
@@ -2557,6 +2720,12 @@ $if !v3_backend ? {
 		if idx < 0 || idx >= i64(s.len) {
 			return none
 		}
+		$if checked_unsafe ? {
+			mut result := u8(0)
+			addr := cu_checked_offset(s.str, u64(idx), 1, false)
+			unsafe { vmemcpy(&result, addr, 1) }
+			return result
+		}
 		unsafe {
 			return s.str[int(idx)]
 		}
@@ -2566,6 +2735,12 @@ $if !v3_backend ? {
 	fn (s string) at_with_check_u64(idx u64) ?u8 {
 		if idx >= u64(s.len) {
 			return none
+		}
+		$if checked_unsafe ? {
+			mut result := u8(0)
+			addr := cu_checked_offset(s.str, idx, 1, false)
+			unsafe { vmemcpy(&result, addr, 1) }
+			return result
 		}
 		unsafe {
 			return s.str[int(idx)]

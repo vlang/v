@@ -1,5 +1,6 @@
 module verify
 
+import math
 import v.flat
 
 fn (g &Generator) minimum_bits(typ Scalar) string {
@@ -64,7 +65,7 @@ fn (mut g Generator) arithmetic_safety(node &flat.Node, op flat.Op, left Value, 
 	}
 }
 
-fn (g &Generator) coerce(node &flat.Node, value Value, target Scalar, infix bool) !Value {
+fn (mut g Generator) coerce(node &flat.Node, value Value, target Scalar, infix bool) !Value {
 	if value.typ == target { return value }
 	if value.typ == .float32 && target == .float64 {
 		// V widens `f32` to `f64` implicitly; the conversion is exact.
@@ -72,6 +73,28 @@ fn (g &Generator) coerce(node &flat.Node, value Value, target Scalar, infix bool
 			term: '((_ to_fp ${target.fp_format()}) RNE ${value.term})'
 			typ:  target
 		}
+	}
+	if target.is_float() && value.typ == .integer && value.is_literal
+		&& (value.literal_atom || !infix) {
+		// `return 0` and `f(1)` convert an integer literal that the format
+		// represents exactly.
+		limit := if target == .float32 { i64(1) << 24 } else { i64(1) << 53 }
+		if value.literal_integer > limit || value.literal_integer < -limit {
+			return g.failure(node, 'integer literal is not exact as ${target.name()}')
+		}
+		bits := if target == .float32 {
+			u64(math.f32_bits(f32(value.literal_integer)))
+		} else {
+			math.f64_bits(f64(value.literal_integer))
+		}
+		g.uses_floats = true
+		return g.define('((_ to_fp ${target.fp_format()}) (_ bv${bits} ${g.width(target)}))', target)
+	}
+	if value.typ == .opaque && !g.in_contract && g.constant_stack.len == 0
+		&& (target.is_integer() || target.is_float() || target == .boolean) {
+		// An unmodeled value, such as `C.errno`, can be any value of the type
+		// that V's checker accepted it for.
+		return g.fresh_scalar(g.source_text(node), target)
 	}
 	if target.is_integer() && (value.typ == .integer || value.rune_literal) && value.is_literal {
 		if infix && !value.literal_atom {

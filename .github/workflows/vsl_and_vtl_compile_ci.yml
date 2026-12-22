@@ -209,6 +209,9 @@ jobs:
           else
             git -C "$vsl_dir" apply --reverse --check "$vsl_patch"
           fi
+      - name: Adapt VTL to the unsafe PRNG release method
+        run: |
+          sed -i.bak 's/^\([[:space:]]*\)generator\.rng\.free()$/\1unsafe { generator.rng.free() }/' "$HOME/.vmodules/vtl/rand.v"
       - name: Skip optional Vulkan examples on macOS
         if: runner.os == 'macOS'
         run: |

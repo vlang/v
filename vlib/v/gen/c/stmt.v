@@ -1209,7 +1209,7 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 			expected_ct := g.tc.c_type(typ)
 			// An option local that was given a plain value (`s = 'x'`) can be recorded
 			// with the value's type; its payload is dropped through the option.
-			if !optional_wrapper && local_ct.starts_with('__v_option_')
+			if !optional_wrapper && local_ct.starts_with('__Vo_')
 				&& types.unalias_type(typ) !is types.OptionType {
 				optional_wrapper = true
 			}
@@ -7686,7 +7686,7 @@ fn (g &FlatGen) option_c_name_for_base(base &types.Type) string {
 	if inner_ct == 'int' {
 		return '__v_option'
 	}
-	return '__v_option_' + inner_ct.replace('*', 'ptr').replace(' ', '_')
+	return naming.optional_payload_name(inner_ct, false)
 }
 
 fn (g &FlatGen) expr_is_nil_pointer_payload(id flat.NodeId, base &types.Type) bool {
@@ -7808,7 +7808,7 @@ fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.N
 		return false
 	}
 	if g.call_is_optional_failure_constructor(node) && g.cur_fn_ret_is_optional {
-		// gen_expr wraps a bare `error(...)` in the function's `__v_option_T`, so a temp
+		// gen_expr wraps a bare `error(...)` in the function's `__Vo_T`, so a temp
 		// declared as the call's own type would be initialised from the wrapper.
 		return false
 	}
@@ -11166,7 +11166,7 @@ fn (mut g FlatGen) gen_optional_abi_assignment(lhs_id flat.NodeId, rhs_id flat.N
 	} else {
 		// Struct fields use the ordinary optional ABI (`?int` is `__v_option`),
 		// while a specialized generic callee deliberately returns the concrete
-		// ABI (`__v_option_int`). Convert at the assignment boundary just as local
+		// ABI (`__Vo_int`). Convert at the assignment boundary just as local
 		// storage does above.
 		g.optional_type_name(lhs_optional)
 	}
@@ -12217,8 +12217,8 @@ fn (g &FlatGen) optional_payload_c_type_for_optional_ct(opt_ct string, fallback 
 		return payload
 	}
 	prefix_len := match true {
-		opt_ct.starts_with('__v_option_') { '__v_option_'.len }
-		opt_ct.starts_with('__v_result_') { '__v_result_'.len }
+		opt_ct.starts_with('__Vo_') { '__Vo_'.len }
+		opt_ct.starts_with('__Vr_') { '__Vr_'.len }
 		else { return fallback }
 	}
 	payload := opt_ct[prefix_len..]

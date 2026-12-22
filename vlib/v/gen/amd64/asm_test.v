@@ -3,17 +3,18 @@ module amd64
 import v.ssa
 
 fn test_amd64_known_shift_counts_skip_runtime_guard() {
+	mut m := ssa.Module.new()
+	typ := m.type_store.get_int(64)
+	lhs := m.add_value(.argument, typ, 'value', 0)
+	result := m.add_value(.instruction, typ, '', 0)
+	mut g := Gen.new(m)
+	g.reg_map[lhs] = int(rdi)
+	g.reg_map[result] = int(rax)
+
 	for i, op in [ssa.OpCode.shl, .ashr, .lshr] {
 		for count in ['17', '63', '-1', '64', '9223372036854775808'] {
-			mut m := ssa.Module.new()
-			typ := m.type_store.get_int(64)
-			lhs := m.add_value(.argument, typ, 'value', 0)
 			rhs := m.get_or_add_const(typ, count)
-			result := m.add_value(.instruction, typ, '', 0)
-			mut g := Gen.new(m)
-			g.reg_map[lhs] = int(rdi)
-			g.reg_map[result] = int(rax)
-
+			g.elf.text_data.clear()
 			g.gen_integer_shift(op, lhs, rhs, result)
 
 			if count in ['17', '63'] {
@@ -299,4 +300,22 @@ fn test_amd64_out_of_range_arithmetic_shift_returns_zero() {
 	data := g.elf.text_data
 	// The out-of-range path ends by clearing EAX.
 	assert data[data.len - 2..] == [u8(0x31), 0xc0]
+}
+
+// min_i64 / -1 does not fit in a signed 64-bit quotient, so x86 idiv traps
+// (#DE, SIGFPE) while V and the C backend wrap the quotient and give 0 for the
+// remainder. The guard negates (or zeroes) instead of dividing by -1.
+fn test_amd64_signed_division_guards_the_min_int_overflow() {
+	expected := {
+		ssa.OpCode.sdiv: [u8(0x48), 0x83, 0xF9, 0xFF, 0x0F, 0x85, 0x08, 0x00, 0x00, 0x00, 0x48,
+			0xF7, 0xD8, 0xE9, 0x05, 0x00, 0x00, 0x00, 0x48, 0x99, 0x48, 0xF7, 0xF9]
+		ssa.OpCode.srem: [u8(0x48), 0x83, 0xF9, 0xFF, 0x0F, 0x85, 0x07, 0x00, 0x00, 0x00, 0x31,
+			0xC0, 0xE9, 0x08, 0x00, 0x00, 0x00, 0x48, 0x99, 0x48, 0xF7, 0xF9, 0x48, 0x89, 0xD0]
+	}
+	for op, bytes in expected {
+		mut m := ssa.Module.new()
+		mut g := Gen.new(m)
+		g.gen_signed_division_overflow_guard(op)
+		assert g.elf.text_data == bytes, '${op}: ${g.elf.text_data}'
+	}
 }
