@@ -8,6 +8,7 @@ mut:
 	result_type        u32
 	independent_result bool
 	fresh_array_buffer bool
+	has_unsafe_block   bool
 	parameters         []OwnershipParameterProof
 }
 
@@ -27,7 +28,9 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		decl := tc.visible_mutation_fn_decl(name, '') or { continue }
 		if decl.idx in tc.ownership.temporary_summaries { continue }
 		id := flat.NodeId(decl.idx)
-		mut summary := OwnershipTemporarySummary{}
+		mut summary := OwnershipTemporarySummary{
+			has_unsafe_block: tc.ownership_has_unsafe_block(id)
+		}
 		if result := tc.fn_ret_types[name] {
 			if tc.ownership_type_requires_destruction(result)
 				&& !tc.type_text_has_generic_placeholder(result.source_type_id()) {
@@ -1312,7 +1315,8 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 			|| tc.ownership_expr_creates_owned_value(source)
 			|| tc.ownership_fn_returns_fresh_string(name))
 			&& tc.ownership_call_result_source_args(source).len == 0
-			&& tc.ownership_independent_call_storage(source, []flat.NodeId{})
+			&& (tc.ownership_independent_call_storage(source, []flat.NodeId{})
+				|| (tc.ownership_fn_returns_fresh_owned(name) && !tc.ownership_fn_has_unsafe_block(name)))
 	}
 	return false
 }
@@ -1602,6 +1606,28 @@ pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(id flat.NodeId, name 
 	key_result := ownership_temporary_generic_result_key(flat.NodeId(decl.idx), checked.source_type_id())
 	if proof := st.temporary_generic_results[key_result] { return proof }
 	return st.temporary_summaries[decl.idx].independent_result
+}
+
+// ownership_fn_has_unsafe_block reports an `unsafe` block in the body of the named function.
+// Such a function can build its result from a view of an argument, as
+// `string{str: unsafe { s.str + start }, len: len}` in `string.substr_unsafe` does, and its
+// owned-result summary does not see that the result shares that storage.
+fn (tc &TypeChecker) ownership_fn_has_unsafe_block(name string) bool {
+	decl := tc.visible_mutation_fn_decl(name, '') or { return true }
+	// Lowering adds `unsafe` blocks to a body, so a later query must not read it. The
+	// answer would depend on whether the function was lowered before its caller.
+	if summary := tc.ownership.temporary_summaries[decl.idx] { return summary.has_unsafe_block }
+	return tc.ownership_has_unsafe_block(flat.NodeId(decl.idx))
+}
+
+fn (tc &TypeChecker) ownership_has_unsafe_block(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind == .block && node.value == 'unsafe' { return true }
+	for i in 0 .. node.children_count {
+		if tc.ownership_has_unsafe_block(tc.a.child(node, i)) { return true }
+	}
+	return false
 }
 
 // ownership_temporary_projection_root identifies an independent owner that can be
