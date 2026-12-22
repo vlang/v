@@ -565,6 +565,9 @@ fn main() {
 	println(flipped)
 }
 ')!
+	mut jobs := []thread os.Result{}
+	mut binaries := []string{}
+	mut labels := []string{}
 	for name in ['gcc', 'clang'] {
 		compiler := os.find_abs_path_of_executable(name) or { continue }
 		mut dialect := ''
@@ -585,10 +588,15 @@ fn main() {
 			dialect
 		}
 		binary := os.join_path(test_dir, name)
-		compiled := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cstrict', '-cc', compiler,
+		binaries << binary
+		labels << '${name} ${dialect}'
+		jobs << spawn cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cstrict', '-cc', compiler,
 			'-cflags', flags, '-o', binary, source])
-		assert compiled.exit_code == 0, '${name} ${dialect}: ${compiled.output}'
-		executed := cmdexec.run(binary, [])
+	}
+	results := jobs.wait()
+	for i, compiled in results {
+		assert compiled.exit_code == 0, '${labels[i]}: ${compiled.output}'
+		executed := cmdexec.run(binaries[i], [])
 		assert executed.exit_code == 0, executed.output
 		assert executed.output == 'false\ntrue\n[false, true, false]\n', executed.output
 	}
@@ -632,14 +640,22 @@ fn main() {
 	assert C.v_c23_string_macros_work() == 1
 }
 ')!
+	mut jobs := []thread os.Result{}
+	mut compilers := []string{}
+	mut files := []string{}
 	for name in ['gcc', 'clang'] {
 		compiler := os.find_abs_path_of_executable(name) or { continue }
 		c_file := os.join_path(test_dir, '${name}.c')
-		generated := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler, '-o', c_file,
+		compilers << compiler
+		files << c_file
+		jobs << spawn cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler, '-o', c_file,
 			v_file])
+	}
+	results := jobs.wait()
+	for i, generated in results {
 		assert generated.exit_code == 0, generated.output
-		compiled := cmdexec.run(compiler, ['-std=gnu11', '-fsyntax-only', c_file])
-		assert compiled.exit_code == 0, '${name}: ${compiled.output}'
+		compiled := cmdexec.run(compilers[i], ['-std=gnu11', '-fsyntax-only', files[i]])
+		assert compiled.exit_code == 0, '${compilers[i]}: ${compiled.output}'
 	}
 }
 
