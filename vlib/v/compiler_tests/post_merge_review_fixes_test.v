@@ -3486,26 +3486,32 @@ fn main() {
 
 fn test_comptime_if_threads_expression_is_deferred() {
 	v_bin := build_v3()
-	without_spawn := run_good(v_bin, 'comptime_threads_expr_without_spawn', 'fn main() {
+	mut projects := []NativeReviewProject{}
+	projects << NativeReviewProject{'comptime_threads_expr_without_spawn', '7', {
+		'main.v': 'fn main() {
 	value := $if threads { 41 } $else { 7 }
 	println(int_str(value))
 }
-')
-	assert without_spawn == '7'
-	with_spawn := run_good(v_bin, 'comptime_threads_expr_with_spawn', 'fn work() {}
+'
+	}}
+	projects << NativeReviewProject{'comptime_threads_expr_with_spawn', '41', {
+		'main.v': 'fn work() {}
 
 fn main() {
 	value := $if threads { 41 } $else { 7 }
 	spawn work()
 	println(int_str(value))
 }
-')
-	assert with_spawn == '41'
+'
+	}}
+	check_native_review_projects(v_bin, '', projects)
 }
 
 fn test_comptime_if_threads_does_not_count_spawns_in_its_own_branches() {
 	v_bin := build_v3()
-	statement_out := run_good(v_bin, 'threads_statement_spawn_does_not_self_enable', 'fn work() {}
+	mut projects := []NativeReviewProject{}
+	projects << NativeReviewProject{'threads_statement_spawn_does_not_self_enable', 'single\n7', {
+		'main.v': 'fn work() {}
 
 fn main() {
 	$if threads {
@@ -3517,10 +3523,11 @@ fn main() {
 	value := $if threads { 41 } $else { 7 }
 	println(int_str(value))
 }
-')
-	assert statement_out == 'single\n7'
+'
+	}}
 
-	top_level_out := run_good(v_bin, 'threads_top_level_spawn_does_not_self_enable', '$if threads {
+	projects << NativeReviewProject{'threads_top_level_spawn_does_not_self_enable', '7', {
+		'main.v': '$if threads {
 	fn selected_value() int {
 		spawn work()
 		return 41
@@ -3536,15 +3543,15 @@ fn work() {}
 fn main() {
 	println(int_str(selected_value()))
 }
-')
-	assert top_level_out == '7'
+'
+	}}
 
-	import_out := run_good_project(v_bin, 'threads_import_spawn_does_not_self_enable', {
+	projects << NativeReviewProject{'threads_import_spawn_does_not_self_enable', 'single', {
 		'v.mod':           "Module { name: 'threads_import_spawn_does_not_self_enable' }\n"
 		'worker/worker.v': 'module worker\n\n$if threads {\n\tpub fn mode() string {\n\t\tspawn work()\n\t\treturn "threads"\n\t}\n} $else {\n\tpub fn mode() string {\n\t\treturn "single"\n\t}\n}\n\nfn work() {}\n'
 		'main.v':          'module main\n\nimport worker\n\nfn main() {\n\tprintln(worker.mode())\n}\n'
-	}, 'main.v')
-	assert import_out == 'single'
+	}}
+	check_native_review_projects(v_bin, '', projects)
 }
 
 fn test_comptime_if_threads_counts_spawns_in_non_builtin_threads_conditions() {
