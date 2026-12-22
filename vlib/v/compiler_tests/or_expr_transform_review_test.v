@@ -132,8 +132,8 @@ fn test_or_review_codegen_fixtures() {
 	assert !c_source.contains('H__free('), 'default free emitted missing user method call'
 	map_body := or_review_c_body(c_source, 'void backed_enum_map_key_size(')
 	assert map_body.contains('new_map(sizeof(u64), sizeof(i64), __internal_symbol_mi(8))'), 'backed enum map key size does not match 8-byte callbacks'
-	assert map_body.contains('u64 __map_key_'), 'backed enum map key temp does not use backing storage'
-	assert !c_source.contains('Wide __map_key_'), 'backed enum map key temp still uses enum typedef storage'
+	assert map_body.contains('u64 __Mk_'), 'backed enum map key temp does not use backing storage'
+	assert !c_source.contains('Wide __Mk_'), 'backed enum map key temp still uses enum typedef storage'
 	assert !c_source.contains('new_map(sizeof(main__Wide)'), 'backed enum map allocation still uses enum typedef size'
 	assert !c_source.contains('&(main__Wide[]){'), 'backed enum map compound key literal still uses enum typedef storage'
 	push_body := or_review_c_body(c_source, 'bool push(')

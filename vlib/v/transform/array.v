@@ -167,6 +167,7 @@ fn (mut t Transformer) try_lower_array_repeat_call(_id NodeId, node Node) ?NodeI
 	if depth == 0 { return none }
 	base := t.transform_expr(base_id)
 	count := t.transform_expr(count_id)
+	t.mark_fn_used('array.repeat_to_depth')
 	selector := t.make_selector(base, 'repeat_to_depth', 0)
 	return t.make_call_expr_typed(selector, [count, t.make_int_literal(depth)], node.typ)
 }
@@ -178,6 +179,7 @@ fn (mut t Transformer) make_plain_array_repeat_value(base_id NodeId, count_id No
 	source := t.transform_expr(base_id)
 	stable_source := t.stable_transformed_expr_for_reuse(source, array_type_id, 'plain_array_repeat_source')
 	count := t.transform_expr_for_type(count_id, flat.source_type_int)
+	t.mark_fn_used('array.repeat_to_depth')
 	repeat_selector := t.make_selector(stable_source, 'repeat_to_depth', 0)
 	clone_depth := array_repeat_clone_depth(array_type_id)
 	repeated := t.make_call_expr_typed(repeat_selector, [count, t.make_int_literal(clone_depth)], array_type_id)
@@ -204,6 +206,7 @@ fn (mut t Transformer) make_owned_array_repeat_value(base_id NodeId, count_id No
 	}
 	stable_source := t.stable_transformed_expr_for_reuse(source, array_type_id, 'owned_array_repeat_source')
 	count := t.transform_expr_for_type(count_id, flat.source_type_int)
+	t.mark_fn_used('array.repeat_to_depth')
 	repeat_selector := t.make_selector(stable_source, 'repeat_to_depth', 0)
 	storage_repeat := t.make_call_expr_typed(repeat_selector, [count, t.make_int_literal(0)], array_type_id)
 	out_name := t.new_temp('owned_array_repeat')
@@ -1973,9 +1976,17 @@ fn (mut t Transformer) array_storage_source_is_mut_param(source_id NodeId) bool 
 			id = t.unwrap_parens(t.first_child(node))
 			continue
 		}
-		if node.kind == .prefix && node.op in [.amp, .mul] && node.children_count == 1 {
-			id = t.unwrap_parens(t.first_child(node))
-			continue
+		if node.kind == .prefix && node.children_count == 1 {
+			if node.op == .amp {
+				id = t.unwrap_parens(t.first_child(node))
+				continue
+			}
+			if node.op == .mul {
+				// An explicit dereference of a `mut` parameter is a view of the caller's
+				// storage: the checker records a clone when the value must be retained,
+				// so the fallback must not acquire it again.
+				return false
+			}
 		}
 		if node.kind != .ident || !t.mut_param_values[node.value]
 			|| t.pointer_value_rvalues[node.value] {
@@ -2413,8 +2424,12 @@ fn (mut t Transformer) clone_owned_rvalue_slice_projection(value NodeId, source_
 	}
 	stable_slice := t.copy_node_with_children(slice_node, children)
 	cloned := t.make_compiler_default_borrowed_clone_value(stable_slice, typ_id, true)
+	// The clone reads the slice's view of the base storage, so it must run before
+	// the base temporary is destroyed.
+	owned_name := t.new_temp('owned_slice_clone')
+	t.pending_stmts << t.make_decl_assign_typed(owned_name, cloned, typ_id)
 	t.pending_stmts << t.make_call_stmt('drop_owned', [stable_base])
-	return cloned
+	return t.make_ident(owned_name)
 }
 
 fn (t &Transformer) borrowed_projection_clone_required(source_id NodeId, typ_id u32) bool {
@@ -3811,7 +3826,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 	mut loop_body := []NodeId{}
 	loop_body << elem_decl
 	loop_body << mapped_pending
-	value_name := t.new_temp('map_val')
+	value_name := t.new_temp(map_val_temp_prefix)
 	loop_body << t.make_decl_assign_typed(value_name, mapped_expr, result_elem_type)
 	mut pushed_name := value_name
 	if mapped_result_needs_clone {
@@ -6329,7 +6344,7 @@ fn (mut t Transformer) substitute_ident_expr(id NodeId, name string, replacement
 	}
 	copy_id := t.copy_node_with_children(Node{ ...node, is_mut: false }, new_children)
 	if !isnil(t.tc) {
-		t.tc.note_generated_borrowed_projection_copy(id, copy_id)
+		t.tc.note_generated_ownership_copy(id, copy_id)
 	}
 	return copy_id
 }

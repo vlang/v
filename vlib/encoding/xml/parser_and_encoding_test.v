@@ -1009,6 +1009,143 @@ fn test_unescape() ! {
 	assert unescape_text('Do unescape &copy;.', entities: entities)! == 'Do unescape ©.'
 }
 
+fn test_unescape_max_expanded_size() ! {
+	entities := {
+		'e': '123456'
+	}
+	assert unescape_text('&e;ab', entities: entities, max_expanded_size: 8)! == '123456ab'
+	if _ := unescape_text('&e;abc', entities: entities, max_expanded_size: 8) {
+		assert false, 'expected unescape_text to reject output exceeding max_expanded_size'
+	} else {
+		assert err.msg() == 'XML unescaped text exceeds the maximum size of 8 bytes.'
+	}
+	if _ := unescape_text('a&e;', entities: entities, max_expanded_size: 6) {
+		assert false, 'expected unescape_text to reject entity expansion exceeding max_expanded_size'
+	} else {
+		assert err.msg() == 'XML unescaped text exceeds the maximum size of 6 bytes.'
+	}
+	if _ := unescape_text('&#128512;', max_expanded_size: 3) {
+		assert false, 'expected unescape_text to count multi-byte UTF-8 rune length'
+	} else {
+		assert err.msg() == 'XML unescaped text exceeds the maximum size of 3 bytes.'
+	}
+	if _ := unescape_text('abc', max_expanded_size: -1) {
+		assert false, 'expected negative max_expanded_size to be rejected'
+	} else {
+		assert err.msg().contains('non-negative')
+	}
+}
+
+fn test_configurable_nesting_and_entity_limits() ! {
+	// Custom nesting depth
+	doc3, _ := XMLDocument.from_string_with_consumed('<a><b><c/></b></a>', max_nesting_depth: 3)!
+	assert doc3.root.name == 'a'
+	if _, _ := XMLDocument.from_string_with_consumed('<a><b><c><d/></c></b></a>',
+		max_nesting_depth: 3
+	) {
+		assert false, 'expected custom max_nesting_depth to reject deeper nesting'
+	} else {
+		assert err.msg() == 'XML element nesting exceeds the maximum depth of 3.'
+	}
+
+	// Custom DOCTYPE size limit
+	small_dtd := '<!DOCTYPE r [<!ENTITY e "abcd">]><r>&e;</r>'
+	doc_dtd, _ := XMLDocument.from_string_with_consumed(small_dtd, max_doctype_size: 64)!
+	assert doc_dtd.root.children == [XMLNodeContents('abcd')]
+	if _, _ := XMLDocument.from_string_with_consumed(small_dtd, max_doctype_size: 12) {
+		assert false, 'expected max_doctype_size to reject oversized DOCTYPE'
+	} else {
+		assert err.msg() == 'XML DOCTYPE exceeds the maximum size of 12 bytes.'
+	}
+
+	// Custom entity count limit
+	two_entities := '<!DOCTYPE r [<!ENTITY a "x"><!ENTITY b "y">]><r>&a;&b;</r>'
+	doc_two, _ := XMLDocument.from_string_with_consumed(two_entities, max_entity_count: 2)!
+	assert doc_two.root.children == [XMLNodeContents('xy')]
+	three_entities := '<!DOCTYPE r [<!ENTITY a "x"><!ENTITY b "y"><!ENTITY c "z">]><r>&a;</r>'
+	if _, _ := XMLDocument.from_string_with_consumed(three_entities, max_entity_count: 2) {
+		assert false, 'expected max_entity_count to reject excess entity declarations'
+	} else {
+		assert err.msg() == 'XML DOCTYPE exceeds the maximum entity count of 2.'
+	}
+
+	// Custom entity value size limit
+	if _, _ := XMLDocument.from_string_with_consumed('<!DOCTYPE r [<!ENTITY e "123456789">]><r>&e;</r>',
+		max_entity_value_size: 8
+	) {
+		assert false, 'expected max_entity_value_size to reject oversized entity value'
+	} else {
+		assert err.msg() == 'XML entity "e" value exceeds the maximum size of 8 bytes.'
+	}
+
+	// Cumulative entity expansion across attributes and text nodes (normal and preserve_text)
+	cum_xml := '<!DOCTYPE r [<!ENTITY e "12345678">]><r a="&e;"><x>&e;</x><y>&e;</y></r>'
+	doc_exact, _ := XMLDocument.from_string_with_consumed(cum_xml, max_entity_expansion_bytes: 24)!
+	assert doc_exact.root.attributes['a'] == '12345678'
+	if _, _ := XMLDocument.from_string_with_consumed(cum_xml, max_entity_expansion_bytes: 23) {
+		assert false, 'expected cumulative max_entity_expansion_bytes to reject expansion across attributes and elements'
+	} else {
+		assert err.msg() == 'XML entity expansion exceeds the maximum size of 23 bytes.'
+	}
+	if _, _ := XMLDocument.from_string_with_consumed(cum_xml,
+		preserve_text:              true
+		max_entity_expansion_bytes: 23
+	) {
+		assert false, 'expected cumulative max_entity_expansion_bytes to apply with preserve_text'
+	} else {
+		assert err.msg() == 'XML entity expansion exceeds the maximum size of 23 bytes.'
+	}
+
+	// Plain text, predefined entities, and character references cannot amplify and are not charged against max_entity_expansion_bytes.
+	plain_doc, _ := XMLDocument.from_string_with_consumed('<r>&amp;&lt;&gt;&quot;&apos;&#128512;&#x4e2d;&amp;&amp;&amp;</r>',
+		max_entity_expansion_bytes: 2
+	)!
+	assert plain_doc.root.children == [XMLNodeContents('&<>"\'😀中&&&')]
+
+	// A DTD entity overriding a predefined entity name is still charged.
+	if _, _ := XMLDocument.from_string_with_consumed('<!DOCTYPE r [<!ENTITY amp "123456">]><r>&amp;</r>',
+		max_entity_expansion_bytes: 4
+	) {
+		assert false, 'expected DTD-overridden entity to count toward max_entity_expansion_bytes'
+	} else {
+		assert err.msg() == 'XML entity expansion exceeds the maximum size of 4 bytes.'
+	}
+
+	// Custom limits can also be configured via XMLDocument.from_reader_with_options.
+	mut custom_reader := FullBufferReader{
+		contents: '<a><b><c/></b></a>'.bytes()
+	}
+	if _ := XMLDocument.from_reader_with_options(mut custom_reader, max_nesting_depth: 2) {
+		assert false, 'expected from_reader_with_options to enforce custom max_nesting_depth'
+	} else {
+		assert err.msg() == 'XML element nesting exceeds the maximum depth of 2.'
+	}
+
+	// Non-positive option values fail closed
+	if _, _ := XMLDocument.from_string_with_consumed('<r/>', max_nesting_depth: 0) {
+		assert false, 'expected non-positive max_nesting_depth to fail'
+	} else {
+		assert err.msg().contains('positive')
+	}
+
+	// Default limits reject oversized entity values on from_string and from_reader
+	oversized_entity := '<!DOCTYPE r [<!ENTITY e "' + 'a'.repeat(xml_default_max_entity_value_size + 1) +
+		'">]><r>&e;</r>'
+	if _ := XMLDocument.from_string(oversized_entity) {
+		assert false, 'expected default limit to reject oversized entity value'
+	} else {
+		assert err.msg().contains('exceeds the maximum size')
+	}
+	mut reader := FullBufferReader{
+		contents: oversized_entity.bytes()
+	}
+	if _ := XMLDocument.from_reader(mut reader) {
+		assert false, 'expected default limit to apply to XMLDocument.from_reader'
+	} else {
+		assert err.msg().contains('exceeds the maximum size')
+	}
+}
+
 fn test_unescape_numeric_references() {
 	assert unescape_text('&#9;&#10;&#13;&#32;&#x41;&#128512;')! == '\t\n\r A😀'
 	for reference in ['&#0;', '&#xD800;', '&#xFFFE;', '&#x110000;', '&#;', '&#x;', '&#-1;',

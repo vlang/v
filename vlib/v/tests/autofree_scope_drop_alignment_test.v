@@ -170,8 +170,71 @@ fn main() {
 }
 "
 
+// A branch decided from literal string comparisons is removed by the transform;
+// the checker's recorded scope for it must still be consumed, or every later
+// block takes the cleanup of the block before it.
+const decided_if_scope_drop_source = r"fn f(n int) {
+	if '' == '0' {
+		println('unset')
+	}
+	if n > 0 {
+		s := 'x'.repeat(n)
+		println(s.len)
+	}
+	t := 'y'.repeat(n)
+	println(t.len)
+}
+fn main() {
+	f(2)
+}
+"
+
+// The inline stringification of a map whose values have a `str()` method builds
+// its loop after checking. That loop must not consume a scope-drop slot the
+// checker never recorded, or the drops of the later blocks shift into it.
+const inline_map_str_scope_drop_source = r"struct Val {
+	n int
+}
+fn (v Val) str() string {
+	return 'v${v.n}'
+}
+fn f(verbose bool, n int) {
+	m := {
+		'a': Val{n}
+	}
+	if verbose {
+		println('m: ${m}')
+	}
+	if n > 0 {
+		s := 'x'.repeat(n)
+		println(s.len)
+	}
+	t := 'y'.repeat(n)
+	println(t.len)
+}
+fn main() {
+	f(false, 2)
+	f(true, 3)
+}
+"
+
 fn run_autofree_source(name string, source string) ! {
 	run_autofree_source_output(name, source)!
+}
+
+fn autofree_generated_c(name string, source string) !string {
+	root := os.join_path(os.vtmp_dir(), 'autofree_scope_drop_c_${name}_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source_file := os.join_path(root, 'main.v')
+	os.write_file(source_file, source)!
+	c_file := os.join_path(root, 'main.c')
+	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+		'-gc', 'none', '-o', c_file, source_file])
+	assert out.exit_code == 0, '${name}: ${out.output}'
+	return os.read_file(c_file)!
 }
 
 fn run_autofree_source_output(name string, source string) !string {
@@ -212,6 +275,20 @@ fn test_elided_smartcast_or_clones_heap_payload() {
 fn test_elided_or_clones_heap_payload() {
 	out := run_autofree_source_output('elided_or_heap', elided_or_heap_payload_source)!
 	assert out.trim_space() == 'abcabc\n6'
+}
+
+fn test_decided_if_keeps_later_scope_drops() {
+	generated := autofree_generated_c('decided_if', decided_if_scope_drop_source)!
+	start := generated.index('void main__f(i64 n) {') or { panic('main__f is missing') }
+	body := generated[start..]
+	block := body.index('if (n > 0)') or { panic('the later block is missing') }
+	drop := body.index('string__free(&(s))') or { panic('the drop of `s` is missing') }
+	tail := body.index('string t = string__repeat') or { panic('the tail is missing') }
+	assert block < drop && drop < tail, 'the drop of `s` left its block'
+}
+
+fn test_inline_map_str_keeps_later_scope_drops() {
+	run_autofree_source('inline_map_str', inline_map_str_scope_drop_source)!
 }
 
 // A local initialized from a call whose return summary proves a fresh string

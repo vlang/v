@@ -4349,7 +4349,7 @@ fn amd64_native_compile_flags(flags []string) []string {
 		}
 		ext := os.file_ext(flag).to_lower_ascii()
 		if ext in ['.o', '.obj', '.a', '.lib', '.so', '.dylib', '.dll', '.c', '.cc', '.cpp', '.m',
-			'.mm'] {
+			'.mm', '.s', '.asm'] {
 			continue
 		}
 		result << flag
@@ -15781,6 +15781,7 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	p.lower_imported_features()
 	meta_mode := meta_has_possible_requests(a)
 	if meta_mode {
 		if served.from_server || prepared_imports.ready {
@@ -18402,6 +18403,7 @@ pub fn run(args []string) {
 				use_native_c_sources: true
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				freestanding:         'freestanding' in prefs.user_defines
 				target:               ssa.TargetData{
 					os:   prefs.target.os
 					arch: 'amd64'
@@ -18683,6 +18685,7 @@ pub fn run(args []string) {
 				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				freestanding:         'freestanding' in prefs.user_defines
 				c_constants:          arm64_ssa_c_constants
 				c_struct_layouts:     arm64_ssa_c_struct_layouts
 				target:               ssa.TargetData{

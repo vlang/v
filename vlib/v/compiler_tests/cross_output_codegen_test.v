@@ -654,7 +654,7 @@ fn main() {
 		guard_error := msvc_only_header_guard_error(c_code)
 		assert guard_error == '', '-cc ${ccompiler}: ${guard_error}'
 		assert c_code.contains('#define _SL(id, s, n) static const string id = {(u8*)s, n, 1}')
-		definitions := c_code.split_into_lines().filter(it.starts_with('_SL(_str_'))
+		definitions := c_code.split_into_lines().filter(it.starts_with('_SL(_s'))
 		assert definitions.len > 0, '-cc ${ccompiler}: missing literal table'
 		assert definitions.any(it.ends_with(', "snapshot literal", 16);')), '-cc ${ccompiler}: missing snapshot literal'
 		for definition in definitions {

@@ -292,6 +292,8 @@ fn (mut g Generator) opaque_nil_comparison(node &flat.Node, state State) ?Value 
 // address is taken escapes.
 fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 	if g.is_nil(id) { return }
+	// An enum member, as `.implicit`, is a constant with no effects.
+	if g.a.node(id).kind == .enum_val { return }
 	if _ := g.opaque_operand(id, state) { return }
 	node := g.a.node(id)
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
@@ -529,7 +531,10 @@ fn element_type_name(type_name string) string {
 	index := type_name.index('[]') or { return '' }
 	prefix := type_name[..index]
 	element := type_name[index + 2..]
-	if element == '' || element.starts_with('[') { return '' }
+	if element == '' { return '' }
+	// A nested array keeps the prefix, as `mod.[]Foo`, so that its own
+	// elements name `mod.Foo`.
+	if element.starts_with('[') { return '${prefix}${element}' }
 	if prefix == '' || element.all_before('[').contains('.') || element in builtin_type_names
 		|| element == 'string' {
 		return element
@@ -605,6 +610,31 @@ fn (mut g Generator) opaque_map_read(node &flat.Node, owner Value, mut state Sta
 	}
 }
 
+// map_key_type_name names the key type of a map type such as
+// `mod.map[Key]int`, keeping the module prefix that `type_key` added.
+fn map_key_type_name(type_name string) string {
+	start := type_name.index('map[') or { return '' }
+	prefix := type_name[..start]
+	mut depth := 0
+	for i := start + 3; i < type_name.len; i++ {
+		if type_name[i] == `[` {
+			depth++
+		} else if type_name[i] == `]` {
+			depth--
+			if depth == 0 {
+				key := type_name[start + 4..i]
+				if key == '' { return '' }
+				if prefix == '' || key.all_before('[').contains('.') || key in builtin_type_names
+					|| key == 'string' {
+					return key
+				}
+				return '${prefix}${key}'
+			}
+		}
+	}
+	return ''
+}
+
 // map_value_type_name names the value type of a map type such as
 // `mod.map[string]Foo`, keeping the module prefix that `type_key` added.
 fn map_value_type_name(type_name string) string {
@@ -644,9 +674,10 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	for id in g.a.children_of(node) {
 		initialized[g.a.node(id).value] = true
 	}
-	if g.literal_runs_code(decl_id, g.modules[file], node.value_text(), initialized) {
-		return g.failure(node, 'a struct literal with computed defaults is unsupported')
-	}
+	// Defaults that run code are unseen code, which can run before or after
+	// the explicit initializers.
+	runs_code := g.literal_runs_code(decl_id, g.modules[file], node.value_text(), initialized)
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	for id in g.a.children_of(node) {
 		init := g.a.node(id)
 		if init.kind != .field_init || init.children_count != 1 {
@@ -654,6 +685,7 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 		}
 		g.forget_value(g.a.child(init, 0), mut state)!
 	}
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	return Value{
 		typ:       .opaque
 		type_name: type_name
@@ -729,7 +761,40 @@ fn (g &Generator) type_name_in(module_name string, raw string) string {
 		}
 		resolved = out.bytestr()
 	}
-	return type_key(module_name, resolved)
+	return type_key(module_name, g.selective_type_names(module_name, resolved))
+}
+
+// selective_type_names qualifies names imported as `import m { Foo }`. A name
+// that the module also declares, or that two imports give, is ambiguous at
+// the module level and resolves to no type.
+fn (g &Generator) selective_type_names(module_name string, text string) string {
+	if module_name !in g.selective_imports { return text }
+	mut out := []u8{}
+	mut start := -1
+	for i := 0; i <= text.len; i++ {
+		c := if i < text.len { text[i] } else { u8(0) }
+		if i < text.len && (c.is_letter() || c.is_digit() || c == `_` || c == `.`) {
+			if start < 0 { start = i }
+			continue
+		}
+		if start >= 0 {
+			name := text[start..i]
+			if !name.contains('.') && name in g.selective_imports[module_name] {
+				target := g.selective_imports[module_name][name]
+				local := type_key(module_name, name)
+				if target == '' || local in g.struct_nodes || local in g.aliases || local in g.enums
+					|| local in g.interfaces || local in g.structs {
+					return unresolved_type
+				}
+				out << '${target}.${name}'.bytes()
+			} else {
+				out << name.bytes()
+			}
+			start = -1
+		}
+		if i < text.len { out << c }
+	}
+	return out.bytestr()
 }
 
 // memory_write starts a new memory epoch after a write or call.
@@ -769,7 +834,12 @@ fn (g &Generator) type_runs_code(module_name string, text string, depth int) boo
 	}
 	key := g.type_name_in(module_name, name)
 	base := key.all_before('[')
-	if base in g.enums || base in g.aliases || base in g.interfaces { return false }
+	if base in g.enums || base in g.interfaces { return false }
+	// An alias, as `type Handle = Inner`, has the defaults of its target.
+	if base in g.aliases {
+		alias_file, _ := g.node_source(g.a.node(g.alias_nodes[base]))
+		return g.type_runs_code(g.modules[alias_file], g.aliases[base], depth + 1)
+	}
 	decl_id := g.struct_nodes[base] or { return true }
 	decl := g.a.node(decl_id)
 	file, _ := g.node_source(decl)
