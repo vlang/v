@@ -1106,14 +1106,20 @@ fn test_literal_output_keeps_linux_backtrace_array_iteration_runtime() {
 	os.write_file(source, "fn main() { message := 'Hello, World!'; println(message) }\n")!
 	flags := ['-no-retry-compilation', '-nocache', '-show-timings']
 	for arch in ['amd64', 'arm64'] {
-		for force_bounds in [false, true] {
-			c_path := os.join_path(root, 'hello_${arch}.c')
+		variants := [false, true]
+		mut builds := []thread os.Result{}
+		for force_bounds in variants {
+			c_path := os.join_path(root, 'hello_${arch}_${force_bounds}.c')
 			mut c_args := flags.clone()
 			if force_bounds {
 				c_args << '-force-bounds-checking'
 			}
 			c_args << ['-os', 'linux', '-arch', arch, '-d', 'glibc', '-o', c_path, source]
-			generated := cmdexec.run_with_timeout(vexe, c_args, 120_000)
+			builds << spawn cmdexec.run_with_timeout(vexe, c_args, 120_000)
+		}
+		for i, generated in builds.wait() {
+			force_bounds := variants[i]
+			c_path := os.join_path(root, 'hello_${arch}_${force_bounds}.c')
 			assert generated.exit_code == 0, generated.output
 			output := os.read_file(c_path)!
 			assert output.contains('Array_string__join('), c_path
@@ -1172,6 +1178,7 @@ fn test_macos_literal_output_with_gc_has_no_compiler_diagnostics() {
 		if mode.len > 0 {
 			compiler_args << ['-gc', mode]
 		}
+		mut commands := [][]string{}
 		for index, snippet in [r"print('\n')", r"print('\r\n')"] {
 			name := 'literal_${mode}_${index}'
 			source := os.join_path(root, '${name}.v')
@@ -1181,7 +1188,26 @@ fn test_macos_literal_output_with_gc_has_no_compiler_diagnostics() {
 				args << ['-keepc', '-o', os.join_path(root, name)]
 			}
 			args << ['run', source]
-			result := cmdexec.run_with_timeout(vexe, args, 120_000)
+			commands << args
+		}
+		// Allocating programs still need the selected collector's startup and
+		// allocation support, even though literal output does not.
+		runtime_source := os.join_path(root, 'runtime_${mode}.v')
+		os.write_file(runtime_source, 'fn main() {
+	mut values := []string{}
+	values << "runtime"
+	println(values[0])
+}
+')!
+		runtime_c := os.join_path(root, 'runtime_${mode}.c')
+		runtime_args := [...compiler_args, '-o', runtime_c, runtime_source]
+		mut runs := []thread os.Result{}
+		for args in commands {
+			runs << spawn cmdexec.run_with_timeout(vexe, args, 120_000)
+		}
+		generated := cmdexec.run_with_timeout(vexe, runtime_args, 120_000)
+		for index, result in runs.wait() {
+			name := 'literal_${mode}_${index}'
 			assert result.exit_code == 0, result.output
 			expected := if index == 0 { [u8(10)] } else { [u8(13), 10] }
 			// cmdexec captures both streams without trimming newline bytes.
@@ -1196,18 +1222,6 @@ fn test_macos_literal_output_with_gc_has_no_compiler_diagnostics() {
 				assert !output.contains('gc_runtime_init();'), mode
 			}
 		}
-		// Allocating programs still need the selected collector's startup and
-		// allocation support, even though literal output does not.
-		runtime_source := os.join_path(root, 'runtime_${mode}.v')
-		os.write_file(runtime_source, 'fn main() {
-	mut values := []string{}
-	values << "runtime"
-	println(values[0])
-}
-')!
-		runtime_c := os.join_path(root, 'runtime_${mode}.c')
-		runtime_args := [...compiler_args, '-o', runtime_c, runtime_source]
-		generated := cmdexec.run_with_timeout(vexe, runtime_args, 120_000)
 		assert generated.exit_code == 0, generated.output
 		output := os.read_file(runtime_c)!
 		if mode == 'none' {
