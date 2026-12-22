@@ -3280,7 +3280,7 @@ fn (mut g Gen) load_val_to_reg(reg int, val_id int) {
 		// Function pointer: load address of the function
 		name := if val.index >= 0 && val.index < g.m.funcs.len
 			&& g.m.funcs[val.index].is_c_extern {
-			val.name.trim_string_left('C.')
+			g.c_symbol(val.name.trim_string_left('C.'))
 		} else {
 			val.name
 		}

@@ -212,9 +212,9 @@ fn cu_check_access(ptr voidptr, size int, write bool) {
 		return
 	}
 	addr := unsafe { u64(ptr) }
-	C.checked_unsafe_lock_acquire()
+	cu_lock()
 	r := cu_registry_find(addr)
-	C.checked_unsafe_lock_release()
+	cu_unlock()
 	if r.kind == .none {
 		// Stack, C memory or an untracked allocation: V knows no bounds here.
 		return
@@ -253,7 +253,7 @@ pub fn cu_checked_offset(base voidptr, offset u64, size u64, is_write bool) void
 	if addr == 0 {
 		cu_panic('null pointer access')
 	}
-	C.checked_unsafe_lock_acquire()
+	cu_lock()
 	mut r := cu_registry_find(addr)
 	if r.kind == .none && addr > 0 {
 		// A one-past-the-end base still belongs to the range that ends there.
@@ -262,7 +262,7 @@ pub fn cu_checked_offset(base voidptr, offset u64, size u64, is_write bool) void
 			r = boundary
 		}
 	}
-	C.checked_unsafe_lock_release()
+	cu_unlock()
 	end := addr + offset
 	if end < addr {
 		cu_panic('pointer index overflow')
@@ -291,7 +291,7 @@ pub fn cu_checked_index(ptr voidptr, index i64, elem_size i64) i64 {
 		return index
 	}
 	addr := unsafe { u64(ptr) }
-	C.checked_unsafe_lock_acquire()
+	cu_lock()
 	mut r := cu_registry_find(addr)
 	if r.kind == .none && addr > 0 {
 		// A one-past-the-end base still belongs to the range that ends there.
@@ -300,7 +300,7 @@ pub fn cu_checked_index(ptr voidptr, index i64, elem_size i64) i64 {
 			r = boundary
 		}
 	}
-	C.checked_unsafe_lock_release()
+	cu_unlock()
 	if r.kind == .none {
 		// Stack, C memory or an untracked allocation: V knows no bounds here.
 		return index

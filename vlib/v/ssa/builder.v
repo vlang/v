@@ -6543,20 +6543,54 @@ fn (mut b Builder) register_native_arena() {
 	b.m.c_extern_symbols['realloc'] = 'v_arm64_arena_realloc'
 }
 
-// install_checked_allocator redirects the libc allocation names that native
-// code calls to the checked allocator's entry points. The mapping is resolved
-// by the amd64 and arm64 code generators when they emit a call symbol.
+// checked_allocator_symbols maps the libc allocation names that native code
+// calls for V's own allocations to the checked allocator's entry points.
+const checked_allocator_symbols = {
+	'malloc':         'v_checked_malloc'
+	'calloc':         'v_checked_calloc'
+	'realloc':        'v_checked_realloc'
+	'free':           'v_checked_free'
+	'aligned_alloc':  'v_checked_aligned_alloc'
+	'posix_memalign': 'v_checked_posix_memalign'
+}
+
+// libc_allocator_prefix names the externs of explicit `C.malloc`/`C.free` calls
+// in a checked build. They keep the libc symbol, see install_checked_allocator.
+const libc_allocator_prefix = '__v_libc_'
+
+// install_checked_allocator redirects V's allocations to the checked allocator.
+// The mapping is resolved by the amd64 and arm64 code generators when they emit
+// a symbol. Explicit `C.` calls keep the libc heap, as in the C backend: the
+// buffers of `getcwd` or `getline` are not tracked, and must reach libc's `free`.
 fn (mut b Builder) install_checked_allocator() {
-	for plain, checked in {
-		'malloc':  'v_checked_malloc'
-		'calloc':  'v_checked_calloc'
-		'realloc': 'v_checked_realloc'
-		'free':    'v_checked_free'
-	} {
-		if checked in b.source_fn_names {
-			b.m.c_extern_symbols[plain] = checked
+	for plain, checked in checked_allocator_symbols {
+		if checked !in b.source_fn_names {
+			// The driver left builtin's checked allocator out of this build.
+			return
+		}
+		if plain in b.source_fn_names || plain in b.m.export_c_names {
+			continue
+		}
+		if fn_id := b.c_fn_ids[plain] {
+			libc_name := libc_allocator_prefix + plain
+			params := b.m.type_store.types[b.c_fn_types[plain]].params.clone()
+			b.register_extern(libc_name, b.m.funcs[fn_id].typ, params)
+			b.m.c_extern_symbols[libc_name] = plain
+		}
+		b.m.c_extern_symbols[plain] = checked
+	}
+}
+
+// libc_allocator_name returns the extern that an explicit call of the C function
+// `name` uses.
+fn (b &Builder) libc_allocator_name(name string) string {
+	if name in checked_allocator_symbols {
+		libc_name := libc_allocator_prefix + name
+		if libc_name in b.c_fn_ids {
+			return libc_name
 		}
 	}
+	return name
 }
 
 fn (mut b Builder) allocation_ref(typ TypeID, name string) ValueID {
@@ -16883,6 +16917,9 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		actual_name = actual_name[2..]
 		is_c_call = true
 	}
+	if is_c_call {
+		actual_name = b.libc_allocator_name(actual_name)
+	}
 	if actual_name == 'new_map_aligned' && '__ssa_new_map_aligned' in b.fn_ids {
 		actual_name = '__ssa_new_map_aligned'
 	}
@@ -19362,7 +19399,10 @@ fn (mut b Builder) build_selector(id flat.NodeId, node flat.Node) ValueID {
 			return b.m.add_value(.func_ref, reference_type, name, fn_idx)
 		}
 	}
-	qualified_name := b.selector_qualified_name(node)
+	mut qualified_name := b.selector_qualified_name(node)
+	if qualified_name.starts_with('C.') {
+		qualified_name = 'C.' + b.libc_allocator_name(qualified_name[2..])
+	}
 	if qualified_name.len > 0 {
 		if fn_idx := b.fn_ids[qualified_name] {
 			reference_type := if b.m.funcs[fn_idx].is_c_extern {
