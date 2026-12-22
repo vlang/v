@@ -1,7 +1,7 @@
 @[has_globals]
 module builtin
 
-$if linux && (amd64 || arm64) && !v_bare_no_startup ? {
+$if linux && (amd64 || arm64 || i386) && !v_bare_no_startup ? {
 	__global bare_string_token_state uint
 
 	// POSIX and GNU strerror_r have distinct return and unknown-error contracts.
