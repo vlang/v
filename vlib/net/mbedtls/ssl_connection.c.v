@@ -1002,7 +1002,7 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 		if deadline.unix() != 0 {
 			remaining := deadline - time.now()
 			if remaining <= 0 {
-				return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, read deadline exceeded (TLS code ${int(C.MBEDTLS_ERR_SSL_TIMEOUT)})',
+				return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, read timed out: read deadline exceeded (TLS code ${int(C.MBEDTLS_ERR_SSL_TIMEOUT)})',
 					net.err_timed_out_code)
 			}
 			C.mbedtls_ssl_conf_read_timeout(&s.conf, ssl_read_timeout_ms(remaining))
