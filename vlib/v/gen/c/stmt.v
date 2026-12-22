@@ -621,6 +621,30 @@ fn (mut g FlatGen) gen_loop_control_copybacks(label string) {
 	}
 }
 
+// gen_loop_early_exit_cleanups releases the temporaries of the loops that a
+// labelled break or continue leaves. A continue keeps the target loop alive for
+// its next iteration, and an unlabelled break reaches the statement after the
+// loop, so both keep the target loop's own temporaries. A labelled break jumps
+// past that statement, so it releases them too.
+fn (mut g FlatGen) gen_loop_early_exit_cleanups(label string, is_break bool) {
+	target_depth := g.branch_target_loop_depth(label)
+	for i := g.loop_early_exit_cleanups.len - 1; i >= 0; i-- {
+		cleanup := g.loop_early_exit_cleanups[i]
+		if cleanup.loop_depth > target_depth
+			|| (is_break && label.len > 0 && cleanup.loop_depth == target_depth) {
+			g.writeln(cleanup.stmt)
+		}
+	}
+}
+
+// gen_all_loop_early_exit_cleanups releases every loop temporary still live in
+// the function, for a return or an error propagation.
+fn (mut g FlatGen) gen_all_loop_early_exit_cleanups() {
+	for i := g.loop_early_exit_cleanups.len - 1; i >= 0; i-- {
+		g.writeln(g.loop_early_exit_cleanups[i].stmt)
+	}
+}
+
 fn (mut g FlatGen) gen_return_loop_control_copybacks() {
 	for i := g.loop_control_copybacks.len - 1; i >= 0; i-- {
 		g.writeln(g.loop_control_copybacks[i].stmt)
@@ -919,6 +943,7 @@ fn (mut g FlatGen) gen_return_cleanup() {
 		g.in_contract_return_cleanup = was_contract_return
 	}
 	g.gen_return_loop_control_copybacks()
+	g.gen_all_loop_early_exit_cleanups()
 	g.gen_fn_exit_lock_leaves_and_defers()
 	g.gen_profile_fn_exit()
 	g.gen_current_return_ownership_drops()
@@ -3829,6 +3854,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 		}
 		.break_stmt {
 			g.gen_loop_control_copybacks(node.value)
+			g.gen_loop_early_exit_cleanups(node.value, true)
 			defer_end := g.gen_branch_lock_cleanup(node.value)
 			if node.skip_ownership_drops() {
 				// A generated break has no checker cleanup snapshot.
@@ -3844,6 +3870,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 		}
 		.continue_stmt {
 			g.gen_loop_control_copybacks(node.value)
+			g.gen_loop_early_exit_cleanups(node.value, false)
 			defer_end := g.gen_branch_lock_cleanup(node.value)
 			g.gen_loop_control_cleanup(node.value, defer_end)
 			if node.value.len > 0 {
