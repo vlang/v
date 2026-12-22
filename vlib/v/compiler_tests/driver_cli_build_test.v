@@ -621,16 +621,22 @@ fn main() {
 	println(legacy_root_condition)
 }
 ")!
+	mut builds := []thread os.Result{}
+	mut outputs := []string{}
 	for i, define_args in [
 		['-d', 'feature'],
 		['-dfeature'],
 	] {
 		output := os.join_path(root, 'comptime_values_${i}')
-		mut args := define_args.clone()
-		args << ['-silent', '-no-parallel', '-o', output, source]
-		compile := cmdexec.run(v_bin, args)
+		outputs << output
+		builds << spawn cmdexec.run(v_bin, [...define_args, '-silent', '-no-parallel', '-o', output,
+			source])
+	}
+	// Both spellings must see the original Git ref before it changes below.
+	results := builds.wait()
+	for i, compile in results {
 		assert compile.exit_code == 0, compile.output
-		run := cmdexec.run(output, [])
+		run := cmdexec.run(outputs[i], [])
 		assert run.exit_code == 0, run.output
 		assert run.output == 'true\n16\n0123456\ntrue\ntrue\ntrue\ntrue\n', run.output
 	}
