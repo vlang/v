@@ -338,8 +338,10 @@ fn (tc &TypeChecker) ownership_returned_local_source(parent &flat.Node, index in
 		if decl.kind == .decl_assign && decl.value == '' && decl.children_count == 2
 			&& tc.ownership_expr_names_local(tc.a.child(decl, 0), local.value) {
 			init := tc.ownership_unwrap_expr(tc.a.child(decl, 1))
+			// An `or_expr` (`s := f() or { return '' }`) gives the value of the call, or
+			// of a fallback that does not return.
 			if tc.valid_node_id(init) && tc.a.node(init).kind in [.struct_init, .call, .string_interp,
-				.infix, .array_literal, .array_init, .map_init, .string_literal, .none_expr] {
+				.infix, .array_literal, .array_init, .map_init, .string_literal, .none_expr, .or_expr] {
 				return init
 			}
 		}

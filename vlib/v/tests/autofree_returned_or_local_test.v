@@ -1,0 +1,69 @@
+import os
+
+// With -autofree, a function that returns a local set from an or-expression, as in
+// `s := load(x) or { return '' }` and `return s`, returns a new string. So the caller frees
+// the result of `v.text().len`.
+const autofree_returned_or_local_source = "module main
+
+struct Val {
+	t string
+}
+
+fn load(s string) !string {
+	if s.len > 100 {
+		return error('too long')
+	}
+	return s.clone()
+}
+
+fn (v Val) text() string {
+	s := load(v.t) or { return '' }
+	return s
+}
+
+fn lengths(values []Val) int {
+	mut total := 0
+	for value in values {
+		total += value.text().len
+	}
+	return total
+}
+
+fn main() {
+	values := [Val{'ab '.repeat(2)}, Val{'cd '.repeat(2)}]
+	eprintln('BEGIN local')
+	n := lengths(values)
+	eprintln('END local')
+	assert n == 12
+	println('ok')
+}
+"
+
+fn region(output string, name string) string {
+	assert output.contains('BEGIN ${name}\n'), output
+	assert output.contains('END ${name}\n'), output
+	return output.all_after('BEGIN ${name}\n').all_before('END ${name}\n')
+}
+
+fn test_autofree_returned_or_local() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_returned_or_local_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_returned_or_local_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',
+			source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		for name in ['local'] {
+			r := region(out.output, name)
+			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
+				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
+			assert allocs > 0, out.output
+			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${out.output}'
+		}
+	}
+}
