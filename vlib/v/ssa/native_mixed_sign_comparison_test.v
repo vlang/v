@@ -1,6 +1,7 @@
 module ssa
 
 import os
+import strings
 import v.util.vtest.native_fixture
 
 // CompareValue is one value of an integer type: its source text, and its 64-bit two's complement.
@@ -104,47 +105,56 @@ fn compare_result(operator string, order int) bool {
 // and then the number it made, and that number. It compares every value of every type with every
 // other, plain (`a < b`) and, unless `a` has its highest value, as a sum (`a + 1 < b`).
 fn comparison_source(translated bool) (string, int) {
-	mut out := if translated { '@[translated]\n' } else { '' }
-	out += 'module main\n\n'
-	out += 'fn check(text string, got bool, want bool) int {\n\tif got != want {\n\t\tprintln(text)\n\t}\n\treturn 1\n}\n\n'
-	mut body := ''
+	mut out := strings.new_builder(512 * 1024)
+	if translated {
+		out.writeln('@[translated]')
+	}
+	out.write_string('module main\n\n')
+	mut body := strings.new_builder(512 * 1024)
 	mut count := 0
 	for left_type in compare_types {
 		for right_type in compare_types {
-			mut lines := ''
+			name := '${left_type.name}_${right_type.name}'
 			pair := if left_type.is_unsigned {
 				'${right_type.name} ${left_type.name}'
 			} else {
 				'${left_type.name} ${right_type.name}'
 			}
-			for left in left_type.values {
-				for right in right_type.values {
-					lines += '\ta = ${left_type.name}(${left.text})\n\tb = ${right_type.name}(${right.text})\n'
-					for added in [u64(0), 1] {
-						if added == 1 && left.text == left_type.values.last().text {
-							continue
-						}
+			operators := if pair in unequal_pairs {
+				compare_operators[2..]
+			} else {
+				compare_operators
+			}
+			// Compile each typed expression once. Each call supplies one expected byte per operator.
+			for added in [u64(0), 1] {
+				sum := if added == 1 { ' + 1' } else { '' }
+				check := 'check_${name}_${added}'
+				out.writeln('fn ${check}(a ${left_type.name}, b ${right_type.name}, left string, right string, want string) int {')
+				for i, operator in operators {
+					out.writeln('	if (a${sum} ${operator} b) != (want[${i}] == `1`) {')
+					out.writeln("		println(left + ' ${operator} ' + right)")
+					out.writeln('	}')
+				}
+				out.writeln('	return ${operators.len}\n}\n')
+				for left in left_type.values {
+					if added == 1 && left.text == left_type.values.last().text {
+						continue
+					}
+					for right in right_type.values {
 						order := compare_order(left_type, left.bits + added, right_type, right.bits, translated)
-						sum := if added == 1 { ' + 1' } else { '' }
-						for operator in compare_operators {
-							if operator in ['==', '!='] && pair in unequal_pairs {
-								continue
-							}
-							label := '${left_type.name} ${left.text}${sum} ${operator} ${right_type.name} ${right.text}'
-							want := compare_result(operator, order)
-							lines += "\tn += check('${label}', a${sum} ${operator} b, ${want})\n"
-							count++
+						mut want := ''
+						for operator in operators {
+							want += if compare_result(operator, order) { '1' } else { '0' }
 						}
+						body.writeln("	n += ${check}(${left_type.name}(${left.text}), ${right_type.name}(${right.text}), '${left_type.name} ${left.text}${sum}', '${right_type.name} ${right.text}', '${want}')")
+						count += operators.len
 					}
 				}
 			}
-			name := '${left_type.name}_${right_type.name}'
-			out += 'fn ${name}() int {\n\tmut n := 0\n\tmut a := ${left_type.name}(0)\n\tmut b := ${right_type.name}(0)\n${lines}\treturn n\n}\n\n'
-			body += '\tn += ${name}()\n'
 		}
 	}
-	out += 'fn main() {\n\tmut n := 0\n${body}\tprintln(n)\n}\n'
-	return out, count
+	out.write_string('fn main() {\n\tmut n := 0\n${body.str()}\tprintln(n)\n}\n')
+	return out.str(), count
 }
 
 fn native_backend() string {
