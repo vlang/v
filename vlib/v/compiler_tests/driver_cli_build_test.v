@@ -193,6 +193,25 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 	}
 }
 
+struct DriverDefineCase {
+	output   string
+	flags    []string
+	expected string
+}
+
+fn check_driver_defines(v_bin string, source string, cases []DriverDefineCase) {
+	builds := parallel.amap(cases, fn [v_bin, source] (variant DriverDefineCase) os.Result {
+		return cmdexec.run(v_bin, [...variant.flags, '-o', variant.output, source])
+	}, workers: 2)
+	for i, variant in cases {
+		compile := builds[i]
+		assert compile.exit_code == 0, '${variant.flags}: ${compile.output}'
+		run := cmdexec.run(variant.output, [])
+		assert run.exit_code == 0, '${variant.flags}: ${run.output}'
+		assert run.output == variant.expected, '${variant.flags}: ${run.output}'
+	}
+}
+
 fn test_driver_valued_define_activates_optional_flag_and_source_suffix() {
 	root := os.join_path(os.vtmp_dir(), 'v_driver_valued_define_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -227,15 +246,11 @@ fn feature_source() string {
 	return 'source:off'
 }
 ")!
-	for define_option in ['-d', '-define'] {
-		output := os.join_path(root, 'app_${define_option.trim_left('-')}')
-		compile := cmdexec.run(v_bin, ['-nocache', define_option, 'feature=enabled', '-o', output,
-			project])
-		assert compile.exit_code == 0, '${define_option}: ${compile.output}'
-		run := cmdexec.run(output, [])
-		assert run.exit_code == 0, '${define_option}: ${run.output}'
-		assert run.output == 'optional:on\nsource:on\nenabled\n', '${define_option}: ${run.output}'
-	}
+	expected := 'optional:on\nsource:on\nenabled\n'
+	check_driver_defines(v_bin, project, [
+		DriverDefineCase{os.join_path(root, 'app_d'), ['-nocache', '-d', 'feature=enabled'], expected},
+		DriverDefineCase{os.join_path(root, 'app_define'), ['-nocache', '-define', 'feature=enabled'], expected},
+	])
 }
 
 fn test_driver_explicit_silent_define_is_distinct_from_internal_quiet_mode() {
@@ -249,17 +264,10 @@ fn test_driver_explicit_silent_define_is_distinct_from_internal_quiet_mode() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "@[if silent ?]\nfn print_silent_attribute() {\n\tprintln('attribute silent')\n}\n\nfn main() {\n\t\$if silent ? {\n\t\tprintln('silent')\n\t} \$else {\n\t\tprintln('not silent')\n\t}\n\tprint_silent_attribute()\n}\n")!
 
-	for option, expected in {
-		'-silent':                  'silent\nattribute silent\n'
-		'-macos-v3-internal-quiet': 'not silent\n'
-	} {
-		output := os.join_path(root, option.trim_left('-'))
-		compile := cmdexec.run(v_bin, [option, '-o', output, source])
-		assert compile.exit_code == 0, '${option}: ${compile.output}'
-		run := cmdexec.run(output, [])
-		assert run.exit_code == 0, '${option}: ${run.output}'
-		assert run.output == expected, '${option}: ${run.output}'
-	}
+	check_driver_defines(v_bin, source, [
+		DriverDefineCase{os.join_path(root, 'silent'), ['-silent'], 'silent\nattribute silent\n'},
+		DriverDefineCase{os.join_path(root, 'macos-v3-internal-quiet'), ['-macos-v3-internal-quiet'], 'not silent\n'},
+	])
 }
 
 fn test_driver_compiles_inline_assembly() {
@@ -1514,9 +1522,14 @@ fn test_driver_cli_cross_refusal_matrix() {
 	// C output has no link step, so it never hits the toolchain refusal: both
 	// `-os cross` (portable snapshot) and a foreign `-os` emit C successfully.
 	// The content assert proves user code was emitted, not just an empty file.
-	for target in ['cross', foreign_os] {
+	targets := ['cross', foreign_os]
+	builds := parallel.amap(targets, fn [v_bin, root, source] (target string) os.Result {
 		c_output := os.join_path(root, 'hello_${target}.c')
-		c_compile := cmdexec.run(v_bin, ['-o', c_output, '-os', target, source])
+		return cmdexec.run(v_bin, ['-o', c_output, '-os', target, source])
+	}, workers: 2)
+	for i, target in targets {
+		c_output := os.join_path(root, 'hello_${target}.c')
+		c_compile := builds[i]
 		assert c_compile.exit_code == 0, c_compile.output
 		assert os.is_file(c_output)
 		assert os.read_file(c_output)!.contains('"ok"'), c_output
