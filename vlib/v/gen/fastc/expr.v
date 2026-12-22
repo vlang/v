@@ -4794,6 +4794,20 @@ fn (g &Parser) render_boolean_is_expression(tokens []FastcExpressionToken) ?Fast
 			else {}
 		}
 	}
+	if is_idx > 0 && is_idx + 2 == inner.len && inner[is_idx + 1].tok == .key_none {
+		lhs := inner[..is_idx]
+		typ := fastc_normalize_inferred_type(g.infer_expression_type(lhs) or { return none })
+		if typ != fastc_type_ierror {
+			return none
+		}
+		value := g.render_call_argument_expression(lhs, typ) or { return none }
+		// A zero-initialized IError and an explicit None__ both represent none.
+		negate := if inner[is_idx].tok == .not_is { '!' } else { '' }
+		return FastcRenderedExpression{
+			source: '(${negate}({ uintptr_t __vf_err_tag = (${value})._typ; __vf_err_tag == 0 || __vf_err_tag == __v_typeid_None__; }))'
+			typ:    flat.source_type_bool
+		}
+	}
 	if is_idx <= 1 {
 		// A bare-name left operand (`x is T`) is handled by the simpler renderer.
 		return none

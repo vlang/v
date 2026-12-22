@@ -335,15 +335,10 @@ pub fn listen_udp(laddr string) !&UdpConn {
 fn new_udp_socket(local_addr Addr) !&UdpSocket {
 	family := local_addr.family()
 
-	sockfd := socket_error(C.socket(i32(family), i32(SocketType.udp), 0))!
+	sockfd := new_socket_handle(family, .udp, 0)!
 	mut s := &UdpSocket{
 		handle: sockfd
 		l:      local_addr
-		r:      Addr{
-			addr: AddrData{
-				Ip6: Ip6{}
-			}
-		}
 	}
 
 	s.set_option_bool(.reuse_addr, true)!

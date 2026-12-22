@@ -1,15 +1,24 @@
 // vtest ownership
 import os
 
-fn check_retained_values(name string, program string, mode string, expected string) {
-	root := os.join_path(os.vtmp_dir(), 'retained_values_${name}_${os.getpid()}')
+fn run_retained_values(name string, program string, mode string) os.Result {
+	root := os.join_path(os.vtmp_dir(), 'retained_values_${name}_${mode}_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, program) or { panic(err) }
-	result := os.exec([@VEXE, '-gc', 'none', mode, 'run', source])
-	assert result.exit_code == 0, '${mode}: ${result.output}'
-	assert result.output.trim_space().replace('\r\n', '\n') == expected, '${mode}: ${result.output}'
+	return os.exec([@VEXE, '-gc', 'none', mode, 'run', source])
+}
+
+fn check_retained_values(name string, autofree_program string, ownership_program string, expected string) {
+	autofree := spawn run_retained_values(name, autofree_program, '-autofree')
+	ownership := run_retained_values(name, ownership_program, '-ownership')
+	results := [autofree.wait(), ownership]
+	for i, mode in ['-autofree', '-ownership'] {
+		result := results[i]
+		assert result.exit_code == 0, '${mode}: ${result.output}'
+		assert result.output.trim_space().replace('\r\n', '\n') == expected, '${mode}: ${result.output}'
+	}
 }
 
 // #32453. Strict ownership transfers a by-value argument, so repeated strict
@@ -50,8 +59,8 @@ fn main() {
 	assert v.text == 'hellohello'
 }
 "
-	check_retained_values('copy', program, '-autofree', '')
-	check_retained_values('borrow', program.replace('has_value(e Expr)', 'has_value(e &Expr)'), '-ownership', '')
+	borrowed := program.replace('has_value(e Expr)', 'has_value(e &Expr)')
+	check_retained_values('copy', program, borrowed, '')
 }
 
 // #32452
@@ -99,9 +108,7 @@ fn main() {
 	assert c.warnings[1].msg() == 'abcabc'
 }
 "
-	for mode in ['-autofree', '-ownership'] {
-		check_retained_values('errors', program, mode, '')
-	}
+	check_retained_values('errors', program, program, '')
 }
 
 fn test_cloned_and_original_error_cleanup() {
@@ -143,9 +150,7 @@ fn main() {
 	assert errors[0].code() == 10
 }
 "
-	for mode in ['-autofree', '-ownership'] {
-		check_retained_values('counted', program, mode, '11\n10')
-	}
+	check_retained_values('counted', program, program, '11\n10')
 }
 
 // #32454
@@ -215,7 +220,5 @@ fn main() {
 }
 "
 	expected := 'inner\nouter\ninner\nouter\ninner\nouter\nfailed\ninner\nouter\nfailed\nother'
-	for mode in ['-autofree', '-ownership'] {
-		check_retained_values('match', program, mode, expected)
-	}
+	check_retained_values('match', program, program, expected)
 }

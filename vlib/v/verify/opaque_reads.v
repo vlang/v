@@ -50,42 +50,58 @@ fn (g &Generator) opaque_operand(id flat.NodeId, state State) ?Value {
 // modeled; enums and every other type stay opaque.
 fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 	// Generic arguments do not change where a field is declared.
-	key := owner.type_name.all_before('[')
+	// A reference such as `&Node[T]` reads the fields of its target.
+	key := owner.type_name.trim_left('&').all_before('[')
 	if key == '' || key in g.interfaces { return none }
 	if fields := g.structs[key] {
-		field := fields[name] or { return none }
-		if field.typ.is_integer() || field.typ == .boolean || field.typ.is_float() {
-			// An enum value read from memory can be any value of its backing
-			// type; matches over it already allow values outside the members.
-			return OpaqueField{
-				typ:       field.typ
-				enum_name: field.enum_name
+		if field := fields[name] {
+			if field.typ.is_integer() || field.typ == .boolean || field.typ.is_float() {
+				// An enum value read from memory can be any value of its backing
+				// type; matches over it already allow values outside the members.
+				return OpaqueField{
+					typ:       field.typ
+					enum_name: field.enum_name
+				}
+			}
+			if field.typ == .text {
+				return OpaqueField{
+					typ: .text
+				}
+			}
+			if field.typ == .opaque && field.type_text != '' {
+				return OpaqueField{
+					typ:       .opaque
+					type_name: g.type_name_in(field.module_name, field.type_text)
+					pointer:   is_pointer_type(field.type_text)
+					pointee:   scalar_pointee(field.type_text)
+				}
 			}
 		}
-		if field.typ == .text {
-			return OpaqueField{
-				typ: .text
-			}
-		}
-		if field.typ == .opaque && field.type_text != '' {
-			return OpaqueField{
-				typ:       .opaque
-				type_name: g.type_name_in(field.module_name, field.type_text)
-				pointer:   is_pointer_type(field.type_text)
-				pointee:   scalar_pointee(field.type_text)
-			}
-		}
-		return none
+		// A field that the layout does not model is found in the declaration.
 	}
 	id := g.struct_nodes[key] or { return none }
 	file, _ := g.node_source(g.a.node(id))
 	module_name := g.modules[file]
+	mut embedded := []string{}
 	for field_id in g.a.children_of(g.a.node(id)) {
 		field := g.a.node(field_id)
-		if field.kind != .field_decl || field.value != name { continue }
+		if field.kind != .field_decl { continue }
+		if field.value != name {
+			flags := field.generic_params()[0] or { '' }
+			if flags.contains('e') && field.typ_text() != '' { embedded << field.typ_text() }
+			continue
+		}
 		flags := field.generic_params()[0] or { '' }
-		// An embedded struct is named by its type, not a field name.
-		if flags.contains('e') { return none }
+		// An embedded struct is named by its type, as `x.Log`; its value is
+		// unmodeled.
+		if flags.contains('e') {
+			text := field.typ_text()
+			if text == '' { return none }
+			return OpaqueField{
+				typ:       .opaque
+				type_name: g.type_name_in(module_name, text)
+			}
+		}
 		text := field.typ_text()
 		if text == '' { return none }
 		// A generic parameter such as `T` never names a type, even when a type
@@ -119,6 +135,15 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 			}
 		}
 		return opaque
+	}
+	// V promotes the fields of an embedded struct, as `c.sock.handle` from
+	// `Socket` in `TcpSocket`; V rejects ambiguous promotions.
+	for text in embedded {
+		inner := Value{
+			typ:       .opaque
+			type_name: g.type_name_in(module_name, text)
+		}
+		if found := g.opaque_field(inner, name) { return found }
 	}
 	return none
 }
@@ -295,6 +320,11 @@ fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 	// An enum member, as `.implicit`, is a constant with no effects.
 	if g.a.node(id).kind == .enum_val { return }
 	if _ := g.opaque_operand(id, state) { return }
+	inner := g.unwrap_value(id)
+	if inner != id {
+		g.forget_value(inner, mut state)!
+		return
+	}
 	node := g.a.node(id)
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		operand_id := g.a.child(node, 0)
@@ -325,7 +355,10 @@ fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 			return
 		}
 	}
+	g.check_forwarded_arrays(id, state)!
 	value := g.expression(id, mut state)!
+	// Code that later receives the struct assumes its invariant.
+	if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 	if value.typ in [.dictionary, .channel, .worker] {
 		// Local maps and handles cannot be refreshed after unseen writes.
 		return g.failure(node, 'a map or handle cannot become an unmodeled value')
@@ -531,7 +564,10 @@ fn element_type_name(type_name string) string {
 	index := type_name.index('[]') or { return '' }
 	prefix := type_name[..index]
 	element := type_name[index + 2..]
-	if element == '' || element.starts_with('[') { return '' }
+	if element == '' { return '' }
+	// A nested array keeps the prefix, as `mod.[]Foo`, so that its own
+	// elements name `mod.Foo`.
+	if element.starts_with('[') { return '${prefix}${element}' }
 	if prefix == '' || element.all_before('[').contains('.') || element in builtin_type_names
 		|| element == 'string' {
 		return element
@@ -607,6 +643,31 @@ fn (mut g Generator) opaque_map_read(node &flat.Node, owner Value, mut state Sta
 	}
 }
 
+// map_key_type_name names the key type of a map type such as
+// `mod.map[Key]int`, keeping the module prefix that `type_key` added.
+fn map_key_type_name(type_name string) string {
+	start := type_name.index('map[') or { return '' }
+	prefix := type_name[..start]
+	mut depth := 0
+	for i := start + 3; i < type_name.len; i++ {
+		if type_name[i] == `[` {
+			depth++
+		} else if type_name[i] == `]` {
+			depth--
+			if depth == 0 {
+				key := type_name[start + 4..i]
+				if key == '' { return '' }
+				if prefix == '' || key.all_before('[').contains('.') || key in builtin_type_names
+					|| key == 'string' {
+					return key
+				}
+				return '${prefix}${key}'
+			}
+		}
+	}
+	return ''
+}
+
 // map_value_type_name names the value type of a map type such as
 // `mod.map[string]Foo`, keeping the module prefix that `type_key` added.
 fn map_value_type_name(type_name string) string {
@@ -641,6 +702,13 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	type_name := g.type_name_in(g.modules[file], node.value_text())
 	decl_id := g.struct_nodes[type_name.all_before('[')] or {
 		return g.failure(node, 'unsupported struct literal')
+	}
+	// V checks the range of a field value, which no obligation would cover.
+	decl_file, _ := g.node_source(g.a.node(decl_id))
+	if g.mentions_range(g.modules[file], node.value_text())
+		|| g.a.children_of(g.a.node(decl_id)).any(g.a.node(it).kind == .field_decl
+			&& g.checked_type(g.modules[decl_file], g.a.node(it).typ_text(), false)) {
+		return g.failure(node, 'unmodeled struct literals with range-typed fields are unsupported')
 	}
 	mut initialized := map[string]bool{}
 	for id in g.a.children_of(node) {
@@ -927,6 +995,17 @@ fn (g &Generator) writes_unmodeled_memory(lhs flat.NodeId, state State) bool {
 // forgotten. The memory can alias anything exposed to unseen code, so the
 // write acts like an unseen call.
 fn (mut g Generator) unmodeled_write(node &flat.Node, mut state State) ! {
+	// A write to a field that an invariant can constrain would not be checked.
+	target := g.a.child_node(node, 0)
+	if target.kind == .selector {
+		for record, decl_id in g.struct_nodes {
+			if g.has_invariant(record)
+				&& g.a.children_of(g.a.node(decl_id)).any(g.a.node(it).kind == .field_decl
+					&& g.a.node(it).value == target.value) {
+				return g.failure(node, 'a write to an unmodeled struct can break an invariant of `${record}`')
+			}
+		}
+	}
 	g.check_local_effect(node)!
 	g.forget_value(g.a.child(node, 1), mut state)!
 	g.unseen_effect(node, true, mut state)!

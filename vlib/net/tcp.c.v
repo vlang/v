@@ -702,7 +702,7 @@ pub struct TcpSocket {
 // `noline` ensure that in `-prod` mode(CFLAG = `-O3 -flto`), gcc does not generate wrong instruction sequence
 @[noinline]
 pub fn new_tcp_socket(family AddrFamily) !TcpSocket {
-	handle := socket_error(C.socket(i32(family), i32(SocketType.tcp), 0))!
+	handle := new_socket_handle(family, .tcp, 0)!
 	mut s := TcpSocket{
 		handle: handle
 	}

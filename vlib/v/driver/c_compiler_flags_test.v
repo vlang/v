@@ -540,7 +540,7 @@ fn test_v_tcc_linux_output_declares_backtrace() {
 	}
 	source := os.join_path(root, 'main.v')
 	output := os.join_path(root, 'main.c')
-	os.write_file(source, 'fn main() {}\n')!
+	os.write_file(source, 'fn main() { print_backtrace() }\n')!
 	old_vflags := os.getenv_opt('VFLAGS')
 	os.unsetenv('VFLAGS')
 	defer {

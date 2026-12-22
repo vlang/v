@@ -74,6 +74,16 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		independent, _ := tc.ownership_return_storage(flat.NodeId(decl.idx), typ, []flat.NodeId{})
 		tc.ownership.temporary_generic_results[key] = independent
 	}
+	// The checker decided from the source body of each free() whether a struct is cloned
+	// structurally. Lowering rewrites those bodies, so later queries must get the same
+	// answer, or a loop binding that the checker owns would not be cloned.
+	tc.ownership.drop_frees_own_fields = map[u32]bool{}
+	for type_id, _ in tc.ownership.drop_structs {
+		typ := unalias_type(tc.parse_type(type_id))
+		if typ is Struct {
+			tc.ownership.drop_frees_own_fields[type_id] = tc.ownership_autofree_drop_frees_own_fields(typ)
+		}
+	}
 	tc.ownership.temporaries_ready = true
 }
 
@@ -1456,14 +1466,33 @@ pub fn (tc &TypeChecker) ownership_call_array_literal_borrows_elements(id flat.N
 		if kind == .string_literal && element_type is String {
 			continue
 		}
-		if kind != .ident
-			|| unalias_type(tc.resolve_type(element)).source_type_id() != element_type.source_type_id()
-			|| tc.ownership_expr_is_borrowed_projection(element) {
+		if unalias_type(tc.resolve_type(element)).source_type_id() != element_type.source_type_id() {
+			return false
+		}
+		// An element of a map or an array, such as `features[name]`, is read without a copy.
+		// Its container still owns it.
+		if tc.ownership_array_literal_element_is_read(element) {
+			has_ident = true
+			continue
+		}
+		if kind != .ident || tc.ownership_expr_is_borrowed_projection(element) {
 			return false
 		}
 		has_ident = true
 	}
 	return has_ident
+}
+
+// ownership_array_literal_element_is_read reports `m[k]` or `a[i]`, where `m` is a map or `a`
+// an array, read without `or`, a range or a gate.
+fn (tc &TypeChecker) ownership_array_literal_element_is_read(id flat.NodeId) bool {
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind != .index || node.children_count != 2 || node.value == 'range'
+		|| node.op == .gated_index {
+		return false
+	}
+	base := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(node, 0))))
+	return base is Map || base is Array
 }
 
 // ownership_lowered_string_is_fresh handles calls introduced after source checking,

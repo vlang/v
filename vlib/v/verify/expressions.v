@@ -249,6 +249,8 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.selector(node, mut state)
 		}
 		.struct_init { return g.struct_literal(node, mut state) }
+		.assoc { return g.struct_update(node, mut state) }
+		.comptime_if { return g.comptime_value(node, mut state) }
 		.or_expr { return g.handle_outcome(node, mut state) }
 		.map_init { return g.map_literal(node, mut state) }
 		.in_expr { return g.map_contains(node, mut state) }
@@ -370,8 +372,16 @@ fn (mut g Generator) pointer_infix(node &flat.Node, mut state State) !Value {
 	}
 	if node.op !in [.plus, .minus, .eq, .ne, .lt, .le, .gt, .ge] { return skip }
 	left := g.opaque_operand(g.a.child(node, 0), state) or { return skip }
-	if !left.pointer { return skip }
 	right_id := g.a.child(node, 1)
+	if !left.pointer {
+		// Two unmodeled values, as generic `T` operands, compare to an
+		// unknown result; `binary` runs a possible overload as unseen code.
+		if node.op in [.plus, .minus] { return skip }
+		right := g.opaque_operand(right_id, state) or { return skip }
+		// An overload with `&` receivers would get the operands' addresses.
+		g.escape_operand_roots(node, state)
+		return g.binary(node, node.op, left, right, mut state)
+	}
 	if node.op in [.plus, .minus] {
 		if _ := g.opaque_operand(right_id, state) {
 			return skip
@@ -403,6 +413,9 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if left.typ == .record && right.typ == .record && left.record_name == right.record_name
 		&& left.interface_name == '' && right.interface_name == '' {
+		// An overload assumes the invariant of both operands.
+		g.record_invariant(node, left, mut state, false)!
+		g.record_invariant(node, right, mut state, false)!
 		return g.operator_overload(node, op, left, mut state)
 	}
 	if left.typ == .opaque {

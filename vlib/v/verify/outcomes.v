@@ -39,7 +39,8 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 			}
 		}
 	}
-	if g.return_mode == '!' && g.returns_error(expr) {
+	if g.return_mode == '!' && !(expr.kind == .call && expr.children_count > 0
+		&& g.a.child_node(expr, 0).value in state.bindings) && g.returns_error(expr) {
 		// `return error('... ${x}')` or `return my_error(x)`: the call is
 		// checked, and the function fails.
 		g.expression(id, mut state)!
@@ -59,13 +60,58 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		g.check_return(node, Value{ ...payload, present: outcome.present }, state)!
 		return
 	}
+	if g.return_mode != '' && expr.kind == .call && expr.children_count > 0
+		&& int(g.a.child(expr, 0)) !in g.method_targets
+		&& int(g.a.child(expr, 0)) in g.abstract_methods && !g.in_contract
+		&& g.constant_stack.len == 0 && !expr.is_mut {
+		// `return c.exec(q)` of a method that only the receiver's value
+		// resolves forwards a failure like a known fallible call.
+		mut outputs := []Value{}
+		called := g.call_with_results(expr, mut state, false, false, mut outputs)!
+		present := if called.present != '' { called.present } else { g.payload_presence(called) }
+		payload := if called.present != '' && g.return_type in [.void, .opaque] {
+			Value{
+				typ: g.return_type
+			}
+		} else {
+			g.convert_value(node, Value{ ...called, present: '' }, g.return_type, '')!
+		}
+		g.check_return(node, Value{ ...payload, present: present }, state)!
+		return
+	}
 	value := if g.return_type == .opaque {
 		g.forwarded_opaque(id, state) or { g.expression(id, mut state)! }
 	} else {
 		g.expression(id, mut state)!
 	}
 	payload := g.convert_value(node, value, g.return_type, '')!
-	g.check_return(node, Value{ ...payload, present: 'true' }, state)!
+	g.check_return(node, Value{ ...payload, present: g.payload_presence(value) }, state)!
+}
+
+// payload_presence tells whether returning `value` from a fallible function is
+// a success. An unmodeled value can also be an `IError`, a struct that
+// implements it, or an option that is `none`, so only a value of exactly the
+// payload type is known to succeed.
+fn (mut g Generator) payload_presence(value Value) string {
+	if g.return_type != .opaque { return 'true' }
+	name := if value.typ == .record {
+		value.record_name
+	} else if value.typ == .opaque {
+		value.type_name.trim_left('&')
+	} else if value.typ.is_integer() || value.typ.is_float()
+		|| value.typ in [.boolean, .text, .array] {
+		// Scalars, strings and arrays do not implement `IError` unless an alias
+		// does.
+		if value.alias_name == '' { return 'true' }
+		''
+	} else {
+		''
+	}
+	if name != '' && name == g.return_payload && name != 'IError'
+		&& g.alias_method(name, 'msg') == '' && !name.starts_with('?') && !name.starts_with('!') {
+		return 'true'
+	}
+	return g.fresh_scalar('the return value is not an error', .boolean).term
 }
 
 // call_is_fallible reports whether `node` calls a `?` or `!` function.

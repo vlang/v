@@ -9,14 +9,24 @@ const exe_suffix = $if windows { '.exe' } $else { '' }
 
 // run executes a native backend probe using one backend-specific build per test session.
 pub fn run(backend string, compiler string, local_fallback string, args []string) os.Result {
-	session := os.vtmp_dir()
-	mut shared_path := ''
 	local_path := local_fallback.trim_string_right(exe_suffix) + exe_suffix
 	defer {
 		if local_path != local_fallback {
 			os.rm(local_path) or {}
 		}
 	}
+	mut command := args.clone()
+	index := command.index(compiler)
+	assert index >= 0
+	command[index] = compiler_path(backend, compiler, local_path)
+	return os.exec(command)
+}
+
+// compiler_path resolves the backend compiler before launching concurrent probes.
+// Callers own the fallback executable at local_path, including its platform suffix.
+pub fn compiler_path(backend string, compiler string, local_path string) string {
+	session := os.vtmp_dir()
+	mut shared_path := ''
 	// The test runner cleans up the entire session once its workers finish.
 	if os.base(session).starts_with('tsession_') {
 		path := os.real_path(compiler)
@@ -24,21 +34,17 @@ pub fn run(backend string, compiler string, local_fallback string, args []string
 			os.file_size(path).str(), os.getenv('VFLAGS'), os.getenv('VOSARGS')].join('\n'))
 		shared_path = os.join_path(session, 'native_fixture_${backend}_${key}${exe_suffix}')
 	}
-	mut command := args.clone()
-	index := command.index(compiler)
-	assert index >= 0
 	if shared_path != '' && os.is_executable(shared_path) {
-		command[index] = shared_path
-	} else if os.is_executable(local_path) {
-		command[index] = local_path
-	} else {
-		// Asking the launcher for the backend first can trigger a full production build.
-		command[index] = shared_native_fixture_compiler(backend, compiler, shared_path) or {
-			build(backend, compiler, local_path)
-			local_path
-		}
+		return shared_path
 	}
-	return os.exec(command)
+	if os.is_executable(local_path) {
+		return local_path
+	}
+	// Asking the launcher for the backend first can trigger a full production build.
+	return shared_native_fixture_compiler(backend, compiler, shared_path) or {
+		build(backend, compiler, local_path)
+		local_path
+	}
 }
 
 fn shared_native_fixture_compiler(backend string, compiler string, shared_path string) ?string {
