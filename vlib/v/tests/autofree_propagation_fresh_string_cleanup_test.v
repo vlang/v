@@ -68,10 +68,11 @@ fn test_autofree_releases_propagated_fresh_string_locals() {
 			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert !out.output.to_lower().contains('double free'), out.output
+		// An error region also frees the error that check() returns.
 		for region, expected in {
-			'result_error': 1
+			'result_error': 2
 			'result_ok':    1
-			'branch_error': 1
+			'branch_error': 2
 			'branch_ok':    1
 		} {
 			assert out.output.contains('BEGIN ${region}\n'), out.output

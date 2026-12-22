@@ -1604,6 +1604,143 @@ pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(id flat.NodeId, name 
 	return st.temporary_summaries[decl.idx].independent_result
 }
 
+fn (tc &TypeChecker) ownership_call_declaration(call flat.NodeId) int {
+	if !tc.valid_node_id(call) || tc.a.node(call).kind != .call { return -1 }
+	name := tc.resolved_call_name(call) or { return -1 }
+	decl := tc.visible_mutation_fn_decl(name, '') or { return -1 }
+	return decl.idx
+}
+
+// ownership_collect_fresh_errors records in fresh_error_decls whether every error that a
+// function can return is a new value that nothing else keeps, so an `or` block that only
+// reads `err` can free it. It reads the body as it was written, so it must run before any body is
+// lowered: the first transform collects every function, then calls
+// ownership_finish_fresh_errors.
+pub fn (mut tc TypeChecker) ownership_collect_fresh_errors(decl flat.NodeId) {
+	if isnil(tc.ownership) || tc.ownership.fresh_errors_ready { return }
+	tc.ownership_fresh_errors_decl(int(decl), []int{}, mut tc.ownership.fresh_error_decls)
+}
+
+pub fn (mut tc TypeChecker) ownership_finish_fresh_errors() {
+	if !isnil(tc.ownership) { tc.ownership.fresh_errors_ready = true }
+}
+
+pub fn (tc &TypeChecker) ownership_fresh_errors_ready() bool {
+	return !isnil(tc.ownership) && tc.ownership.fresh_errors_ready
+}
+
+// ownership_call_returns_fresh_errors reports a call of a function whose errors are new
+// values (see ownership_collect_fresh_errors).
+pub fn (tc &TypeChecker) ownership_call_returns_fresh_errors(call flat.NodeId) bool {
+	if !tc.ownership_fresh_errors_ready() { return false }
+	decl := tc.ownership_call_declaration(call)
+	return decl >= 0 && tc.ownership.fresh_error_decls[decl]
+}
+
+fn (mut tc TypeChecker) ownership_fresh_errors_decl(decl int, visiting []int, mut memo map[int]bool) bool {
+	if fresh := memo[decl] { return fresh }
+	if decl in visiting || visiting.len > 16 || !tc.valid_node_id(flat.NodeId(decl)) {
+		return false
+	}
+	fn_node := tc.a.node(flat.NodeId(decl))
+	if fn_node.kind != .fn_decl || fn_node.skip_ownership_drops() || fn_node.typ == 0
+		|| tc.type_text_has_generic_placeholder(fn_node.typ)
+		|| tc.declaration_has_attribute(flat.NodeId(decl), 'manualfree') {
+		return false
+	}
+	clean := unalias_type(tc.parse_type(fn_node.typ))
+	returns_error := tc.ownership_type_is_error(clean)
+	if clean !is ResultType && !returns_error { return false }
+	mut path := visiting.clone()
+	path << decl
+	mut fresh := false
+	for j in 0 .. fn_node.children_count {
+		child := tc.a.child(fn_node, j)
+		if tc.a.node(child).kind == .param { continue }
+		fresh = true
+		if !tc.ownership_errors_are_fresh(child, returns_error, path, mut memo) {
+			fresh = false
+			break
+		}
+	}
+	// An answer that depends on a function that is still being checked is not kept.
+	if visiting.len == 0 || fresh { memo[decl] = fresh }
+	return fresh
+}
+
+fn (mut tc TypeChecker) ownership_fresh_errors_call(call flat.NodeId, path []int, mut memo map[int]bool) bool {
+	decl := tc.ownership_call_declaration(call)
+	return decl >= 0 && tc.ownership_fresh_errors_decl(decl, path, mut memo)
+}
+
+// ownership_type_is_error reports the `IError` interface, or a type that implements it.
+fn (tc &TypeChecker) ownership_type_is_error(typ Type) bool {
+	clean := unalias_type(typ)
+	if clean is Interface {
+		return clean.source_type_id() in [ownership_source_ierror, ownership_source_builtin_ierror]
+	}
+	return clean is Struct && clean.source_type_id() in tc.ierror_impl_names()
+}
+
+// ownership_errors_are_fresh checks each error that the statements at id return or
+// propagate: `error()` or `error_with_code()` with a new message, a literal of an error
+// type that shares nothing, or a call of a function whose errors are fresh.
+fn (mut tc TypeChecker) ownership_errors_are_fresh(id flat.NodeId, returns_error bool, path []int, mut memo map[int]bool) bool {
+	if !tc.valid_node_id(id) { return true }
+	node := tc.a.node(id)
+	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .comptime_if, .comptime_for, .asm_stmt] {
+		return false
+	}
+	if node.kind == .or_expr && node.children_count > 0 {
+		if node.value == '?' { return false }
+		if node.value == '!' && !tc.ownership_fresh_errors_call(tc.a.child(node, 0), path, mut memo) {
+			return false
+		}
+	}
+	if node.kind == .return_stmt && node.children_count == 1 {
+		value := tc.a.child(node, 0)
+		if returns_error || tc.ownership_type_is_error(tc.resolve_type(value)) {
+			return tc.ownership_error_value_is_fresh(value, path, mut memo)
+		}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_errors_are_fresh(tc.a.child(node, i), returns_error, path, mut memo) {
+			return false
+		}
+	}
+	return true
+}
+
+fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []int, mut memo map[int]bool) bool {
+	value := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(value) { return false }
+	node := tc.a.node(value)
+	if node.kind == .struct_init {
+		// The bodies are not lowered yet, so the check can look into the functions that
+		// the literal calls, such as a helper that builds one of its fields.
+		return tc.ownership_value_has_independent_storage(value, tc.resolve_type(value).source_type_id(),
+			path.map(flat.NodeId(it)), 0)
+	}
+	if node.kind != .call || node.children_count < 2 { return false }
+	name := tc.resolved_call_name(value) or { return false }
+	if name in ['error', 'builtin.error', 'error_with_code', 'builtin.error_with_code'] {
+		if !tc.ownership_fn_declared_in_builtin(name) { return false }
+		// The error keeps its message, so the message must be a new string.
+		message := tc.call_arg_value(tc.a.child(node, 1))
+		return match tc.a.node(message).kind {
+			.string_literal { true }
+			.string_interp { tc.ownership_string_interp_allocates(message) }
+			else { tc.ownership_fresh_argument(message, OwnershipTemporaryCallSpec{}) }
+		}
+	}
+	for i in 1 .. node.children_count {
+		if !tc.ownership_errors_are_fresh(tc.a.child(node, i), false, path, mut memo) {
+			return false
+		}
+	}
+	return tc.ownership_fresh_errors_call(value, path, mut memo)
+}
+
 // ownership_temporary_projection_root identifies an independent owner that can be
 // released after a projection is read or cloned.
 pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, spec OwnershipTemporaryCallSpec) ?flat.NodeId {
