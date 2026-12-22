@@ -85,9 +85,33 @@ fn test_merge_prealloc_scope_paths_reassigned_name_stays_live() {
 	}, 1)
 	merged := merge_prealloc_scope_paths(base, [reset_path, live_path])
 	assert 1 in merged.dead_epochs
-	// p is live on every path, so it must not point to the dead epoch.
-	assert merged.alloc_locals['p'] == 2
-	assert 2 !in merged.dead_epochs
+	// p is live on every path, so it must not point to the dead epoch. The
+	// open slot differs between the paths ([2] and [1]), so it becomes one
+	// fresh epoch that p moves to.
+	assert merged.epoch_stack == [3]
+	assert merged.alloc_locals['p'] == 3
+	assert 3 !in merged.dead_epochs
+	assert merged.epoch_counter == 3
+}
+
+fn test_merge_prealloc_scope_paths_reassign_is_branch_order_independent() {
+	base := prealloc_test_state([1], [], [], {
+		'p': 1
+	}, 1)
+	live_path := prealloc_test_state([1], [], [], {
+		'p': 1
+	}, 1)
+	reset_path := prealloc_test_state([2], [], [1], {
+		'p': 2
+	}, 2)
+	for paths in [[live_path, reset_path], [reset_path, live_path]] {
+		merged := merge_prealloc_scope_paths(base, paths)
+		// The kept record and the kept stack name the same epoch, so a later
+		// pop and reset invalidate p whichever branch came first.
+		assert merged.epoch_stack.len == 1
+		assert merged.alloc_locals['p'] == merged.epoch_stack[0]
+		assert merged.epoch_stack[0] !in merged.dead_epochs
+	}
 }
 
 fn test_merge_prealloc_scope_paths_drops_names_every_path_dropped() {

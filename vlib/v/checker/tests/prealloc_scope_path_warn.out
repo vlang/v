@@ -33,3 +33,17 @@ vlib/v/checker/tests/prealloc_scope_path_warn.vv:92:12: warning: `p` was allocat
       |                     ^
    93 |         }
    94 |         if cond {
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:175:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  173 |     a.reset()
+  174 |     unsafe {
+  175 |         println(p[0])
+      |                 ^
+  176 |     }
+  177 | }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:197:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  195 |     a.reset()
+  196 |     unsafe {
+  197 |         println(p[0])
+      |                 ^
+  198 |     }
+  199 | }

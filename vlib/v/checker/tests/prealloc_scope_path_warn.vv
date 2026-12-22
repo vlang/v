@@ -153,6 +153,51 @@ fn branch_reset_then_reassign_else() {
 	}
 }
 
+// The reset and reassignment are in the `else` branch: after the join, a pop
+// and reset still invalidate `p` on both paths, so the read is reported.
+@[unsafe]
+fn branch_reassign_else_then_reset() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	mut p := malloc(16)
+	if cond {
+		println('x')
+	} else {
+		a.pop()
+		a.reset()
+		a.push()
+		p = malloc(16)
+	}
+	a.pop()
+	a.reset()
+	unsafe {
+		println(p[0])
+	}
+}
+
+// The mirror order, with the reset and reassignment in the `then` branch.
+@[unsafe]
+fn branch_reassign_then_then_reset() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	mut p := malloc(16)
+	if cond {
+		a.pop()
+		a.reset()
+		a.push()
+		p = malloc(16)
+	} else {
+		println('x')
+	}
+	a.pop()
+	a.reset()
+	unsafe {
+		println(p[0])
+	}
+}
+
 fn main() {
 	unsafe {
 		branch_reset_one_path()
@@ -163,5 +208,7 @@ fn main() {
 		loop_push_work_reset()
 		branch_reset_then_reassign()
 		branch_reset_then_reassign_else()
+		branch_reassign_else_then_reset()
+		branch_reassign_then_then_reset()
 	}
 }

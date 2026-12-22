@@ -2693,9 +2693,11 @@ fn (mut tc TypeChecker) restore_prealloc_scope_state(state PreallocScopeState) {
 // reach a branch join. It is conservative for warnings: an epoch is dead when
 // it is dead on any path, and a name stays tracked when any path tracks it.
 // A name is dead after the join only when its record is dead on some path.
-// The stack only routes later allocations and matches later resets; when the
-// paths disagree the longest stack is kept, so a later reset still invalidates
-// an epoch that was open on at least one path.
+// The open and retired epoch lists are joined slot by slot from the bottom;
+// a slot where the paths hold different epochs becomes one fresh epoch, and
+// the live records of those epochs move to it. A later pop or reset then
+// invalidates the slot's epoch on every path at once, whichever branch order
+// the paths came in.
 fn merge_prealloc_scope_paths(base PreallocScopeState, paths []PreallocScopeState) PreallocScopeState {
 	if paths.len == 0 {
 		return base
@@ -2711,11 +2713,8 @@ fn merge_prealloc_scope_paths(base PreallocScopeState, paths []PreallocScopeStat
 		return PreallocScopeState{}
 	}
 	mut merged := PreallocScopeState{
-		alloc_locals:   base.alloc_locals.clone()
-		epoch_stack:    base.epoch_stack.clone()
-		retired_epochs: base.retired_epochs.clone()
-		dead_epochs:    base.dead_epochs.clone()
-		epoch_counter:  base.epoch_counter
+		dead_epochs:   base.dead_epochs.clone()
+		epoch_counter: base.epoch_counter
 	}
 	for path in paths {
 		if path.epoch_counter > merged.epoch_counter {
@@ -2724,32 +2723,40 @@ fn merge_prealloc_scope_paths(base PreallocScopeState, paths []PreallocScopeStat
 		for epoch, invalidator in path.dead_epochs {
 			merged.dead_epochs[epoch] = invalidator
 		}
-		for epoch in path.retired_epochs {
-			if epoch !in merged.retired_epochs {
-				merged.retired_epochs << epoch
-			}
-		}
 	}
+	mut remaps := []map[int]int{len: paths.len}
+	mut stacks := [][]int{cap: paths.len}
+	mut retired := [][]int{cap: paths.len}
+	for path in paths {
+		stacks << path.epoch_stack
+		retired << path.retired_epochs
+	}
+	merged.epoch_stack = merge_prealloc_epoch_slots(mut merged, stacks, mut remaps)
+	merged.retired_epochs = merge_prealloc_epoch_slots(mut merged, retired, mut remaps)
 	// Liveness is decided per path: a name is dead after the join only when its
 	// record is dead on the path that holds it. A record that is live on its
 	// own path may still name an epoch another path killed (for example the
 	// base epoch, when the other path reset it and reassigned the name), so a
-	// live name keeps a record whose epoch is not dead on any path.
+	// live name keeps a record whose epoch is not dead on any path. Live
+	// records of an open or retired epoch were moved to the joined slot epoch.
 	mut dead_names := map[string]int{}
 	mut live_names := map[string]int{}
 	mut tracked := []string{}
 	mut seen := map[string]bool{}
-	for path in paths {
-		for name, epoch in path.alloc_locals {
+	for i, path in paths {
+		for name, path_epoch in path.alloc_locals {
 			if name !in seen {
 				seen[name] = true
 				tracked << name
 			}
-			if epoch in path.dead_epochs {
+			if path_epoch in path.dead_epochs {
 				if name !in dead_names {
-					dead_names[name] = epoch
+					dead_names[name] = path_epoch
 				}
-			} else if name !in live_names && epoch !in merged.dead_epochs {
+				continue
+			}
+			epoch := remaps[i][path_epoch] or { path_epoch }
+			if name !in live_names && epoch !in merged.dead_epochs {
 				live_names[name] = epoch
 			}
 		}
@@ -2766,25 +2773,49 @@ fn merge_prealloc_scope_paths(base PreallocScopeState, paths []PreallocScopeStat
 		// Otherwise the name is live on every path, but each live record names
 		// an epoch some other path killed; it is dropped rather than reported.
 	}
-	first := paths[0].epoch_stack
-	mut stacks_agree := true
-	for path in paths[1..] {
-		if path.epoch_stack != first {
-			stacks_agree = false
-			break
+	return merged
+}
+
+// merge_prealloc_epoch_slots joins per-path epoch lists slot by slot from the
+// bottom. A slot held by one epoch on every path that has it keeps that epoch;
+// a slot whose paths disagree gets a fresh epoch, recorded in each path's
+// remap so the live records of the replaced epochs follow it.
+fn merge_prealloc_epoch_slots(mut merged PreallocScopeState, lists [][]int, mut remaps []map[int]int) []int {
+	mut max_len := 0
+	for list in lists {
+		if list.len > max_len {
+			max_len = list.len
 		}
 	}
-	if stacks_agree {
-		merged.epoch_stack = first.clone()
-	} else {
-		merged.epoch_stack = []int{}
-		for path in paths {
-			if path.epoch_stack.len > merged.epoch_stack.len {
-				merged.epoch_stack = path.epoch_stack.clone()
+	mut out := []int{cap: max_len}
+	for slot in 0 .. max_len {
+		mut epoch := 0
+		mut agree := true
+		for list in lists {
+			if slot >= list.len {
+				continue
+			}
+			if epoch == 0 {
+				epoch = list[slot]
+			} else if list[slot] != epoch {
+				agree = false
+				break
 			}
 		}
+		if agree {
+			out << epoch
+			continue
+		}
+		merged.epoch_counter++
+		fresh := merged.epoch_counter
+		for i, list in lists {
+			if slot < list.len {
+				remaps[i][list[slot]] = fresh
+			}
+		}
+		out << fresh
 	}
-	return merged
+	return out
 }
 
 // report_prealloc_scope_loop_reads closes one conservative loop pass: an epoch
