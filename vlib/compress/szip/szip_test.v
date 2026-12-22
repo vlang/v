@@ -170,6 +170,72 @@ fn test_zip_folder_empty_file() {
 	assert os.exists(archive)
 }
 
+fn make_archive_bytes() ![]u8 {
+	path := os.join_path(zip_root, 'memory.zip')
+	if os.exists(path) {
+		os.rm(path)!
+	}
+	mut writer := szip.open(path, .default_compression, .write)!
+	writer.open_entry('first.txt')!
+	writer.write_entry('first entry content, first entry content, first entry content'.bytes())!
+	writer.close_entry()
+	writer.open_entry('second.bin')!
+	writer.write_entry([u8(0xff), 0, 0xff, 1, 2, 3])!
+	writer.close_entry()
+	writer.close()
+	data := os.read_bytes(path)!
+	os.rm(path)!
+	return data
+}
+
+fn test_open_bytes_reads_entries_without_a_file() {
+	data := make_archive_bytes()!
+	mut archive := szip.open_bytes(data)!
+	defer { archive.close() }
+	assert archive.total()! == 2
+	archive.open_entry_by_index(0)!
+	assert archive.name() == 'first.txt'
+	assert archive.read_entry_bytes()!.bytestr() == 'first entry content, first entry content, first entry content'
+	archive.open_entry_by_index(1)!
+	assert archive.name() == 'second.bin'
+	second := [u8(0xff), 0, 0xff, 1, 2, 3]
+	assert archive.read_entry_bytes()! == second
+}
+
+fn test_open_bytes_with_limits_bounds_entries() {
+	data := make_archive_bytes()!
+	mut archive := szip.open_bytes_with_limits(data, max_entry_size: 4)!
+	defer { archive.close() }
+	archive.open_entry_by_index(0)!
+	mut rejected := false
+	archive.read_entry_bytes() or {
+		assert err.msg().contains('max_entry_size')
+		rejected = true
+	}
+	assert rejected, 'oversized entry was accepted'
+}
+
+fn test_open_bytes_rejects_invalid_data() {
+	mut rejected := 0
+	szip.open_bytes([]u8{}) or { rejected += 1 }
+	szip.open_bytes([u8(1), 2, 3]) or { rejected += 1 }
+	data := make_archive_bytes()!
+	truncated := data[..data.len / 2].clone()
+	szip.open_bytes(truncated) or { rejected += 1 }
+	assert rejected == 3
+}
+
+fn test_open_bytes_empty_archive() {
+	path := os.join_path(zip_root, 'empty_memory.zip')
+	mut writer := szip.open(path, .no_compression, .write)!
+	writer.close()
+	data := os.read_bytes(path)!
+	os.rm(path)!
+	mut archive := szip.open_bytes(data)!
+	defer { archive.close() }
+	assert archive.total()! == 0
+}
+
 fn test_missing_entry_and_binary_content() {
 	path := os.join_path(zip_root, 'binary.zip')
 	content := [u8(0xff), 0, 0xff]

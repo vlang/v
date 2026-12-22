@@ -92,6 +92,10 @@ pub mut:
 mut:
 	directory_offset u64
 	limits           Limits
+	// data holds an archive opened from memory by `open_bytes`, which
+	// `read_at` serves instead of `file`; `file_size` is then `data.len`.
+	data   []u8
+	memory bool
 	// The archive being read is accessed by offset, so opening it only reads
 	// its central directory and an entry is decompressed when it is read.
 	file       os.File
@@ -176,6 +180,30 @@ pub fn open_lazy(name string) !&Zip {
 	return open(name, .no_compression, .read_only)
 }
 
+// open_bytes opens an archive already held in memory for reading, applying
+// the default `Limits` to what it reads. Only the central directory is
+// read; each entry is decompressed when it is read, as with `open_lazy`.
+// The bytes are not copied, so the caller must not mutate them while the
+// archive is open.
+pub fn open_bytes(data []u8) !&Zip {
+	return open_bytes_with_limits(data, Limits{})
+}
+
+// open_bytes_with_limits opens an archive in memory like `open_bytes`,
+// applying `limits` to what it reads.
+pub fn open_bytes_with_limits(data []u8, limits Limits) !&Zip {
+	mut z := &Zip{
+		mode:      .read_only
+		level:     .no_compression
+		limits:    limits
+		data:      data
+		memory:    true
+		file_size: u64(data.len)
+	}
+	z.parse() or { return parse_error(err) }
+	return z
+}
+
 fn parse_error(err IError) IError {
 	if err is LimitExceeded {
 		return err
@@ -241,6 +269,9 @@ fn (mut z Zip) write_out(data []u8) ! {
 fn (mut z Zip) read_at(pos u64, n int) ![]u8 {
 	if n < 0 || pos > z.file_size || u64(n) > z.file_size - pos {
 		return error('read past the end of the archive')
+	}
+	if z.memory {
+		return z.data[int(pos)..int(pos) + n].clone()
 	}
 	mut buf := []u8{len: n}
 	mut done := 0
@@ -640,7 +671,7 @@ fn (mut z Zip) read_current_data() ![]u8 {
 	if !e.sealed {
 		return e.data.clone()
 	}
-	if !e.retained || !z.file_open {
+	if !e.retained || (!z.file_open && !z.memory) {
 		return error('szip: entry has already been written to the archive')
 	}
 	z.limits.check_entry(e.name, e.csize, e.size, z.total_read)!
