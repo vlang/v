@@ -92,21 +92,16 @@ fn test_building_v_reports_reachable_dependency_errors() {
 	os.write_file(os.join_path(modules, 'dep', 'dep.v'), 'module dep\npub fn value() string {\n\tprobe := "abc"\n\tprobe = 5\n\treturn probe.nope\n}\n')!
 	entry := os.join_path(app, 'v.v')
 	os.write_file(entry, 'import dep\nfn main() { println(dep.value()) }\n')!
-	for mode in [['-check'], ['-o', os.join_path(root, 'invalid')]] {
-		mut process := os.new_process(@VEXE)
-		mut arguments := [...building_v_diagnostic_args(), '-building-v']
-		arguments << mode
-		arguments << entry
-		process.set_args(arguments)
-		mut environment := os.environ()
-		environment['VMODULES'] = modules
-		process.set_environment(environment)
-		process.set_redirect_stdio()
-		process.run()
-		process.wait()
-		output := process.stdout_slurp() + process.stderr_slurp()
-		assert process.code != 0, output
-		process.close()
+	args := [...building_v_diagnostic_args(), '-building-v']
+	environment := {
+		'VMODULES': modules
+	}
+	check := spawn cmdexec.run_in_merged_with_env(@VEXE, [...args, '-check', entry], '', environment)
+	build := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', os.join_path(root, 'invalid'),
+		entry], '', environment)
+	for result in [check.wait(), build] {
+		output := result.output
+		assert result.exit_code != 0, output
 		assert output.contains('dep.v:') && output.contains('`probe` is immutable'), output
 		assert output.contains('cannot assign to `probe`: expected `string`, not `int literal`'), output
 		assert output.contains('`string` has no property `nope`'), output
