@@ -44,12 +44,11 @@ fn slice_to_64(s []u8) [64]u8 {
 pub struct PrivateKey {
 	pk PublicKey
 mut:
-	seed [32]u8
-	s1   []NttElement // len = l
-	s2   []NttElement // len = k
-	t0   []NttElement // len = k
-	k    [32]u8
-mut:
+	seed     [32]u8
+	s1       []NttElement // len = l
+	s2       []NttElement // len = k
+	t0       []NttElement // len = k
+	k        [32]u8
 	zeroized bool
 }
 

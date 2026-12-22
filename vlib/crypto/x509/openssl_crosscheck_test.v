@@ -22,6 +22,13 @@ fn openssl_bin() string {
 	return ''
 }
 
+// openssl_supports_mldsa reports whether the OpenSSL CLI knows ML-DSA, which
+// only OpenSSL 3.5 and later do. Older installations must skip, not fail.
+fn openssl_supports_mldsa(bin string) bool {
+	res := os.exec([bin, 'list', '-signature-algorithms'])
+	return res.exit_code == 0 && res.output.contains('ML-DSA')
+}
+
 fn test_our_der_parses_under_openssl() {
 	bin := openssl_bin()
 	if bin == '' {
@@ -242,7 +249,7 @@ fn csr_pem_b64(der []u8) string {
 // test_sig_vgen_mldsa_chains and test_sig_mldsa_chain in tls.
 fn test_our_mldsa_der_parses_under_openssl() {
 	bin := openssl_bin()
-	if bin == '' {
+	if bin == '' || !openssl_supports_mldsa(bin) {
 		return
 	}
 	kinds := [mldsa.Kind.ml_dsa_44, .ml_dsa_65, .ml_dsa_87]
@@ -273,7 +280,7 @@ fn test_our_mldsa_der_parses_under_openssl() {
 // without skips by test_sig_mldsa_chain in tls.
 fn test_our_mldsa_ca_signed_verifies_under_openssl() {
 	bin := openssl_bin()
-	if bin == '' {
+	if bin == '' || !openssl_supports_mldsa(bin) {
 		return
 	}
 	kinds := [mldsa.Kind.ml_dsa_44, .ml_dsa_65, .ml_dsa_87]
