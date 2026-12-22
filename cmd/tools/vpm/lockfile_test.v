@@ -920,6 +920,19 @@ fn test_a_lock_entry_from_another_source_does_not_apply() {
 	assert entry_after.url == dep
 }
 
+// Case: the content hash in the lockfile is authoritative, not just the git
+// revision. A changed file under the same HEAD is reported as a mismatch.
+fn test_locked_content_mismatch_detects_changed_files() {
+	dir := os.join_path(test_path, 'content_hash_fixture')
+	os.mkdir_all(dir) or { panic(err) }
+	os.write_file(os.join_path(dir, 'a.v'), 'module a\n') or { panic(err) }
+	hash := dir_sha256(dir) or { panic(err) }
+	assert locked_content_mismatch(dir, LockedModule{ hash: hash }) == ''
+	assert locked_content_mismatch(dir, LockedModule{}) == ''
+	os.write_file(os.join_path(dir, 'a.v'), 'module a // edited\n') or { panic(err) }
+	assert locked_content_mismatch(dir, LockedModule{ hash: hash }) != ''
+}
+
 fn test_lock_mismatch() {
 	entry := LockedModule{
 		requested: 'https://github.com/vlang/vsl'

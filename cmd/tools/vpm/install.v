@@ -277,6 +277,13 @@ fn (m Module) install(mut scope LockScope) InstallResult {
 						vpm_error('failed to restore `${m.name}`: ${err.msg()}')
 						return .failed
 					}
+					content_mismatch := locked_content_mismatch(m.install_path, entry)
+					if content_mismatch != '' {
+						vpm_error('refusing to use `${m.name}`: ${content_mismatch}.',
+							details: 'The checkout was restored to the locked revision, but its files do not match the lockfile. Reinstall it with `v install -f ${m.name}`, or update the lockfile with `v update`.'
+						)
+						return .failed
+					}
 					scope.record(m)
 					m.install_prepared_binaries() or {
 						vpm_error(err.msg())
@@ -307,6 +314,13 @@ fn (m Module) install(mut scope LockScope) InstallResult {
 			if entry := scope.locked_entry(m.requested, m.url) {
 				installed_revision := head_revision(m.install_path)
 				if installed_revision == entry.revision {
+					content_mismatch := locked_content_mismatch(m.install_path, entry)
+					if content_mismatch != '' {
+						vpm_error('refusing to use `${m.name}`: ${content_mismatch}.',
+							details: 'The checkout is at the locked revision, but its files changed. Reinstall it with `v install -f ${m.name}`, or update the lockfile with `v update`.'
+						)
+						return .failed
+					}
 					verbose_println('`${m.name}` is already installed at the locked revision `${entry.revision}`.')
 					m.install_prepared_binaries() or {
 						vpm_error(err.msg())
