@@ -1374,6 +1374,7 @@ pub mut:
 	declaration_visibility   map[string]DeclarationVisibility
 	private_decl_bloom       NameBloom // of the last name segments of its non-pub entries, while count is its size
 	checked_const_names      map[string]bool
+	const_cycle_states       map[string]u8     // const key -> ConstCycleState, memo of the const cycle check
 	imports                  map[string]string // alias -> short module name
 	file_imports             map[string]string
 	file_imports_by_file     map[string]&FileImportInfo
@@ -13120,6 +13121,7 @@ fn (mut tc TypeChecker) check_struct_attribute_schema(node_id flat.NodeId, node 
 pub fn (mut tc TypeChecker) check_semantics() {
 	tc.resolution_type_mode = false
 	tc.checked_const_names = map[string]bool{}
+	tc.const_cycle_states = map[string]u8{}
 	tc.check_comptime_struct_updates_preflight()
 	tc.collect_selected_file_called_fns()
 	tc.check_export_attrs()
@@ -21820,10 +21822,62 @@ fn reserved_const_type_name(name string) bool {
 	]
 }
 
-fn (tc &TypeChecker) find_const_self_reference(id flat.NodeId, name string) ?flat.NodeId {
+fn (mut tc TypeChecker) find_const_self_reference(id flat.NodeId, name string) ?flat.NodeId {
+	mut visited := map[string]bool{}
+	target_key := tc.const_key_for_name(name) or { '' }
+	if target_key != '' {
+		visited[target_key] = true
+	}
+	return tc.find_const_self_reference_in(id, name, target_key, false, mut visited)
+}
+
+// find_const_self_reference_in also follows the initializers of other constants
+// of the current module, so mutual references (a uses b, b uses a) are reported
+// as the cycle they are instead of recursing forever in transform.
+// Inside another constant's initializer (`nested`), only idents resolving to the
+// checked constant count, and fn literal bodies are skipped, since their
+// parameters and locals may shadow the constant's name. Fn literals of the
+// checked constant itself only match its name directly. `visited` is shared by
+// the whole walk, so every initializer is walked at most once.
+fn (mut tc TypeChecker) find_const_self_reference_in(id flat.NodeId, name string, target_key string, nested bool, mut visited map[string]bool) ?flat.NodeId {
 	node := *(tc.checked_node(id) or { return none })
-	if node.kind == .ident && node.value_text() == name {
-		return id
+	if node.kind in [.fn_literal, .lambda_expr] {
+		if nested {
+			return none
+		}
+		if target_key != '' {
+			// Inside a fn literal of the checked constant itself, keep only the direct
+			// name match: its parameters and locals may share other constants' names.
+			for i in 0 .. node.children_count {
+				return tc.find_const_self_reference_in(tc.a.child(&node, i), name, '',
+					false, mut visited) or { continue }
+			}
+			return none
+		}
+	}
+	if node.kind == .ident {
+		ident_name := node.value_text()
+		if !nested && ident_name == name {
+			return id
+		}
+		if target_key != '' {
+			if key := tc.const_key_for_name(ident_name) {
+				if nested && key == target_key {
+					return id
+				}
+				if key !in visited && tc.const_key_is_in_current_module(key)
+					&& !tc.const_reaches_no_cycle(key) {
+					visited[key] = true
+					if expr_id := tc.const_exprs[key] {
+						if reference_id := tc.find_const_self_reference_in(expr_id, name,
+							target_key, true, mut visited)
+						{
+							return reference_id
+						}
+					}
+				}
+			}
+		}
 	}
 	mut start := 0
 	if node.kind == .call && node.children_count > 0 {
@@ -21835,9 +21889,71 @@ fn (tc &TypeChecker) find_const_self_reference(id flat.NodeId, name string) ?fla
 		}
 	}
 	for i in start .. node.children_count {
-		return tc.find_const_self_reference(tc.a.child(&node, i), name) or { continue }
+		return tc.find_const_self_reference_in(tc.a.child(&node, i), name, target_key,
+			nested, mut visited) or { continue }
 	}
 	return none
+}
+
+// const_cycle_state_* are the states of `TypeChecker.const_cycle_states`.
+const const_cycle_state_visiting = u8(1)
+const const_cycle_state_acyclic = u8(2)
+const const_cycle_state_cyclic = u8(3)
+
+// const_reaches_no_cycle reports whether no cycle of constants of the current
+// module is reachable from the initializer of the const `key`. Such a constant
+// cannot be part of the cycle that find_const_self_reference_in looks for, so
+// its initializer is skipped there. The result is memoized per check, so a
+// chain of N constants is walked O(N) times in total instead of O(N^2).
+// Edges follow the same idents as a nested find_const_self_reference_in walk
+// (fn literal bodies are skipped); callees are kept, which is conservative.
+fn (mut tc TypeChecker) const_reaches_no_cycle(key string) bool {
+	state := tc.const_cycle_states[key] or { u8(0) }
+	if state != 0 {
+		// A constant still being visited is reached again: that is a cycle.
+		return state == const_cycle_state_acyclic
+	}
+	expr_id := tc.const_exprs[key] or {
+		tc.const_cycle_states[key] = const_cycle_state_acyclic
+		return true
+	}
+	tc.const_cycle_states[key] = const_cycle_state_visiting
+	acyclic := tc.const_expr_reaches_no_cycle(expr_id)
+	tc.const_cycle_states[key] = if acyclic {
+		const_cycle_state_acyclic
+	} else {
+		const_cycle_state_cyclic
+	}
+	return acyclic
+}
+
+fn (mut tc TypeChecker) const_expr_reaches_no_cycle(id flat.NodeId) bool {
+	node := *(tc.checked_node(id) or { return true })
+	if node.kind in [.fn_literal, .lambda_expr] {
+		return true
+	}
+	if node.kind == .ident {
+		if key := tc.const_key_for_name(node.value_text()) {
+			if tc.const_key_is_in_current_module(key) && !tc.const_reaches_no_cycle(key) {
+				return false
+			}
+		}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.const_expr_reaches_no_cycle(tc.a.child(&node, i)) {
+			return false
+		}
+	}
+	return true
+}
+
+// const_key_is_in_current_module reports whether the const `key` is owned by
+// the module being checked.
+fn (tc &TypeChecker) const_key_is_in_current_module(key string) bool {
+	owner := tc.const_modules[key] or { return false }
+	current := if tc.cur_module.len == 0 { 'main' } else { tc.cur_module }
+	normalized_owner := if owner.len == 0 { 'main' } else { owner }
+	return normalized_owner == current
 }
 
 fn (tc &TypeChecker) find_ident_in_node(id flat.NodeId, name string) ?flat.NodeId {
