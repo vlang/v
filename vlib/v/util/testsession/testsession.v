@@ -141,15 +141,22 @@ pub fn remove_stale(parent string) {
 	}
 }
 
-// remove_tree deletes the session folder `dir` once, whatever names the tests left in it. On
-// Windows a plain path drops a dot or a space at the end of a name, and takes some names as
-// devices, so the folder is removed through its extended-length path.
+// remove_tree deletes the session folder `dir` once. On Windows it goes through
+// os.windows_extended_path(), whose comment says which names that reaches. An empty `dir` is an
+// error.
 pub fn remove_tree(dir string) ! {
-	$if windows {
-		os.rmdir_all(os.windows_extended_path(os.abs_path(dir)))!
-	} $else {
-		os.rmdir_all(dir)!
+	if dir == '' {
+		// os.abs_path would make it the current folder.
+		return error('remove_tree() expects a folder, not an empty string')
 	}
+	$if windows {
+		extended := os.windows_extended_path(os.abs_path(dir))
+		if os.is_dir(extended) {
+			os.rmdir_all(extended)!
+			return
+		}
+	}
+	os.rmdir_all(dir)!
 }
 
 // remove deletes the session folder `dir`. Retry while interrupted children, or a virus

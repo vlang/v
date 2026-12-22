@@ -351,15 +351,12 @@ fn win32_path_normalization_changes_target(path string) bool {
 	return false
 }
 
-// windows_extended_path returns `path` with the Win32 extended-length prefix
-// (`\\?\` for drive paths, `\\?\UNC\` for UNC paths), which bypasses the
-// MAX_PATH limit even when long paths are disabled in the OS. Forward slashes
-// are spelled as backslashes, which the prefixed form requires. Already
-// extended (`\\?\`, `\\.\`) paths, paths the prefix cannot spell
-// (relative, drive-relative, rooted without a drive), and paths whose meaning
-// would change without Win32 normalization, are returned unchanged. Items below
-// the returned path are reached by their exact names, also when those end in a
-// dot or a space, or are those of devices. It is only available on Windows.
+// windows_extended_path returns `path` in the Win32 extended-length (`\\?\`) form, which
+// is not held to MAX_PATH. Through it the items below are reached whose names end in a
+// dot or a space and, on a local drive, those with the name of a device, such as `NUL`;
+// a share may refuse these. Not every path is given that form, and one that is not comes
+// back as it was, so check for the prefix before relying on it. It is only available on
+// Windows.
 pub fn windows_extended_path(path string) string {
 	if win32_path_normalization_changes_target(path) {
 		return path
