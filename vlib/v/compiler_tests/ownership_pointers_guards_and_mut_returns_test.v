@@ -149,11 +149,15 @@ fn check_contextual_enum_branch() {
 	choose("invalid", mut args) or { assert err.msg() == "unrecognized" }
 }
 ')!
+	mut commands := [][]string{}
 	for ownership in [[]string{}, ['-ownership', '-d', 'ownership']] {
 		for mode in [[]string{}, ['-no-parallel']] {
-			result := os.exec([@VEXE, '-nocache', ...ownership, ...mode, 'run', root])
-			assert result.exit_code == 0, '${ownership} ${mode}: ${result.output}'
+			output := os.join_path(root, 'program_${commands.len}')
+			commands << [@VEXE, '-nocache', ...ownership, ...mode, '-o', output, 'run', root]
 		}
+	}
+	for i, result in run_ownership_commands(commands) {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
 	}
 }
 
@@ -397,10 +401,14 @@ fn check_borrowed_array_fields() {
 	println("borrowed array fields")
 }
 ')!
+	mut commands := [][]string{}
 	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-cc', 'clang', ...mode,
-			'run', root])
-		assert out.exit_code == 0, '${mode}: ${out.output}'
+		output := os.join_path(root, 'program_${commands.len}')
+		commands << [@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-cc', 'clang', ...mode,
+			'-o', output, 'run', root]
+	}
+	for i, out in run_ownership_commands(commands) {
+		assert out.exit_code == 0, '${commands[i]}: ${out.output}'
 		assert out.output.split_into_lines() == ['ok', 'borrowed array fields'], out.output
 	}
 }
