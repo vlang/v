@@ -16186,7 +16186,9 @@ fn (mut b Builder) build_prefix(node flat.Node, id flat.NodeId) ValueID {
 			if fixed_type_name := b.fixed_array_expr_type_name(child_id) {
 				return b.emit1(.bitcast, b.resolve_type(fixed_type_name), val)
 			}
-			return b.emit1(.load, b.deref_type(val), val)
+			elem_type := b.deref_type(val)
+			b.emit_checked_deref(val, elem_type)
+			return b.emit1(.load, elem_type, val)
 		}
 		else {
 			return val
@@ -16304,7 +16306,9 @@ fn (mut b Builder) build_lvalue_addr(id flat.NodeId) ValueID {
 		}
 		.prefix {
 			if node.op == .mul && node.children_count > 0 {
-				return b.build_expr(b.a.child(&node, 0))
+				ptr := b.build_expr(b.a.child(&node, 0))
+				b.emit_checked_deref(ptr, b.deref_type(ptr))
+				return ptr
 			}
 		}
 		else {}
@@ -19995,14 +19999,7 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 				return b.emit1(.load, elem_type, elem_ptr)
 			}
 			elem_type := if base_type.elem_type > 0 { base_type.elem_type } else { b.i8_type }
-			elem_size := b.m.type_size(elem_type)
-			offset := if elem_size > 1 {
-				elem_size_const := b.m.get_or_add_const(b.i64_type, '${elem_size}')
-				b.emit2(.mul, b.i64_type, index, elem_size_const)
-			} else {
-				index
-			}
-			elem_ptr := b.emit2(.add, base_typ, base, offset)
+			elem_ptr := b.pointer_index_addr(base, base_typ, index, elem_type)
 			return b.emit1(.load, elem_type, elem_ptr)
 		}
 	}
@@ -20179,14 +20176,7 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 				return b.build_array_data_index_addr(base, index, elem_type)
 			}
 			elem_type := if base_type.elem_type > 0 { base_type.elem_type } else { b.i8_type }
-			elem_size := b.m.type_size(elem_type)
-			offset := if elem_size > 1 {
-				elem_size_const := b.m.get_or_add_const(b.i64_type, '${elem_size}')
-				b.emit2(.mul, b.i64_type, index, elem_size_const)
-			} else {
-				index
-			}
-			return b.emit2(.add, base_typ, base, offset)
+			return b.pointer_index_addr(base, base_typ, index, elem_type)
 		}
 	}
 	b.emit_array_value_bounds_check(header.length, index, check_kind)
