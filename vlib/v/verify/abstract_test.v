@@ -80,7 +80,10 @@ fn test_abstract_calls_reject_ambiguous_signatures_and_shared_handles() ! {
 	program := abstract_program('fn C.value() int
 fn C.value() u32
 fn ambiguous() int { return C.value() }
-fn hard(values map[string]int) int { for _, v in values { return v } return 0 }
+fn hard(values map[string]int) int {
+	assert values.len >= 0, "assertion messages are unsupported"
+	return 0
+}
 fn sharing() int {
 	mut values := map[string]int{}
 	values["a"] = 1

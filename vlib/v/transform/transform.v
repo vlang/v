@@ -17342,7 +17342,7 @@ fn (mut t Transformer) update_option_assignment_smartcast(lhs_id NodeId, rhs_id 
 	// Assigning a payload keeps an unwrap already in force, or establishes one
 	// after replacing a value known to be none. Outside such a region the variable
 	// stays a plain `?T`: re-reading it must still yield the option, or `if v := a`
-	// initialises an `__v_option_T` from a payload and `'${a}'` prints the payload
+	// initialises an `__Vo_T` from a payload and `'${a}'` prints the payload
 	// instead of `Option(...)`.
 	was_unwrapped := if sc := t.find_smartcast(key) {
 		sc.sum_type_name == option_unwrap_marker_id
@@ -21057,7 +21057,7 @@ fn (mut t Transformer) try_expand_multi_return_decl(node Node) ?[]NodeId {
 		if expanded := t.expand_multi_return_match_decl(rhs_id, rhs, lhs_ids) { return expanded }
 	}
 	if rhs_types := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) {
-		tmp_name := t.new_temp('multi_ret')
+		tmp_name := t.new_temp('Mr')
 		mut result := []NodeId{}
 		new_rhs := t.transform_expr(rhs_id)
 		t.drain_pending(mut result)
@@ -21132,7 +21132,7 @@ fn (mut t Transformer) try_expand_multi_return_assign(node Node) ?[]NodeId {
 		}
 	}
 	if rhs_types := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) {
-		tmp_name := t.new_temp('multi_ret')
+		tmp_name := t.new_temp('Mr')
 		mut result := []NodeId{}
 		new_rhs := t.transform_expr(rhs_id)
 		t.drain_pending(mut result)
@@ -25334,6 +25334,16 @@ fn (mut t Transformer) lower_gated_scalar_index(node Node) ?NodeId {
 
 fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
+	// A resolved generic method value such as ptr.items[int] uses index
+	// syntax. Keep its identity for monomorphization when the pointer
+	// selector would otherwise be rebuilt as a storage access.
+	if !isnil(t.tc) && t.first_child_node(node).kind == .selector {
+		if method := t.tc.resolved_call_name(id) {
+			if method in t.tc.fn_generic_params {
+				return id
+			}
+		}
+	}
 	index_smartcasts := t.smartcasts_for_expr(id)
 	if index_smartcasts.len > 0 {
 		plain := t.make_plain_expr_for_smartcast(id)
@@ -29110,7 +29120,7 @@ fn (mut t Transformer) apply_smartcast_contexts(base NodeId, typ_id u32, context
 				current_type = view_param.payload
 				continue
 			}
-			// current is the __v_option_T struct value itself. Type annotations on
+			// current is the __Vo_T struct value itself. Type annotations on
 			// the rebuilt expr may already report the smartcast base type (which
 			// can be a pointer and would make cgen emit `->`), so pin the node's
 			// type back to the option before selecting `.value` from it.
@@ -31436,7 +31446,7 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
 	mut match_prelude := []NodeId{}
 
 	if needs_temp {
-		tmp_name := t.new_temp('match_tmp')
+		tmp_name := t.new_temp('Mt')
 		mut match_type := t.node_type(match_expr_id)
 		outer_pending := t.take_pending()
 		transformed_match_expr := if match_expr.kind == .or_expr
@@ -31626,7 +31636,7 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
 	mut actual_expr_id := match_expr_id
 	mut result := []NodeId{}
 	if needs_temp {
-		tmp_name := t.new_temp('match_tmp')
+		tmp_name := t.new_temp('Mt')
 		mut match_type := t.node_type(match_expr_id)
 		transformed_match_expr := if match_expr.kind == .or_expr
 			&& t.is_optional_type_name(match_type) {
