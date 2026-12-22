@@ -561,19 +561,24 @@ fn main() {
 }
 
 ')!
+	snapshot := spawn cmdexec.run(@VEXE, ['-gc', 'none', '-prealloc', '-nocache', '-os', 'cross',
+		'-o', c_source, source])
 	// Cached cross builds also link native helper objects; the embedded installer
 	// must not export a second copy of the native signal-handler symbol.
 	cache := os.join_path(root, 'cache')
+	// Keep the cold and warm cache runs in order while the uncached snapshot builds.
+	mut runs := []os.Result{cap: 2}
 	for _ in 0 .. 2 {
-		cached := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', cc, '-gc', 'none', '-prealloc',
-			'-os', 'cross', 'run', source], '', {
+		runs << cmdexec.run_in_merged_with_env(@VEXE, ['-cc', cc, '-gc', 'none', '-prealloc', '-os',
+			'cross', 'run', source], '', {
 			'V3CACHE': cache
 		})
+	}
+	generated := snapshot.wait()
+	for cached in runs {
 		assert cached.exit_code == 0, cached.output
 		assert cached.output.trim_space() == 'portable', cached.output
 	}
-	generated := cmdexec.run(@VEXE, ['-gc', 'none', '-prealloc', '-nocache', '-os', 'cross', '-o',
-		c_source, source])
 	assert generated.exit_code == 0, generated.output
 	moved := os.join_path(root, 'relocated')
 	os.mkdir_all(moved)!
