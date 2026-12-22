@@ -1859,6 +1859,16 @@ fn (t &Transformer) array_append_clones_borrowed_value(source_id NodeId, elem_ty
 	return t.compiler_default_clone_type_needs_work(elem_type_id)
 }
 
+// array_append_source_is_parameter reports a whole array parameter appended by
+// value, whose element storage the callee does not own.
+fn (t &Transformer) array_append_source_is_parameter(source_id NodeId) bool {
+	id := t.unwrap_parens(source_id)
+	node := t.a.node(id)
+	if node.kind != .ident { return false }
+	binding := t.local_binding_flags_before(node.value, id) or { return false }
+	return binding.is_param
+}
+
 // array_append_reads_parameter_projection identifies a field or element read from
 // a visible parameter, preserving the move behavior of locals that shadow its name.
 fn (t &Transformer) array_append_reads_parameter_projection(source_id NodeId) bool {
@@ -1889,6 +1899,13 @@ fn (mut t Transformer) clone_borrowed_array_append_many_value(source_id NodeId, 
 	if !t.compiler_default_clone_type_needs_work(elem_type_id) { return value, false }
 	cloned := t.clone_borrowed_projection(source_id, value, array_type_id)
 	if cloned != value { return cloned, true }
+	// An array parameter is borrowed from the caller. Bulk insertion copies its
+	// element bytes into the destination, so the elements need independent owners
+	// before both arrays release the same storage.
+	if t.tc.autofree_enabled() && !t.cur_fn_manualfree
+		&& t.array_append_source_is_parameter(source_id) {
+		return t.make_compiler_default_array_clone_value(value, array_type_id, false), true
+	}
 	// A borrowed mut-array parameter can be a synthetic fixed-array view that
 	// did not exist during checking. Bulk insertion transfers its element bytes,
 	// so give those elements independent owners before copying them.
