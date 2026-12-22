@@ -841,7 +841,7 @@ fn test_publish_v_parallel_c_cache_object_copies_before_replacing() {
 	assert os.ls(cache_dir)! == ['cached.o']
 }
 
-fn test_v_parallel_cc_compiles_and_runs_multiple_c_units() {
+fn test_v_parallel_cc_splits_plain_program_but_keeps_insert_and_test_harness_whole() {
 	$if bsd || linux {
 		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_${os.getpid()}')
 		os.rmdir_all(root) or {}
@@ -853,14 +853,49 @@ fn test_v_parallel_cc_compiles_and_runs_multiple_c_units() {
 		output := os.join_path_single(root, 'main')
 		// The runtime headers shipped with V do not keep a program in one unit.
 		os.write_file(source, 'fn twice(value int) int { return value * 2 }\nfn main() { println(twice(21)) }\n')!
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert build.output.contains('unit_0.c'), build.output
-		assert build.output.contains('unit_1.c'), build.output
-		assert !build.output.contains('warning: -parallel-cc'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-		assert run_result.output.trim_space() == '42'
+
+		insert_dir := os.join_path_single(root, 'insert')
+		os.mkdir_all(insert_dir)!
+		insert_source := os.join_path_single(insert_dir, 'main.v')
+		header := os.join_path_single(insert_dir, 'implementation.h')
+		insert_output := os.join_path_single(insert_dir, 'main')
+		os.write_file(header, 'int v_parallel_implementation(void) { return 21; }\n')!
+		os.write_file(insert_source, '#insert "@DIR/implementation.h"\n\nfn C.v_parallel_implementation() int\n\nfn twice(value int) int { return value * 2 }\nfn main() { println(twice(C.v_parallel_implementation())) }\n')!
+
+		// A test file also compiles the other V files in its directory.
+		harness_dir := os.join_path_single(root, 'harness_test')
+		os.mkdir_all(harness_dir)!
+		harness_source := os.join_path_single(harness_dir, 'harness_test.v')
+		harness_output := os.join_path_single(harness_dir, 'harness')
+		os.write_file(harness_source, 'fn twice(value int) int { return value * 2 }\n\nfn test_twice() { assert twice(21) == 42 }\n')!
+
+		plain_job := spawn v_parallel_cc_test_build(source, output)
+		insert_job := spawn v_parallel_cc_test_build(insert_source, insert_output)
+		harness_build := v_parallel_cc_test_build(harness_source, harness_output)
+		plain_build := plain_job.wait()
+		insert_build := insert_job.wait()
+		assert plain_build.exit_code == 0, plain_build.output
+		assert plain_build.output.contains('unit_0.c'), plain_build.output
+		assert plain_build.output.contains('unit_1.c'), plain_build.output
+		assert !plain_build.output.contains('warning: -parallel-cc'), plain_build.output
+		plain_run := cmdexec.run(output, [])
+		assert plain_run.exit_code == 0, plain_run.output
+		assert plain_run.output.trim_space() == '42'
+
+		assert insert_build.exit_code == 0, insert_build.output
+		assert !insert_build.output.contains('unit_0.c'), insert_build.output
+		assert insert_build.output.contains('src.c'), insert_build.output
+		insert_run := cmdexec.run(insert_output, [])
+		assert insert_run.exit_code == 0, insert_run.output
+		assert insert_run.output.trim_space() == '42'
+
+		// The harness counters `assert` writes are `static` definitions inside the
+		// program body, so a split unit that only references them would not
+		// compile. The build has to stay in one translation unit.
+		assert harness_build.exit_code == 0, harness_build.output
+		assert !harness_build.output.contains('unit_1.c'), harness_build.output
+		harness_run := cmdexec.run(harness_output, [])
+		assert harness_run.exit_code == 0, harness_run.output
 	}
 }
 
@@ -895,51 +930,6 @@ fn test_v_parallel_cc_compiles_and_runs_a_split_c_fixture() {
 	}
 }
 
-fn test_v_parallel_cc_falls_back_for_uninspected_insert() {
-	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_insert_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path_single(root, 'main.v')
-		header := os.join_path_single(root, 'implementation.h')
-		output := os.join_path_single(root, 'main')
-		os.write_file(header, 'int v_parallel_implementation(void) { return 21; }\n')!
-		os.write_file(source, '#insert "@DIR/implementation.h"\n\nfn C.v_parallel_implementation() int\n\nfn twice(value int) int { return value * 2 }\nfn main() { println(twice(C.v_parallel_implementation())) }\n')!
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert !build.output.contains('unit_0.c'), build.output
-		assert build.output.contains('src.c'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-		assert run_result.output.trim_space() == '42'
-	}
-}
-
-fn test_v_parallel_cc_keeps_test_binaries_in_one_unit() {
-	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_test_harness_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path_single(root, 'harness_test.v')
-		output := os.join_path_single(root, 'harness')
-		os.write_file(source, 'fn twice(value int) int { return value * 2 }\n\nfn test_twice() { assert twice(21) == 42 }\n')!
-		// The harness counters `assert` writes are `static` definitions inside the
-		// program body, so a split unit that only references them would not
-		// compile. The build has to stay in one translation unit.
-		build := v_parallel_cc_test_build(source, output)
-		assert build.exit_code == 0, build.output
-		assert !build.output.contains('unit_1.c'), build.output
-		run_result := cmdexec.run(output, [])
-		assert run_result.exit_code == 0, run_result.output
-	}
-}
-
 fn test_v_parallel_cc_does_not_shadow_user_parallel_header() {
 	$if bsd || linux {
 		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_header_${os.getpid()}')
@@ -953,7 +943,16 @@ fn test_v_parallel_cc_does_not_shadow_user_parallel_header() {
 		output := os.join_path_single(root, 'main')
 		os.write_file(header, '#ifndef V3_USER_PARALLEL_H\n#define V3_USER_PARALLEL_H\nstatic inline int v_user_parallel_header_value(void) { return 42; }\n#endif\n')!
 		os.write_file(source, '#flag -I @DIR\n#include "parallel.h"\n\nfn C.v_user_parallel_header_value() int\n\nfn main() { println(C.v_user_parallel_header_value()) }\n')!
-		build := v_parallel_cc_test_build(source, output)
+		showcc_job := spawn v_parallel_cc_test_build(source, output)
+		// The fallback is visible without -showcc, but -silent and ordinary builds
+		// do not emit a parallel-compilation warning.
+		variants := [['-parallel-cc'], ['-parallel-cc', '-silent'], []string{}]
+		mut builds := []thread os.Result{}
+		for i, flags in variants {
+			builds << spawn v_parallel_cc_test_compile(source, '${output}_${i}', ...flags)
+		}
+		build := showcc_job.wait()
+		results := builds.wait()
 		assert build.exit_code == 0, build.output
 		assert !build.output.contains('unit_0.c'), build.output
 		assert build.output.contains('src.c'), build.output
@@ -963,14 +962,7 @@ fn test_v_parallel_cc_does_not_shadow_user_parallel_header() {
 		run_result := cmdexec.run(output, [])
 		assert run_result.exit_code == 0, run_result.output
 		assert run_result.output.trim_space() == '42'
-		// The fallback is visible without -showcc, but -silent and ordinary builds
-		// do not emit a parallel-compilation warning.
-		variants := [['-parallel-cc'], ['-parallel-cc', '-silent'], []string{}]
-		mut builds := []thread os.Result{}
-		for i, flags in variants {
-			builds << spawn v_parallel_cc_test_compile(source, '${output}_${i}', ...flags)
-		}
-		for i, result in builds.wait() {
+		for i, result in results {
 			flags := variants[i]
 			assert result.exit_code == 0, result.output
 			if flags == ['-parallel-cc'] {
