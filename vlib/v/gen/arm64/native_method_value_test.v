@@ -26,6 +26,9 @@ fn (mut c Counter) bump(by int) {
 fn (c Counter) items[T](item T) []T {
     return []T{len: c.n, init: item}
 }
+fn (c Counter) add_first(xs []int) int {
+    return c.n + xs[0]
+}
 fn aaa_closure_create_with_data() int {
     return 42
 }
@@ -36,6 +39,8 @@ fn main() {
     bump(5)
     assert c.n == 7
     value := Counter{2}
+    add_first := value.add_first
+    assert add_first([9, 8]) == 11
     items := value.items[int]
     result := items(3)
     assert result.len == 2
