@@ -9520,8 +9520,10 @@ fn main() {
 	_ = Item{}.str()
 }
 '
-	out := run_good_with_flags(v_bin, 'recursive_str_dump_nop_dump', '-d nop_dump', source)
-	assert out == ''
+	nop_name := 'recursive_str_dump_nop_dump'
+	nop_build := spawn compile_good_project(v_bin, nop_name, '-d nop_dump', {
+		'main.v': source
+	}, 'main.v')
 	progressed_out := run_good(v_bin, 'recursive_str_dump_progressed_receiver', 'struct Item {
 mut:
 	remaining int
@@ -9543,6 +9545,8 @@ fn main() {
 	}.str()
 }
 ')
+	nop_result := run_compiled_project(nop_name, nop_build.wait())
+	assert nop_result.run_output == ''
 	assert progressed_out.len > 0
 }
 
