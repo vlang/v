@@ -203,13 +203,14 @@ mut:
 	sum_by_ssa_type_sums    int = -1
 	sum_by_ssa_type_structs int = -1
 	// Parallel body construction (see worker.v).
-	is_worker         bool
-	seed_types        int
-	seed_fn_ids       map[string]int
-	spawn_counter     int
-	deferred_stubs    map[int]DeferredInterfaceStub
-	type_requests     map[int]LazyTypeRequest
-	merged_global_ids map[string]int
+	is_worker            bool
+	seed_types           int
+	seed_fn_ids          map[string]int
+	spawn_counter        int
+	method_value_counter int
+	deferred_stubs       map[int]DeferredInterfaceStub
+	type_requests        map[int]LazyTypeRequest
+	merged_global_ids    map[string]int
 	// Worker-built functions had their string literals expanded by the worker.
 	materialized_functions    []bool
 	generated_interface_stubs map[string]bool
@@ -10964,7 +10965,16 @@ fn (mut b Builder) build_assign(node flat.Node) {
 			addr := if lhs.kind == .selector {
 				b.build_selector_addr(lhs)
 			} else if lhs.kind == .prefix && lhs.children_count > 0 {
-				b.build_expr(b.a.child(&lhs, 0))
+				child := b.a.child(&lhs, 0)
+				ptr := b.build_expr(child)
+				// A mutable fixed array points to inline elements. Give the store the
+				// full array type so it copies the elements into the caller's storage.
+				if name := b.fixed_array_expr_type_name(child) {
+					array_type := b.resolve_struct_storage_type(name, b.cur_module)
+					b.emit1(.bitcast, b.m.type_store.get_ptr(array_type), ptr)
+				} else {
+					ptr
+				}
 			} else {
 				b.build_index_lvalue_addr(lhs_id, lhs, node.op)
 			}
@@ -12310,7 +12320,7 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			if addr := b.native_global_selector_addr(node) {
 				return b.load_native_global(addr)
 			}
-			return b.build_selector(node)
+			return b.build_selector(id, node)
 		}
 		.index {
 			return b.build_index(id, node)
@@ -12523,10 +12533,7 @@ fn (b &Builder) enum_value_for_type(type_name_id u32, member string) ?int {
 	return b.enum_field_value_for_type(type_name_id, member, true)
 }
 
-fn (b &Builder) enum_field_value_for_type(type_name_id u32, member string, as_flag_bit bool) ?int {
-	if type_name_id == 0 || type_name_id in [flat.source_type_int, flat.source_type_unknown] {
-		return none
-	}
+fn (b &Builder) enum_base_type_id(type_name_id u32) u32 {
 	mut resolved_enum_id := ssa_pointer_base_source_type(type_name_id)
 	for _ in 0 .. 32 {
 		if target_source_id := b.type_alias_target(resolved_enum_id) {
@@ -12537,6 +12544,14 @@ fn (b &Builder) enum_field_value_for_type(type_name_id u32, member string, as_fl
 		}
 		break
 	}
+	return resolved_enum_id
+}
+
+fn (b &Builder) enum_field_value_for_type(type_name_id u32, member string, as_flag_bit bool) ?int {
+	if type_name_id == 0 || type_name_id in [flat.source_type_int, flat.source_type_unknown] {
+		return none
+	}
+	resolved_enum_id := b.enum_base_type_id(type_name_id)
 	resolved_enum_name := flat.source_type_name(resolved_enum_id)
 	raw_member := member.trim_left('.')
 	member_keys := enum_member_lookup_keys(raw_member)
@@ -14465,6 +14480,17 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 	} else {
 		b.build_expr(rhs_id)
 	}
+	if node.op in [.eq, .ne] {
+		// Only enum values require a load. Integer zero compares against the address.
+		if b.is_pointer_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs))
+			&& (rhs_node.kind == .enum_val || b.is_enum_type_name(b.enum_base_type_id(rhs_type_name_source_id_2))) {
+			lhs = b.emit1(.load, b.deref_type(lhs), lhs)
+		}
+		if b.is_pointer_type(b.value_type(rhs)) && b.is_int_type(b.value_type(lhs))
+			&& (lhs_node.kind == .enum_val || b.is_enum_type_name(b.enum_base_type_id(lhs_type_name_source_id))) {
+			rhs = b.emit1(.load, b.deref_type(rhs), rhs)
+		}
+	}
 	if node.op in [.amp, .pipe, .xor] {
 		if b.is_pointer_type(b.value_type(lhs)) && b.is_flag_enum_expr(lhs_id) {
 			lhs = b.emit1(.load, b.deref_type(lhs), lhs)
@@ -16272,6 +16298,12 @@ fn (mut b Builder) build_selector_addr(node flat.Node) ValueID {
 		base_addr := b.build_selector_addr(base)
 		return b.get_field_ptr(base_addr, node.value_text())
 	}
+	// A lowered map lookup is a dereference of the entry pointer. Keep
+	// that address for field updates instead of copying the struct.
+	if base.kind == .prefix && base.op == .mul && base.children_count == 1 {
+		base_addr := b.build_lvalue_addr(base_id)
+		return b.get_field_ptr(base_addr, node.value_text())
+	}
 	if base.kind == .index {
 		base_addr := b.build_index_addr(base_id, base)
 		return b.get_field_ptr(base_addr, node.value_text())
@@ -16621,6 +16653,13 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	fn_node_id := b.a.child(&node, 0)
 	fn_node := b.a.nodes[int(fn_node_id)]
 	fn_name := fn_node.value_text()
+	if node.flags & flat.node_flag_channel_str != 0 && b.target_lowers_atomics() {
+		if helper := b.channel_function_ref('sync.channel_str') {
+			channel := b.build_expr(b.a.child(&node, 1))
+			elem := b.build_expr(b.a.child(&node, 2))
+			return b.emit3(.call, b.str_type, helper, channel, elem)
+		}
+	}
 	if fn_node.kind == .selector && fn_name in ['try_push', 'try_pop'] {
 		if value := b.build_channel_try_call(node, fn_node) {
 			return value
@@ -17500,6 +17539,13 @@ fn (mut b Builder) register_interface_method_stub_for(name string, base_id flat.
 	return stub_id
 }
 
+struct InterfaceDispatchTarget {
+	method_id   int
+	dispatch_id TypeID
+	impl        u32
+	owner       u32
+}
+
 fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id u32, func_name string, method string, param_types []TypeID, ret_type TypeID) {
 	impl_ids := b.tc.interface_impl_names(interface_id)
 	old_func := b.cur_func
@@ -17537,8 +17583,7 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 
 	mut cases := []BlockID{}
 	mut checks := []BlockID{}
-	mut methods := []int{}
-	mut concrete_types := []TypeID{}
+	mut targets := []InterfaceDispatchTarget{}
 	for impl_id in impl_ids {
 		impl_name := flat.source_type_name(impl_id).trim_left('&').trim_space()
 		if impl_name == 'array' || impl_name.starts_with('[]') {
@@ -17548,14 +17593,22 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 			// `C.array.<method>` symbols in native backends.
 			continue
 		}
-		method_id := b.interface_concrete_method_id(impl_id, method) or { continue }
+		mut owner := flat.source_type_id(impl_name)
+		method_id := b.interface_concrete_method_id(impl_id, method) or {
+			owner = b.tc.embedded_method_value_owner(owner, method) or { continue }
+			b.interface_concrete_method_id(owner, method) or { continue }
+		}
 		if method_id == func_id {
 			continue
 		}
 		checks << b.m.add_block(func_id, 'interface_${method}_check_${cases.len}')
 		cases << b.m.add_block(func_id, 'interface_${method}_case_${cases.len}')
-		methods << method_id
-		concrete_types << b.interface_dispatch_id(interface_type, impl_id)
+		targets << InterfaceDispatchTarget{
+			method_id:   method_id
+			dispatch_id: b.interface_dispatch_id(interface_type, impl_id)
+			impl:        flat.source_type_id(impl_name)
+			owner:       owner
+		}
 	}
 	default_block := b.m.add_block(func_id, 'interface_${method}_default')
 	if checks.len == 0 {
@@ -17570,9 +17623,10 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 		return
 	}
 	b.block_instr1(.jmp, entry, b.void_type, ValueID(checks[0]))
-	for index, method_id in methods {
+	for index, target in targets {
+		method_id := target.method_id
 		b.cur_block = checks[index]
-		concrete_type := concrete_types[index]
+		concrete_type := target.dispatch_id
 		type_const := b.m.get_or_add_const(b.i32_type, '${concrete_type}')
 		matches := b.block_instr2(.eq, checks[index], b.i1_type, concrete_typ, type_const)
 		next := if index + 1 < checks.len {
@@ -17595,15 +17649,26 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 			}
 		}
 		if method_params.len == 0 {
-			method_params << b.resolve_type(impl_ids[index])
+			method_params << b.resolve_type(target.owner)
 		}
 		mut call_args := []ValueID{}
 		call_args << b.m.add_value(.func_ref, b.void_type, b.m.funcs[method_id].name, method_id)
+		// The interface stores the outer object even when the method belongs
+		// to a later embed. Adjust its address before adapting the receiver.
+		mut address := object
+		if target.owner != target.impl {
+			outer := b.emit1(.bitcast, b.m.type_store.get_ptr(b.resolve_type(target.impl)), object)
+			field := flat.source_type_name(target.owner).all_after_last('.').all_before('[')
+			address = b.get_field_ptr(outer, field)
+			if b.is_pointer_type(b.deref_type(address)) {
+				address = b.emit1(.load, b.deref_type(address), address)
+			}
+		}
 		receiver_type := method_params[0]
 		receiver := if b.is_pointer_type(receiver_type) {
-			b.emit1(.bitcast, receiver_type, object)
+			b.emit1(.bitcast, receiver_type, address)
 		} else {
-			receiver_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(receiver_type), object)
+			receiver_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(receiver_type), address)
 			b.emit1(.load, receiver_type, receiver_ptr)
 		}
 		call_args << receiver
@@ -17843,6 +17908,16 @@ fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_typ
 			array_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(param_type), value)
 			return b.emit1(.load, param_type, array_ptr)
 		}
+	}
+	// Tuple returns and destructuring assignments can both introduce
+	// an option wrapper. Values that already are options, or pointers to
+	// options (e.g. stores through a `mut ?T` parameter slot), pass through.
+	// Fixed-array payloads arrive as storage pointers; their existing paths
+	// copy the elements, so they are not wrapped here.
+	if value_type != param_type && int(id) >= 0 && b.is_option_type(param_type)
+		&& !b.is_option_or_option_ptr_type(value_type)
+		&& !b.is_fixed_array_option(param_type) {
+		return b.build_option_value(param_type, b.a.nodes[int(id)].kind != .none_expr, value)
 	}
 	if b.is_multi_type(param_type) {
 		// The i128 and u128 storage types are identical. Use the source
@@ -19250,7 +19325,7 @@ fn (b &Builder) should_pass_ident_addr_for_ptr_param(addr ValueID, param_type Ty
 	return arg.kind !in [.ptr_t, .func_t]
 }
 
-fn (mut b Builder) build_selector(node flat.Node) ValueID {
+fn (mut b Builder) build_selector(id flat.NodeId, node flat.Node) ValueID {
 	if b.has_packed_arrays && node.value_text() == 'len' && node.children_count > 0 {
 		if info := b.packed_array_info(b.a.child(&node, 0)) { return b.multi_int(info.len) }
 	}
@@ -19290,6 +19365,9 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 	base_id := b.a.child(&node, 0)
 	base := b.a.nodes[int(base_id)]
 	field_name := node.value_text()
+	if method_value := b.build_method_value(id, node) {
+		return method_value
+	}
 	if field_name == 'len' {
 		if array_type_source_id := b.fixed_array_expr_type_name(base_id) {
 			return b.fixed_array_len_value(b.fixed_array_len_text(array_type_source_id))
@@ -21267,6 +21345,25 @@ fn (b &Builder) option_payload_type_name(id flat.NodeId) u32 {
 		return syntax.raw_base()
 	}
 	return name
+}
+
+// is_option_or_option_ptr_type reports whether typ_id is an option or a pointer to one.
+fn (b &Builder) is_option_or_option_ptr_type(typ_id TypeID) bool {
+	if b.is_option_type(typ_id) {
+		return true
+	}
+	if typ_id <= 0 || typ_id >= b.m.type_store.types.len {
+		return false
+	}
+	typ := b.m.type_store.types[typ_id]
+	return typ.kind == .ptr_t && b.is_option_type(typ.elem_type)
+}
+
+// is_fixed_array_option reports whether the option typ_id wraps a fixed array.
+fn (b &Builder) is_fixed_array_option(typ_id TypeID) bool {
+	payload := b.option_value_type(typ_id)
+	return payload > 0 && payload < b.m.type_store.types.len
+		&& b.m.type_store.types[payload].kind == .array_t
 }
 
 fn (b &Builder) is_option_type(typ_id TypeID) bool {

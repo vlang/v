@@ -612,12 +612,13 @@ This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
 The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals. The `noinline`,
-`manualfree`, `markused`, `unsafe`, `must_use`, `deprecated`, `deprecated_after` and
-`no_profile` attributes do not change a body's meaning and are accepted too. A call to a
-`noreturn` function is treated as a call that can return. Other function attributes, such as
-`@[if flag ?]`, are skipped. The `has_globals`, `generated`, `manualfree`,
-`deprecated` and `deprecated_after` module attributes are accepted; uses of globals are still
-skipped. Other module attributes, such as `translated`, block verification of the file.
+`manualfree`, `markused`, `unsafe`, `must_use`, `deprecated`, `deprecated_after`,
+`no_profile`, `no_trace` and `reused` attributes do not change a body's meaning and are
+accepted too. A call to a `noreturn` function is treated as a call that can return. Other
+function attributes, such as `@[if flag ?]`, are skipped. The `has_globals`, `generated`,
+`manualfree`, `deprecated` and `deprecated_after` module attributes are accepted; uses of
+globals are still skipped. Other module attributes, such as `translated`, block verification of
+the file.
 
 `#include`, `#preinclude`, `#postinclude`, `#insert`, `#pkgconfig` and `#flag` directives
 belong to the trusted C toolchain, like the headers of the default C preamble. Raw C
@@ -644,11 +645,14 @@ of a `&u8` parameter, `key in m` for a map or array, and an integer, Boolean or 
 its struct type, as in `list.count` for a generic `List[T]`. An opaque dynamic array, such as a
 field `buf []u8`, reads as an array, so `b.buf[i]` is checked against `b.buf.len`; elements of
 other types are opaque and keep their type, as in `t.nodes[i].left`. An element of a nested
-array such as `[][]u8` is an opaque array whose `len` is unknown on every read. `m[key]` and
-`m[key] or { ... }` of an opaque map give a fresh value, a literal of an opaque struct such as
-`Box[int]{ v: x }` is opaque unless a default can run code, and `for x in s.items` loops over an
-opaque array. When the body can write memory, every iteration reads a new length and element,
-as V reads the field again. Reads of one path without an index agree until the next call or
+array such as `[][]u8` is an opaque array whose `len` is unknown on every read. Fields of an
+embedded struct are promoted, as `e.depth` from `Options` in `struct Enc { Options }`, and
+`e.Options` reads the embedded value; a reference such as `&Node[T]` reads its target's
+fields. `m[key]` and `m[key] or { ... }` of an opaque map give a fresh value, a literal of an
+opaque struct such as `Box[int]{ v: x }` is opaque unless a default can run code, and
+`for x in s.items` loops over an opaque array. When the body can write memory, every
+iteration reads a new length and element, as V reads the field again. Reads of one path
+without an index agree until the next call or
 write that can change memory, such as an element or field assignment, an append or an
 interpolation of a struct, whose `str` method can run any code; each loop iteration starts
 over. Operator overloads, `in` on opaque arrays or maps of struct elements, reads of missing
@@ -693,7 +697,9 @@ whenever the callee fails, whatever the callee is. A fallback for an opaque payl
 itself be opaque.
 
 A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
-own proof. By default a call gives the mutable local a fresh value of the same shape.
+own proof. By default a call gives the mutable local a fresh value of the same shape. An
+option or result call with `mut` arguments is an abstract call through its signature, unless
+a parameter has a range type or a struct `invariant`, which only an expanded call checks.
 A write frame can preserve fields and constrain the new value. A function is skipped when a
 `mut` parameter can share memory with another `mut`, reference, array or interface parameter: a
 struct with a field or nested struct of the other's type, a reference to a scalar of an array
@@ -727,8 +733,23 @@ passed to a `mut` parameter or receiver, as in `buf.clear()`, gets a fresh value
 caller's proof does not depend on the callee, which is reported as skipped on its own when it
 belongs to the selection. A callee that panics or never returns only removes paths.
 `a, b := f(x)` of a callee with several results gives each binding a fresh value. A call
-through a function-typed parameter, as `predicate(x)` for `predicate fn (int) bool`, is an
-abstract call through the declared type that can write any memory the caller exposed.
+through a function-typed parameter or struct field, as `predicate(x)` for
+`predicate fn (int) bool` or `options.handle(x)`, is an abstract call through the declared
+type, or the function type its alias names, that can write any memory the caller exposed. A
+call of a function value or an interface method is skipped when a parameter's type has a
+range or a struct `invariant`: the function that runs assumes them, and no check of the
+argument would establish them. The `requires` clause of a function stored in such a value is
+not known at the call and is not checked; only its runtime check applies. A call that would
+have to be abstract, but whose callee has a `requires` clause or a range-typed parameter, is
+skipped.
+
+A struct with an `invariant` must satisfy it wherever the proof stops modeling it: as an
+argument of an abstract call, an operand of an overloaded operator, an interpolated value, or
+a value stored in an unmodeled field. Passing such a struct to an abstract call by reference
+or as `mut`, writing its fields through an unmodeled value, and an unmodeled struct literal
+with range-typed fields, such as `Box[Percent]{ v: n }`, are skipped. So are calls of a
+function value that takes a type parameter `T` when the program declares any range or
+invariant.
 Named arguments such as `f(x, n: 4)` are fields of the trailing `@[params]` struct, an omitted
 trailing argument only runs its defaults, and extra arguments go to a variadic tail; each one
 is handled like a separate argument. A call to a checked function without `requires` clauses
@@ -803,8 +824,12 @@ opaque parameter of a checked callee accepts any value, such as `none`, after ch
 `a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a mutable local array
 fresh elements of the same length, and `a.sorted()` and `a.reverse()` return such an array; a
 comparison that can call code runs like an abstract call, and a `sort_with_compare` comparator
-must be a named function. An enum shorthand argument such as `.not_found` takes the enum of the
-parameter, and `x in [a, b]` compares `x` with each element.
+must be a named function. For elements of a builtin type, `a.contains(x)` is a fresh Boolean,
+and `a.index(x)` and `a.last_index(x)` are -1 or an unknown index inside the array.
+`a.join(sep)`, `a.join_lines()`, `[]u8.bytestr()`, `[]u8.hex()` and `[]rune.string()` return new
+strings, which share no memory with a mutable array.
+An enum shorthand argument such as `.not_found` takes the enum of the parameter, and
+`x in [a, b]` compares `x` with each element.
 
 A method call on an opaque value or field, such as `c.mu.lock()` or `sb.write_string(s)`,
 resolves by the value's declared type and is an abstract call. `v verify` reads the
@@ -1035,10 +1060,16 @@ are false. `msvc` and `mingw` are false except on Windows, and `native` is false
 
 Other flags, such as `tinyc`, `clang`, `debug`, `prod` and `-d` defines, are not decided by
 the proof. Each becomes a free Boolean, so every branch it allows must verify, and the
-result holds for every C compiler and define. Branches that the host target cannot compile
-are not translated. `@BACKEND == 'c'` is true and `@BACKEND != 'c'` is false, because the proof
-models the C backend. Other compile-time comparisons and `$if` value expressions are
-unsupported.
+result holds for every C compiler and define that selects the same source files. Branches
+that the host target cannot compile are not translated. `@BACKEND == 'c'` is true and
+`@BACKEND != 'c'` is false, because the proof models the C backend. Other compile-time
+comparisons are unsupported. An `$if` with an `$else` is also accepted as a value, as in
+`flags := $if debug { 1 } $else { 0 }`: an undecided one can have the value of either
+branch, and both branches must have the same type.
+
+Code under a flag can call functions of a file that this build leaves out, such as
+`impl_d_flag.v`. `v verify` reads only the signatures of these files. A call to such a
+function is an abstract call, and its body is not checked.
 
 The compiler accepts one declaration of a function per file of a family that differs only by
 a backend or architecture suffix, such as `bits.v`, `bits.c.v` and `bits.arm64.v` in the
@@ -1109,8 +1140,10 @@ The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and
 struct attributes and field attributes such as `required` or `json` leave field values
 unchanged and are accepted. Structs of imported modules, as in `t time.Time`, are modeled
 too. The verifier skips other defaults, unions, generic, C and `typedef` structs, embedded
-structs, aggregate comparisons and positional literals. Use a separate local for an `if` or
-`match` value in a field initializer or in a call that takes a struct.
+structs and aggregate comparisons. A positional literal such as `Size{w, h}` sets the fields
+in declaration order. `Size{ ...base, h: v }` copies `base`, a value of the same type, before
+it evaluates `v`; the literal must satisfy the struct's `invariant`. Use a separate
+local for an `if` or `match` value in a field initializer or in a call that takes a struct.
 
 Methods with a receiver of any parameter type, including operator overloads such as `==`,
 are checked as functions. Calls resolve struct receivers, and builtin methods of other

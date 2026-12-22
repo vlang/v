@@ -74,6 +74,10 @@ fn test_vc_compat_cache_bridge_only_changes_the_old_publication_call() ! {
 		compiled := os.exec([cc, '-std=c99', '-Werror', ...flags, '-fsyntax-only', filtered_source])
 		assert compiled.exit_code == 0, compiled.output
 	}
+	os.write_file(source, text.replace('__v_result_bool', '__Vr_bool'))!
+	compact := os.exec(command)
+	assert compact.exit_code == 0, compact.output
+	assert compact.output == filtered.output.replace('__v_result_bool', '__Vr_bool')
 	for current in [
 		text.replace('__v_result result = os__link(temporary, destination);', '__v_result result = driver__link_native_c_object(temporary, destination);'),
 		text.replace('driver__publish_native_c_object(', 'other_publication('),

@@ -1,6 +1,22 @@
+import arrays.parallel
 import os
 import v.cmdexec
 import v.tempname
+
+const ownership_build_modes = [[]string{}, ['-no-parallel']]
+
+fn ownership_output(prefix string, mode []string) string {
+	return prefix + if mode.len == 0 { '_parallel' } else { '_serial' }
+}
+
+// Each GC mode rewrites the fixture, so finish both builds before changing its source.
+fn build_ownership_modes(source string, prefix string, gc_mode string, flags []string) []os.Result {
+	return parallel.amap(ownership_build_modes, fn [source, prefix, gc_mode, flags] (mode []string) os.Result {
+		output := ownership_output(prefix, mode)
+		return os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-autofree', '-gc',
+			gc_mode, '-no-prealloc', ...flags, ...mode, '-o', output, source])
+	}, workers: 2)
+}
 
 fn test_ownership_map_clear_and_string_key_lifetime() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_map_clear_pointer_${os.getpid()}')
@@ -83,15 +99,9 @@ fn check_int_clear() {
 		calls << '\tcheck_string_key_lifetime()'
 		expected << 'ok'
 		os.write_file(source, fixture + '\nfn main() {\n${calls.join('\n')}\n}\n')!
-		for mode in ['', '-no-parallel'] {
-			output := os.join_path(root, 'app')
-			mut args := [@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-autofree', '-gc',
-				gc_mode, '-no-prealloc', '-o', output]
-			if mode != '' {
-				args << mode
-			}
-			args << root
-			result := os.exec(args)
+		prefix := os.join_path(root, 'app')
+		for i, result in build_ownership_modes(root, prefix, gc_mode, []) {
+			output := ownership_output(prefix, ownership_build_modes[i])
 			assert result.exit_code == 0, result.output
 			run := os.exec([output])
 			assert run.exit_code == 0, run.output
@@ -140,15 +150,15 @@ fn test_ownership_match_scope_runtime_with_simple_and_staged_subjects() {
 		}
 		os.write_file(source, code)!
 		keep_c := if compile_only { ['-keepc'] } else { []string{} }
-		for i, mode in [[]string{}, ['-no-parallel']] {
-			output := os.join_path(root, 'ownership_match_scope_${os.getpid()}_${gc_mode}_${i}')
-			build := os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-autofree',
-				'-gc', gc_mode, '-no-prealloc', ...keep_c, ...mode, '-o', output, source])
+		prefix := os.join_path(root, 'ownership_match_scope_${os.getpid()}_${gc_mode}')
+		for i, build in build_ownership_modes(source, prefix, gc_mode, keep_c) {
+			mode := ownership_build_modes[i]
+			output := ownership_output(prefix, mode)
 			assert build.exit_code == 0, build.output
 			if compile_only {
 				tmp := os.vtmp_dir()
-				prefix := os.file_name(output) + '.'
-				retained := os.ls(tmp)!.filter(it.starts_with(prefix) && it.ends_with('.tmp.c'))
+				c_prefix := os.file_name(output) + '.'
+				retained := os.ls(tmp)!.filter(it.starts_with(c_prefix) && it.ends_with('.tmp.c'))
 				assert retained.len == 1, 'expected one retained C file for ${output}, got ${retained}'
 				c_path := os.join_path(tmp, retained[0])
 				defer { os.rm(c_path) or {} }
@@ -246,8 +256,13 @@ fn selected_mode() string { return "ownership" }
 $compile_error("ownership flag selected the non-ownership file")
 ')!
 	for flag in ['-ownership', '--ownership', '-autofree'] {
-		for mode in ['-no-parallel', ''] {
-			out := os.execute('${os.quoted_path(@VEXE)} -no-memory-limit -nocache -cc clang ${flag} ${mode} run ${os.quoted_path(root)}')
+		results := parallel.amap(ownership_build_modes, fn [root, flag] (mode []string) os.Result {
+			output := ownership_output(os.join_path(root, 'app'), mode)
+			return os.exec([@VEXE, '-no-memory-limit', '-nocache', '-cc', 'clang', flag, ...mode,
+				'-o', output, 'run', root])
+		}, workers: 2)
+		for i, out in results {
+			mode := ownership_build_modes[i]
 			assert out.exit_code == 0, '${flag} ${mode}: ${out.output}'
 			assert out.output.trim_space() == 'ok', out.output
 		}
