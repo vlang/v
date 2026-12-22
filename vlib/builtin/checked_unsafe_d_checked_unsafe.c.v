@@ -6,6 +6,17 @@ module builtin
 fn C.checked_unsafe_lock_acquire()
 fn C.checked_unsafe_lock_release()
 
+// Native checked builds redirect the libc allocation names, so the allocator's
+// own platform calls bind the real functions under private names.
+@[c: 'malloc']
+fn C.cu_libc_malloc(n uint) voidptr
+
+@[c: 'free']
+fn C.cu_libc_free(ptr voidptr)
+
+@[c: 'realloc']
+fn C.cu_libc_realloc(ptr voidptr, n uint) voidptr
+
 // Checked-unsafe allocator: the manual-memory half of `-checked-unsafe`
 // (`-d checked_unsafe`). See RFC vlang/rfcs#41 and vlang/v#34304.
 //
@@ -62,7 +73,7 @@ fn cu_platform_malloc(n int) &u8 {
 	$if windows {
 		return unsafe { &u8(C._aligned_malloc(n, 1)) }
 	} $else {
-		return unsafe { &u8(C.malloc(n)) }
+		return unsafe { &u8(C.cu_libc_malloc(uint(n))) }
 	}
 }
 
@@ -71,7 +82,7 @@ fn cu_platform_free(ptr voidptr) {
 	$if windows {
 		unsafe { C._aligned_free(ptr) }
 	} $else {
-		C.free(ptr)
+		C.cu_libc_free(ptr)
 	}
 }
 
@@ -80,7 +91,7 @@ fn cu_platform_realloc(ptr voidptr, n int) voidptr {
 	$if windows {
 		return unsafe { C._aligned_realloc(ptr, n, 1) }
 	} $else {
-		return unsafe { C.realloc(ptr, n) }
+		return unsafe { C.cu_libc_realloc(ptr, uint(n)) }
 	}
 }
 
@@ -233,4 +244,33 @@ fn cu_quarantine_push_locked(ptr voidptr, lower u64, upper u64) {
 		h := cu_header(ptr)
 		cu_platform_free(unsafe { voidptr(u64(h) - h.offset) })
 	}
+}
+
+// v_checked_malloc is the native backends' checked allocation entry point.
+// The i64 parameters match the libc externs that SSA redirects here.
+@[markused]
+pub fn v_checked_malloc(n i64) voidptr {
+	return unsafe { voidptr(cu_alloc(int(n))) }
+}
+
+@[markused]
+pub fn v_checked_calloc(count i64, size i64) voidptr {
+	total := count * size
+	if count < 0 || size < 0 || (count != 0 && total / count != size) {
+		return unsafe { nil }
+	}
+	return unsafe { voidptr(cu_calloc(int(total), false)) }
+}
+
+@[markused]
+pub fn v_checked_realloc(ptr voidptr, n i64) voidptr {
+	return unsafe { voidptr(cu_realloc(&u8(ptr), int(n))) }
+}
+
+// v_checked_free releases a block through the checked allocator, which
+// validates its header first. Foreign memory needs
+// -d checked_unsafe_allow_foreign_free, like the C backend.
+@[markused]
+pub fn v_checked_free(ptr voidptr) {
+	cu_free(ptr)
 }

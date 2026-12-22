@@ -11735,9 +11735,9 @@ management: V allocations are tracked, so double frees, invalid frees and
 use-after-free accesses panic instead of corrupting memory, and indexing also
 validates the final address against the tracked allocation, so a corrupted or
 torn array or string header cannot turn the length check into an out-of-bounds
-access. The native backends (`-b amd64`, `-b arm64`) currently keep the index
-bounds checks only and print a warning about the checks that are not enforced
-there yet.
+access. The native backends (`-b amd64`, `-b arm64`) also use the checked
+allocator, but pointer access checks (`p[i]`, `*p`, `p.field`) are still only
+enforced by the C backend.
 
 Pointer field accesses (`p.field`) are validated against the tracked allocation
 too, so reading or writing a field after `free` panics instead of touching stale

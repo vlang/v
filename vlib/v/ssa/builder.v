@@ -2557,6 +2557,8 @@ fn (mut b Builder) register_functions() {
 	b.bind_export_fn_shadows()
 	if b.native_prealloc {
 		b.register_native_arena()
+	} else if b.checked_unsafe {
+		b.install_checked_allocator()
 	}
 	if b.m.target.ptr_size == 8 {
 		b.register_basic_format_stubs()
@@ -6539,6 +6541,22 @@ fn (mut b Builder) register_native_arena() {
 	// A caller may receive either kind of storage, including from a worker.
 	b.m.c_extern_symbols['free'] = 'v_arm64_arena_free'
 	b.m.c_extern_symbols['realloc'] = 'v_arm64_arena_realloc'
+}
+
+// install_checked_allocator redirects the libc allocation names that native
+// code calls to the checked allocator's entry points. The mapping is resolved
+// by the amd64 and arm64 code generators when they emit a call symbol.
+fn (mut b Builder) install_checked_allocator() {
+	for plain, checked in {
+		'malloc':  'v_checked_malloc'
+		'calloc':  'v_checked_calloc'
+		'realloc': 'v_checked_realloc'
+		'free':    'v_checked_free'
+	} {
+		if checked in b.source_fn_names {
+			b.m.c_extern_symbols[plain] = checked
+		}
+	}
 }
 
 fn (mut b Builder) allocation_ref(typ TypeID, name string) ValueID {

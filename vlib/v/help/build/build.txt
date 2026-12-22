@@ -210,8 +210,9 @@ NB: the build flags are shared with the run command too:
     use-after-free accesses panic instead of corrupting memory. Intended for tests, fuzzing
     and hardening builds. Note: this option overrides -no-bounds-checking . With `-gc none`,
     indexes are also validated against the tracked allocation. Pointer field accesses are
-    checked against the tracked allocation as well. The native backends currently keep the
-    bounds checks only and warn about the checks they do not enforce yet.
+    checked against the tracked allocation as well. The native backends also use
+    the checked allocator, but pointer access checks (`p[i]`, `*p`, `p.field`) are
+    still only enforced by the C backend.
 
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.

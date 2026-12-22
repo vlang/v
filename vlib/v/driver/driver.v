@@ -13747,12 +13747,6 @@ pub fn run(args []string) {
 			exit(1)
 		}
 	}
-	if checked_unsafe && is_native_ssa_backend(backend) {
-		// The `checked_unsafe` define selects builtin's checked allocator, which
-		// calls C lock helpers that the native backends do not link. They keep
-		// only the SSA index bounds checks (`prefs.checked_unsafe`).
-		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
-	}
 	if compiler_errors.json_output() {
 		// The details of a diagnostic are text, whatever `-color` asked for.
 		ansi.set_colors_enabled(false)
@@ -14656,8 +14650,8 @@ pub fn run(args []string) {
 	if checked_unsafe && backend in ['amd64', 'arm64'] {
 		// The native backends currently implement the bounds-check half of the
 		// mode. Say so instead of letting a hardening build believe that the
-		// allocator and pointer checks are active.
-		eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only; manual memory and pointer checks are not enforced yet')
+		// pointer access checks are active.
+		eprintln('warning: -checked-unsafe on the native backend keeps index bounds and manual memory checks; pointer access checks are not enforced yet')
 	}
 	prefs.enable_globals = enable_globals_compat
 	// Older bootstrap compilers still require the stdlib's compatibility headers.
