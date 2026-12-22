@@ -112,3 +112,43 @@ fn test_embedded_fs_rejects_invalid_paths() {
 		assert false
 	}
 }
+
+fn test_embedded_fs_glob() {
+	ef := sample_fs()
+	assert fs.glob(ef, '*')! == ['a.txt', 'sub']
+	assert fs.glob(ef, '*.txt')! == ['a.txt']
+	assert fs.glob(ef, 'sub/*')! == ['sub/b.txt']
+	assert fs.glob(ef, 'missing/*')! == []string{}
+	if _ := fs.glob(ef, '../*') {
+		assert false
+	}
+}
+
+fn test_embedded_file_handle_read_at() {
+	ef := sample_fs()
+	expected := os.read_bytes(data_path('a.txt'))!
+	mut file := ef.open_file('a.txt')!
+	mut buf := []u8{len: 2}
+	assert file.read_at(mut buf, 0)! == 2
+	assert buf.bytestr() == expected[..2].bytestr()
+	// read_at does not move the read position.
+	mut first := []u8{len: 1}
+	assert file.read(mut first)! == 1
+	assert first.bytestr() == expected[..1].bytestr()
+	mut at_end := []u8{len: 1}
+	if _ := file.read_at(mut at_end, i64(expected.len)) {
+		assert false
+	} else {
+		assert err is io.Eof
+	}
+}
+
+fn test_read_file_range() {
+	ef := sample_fs()
+	expected := os.read_bytes(data_path('a.txt'))!
+	assert fs.read_file_range(ef, 'a.txt', 0, expected.len)!.bytestr() == expected.bytestr()
+	if expected.len > 1 {
+		part := fs.read_file_range(ef, 'a.txt', 1, expected.len - 1)!
+		assert part.bytestr() == expected[1..].bytestr()
+	}
+}

@@ -285,11 +285,14 @@ fn (mut p Parser) embed_files_node(embed_start int, patterns []string, options E
 
 // embed_fs_node builds `EmbeddedFS{ root: ..., aroot: ..., files: [...] }`.
 fn (mut p Parser) embed_fs_node(embed_start int, root string, abs_root string, files []string, options EmbedDirOptions) flat.NodeId {
+	// An embedded payload is never re-read from disk, so the absolute root is
+	// only kept for development builds that reload from it.
+	needs_runtime_path := !p.embed_file_payload_is_embedded()
 	mut elements := []flat.NodeId{cap: files.len}
 	for file in files {
 		rel := embed_relative_name(abs_root, file)
 		elements << p.embed_file_entry_node(embed_start, file, rel, embed_source_path(root,
-			rel), options.compression_type)
+			rel), options.compression_type, needs_runtime_path)
 	}
 	files_array := p.a.add_node(flat.Node{
 		kind:           .array_literal
@@ -299,7 +302,7 @@ fn (mut p Parser) embed_fs_node(embed_start int, root string, abs_root string, f
 	})
 	fields := [
 		p.embed_file_field('root', p.add_val_id(5, root)),
-		p.embed_file_field('aroot', p.add_val_id(5, abs_root)),
+		p.embed_file_field('aroot', p.add_val_id(5, if needs_runtime_path { abs_root } else { '' })),
 		p.embed_file_field('files', files_array),
 	]
 	return p.a.add_node(flat.Node{
@@ -313,16 +316,15 @@ fn (mut p Parser) embed_fs_node(embed_start int, root string, abs_root string, f
 }
 
 // embed_file_entry_node builds one `EmbeddedFile{ name: ..., file: EmbedFileData{...} }`.
-fn (mut p Parser) embed_file_entry_node(embed_start int, abs_path string, rel_name string, source_path string, compression_type string) flat.NodeId {
+fn (mut p Parser) embed_file_entry_node(embed_start int, abs_path string, rel_name string, source_path string, compression_type string, needs_runtime_path bool) flat.NodeId {
 	size := int(os.file_size(abs_path))
 	mut data_fields := [
 		p.embed_file_field('path', p.add_val_id(5, source_path)),
-		p.embed_file_field('apath', p.add_val_id(5, abs_path)),
+		p.embed_file_field('apath', p.add_val_id(5, if needs_runtime_path { abs_path } else { '' })),
 		p.embed_file_field('len', p.add_val_id(1, size.str())),
 	]
-	if payload := p.embed_file_uncompressed_data(abs_path, embed_start) {
-		data_fields << p.embed_file_field('uncompressed', p.embed_file_payload_cast(payload,
-			flat.source_type_id('&u8')))
+	if payload := p.embed_file_payload(abs_path, compression_type, embed_start) {
+		data_fields << p.embed_payload_fields(payload)
 	}
 	if compression_type !in ['none', 'zlib'] {
 		data_fields << p.a.add_node(flat.Node{

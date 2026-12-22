@@ -11000,6 +11000,10 @@ Note: compressing binary assets like png or zip files, usually will not gain you
 and in some cases may even take more space in the final executable, since they are
 already compressed.
 
+Compression is applied only when it makes the file smaller: an already compressed
+or tiny file is stored as it is. `EmbedFileData.compression()` reports what was
+stored (`'none'` or `'zlib'`).
+
 `$embed_file` returns
 [EmbedFileData](https://modules.vlang.io/v.embed_file.html#EmbedFileData)
 which could be used to obtain the file contents as `string` or `[]u8`.
@@ -11055,6 +11059,32 @@ builds.
 
 `EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
 `StatFS` and `SubFS`), so every `io.fs` helper works with it.
+
+`io.fs` also has `dir(path)`, which adapts a host directory to the same
+interfaces, so one program can read a directory in development and an embedded
+tree in production. `http.file_server` serves either over HTTP, and a `veb` app
+can mount one with `handle_static_fs` or `mount_static_fs_at`:
+
+```v ignore
+import io.fs
+import net.http
+import v.embed_file
+
+const web = $embed_dir('web/dist')
+
+fn main() {
+	mut server := http.Server{
+		handler: http.file_server(web, http.FileServerOptions{
+			spa: true
+		})
+	}
+	server.listen_and_serve()
+}
+```
+
+`http.file_server` handles `index.html`, optional directory listings, SPA
+fallback, `ETag`/`If-None-Match`, `Cache-Control`, byte ranges and
+pre-compressed siblings (`foo.gz`, `foo.zst`, `foo.br`).
 
 #### `$tmpl` for embedding and parsing V template files
 

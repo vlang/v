@@ -1,0 +1,22 @@
+// vtest vflags: -prod
+import io.fs
+import os
+import v.embed_file
+
+const compressed = $embed_file('zlib_data.txt', .zlib)
+const compressed_dir = $embed_dir('zlib_dir', .zlib)
+
+fn expected(name string) ![]u8 {
+	return os.read_bytes(os.join_path(os.dir(@FILE), name))
+}
+
+fn test_embed_file_zlib_round_trip() {
+	assert compressed.compression() == 'zlib'
+	assert compressed.to_string() == expected('zlib_data.txt')!.bytestr()
+}
+
+fn test_embed_dir_zlib_round_trip() {
+	assert compressed_dir.files.len == 1
+	assert compressed_dir.files[0].file.compression() == 'zlib'
+	assert fs.read_file(compressed_dir, 'big.txt')! == expected('zlib_dir/big.txt')!
+}

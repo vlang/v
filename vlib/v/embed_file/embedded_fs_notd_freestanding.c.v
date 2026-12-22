@@ -111,6 +111,28 @@ fn (mut handle EmbeddedFileHandle) read(mut buf []u8) !int {
 	return n
 }
 
+fn (mut handle EmbeddedFileHandle) read_at(mut buf []u8, offset i64) !int {
+	if handle.is_dir {
+		return error('fs: cannot read a directory at an offset')
+	}
+	if offset < 0 {
+		return error('fs: negative read offset')
+	}
+	payload := handle.file.data()
+	if offset >= i64(handle.file.len) {
+		return io.Eof{}
+	}
+	remaining := handle.file.len - int(offset)
+	n := if buf.len < remaining { buf.len } else { remaining }
+	if n > 0 {
+		unsafe {
+			// The payload lives for the whole program, or for this handle.
+			vmemcpy(buf.data, payload + int(offset), n)
+		}
+	}
+	return n
+}
+
 fn (mut handle EmbeddedFileHandle) seek(pos i64, mode os.SeekMode) ! {
 	if handle.is_dir {
 		return error('fs: cannot seek a directory')
@@ -243,6 +265,48 @@ pub fn (ef EmbeddedFS) stat(name string) !fs.FileInfo {
 		return fs.FileInfo(embedded_dir_info(name))
 	}
 	return error('fs: file does not exist: `${name}`')
+}
+
+// embed_pattern_has_meta reports whether `pattern` contains a glob metacharacter.
+fn embed_pattern_has_meta(pattern string) bool {
+	for c in pattern {
+		if c in [`*`, `?`, `[`, `\\`] {
+			return true
+		}
+	}
+	return false
+}
+
+// glob_walk expands `pattern` over the embedded tree, matching one pattern
+// element at a time like `fs.glob`, so a `*` never crosses a `/`.
+fn (ef EmbeddedFS) glob_walk(pattern string) ![]string {
+	if !embed_pattern_has_meta(pattern) {
+		fs.stat(ef, pattern) or { return []string{} }
+		return [pattern]
+	}
+	split_dir, file := path.split(pattern)
+	dir := if split_dir == '' { '.' } else { split_dir[..split_dir.len - 1] }
+	mut matches := []string{}
+	if embed_pattern_has_meta(dir) {
+		for sub_dir in ef.glob_walk(dir)! {
+			matches << ef.glob_walk(path.join(sub_dir, file))!
+		}
+	} else {
+		for entry in ef.read_dir(dir) or { return []string{} } {
+			if path.match(file, entry.name())! {
+				matches << path.join(dir, entry.name())
+			}
+		}
+	}
+	matches.sort()
+	return matches
+}
+
+pub fn (ef EmbeddedFS) glob(pattern string) ![]string {
+	if !fs.valid_path(pattern) {
+		return error('fs: invalid glob pattern `${pattern}`')
+	}
+	return ef.glob_walk(pattern)
 }
 
 pub fn (ef EmbeddedFS) sub(dir string) !fs.FS {
