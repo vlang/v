@@ -10131,6 +10131,14 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				}
 				'sort', 'sorted', 'sort_with_compare', 'sorted_with_compare' {
 					in_place := fn_node.value in ['sort', 'sort_with_compare']
+					if !in_place {
+						// sorted() returns a copy of the receiver, so Drop elements must be
+						// cloneable; without a clone() method the result silently aliases
+						// the source (#35551).
+						if bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) {
+							tc.record_error(.call_arg_mismatch, 'cannot clone sorted array elements: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
+						}
+					}
 					receiver := if in_place {
 						mutating_receiver_param_type(base_type)
 					} else {
