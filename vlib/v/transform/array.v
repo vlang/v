@@ -292,7 +292,7 @@ fn array_nested_eq_depth(typ_id u32) int {
 
 fn (mut t Transformer) make_array_push_many_call(lhs_addr NodeId, rhs NodeId, rhs_type_id u32) NodeId {
 	t.mark_fn_used('array__push_many')
-	rhs_value := t.stable_transformed_expr_for_reuse(rhs, rhs_type_id, 'push_many')
+	rhs_value := t.stable_transformed_expr_for_reuse(rhs, rhs_type_id, 'Ap')
 	return t.make_call_typed('array__push_many', [lhs_addr,
 		t.make_selector(rhs_value, 'data', flat.source_type_voidptr),
 		t.make_selector(rhs_value, 'len', flat.source_type_int)], flat.source_type_void)
@@ -3430,7 +3430,7 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 	mut prefix := []NodeId{}
 	t.drain_pending(mut prefix)
 	out_name := t.new_temp('filter')
-	idx_name := t.new_temp('filter_idx')
+	idx_name := t.new_temp('Ai')
 	prefix << t.make_decl_assign_typed(out_name, t.make_array_new_call(elem_type, t.make_int_literal(0), t.make_selector(base, 'len', flat.source_type_int)), base_type_id)
 	mut cleanup_guard_name := ''
 	if source_needs_drop {
@@ -3449,7 +3449,7 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
 	cond := t.make_infix(.lt, t.make_ident(idx_name), t.make_selector(base, 'len', flat.source_type_int))
 	post := t.make_increment(idx_name)
-	elem_name_default := t.new_temp('filter_it')
+	elem_name_default := t.new_temp('Ae')
 	elem_expr := t.array_get_value(base, t.make_ident(idx_name), elem_type)
 	predicate_id := t.child(node, 1)
 	predicate_node := t.node_value(predicate_id)
@@ -3579,7 +3579,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 		}
 	}
 	mut map_fn_name := ''
-	elem_name := t.new_temp('map_it')
+	elem_name := t.new_temp('Ae')
 	mapped_source := if lambda_param.len > 0 {
 		t.substitute_ident(map_id, lambda_param, elem_name)
 	} else {
@@ -3788,7 +3788,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 	t.drain_pending(mut prefix)
 	prefix << callback_setup
 	out_name := t.new_temp('map')
-	idx_name := t.new_temp('map_idx')
+	idx_name := t.new_temp('Ai')
 	length := if fixed {
 		t.make_fixed_array_len_expr(base_type_id)
 	} else {
@@ -6416,7 +6416,7 @@ fn (mut t Transformer) lower_array_count_call(node Node, fn_node Node, base_type
 	mut prefix := []NodeId{}
 	t.drain_pending(mut prefix)
 	result_name := t.new_temp('count')
-	idx_name := t.new_temp('count_idx')
+	idx_name := t.new_temp('Ai')
 	prefix << t.make_decl_assign_typed(result_name, t.make_int_literal(0), flat.source_type_int)
 	mut cleanup_guard_name := ''
 	if source_is_owned_temporary {
@@ -6432,7 +6432,7 @@ fn (mut t Transformer) lower_array_count_call(node Node, fn_node Node, base_type
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
 	cond := t.make_infix(.lt, t.make_ident(idx_name), t.make_selector(base, 'len', flat.source_type_int))
 	post := t.make_increment(idx_name)
-	default_elem_name := t.new_temp('count_it')
+	default_elem_name := t.new_temp('Ae')
 	elem_expr := t.array_get_value(base, t.make_ident(idx_name), elem_type)
 	predicate_id := t.child(node, 1)
 	elem_name, predicate, callback_setup, predicate_pending := t.transform_array_predicate(predicate_id, default_elem_name, elem_type, t.array_receiver_raw_elem_type(fn_node, elem_type), 'count_callback')
@@ -6471,7 +6471,7 @@ fn (mut t Transformer) lower_array_any_all_call(node Node, fn_node Node, base_ty
 	mut prefix := []NodeId{}
 	t.drain_pending(mut prefix)
 	result_name := t.new_temp(method)
-	idx_name := t.new_temp('${method}_idx')
+	idx_name := t.new_temp('Ai')
 	default_value := if method == 'all' {
 		t.make_bool_literal(true)
 	} else {
@@ -6492,7 +6492,7 @@ fn (mut t Transformer) lower_array_any_all_call(node Node, fn_node Node, base_ty
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
 	cond := t.make_infix(.lt, t.make_ident(idx_name), t.make_selector(base, 'len', flat.source_type_int))
 	post := t.make_increment(idx_name)
-	default_elem_name := t.new_temp('${method}_it')
+	default_elem_name := t.new_temp('Ae')
 	elem_expr := t.array_get_value(base, t.make_ident(idx_name), elem_type)
 	predicate_id := t.child(node, 1)
 	elem_name, predicate, callback_setup, predicate_pending := t.transform_array_predicate(predicate_id, default_elem_name, elem_type, t.array_receiver_raw_elem_type(fn_node, elem_type), '${method}_callback')
@@ -6565,7 +6565,7 @@ fn (mut t Transformer) lower_string_bytes_any_all_call(node Node, bytes_call_id 
 	mut prefix := []NodeId{}
 	t.drain_pending(mut prefix)
 	result_name := t.new_temp(method)
-	idx_name := t.new_temp('${method}_idx')
+	idx_name := t.new_temp('Ai')
 	is_all := method == 'all'
 	prefix << t.make_decl_assign_typed(result_name, t.make_bool_literal(is_all), flat.source_type_bool)
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
@@ -6575,7 +6575,7 @@ fn (mut t Transformer) lower_string_bytes_any_all_call(node Node, bytes_call_id 
 	elem_expr := t.make_index(t.make_selector(base, 'str', source_type_id('&u8')),
 		t.make_ident(idx_name), flat.source_type_u8)
 	bound_name, predicate, _, predicate_pending := t.transform_array_predicate(predicate_id,
-		t.new_temp('${method}_it'), flat.source_type_u8, flat.source_type_u8, '${method}_callback')
+		t.new_temp('Ae'), flat.source_type_u8, flat.source_type_u8, '${method}_callback')
 	mut loop_body := []NodeId{}
 	loop_body << t.make_decl_assign_typed(bound_name, elem_expr, flat.source_type_u8)
 	loop_body << predicate_pending
