@@ -102,3 +102,41 @@ fn test_equal_decimal_changes_use_name_order() {
 		'0 0.100 0.200 0.100 0.000 0.100 aa',
 	]
 }
+
+fn test_limited_results_match_full_sort_across_ties_and_filters() {
+	path := os.join_path(root, 'ties.txt')
+	mut lines := []string{}
+	for i in 0 .. 60 {
+		// Padded columns, repeated ranks and names arriving in reverse order.
+		lines << '    ${i % 4 + 1}    4.000ms   ${i % 3}.000ms  42ns group${i % 2}__fn${59 - i}'
+	}
+	lines << '1\v4.000ms\f0.000ms 42ns extra'
+	// An unchanged row ranks above missing rates, even when its name sorts last.
+	lines << '3 30.000ms 30.000ms 10000000ns unused'
+	os.write_file(path, lines.join('\n'))!
+	for args in [[path], ['--sort', 'calls', path], ['--filter', 'group1', '--sort', 'avg', path],
+		['--base', report, path], ['--base', report, '--sort', 'volume', path]] {
+		all := table(['--limit', '0', ...args])
+		assert all.len >= 30
+		assert table(args) == all[..20]
+		for n in [1, 2, 7, 29, all.len, all.len + 1] {
+			expected := if n >= all.len { all } else { all[..n] }
+			assert table(['--limit', n.str(), ...args]) == expected
+		}
+	}
+	assert table(['--filter', 'nonexistent', path]).len == 0
+	assert table(['--base', report, '--sort', 'cost', '--limit', '1', path]) == [
+		'0 30.000 30.000 0.000 0.000 0.000 unused',
+	]
+}
+
+fn test_adjacent_large_integer_keys_are_not_float_ties() {
+	path := os.join_path(root, 'large.txt')
+	os.write_file(path, '9007199254740992 0.000ms 0.000ms 9007199254740992ns aa\n' +
+		'9007199254740993 0.000ms 0.000ms 9007199254740993ns zz\n')!
+	for key in ['calls', 'avg'] {
+		for n in ['0', '1'] {
+			assert table(['--limit', n, '--sort', key, path])[0].ends_with(' zz')
+		}
+	}
+}

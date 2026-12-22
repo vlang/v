@@ -1,6 +1,7 @@
 // Read the five columns emitted by the C backend without running the profiled program.
 module main
 
+import datatypes
 import math
 import os
 import strconv
@@ -20,7 +21,24 @@ struct Row {
 	after  Sample
 	volume f64
 	cost   f64
-	rank   f64
+}
+
+// Rank the compact keys, not copies of both samples.
+struct Hit {
+	index int
+	name  string
+mut:
+	// Casting adjacent large call counts or averages to f64 can turn them into ties.
+	integer i64
+	time_us f64
+}
+
+// A larger hit comes first, including at the limit boundary.
+fn (a Hit) < (b Hit) bool {
+	if a.integer != b.integer {
+		return a.integer < b.integer
+	}
+	return if a.time_us == b.time_us { a.name > b.name } else { a.time_us < b.time_us }
 }
 
 struct View {
@@ -65,7 +83,8 @@ fn read_report(path string) !map[string]Sample {
 	lines := os.read_lines(path)!
 	mut report := map[string]Sample{}
 	for i, line in lines {
-		fields := line.split_by_space()
+		// fields skips padding without materializing empty columns.
+		fields := if line.contains_any('\v\f') { line.split_by_space() } else { line.fields() }
 		if fields.len == 0 {
 			continue
 		}
@@ -108,7 +127,7 @@ fn compare_samples(name string, before Sample, after Sample) Row {
 fn load_rows(path string, base string) ![]Row {
 	current := read_report(path)!
 	previous := if base != '' { read_report(base)! } else { map[string]Sample{} }
-	mut rows := []Row{}
+	mut rows := []Row{cap: current.len}
 	for name, sample in current {
 		rows << compare_samples(name, previous[name], sample)
 	}
@@ -144,46 +163,71 @@ fn (mut view View) set(key string, value string, diff bool) ! {
 	}
 }
 
-fn (view View) show(rows []Row, diff bool) {
-	mut matches := []Row{}
-	for row in rows {
+// The heap root is the worst retained hit. A limited view needs only O(limit)
+// extra space even when the filter matches every function.
+fn (view View) select_hits(rows []Row, diff bool) ![]Hit {
+	bounded := view.limit > 0 && view.limit < rows.len
+	mut best := datatypes.MinHeap[Hit]{}
+	mut matches := []Hit{}
+	for i, row in rows {
 		if !row.name.contains(view.filter) {
 			continue
 		}
-		value := match view.sort_by {
-			'calls' { f64(row.after.calls - row.before.calls) }
-			'total' { row.after.total_us }
-			'avg' { f64(row.after.avg_ns) }
-			'volume' { row.volume }
-			'cost' { row.cost }
-			else { row.after.self_us - row.before.self_us }
+		mut hit := Hit{
+			index: i
+			name:  row.name
 		}
-		matches << Row{
-			...row
-			rank: if view.sort_by in ['cost', 'volume'] && (row.before.calls == 0 || row.after.calls == 0) {
-				-1.0 // Missing rates sort after measured zeroes.
-			} else if diff {
-				math.abs(value)
-			} else {
-				value
+		match view.sort_by {
+			'calls' { hit.integer = math.abs(row.after.calls - row.before.calls) }
+			'avg' { hit.integer = row.after.avg_ns }
+			'total' { hit.time_us = row.after.total_us }
+			'volume', 'cost' {
+				if row.before.calls == 0 || row.after.calls == 0 {
+					hit.time_us = -1 // Missing rates sort after measured zeroes.
+				} else {
+					hit.time_us = math.abs(if view.sort_by == 'volume' {
+						row.volume
+					} else {
+						row.cost
+					})
+				}
+			}
+			else {
+				hit.time_us = if diff {
+					math.abs(row.after.self_us - row.before.self_us)
+				} else {
+					row.after.self_us
+				}
 			}
 		}
-	}
-	matches.sort_with_compare(fn (a &Row, b &Row) int {
-		if a.rank != b.rank {
-			return if a.rank > b.rank { -1 } else { 1 }
+		if !bounded {
+			matches << hit
+		} else if best.len() < view.limit {
+			best.insert(hit)
+		} else {
+			best.pushpop(hit)!
 		}
-		return compare_strings(a.name, b.name)
-	})
+	}
+	if bounded {
+		for best.len() > 0 {
+			matches << best.pop()!
+		}
+		matches.reverse_in_place()
+	} else {
+		matches.sort(a > b)
+	}
+	return matches
+}
+
+fn (view View) show(rows []Row, diff bool) ! {
+	hits := view.select_hits(rows, diff)!
 	if diff {
 		println('    dCalls     Base ms     Self ms    dSelf ms   Volume ms     Cost ms  Function')
 	} else {
 		println('       Calls     Total ms      Self ms       Avg ns  Function')
 	}
-	for i, row in matches {
-		if view.limit > 0 && i >= view.limit {
-			break
-		}
+	for hit in hits {
+		row := rows[hit.index]
 		a := row.before
 		b := row.after
 		if !diff {
@@ -199,7 +243,7 @@ fn (view View) show(rows []Row, diff bool) {
 	}
 }
 
-fn (mut view View) shell(rows []Row, diff bool) {
+fn (mut view View) shell(rows []Row, diff bool) ! {
 	terminal := os.is_atty(0) > 0
 	if terminal {
 		println('Commands: sort KEY, filter [TEXT], limit N, help, quit')
@@ -218,7 +262,7 @@ fn (mut view View) shell(rows []Row, diff bool) {
 					eprintln(err)
 					continue
 				}
-				view.show(rows, diff)
+				view.show(rows, diff)!
 			}
 		}
 	}
@@ -264,9 +308,9 @@ fn run(args []string) ! {
 	diff := base != ''
 	view.set('sort', sort, diff)!
 	rows := load_rows(path, base)!
-	view.show(rows, diff)
+	view.show(rows, diff)!
 	if interactive {
-		view.shell(rows, diff)
+		view.shell(rows, diff)!
 	}
 }
 
