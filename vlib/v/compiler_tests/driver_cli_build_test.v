@@ -1248,9 +1248,21 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	source := os.join_path(root, 'hello.v')
 	os.write_file(source, "fn main() { message := 'ok'; println(message) }\n") or { panic(err) }
 
+	internal_define_source := os.join_path(root, 'internal_define.v')
+	os.write_file(internal_define_source, "fn main() {\n\tmessage := 'runtime'\n\tprintln(message)\n\t\$if v3_backend ? {\n\t\tprintln('v3_backend_leaked_to_user')\n\t} \$else {\n\t\tprintln('v3_backend_stays_internal')\n\t}\n}\n")!
+	internal_define_c := os.join_path(root, 'internal_define.c')
+	c_output := os.join_path(root, 'hello.c')
+	c_build := spawn cmdexec.run(v_bin, ['-no-memory-limit', '-o', c_output, source])
+	internal_define_build := spawn cmdexec.run(v_bin, ['-prealloc', '-o', internal_define_c,
+		internal_define_source])
+	verbose_output := os.join_path(root, 'hello_verbose.c')
+	verbose_build := spawn cmdexec.run(v_bin, ['-nocache', '-v', '-o', verbose_output, source])
 	path_output := os.join_path(root, 'hello_path')
 	path_compile := cmdexec.run(v_bin, ['-path', '${driver_cli_vlib_dir}|@vlib|@vmodules', '-o',
 		path_output, source])
+	c_compile := c_build.wait()
+	internal_define_compile := internal_define_build.wait()
+	verbose_compile := verbose_build.wait()
 	assert path_compile.exit_code == 0, path_compile.output
 	mut expected_path_output := path_output
 	$if windows {
@@ -1265,8 +1277,6 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	assert help.exit_code == 0
 	assert help.output.contains('-cc <compiler>')
 	assert help.output.contains('-no-memory-limit             disable the 10176 MiB user-build memory safety limit')
-	c_output := os.join_path(root, 'hello.c')
-	c_compile := cmdexec.run(v_bin, ['-no-memory-limit', '-o', c_output, source])
 	assert c_compile.exit_code == 0, c_compile.output
 	assert !c_compile.output.contains('[ttime]'), c_compile.output
 	assert c_compile.output == '', c_compile.output
@@ -1275,11 +1285,6 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	// The Windows builtin includes <io.h> and <fcntl.h>, so C for Windows takes the system
 	// libc preamble, which names the fixed-width types of <stdint.h> (see cgen `preamble`).
 	assert c_source.contains($if windows { 'typedef int8_t i8;' } $else { 'typedef signed char i8;' })
-	internal_define_source := os.join_path(root, 'internal_define.v')
-	os.write_file(internal_define_source, "fn main() {\n\tmessage := 'runtime'\n\tprintln(message)\n\t\$if v3_backend ? {\n\t\tprintln('v3_backend_leaked_to_user')\n\t} \$else {\n\t\tprintln('v3_backend_stays_internal')\n\t}\n}\n")!
-	internal_define_c := os.join_path(root, 'internal_define.c')
-	internal_define_compile := cmdexec.run(v_bin, ['-prealloc', '-o', internal_define_c,
-		internal_define_source])
 	assert internal_define_compile.exit_code == 0, internal_define_compile.output
 	internal_define_output := os.read_file(internal_define_c)!
 	// builtin_init starts the arena under `prealloc && v3_backend`, except on Windows, whose
@@ -1288,8 +1293,6 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	assert internal_define_output.contains(arena_start)
 	assert internal_define_output.contains('v3_backend_stays_internal')
 	assert !internal_define_output.contains('v3_backend_leaked_to_user')
-	verbose_output := os.join_path(root, 'hello_verbose.c')
-	verbose_compile := cmdexec.run(v_bin, ['-nocache', '-v', '-o', verbose_output, source])
 	assert verbose_compile.exit_code == 0, verbose_compile.output
 	assert verbose_compile.output.contains('[ttime]'), verbose_compile.output
 	compat_output := os.join_path(root, 'hello_compat')
@@ -1356,19 +1359,20 @@ fn main() {
 	os.write_file(file_list_main, 'module main\n\nfn main() { println(file_list_root_value() + file_list_nested_value()) }\n') or {
 		panic(err)
 	}
+	// vab passes `-dump-modules <file>`; the value must not become a second input path.
+	dump_modules_file := os.join_path(root, 'dump.modules')
+	dump_defines_file := os.join_path(root, 'dump.defines')
+	dump_build := spawn cmdexec.run(v_bin, ['-nocache', '-dump-modules', dump_modules_file,
+		'-dump-defines', dump_defines_file, '-d', 'dump_probe', '-o', c_output, bits_source])
 	file_list_output := os.join_path(root, 'file_list_output')
 	file_list_compile := cmdexec.run(v_bin, ['-nocache', '-o', file_list_output, file_list_main,
 		'-file-list', file_list_dir])
+	dump_compile := dump_build.wait()
 	assert file_list_compile.exit_code == 0, file_list_compile.output
 	file_list_run := cmdexec.run(file_list_output, [])
 	assert file_list_run.exit_code == 0, file_list_run.output
 	assert file_list_run.output.trim_space() == '42'
 
-	// vab passes `-dump-modules <file>`; the value must not become a second input path.
-	dump_modules_file := os.join_path(root, 'dump.modules')
-	dump_defines_file := os.join_path(root, 'dump.defines')
-	dump_compile := cmdexec.run(v_bin, ['-nocache', '-dump-modules', dump_modules_file, '-dump-defines',
-		dump_defines_file, '-d', 'dump_probe', '-o', c_output, bits_source])
 	assert dump_compile.exit_code == 0, dump_compile.output
 	dumped_modules := os.read_lines(dump_modules_file)!
 	assert 'main' in dumped_modules, dumped_modules.str()
@@ -1418,8 +1422,11 @@ fn main() {
 		// to be built by the deliberately failing compiler first.
 		false_cc_source := os.join_path(root, 'false_cc.v')
 		os.write_file(false_cc_source, "fn main() { println('ok') }\n")!
+		custom_prod_build := spawn cmdexec.run(v_bin, ['-prod', '-no-prod-options', '-showcc',
+			'-cc', false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), false_cc_source])
 		cc_result := cmdexec.run(v_bin, ['-prod', '-showcc', '-cc', false_exe, '-o',
 			os.join_path(root, 'false_cc'), false_cc_source])
+		custom_prod_result := custom_prod_build.wait()
 		assert cc_result.exit_code != 0
 		plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
 		feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
@@ -1427,8 +1434,6 @@ fn main() {
 		assert cc_result.output.contains('-O3'), cc_result.output
 		assert cc_result.output.contains('-flto'), cc_result.output
 		assert !cc_result.output.contains('-O2'), cc_result.output
-		custom_prod_result := cmdexec.run(v_bin, ['-prod', '-no-prod-options', '-showcc', '-cc',
-			false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), false_cc_source])
 		assert custom_prod_result.exit_code != 0
 		assert !custom_prod_result.output.contains('-O3'), custom_prod_result.output
 		assert !custom_prod_result.output.contains('-flto'), custom_prod_result.output
