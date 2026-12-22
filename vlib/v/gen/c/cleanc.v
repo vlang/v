@@ -22129,6 +22129,10 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#endif')
 	g.writeln(string_literal_macro_define)
 	g.writeln(scalar_array_push_macro)
+	// Keep repeated map callback lists short. A pasted _w name still expands
+	// to the target's pointer-width callback when compiling portable C.
+	g.writeln('#define __internal_symbol_ms() map_hash_string, map_eq_string, map_clone_string, map_free_string')
+	g.writeln('#define __internal_symbol_mi(N) map_hash_int_##N, map_eq_int_##N, map_clone_int_##N, map_free_nop')
 	g.writeln('#if !defined(VNORETURN)')
 	g.writeln('#if defined(__TINYC__)')
 	g.writeln('#define VNORETURN __attribute__((noreturn))')
