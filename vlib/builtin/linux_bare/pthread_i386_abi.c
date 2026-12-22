@@ -25,11 +25,12 @@ static int v_i386_futex(int *address, int operation, int value, const struct tim
     return result;
 }
 
-// The runtime and the C ABI share one errno cell in a standalone build.
-extern int bf_last_errno_cell;
+// C code has its own thread-local errno, separate from V's bf errno cells
+// (libc_services.c does the same for the 64-bit ABI).
+static __thread int v_i386_c_errno;
 
 int *__errno_location(void) {
-    return &bf_last_errno_cell;
+    return &v_i386_c_errno;
 }
 
 char *strerror(int code) {
@@ -145,6 +146,11 @@ int nanosleep(const struct timespec *request, struct timespec *remaining) {
         remaining->tv_nsec = (long)rem64.tv_nsec;
     }
     return v_i386_syscall_result(result);
+}
+
+ssize_t write(int fd, const void *buffer, size_t count) {
+    long result = v_i386_syscall4(4, (long)fd, (long)buffer, (long)count, 0);
+    return (ssize_t)v_i386_syscall_result(result);
 }
 
 // v_i386_relative turns an absolute CLOCK_REALTIME deadline into a duration.

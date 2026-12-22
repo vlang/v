@@ -1,6 +1,9 @@
 module builtin
 
 $if amd64 || arm64 || i386 {
+	fn C.v_i386_thread_cleanup()
+	fn C.v_freestanding_thread_cleanup()
+
 	// vlibc_cas_u32 compares and exchanges a word with acquire/release ordering.
 	@[inline]
 	pub fn vlibc_cas_u32(ptr &u32, old u32, new u32) bool {
@@ -63,7 +66,11 @@ $if amd64 || arm64 || i386 {
 			value := start.argument
 			unsafe { __free(start) }
 			callback(value)
-			C.v_freestanding_thread_cleanup()
+			$if i386 {
+				C.v_i386_thread_cleanup()
+			} $else {
+				C.v_freestanding_thread_cleanup()
+			}
 		}
 	}
 
@@ -74,15 +81,25 @@ $if amd64 || arm64 || i386 {
 			return vlibc_hosted_thread_spawn(fn_ptr, arg)
 		}
 		$if freestanding && !native && !v_bare_no_startup ? {
-			bare_compat_lock(&bare_credential_mutex)
-			defer { bare_compat_unlock(&bare_credential_mutex) }
+			$if !i386 {
+				bare_compat_lock(&bare_credential_mutex)
+			}
+			defer {
+				$if !i386 {
+					bare_compat_unlock(&bare_credential_mutex)
+				}
+			}
 			start := unsafe { &BarePublicThreadStart(__malloc(sizeof(BarePublicThreadStart))) }
 			if start == unsafe { nil } { return VlibcThread{}, unsafe { VlibcErrno(12) } }
 			unsafe { *start = BarePublicThreadStart{ callback: fn_ptr, argument: arg } }
-			bare_credential_threads++
+			$if !i386 {
+				bare_credential_threads++
+			}
 			t, code := bare_thread_mapping_spawn(bare_public_thread_entry, u64(start), 1 << 20, bare_thread_default_guard)
 			if code != .enoerror {
-				bare_credential_threads--
+				$if !i386 {
+					bare_credential_threads--
+				}
 				unsafe { __free(start) }
 			}
 			return t, unsafe { VlibcErrno(code) }

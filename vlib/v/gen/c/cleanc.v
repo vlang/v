@@ -27262,7 +27262,7 @@ fn (g &FlatGen) global_is_thread_local(name string) bool {
 		return false
 	}
 	if 'freestanding' in g.compile_defines
-		&& (g.target.os !in ['linux', 'macos', 'darwin'] || g.target.arch !in ['amd64', 'arm64']) {
+		&& (g.target.os !in ['linux', 'macos', 'darwin'] || g.target.arch !in ['amd64', 'arm64', 'x86']) {
 		return false
 	}
 	return name.contains('__anon_fn_') || g.is_builtin_autostr_addr_state(name)
