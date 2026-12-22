@@ -144,12 +144,20 @@ fn gen_c(v_bin string, name string, src string) string {
 }
 
 fn gen_c_with_flags(v_bin string, name string, flags string, src string) string {
+	return read_generated_c(name, compile_to_c(v_bin, name, flags, src))
+}
+
+fn compile_to_c(v_bin string, name string, flags string, src string) os.Result {
 	src_path := '${tmp_test_path(name)}.v'
 	os.write_file(src_path, src) or { panic(err) }
 	c_path := '${tmp_test_path(name)}.c'
 	os.rm(c_path) or {}
-	compile := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), src_path, '-b', 'c',
-		'-o', c_path])
+	return os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), src_path, '-b', 'c', '-o',
+		c_path])
+}
+
+fn read_generated_c(name string, compile os.Result) string {
+	c_path := '${tmp_test_path(name)}.c'
 	assert compile.exit_code == 0, '${name}: ${compile.output}'
 	assert os.exists(c_path)
 	return os.read_file(c_path) or { panic(err) }
@@ -449,13 +457,19 @@ fn test_filelock_helpers_are_inlined_in_generated_c() {
 	fd_type := $if windows { 'voidptr' } $else { 'i32' }
 	lock_int_type := $if windows { 'int' } $else { 'i32' }
 	invalid_handle := $if windows { 'voidptr(-1)' } $else { 'i32(-1)' }
-	c_source := gen_c(v_bin, 'filelock_helpers_inline', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_unlock(${invalid_handle}, u64(0), u64(0))\n}\n')
+	// Build the three independent fixtures concurrently, keeping assertions on the test thread.
+	helpers_name := 'filelock_helpers_inline'
+	status_name := 'filelock_custom_prefix_decl'
+	helpers_build := spawn compile_to_c(v_bin, helpers_name, '', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_unlock(${invalid_handle}, u64(0), u64(0))\n}\n')
+	status_build := spawn compile_to_c(v_bin, status_name, '', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_status() int\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_status()\n}\n')
+	out := run_good(v_bin, 'filelock_user_names_not_helpers', 'fn v_filelock_lock() int {\n\treturn 3\n}\n\nfn v_filelock_unlock() int {\n\treturn 4\n}\n\nfn main() {\n\tprintln(int_str(v_filelock_lock() + v_filelock_unlock()))\n}\n')
+	c_source := read_generated_c(helpers_name, helpers_build.wait())
+	status_source := read_generated_c(status_name, status_build.wait())
 	assert !c_source.contains('filelock_helpers.h')
 	assert c_source.contains('static inline int v_filelock_lock(')
 	assert c_source.contains('static inline int v_filelock_unlock(')
 	assert c_source.contains('#ifndef V_OS_FILELOCK_HELPERS_H')
 	assert !c_source.contains('v_filelock_status')
-	status_source := gen_c(v_bin, 'filelock_custom_prefix_decl', 'import os.filelock\n\nfn C.v_filelock_lock(${fd_type}, ${lock_int_type}, ${lock_int_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_unlock(${fd_type}, u64, u64) ${lock_int_type}\nfn C.v_filelock_status() int\n\nfn main() {\n\t_ = filelock.LockMode.exclusive\n\t_ = C.v_filelock_lock(${invalid_handle}, 1, 1, u64(0), u64(0))\n\t_ = C.v_filelock_status()\n}\n')
 	// A user function with the helpers' prefix keeps its own declaration. A Windows
 	// unit includes the SDK headers, so cgen leaves bodyless C functions of a file
 	// without `#include` or `#flag` to them and writes no prototype on that target.
@@ -464,7 +478,6 @@ fn test_filelock_helpers_are_inlined_in_generated_c() {
 	} $else {
 		assert status_source.contains('int v_filelock_status(')
 	}
-	out := run_good(v_bin, 'filelock_user_names_not_helpers', 'fn v_filelock_lock() int {\n\treturn 3\n}\n\nfn v_filelock_unlock() int {\n\treturn 4\n}\n\nfn main() {\n\tprintln(int_str(v_filelock_lock() + v_filelock_unlock()))\n}\n')
 	assert out == '7'
 }
 
