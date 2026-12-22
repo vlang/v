@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 import v.cmdexec
 import v.compiler_tests.driver_cli_fixture { assert_driver_cli_failure, build_driver_cli_v3, build_driver_cli_v_with_flags, collect_driver_process_result, driver_cli_compilers_dir, driver_cli_executable, driver_cli_module_cache_args, kept_c_files, run_driver_in_work_folder, run_driver_with_environment, run_driver_with_stdin_file }
@@ -379,17 +380,6 @@ fn test_driver_only_monomorphizes_when_generics_are_used() {
 	hello_source := os.join_path(root, 'hello.v')
 	os.write_file(hello_source, "fn main() { println('ok') }\n") or { panic(err) }
 	hello_output := os.join_path(root, 'hello.c')
-	hello_compile := cmdexec.run(v_bin, ['-nocache', '-v', '-o', hello_output, hello_source])
-	assert hello_compile.exit_code == 0, hello_compile.output
-	assert hello_compile.output.contains('finalize'), hello_compile.output
-	assert !hello_compile.output.contains('monomorphize'), hello_compile.output
-	hello_c := os.read_file(hello_output)!
-	assert !hello_c.contains('struct stdatomic__AtomicVal')
-	assert !hello_c.contains('struct sync__ThreadLocalStorage')
-	assert !hello_c.contains('struct sync__Channel {')
-	assert !hello_c.contains('v_chan_str')
-	assert !hello_c.contains('ChanState__autostr')
-
 	generic_source := os.join_path(root, 'generic.v')
 	os.write_file(generic_source, 'fn identity[T](value T) T {
 	return value
@@ -402,10 +392,6 @@ fn main() {
 		panic(err)
 	}
 	generic_output := os.join_path(root, 'generic.c')
-	generic_compile := cmdexec.run(v_bin, ['-nocache', '-v', '-o', generic_output, generic_source])
-	assert generic_compile.exit_code == 0, generic_compile.output
-	assert generic_compile.output.contains('monomorphize'), generic_compile.output
-
 	channel_dir := os.join_path(root, 'channel_project')
 	channel_module_dir := os.join_path(channel_dir, 'worker')
 	os.mkdir_all(channel_module_dir)!
@@ -427,11 +413,34 @@ fn main() {
 }
 ')!
 	channel_output := os.join_path(root, 'channel_program')
+	hello_build := spawn cmdexec.run(v_bin, ['-nocache', '-v', '-o', hello_output, hello_source])
+	generic_build := spawn cmdexec.run(v_bin, ['-nocache', '-v', '-o', generic_output, generic_source])
 	channel_compile := cmdexec.run(v_bin, ['-nocache', '-o', channel_output, channel_source])
+	hello_compile := hello_build.wait()
+	generic_compile := generic_build.wait()
+	assert hello_compile.exit_code == 0, hello_compile.output
+	assert hello_compile.output.contains('finalize'), hello_compile.output
+	assert !hello_compile.output.contains('monomorphize'), hello_compile.output
+	hello_c := os.read_file(hello_output)!
+	assert !hello_c.contains('struct stdatomic__AtomicVal')
+	assert !hello_c.contains('struct sync__ThreadLocalStorage')
+	assert !hello_c.contains('struct sync__Channel {')
+	assert !hello_c.contains('v_chan_str')
+	assert !hello_c.contains('ChanState__autostr')
+
+	assert generic_compile.exit_code == 0, generic_compile.output
+	assert generic_compile.output.contains('monomorphize'), generic_compile.output
+
 	assert channel_compile.exit_code == 0, channel_compile.output
 	channel_run := cmdexec.run(channel_output, [])
 	assert channel_run.exit_code == 0, channel_run.output
 	assert channel_run.output == '71\n'
+}
+
+struct DriverGcCase {
+	name     string
+	flags    []string
+	expected []string
 }
 
 fn test_v_garbage_collector_modes() {
@@ -467,56 +476,44 @@ fn test_v_garbage_collector_modes() {
 		'vgc':            ['vgc']
 	}
 	markers := ['gcboehm', 'gcboehm_full', 'gcboehm_incr', 'gcboehm_opt', 'gcboehm_leak', 'vgc']
+	mut builds := []DriverGcCase{}
 	for mode, expected in cases {
-		output := os.join_path(root, 'gc_${mode}.c')
-		mut args := ['-silent']
-		if mode != 'default' {
-			args << ['-gc', mode]
-		}
-		args << ['-o', output, source]
-		result := cmdexec.run(v_bin, args)
-		assert result.exit_code == 0, '${mode}: ${result.output}'
-		generated := os.read_file(output)!
-		if mode == 'default' {
-			assert generated.contains('GC_set_pages_executable(0);')
-			assert generated.contains('void _vinit() {\n\tgc_runtime_init();')
-		}
-		for marker in markers {
-			selected := marker in expected
-			assert generated.contains('v_gc_marker_${marker}_28636') == selected, '${mode}: marker ${marker}, expected ${selected}'
-		}
+		flags := if mode == 'default' { []string{} } else { ['-gc', mode] }
+		builds << DriverGcCase{mode, flags, expected}
 	}
 
 	// C source for another target omits Boehm by default. An explicit mode
 	// requests the collector provided by the target toolchain.
 	host := pref.host_target()
 	cross_os := if host.os == 'linux' { 'macos' } else { 'linux' }
-	for mode in ['default', 'boehm'] {
-		output := os.join_path(root, 'gc_cross_${mode}.c')
-		// macOS can bundle the collector for Linux amd64 even in default mode.
-		mut args := ['-silent', '-os', cross_os, '-arch', 'arm64']
-		if mode != 'default' {
-			args << ['-gc', mode]
-		}
-		args << ['-o', output, source]
-		result := cmdexec.run(v_bin, args)
-		assert result.exit_code == 0, '${mode}: ${result.output}'
-		generated := os.read_file(output)!
-		for marker in markers {
-			selected := mode != 'default' && marker in cases[mode]
-			assert generated.contains('v_gc_marker_${marker}_28636') == selected, 'cross ${mode}: marker ${marker}, expected ${selected}'
-		}
-	}
+	// macOS can bundle the collector for Linux amd64 even in default mode.
+	cross_flags := ['-os', cross_os, '-arch', 'arm64']
+	builds << DriverGcCase{'cross_default', cross_flags, []string{}}
+	builds << DriverGcCase{'cross_boehm', [...cross_flags, '-gc', 'boehm'], cases['boehm']}
 	// vgc needs no library or header of the target's toolchain: it stays in.
-	for vgc_os in [cross_os, if host.os == 'windows' { 'linux' } else { 'windows' }] {
-		output := os.join_path(root, 'gc_cross_vgc_${vgc_os}.c')
-		result := cmdexec.run(v_bin, ['-silent', '-os', vgc_os, '-gc', 'vgc', '-o', output, source])
-		assert result.exit_code == 0, 'vgc ${vgc_os}: ${result.output}'
-		generated := os.read_file(output)!
-		for marker in markers {
-			assert generated.contains('v_gc_marker_${marker}_28636') == (marker == 'vgc'), 'cross vgc ${vgc_os}: marker ${marker}'
+	for i, vgc_os in [cross_os, if host.os == 'windows' { 'linux' } else { 'windows' }] {
+		builds << DriverGcCase{'cross_vgc_${vgc_os}_${i}', ['-os', vgc_os, '-gc', 'vgc'], ['vgc']}
+	}
+
+	results := parallel.amap(builds, fn [v_bin, root, source] (build DriverGcCase) os.Result {
+		output := os.join_path(root, 'gc_${build.name}.c')
+		return cmdexec.run(v_bin, ['-silent', ...build.flags, '-o', output, source])
+	}, workers: 4)
+	for i, build in builds {
+		result := results[i]
+		assert result.exit_code == 0, '${build.name}: ${result.output}'
+		generated := os.read_file(os.join_path(root, 'gc_${build.name}.c'))!
+		if build.name == 'default' {
+			assert generated.contains('GC_set_pages_executable(0);')
+			assert generated.contains('void _vinit() {\n\tgc_runtime_init();')
 		}
-		assert generated.contains('vgc_platform.h')
+		if build.name.starts_with('cross_vgc_') {
+			assert generated.contains('vgc_platform.h')
+		}
+		for marker in markers {
+			selected := marker in build.expected
+			assert generated.contains('v_gc_marker_${marker}_28636') == selected, '${build.name}: marker ${marker}, expected ${selected}'
+		}
 	}
 }
 
