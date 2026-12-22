@@ -225,31 +225,45 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 		outputs << output
 		commands << plan.compiler_args(output, [], [])
 	}
-	builds := parallel.amap(commands, fn [compiler] (args []string) os.Result {
-		return cmdexec.run(compiler, args)
-	}, workers: 3)
-	for i, built in builds {
-		assert built.exit_code == 0, built.output
-		ran := cmdexec.run(outputs[i], [])
-		assert ran.exit_code == 0, ran.output
+	// Each output has an independent sequence of compile and link steps.
+	mut jobs := [][][]string{}
+	for args in commands {
+		jobs << [[compiler, ...args]]
 	}
 	if archiver := os.find_abs_path_of_executable('ar') {
 		output := os.join_path(root, 'main' + ext)
 		object := os.join_path(root, 'plain.o')
 		library := os.join_path(root, 'libplain.a')
-		compiled := cmdexec.run(compiler, ['-c', '-o', object, c_source])
-		assert compiled.exit_code == 0, compiled.output
-		archived := cmdexec.run(archiver, ['rcs', library, object])
-		assert archived.exit_code == 0, archived.output
 		plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
 			target_os:           os.user_os()
 			c_compiler:          compiler
 			environment_c_flags: ['-xc++']
 			dependencies:        ['-xnone', library]
 		})
-		built := cmdexec.run(compiler, plan.compiler_args(output, [cpp_source], []))
-		assert built.exit_code == 0, built.output
-		ran := cmdexec.run(output, [])
+		// Start the longer archive job first so it overlaps the direct builds.
+		outputs.prepend(output)
+		jobs.prepend([
+			[compiler, '-c', '-o', object, c_source],
+			[archiver, 'rcs', library, object],
+			[compiler, ...plan.compiler_args(output, [cpp_source], [])],
+		])
+	}
+	builds := parallel.amap(jobs, fn (steps [][]string) []os.Result {
+		mut results := []os.Result{}
+		for step in steps {
+			result := cmdexec.run(step[0], step[1..])
+			results << result
+			if result.exit_code != 0 {
+				break
+			}
+		}
+		return results
+	}, workers: 3)
+	for i, results in builds {
+		for result in results {
+			assert result.exit_code == 0, result.output
+		}
+		ran := cmdexec.run(outputs[i], [])
 		assert ran.exit_code == 0, ran.output
 	}
 }
