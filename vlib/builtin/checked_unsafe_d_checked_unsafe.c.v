@@ -63,20 +63,28 @@ mut:
 __global (
 	cu_quarantine     [cu_quarantine_slots]voidptr
 	cu_quarantine_len u32
-	// Storage of the native backends' lock; it holds a `pthread_mutex_t`.
-	cu_native_lock    [16]u64
+	// Storage of the native backends' lock, see cu_native_lock_ptr.
+	cu_native_lock    [18]u64
 )
+
+// cu_native_lock_ptr returns the native backends' lock, which holds a
+// `pthread_mutex_t`. Native object files do not align every global, while a
+// contended wait on a misaligned lock is an error, so align the address here.
+@[inline]
+fn cu_native_lock_ptr() voidptr {
+	return unsafe { voidptr((u64(&cu_native_lock[0]) + 15) & ~u64(15)) }
+}
 
 // cu_lock acquires the process-wide checked-unsafe lock.
 @[inline]
 fn cu_lock() {
 	$if native ? {
 		$if macos {
-			C.cu_os_unfair_lock_lock(&cu_native_lock[0])
+			C.cu_os_unfair_lock_lock(cu_native_lock_ptr())
 		} $else $if windows {
-			C.cu_acquire_srw_lock(&cu_native_lock[0])
+			C.cu_acquire_srw_lock(cu_native_lock_ptr())
 		} $else {
-			C.cu_pthread_mutex_lock(&cu_native_lock[0])
+			C.cu_pthread_mutex_lock(cu_native_lock_ptr())
 		}
 	} $else {
 		C.checked_unsafe_lock_acquire()
@@ -88,11 +96,11 @@ fn cu_lock() {
 fn cu_unlock() {
 	$if native ? {
 		$if macos {
-			C.cu_os_unfair_lock_unlock(&cu_native_lock[0])
+			C.cu_os_unfair_lock_unlock(cu_native_lock_ptr())
 		} $else $if windows {
-			C.cu_release_srw_lock(&cu_native_lock[0])
+			C.cu_release_srw_lock(cu_native_lock_ptr())
 		} $else {
-			C.cu_pthread_mutex_unlock(&cu_native_lock[0])
+			C.cu_pthread_mutex_unlock(cu_native_lock_ptr())
 		}
 	} $else {
 		C.checked_unsafe_lock_release()
