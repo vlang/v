@@ -152,6 +152,46 @@ fn fuzz_cases(count int, seed u64) []TestCase {
 	return cases
 }
 
+// mutate_cases derives new cases from seeds by deleting, duplicating or
+// replacing one argument. It is deterministic and grows the corpus without a
+// random generator.
+fn mutate_cases(seeds []TestCase) []TestCase {
+	replacements := ['', '0', '-1', '/health', 'mutated', 'x y']
+	mut out := []TestCase{}
+	for seed in seeds {
+		if seed.args.len == 0 {
+			out << TestCase{
+				args:  ['mutated']
+				stdin: seed.stdin
+			}
+			continue
+		}
+		for i in 0 .. seed.args.len {
+			mut deleted := seed.args.clone()
+			deleted.delete(i)
+			out << TestCase{
+				args:  deleted
+				stdin: seed.stdin
+			}
+			mut duplicated := seed.args.clone()
+			duplicated << seed.args[i]
+			out << TestCase{
+				args:  duplicated
+				stdin: seed.stdin
+			}
+			for replacement in replacements {
+				mut replaced := seed.args.clone()
+				replaced[i] = replacement
+				out << TestCase{
+					args:  replaced
+					stdin: seed.stdin
+				}
+			}
+		}
+	}
+	return out
+}
+
 // values_for_type returns boundary argv values for a scalar V type. Types it
 // does not model yield one empty value.
 fn values_for_type(typ string) []string {
@@ -276,6 +316,7 @@ fn cmd_verify(args []string) {
 	from_ir := fp.string('from-ir', 0, '', 'generate the corpus from an Agent IR file')
 	fuzz := fp.int('fuzz', 0, 0, 'append this many deterministic random cases')
 	seed := fp.int('seed', 0, 0, 'seed for --fuzz')
+	do_mutate := fp.bool('mutate', 0, false, 'append mutated versions of every seed case')
 	json_output := fp.bool('json', 0, false, 'print the full report as JSON')
 	fp.limit_free_args_to_at_least(0) or {}
 	if original == '' || candidate == '' {
@@ -297,6 +338,10 @@ fn cmd_verify(args []string) {
 	}
 	if fuzz > 0 {
 		cases << fuzz_cases(fuzz, u64(seed))
+	}
+	if do_mutate {
+		seeds := cases.clone()
+		cases << mutate_cases(seeds)
 	}
 	report := verify_programs(original, candidate, cases) or {
 		eprintln('verify: ${err.msg()}')

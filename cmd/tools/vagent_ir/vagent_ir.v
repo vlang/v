@@ -136,6 +136,10 @@ fn main() {
 		cmd_rewrite(args[1..])
 		return
 	}
+	if args.len > 0 && args[0] == 'chop' {
+		cmd_chop(args[1..])
+		return
+	}
 	cmd_ir(args)
 }
 

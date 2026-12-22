@@ -64,7 +64,8 @@ fn (mut c McpClient) request(method string, params string) !string {
 	line := c.read_line()!
 	message := json2.decode[map[string]json2.Any](line)!
 	if 'error' in message {
-		return error('MCP error for ${method}: ${json2.encode(message['error'])}')
+		error_value := message['error'] or { return error('MCP error for ${method}') }
+		return error('MCP error for ${method}: ${json2.encode(error_value)}')
 	}
 	result := message['result'] or {
 		return error('MCP response for ${method} has no result')

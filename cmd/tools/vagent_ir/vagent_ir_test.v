@@ -165,6 +165,21 @@ fn test_fuzz_cases_are_deterministic() {
 	assert fuzz_cases(8, 43) != first
 }
 
+fn test_mutate_cases() {
+	seeds := [TestCase{
+		args: ['a']
+	}]
+	mutated := mutate_cases(seeds)
+	assert mutated.len == 8 // delete, duplicate and 6 replacements
+	assert mutated == mutate_cases(seeds)
+	assert TestCase{
+		args: []
+	} in mutated
+	assert TestCase{
+		args: ['a', 'a']
+	} in mutated
+}
+
 fn test_corpus_from_ir() {
 	ir := typed_ir()
 	ir_path := os.join_path(os.vtmp_dir(), 'vagent_ir_typed_${os.getpid()}.json')
@@ -221,4 +236,48 @@ fn test_mcp_round_trip() {
 	result := client.call_tool('rewrite', '{"ir":{},"source":"x"}') or { panic(err) }
 	text := extract_tool_text(result) or { panic(err) }
 	assert text == 'module main\n\nfn main() {}\n'
+}
+
+const chop_fixture = os.join_path(os.real_path(os.dir(@FILE)), 'testdata', 'chop.v')
+
+fn chop_ir() AgentIr {
+	a := astjson.parse(chop_fixture)
+	mut c := Collector{}
+	for raw_id in a.file_node_ids {
+		collect(a, flat.NodeId(raw_id), mut c)
+	}
+	return build_ir(chop_fixture, 'source', 'handle', c, CheckIr{}) or { panic(err) }
+}
+
+fn test_reachable_from_stops_at_dropped_functions() {
+	ir := chop_ir()
+	reached := reachable_from(ir, ['main.handle'])
+	assert 'main.handle' in reached
+	assert 'main.helper' in reached
+	assert 'strings.repeat_string' in reached
+	assert 'main.dead_fn' !in reached
+	assert 'main.main' !in reached
+}
+
+fn test_chop_keeps_reachable_declarations_and_imports() {
+	ir := chop_ir()
+	reached := reachable_from(ir, ['main.handle', 'main.main'])
+	content := os.read_file(chop_fixture) or { panic(err) }
+	lines := content.split_into_lines()
+	a := astjson.parse(chop_fixture)
+	residual, drops := chop_residual(a, ir, reached, lines, content)
+	assert drops.len > 0
+	assert residual.contains('fn handle(')
+	assert residual.contains('fn helper(')
+	assert residual.contains('import strings')
+	assert !residual.contains('fn dead_fn(')
+	assert !residual.contains('import os')
+	path := os.join_path(os.vtmp_dir(), 'vagent_chop_${os.getpid()}.v')
+	os.write_file(path, residual) or { panic(err) }
+	defer {
+		os.rm(path) or {}
+	}
+	run := os.exec([@VEXE, 'run', path])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '=='
 }
