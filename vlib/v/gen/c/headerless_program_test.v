@@ -64,28 +64,6 @@ fn headerless_linux_bootstrap_c() !string {
 	return c_file
 }
 
-fn test_brotli_binding_retains_its_native_headers() {
-	$if !macos {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'brotli_native_headers_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	c_file := os.join_path(root, 'main.c')
-	os.write_file(source, 'import compress.brotli
-fn main() {
-	encoded := brotli.compress("hello".bytes(), brotli.CompressParams{}) or { panic(err) }
-	decoded := brotli.decompress(encoded, brotli.DecompressParams{}) or { panic(err) }
-	assert decoded.bytestr() == "hello"
-}
-')!
-	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
-	assert generated.exit_code == 0, generated.output
-	code := os.read_file(c_file)!
-	assert code.contains('#include <dlfcn.h>'), 'Brotli must retain its native loader header'
-}
-
 fn test_headerless_os_declarations_pass_clang_diagnostics() {
 	$if !linux || freestanding {
 		return
@@ -508,14 +486,28 @@ fn test_headerless_standard_modules_and_native_helpers() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nimport time\nimport math\nimport runtime\nimport sync\nfn main() {\n assert os.exec(["printf", "OK"]).output == "OK"\n assert time.now().year > 1970\n assert math.sqrt(9) == 3\n assert runtime.free_memory()! > 0\n assert runtime.used_memory()! > 0\n mut wg := sync.new_waitgroup()\n wg.go(fn () {})\n wg.wait()\n println("OK")\n}\n')!
 	c_file := os.join_path(root, 'main.c')
+	// Brotli needs its loader header even when standard modules emit no system includes.
+	brotli_source := os.join_path(root, 'brotli.v')
+	brotli_c := os.join_path(root, 'brotli.c')
+	os.write_file(brotli_source, 'import compress.brotli
+fn main() {
+	encoded := brotli.compress("hello".bytes(), brotli.CompressParams{}) or { panic(err) }
+	decoded := brotli.decompress(encoded, brotli.DecompressParams{}) or { panic(err) }
+	assert decoded.bytestr() == "hello"
+}
+')!
 	mut runs := []thread os.Result{}
 	for cc in ['tcc', 'clang'] {
 		program := os.join_path(root, 'main_${cc}')
 		runs << spawn run_headerless_target_v(['-nocache', '-cc', cc, '-thread-stack-size', '65536',
 			'-no-retry-compilation', '-o', program, 'run', source])
 	}
+	brotli_job := spawn run_headerless_target_v(['-nocache', '-o', brotli_c, brotli_source])
 	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
 	results := runs.wait()
+	brotli := brotli_job.wait()
+	assert brotli.exit_code == 0, brotli.output
+	assert os.read_file(brotli_c)!.contains('#include <dlfcn.h>'), 'Brotli must retain its native loader header'
 	assert generated.exit_code == 0, generated.output
 	assert os.read_file(c_file)!.split_into_lines().all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
 	for run in results {
