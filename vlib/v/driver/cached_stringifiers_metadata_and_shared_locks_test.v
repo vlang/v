@@ -278,6 +278,11 @@ pub fn touch() {}
 	}
 }
 
+struct CachedCheckerCase {
+	output      string
+	environment map[string]string
+}
+
 fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel() {
 	// Embedded text and bytes exercise generic calls in cached builtin bodies.
 	// Cold/warm builds with default and four workers also cover metadata ownership
@@ -325,23 +330,35 @@ fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel
 			compiler_flags << ['-d', 'no_segfault_handler']
 		}
 	}
+	mut cases := []CachedCheckerCase{}
 	for jobs in ['', '4'] {
-		cache := os.join_path(root, 'cache_' + if jobs.len == 0 { 'default' } else { jobs })
-		environment := {
-			'VFLAGS':                ''
-			'VOSARGS':               ''
-			'VJOBS':                 jobs
-			'V3CACHE':               cache
-			'V3_CACHE_FORCE_SOURCE': ''
+		name := if jobs.len == 0 { 'default' } else { jobs }
+		cases << CachedCheckerCase{
+			output:      os.join_path(root, 'probe_${name}' + $if windows { '.exe' } $else { '' })
+			environment: {
+				'VFLAGS':                ''
+				'VOSARGS':               ''
+				'VJOBS':                 jobs
+				'V3CACHE':               os.join_path(root, 'cache_${name}')
+				'V3_CACHE_FORCE_SOURCE': ''
+			}
 		}
-		for index in 0 .. 2 {
-			output := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
-			build := cmdexec.run_in_merged_with_env(@VEXE, [...compiler_flags, '-o', output, source], '', environment)
+	}
+	// Each worker count has its own cache and executable. Finish both cold builds before reuse.
+	for index in 0 .. 2 {
+		mut builds := []thread os.Result{}
+		for tc in cases {
+			builds << spawn cmdexec.run_in_merged_with_env(@VEXE, [...compiler_flags, '-o', tc.output,
+				source], '', tc.environment)
+		}
+		for i, build in builds.wait() {
+			tc := cases[i]
+			jobs := tc.environment['VJOBS']
 			assert build.exit_code == 0, 'VJOBS=${jobs}, build ${index}: ${build.output}'
-			run := cmdexec.run_in_merged_with_env(output, [], '', environment)
+			run := cmdexec.run_in_merged_with_env(tc.output, [], '', tc.environment)
 			assert run.exit_code == 0, run.output
 			assert run.output.trim_space() == '${payload.len}:${payload.len}'
-			objects := os.walk_ext(cache, '.o')
+			objects := os.walk_ext(tc.environment['V3CACHE'], '.o')
 			assert objects.any(os.file_name(it).starts_with('builtin_')), objects.str()
 		}
 	}
