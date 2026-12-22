@@ -14052,6 +14052,13 @@ pub fn run(args []string) {
 		|| pref.normalized_os(target_os.trim_space().to_lower()) == 'cross'
 	disable_gc := v_configure_runtime_gc(compiler_without_gc, cross_output, c_source_output,
 		target_os, target_arch, backend, gc_mode, mut user_defines, mut compile_values)
+	if !building_v && !c_source_output && !check_only && !only_check_syntax
+		&& v_gc_cross_target_drops_boehm(target_os, target_arch, backend, gc_mode) {
+		eprintln(v_gc_cross_target_diagnostic(target_os, target_arch, gc_mode))
+		if gc_mode != '' {
+			exit(1)
+		}
+	}
 	if 'no_system_libc' in user_defines {
 		// Cached hosted artifacts may include system startup or collector objects.
 		no_cache = true

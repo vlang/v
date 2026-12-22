@@ -60,6 +60,11 @@ ThreadSanitizer runtime, and prefers `clang`, because gcc does not instrument
 copies of whole struct values such as strings and arrays, so it misses races on
 them.
 
+**Cross-compiled executables are another exception.** V builds Boehm for the
+host target only, so a cross-compiled executable runs without a collector. An
+explicit `-gc boehm` is rejected; the default prints a warning. Build natively
+for the target to keep the GC.
+
 ## Require an allocator at function boundaries
 
 Use `@[allocator]` for an allocating function and choose an `arena.Allocator` at its entry

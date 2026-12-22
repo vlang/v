@@ -127,6 +127,39 @@ fn v_gc_cross_builds_bundled_boehm(target_os string, target_arch string, backend
 		&& arch in ['', 'amd64']
 }
 
+// v_gc_cross_target_drops_boehm reports whether a cross-compiled executable
+// would silently lose the Boehm collector that the default or requested
+// `gc_mode` asks for. C source output is handled by
+// v_gc_is_disabled_for_output and is not covered here.
+fn v_gc_cross_target_drops_boehm(target_os string, target_arch string, backend string, gc_mode string) bool {
+	if backend != 'c' {
+		return false
+	}
+	mode := if gc_mode in ['', 'boehm'] { v_default_gc_mode } else { gc_mode }
+	if !mode.starts_with('boehm') {
+		return false
+	}
+	if v_gc_cross_builds_bundled_boehm(target_os, target_arch, backend, gc_mode) {
+		return false
+	}
+	host := pref.host_target()
+	return pref.normalized_os(target_os.trim_space().to_lower()) != host.os
+		|| pref.normalized_arch(target_arch.trim_space().to_lower()) != host.arch
+}
+
+// v_gc_cross_target_diagnostic describes a cross-compiled executable that
+// would run without the Boehm collector. An explicit `-gc` mode is an error;
+// the default mode produces a warning.
+fn v_gc_cross_target_diagnostic(target_os string, target_arch string, gc_mode string) string {
+	host := pref.host_target()
+	target := '${pref.normalized_os(target_os.trim_space().to_lower())}/${pref.normalized_arch(target_arch.trim_space().to_lower())}'
+	host_target := '${host.os}/${host.arch}'
+	if gc_mode != '' {
+		return 'error: `-gc ${gc_mode}` cannot keep the Boehm GC when cross-compiling ${target} on ${host_target}: V builds the bundled collector for the host target only, so the binary would run without a garbage collector. Build natively for the target, or pass `-gc none` to build without one.'
+	}
+	return 'warning: cross-compiling ${target} on ${host_target} without a garbage collector: Boehm GC is built for the host target only. Build natively for the target to keep it, or pass `-gc none` to silence this warning.'
+}
+
 fn apply_v_gc_mode(gc_mode string, disable_gc bool, mut user_defines []string, mut compile_values map[string]string) ! {
 	for define in v_gc_mode_defines(gc_mode, disable_gc)! {
 		record_user_define(mut user_defines, mut compile_values, define)

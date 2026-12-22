@@ -307,6 +307,40 @@ fn test_cross_output_keeps_an_explicit_boehm_gc() {
 	}
 }
 
+fn test_cross_executable_refuses_explicit_boehm_gc() {
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_gc_refuse_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, runtime_program) or { panic(err) }
+	out := os.join_path(dir, 'out')
+	target_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
+	result := os.exec([vexe, '-gc', 'boehm', '-os', target_os, '-o', out, src])
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('error: `-gc boehm` cannot keep the Boehm GC when cross-compiling ${target_os}/'), result.output
+	assert result.output.contains('-gc none'), result.output
+}
+
+fn test_cross_executable_warns_when_boehm_is_default() {
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_gc_warn_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, runtime_program) or { panic(err) }
+	out := os.join_path(dir, 'out')
+	foreign_os := if os.user_os() == 'freebsd' { 'openbsd' } else { 'freebsd' }
+	result := os.exec([vexe, '-os', foreign_os, '-o', out, src])
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('warning: cross-compiling ${foreign_os}/'), result.output
+	assert result.output.contains('without a garbage collector'), result.output
+}
+
 fn test_cross_output_keeps_a_target_only_first_existing_link_input() {
 	// An active `$first_existing` whose path exists only on the target must not stop the
 	// generation or be dropped: it is the module's link input, and a headerless binding of

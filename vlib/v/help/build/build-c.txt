@@ -431,6 +431,10 @@ see also `v help build`.
       Use `-gc none` to completely disable the garbage collector, in case of
       wanting to handle memory manually, or strictly using `-autofree`.
 
+      Cross-compiled executables run without Boehm GC, which V builds for the
+      host target only. An explicit Boehm `-gc` mode is rejected; the default
+      prints a warning. Pass `-gc none` explicitly to silence the warning.
+
       Note: some short lived applications, like compilers and other CLI tools can be
       more performant, without autofree, and without a garbage collector, instead
       relying on the OS to free the allocated memory automatically, after their
