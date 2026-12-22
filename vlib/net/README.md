@@ -29,7 +29,9 @@ accepts and UDP reads. In the default build, writes (TCP, UDP and Unix) and Unix
 accepts call `send`/`recv`/`accept` first and block there, where no deadline reaches them. Builds
 with `-d net_nonblocking_sockets` or `-use-coroutines` wait first instead, so deadlines apply
 there too. `-use-coroutines` builds enable `net_nonblocking_sockets` from the driver: sockets
-are nonblocking and waits run in 1 ms coroutine slices, so sibling coroutines keep running.
+are nonblocking and waits yield to the coroutine scheduler, so sibling coroutines keep running.
+On Linux, `net` waits park the coroutine on the goroutine runtime's epoll poller; other
+platforms and `net.unix` keep polling in 1 ms coroutine slices.
 
 Networking APIs support `-autofree`. Invalid-port and timeout results own their error values,
 while preserving the messages and codes of the corresponding `net.err_*` constants.
