@@ -24,6 +24,8 @@ fn (g &Generator) can_change(id flat.NodeId) bool {
 struct OrderMark {
 	bindings map[string]Binding
 	effects  int
+	// What was known at this point, as the path condition.
+	path string
 }
 
 // OrderEffects lists the locals that changed between two marks, and whether
@@ -42,6 +44,7 @@ fn (g &Generator) order_mark(active bool, state State) OrderMark {
 	return OrderMark{
 		bindings: state.bindings.clone()
 		effects:  g.memory_effects
+		path:     state.path
 	}
 }
 
@@ -249,4 +252,18 @@ fn (mut g Generator) reread_buffers(value Value, start OrderMark, state State) V
 		return g.rewritten_buffers(value)
 	}
 	return value
+}
+
+// restart_operand forgets what the operands so far established, before the next
+// one is checked: after `needs(n)`, where `needs` ensures `n != 0`, the operand
+// `10 / n` can still run first. `marks[0]` is the state before every operand.
+fn restart_operand(marks []OrderMark, mut state State) {
+	state.path = marks[0].path
+}
+
+// join_operands assumes what every operand established, once all of them ran.
+fn (mut g Generator) join_operands(marks []OrderMark, mut state State) {
+	mut path := marks[1].path
+	for mark in marks[2..] { path = g.path_and(path, mark.path) }
+	state.path = path
 }

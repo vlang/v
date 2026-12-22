@@ -370,7 +370,10 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		&& !g.writes_fields_in_order(name, names)
 	mut marks := [g.order_mark(active, state)]
 	for index, id in children {
-		if active && index > 0 { marks << g.order_mark(true, state) }
+		if active && index > 0 {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
 		init := g.a.node(id)
 		field_name := names[index]
 		if init.kind != .field_init || init.children_count != 1 || field_name in initialized
@@ -389,6 +392,7 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	}
 	if active {
 		marks << g.order_mark(true, state)
+		g.join_operands(marks, mut state)
 		g.check_operand_order(children, marks, state)!
 	}
 	if runs_code { g.unseen_effect(node, true, mut state)! }
@@ -526,7 +530,12 @@ fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {
 			length:       '(_ bv${field.fixed_length} ${g.word_bits})'
 		}
 	}
-	return Value{ typ: field.typ, term: owner.fields[node.value], enum_name: field.enum_name }
+	return Value{
+		typ:        field.typ
+		term:       owner.fields[node.value]
+		enum_name:  field.enum_name
+		alias_name: g.field_alias(layout, node.value)
+	}
 }
 
 // field_owner returns the binding name of the mutable local struct that owns

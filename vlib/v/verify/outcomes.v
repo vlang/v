@@ -139,9 +139,15 @@ fn (mut g Generator) return_several(node &flat.Node, mut state State) ! {
 		mut marks := [g.order_mark(active, state)]
 		for id in children {
 			g.forget_value(id, mut state)!
-			if active { marks << g.order_mark(true, state) }
+			if active {
+				marks << g.order_mark(true, state)
+				restart_operand(marks, mut state)
+			}
 		}
-		if active { g.check_operand_order(children, marks, state)! }
+		if active {
+			g.join_operands(marks, mut state)
+			g.check_operand_order(children, marks, state)!
+		}
 	}
 	g.check_return(node, Value{ typ: .opaque, present: present }, state)!
 }

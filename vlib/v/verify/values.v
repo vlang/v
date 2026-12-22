@@ -122,10 +122,17 @@ fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then
 		|| left.alias_name != right.alias_name || left.rune_literal != right.rune_literal) {
 		return g.failure(node, 'the branches of a compile-time conditional value have different types')
 	}
+	if left.typ == .opaque || right.typ == .opaque {
+		// One branch is not modeled, or both are: nothing is known.
+		g.merge_states(node, condition, yes, no, mut state)!
+		same := left.typ == right.typ && left.type_name == right.type_name
+			&& left.pointer == right.pointer && left.fn_type == right.fn_type
+		return if same { left } else { Value{ typ: .opaque } }
+	}
 	if left.typ != right.typ {
-		if left.is_literal && right.typ.is_integer() {
+		if left.is_literal && (right.typ.is_integer() || right.typ.is_float()) {
 			left = g.coerce(node, left, right.typ, false)!
-		} else if right.is_literal && left.typ.is_integer() {
+		} else if right.is_literal && (left.typ.is_integer() || left.typ.is_float()) {
 			right = g.coerce(node, right, left.typ, false)!
 		} else {
 			return g.failure(node, 'if expression branches have different types')
@@ -139,7 +146,7 @@ fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then
 		return g.text_value(node, body, '(ite ${condition} ${left.length} ${right.length})',
 			known, left.text_parts + right.text_parts + 1)
 	}
-	if !left.typ.is_scalar() {
+	if !left.typ.is_scalar() && !left.typ.is_float() {
 		return g.failure(node, 'if expression must produce a scalar value')
 	}
 	left = g.stored_value(left)

@@ -209,12 +209,14 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				start := g.order_mark(active, state)
 				mut left := g.size_or_value(left_id, mut state)!
 				middle := g.order_mark(active, state)
+				if active { state.path = start.path }
 				mut right := if right_node.kind == .enum_val {
 					g.enum_member(right_node, left.enum_name)!
 				} else {
 					g.size_or_value(right_id, mut state)!
 				}
 				if active {
+					state.path = g.path_and(middle.path, state.path)
 					left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
 					right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
 				}
@@ -239,8 +241,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return result
 			}
 			middle := g.order_mark(active, state)
+			if active { state.path = start.path }
 			mut right := g.expression(right_id, mut state)!
 			if active {
+				state.path = g.path_and(middle.path, state.path)
 				left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
 				right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
 			}

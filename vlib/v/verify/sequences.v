@@ -527,13 +527,17 @@ fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) 
 	active := g.can_change(g.a.child(node, 1))
 		|| (node.children_count == 3 && g.can_change(g.a.child(node, 2)))
 	mark := g.order_mark(active, state)
+	before := state.path
 	low := g.slice_bound(node, g.a.child(node, 1), '(_ bv0 64)', mut state)!
+	lowered := state.path
+	if active { state.path = before }
 	high := if node.children_count == 3 {
 		g.slice_bound(node, g.a.child(node, 2), length64, mut state)!
 	} else {
 		length64
 	}
 	if active {
+		state.path = g.path_and(lowered, state.path)
 		effects := g.effects_since(mark, state)
 		bounds := g.a.children_of(node)[1..]
 		for operand in bounds {

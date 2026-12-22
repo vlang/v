@@ -587,7 +587,10 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	active := operands.len > 1 && operands.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
 	for index, pair in matched {
-		if active && index > 0 { marks << g.order_mark(true, state) }
+		if active && index > 0 {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
 		parameter := pair.parameter
 		argument_id := g.unwrap_value(pair.id)
 		argument := g.a.node(argument_id)
@@ -789,6 +792,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		// The result does not use the values, but an argument such as `a[i]` has
 		// checks that must hold whichever argument C evaluates first.
 		marks << g.order_mark(true, state)
+		g.join_operands(marks, mut state)
 		g.check_operand_order(operands.map(if g.can_panic(it) { it } else { flat.empty_node }),
 			marks, state)!
 	}
@@ -1162,6 +1166,10 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		record
 	} else {
 		peeked = false
+		if g.can_change(receiver_id) && g.a.children_of(node)[1..].any(g.can_panic(it)) {
+			// `needs(n).add(10 / n)` can check the argument first.
+			return g.failure(node, 'an argument with checks beside a receiver that runs code is unsupported')
+		}
 		g.expression(receiver_id, mut state)!
 	}
 	if value.enum_name != '' && method in ['has', 'all'] && node.children_count == 2

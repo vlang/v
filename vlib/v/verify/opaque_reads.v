@@ -11,11 +11,12 @@ import v.flat
 
 // OpaqueField is the declared type of a field read from an unmodeled value.
 struct OpaqueField {
-	typ       Scalar
-	type_name string
-	enum_name string
-	pointer   bool
-	pointee   string
+	typ        Scalar
+	alias_name string
+	type_name  string
+	enum_name  string
+	pointer    bool
+	pointee    string
 }
 
 // opaque_operand returns the unmodeled value that `id` names: a local, a
@@ -45,6 +46,19 @@ fn (g &Generator) opaque_operand(id flat.NodeId, state State) ?Value {
 	return none
 }
 
+// field_alias names the type alias that a scalar field was declared with, such
+// as `time.Duration`, whose methods it has.
+fn (g &Generator) field_alias(record string, name string) string {
+	id := g.struct_nodes[record] or { return '' }
+	for field_id in g.a.children_of(g.a.node(id)) {
+		field := g.a.node(field_id)
+		if field.kind == .field_decl && field.value == name {
+			return g.alias_key(field, field.typ_text())
+		}
+	}
+	return ''
+}
+
 // opaque_field returns the declared type of field `name` of the struct type
 // of the unmodeled value `owner`. Integer, Boolean and float fields are
 // modeled; enums and every other type stay opaque.
@@ -59,8 +73,9 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 				// An enum value read from memory can be any value of its backing
 				// type; matches over it already allow values outside the members.
 				return OpaqueField{
-					typ:       field.typ
-					enum_name: field.enum_name
+					typ:        field.typ
+					alias_name: g.field_alias(key, name)
+					enum_name:  field.enum_name
 				}
 			}
 			if field.typ == .text {
@@ -131,7 +146,8 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 		typ := g.scalar(field, text) or { return opaque }
 		if typ.is_integer() || typ == .boolean || typ.is_float() || typ == .text {
 			return OpaqueField{
-				typ: typ
+				typ:        typ
+				alias_name: g.alias_key(field, text)
 			}
 		}
 		return opaque
@@ -219,7 +235,8 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 	if cached := g.snapshots[key] { return cached }
 	value := Value{
 		...g.fresh_scalar(g.source_text(node), field.typ)
-		enum_name: field.enum_name
+		enum_name:  field.enum_name
+		alias_name: field.alias_name
 	}
 	if root := g.cache_root(g.a.child(node, 0)) {
 		g.snapshot_root(root, state)
@@ -751,9 +768,15 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 			return g.failure(init, 'unsupported struct literal field')
 		}
 		g.forget_value(g.a.child(init, 0), mut state)!
-		if active { marks << g.order_mark(true, state) }
+		if active {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
 	}
-	if active { g.check_operand_order(children, marks, state)! }
+	if active {
+		g.join_operands(marks, mut state)
+		g.check_operand_order(children, marks, state)!
+	}
 	if runs_code { g.unseen_effect(node, true, mut state)! }
 	return Value{
 		typ:       .opaque
@@ -1060,7 +1083,10 @@ fn (mut g Generator) global_read(node &flat.Node, name string) ?Value {
 	if id == flat.empty_node { return none }
 	decl := g.a.node(id)
 	text := decl.typ_text()
-	if text == '' { return none }
+	if text == '' {
+		// The type comes from the initializer.
+		return Value{ typ: .opaque }
+	}
 	if text == 'string' { return g.fresh_text(name) }
 	if text in snapshot_element_names {
 		typ := g.scalar(decl, text) or { return none }
@@ -1079,7 +1105,7 @@ fn (g &Generator) global_kind(node &flat.Node, name string) string {
 	id := g.global_decls[g.modules[file]][name] or { return '' }
 	if id == flat.empty_node { return '' }
 	text := g.a.node(id).typ_text()
-	if text == '' { return '' }
+	if text == '' { return 'opaque' }
 	if text == 'string' || text in snapshot_element_names { return 'modeled' }
 	return 'opaque'
 }
@@ -1176,6 +1202,8 @@ fn (mut g Generator) unmodeled_update(node &flat.Node, mut state State) ! {
 		mark := g.order_mark(active, state)
 		value := g.expression(value_id, mut state)!
 		if old.typ == .opaque {
+			// The element can be read and written after the value ran.
+			if active { g.check_order(target, g.effects_since(mark, state), state)! }
 			// Only bitwise updates of a value of unknown width have no checks.
 			if node.op !in [.pipe_assign, .amp_assign, .xor_assign]
 				|| (value.typ != .opaque && !value.typ.is_integer()) {

@@ -839,7 +839,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	active := argument_ids.len > 1 && argument_ids.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
 	for index, parameter in function.parameters {
-		if active && index > 0 { marks << g.order_mark(true, state) }
+		if active && index > 0 {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
 		if parameter.is_mut {
 			name, value := g.mut_argument(node, parameter, argument_ids[index], state)!
 			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
@@ -903,6 +906,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if active {
 		// C compilers evaluate arguments in either direction.
 		marks << g.order_mark(true, state)
+		g.join_operands(marks, mut state)
 		for changer in 0 .. argument_ids.len {
 			effects := g.order_effects(marks[changer], marks[changer + 1])
 			if effects.changed.len == 0 && !effects.memory { continue }

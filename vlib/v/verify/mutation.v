@@ -112,7 +112,10 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	for id in [len_id, cap_id] {
 		if id == flat.empty_node { continue }
 		value := g.expression(id, mut state)!
-		if active { marks << g.order_mark(true, state) }
+		if active {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
 		if !value.typ.is_integer() { return g.failure(node, 'an array length must be an integer') }
 		value_type := g.actual_type(value)
 		wide := g.resize(value.term, value_type, .unsigned64)
@@ -132,7 +135,10 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 			length = g.resize(wide, .unsigned64, .integer)
 		}
 	}
-	if active { g.check_operand_order(operands, marks, state)! }
+	if active {
+		if marks.len > 1 { g.join_operands(marks, mut state) }
+		g.check_operand_order(operands, marks, state)!
+	}
 	g.uses_arrays = true
 	if element.is_float() { g.uses_floats = true }
 	// `init` runs once per element, so only when the length is positive. In a
@@ -144,7 +150,7 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	positive := '(bvsgt ${length} (_ bv0 ${g.word_bits}))'
 	mut filled := State{
 		bindings: state.bindings.clone()
-		path:     g.path_and(state.path, positive)
+		path:     g.path_and(if active { marks[0].path } else { state.path }, positive)
 	}
 	if element == .opaque {
 		// Elements of other types are not modeled; `init` is still checked.
@@ -251,6 +257,11 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 			g.unmodeled_update(node, mut state)!
 			return
 		}
+		if g.mentions_range('', element_type_name(unmodeled.type_name)) {
+			return g.failure(node, 'writes to unmodeled range-typed elements are unsupported')
+		}
+		before := state.path
+		split := g.can_change(g.a.child(lhs, 1))
 		match container_kind(unmodeled.type_name) {
 			'map' {
 				g.forget_value(g.a.child(lhs, 1), mut state)!
@@ -263,7 +274,10 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				rhs_id := g.a.child(node, 1)
 				active := g.can_change(rhs_id)
 				mark := g.order_mark(active, state)
+				indexed := state.path
+				if split { state.path = before }
 				g.unmodeled_write(node, mut state)!
+				if split { state.path = g.path_and(indexed, state.path) }
 				effects := g.order_effects(mark, g.written_value)
 				if active && g.reads_changed(g.a.child(lhs, 1), effects, state) {
 					// The index can also be evaluated after the call.
@@ -291,7 +305,10 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		}
 		active := g.can_change(g.a.child(node, 1))
 		mark := g.order_mark(active, state)
+		indexed := state.path
+		if split { state.path = before }
 		g.unmodeled_write(node, mut state)!
+		if split { state.path = g.path_and(indexed, state.path) }
 		// `p[10 / x] = f(mut x)` can evaluate the index on either side of the call.
 		if active {
 			g.check_order(g.a.child(lhs, 1), g.order_effects(mark, g.written_value), state)!
@@ -303,13 +320,19 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		return
 	}
 	mut array := g.mutable_array(owner, state)!
+	before := state.path
 	index := g.checked_index(lhs, array, mut state)!
+	indexed := state.path
+	split := g.can_change(g.a.child(lhs, 1))
+	// The right side can also run before the index.
+	if split { state.path = before }
 	// A call in the index can write elements.
 	array = g.mutable_array(owner, state)!
 	rhs_id := g.a.child(node, 1)
 	active := g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
 	rhs := g.expression(rhs_id, mut state)!
+	if split { state.path = g.path_and(indexed, state.path) }
 	if active {
 		effects := g.effects_since(mark, state)
 		g.check_order(g.a.child(lhs, 1), effects, state)!
@@ -348,7 +371,11 @@ fn is_append(node &flat.Node) bool {
 
 fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	owner := g.a.child_node(node, 0)
-	if _ := g.opaque_operand(g.a.child(node, 0), state) {
+	if unmodeled := g.opaque_operand(g.a.child(node, 0), state) {
+		// V checks the range of an appended value, which has no goal here.
+		if g.mentions_range('', element_type_name(unmodeled.type_name)) {
+			return g.failure(node, 'appending to an unmodeled array of a range type is unsupported')
+		}
 		// Appending to an unmodeled array, such as a field `s.items`, writes
 		// unmodeled memory, which can be an escaped local or the caller's
 		// array behind a pointer. The appended value is no longer modeled.
@@ -586,6 +613,8 @@ fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut s
 		fixed_length:   if value.typ == .text { -1 } else { value.fixed_length }
 		// The element type of an array of unmodeled elements stays known.
 		type_name:      value.type_name
+		// So do the methods of an alias such as `strings.Builder`.
+		alias_name:     value.alias_name
 	}
 }
 
@@ -598,11 +627,16 @@ fn (mut g Generator) write_field_element(node &flat.Node, lhs &flat.Node, owner 
 	name := g.field_owner(node, owner, state)!
 	_, current := g.mutable_field(owner, name, state)!
 	if current.typ != .array { return g.failure(owner, 'expected an array field') }
+	before := state.path
 	index := g.checked_index(lhs, current, mut state)!
+	indexed := state.path
+	split := g.can_change(g.a.child(lhs, 1))
+	if split { state.path = before }
 	rhs_id := g.a.child(node, 1)
 	active := g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
 	rhs := g.expression(rhs_id, mut state)!
+	if split { state.path = g.path_and(indexed, state.path) }
 	if active {
 		effects := g.effects_since(mark, state)
 		g.check_order(g.a.child(lhs, 1), effects, state)!
