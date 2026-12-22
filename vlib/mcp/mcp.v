@@ -482,6 +482,10 @@ pub fn (mut c Client) send_request(request Request) !Response {
 		if response.error.code == -32022 && !downgraded {
 			if c.downgrade_to_supported(response) {
 				downgraded = true
+				// The new revision may need the legacy handshake before the
+				// request can be sent again.
+				c.ensure_initialized()!
+				current = request
 				continue
 			}
 		}
@@ -593,18 +597,42 @@ fn (mut c Client) discover_as_initialize() !InitializeResult {
 		// named, which means going through the real handshake.
 		return c.initialize_with_raw(c.config.capabilities, c.config.client_info)
 	}
+	if is_legacy_discover_error(response.error.code) {
+		// A server that predates 2026-07-28 does not know `server/discover`.
+		// The fallback is not keyed to one error code, so any error outside
+		// the 2026-07-28 range means the legacy handshake.
+		c.apply_downgrade(protocol_version)
+		return c.initialize_with_raw(c.config.capabilities, c.config.client_info)
+	}
 	discovery := response.decode_result[DiscoverResult]()!
 	c.initialized = true
 	c.init_result = InitializeResult{
 		protocol_version: protocol_version_2026_07_28
 		capabilities:     discovery.capabilities
-		server_info:      Implementation{
-			name:    'mcp-server'
-			version: latest_protocol_version
-		}
+		server_info:      server_info_from_discover(response.result)
 		instructions:     discovery.instructions
 	}
 	return c.init_result
+}
+
+// is_legacy_discover_error reports whether a `server/discover` error comes from
+// a server that does not implement the 2026-07-28 discovery probe: anything
+// outside the JSON-RPC error range reserved for it.
+fn is_legacy_discover_error(code int) bool {
+	return code != 0 && (code > -32020 || code < -32099)
+}
+
+// server_info_from_discover reads the optional serverInfo the discover result
+// carries in its `_meta`, or returns an empty implementation when it has none.
+fn server_info_from_discover(result_json string) Implementation {
+	body := json_object_body(result_json) or { return Implementation{} }
+	meta_span := find_top_level_object_member(body, '_meta') or { return Implementation{} }
+	meta_body := body[meta_span.obj_start + 1..meta_span.obj_end]
+	info_span := find_top_level_object_member(meta_body, meta_server_info_key) or {
+		return Implementation{}
+	}
+	info_json := meta_body[info_span.obj_start..info_span.obj_end + 1]
+	return json.decode_standard[Implementation](info_json) or { Implementation{} }
 }
 
 fn (mut c Client) ensure_initialized() ! {
@@ -764,17 +792,29 @@ fn (mut c Client) downgrade_to_supported(response Response) bool {
 	payload := json.decode_standard[UnsupportedVersionEnvelope](response.error.data.trim_space()) or {
 		return false
 	}
-	for candidate in payload.supported {
-		trimmed := candidate.trim_space()
-		if trimmed != '' && trimmed != normalize_protocol_version(c.config.protocol_version) {
-			c.config.protocol_version = trimmed
-			c.config.stateless_2026 = trimmed == protocol_version_2026_07_28
-			// Falling back to a revision with a handshake means starting over.
-			c.initialized = false
-			return true
+	offered := payload.supported.map(it.trim_space())
+	current := normalize_protocol_version(c.config.protocol_version)
+	for candidate in c.config.supported_versions {
+		trimmed := normalize_protocol_version(candidate)
+		if trimmed == '' || trimmed == current || trimmed !in offered {
+			continue
 		}
+		c.apply_downgrade(trimmed)
+		return true
 	}
 	return false
+}
+
+// apply_downgrade switches the client - and an HTTP transport - to `version`.
+fn (mut c Client) apply_downgrade(version string) {
+	c.config.protocol_version = version
+	c.config.stateless_2026 = version == protocol_version_2026_07_28
+	// Falling back to a revision with a handshake means starting over.
+	c.initialized = false
+	if mut c.transport is HttpTransport {
+		c.transport.stateless_2026 = c.config.stateless_2026
+		c.transport.protocol_version = version
+	}
 }
 
 // UnsupportedVersionEnvelope is the data payload of
@@ -1189,7 +1229,18 @@ fn (mut transport ProcessTransport) receive() !string {
 
 fn (mut transport ProcessTransport) close() {
 	if transport.process.is_alive() {
-		transport.process.signal_term()
+		// The stdio transport's normal shutdown is the EOF on the server's
+		// stdin; a signal is only the fallback for a server that ignores it.
+		transport.process.stdin_close()
+		for _ in 0 .. 20 {
+			if !transport.process.is_alive() {
+				break
+			}
+			time.sleep(10 * time.millisecond)
+		}
+		if transport.process.is_alive() {
+			transport.process.signal_term()
+		}
 		for _ in 0 .. 20 {
 			if !transport.process.is_alive() {
 				break

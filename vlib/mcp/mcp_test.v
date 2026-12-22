@@ -8,7 +8,7 @@ import time
 const stdio_listen_probe = '--vtest-mcp-stdio-listen'
 
 fn testsuite_begin() {
-	if os.args.len != 3 || os.args[1] != stdio_listen_probe {
+	if os.args.len < 3 || os.args[1] != stdio_listen_probe {
 		return
 	}
 	match os.args[2] {
@@ -18,9 +18,24 @@ fn testsuite_begin() {
 			println('x'.repeat(12 * 1024))
 			println('{"jsonrpc":"2.0","method":"ping"}')
 		}
+		'graceful' { run_graceful_exit_probe(os.args[3] or { '' }) or { panic(err) } }
 		else { panic('expected server or client mode') }
 	}
 	exit(0)
+}
+
+// run_graceful_exit_probe waits for EOF on stdin, the stdio shutdown signal,
+// and only then records that it exited on its own.
+fn run_graceful_exit_probe(marker_path string) ! {
+	mut stdin_reader := os.stdin()
+	mut buf := []u8{len: 1024}
+	for {
+		n := stdin_reader.read(mut buf) or { break }
+		if n == 0 {
+			break
+		}
+	}
+	os.write_file(marker_path, 'graceful-exit')!
 }
 
 struct MockTransport {
@@ -437,6 +452,137 @@ fn test_client_2026_downgrades_when_the_version_is_unsupported() {
 	assert handshake.decode_params[InitializeParams]()!.protocol_version == protocol_version
 }
 
+fn test_client_2026_does_not_downgrade_to_a_version_it_does_not_support() {
+	mut transport := &MockTransport{
+		incoming: [
+			Response{
+				id:    '1'
+				error: ResponseError{
+					code:    unsupported_protocol_version.code
+					message: unsupported_protocol_version.message
+					data:    '{"supported":["2099-01-01"],"requested":"2026-07-28"}'
+				}
+			}.encode(),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		stateless_2026:   true
+		protocol_version: protocol_version_2026_07_28
+	})
+	client.initialize() or {
+		// No handshake was attempted with a revision the client cannot speak.
+		assert transport.sent.len == 1
+		return
+	}
+	assert false, 'initialize must fail when no offered version is supported'
+}
+
+fn test_client_falls_back_to_the_handshake_when_discover_is_unknown() {
+	mut transport := &MockTransport{
+		incoming: [
+			Response{
+				id:    '1'
+				error: ResponseError{
+					code:    method_not_found.code
+					message: method_not_found.message
+				}
+			}.encode(),
+			new_response(2, InitializeResult{
+				protocol_version: protocol_version
+				capabilities:     '{}'
+				server_info:      Implementation{
+					name:    'legacy-server'
+					version: '1'
+				}
+			}, ResponseError{}).encode(),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		stateless_2026:   true
+		protocol_version: protocol_version_2026_07_28
+	})
+	result := client.initialize()!
+	assert result.server_info.name == 'legacy-server'
+	assert decode_request(transport.sent[0])!.method == 'server/discover'
+	assert decode_request(transport.sent[1])!.method == 'initialize'
+}
+
+fn test_client_reinitializes_after_a_mid_session_downgrade() {
+	unsupported := Response{
+		id:    '1'
+		error: ResponseError{
+			code:    unsupported_protocol_version.code
+			message: unsupported_protocol_version.message
+			data:    '{"supported":["2025-11-25"],"requested":"2026-07-28"}'
+		}
+	}.encode()
+	mut transport := &MockTransport{
+		incoming: [
+			new_response(2, DiscoverResult{
+				supported_versions: [protocol_version_2025_11_25, protocol_version_2026_07_28]
+				capabilities:       '{"tools":{}}'
+			}, ResponseError{}).encode(),
+			unsupported,
+			new_response(3, InitializeResult{
+				protocol_version: protocol_version
+				capabilities:     '{}'
+				server_info:      Implementation{
+					name:    'legacy-server'
+					version: '1'
+				}
+			}, ResponseError{}).encode(),
+			new_response(1, map[string]string{
+				'ok': 'yes'
+			}, ResponseError{}).encode(),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		stateless_2026:   true
+		protocol_version: protocol_version_2026_07_28
+	})
+	response := client.request_message('tools/list', empty)!
+	assert response.error.code == 0
+	methods := transport.sent.map(decode_request(it)!.method)
+	// discover, the rejected request, the downgraded handshake, then the retry.
+	assert methods == ['server/discover', 'tools/list', 'initialize', 'notifications/initialized',
+		'tools/list']
+	assert client.config.protocol_version == protocol_version
+}
+
+fn test_client_downgrade_updates_the_http_transport() {
+	mut transport := new_http_transport('http://127.0.0.1:1/mcp', ClientConfig{
+		protocol_version: protocol_version_2026_07_28
+	})!
+	mut client := new_client(transport, ClientConfig{
+		protocol_version: protocol_version_2026_07_28
+	})
+	response := Response{
+		id:    '1'
+		error: ResponseError{
+			code:    unsupported_protocol_version.code
+			message: unsupported_protocol_version.message
+			data:    '{"supported":["2025-11-25"],"requested":"2026-07-28"}'
+		}
+	}
+	assert client.downgrade_to_supported(response)
+	// The transport leaves stateless mode, so later requests carry the
+	// negotiated version and session id instead of an empty header.
+	if mut client.transport is HttpTransport {
+		assert !client.transport.stateless_2026
+		assert client.transport.protocol_version == protocol_version
+	} else {
+		assert false, 'expected an HttpTransport'
+	}
+}
+
+fn test_discover_meta_provides_server_info() {
+	result := '{"supportedVersions":["2026-07-28"],"capabilities":{},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"demo","version":"1.2.3"}}}'
+	info := server_info_from_discover(result)
+	assert info.name == 'demo'
+	assert info.version == '1.2.3'
+	assert server_info_from_discover('{"supportedVersions":["2026-07-28"]}').name == ''
+}
+
 fn test_client_listen_returns_the_acknowledged_subset() {
 	acknowledged := build_notification_message('notifications/subscriptions/acknowledged',
 		'{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/subscriptionId":2}}')
@@ -831,6 +977,27 @@ fn test_stdio_handler_drains_the_queue_when_a_write_fails() {
 		return
 	}
 	assert false, 'a failed write must end the stdio handler'
+}
+
+fn test_process_transport_close_closes_stdin_before_terminating() {
+	marker := os.join_path(os.vtmp_dir(), 'mcp_graceful_${os.getpid()}.txt')
+	os.rm(marker) or {}
+	defer {
+		os.rm(marker) or {}
+	}
+	mut transport := new_process_transport(os.executable(), [stdio_listen_probe, 'graceful', marker],
+		0)!
+	time.sleep(100 * time.millisecond) // let the child start and block on stdin
+	transport.close()
+	mut content := ''
+	for _ in 0 .. 100 {
+		content = os.read_file(marker) or { '' }
+		if content != '' {
+			break
+		}
+		time.sleep(10 * time.millisecond)
+	}
+	assert content == 'graceful-exit'
 }
 
 fn test_stdio_server_serves_a_process_until_its_input_ends() {
