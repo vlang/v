@@ -22505,6 +22505,11 @@ fn (mut g FlatGen) system_libc_headers() {
 	g.writeln('#endif')
 	g.writeln('#ifdef __APPLE__')
 	for header in apple_preamble_headers {
+		if header == 'mach/mach_vm.h' && g.target.os == 'ios' {
+			// The iOS SDK rejects <mach/mach_vm.h>; <mach/mach.h> is available and
+			// declares what the generated program may call there.
+			continue
+		}
 		g.writeln('#include <${header}>')
 	}
 	g.writeln('#endif')
