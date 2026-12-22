@@ -7614,66 +7614,6 @@ fn main() {
 		result := results['stdlib_read_only_borrow_${name}']
 		assert result.exit_code == 0, '${name}: ${result.output}'
 	}
-// A `&Variant(sum_pointer)` cast of a smartcast pointer addresses the stored
-// variant. Copying the variant to the heap instead would leak that copy.
-fn test_autofree_sum_variant_pointer_cast_projects_the_stored_variant() {
-	v_bin := ownership_compiler
-	name := 'sum_variant_pointer_cast'
-	result := run_autofree_check_c_only(v_bin, name, '
-struct Name {
-	text string
-}
-
-type Inner = Name | int
-
-type Outer = Inner | bool
-
-struct Holder {
-	value Outer
-}
-
-fn variant_is_name(h &Holder) bool {
-	outer := unsafe { &h.value }
-	if outer is Inner {
-		inner := unsafe { &Inner(outer) }
-		return inner is Name
-	}
-	return false
-}
-
-fn main() {
-	h := Holder{value: Outer(Inner(Name{"abc"}))}
-	assert variant_is_name(&h)
-}
-')
-	assert result.exit_code == 0, result.output
-	c_path := os.join_path(ownership_work_dir, name, 'out.c')
-	c_source := os.read_file(c_path) or { panic(err) }
-	body := c_source.all_after('bool main__variant_is_name(main__Holder* h) {').all_before('\n}')
-	assert body.contains('&outer->Inner'), body
-	assert !body.contains('memdup'), body
-}
-
-// A local initialized from an if expression whose arms allocate strings owns
-// its value, so autofree has to release it at every return.
-fn test_autofree_if_expr_string_local_is_freed() {
-	v_bin := ownership_compiler
-	name := 'if_expr_string_local'
-	result := run_autofree_check_c_only(v_bin, name, '
-fn make(flag bool, source string) string {
-	extra := if flag { "a" + source } else { "" }
-	return "b" + extra
-}
-
-fn main() {
-	println(make(true, "x"))
-	println(make(false, "x"))
-}
-')
-	assert result.exit_code == 0, result.output
-	c_path := os.join_path(ownership_work_dir, name, 'out.c')
-	c_source := os.read_file(c_path) or { panic(err) }
-	assert c_source.contains('string__free(&(extra))'), 'the if expression local is not freed'
 }
 
 struct MapIndexBuild {
@@ -7917,4 +7857,64 @@ fn main() {
 }
 ")
 	assert ok.exit_code == 0, ok.output
+}
+
+fn test_autofree_sum_variant_pointer_cast_projects_the_stored_variant() {
+	v_bin := ownership_compiler
+	name := 'sum_variant_pointer_cast'
+	result := run_autofree_check_c_only(v_bin, name, '
+struct Name {
+	text string
+}
+
+type Inner = Name | int
+
+type Outer = Inner | bool
+
+struct Holder {
+	value Outer
+}
+
+fn variant_is_name(h &Holder) bool {
+	outer := unsafe { &h.value }
+	if outer is Inner {
+		inner := unsafe { &Inner(outer) }
+		return inner is Name
+	}
+	return false
+}
+
+fn main() {
+	h := Holder{value: Outer(Inner(Name{"abc"}))}
+	assert variant_is_name(&h)
+}
+')
+	assert result.exit_code == 0, result.output
+	c_path := os.join_path(ownership_work_dir, name, 'out.c')
+	c_source := os.read_file(c_path) or { panic(err) }
+	body := c_source.all_after('bool main__variant_is_name(main__Holder* h) {').all_before('\n}')
+	assert body.contains('&outer->Inner'), body
+	assert !body.contains('memdup'), body
+}
+
+// A local initialized from an if expression whose arms allocate strings owns
+// its value, so autofree has to release it at every return.
+fn test_autofree_if_expr_string_local_is_freed() {
+	v_bin := ownership_compiler
+	name := 'if_expr_string_local'
+	result := run_autofree_check_c_only(v_bin, name, '
+fn make(flag bool, source string) string {
+	extra := if flag { "a" + source } else { "" }
+	return "b" + extra
+}
+
+fn main() {
+	println(make(true, "x"))
+	println(make(false, "x"))
+}
+')
+	assert result.exit_code == 0, result.output
+	c_path := os.join_path(ownership_work_dir, name, 'out.c')
+	c_source := os.read_file(c_path) or { panic(err) }
+	assert c_source.contains('string__free(&(extra))'), 'the if expression local is not freed'
 }
