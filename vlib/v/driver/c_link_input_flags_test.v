@@ -1635,6 +1635,13 @@ fn fastc_unavailable(output string) string {
 	return ''
 }
 
+struct PostLinkBuild {
+	flags  []string
+	source string
+	cwd    string
+	output string
+}
+
 // Every path that puts the output in place reports its move: the C backend, FastC with TinyCC and
 // FastC with Clang each return their own result, and the Clang one used to leave the step out.
 fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
@@ -1655,22 +1662,46 @@ fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
 			println('not run: -b fastc -cc clang (no clang on PATH)')
 		}
 	}
-	mut ran := []string{}
+	// A path with nothing to quote is shown as it is.
+	plain_root := os.join_path(root, 'plain')
+	os.mkdir_all(plain_root)!
+	plain_source := os.join_path(plain_root, 'main.v')
+	os.write_file(plain_source, 'fn main() { println("linked") }')!
+	plain_name := 'plain_program' + suffix
 	flags := ['-showcc', '-v']
+	mut builds := []PostLinkBuild{}
 	for index, toolchain in toolchains {
-		name := if toolchain.len == 0 { 'the C backend' } else { toolchain.join(' ') }
-		mut jobs := []thread os.Result{}
-		mut outputs := []string{}
 		for flag in flags {
 			executable := os.join_path(root, 'program_${index}${flag}${suffix}')
-			outputs << executable
-			jobs << spawn os.exec([@VEXE, ...toolchain, flag, '-gc', 'none', '-nocache', '-o',
-				executable, source])
+			builds << PostLinkBuild{
+				output: executable
+				flags:  [...toolchain, flag]
+				source: source
+			}
 		}
-		results := jobs.wait()
+	}
+	plain_index := builds.len
+	builds << PostLinkBuild{
+		flags:  ['-showcc']
+		output: plain_name
+		source: 'main.v'
+		cwd:    plain_root
+	}
+	builds << PostLinkBuild{
+		output: os.join_path(root, 'quiet' + suffix)
+		source: source
+	}
+	results := parallel.amap(builds, fn (build PostLinkBuild) os.Result {
+		return cmdexec.run_in_merged(@VEXE, [...build.flags, '-gc', 'none', '-nocache', '-o',
+			build.output, build.source], build.cwd)
+	}, workers: 4)
+	mut ran := []string{}
+	for index, toolchain in toolchains {
+		name := if toolchain.len == 0 { 'the C backend' } else { toolchain.join(' ') }
 		for i, flag in flags {
-			result := results[i]
-			executable := outputs[i]
+			job := index * flags.len + i
+			result := results[job]
+			executable := builds[job].output
 			if result.exit_code != 0 && toolchain.len > 0 {
 				why := fastc_unavailable(result.output)
 				if why != '' {
@@ -1694,17 +1725,8 @@ fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
 	assert ran.contains('the C backend -v')
 	checked := ran.join(', ')
 	println('checked: ${checked}')
-	// A path with nothing to quote is shown as it is.
-	plain_root := os.join_path(root, 'plain')
-	os.mkdir_all(plain_root)!
-	plain_source := os.join_path(plain_root, 'main.v')
-	os.write_file(plain_source, 'fn main() { println("linked") }')!
-	plain_name := 'plain_program' + suffix
-	plain_job := spawn cmdexec.run_in_merged(@VEXE, ['-showcc', '-gc', 'none', '-nocache', '-o',
-		plain_name, 'main.v'], plain_root)
-	executable := os.join_path(root, 'quiet' + suffix)
-	quiet := os.exec([@VEXE, '-gc', 'none', '-nocache', '-o', executable, source])
-	plain := plain_job.wait()
+	plain := results[plain_index]
+	quiet := results.last()
 	assert plain.exit_code == 0, plain.output
 	plain_moves := plain.output.split_into_lines().filter(it.starts_with('  > mv ')
 		&& it.ends_with(' ${plain_name}'))
