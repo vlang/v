@@ -832,7 +832,9 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 	}
 	if parameter == '' { return false }
 	if is_manualfree {
-		if unalias_type(param_type) !is String { return false }
+		// An alias of `string` can define its own `clone` and operators, which can keep the
+		// argument.
+		if param_type !is String { return false }
 		mut has_statement := false
 		for j in 0 .. fn_node.children_count {
 			body := tc.a.child(fn_node, j)
@@ -854,8 +856,8 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 
 // ownership_manualfree_param_only_read reports a `@[manualfree]` body that only reads the
 // string parameter: as a map key (`m[key]`, which a map copies when it stores a key), as the
-// receiver of `key.clone()`, in a comparison, or for `key.len`. Any other use of the parameter
-// can keep it.
+// receiver of the builtin `key.clone()`, in a comparison with another `string`, or for `key.len`.
+// Any other use of the parameter can keep it, also an operator that an alias type defines.
 fn (tc &TypeChecker) ownership_manualfree_param_only_read(id flat.NodeId, parameter string) bool {
 	if !tc.valid_node_id(id) || !tc.ownership_expr_mentions_name(id, parameter) {
 		return true
@@ -884,7 +886,12 @@ fn (tc &TypeChecker) ownership_manualfree_param_only_read(id flat.NodeId, parame
 				if callee.kind == .selector && callee.value == 'clone' && callee.children_count == 1 {
 					recv := tc.a.child_node(callee, 0)
 					if recv.kind == .ident && recv.value == parameter {
-						return true
+						// A generic template can leave the call unresolved. The receiver is
+						// exactly `string`, so it still names the builtin method.
+						if resolved := tc.resolved_call_name(id) {
+							if resolved != 'string.clone' { return false }
+						}
+						return tc.ownership_fn_declared_in_builtin('string.clone')
 					}
 				}
 			}
@@ -902,6 +909,8 @@ fn (tc &TypeChecker) ownership_manualfree_param_only_read(id flat.NodeId, parame
 				for i in 0 .. 2 {
 					operand := tc.a.child_node(node, i)
 					if operand.kind == .ident && operand.value == parameter {
+						other := tc.a.child(node, 1 - i)
+						if tc.resolve_type(other) !is String { return false }
 						continue
 					}
 					if !tc.ownership_manualfree_param_only_read(tc.a.child(node, i), parameter) {
