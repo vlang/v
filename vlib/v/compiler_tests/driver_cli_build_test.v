@@ -1307,24 +1307,6 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	os.write_file(debug_source, "fn main() {\n\t\$if debug {\n\t\tprintln('debug')\n\t} \$else {\n\t\tprintln('release')\n\t}\n}\n") or {
 		panic(err)
 	}
-	release_output := os.join_path(root, 'debug_comptime_release')
-	release_compile := cmdexec.run(v_bin, ['-o', release_output, debug_source])
-	assert release_compile.exit_code == 0, release_compile.output
-	release_run := cmdexec.run(release_output, [])
-	assert release_run.exit_code == 0, release_run.output
-	assert release_run.output.trim_space() == 'release'
-	debug_output := os.join_path(root, 'debug_comptime_debug')
-	debug_compile := cmdexec.run(v_bin, ['-g', '-o', debug_output, debug_source])
-	assert debug_compile.exit_code == 0, debug_compile.output
-	debug_run := cmdexec.run(debug_output, [])
-	assert debug_run.exit_code == 0, debug_run.output
-	assert debug_run.output.trim_space() == 'debug'
-	wasm_c_output := os.join_path(root, 'hello_emscripten.c')
-	wasm_compile := cmdexec.run(v_bin, ['-os', 'wasm32_emscripten', '-o', wasm_c_output, source])
-	assert wasm_compile.exit_code == 0, wasm_compile.output
-	assert os.is_file(wasm_c_output)
-	assert_driver_cli_failure(v_bin, ['-os', 'wasm32_emscripten', '-arch', 'arm64', '-o',
-		wasm_c_output, source], 'target OS `wasm32_emscripten` requires architecture `wasm32`')
 	bits_source := os.join_path(root, 'bits_fallback.v')
 	os.write_file(bits_source, 'import math.bits
 
@@ -1336,7 +1318,29 @@ fn main() {
 		panic(err)
 	}
 	bits_output := os.join_path(root, 'bits_fallback')
+	// These four builds have distinct outputs. Join them before checking results or reusing paths.
+	release_output := os.join_path(root, 'debug_comptime_release')
+	release_build := spawn cmdexec.run(v_bin, ['-o', release_output, debug_source])
+	debug_output := os.join_path(root, 'debug_comptime_debug')
+	debug_build := spawn cmdexec.run(v_bin, ['-g', '-o', debug_output, debug_source])
+	wasm_c_output := os.join_path(root, 'hello_emscripten.c')
+	wasm_build := spawn cmdexec.run(v_bin, ['-os', 'wasm32_emscripten', '-o', wasm_c_output, source])
 	bits_compile := cmdexec.run(v_bin, ['-prod', '-o', bits_output, bits_source])
+	release_compile := release_build.wait()
+	debug_compile := debug_build.wait()
+	wasm_compile := wasm_build.wait()
+	assert release_compile.exit_code == 0, release_compile.output
+	release_run := cmdexec.run(release_output, [])
+	assert release_run.exit_code == 0, release_run.output
+	assert release_run.output.trim_space() == 'release'
+	assert debug_compile.exit_code == 0, debug_compile.output
+	debug_run := cmdexec.run(debug_output, [])
+	assert debug_run.exit_code == 0, debug_run.output
+	assert debug_run.output.trim_space() == 'debug'
+	assert wasm_compile.exit_code == 0, wasm_compile.output
+	assert os.is_file(wasm_c_output)
+	assert_driver_cli_failure(v_bin, ['-os', 'wasm32_emscripten', '-arch', 'arm64', '-o',
+		wasm_c_output, source], 'target OS `wasm32_emscripten` requires architecture `wasm32`')
 	assert bits_compile.exit_code == 0, bits_compile.output
 	bits_run := cmdexec.run(bits_output, [])
 	assert bits_run.exit_code == 0, bits_run.output
