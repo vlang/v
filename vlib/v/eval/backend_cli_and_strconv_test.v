@@ -52,11 +52,12 @@ fn test_eval_signed_integer_parsing_from_string_loop() ! {
 		os.rm(path) or {}
 		os.rm(exe) or {}
 	}
+	eval_job := spawn os.exec([eval_cli_compiler, '-b', 'eval', path])
 	compiled := os.exec([@VEXE, '-b', 'c', '-o', exe, path])
+	evaluated := eval_job.wait()
 	assert compiled.exit_code == 0, compiled.output
 	c := os.exec([exe])
 	assert c.exit_code == 0, c.output
-	evaluated := os.exec([eval_cli_compiler, '-b', 'eval', path])
 	assert evaluated.exit_code == 0, evaluated.output
 	assert evaluated.output == c.output
 }
@@ -107,6 +108,13 @@ fn assert_linux_arm64_object(path string) {
 	os.rm(path) or { panic(err) }
 }
 
+struct PowerProbeBatch {
+	backend        string
+	start          int
+	accepted_start int
+	end            int
+}
+
 fn test_v_eval_backend_cli() {
 	root := os.join_path(os.vtmp_dir(), 'v_eval_backend_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -153,33 +161,11 @@ fn main() {
 	}
 
 	eval_sources := [src, empty_vsh, os_vsh, c_enum_src, c_enum_short_src, c_enum_alias_src]
-	eval_results := parallel.amap(eval_sources, fn [compiler] (source string) os.Result {
-		return os.exec([compiler, '-b', 'eval', source])
-	}, workers: 3)
-	result := eval_results[0]
-	assert result.exit_code == 0, result.output
-	assert result.output.contains('21\n8\n512\n')
-
-	empty_vsh_res := eval_results[1]
-	assert empty_vsh_res.exit_code == 0, empty_vsh_res.output
-	assert empty_vsh_res.output == '', empty_vsh_res.output
-
-	os_vsh_res := eval_results[2]
-	assert os_vsh_res.exit_code == 0, os_vsh_res.output
-	assert os_vsh_res.output == '${os.join_path('alpha', 'beta')}\n${os.join_path('gamma', 'delta')}\ntrue\n', os_vsh_res.output
-
-	c_enum_res := eval_results[3]
-	assert c_enum_res.exit_code != 0, 'reading C-backed os.FileBufferMode must fail under -b eval'
-	assert c_enum_res.output.contains('os.FileBufferMode.fully_buffered'), c_enum_res.output
-
-	c_enum_short_res := eval_results[4]
-	assert c_enum_short_res.exit_code != 0, 'shorthand C-backed os.FileBufferMode must fail under -b eval'
-	assert c_enum_short_res.output.contains('os.FileBufferMode.line_buffered'), c_enum_short_res.output
-
-	c_enum_alias_res := eval_results[5]
-	assert c_enum_alias_res.exit_code != 0, 'aliased struct default for C-backed os.FileBufferMode must fail under -b eval'
-	assert c_enum_alias_res.output.contains('os.FileBufferMode.line_buffered'), c_enum_alias_res.output
-
+	mut commands := [][]string{}
+	for source in eval_sources {
+		commands << [compiler, '-b', 'eval', source]
+	}
+	mut batches := []PowerProbeBatch{}
 	for backend in ['wasm', 'arm64'] {
 		extension := if backend == 'arm64' && os.user_os() == 'linux' {
 			'.o'
@@ -207,7 +193,7 @@ fn main() {
 		active_src := os.join_path(root, 'v_${backend}_active_generic_power.v')
 		os.write_file(active_src, inactive_code.replace('[string]', '[int]')) or { panic(err) }
 		// Give each concurrent build a separate output even if it unexpectedly succeeds.
-		mut commands := [][]string{}
+		start := commands.len
 		for source in [unsupported_src, active_src] {
 			commands << [compiler, '-b', backend, '-o', source.all_before_last('.') + extension,
 				source]
@@ -233,9 +219,8 @@ fn main() {
 			'const v_unreachable_power_const_27908 = 2 ** 3\n\nfn main() {\n\tv_unreachable_power_const_27908 := 1\n\tprintln(v_unreachable_power_const_27908)\n}\n') or {
 			panic(err)
 		}
-		rejected_count := commands.len
-		accepted := [inactive_src, shadowed_src]
-		for source in accepted {
+		accepted_start := commands.len
+		for source in [inactive_src, shadowed_src] {
 			if backend == 'arm64' {
 				// Linux ARM64 supports relocatable objects, independently of the host.
 				commands << [compiler, '-b', backend, '-os', 'linux', '-arch', 'arm64', '-o',
@@ -245,16 +230,52 @@ fn main() {
 					source]
 			}
 		}
+		batches << PowerProbeBatch{
+			backend:        backend
+			start:          start
+			accepted_start: accepted_start
+			end:            commands.len
+		}
+	}
+	// Keep workers busy across backend boundaries. Results retain command order.
+	results := parallel.amap(commands, os.exec, workers: 4)
+	eval_results := results[..eval_sources.len]
+	result := eval_results[0]
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('21\n8\n512\n')
+
+	empty_vsh_res := eval_results[1]
+	assert empty_vsh_res.exit_code == 0, empty_vsh_res.output
+	assert empty_vsh_res.output == '', empty_vsh_res.output
+
+	os_vsh_res := eval_results[2]
+	assert os_vsh_res.exit_code == 0, os_vsh_res.output
+	assert os_vsh_res.output == '${os.join_path('alpha', 'beta')}\n${os.join_path('gamma', 'delta')}\ntrue\n', os_vsh_res.output
+
+	c_enum_res := eval_results[3]
+	assert c_enum_res.exit_code != 0, 'reading C-backed os.FileBufferMode must fail under -b eval'
+	assert c_enum_res.output.contains('os.FileBufferMode.fully_buffered'), c_enum_res.output
+
+	c_enum_short_res := eval_results[4]
+	assert c_enum_short_res.exit_code != 0, 'shorthand C-backed os.FileBufferMode must fail under -b eval'
+	assert c_enum_short_res.output.contains('os.FileBufferMode.line_buffered'), c_enum_short_res.output
+
+	c_enum_alias_res := eval_results[5]
+	assert c_enum_alias_res.exit_code != 0, 'aliased struct default for C-backed os.FileBufferMode must fail under -b eval'
+	assert c_enum_alias_res.output.contains('os.FileBufferMode.line_buffered'), c_enum_alias_res.output
+
+	for batch in batches {
+		backend := batch.backend
 		diagnostic := 'operator `**` is not supported by the V3 ${backend} backend'
-		results := parallel.amap(commands, os.exec, workers: 3)
-		for i in 0 .. rejected_count {
+		for i in batch.start .. batch.accepted_start {
 			source := commands[i].last()
 			failed := results[i]
 			assert failed.exit_code != 0, '${source}: ${failed.output}'
 			assert failed.output.contains(diagnostic), '${source}: ${failed.output}'
 		}
-		for i, source in accepted {
-			built := results[rejected_count + i]
+		for i in batch.accepted_start .. batch.end {
+			source := commands[i].last()
+			built := results[i]
 			assert built.exit_code == 0, '${source}: ${built.output}'
 			assert !built.output.contains(diagnostic), '${source}: ${built.output}'
 			if backend == 'arm64' {

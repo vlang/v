@@ -292,6 +292,8 @@ fn (mut g Generator) opaque_nil_comparison(node &flat.Node, state State) ?Value 
 // address is taken escapes.
 fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 	if g.is_nil(id) { return }
+	// An enum member, as `.implicit`, is a constant with no effects.
+	if g.a.node(id).kind == .enum_val { return }
 	if _ := g.opaque_operand(id, state) { return }
 	node := g.a.node(id)
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
@@ -529,7 +531,10 @@ fn element_type_name(type_name string) string {
 	index := type_name.index('[]') or { return '' }
 	prefix := type_name[..index]
 	element := type_name[index + 2..]
-	if element == '' || element.starts_with('[') { return '' }
+	if element == '' { return '' }
+	// A nested array keeps the prefix, as `mod.[]Foo`, so that its own
+	// elements name `mod.Foo`.
+	if element.starts_with('[') { return '${prefix}${element}' }
 	if prefix == '' || element.all_before('[').contains('.') || element in builtin_type_names
 		|| element == 'string' {
 		return element
@@ -731,7 +736,40 @@ fn (g &Generator) type_name_in(module_name string, raw string) string {
 		}
 		resolved = out.bytestr()
 	}
-	return type_key(module_name, resolved)
+	return type_key(module_name, g.selective_type_names(module_name, resolved))
+}
+
+// selective_type_names qualifies names imported as `import m { Foo }`. A name
+// that the module also declares, or that two imports give, is ambiguous at
+// the module level and resolves to no type.
+fn (g &Generator) selective_type_names(module_name string, text string) string {
+	if module_name !in g.selective_imports { return text }
+	mut out := []u8{}
+	mut start := -1
+	for i := 0; i <= text.len; i++ {
+		c := if i < text.len { text[i] } else { u8(0) }
+		if i < text.len && (c.is_letter() || c.is_digit() || c == `_` || c == `.`) {
+			if start < 0 { start = i }
+			continue
+		}
+		if start >= 0 {
+			name := text[start..i]
+			if !name.contains('.') && name in g.selective_imports[module_name] {
+				target := g.selective_imports[module_name][name]
+				local := type_key(module_name, name)
+				if target == '' || local in g.struct_nodes || local in g.aliases || local in g.enums
+					|| local in g.interfaces || local in g.structs {
+					return unresolved_type
+				}
+				out << '${target}.${name}'.bytes()
+			} else {
+				out << name.bytes()
+			}
+			start = -1
+		}
+		if i < text.len { out << c }
+	}
+	return out.bytestr()
 }
 
 // memory_write starts a new memory epoch after a write or call.

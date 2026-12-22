@@ -4349,7 +4349,7 @@ fn amd64_native_compile_flags(flags []string) []string {
 		}
 		ext := os.file_ext(flag).to_lower_ascii()
 		if ext in ['.o', '.obj', '.a', '.lib', '.so', '.dylib', '.dll', '.c', '.cc', '.cpp', '.m',
-			'.mm'] {
+			'.mm', '.s', '.asm'] {
 			continue
 		}
 		result << flag
@@ -18410,6 +18410,7 @@ pub fn run(args []string) {
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
 				checked_unsafe:       prefs.checked_unsafe
+				freestanding:         'freestanding' in prefs.user_defines
 				target:               ssa.TargetData{
 					os:   prefs.target.os
 					arch: 'amd64'
@@ -18692,6 +18693,7 @@ pub fn run(args []string) {
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
 				checked_unsafe:       prefs.checked_unsafe
+				freestanding:         'freestanding' in prefs.user_defines
 				c_constants:          arm64_ssa_c_constants
 				c_struct_layouts:     arm64_ssa_c_struct_layouts
 				target:               ssa.TargetData{

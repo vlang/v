@@ -146,6 +146,7 @@ mut:
 	sum_type_variants        flat.SourceTypeListBindings
 	sum_type_canonical       flat.SourceTypeBindings
 	enum_types               map[u32]bool
+	enum_backing_types       map[u32]u32
 	flag_enum_types          map[u32]bool
 	enum_values              map[string]int
 	enum_member_values       map[string]int
@@ -282,6 +283,7 @@ pub:
 	bounds_checks          bool // panic on out-of-range array, string and fixed array indexes
 	force_bounds_checks    bool // `-force-bounds-checking`: ignore `@[direct_array_access]`
 	checked_unsafe         bool // `-checked-unsafe`: keep index checks in `unsafe` and `@[direct_array_access]`
+	freestanding           bool // no libc: plain globals replace pthread-key thread locals
 	// c_constants holds values of `C.NAME` constants that the driver read from
 	// the program's C headers with the C compiler (see the arm64 driver's
 	// arm64_probe_c_constants): name -> value text.
@@ -356,6 +358,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 		sum_type_variants:        flat.SourceTypeListBindings{}
 		sum_type_canonical:       flat.SourceTypeBindings{}
 		enum_types:               map[u32]bool{}
+		enum_backing_types:       map[u32]u32{}
 		flag_enum_types:          map[u32]bool{}
 		enum_values:              map[string]int{}
 		enum_member_values:       map[string]int{}
@@ -487,7 +490,9 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 		b.build_native_test_main(opts.test_files, opts.test_run_only)
 		b.build_native_initialization()
 	}
-	if b.target_lowers_atomics() { b.lower_native_thread_locals() }
+	// A freestanding program links no libc, so there is no pthread TLS to lower
+	// thread-local variables onto; its single-threaded runtime uses globals.
+	if b.target_lowers_atomics() && !opts.freestanding { b.lower_native_thread_locals() }
 	if b.m.target.ptr_size == 4 { b.canonicalize_internal_function_refs() }
 	if b.m.target.ptr_size == 8 { b.materialize_native_string_literals() }
 	return b.m
@@ -1010,7 +1015,7 @@ fn (mut b Builder) ssa_type_from_checker_type(typ types.Type) TypeID {
 		return b.option_type_id_with_payload(typ.base_type.source_type_id(), payload, true)
 	}
 	if typ is types.Enum {
-		return b.i32_type
+		return b.enum_ssa_type(typ.name_id)
 	}
 	if typ is types.MultiReturn {
 		return b.register_multi_return_type(typ)
@@ -1188,6 +1193,7 @@ fn (mut b Builder) register_enum_values(node flat.Node, module_name string) {
 	}
 	for enum_name in enum_names {
 		b.enum_types[enum_name] = true
+		b.enum_backing_types[enum_name] = node.enum_backing_type_id()
 		if is_flag_enum {
 			b.flag_enum_types[enum_name] = true
 		}
@@ -13607,7 +13613,12 @@ fn (mut b Builder) build_option_value(opt_typ TypeID, ok bool, raw_value ValueID
 			if b.is_pointer_type(value_typ) && b.is_pointer_type(value_type) {
 				value = b.emit1(.bitcast, value_typ, value)
 			} else {
+				// Integers (including the i128/u128 wide storage) go through
+				// coerce_int_value; floats need the general numeric coercion.
 				value = b.coerce_int_value(value, value_typ)
+				if b.value_type(value) != value_typ {
+					value = b.coerce_value_for_type(value, value_typ)
+				}
 				if b.value_type(value) != value_typ {
 					value = b.default_value_for_type(value_typ)
 				}
@@ -16523,6 +16534,8 @@ fn (mut b Builder) build_thread_array_wait(threads_id flat.NodeId, thread_type u
 	b.emit2(.store, b.void_type, zero, i_alloca)
 	loop := b.m.add_block(b.cur_func, 'thread_array_wait_loop')
 	body := b.m.add_block(b.cur_func, 'thread_array_wait_body')
+	join := b.m.add_block(b.cur_func, 'thread_array_wait_join')
+	step := b.m.add_block(b.cur_func, 'thread_array_wait_step')
 	done := b.m.add_block(b.cur_func, 'thread_array_wait_done')
 	b.emit1(.jmp, b.void_type, ValueID(loop))
 
@@ -16536,6 +16549,11 @@ fn (mut b Builder) build_thread_array_wait(threads_id flat.NodeId, thread_type u
 	handle_raw := b.emit2(.add, ptr_i8, data, handle_offset)
 	handle_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(b.u64_type), handle_raw)
 	handle := b.emit1(.load, b.u64_type, handle_ptr)
+	// Empty slots have no pthread to join. array_new already zeroed their results.
+	empty := b.emit2(.eq, b.i1_type, handle, b.m.get_or_add_const(b.u64_type, '0'))
+	b.emit3(.br, b.void_type, empty, ValueID(step), ValueID(join))
+
+	b.cur_block = join
 	join_ref := b.m.add_value(.func_ref, b.void_type, 'pthread_join', b.fn_ids['pthread_join'])
 	status := b.emit3(.call, b.i32_type, join_ref, handle, result_slot)
 	b.check_thread_status(status)
@@ -16552,6 +16570,9 @@ fn (mut b Builder) build_thread_array_wait(threads_id flat.NodeId, thread_type u
 		free_ref := b.m.add_value(.func_ref, b.void_type, 'free', b.fn_ids['free'])
 		b.emit2(.call, b.void_type, free_ref, box_raw)
 	}
+	b.emit1(.jmp, b.void_type, ValueID(step))
+
+	b.cur_block = step
 	next_i := b.emit2(.add, b.i64_type, i_val, one)
 	b.emit2(.store, b.void_type, next_i, i_alloca)
 	b.emit1(.jmp, b.void_type, ValueID(loop))
@@ -17038,7 +17059,13 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 			panic('ssa: unknown function `${actual_name}` (called from `${caller}` in module `${b.cur_module}`)')
 		}
 	}
-	fn_ref := b.m.add_value(.func_ref, b.void_type, resolved_name, fn_idx)
+	// Native backends also use the reference name to resolve direct calls.
+	ref_name := if is_c_call && !b.m.funcs[fn_idx].is_c_extern {
+		b.m.funcs[fn_idx].name
+	} else {
+		resolved_name
+	}
+	fn_ref := b.m.add_value(.func_ref, b.void_type, ref_name, fn_idx)
 	ret_type := b.m.funcs[fn_idx].typ
 
 	mut param_types := []TypeID{}
@@ -20111,6 +20138,11 @@ fn (mut b Builder) index_elem_type(id flat.NodeId, node flat.Node) TypeID {
 	if node.children_count > 0 {
 		base_type := b.checked_expr_type_name(b.a.child(&node, 0))
 		elem_type := indexed_elem_type_name(base_type)
+		if b.is_fixed_array_type_name(elem_type) {
+			// A fixed row occupies its full width in the dynamic array, even
+			// though a local fixed array is represented by an element pointer.
+			return b.resolve_struct_storage_type(elem_type, b.cur_module)
+		}
 		if elem_type != 0 {
 			return b.resolve_type(elem_type)
 		}
@@ -21012,7 +21044,7 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 		return b.map_type
 	}
 	if b.is_enum_type_name(name_id) {
-		return b.i32_type
+		return b.enum_ssa_type(name_id)
 	}
 	if canonical_source_id := b.canonical_sum_type_name(name_id) {
 		if typ := b.registered_struct_type(canonical_source_id) {
@@ -21025,7 +21057,7 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 		qualified_name := flat.source_type_composition_two(.qualified,
 			flat.source_type_id(b.cur_module), short_name)
 		if qualified_name in b.enum_types {
-			return b.i32_type
+			return b.enum_ssa_type(qualified_name)
 		}
 		if typ := b.struct_types[qualified_name] {
 			return typ
@@ -21120,7 +21152,11 @@ fn normalize_primitive_type_id(name u32) u32 {
 }
 
 fn (mut b Builder) option_type_id(base_name_id u32, is_result bool) TypeID {
-	base_typ := b.resolve_type(base_name_id)
+	base_typ := if b.is_fixed_array_type_name(base_name_id) {
+		b.resolve_struct_storage_type(base_name_id, b.cur_module)
+	} else {
+		b.resolve_type(base_name_id)
+	}
 	return b.option_type_id_with_payload(base_name_id, base_typ, is_result)
 }
 
@@ -21222,6 +21258,31 @@ fn (b &Builder) is_enum_type_name(name_id u32) bool {
 		return false
 	}
 	return flat.source_type_syntax(name_id).first_dot_suffix() in b.enum_types
+}
+
+// enum_backing_type_id returns the declared backing type of an enum name, or 0
+// for an enum without `as` and for names that are not enums.
+fn (b &Builder) enum_backing_type_id(name_id u32) u32 {
+	if name_id in b.enum_backing_types {
+		return b.enum_backing_types[name_id]
+	}
+	short := flat.source_type_syntax(name_id).first_dot_suffix()
+	if short in b.enum_backing_types {
+		return b.enum_backing_types[short]
+	}
+	return 0
+}
+
+// enum_ssa_type lowers an enum to the SSA type of its declared backing type.
+// Without `as` the enum keeps the i32 storage the native backend has always
+// used, but `enum E as u32` must stay unsigned: a 0x8000_0000 member
+// sign-extended out of i32 no longer equals its own constant.
+fn (mut b Builder) enum_ssa_type(name_id u32) TypeID {
+	backing := b.enum_backing_type_id(name_id)
+	if backing != 0 {
+		return b.resolve_type(backing)
+	}
+	return b.i32_type
 }
 
 fn (b &Builder) enum_autostr_fn_name(type_name_id u32) ?string {
@@ -21776,9 +21837,11 @@ fn (mut b Builder) register_synthetic_function(name string, ret TypeID, params [
 }
 
 fn (mut b Builder) register_synthetic_c_function(name string, ret TypeID, params []TypeID) int {
-	func_id := b.register_synthetic_function(name, ret, params)
-	fn_type := b.fn_types[name]
 	extern_name := 'C.${name}'
+	// Only the C-qualified call should reach the helper when V owns the bare name.
+	synthetic_name := if b.source_fn_names[name] { extern_name } else { name }
+	func_id := b.register_synthetic_function(synthetic_name, ret, params)
+	fn_type := b.fn_types[synthetic_name]
 	b.fn_ids[extern_name] = func_id
 	b.fn_types[extern_name] = fn_type
 	b.c_fn_ids[name] = func_id

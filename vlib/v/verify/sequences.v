@@ -9,6 +9,9 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	// The AST spells a `mut x T` parameter's type as `&T`.
 	written := if node.is_mut && node.typ_text().starts_with('&') {
 		node.typ_text()[1..]
+	} else if node.typ_text().starts_with('...') {
+		// A variadic parameter `...T` is an array `[]T`.
+		'[]' + node.typ_text()[3..]
 	} else {
 		node.typ_text()
 	}

@@ -30,3 +30,9 @@ fn test_array_of_option_fixed_array() {
 	assert '${arr[1]}' == 'Option([1, 2, 3])'
 	assert '${arr[2]}' == 'Option(none)'
 }
+
+fn test_optional_fixed_array_literal_interpolation() {
+	mut items := []?[3]u8{}
+	items << [u8(1), 2, 3]!
+	assert '${items[0]}' == 'Option([1, 2, 3])'
+}

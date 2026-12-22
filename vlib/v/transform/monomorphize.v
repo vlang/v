@@ -10882,7 +10882,7 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
 	node := t.checked_node(id) or { return id }
 	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
 	if !isnil(t.tc) && clone_id != id {
-		t.tc.note_generated_borrowed_projection_copy(id, clone_id)
+		t.tc.note_generated_ownership_copy(id, clone_id)
 	}
 	t.copy_cloned_resolution(id, clone_id)
 	if node.kind == .decl_assign {
