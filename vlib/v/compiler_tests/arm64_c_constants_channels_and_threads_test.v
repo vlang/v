@@ -745,7 +745,7 @@ fn run_arm64_threads(name string, source string, flags []string) string {
 
 fn test_thread_array_wait_skips_empty_handles() {
 	$if macos && arm64 {
-		output := run_arm64_threads('empty_handles', "fn worker(n int) int {
+		output := run_arm64_threads('empty_handles', 'fn worker(n int) int {
 	return n
 }
 
@@ -755,7 +755,7 @@ fn main() {
 	threads << spawn worker(9)
 	println(threads.wait())
 }
-", ['-gc', 'none'])
+', ['-gc', 'none'])
 		assert output == '[0, 7, 0, 9]'
 	}
 }
