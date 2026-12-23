@@ -6,9 +6,84 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <iphlpapi.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef __TINYC__
+/* The bundled TinyCC ships neither iphlpapi.h nor an import library for the
+ * DLL, so the leading members of the two structures read here are declared
+ * with their SDK layout, and the function is resolved at run time. */
+#include <windows.h>
+
+typedef struct webrtc_v_unicast_address {
+	ULONG Length;
+	DWORD Flags;
+	struct webrtc_v_unicast_address *Next;
+	struct {
+		SOCKADDR *lpSockaddr;
+		INT iSockaddrLength;
+	} Address;
+} webrtc_v_unicast_address;
+
+typedef struct webrtc_v_adapter_addresses {
+	ULONG Length;
+	DWORD IfIndex;
+	struct webrtc_v_adapter_addresses *Next;
+	char *AdapterName;
+	webrtc_v_unicast_address *FirstUnicastAddress;
+	void *FirstAnycastAddress;
+	void *FirstMulticastAddress;
+	void *FirstDnsServerAddress;
+	WCHAR *DnsSuffix;
+	WCHAR *Description;
+	WCHAR *FriendlyName;
+	BYTE PhysicalAddress[8];
+	DWORD PhysicalAddressLength;
+	DWORD Flags;
+	DWORD Mtu;
+	DWORD IfType;
+	int OperStatus;
+} webrtc_v_adapter_addresses;
+
+#define WEBRTC_V_SKIP_ANYCAST 0x0002
+#define WEBRTC_V_SKIP_MULTICAST 0x0004
+#define WEBRTC_V_SKIP_DNS_SERVER 0x0008
+#define WEBRTC_V_OPER_STATUS_UP 1
+#define WEBRTC_V_TYPE_LOOPBACK 24
+
+typedef ULONG (WINAPI *webrtc_v_adapters_fn)(ULONG, ULONG, void *, void *, ULONG *);
+
+static ULONG webrtc_v_adapters_addresses(ULONG flags,
+	webrtc_v_adapter_addresses *adapters, ULONG *size) {
+	webrtc_v_adapters_fn function;
+	ULONG status;
+	HMODULE library = LoadLibraryA("iphlpapi.dll");
+	if (library == NULL) {
+		return GetLastError();
+	}
+	function = (webrtc_v_adapters_fn)GetProcAddress(library, "GetAdaptersAddresses");
+	status = function == NULL ? GetLastError()
+		: function(AF_UNSPEC, flags, NULL, adapters, size);
+	FreeLibrary(library);
+	return status;
+}
+#else
+#include <iphlpapi.h>
+
+typedef IP_ADAPTER_UNICAST_ADDRESS webrtc_v_unicast_address;
+typedef IP_ADAPTER_ADDRESSES webrtc_v_adapter_addresses;
+
+#define WEBRTC_V_SKIP_ANYCAST GAA_FLAG_SKIP_ANYCAST
+#define WEBRTC_V_SKIP_MULTICAST GAA_FLAG_SKIP_MULTICAST
+#define WEBRTC_V_SKIP_DNS_SERVER GAA_FLAG_SKIP_DNS_SERVER
+#define WEBRTC_V_OPER_STATUS_UP IfOperStatusUp
+#define WEBRTC_V_TYPE_LOOPBACK IF_TYPE_SOFTWARE_LOOPBACK
+
+static ULONG webrtc_v_adapters_addresses(ULONG flags,
+	webrtc_v_adapter_addresses *adapters, ULONG *size) {
+	return GetAdaptersAddresses(AF_UNSPEC, flags, NULL, adapters, size);
+}
+#endif
 
 typedef struct webrtc_v_interface_address {
 	int family;
@@ -22,20 +97,20 @@ typedef struct webrtc_v_interface_address {
 
 static unsigned int webrtc_v_get_interface_addresses(void **result,
 	unsigned int *result_count) {
-	IP_ADAPTER_ADDRESSES *adapters = NULL;
+	webrtc_v_adapter_addresses *adapters = NULL;
 	ULONG size = 0;
-	ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
-		GAA_FLAG_SKIP_DNS_SERVER;
+	ULONG flags = WEBRTC_V_SKIP_ANYCAST | WEBRTC_V_SKIP_MULTICAST |
+		WEBRTC_V_SKIP_DNS_SERVER;
 	ULONG status;
 	unsigned int attempt;
 	unsigned int count = 0;
 	webrtc_v_interface_address *addresses = NULL;
-	IP_ADAPTER_ADDRESSES *adapter;
+	webrtc_v_adapter_addresses *adapter;
 	unsigned int index = 0;
 
 	*result = NULL;
 	*result_count = 0;
-	status = GetAdaptersAddresses(AF_UNSPEC, flags, NULL, NULL, &size);
+	status = webrtc_v_adapters_addresses(flags, NULL, &size);
 	if (status == ERROR_NO_DATA) {
 		return NO_ERROR;
 	}
@@ -45,11 +120,11 @@ static unsigned int webrtc_v_get_interface_addresses(void **result,
 
 	/* The adapter list can change between sizing and reading it. */
 	for (attempt = 0; attempt < 3; ++attempt) {
-		adapters = (IP_ADAPTER_ADDRESSES *)malloc(size);
+		adapters = (webrtc_v_adapter_addresses *)malloc(size);
 		if (adapters == NULL) {
 			return ERROR_NOT_ENOUGH_MEMORY;
 		}
-		status = GetAdaptersAddresses(AF_UNSPEC, flags, NULL, adapters, &size);
+		status = webrtc_v_adapters_addresses(flags, adapters, &size);
 		if (status != ERROR_BUFFER_OVERFLOW) {
 			break;
 		}
@@ -62,7 +137,7 @@ static unsigned int webrtc_v_get_interface_addresses(void **result,
 	}
 
 	for (adapter = adapters; adapter != NULL; adapter = adapter->Next) {
-		IP_ADAPTER_UNICAST_ADDRESS *unicast;
+		webrtc_v_unicast_address *unicast;
 		for (unicast = adapter->FirstUnicastAddress; unicast != NULL;
 			unicast = unicast->Next) {
 			if (unicast->Address.lpSockaddr != NULL &&
@@ -83,7 +158,7 @@ static unsigned int webrtc_v_get_interface_addresses(void **result,
 		return ERROR_NOT_ENOUGH_MEMORY;
 	}
 	for (adapter = adapters; adapter != NULL; adapter = adapter->Next) {
-		IP_ADAPTER_UNICAST_ADDRESS *unicast;
+		webrtc_v_unicast_address *unicast;
 		for (unicast = adapter->FirstUnicastAddress; unicast != NULL;
 			unicast = unicast->Next) {
 			SOCKADDR *socket_address = unicast->Address.lpSockaddr;
@@ -95,8 +170,8 @@ static unsigned int webrtc_v_get_interface_addresses(void **result,
 			}
 			address = &addresses[index++];
 			address->family = socket_address->sa_family;
-			address->is_up = adapter->OperStatus == IfOperStatusUp;
-			address->is_loopback = adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+			address->is_up = adapter->OperStatus == WEBRTC_V_OPER_STATUS_UP;
+			address->is_loopback = adapter->IfType == WEBRTC_V_TYPE_LOOPBACK;
 			if (socket_address->sa_family == AF_INET) {
 				SOCKADDR_IN *ipv4 = (SOCKADDR_IN *)socket_address;
 				memcpy(address->address, &ipv4->sin_addr, 4);
