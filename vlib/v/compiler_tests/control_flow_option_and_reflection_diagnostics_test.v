@@ -18,15 +18,27 @@ fn test_production_if_conditions_keep_required_conditional_groups() {
 	return 1
 }
 fn main() {
-	assert choose(false) == 0
-	assert choose(true) == 1
+	// Production programs omit assertions.
+	if choose(false) != 0 { panic("wrong false branch") }
+	if choose(true) != 1 { panic("wrong true branch") }
 }
 ')!
 	// TinyCC cannot build -prod binaries; use host GCC for TinyCC lanes.
 	prod_cc := if @CCOMPILER in ['tcc', 'tinyc'] { 'gcc' } else { @CCOMPILER }
-	for mode in ['-no-parallel', ''] {
-		result := os.execute('${os.quoted_path(@VEXE)} -no-memory-limit -nocache -prod -cc ${prod_cc} ${mode} run ${os.quoted_path(source)}')
-		assert result.exit_code == 0, '${mode}: ${result.output}'
+	// Exercise production condition checks without optimizing the generated C.
+	modes := ['-no-parallel', '']
+	mut jobs := []thread os.Result{}
+	for i, mode in modes {
+		mut args := [@VEXE, '-no-memory-limit', '-nocache', '-prod', '-no-prod-options', '-cc',
+			prod_cc]
+		if mode != '' {
+			args << mode
+		}
+		args << ['-o', os.join_path(root, 'choose_${i}'), 'run', source]
+		jobs << spawn os.exec(args)
+	}
+	for i, result in jobs.wait() {
+		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
 	}
 	os.write_file(source, 'fn choose(enabled bool) bool {
 	if (enabled) { return true }
@@ -34,16 +46,19 @@ fn main() {
 }
 fn main() { assert choose(true) }
 ')!
-	result := os.execute('${os.quoted_path(@VEXE)} -nocache -prod -check ${os.quoted_path(source)}')
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('unnecessary `()` in `if` condition'), result.output
-	os.write_file(source, 'fn choose(enabled bool) bool {
+	nested_source := os.join_path(root, 'nested.v')
+	os.write_file(nested_source, 'fn choose(enabled bool) bool {
 	if (if enabled { true } else { false }) { return true }
 	return false
 }
 fn main() { assert choose(true) }
 ')!
-	nested := os.execute('${os.quoted_path(@VEXE)} -nocache -prod -check ${os.quoted_path(source)}')
+	check := [@VEXE, '-nocache', '-prod', '-check']
+	job := spawn os.exec([...check, source])
+	nested := os.exec([...check, nested_source])
+	result := job.wait()
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('unnecessary `()` in `if` condition'), result.output
 	assert nested.exit_code != 0, nested.output
 	assert nested.output.contains('cannot start with a parenthesized `if` expression'), nested.output
 }
