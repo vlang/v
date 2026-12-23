@@ -420,7 +420,9 @@ fn (tc &TypeChecker) ownership_independent_clone(id flat.NodeId, typ Type) bool 
 		return false
 	}
 	mut seen := map[u32]bool{}
-	return tc.ownership_copy_has_independent_storage(typ, mut seen)
+	// The clone only has to keep the drop safe: a shared `&T` field is never
+	// freed by a drop, so it does not make the copy dependent.
+	return tc.ownership_copy_drop_is_independent(typ, mut seen)
 }
 
 fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, expected u32, visiting []flat.NodeId, depth int) bool {
@@ -497,6 +499,9 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	match node.kind {
 		.paren, .expr_stmt, .field_init {
 			return node.children_count == 1 && tc.ownership_value_has_independent_storage(tc.a.child(&node, 0), expected, visiting, depth + 1)
+		}
+		.ident {
+			return tc.ownership_loop_binding_is_owned_clone(id, typ)
 		}
 		.string_literal {
 			return typ is String
@@ -601,6 +606,64 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		}
 		else { return false }
 	}
+}
+
+// ownership_loop_binding_is_owned_clone reports a for-in binding that the
+// transformer clones under -autofree: the binding then owns storage independent
+// of its container, so returning it transfers an independent value.
+fn (tc &TypeChecker) ownership_loop_binding_is_owned_clone(id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_default_clone_missing_method(typ) != none {
+		return false
+	}
+	name := tc.a.node(id).value
+	if name == '' || name == '_' {
+		return false
+	}
+	mut current := id
+	for {
+		parent := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent) || parent == current {
+			return false
+		}
+		parent_node := tc.a.node(parent)
+		match parent_node.kind {
+			.fn_decl, .match_branch, .select_branch {
+				return false
+			}
+			.decl_assign {
+				for lhs_id in tc.multi_assign_lhs_ids(*parent_node) {
+					lhs := tc.a.node(lhs_id)
+					if lhs.kind == .ident && lhs.value == name {
+						return false
+					}
+				}
+			}
+			.for_in_stmt {
+				if parent_node.children_count < 3 {
+					return false
+				}
+				mut is_binding := false
+				for i in 0 .. 2 {
+					binding_id := tc.a.child(parent_node, i)
+					if !tc.valid_node_id(binding_id) {
+						continue
+					}
+					binding := tc.a.node(binding_id)
+					if binding.kind == .ident && binding.value == name {
+						is_binding = true
+					}
+				}
+				if is_binding {
+					container := unalias_type(unwrap_pointer(tc.for_in_iterable_type(tc.a.child(parent_node, 2))))
+					return container is Array || container is ArrayFixed || container is Map
+				}
+			}
+			else {}
+		}
+		current = parent
+	}
+	return false
 }
 
 // ownership_struct_literal_fresh_fields is the fields of the struct literal `id`
@@ -1363,6 +1426,13 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 			// the temporary look borrowed from its receiver (#34974).
 			return true
 		}
+		// Under -autofree a function that returns a part of a by-value parameter
+		// returns an owned copy of it, the same copy that an assignment frees
+		// (see ownership_discarded_call_is_owned).
+		if tc.autofree_mode && tc.ownership_call_result_source_args(source).len > 0
+			&& tc.ownership_autofree_returned_param_copy_is_owned(source, name) {
+			return true
+		}
 		return (tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_expr_creates_owned_value(source)
 			|| tc.ownership_fn_returns_fresh_string(name))
@@ -1370,6 +1440,24 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 			&& tc.ownership_independent_call_storage(source, []flat.NodeId{})
 	}
 	return false
+}
+
+// ownership_autofree_returned_param_copy_is_owned mirrors the -autofree rule of
+// ownership_discarded_call_is_owned: when a function returns a part of a by-value
+// parameter, the returned copy owns everything that its drop frees. The copy is
+// independent even though the argument's storage is shared through fields that
+// the drop does not follow.
+fn (mut tc TypeChecker) ownership_autofree_returned_param_copy_is_owned(id flat.NodeId, name string) bool {
+	if !tc.autofree_mode || name == '' || isnil(tc.ownership) {
+		return false
+	}
+	key := tc.fn_ownership_names[name] or { name }
+	st := tc.ownership
+	if !(st.ownership_fn_return_param_descs[key].len > 0 && st.ownership_fns[key]
+		&& 0 in st.ownership_fn_return_slots[key]) {
+		return false
+	}
+	return tc.ownership_independent_call_storage(id, []flat.NodeId{})
 }
 
 // The transformer supplies the exact specialization identity, never an inferred
@@ -1694,9 +1782,22 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, 
 			source = tc.a.child(node, 0)
 			continue
 		}
+		// `(f() or { return x }).field`: the fallback exits, so the value is a
+		// projection of the call, exactly as for a single `or`.
+		if node.kind == .or_expr && node.children_count > 1 {
+			fallback := tc.a.child(node, 1)
+			if node.value !in ['!', '?'] && !tc.stmt_definitely_returns(fallback) {
+				break
+			}
+			source = tc.a.child(node, 0)
+			continue
+		}
 		break
 	}
-	if !has_field || !tc.ownership_temporary_call_is_fresh(source, spec) {
+	if !has_field {
+		return none
+	}
+	if !tc.ownership_temporary_call_is_fresh(source, spec) {
 		return none
 	}
 	owner_type := unalias_type(tc.resolve_type(source))

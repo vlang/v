@@ -21,8 +21,16 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 fn (mut t Transformer) replace_autofree_projection_root(id NodeId, root NodeId, owner NodeId) NodeId {
 	if id == root { return owner }
 	node := t.node_value(id)
-	child := t.replace_autofree_projection_root(t.first_child(node), root, owner)
-	return t.copy_node_with_children(node, [child])
+	mut children := []NodeId{cap: node.children_count}
+	for i in 0 .. node.children_count {
+		child := t.a.child(&node, i)
+		children << if i == 0 {
+			t.replace_autofree_projection_root(child, root, owner)
+		} else {
+			child
+		}
+	}
+	return t.copy_node_with_children(node, children)
 }
 
 fn (mut t Transformer) lower_autofree_temporary_projection(id NodeId) ?NodeId {

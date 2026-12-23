@@ -7403,6 +7403,99 @@ fn main() {
 	assert run.output.trim_space() == 'bc', run.output
 }
 
+// The or block only propagates the error, so the call result is an owned copy
+// and the projection must release it.
+fn test_autofree_frees_a_call_result_read_through_or() {
+	v_bin := ownership_compiler
+	name := 'autofree_or_call_result_drop'
+	result := run_autofree_check(v_bin, name, "
+struct Column {
+	name string
+	cs   string
+}
+
+struct Table {
+	columns []Column
+}
+
+fn (t Table) column(name string) !Column {
+	for i in 0 .. t.columns.len {
+		if name == t.columns[i].name {
+			return t.columns[i]
+		}
+	}
+	return error('no column \${name}')
+}
+
+fn cs_len(t Table, name string) ?int {
+	cs := (t.column(name) or { return none }).cs
+	return cs.len
+}
+
+fn main() {
+	t := Table{[Column{'a'.repeat(1), 'x'.repeat(2)}]}
+	println(cs_len(t, 'a') or { 0 })
+}
+")
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	body := generated_fn_body(generated, '__Vo_i64 main__cs_len(main__Table t, string name) {')
+	assert body.contains('__autofree_arg'), body
+	assert body.contains('__v_ownership_drop_Column'), body
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '2', run.output
+}
+
+// A for-in binding is cloned under -autofree, so returning it gives the caller
+// an independent value that the projection can release.
+fn test_autofree_frees_a_returned_loop_value_read_through_or() {
+	v_bin := ownership_compiler
+	name := 'autofree_or_loop_value_drop'
+	result := run_autofree_check(v_bin, name, "
+struct Column {
+	name string
+	tags []string
+}
+
+struct Table {
+	columns []Column
+}
+
+fn (t Table) find(name string) ?Column {
+	for col in t.columns {
+		if col.name == name {
+			return col
+		}
+	}
+	return none
+}
+
+fn tag_count(t Table, name string) int {
+	return (t.find(name) or { return 0 }).tags.len
+}
+
+fn main() {
+	t := Table{[Column{'a'.repeat(1), ['x'.repeat(2)]}]}
+	println(tag_count(t, 'a'))
+}
+")
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	body := generated_fn_body(generated, 'i64 main__tag_count(main__Table t, string name) {')
+	assert body.contains('__autofree_arg'), body
+	assert body.contains('__v_ownership_drop_Column'), body
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '1', run.output
+}
+
 fn test_autofree_frees_a_clone_projection_temporary() {
 	v_bin := ownership_compiler
 	name := 'autofree_clone_projection_temporary'
