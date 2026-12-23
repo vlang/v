@@ -1,7 +1,7 @@
 struct Foo {
 mut:
 	f ?fn (int)
-	g fn (int)
+	g fn (int) = fn (_ int) {}
 }
 
 fn test_main() {

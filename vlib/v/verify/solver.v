@@ -2,7 +2,7 @@ module verify
 
 import math
 import os
-import rand
+import sync
 import strconv
 import time
 
@@ -118,7 +118,15 @@ pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
 			detail:     'reused an exact query from the trusted local proof cache'
 		}
 	}
-	output := run_solver(executable, query, config)!
+	// Z3 explains an unknown answer in the same run; cvc5 rejects the question
+	// after any other answer.
+	explained := config.kind == .z3
+	full := run_solver(executable, if explained {
+		query + '(get-info :reason-unknown)\n'
+	} else {
+		query
+	}, config)!
+	output := if explained && !full.timed_out { without_reason(full)! } else { full }
 	if output.timed_out {
 		return CheckResult{
 			obligation: obligation
@@ -129,7 +137,11 @@ pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
 	if status == .unknown {
 		return CheckResult{
 			obligation: obligation
-			detail:     solver_unknown_detail(executable, query, config)
+			detail:     if explained {
+				unknown_detail(full, config)
+			} else {
+				solver_unknown_detail(executable, query, config)
+			}
 		}
 	}
 	if obligation.kind == .precondition_satisfiable {
@@ -209,6 +221,22 @@ fn solver_arguments(path string, config SolverConfig) []string {
 	}
 }
 
+// without_reason checks that only a reason follows the answer, and removes it, so
+// that the answer has to be exactly one word like that of any other solver.
+fn without_reason(output SolverOutput) !SolverOutput {
+	validate_solver_exit(output)!
+	response := output.stdout.trim_space()
+	if !response.contains('\n') { return output }
+	reason := response.all_after('\n').trim_space()
+	if !reason.starts_with('(:reason-unknown ') || !reason.ends_with(')') || reason.contains('\n') {
+		return error('unexpected solver response: ${response}')
+	}
+	return SolverOutput{
+		...output
+		stdout: response.all_before('\n')
+	}
+}
+
 fn solver_unknown_detail(executable string, query string, config SolverConfig) string {
 	// reason-unknown is only valid after unknown in cvc5. Replaying a bounded
 	// query here preserves the exact, single-answer proof protocol above.
@@ -218,6 +246,11 @@ fn solver_unknown_detail(executable string, query string, config SolverConfig) s
 	if output.timed_out {
 		return 'solver returned unknown; retrieving its reason hit the emergency watchdog'
 	}
+	return unknown_detail(output, config)
+}
+
+// unknown_detail describes an unknown answer that its reason follows.
+fn unknown_detail(output SolverOutput, config SolverConfig) string {
 	reason := parse_unknown_reason(output) or {
 		return 'solver returned unknown; could not read its reason: ${err}'
 	}
@@ -250,9 +283,9 @@ fn parse_unknown_reason(output SolverOutput) !string {
 }
 
 fn run_solver(executable string, query string, config SolverConfig) !SolverOutput {
-	// Processes started together can draw the same random name; the process id
-	// keeps parallel runs apart.
-	directory := os.join_path(os.temp_dir(), 'v_verify_${os.getpid()}_${rand.uuid_v4()}')
+	// The process id keeps parallel runs apart, and the thread id the solvers of
+	// one run: a thread uses its directory for one query at a time.
+	directory := os.join_path(os.temp_dir(), 'v_verify_${os.getpid()}_${sync.thread_id()}_${time.sys_mono_now()}')
 	os.mkdir(directory, mode: 0o700)!
 	defer {
 		os.rmdir_all(directory) or {}

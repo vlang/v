@@ -1436,7 +1436,7 @@ fn main() {
 			source:   '@[flag]\nenum Perm {\n\tread\n\twrite\n\texec\n}\nfn main() {\n\ta := Perm.read | Perm.write\n\tprintln(a.str())\n\tb := Perm.read\n\tprintln(b.str())\n}\n'
 			expected: 'Perm{.read | .write}\nPerm{.read}'
 		},
-		// spawn of an option-returning fn stores/reads the `__v_option_T` ABI layout.
+		// spawn of an option-returning fn stores/reads the `__Vo_T` ABI layout.
 		TypeCheckerRuntimeCase{
 			name:     'good_spawn_option_return'
 			source:   "fn work() ?string {\n\treturn 'hello'\n}\nfn main() {\n\tmut ts := []thread ?string{}\n\tts << spawn work()\n\trs := ts.wait() or { []string{} }\n\tx := rs[0] or { 'none' }\n\tprintln(x)\n}\n"
@@ -1530,7 +1530,7 @@ fn main() {
 fn test_static_method_values_and_local_type_scope() {
 	run_good_module_batch(v_bin, 'static_method_values_and_local_type_scope', [
 		// A bound method value returning an option, passed to a V `fn () ?string`
-		// parameter, must emit a wrapper with the `__v_option_string` ABI return and a
+		// parameter, must emit a wrapper with the `__Vo_string` ABI return and a
 		// function-pointer (not `(void*)`) cast.
 		TypeCheckerRuntimeCase{'good_method_value_option_return', "struct G {\n\tn int\n}\nfn (g G) make() ?string {\n\treturn 'hi'\n}\nfn run(cb fn () ?string) {\n\ts := cb() or { 'none' }\n\tprintln(s)\n}\nfn main() {\n\tg := G{\n\t\tn: 1\n\t}\n\trun(g.make)\n}\n", 'hi'},
 		// A function whose return type is itself a function pointer (`fn () fn (int) int`) must be

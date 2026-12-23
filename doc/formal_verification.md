@@ -133,9 +133,10 @@ as `lo, hi = minmax(a, b)`. Returning a multi-value branch expression is not yet
 `a, b := x, y` and `a, b = b, a` evaluate every value before storing any, as V does, for
 scalar, string and struct locals.
 
-Unnamed multiple returns such as `(u64, u64)` are verified too, and their slots may also
-be `f32` or `f64`. Contracts cannot name these slots, so a caller learns nothing about
-the returned values beyond their types.
+Unnamed multiple returns such as `(u64, u64)` are verified too, and their slots may also be
+`f32` or `f64`. Contracts cannot name these slots, so a caller learns nothing about the
+returned values beyond their types. When a slot has another type, as in `(string, int)`, the
+returned values are checked and callers know nothing about them.
 
 The third clause is necessary to specify a maximum: merely returning a value at least as large
 as both inputs would also allow always returning the largest `u32`.
@@ -460,9 +461,23 @@ Indexed writes have the same bounds checks as reads. Compound updates also check
 safety. Start a mutable dynamic array with an array literal of scalars, an initializer such as
 `[]int{len: n, cap: m, init: v}`, or a dynamic array's `.clone()`. A length or capacity must
 not be negative, and `init` may not use `index` or call functions; `[N]T{init: v}` fills a
-fixed array. Reassignment follows the same rules. Dynamic arrays support appending one
-element with `<<`. Fixed arrays
-support element updates and copies of the same shape.
+fixed array. Reassignment follows the same rules. Fixed arrays support element updates and
+copies of the same shape.
+
+`a << x` appends one element, and `a << b` every element of an array `b`. The new length is
+exact. The contents stay known when `b` has at most 16 elements and a known length; otherwise
+the elements of `a` become unknown. When the types do not decide whether `x` is one element or
+an array of them, as for the result of a generic call, the function is skipped.
+
+V evaluates the right side of `a[i] = f(mut a)` and `a << f(mut a)` before it stores, so the
+index is checked against the length after the call. C leaves the order of other operands open:
+in `p.x + f(mut p)`, `a[f(mut a)]` or `g(p.x, f(mut p))` one compiler reads `p.x` before the
+call and another one after it. Such an operand has an unknown value when a call in another
+operand can change it, and the function is skipped when the operand has checks of its own.
+Nothing that one operand establishes, such as the postcondition `n != 0` of `needs(n)`, is used to
+check another one, as in `needs(n) + 10 / n`.
+The same holds for a struct literal that lists its fields in another order than their
+declaration.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
 length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
@@ -473,9 +488,17 @@ expand up to 256 concatenations and conditional choices, counting reused parts e
 A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds are not
 negative, in order and at most the length, and reads the same bytes.
 
+The branches of an `if`, `match` or `or` that gives a value can run statements and calls, and the
+value can be a number, a string, a struct or an opaque value. A `match` over an enum without `else`
+gives an unknown value for a subject outside the members, which a cast can produce.
+
 The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
-It skips shared mutable array storage, array slices, string byte writes, and sequence
-mutation inside value branches. Allocation and capacity management are outside the proof.
+It skips mutable names for one array, string byte writes, and sequence mutation inside value
+branches.
+
+A slice `a[i..j]` checks its bounds and shares the buffer of `a`: its length is exact, its
+elements are unknown, and it needs an immutable name. `x in values` of an array is an unknown
+result. Allocation and capacity management are outside the proof.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
 a compiler-integrated proof artifact tied to the exact source, dependencies, target, and build
@@ -519,12 +542,14 @@ invariant loops are unsupported.
 
 Functions returning `?T` or `!T` can return an integer or Boolean payload. They can also return
 `none` or `error('message')`, respectively. Handle a direct call with an `if` binding, an `or`
-block containing one fallback expression or return, or a matching `?` or `!` inside another
-fallible function. Only the failure path evaluates the fallback. Propagation checks deferred
-assertions on the failure exit. In a handler or `else` branch, `err` is the callee's `IError`,
-an opaque value: `return err` in a `!T` function fails, `err.msg()` is an abstract call and
-`'${err}'` runs its `str` method like an abstract call. `f() != none` of an option call is its
-success. The verifier skips fallible parameters and contracts on fallible functions.
+block, or a matching `?` or `!` inside another fallible function. An `or` block can run
+statements before its fallback expression, and can end in `return`, `break`, `continue`,
+`panic(...)` or `exit(...)` instead. Only the failure path evaluates the fallback. Propagation
+checks deferred assertions on the failure exit. In a handler or `else` branch, `err` is the
+callee's `IError`, an opaque value: `return err` in a `!T` function fails, `err.msg()` is an
+abstract call and `'${err}'` runs its `str` method like an abstract call. `f() != none` of an
+option call is its success. The verifier skips fallible parameters and contracts on fallible
+functions.
 
 `a.filter(e)`, `a.any(e)`, `a.all(e)`, `a.count(e)` and `a.map(e)` with an expression over
 `it` check the expression once for an arbitrary element of the array's type, which covers every
@@ -612,12 +637,13 @@ This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
 The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals. The `noinline`,
-`manualfree`, `markused`, `unsafe`, `must_use`, `deprecated`, `deprecated_after` and
-`no_profile` attributes do not change a body's meaning and are accepted too. A call to a
-`noreturn` function is treated as a call that can return. Other function attributes, such as
-`@[if flag ?]`, are skipped. The `has_globals`, `generated`, `manualfree`,
-`deprecated` and `deprecated_after` module attributes are accepted; uses of globals are still
-skipped. Other module attributes, such as `translated`, block verification of the file.
+`manualfree`, `markused`, `unsafe`, `must_use`, `deprecated`, `deprecated_after`,
+`no_profile`, `no_trace` and `reused` attributes do not change a body's meaning and are
+accepted too. A call to a `noreturn` function is treated as a call that can return. Other
+function attributes, such as `@[if flag ?]`, are skipped. The `has_globals`, `generated`,
+`manualfree`, `deprecated` and `deprecated_after` module attributes are accepted; uses of
+globals are still skipped. Other module attributes, such as `translated`, block verification of
+the file.
 
 `#include`, `#preinclude`, `#postinclude`, `#insert`, `#pkgconfig` and `#flag` directives
 belong to the trusted C toolchain, like the headers of the default C preamble. Raw C
@@ -643,10 +669,15 @@ skipped, since V smart-casts it), `p[i]` of a pointer to a builtin scalar such a
 of a `&u8` parameter, `key in m` for a map or array, and an integer, Boolean or float field of
 its struct type, as in `list.count` for a generic `List[T]`. An opaque dynamic array, such as a
 field `buf []u8`, reads as an array, so `b.buf[i]` is checked against `b.buf.len`; elements of
-other types are opaque and keep their type, as in `t.nodes[i].left`. `m[key]` and `m[key] or {
-... }` of an opaque map give a fresh value, a literal of an opaque struct such as `Box[int]{ v:
-x }` is opaque unless a default can run code, and `for x in s.items` loops over an opaque array
-while the body writes nothing. Reads of one path without an index agree until the next call or
+other types are opaque and keep their type, as in `t.nodes[i].left`. An element of a nested
+array such as `[][]u8` is an opaque array whose `len` is unknown on every read. Fields of an
+embedded struct are promoted, as `e.depth` from `Options` in `struct Enc { Options }`, and
+`e.Options` reads the embedded value; a reference such as `&Node[T]` reads its target's
+fields. `m[key]` and `m[key] or { ... }` of an opaque map give a fresh value, a literal of an
+opaque struct such as `Box[int]{ v: x }` is opaque unless a default can run code, and
+`for x in s.items` loops over an opaque array. When the body can write memory, every
+iteration reads a new length and element, as V reads the field again. Reads of one path
+without an index agree until the next call or
 write that can change memory, such as an element or field assignment, an append or an
 interpolation of a struct, whose `str` method can run any code; each loop iteration starts
 over. Operator overloads, `in` on opaque arrays or maps of struct elements, reads of missing
@@ -669,8 +700,9 @@ string of unknown bytes that runs no V code.
 A value can also become opaque: a cast to a pointer or another unmodeled type, such as
 `voidptr(&x)`, an initializer of an opaque field and `items << value` on an opaque array.
 The value is checked first; a map or handle cannot become opaque. A local that it points to,
-or an array that shares its buffer, escapes. Any other read or write of an opaque value skips
-the function.
+or an array that shares its buffer, escapes. An opaque local or
+field can be named, copied, compared, returned and passed on. Where V needs a number or a `bool`,
+it is an unknown value of that type.
 
 A function whose result type is outside the subset is checked too. Its return expressions are
 evaluated with their obligations and must produce an opaque value, such as the result of an
@@ -680,18 +712,22 @@ An array whose elements are outside the subset, such as `[]string`, keeps its le
 bounds checks, `for` loops, appends and `[]T{}` work, and reading an element gives an opaque
 value.
 
-A `!` or `?` function without a payload, or with an opaque or string payload, is checked like
-a scalar one: `return` or reaching the end succeeds, and `return none` or returning a call
-of a function that returns `IError`, such as `error('${x} failed')`, fails. `return f(x)` of
-another `?` or `!` call forwards its success or failure. A returned string
-is checked and then opaque to callers. Calls are
-expanded as before. Handlers of such calls can be statement blocks, and
-`f()!` and `f() or { ... }` can be statements. A propagated call fails the current function
-whenever the callee fails, whatever the callee is. A fallback for an opaque payload must
-itself be opaque.
+A `!` or `?` function without a payload, or with an opaque or string payload, is checked like a
+scalar one: `return` or reaching the end succeeds, and `return none` or returning a call of a
+function that returns `IError`, such as `error('${x} failed')`, fails. So does returning a
+struct, as in `return io.Eof{}`, from a `!` function with a scalar, string, array or no
+payload. `return f(x)` of another `?` or `!` call forwards its success or failure. A returned
+string is checked and then opaque to callers. Calls are expanded as before. Handlers of such
+calls can be statement blocks, and `f()!` and `f() or { ... }` can be statements. A propagated
+call fails the current function whenever the callee fails, whatever the callee is. A fallback
+for an opaque payload is checked and then opaque too. `x or { ... }` and `if y := x { ... }`
+also work for an option variable or field `x`: whether it has a value, and the value, are
+unknown.
 
 A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
-own proof. By default a call gives the mutable local a fresh value of the same shape.
+own proof. By default a call gives the mutable local a fresh value of the same shape. An
+option or result call with `mut` arguments is an abstract call through its signature, unless
+a parameter has a range type or a struct `invariant`, which only an expanded call checks.
 A write frame can preserve fields and constrain the new value. A function is skipped when a
 `mut` parameter can share memory with another `mut`, reference, array or interface parameter: a
 struct with a field or nested struct of the other's type, a reference to a scalar of an array
@@ -702,7 +738,13 @@ can check preconditions and postconditions on mutable record parameters. A range
 `.len` of an array is skipped when its body can change that array's length, and a loop over an
 array's elements reads them again on every iteration, also for a mutable array that the body
 writes or reassigns, as V does. `for x in [a, b]` loops over the literal, and `for x in f()`
-over a call result when the body writes nothing. `r == nil` for a reference is unknown.
+over a call result, which V evaluates once. When the body can write memory, the elements of a
+call result are unknown, since its buffer can be shared. `for x in a[i..j]` loops over a
+slice, which V also evaluates once; its bounds are checked and must not write memory, its
+length is exact, and its elements are unknown. `for k, v in m` over an unmodeled map binds a
+key and a value of unknown contents in every iteration, for an unknown number of entries; when
+the body can write memory, every iteration reads that number again. `r == nil` for a
+reference is unknown.
 
 Functions can return strings and scalar arrays, including fixed arrays of the declared length.
 Calls to them are never expanded: the caller receives a fresh sequence of the declared type,
@@ -719,8 +761,23 @@ passed to a `mut` parameter or receiver, as in `buf.clear()`, gets a fresh value
 caller's proof does not depend on the callee, which is reported as skipped on its own when it
 belongs to the selection. A callee that panics or never returns only removes paths.
 `a, b := f(x)` of a callee with several results gives each binding a fresh value. A call
-through a function-typed parameter, as `predicate(x)` for `predicate fn (int) bool`, is an
-abstract call through the declared type that can write any memory the caller exposed.
+through a function-typed parameter or struct field, as `predicate(x)` for
+`predicate fn (int) bool` or `options.handle(x)`, is an abstract call through the declared
+type, or the function type its alias names, that can write any memory the caller exposed. A
+call of a function value or an interface method is skipped when a parameter's type has a
+range or a struct `invariant`: the function that runs assumes them, and no check of the
+argument would establish them. The `requires` clause of a function stored in such a value is
+not known at the call and is not checked; only its runtime check applies. A call that would
+have to be abstract, but whose callee has a `requires` clause or a range-typed parameter, is
+skipped.
+
+A struct with an `invariant` must satisfy it wherever the proof stops modeling it: as an
+argument of an abstract call, an operand of an overloaded operator, an interpolated value, or
+a value stored in an unmodeled field. Passing such a struct to an abstract call by reference
+or as `mut`, writing its fields through an unmodeled value, and an unmodeled struct literal
+with range-typed fields, such as `Box[Percent]{ v: n }`, are skipped. So are calls of a
+function value that takes a type parameter `T` when the program declares any range or
+invariant.
 Named arguments such as `f(x, n: 4)` are fields of the trailing `@[params]` struct, an omitted
 trailing argument only runs its defaults, and extra arguments go to a variadic tail; each one
 is handled like a separate argument. A call to a checked function without `requires` clauses
@@ -728,6 +785,16 @@ or range-typed parameters that names, omits or adds variadic arguments is an abs
 A struct value passed to a `&T` parameter or receiver, as in `c.add()` for
 `fn (c &Counter) add()`, passes its address like `&c`; such a call to a checked function is an
 abstract call too.
+
+The result of an abstract call is a fresh value of its declared type, also the payload of an
+option or result, so `c := acquire()!` keeps `c`'s type for its methods. `return c.exec(q)`
+in a fallible function forwards the failure of a method that only the receiver's type resolves.
+A scalar alias such as `time.Duration` keeps its name, so `sw.elapsed().microseconds()` calls
+the alias's method. A method of a range-typed alias, as `type Small = int in 0..10`, is not
+called on such a value: V checks the receiver's range when the method is entered.
+A `rune` is a `u32` in the model, and its methods, such as `c.to_upper()`, are abstract calls.
+A method of `[]u8` or `[]rune`, such as `buf.bytestr()`, is found for a local array by its
+element type.
 
 An abstract call does not see the callee, so it assumes the callee writes all memory it can
 reach, whatever V's mutability says: V lets a callee store an immutable array in a `mut`
@@ -739,6 +806,7 @@ field and write through it, and any callee can hand a pointer to C code.
   `builtin`, such as `s.contains(t)`, are trusted not to write strings.
 - An address argument such as `&x`, `&s.field` or `&s.items[i]` is checked like a read, and
   the local behind it gets a fresh value; `&a` of a whole array also refreshes its length.
+  `&r.field` of a reference `r` refreshes the target of `r`.
 - The target of a reference argument gets a fresh value, and so does every other reference
   target, which can be the same local.
 - An opaque argument, such as a `voidptr`, a struct with unmodeled fields or an array of
@@ -746,9 +814,13 @@ field and write through it, and any callee can hand a pointer to C code.
   or local whose memory an earlier call received; all of them get fresh values.
 - Arrays that share a buffer, as after `c := b`, get the same fresh value.
 - Local maps, channel and thread handles cannot be passed.
-- An array or string result cannot share storage with a mutable local, such as an argument
-  `buf` or `&buf[0]`. A result of a call with such arguments gets a fresh value with the
-  locals it can alias.
+- An array or string result can share storage with a mutable local, such as an argument
+  `buf` or `&buf[0]`. Later unseen calls and every later write to a local array or struct
+  give such results, and all strings, unknown contents of the same length. Inside a loop with
+  an invariant, such a call is skipped.
+  A `defer` that writes memory also makes the contents of a returned array or string unknown.
+  A string that a function receives beside a `mut` parameter can be such a view too, so its
+  bytes, but not its length, are unknown after a direct write.
 
 A local escapes when a call receives its address or buffer, or when a cast or an opaque
 field takes it, and so does `s` after `s.str` or `a` after `a.data`. Code that is not seen can
@@ -766,44 +838,71 @@ and the callee's view of each target is written back; when it returns an array, 
 an opaque value it is not expanded and the targets get fresh values. Passing one local by
 reference twice is skipped.
 
-An array literal of strings or other opaque values has a known length; its elements are
-checked and forgotten, and string elements read back as fresh strings. `&Foo{...}` is an opaque
-value of type `Foo`. A write to a field or element of an opaque value, such as `p.next = q`,
-checks the value and runs like an abstract call, since that memory can alias any exposed
-local; an element write is checked against the array's length, and a compound assignment
-such as `p.x += 1` is skipped. A comparison with a C constant such as `ch == C.EOF` is unknown,
-since C compares in the constant's own type. A constant of an imported module, as
+An array literal of strings or other opaque values has a known length; its elements are checked
+and forgotten, and string elements read back as fresh strings. `&Foo{...}` is an opaque value
+of type `Foo`. A write to a field or element of an opaque value, such as `p.next = q`, checks
+the value and runs like an abstract call, since that memory can alias any exposed local; an
+element write is checked against the array's length, and an update such as `p.x += 1` or
+`p.x++` starts from an unknown value, so it can overflow. Writes to range-typed fields and
+elements of opaque values are skipped. A comparison with a C constant such as `ch == C.EOF` is
+unknown, since C compares in the constant's own type. A constant of an imported module, as
 `time.second`, is evaluated from its initializer in its own module. The pseudo variables `@FN`,
 `@METHOD`, `@MOD`, `@STRUCT`, `@FILE`, `@LINE`, `@COLUMN`, `@FILE_LINE`, `@LOCATION` and `@DIR`
-are strings of unknown bytes.
-A read of a `__global` with a declared type is a fresh value each time, since any thread or
-call can change it. A method with a `mut` receiver on an unmodeled global, as
-`default_rng.u32()`, is an abstract call that can write any memory the caller exposed. A C
-global or macro such as `C.stdout` is an opaque value, and a cast such as `int(C.EOF)` is a
-fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a fresh `u32`, and an
-opaque parameter of a checked callee accepts any value, such as `none`, after checking it.
-`a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a mutable local array
-fresh elements of the same length, and `a.sorted()` and `a.reverse()` return such an array; a
-comparison that can call code runs like an abstract call, and a `sort_with_compare` comparator
-must be a named function. An enum shorthand argument such as `.not_found` takes the enum of the
-parameter, and `x in [a, b]` compares `x` with each element.
+are strings of unknown bytes. A read of a `__global` with a declared type is a fresh value each
+time, since any thread or call can change it. A method with a `mut` receiver on an unmodeled
+global, as `default_rng.u32()`, is an abstract call that can write any memory the caller
+exposed. A C global or macro such as `C.stdout` is an opaque value, and a cast such as
+`int(C.EOF)` is a fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a
+fresh `u32`, and an opaque parameter of a checked callee accepts any value, such as `none`,
+after checking it. `a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a
+mutable local array fresh elements of the same length, and `a.sorted()` and `a.reverse()`
+return such an array; a comparison that can call code runs like an abstract call, and a
+`sort_with_compare` comparator must be a named function. For elements of a builtin type,
+`a.contains(x)` is a fresh Boolean, and `a.index(x)` and `a.last_index(x)` are -1 or an unknown
+index inside the array. `a.join(sep)`, `a.join_lines()`, `[]u8.bytestr()`, `[]u8.hex()` and
+`[]rune.string()` return new strings, which share no memory with a mutable array. An enum
+shorthand argument such as `.not_found` takes the enum of the parameter, and `x in [a, b]`
+compares `x` with each element.
 
 A method call on an opaque value or field, such as `c.mu.lock()` or `sb.write_string(s)`,
 resolves by the value's declared type and is an abstract call. `v verify` reads the
 signatures of imported modules that are used only for their types. A method through a
 reference, `p.method()` with `p &T`, calls `T.method` and dereferences `p` for a value
 receiver. A fallible callee gives a fresh presence flag; its scalar, string or array payload
-is fresh, and other payloads are opaque. Multiple-result callees cannot be abstracted yet; a
-result of an unmodeled type is opaque. `v verify` reads builtin signatures from the
+is fresh, and other payloads are opaque. A callee with several results gives
+one unknown value for each, in `a, b := f()`, `a, b := f()!` and
+`a, b := f() or { return }`, whose handler must leave the block. A method called with explicit
+type arguments, as in `r.decode[T]()`, is an abstract call too. A result of an unmodeled type is
+opaque. `v verify` reads builtin signatures from the
 compiler's `vlib`; it type-checks unchanged `vlib` files in place and fails when one changes
 during verification.
 
+In `unsafe` code, `*p` and `p[i]` of an opaque pointer read any value of the type that it
+points to. The writes `*p = v` and `p[i] = v` run like an abstract call, since the memory can
+belong to any exposed local. V does not check such an index, so the proof does not claim that
+it is valid. A `bool` always holds `true` or `false`, also after a raw write. The proof assumes
+that no code writes a constant number, string or struct. V lets code write a constant array, as
+in `mut t := Table{items: values}` and `t.items[0] = 9`, so the elements of a constant array
+are known only when the whole program just reads it: `values[i]`, `values.len`, `x in values`,
+`for x in values` and methods such as `values.clone()`. A C string literal such as `c'text'`, C
+constants combined with `|`, `&` or `^`, and the address of a `__global` are opaque values, and
+comparing an opaque value with a number gives an unknown result.
+
+`lock x { ... }` and `rlock x { ... }` of an opaque shared object, such as a `shared` field, run
+their block after an abstract call: other threads can have changed the object before the lock
+was taken. Values read under one lock say nothing about the next one.
+
 One C function can be declared with different V types, for example in `$if` branches. The
-declarations are merged when they have the same number of parameters: a parameter is `mut`
-if any declaration says so, and a result whose declared types disagree is opaque. A value
-converted to an unmodeled type, such as a struct payload of a `!T` result, becomes opaque,
-and `unsafe { nil }` is an opaque pointer. V widens `f32` arguments to `f64` parameters
-exactly.
+declarations are merged when they have the same number of parameters: a parameter is `mut` if
+any declaration says so, and a result whose declared types disagree is opaque. A value
+converted to an unmodeled type, such as a struct payload of a `!T` result, becomes opaque, and
+`unsafe { nil }` is an opaque pointer. An opaque value converted to a number or `bool`, such as
+`x = C.errno`, is an unknown value of that type. V widens `f32` arguments to `f64` parameters
+exactly, and an integer literal such as the `0` in `return 0` converts to a float that
+represents it exactly. An opaque value also becomes an unknown string, array or struct where
+one is expected, and the empty literal `[]` takes the type of its destination. Arithmetic on a
+number and an opaque value has the usual goals and an opaque result, since the opaque value can
+have a wider type.
 
 Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
 Safety additionally requires the count to be nonnegative and less than the operand width.
@@ -836,17 +935,23 @@ abstract call to the struct's operator overload; V derives `!=` from `==` and `>
 ### Scalar matches
 
 In function bodies, `match` statements and value expressions can match an integer or `bool`
-subject against literal values. Integers also support inclusive literal ranges such as
-`0 ... 49`. For an `int` range subtype, the verifier can prove that every reachable value
-matches an arm without an explicit `else`. It checks the final pattern on the path where
-all earlier patterns failed. Integer patterns are restricted to
-unambiguous signed 32-bit magnitudes that fit the subject type; ASCII rune literals such as
-`` `a` `` and the escapes `\n`, `\t`, `\r`, `\0`, `\\` and quotes are accepted as patterns
-and in expressions. Comma-separated literals are supported. The subject is
-evaluated once and only the chosen arm's effects and obligations are reachable. A match value
-must have `int` or `bool` results of the same type in every arm. The verifier rejects
-nonliteral patterns, aggregate patterns, and matches with more than 64 arms. Unsupported
-syntax in any arm still skips the function.
+subject against literal values. Integers also support inclusive literal ranges such as `0 ...
+49`. For an `int` range subtype, the verifier can prove that every reachable value matches an
+arm without an explicit `else`. It checks the final pattern on the path where all earlier
+patterns failed. Integer patterns are restricted to unambiguous signed 32-bit magnitudes that
+fit the subject type; ASCII rune literals such as `` `a` `` and the escapes `\n`, `\t`, `\r`,
+`\0`, `\\` and quotes are accepted as patterns and in expressions. Comma-separated literals are
+supported. The subject is evaluated once and only the chosen arm's effects and obligations are
+reachable. A match value must give a number, a `bool`, a string, a struct or an opaque value in
+every arm. The verifier rejects nonliteral patterns, aggregate patterns, and matches with more
+than 64 arms. Unsupported syntax in any arm still skips the function.
+
+A `match` over a string compares it with string literal patterns, as `==` does, and needs a
+final `else` arm.
+
+A variadic parameter `...T` is an array `[]T` of unknown length and contents in the callee.
+A call to a variadic function is an abstract call: its result is unknown and it may change
+anything the arguments reach.
 
 A `match` over an immutable local of an unmodeled type, such as a sum type, can run any arm;
 V checks that the arms cover every variant. In an arm of one type, the local is that variant,
@@ -1010,10 +1115,22 @@ are false. `msvc` and `mingw` are false except on Windows, and `native` is false
 
 Other flags, such as `tinyc`, `clang`, `debug`, `prod` and `-d` defines, are not decided by
 the proof. Each becomes a free Boolean, so every branch it allows must verify, and the
-result holds for every C compiler and define. Branches that the host target cannot compile
-are not translated. `@BACKEND == 'c'` is true and `@BACKEND != 'c'` is false, because the proof
-models the C backend. Other compile-time comparisons and `$if` value expressions are
-unsupported.
+result holds for every C compiler and define that selects the same source files. Branches
+that the host target cannot compile are not translated. `@BACKEND == 'c'` is true and
+`@BACKEND != 'c'` is false, because the proof models the C backend. Other compile-time
+comparisons are unsupported. An `$if` with an `$else` is also accepted as a value, as in
+`flags := $if debug { 1 } $else { 0 }`: an undecided one can have the value of either
+branch, and both branches must have the same type. When a function returns only inside `$if`
+blocks, as in `$if foo ? { return 1 }` and `$if !foo ? { return 2 }`, one goal checks that
+they cover every build.
+
+Code under a flag can call functions of a file that this build leaves out, such as
+`impl_d_flag.v`. `v verify` reads only the signatures of these files. A call to such a
+function is an abstract call, and its body is not checked.
+
+`builtin` can be verified like other modules, with `v verify vlib/builtin/`. V accepts code there
+that a program may not contain. Rules about names, attributes and `unsafe` blocks are ignored; a
+function with any other type error is skipped with the error as the reason.
 
 The compiler accepts one declaration of a function per file of a family that differs only by
 a backend or architecture suffix, such as `bits.v`, `bits.c.v` and `bits.arm64.v` in the
@@ -1084,8 +1201,10 @@ The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and
 struct attributes and field attributes such as `required` or `json` leave field values
 unchanged and are accepted. Structs of imported modules, as in `t time.Time`, are modeled
 too. The verifier skips other defaults, unions, generic, C and `typedef` structs, embedded
-structs, aggregate comparisons and positional literals. Use a separate local for an `if` or
-`match` value in a field initializer or in a call that takes a struct.
+structs and aggregate comparisons. A positional literal such as `Size{w, h}` sets the fields
+in declaration order. `Size{ ...base, h: v }` copies `base`, a value of the same type, before
+it evaluates `v`; the literal must satisfy the struct's `invariant`. Use a separate
+local for an `if` or `match` value in a field initializer or in a call that takes a struct.
 
 Methods with a receiver of any parameter type, including operator overloads such as `==`,
 are checked as functions. Calls resolve struct receivers, and builtin methods of other
@@ -1235,7 +1354,7 @@ A named `spawn` takes a snapshot of scalar arguments to a direct function with a
 The verifier checks preconditions at launch and makes the result available at `.wait()`.
 A second wait on the same path fails verification. Bind the channel and worker handles to
 immutable locals. Use receives and waits as the entire right side of a local declaration or
-assignment. Invariant loops and value branches cannot perform channel operations, spawn, wait
+assignment. Invariant loops cannot perform channel operations, spawn, wait
 or write through references.
 
 The verifier skips handle aliases, channel passing, `close`, `select`, shared state and detached
@@ -1302,6 +1421,10 @@ literal's value fits that type, because the C backend compares it by its exact v
 Arithmetic that mixes a composed literal with a narrower typed operand still needs a cast.
 
 ## Solver results and trust
+
+`v verify` runs one solver process per CPU; `--jobs N` or the `VJOBS` environment variable sets
+another number. Results are always reported in source order. The number of jobs does not change the
+work budget of a query, but an overloaded machine can make the `--timeout-ms` watchdog fire.
 
 The primary budget is `--resource-limit`, defaulting to 1,000,000 solver work units per query.
 Allowed values are 1 through 4,294,967,295. Z3 receives `:rlimit`; cvc5 receives `--rlimit-per`.

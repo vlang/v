@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const clone_value_receiver_source = 'struct Page {
@@ -36,9 +37,10 @@ fn main() {
 }
 '
 
-fn clone_receiver_function_body(code string, name string) string {
-	for line in code.split_into_lines() {
-		if !line.starts_with('\t') && line.contains('${name}(') && line.ends_with(' {') {
+fn clone_receiver_function_body(code string, headers []string, name string) string {
+	marker := '${name}('
+	for line in headers {
+		if line.contains(marker) {
 			return code.all_after(line).all_before('\n}')
 		}
 	}
@@ -51,23 +53,36 @@ fn test_autofree_builtin_array_clone_does_not_heap_copy_the_receiver() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	generated := os.join_path(root, 'main.c')
 	os.write_file(source, clone_value_receiver_source)!
-	for mode in [['-no-parallel'], []string{}] {
+	modes := [['-no-parallel'], []string{}]
+	mut commands := [][]string{}
+	mut generated := []string{}
+	for i, mode in modes {
 		flags := ['-no-retry-compilation', '-autofree', '-gc', 'none', ...mode]
-		built := os.exec([@VEXE, ...flags, '-o', generated, source])
+		c_path := os.join_path(root, 'generated_${i}.c')
+		output := os.join_path(root, 'program_${i}')
+		generated << c_path
+		commands << [@VEXE, ...flags, '-o', c_path, source]
+		commands << [@VEXE, ...flags, '-o', output, 'run', source]
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, mode in modes {
+		built := results[2 * i]
 		assert built.exit_code == 0, built.output
-		code := os.read_file(generated)!
+		code := os.read_file(generated[i])!
+		headers := code.split_into_lines().filter(!it.starts_with('\t') && it.ends_with(' {'))
 		for name in ['Page_dup', 'nested_copy'] {
-			body := clone_receiver_function_body(code, name)
+			body := clone_receiver_function_body(code, headers, name)
 			assert !body.contains('memdup('), '${mode} ${name}: ${body}'
 			assert !body.contains('__heap_value_param'), '${mode} ${name}: ${body}'
 		}
 		for name in ['retained_header', 'cloned_pointers'] {
-			body := clone_receiver_function_body(code, name)
+			body := clone_receiver_function_body(code, headers, name)
 			assert body.contains('memdup('), '${mode} ${name}: ${body}'
 		}
-		ran := os.exec([@VEXE, ...flags, 'run', source])
+		ran := results[2 * i + 1]
 		assert ran.exit_code == 0, ran.output
 		assert ran.output.contains('clone receiver ok'), ran.output
 	}

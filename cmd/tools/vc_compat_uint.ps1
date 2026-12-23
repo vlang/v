@@ -6,6 +6,19 @@ param(
 $ErrorActionPreference = 'Stop'
 $encoding = [Text.Encoding]::GetEncoding(28591)
 $text = [IO.File]::ReadAllText($Source, $encoding)
+# Some cross-generated snapshots omitted a platform-guarded V constant while
+# retaining its raw name in Darwin-only expressions.
+$darwinPathMaxDefined = $text -match '(?m)^#define[ \t]+fsys_darwin_path_max[ \t]+1024[ \t]*\r?$'
+$darwinPathMaxUsed = $text -match '>=[ \t]+fsys_darwin_path_max'
+if ($darwinPathMaxUsed -and -not $darwinPathMaxDefined) {
+    $fallback = "#if defined(__APPLE__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)" + "`n" +
+        "#ifndef fsys_darwin_path_max" + "`n" +
+        "#define fsys_darwin_path_max 1024" + "`n" +
+        "#endif" + "`n" +
+        "#endif" + "`n"
+    $text = $fallback + $text
+}
+
 if ($text -match '(?m)^u32 flat__source_type_usize;\r?$' -and
     $text -notmatch '(?m)^u32 flat__source_type_uint;\r?$') {
     $text = $text.Replace('"usize", 5', '"uint", 4')

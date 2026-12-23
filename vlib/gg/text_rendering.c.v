@@ -335,8 +335,9 @@ fn (mut ft FT) add_font_bytes(key string, bytes []u8) ?int {
 	return ft.add_font(key, f)
 }
 
-// add_font_file loads a font from a file path under that path as key.
-fn (mut ft FT) add_font_file(path string) ?int {
+// add_font_file loads a font and returns its ID, or none if loading fails.
+// Repeated calls with the same path reuse the font and its fallback set.
+pub fn (mut ft FT) add_font_file(path string) ?int {
 	if path in ft.fonts_map {
 		return ft.fonts_map[path]
 	}

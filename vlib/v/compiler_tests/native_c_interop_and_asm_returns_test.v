@@ -56,11 +56,15 @@ fn C.take_guid(value C.DeviceGUID) u32
 fn C.ordinary_call(value u32) u32
 ')!
 	args := [@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER]
-	normal := os.exec([...args, 'run', source])
-	assert normal.exit_code == 0, normal.output
-
+	normal_job := spawn os.exec([...args, 'run', source])
+	windows_c_path := os.join_path(root, 'windows.c')
+	windows_job := spawn os.exec([@VEXE, '-no-retry-compilation', '-os', 'windows', '-cc', 'msvc',
+		'-gc', 'none', '-o', windows_c_path, source])
 	binary := os.join_path(root, 'native_casts')
 	serial := os.exec([...args, '-no-parallel', '-nocache', '-b', 'c', '-o', binary, 'run', source])
+	normal := normal_job.wait()
+	windows_generated := windows_job.wait()
+	assert normal.exit_code == 0, normal.output
 	assert serial.exit_code == 0, serial.output
 	c_source := os.read_file(binary + '.c')!
 	start := c_source.index('((DeviceGUID[1]){') or { panic(c_source) }
@@ -80,9 +84,6 @@ fn C.ordinary_call(value u32) u32
 		strict_run := os.exec([strict_exe])
 		assert strict_run.exit_code == 0, strict_run.output
 	}
-	windows_c_path := os.join_path(root, 'windows.c')
-	windows_generated := os.exec([@VEXE, '-no-retry-compilation', '-os', 'windows', '-cc', 'msvc',
-		'-gc', 'none', '-o', windows_c_path, source])
 	assert windows_generated.exit_code == 0, windows_generated.output
 	windows_c := os.read_file(windows_c_path)!
 	assert windows_c.contains(native_expr), windows_c
@@ -180,11 +181,11 @@ fn update_pair(object &Object, delta &Delta) {
 }
 ')!
 	args := [@VEXE, '-no-retry-compilation', '-translated', '-gc', 'none', '-cc', @CCOMPILER]
-	normal := os.exec([...args, 'run', root])
-	assert normal.exit_code == 0, normal.output
-
+	normal_job := spawn os.exec([...args, 'run', root])
 	binary := os.join_path(root, 'callbacks')
 	serial := os.exec([...args, '-no-parallel', '-nocache', '-b', 'c', '-o', binary, 'run', root])
+	normal := normal_job.wait()
+	assert normal.exit_code == 0, normal.output
 	assert serial.exit_code == 0, serial.output
 	c_path := binary + '.c'
 	c_source := os.read_file(c_path)!
@@ -305,12 +306,18 @@ fn main() {
 	assert state.calls == 2
 }
 ')!
-	for flags in [[]string{}, ['-no-parallel', '-nocache']] {
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['-no-retry-compilation', '-gc', 'none',
-			'-cc', @CCOMPILER, ...flags, 'run', root], '', {
+	modes := [[]string{}, ['-no-parallel', '-nocache']]
+	mut jobs := []thread os.Result{}
+	for i, flags in modes {
+		output := os.join_path(root, 'callback_${i}')
+		jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, ['-no-retry-compilation', '-gc', 'none',
+			'-cc', @CCOMPILER, ...flags, '-o', output, 'run', root], '', {
 			'VFLAGS': ''
 		})
-		assert result.exit_code == 0, '${flags}: ${result.output}'
+	}
+	results := jobs.wait()
+	for i, result in results {
+		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
 	}
 }
 
@@ -462,7 +469,7 @@ fn test_ordinary_functions_still_require_a_v_return_and_naked_returns_are_type_c
 	root := os.join_path(os.vtmp_dir(), 'naked_asm_diagnostics_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	for name, source in {
+	cases := {
 		'ordinary':   'fn work() int {}
 fn main() { println(work()) }
 '
@@ -470,10 +477,19 @@ fn main() { println(work()) }
 fn work() int { return "wrong" }
 fn main() { println(work()) }
 '
-	} {
+	}
+	for name, source in cases {
+		os.write_file(os.join_path(root, '${name}.v'), source)!
+	}
+	names := cases.keys()
+	mut jobs := []thread os.Result{}
+	for name in names {
 		path := os.join_path(root, '${name}.v')
-		os.write_file(path, source)!
-		checked := os.exec([@VEXE, '-check', path])
+		jobs << spawn os.exec([@VEXE, '-check', path])
+	}
+	results := jobs.wait()
+	for i, checked in results {
+		name := names[i]
 		assert checked.exit_code != 0, checked.output
 		if name == 'ordinary' {
 			assert checked.output.contains('missing return at end of function `work`'), checked.output
@@ -516,17 +532,21 @@ pub fn anchor() int { return 7 }
 ')!
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import bindings\nfn main() { assert bindings.anchor() == 7 }\n')!
+	uncached_output := os.join_path(root, 'uncached.c')
 	output := os.join_path(root, 'main.c')
-	for nocache in [true, false, false] {
-		mut args := [@VEXE, '-b', 'c', '-gc', 'none', '-o', output]
-		if nocache {
-			args << '-nocache'
-		}
-		args << source
-		result := os.exec(args)
-		assert result.exit_code == 0, result.output
-		assert os.read_file(output)!.split_into_lines().any(it.ends_with(' kept_native_symbol(void);'))
-	}
+	args := [@VEXE, '-b', 'c', '-gc', 'none']
+	uncached_job := spawn os.exec([...args, '-nocache', '-o', uncached_output, source])
+	cached_args := [...args, '-o', output, source]
+	first := os.exec(cached_args)
+	uncached := uncached_job.wait()
+	check_kept_native_symbol(uncached, uncached_output)!
+	check_kept_native_symbol(first, output)!
+	check_kept_native_symbol(os.exec(cached_args), output)!
+}
+
+fn check_kept_native_symbol(result os.Result, output string) ! {
+	assert result.exit_code == 0, result.output
+	assert os.read_file(output)!.split_into_lines().any(it.ends_with(' kept_native_symbol(void);'))
 }
 
 fn test_c23_boolean_keywords_compile_and_run() {
@@ -558,6 +578,9 @@ fn main() {
 	println(flipped)
 }
 ')!
+	mut jobs := []thread os.Result{}
+	mut binaries := []string{}
+	mut labels := []string{}
 	for name in ['gcc', 'clang'] {
 		compiler := os.find_abs_path_of_executable(name) or { continue }
 		mut dialect := ''
@@ -578,10 +601,15 @@ fn main() {
 			dialect
 		}
 		binary := os.join_path(test_dir, name)
-		compiled := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cstrict', '-cc', compiler,
+		binaries << binary
+		labels << '${name} ${dialect}'
+		jobs << spawn cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cstrict', '-cc', compiler,
 			'-cflags', flags, '-o', binary, source])
-		assert compiled.exit_code == 0, '${name} ${dialect}: ${compiled.output}'
-		executed := cmdexec.run(binary, [])
+	}
+	results := jobs.wait()
+	for i, compiled in results {
+		assert compiled.exit_code == 0, '${labels[i]}: ${compiled.output}'
+		executed := cmdexec.run(binaries[i], [])
 		assert executed.exit_code == 0, executed.output
 		assert executed.output == 'false\ntrue\n[false, true, false]\n', executed.output
 	}
@@ -625,14 +653,22 @@ fn main() {
 	assert C.v_c23_string_macros_work() == 1
 }
 ')!
+	mut jobs := []thread os.Result{}
+	mut compilers := []string{}
+	mut files := []string{}
 	for name in ['gcc', 'clang'] {
 		compiler := os.find_abs_path_of_executable(name) or { continue }
 		c_file := os.join_path(test_dir, '${name}.c')
-		generated := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler, '-o', c_file,
+		compilers << compiler
+		files << c_file
+		jobs << spawn cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler, '-o', c_file,
 			v_file])
+	}
+	results := jobs.wait()
+	for i, generated in results {
 		assert generated.exit_code == 0, generated.output
-		compiled := cmdexec.run(compiler, ['-std=gnu11', '-fsyntax-only', c_file])
-		assert compiled.exit_code == 0, '${name}: ${compiled.output}'
+		compiled := cmdexec.run(compilers[i], ['-std=gnu11', '-fsyntax-only', files[i]])
+		assert compiled.exit_code == 0, '${compilers[i]}: ${compiled.output}'
 	}
 }
 
