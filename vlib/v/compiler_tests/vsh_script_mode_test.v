@@ -68,7 +68,18 @@ println(getenv('V3_VSH_SCRIPT_MODE_VALUE'))
 value := getenv('V3_VSH_SCRIPT_MODE_VALUE')
 println(value.len)
 ") or { panic(err) }
-	result := os.exec([@VEXE, '-gc', 'none', '-silent', '${script}'])
+	shadow_script := os.join_path(root, 'shadow_import.vsh')
+	os.write_file(shadow_script, 'import helper { ls }
+
+fn ls(path string) ![]string {
+	return ["local " + path]
+}
+
+println(ls("custom")!.join(","))
+') or { panic(err) }
+	import_job := spawn os.exec([@VEXE, '-gc', 'none', '-silent', script])
+	shadow_result := os.exec([@VEXE, '-gc', 'none', '-silent', shadow_script])
+	result := import_job.wait()
 	assert result.exit_code == 0, result.output
 	assert result.output.split_into_lines() == [
 		'from helper',
@@ -81,16 +92,6 @@ println(value.len)
 		'from-env',
 		'8',
 	], result.output
-	shadow_script := os.join_path(root, 'shadow_import.vsh')
-	os.write_file(shadow_script, 'import helper { ls }
-
-fn ls(path string) ![]string {
-	return ["local " + path]
-}
-
-println(ls("custom")!.join(","))
-') or { panic(err) }
-	shadow_result := os.exec([@VEXE, '-gc', 'none', '-silent', '${shadow_script}'])
 	assert shadow_result.exit_code == 0, shadow_result.output
 	assert shadow_result.output.trim_space() == 'local custom', shadow_result.output
 }
