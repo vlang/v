@@ -654,6 +654,16 @@ fn main() {
 	println(legacy_root_condition)
 }
 ")!
+	invalid_source := os.join_path(project, 'invalid_define.v')
+	os.write_file(invalid_source, "module main
+
+const value = \$d('feature', 1)
+
+fn main() {
+	println(value)
+}
+")!
+
 	mut builds := []thread os.Result{}
 	mut outputs := []string{}
 	for i, define_args in [
@@ -675,23 +685,18 @@ fn main() {
 	}
 	os.write_file(os.join_path(git_refs, 'main'), 'abcdef0123456789abcdef0123456789abcdef01\n')!
 	updated_output := os.join_path(root, 'comptime_values_updated_hash')
+	invalid_build := spawn cmdexec.run(v_bin, ['-d', 'feature', '-silent', '-no-parallel',
+		invalid_source])
 	updated_compile := cmdexec.run(v_bin, ['-d', 'feature', '-silent', '-no-parallel', '-o',
 		updated_output, source])
+	invalid := invalid_build.wait()
 	assert updated_compile.exit_code == 0, updated_compile.output
 	updated_run := cmdexec.run(updated_output, [])
 	assert updated_run.exit_code == 0, updated_run.output
 	assert updated_run.output == 'true\n16\nabcdef0\ntrue\ntrue\nfalse\ntrue\n', updated_run.output
 
-	invalid_source := os.join_path(project, 'invalid_define.v')
-	os.write_file(invalid_source, "module main
-
-const value = \$d('feature', 1)
-
-fn main() {
-	println(value)
-}
-")!
-	assert_driver_cli_failure(v_bin, ['-d', 'feature', '-silent', '-no-parallel', invalid_source], 'i64 literal expected, found "true"')
+	assert invalid.exit_code != 0, invalid.output
+	assert invalid.output.contains('i64 literal expected, found "true"'), invalid.output
 }
 
 fn test_driver_finds_parent_vmod_and_git_from_relative_input() {
