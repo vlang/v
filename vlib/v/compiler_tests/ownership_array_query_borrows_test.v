@@ -22,11 +22,8 @@ fn test_ownership_array_queries_borrow_inputs() {
 	assert values.join(separator) == joined
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-gc', 'none', '-ownership', ...mode, 'run', source])
-		assert out.exit_code == 0, '${mode}: ${out.output}'
-	}
-	os.write_file(source, 'struct Search {}
+	invalid := os.join_path(root, 'invalid.v')
+	os.write_file(invalid, 'struct Search {}
 
 fn (s Search) contains(item string) bool {
 	return item.len > 0
@@ -38,7 +35,18 @@ fn main() {
 	println(item)
 }
 ')!
-	rejected := os.exec([@VEXE, '-gc', 'none', '-ownership', '-check', source])
+	modes := [['-no-parallel'], []string{}]
+	mut jobs := []thread os.Result{}
+	for i, mode in modes {
+		output := os.join_path(root, 'query_${i}')
+		jobs << spawn os.exec([@VEXE, '-gc', 'none', '-ownership', ...mode, '-o', output, 'run',
+			source])
+	}
+	rejected := os.exec([@VEXE, '-gc', 'none', '-ownership', '-check', invalid])
+	for i, out in jobs.wait() {
+		mode := modes[i]
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+	}
 	assert rejected.exit_code != 0
 	assert rejected.output.contains('use of moved value: `item`'), rejected.output
 }
