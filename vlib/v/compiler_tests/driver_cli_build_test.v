@@ -509,11 +509,22 @@ pub fn values() []string {
 		environment['V_MACOS_V3_VHASH'] = 'delegated-build-hash'
 		environment['V_MACOS_V3_VCURRENT_HASH'] = 'delegated-current-hash'
 		environment['V3CACHE'] = os.join_path(root, 'cache')
+		// Overlap the isolated self-build with the cold ordinary build.
+		mut second_environment := environment.clone()
+		second_environment['V_MACOS_V3_VHASH'] = 'second-build-hash'
+		second_environment['V_MACOS_V3_VCURRENT_HASH'] = 'second-current-hash'
+		mut self_environment := second_environment.clone()
+		self_environment['V3CACHE'] = os.join_path(root, 'self_cache')
+		self_output := os.join_path(root, 'compiler_hash_selection_self')
+		self_build := spawn run_driver_with_environment(v_bin, ['-silent', '-no-parallel',
+			'-no-memory-limit', '-building-v', '-cc', 'clang', '-o', self_output, project], self_environment)
+
 		// Pin the C compiler: the point here is that the selection reaches `$if clang`
 		// and `@CCOMPILER`, not which compiler the driver would pick by default (on
 		// macOS a non-prod build defaults to the bundled TCC).
 		compile := run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-no-memory-limit',
 			'-cc', 'clang', '-o', output, 'run', project], environment)
+		self_compile := self_build.wait()
 		assert compile.exit_code == 0, compile.output
 		assert compile.output == 'clang|clang|delegated-build-hash|delegated-current-hash|hash-condition\n|\n', compile.output
 
@@ -521,19 +532,9 @@ pub fn values() []string {
 		assert run.exit_code == 0, run.output
 		assert run.output == 'clang|clang|delegated-build-hash|delegated-current-hash|hash-condition\n|\n', run.output
 
-		environment['V_MACOS_V3_VHASH'] = 'second-build-hash'
-		environment['V_MACOS_V3_VCURRENT_HASH'] = 'second-current-hash'
-		// Keep the two ordinary builds on the same cache. The self-build checks
-		// the checkout hash independently of the bootstrap compiler's current hash.
-		mut self_environment := environment.clone()
-		self_environment['V3CACHE'] = os.join_path(root, 'self_cache')
-		self_output := os.join_path(root, 'compiler_hash_selection_self')
-		self_build := spawn run_driver_with_environment(v_bin, ['-silent', '-no-parallel',
-			'-no-memory-limit', '-building-v', '-cc', 'clang', '-o', self_output, project], self_environment)
 		second_output := os.join_path(root, 'compiler_hash_selection_second')
 		second_compile := run_driver_with_environment(v_bin, ['-silent', '-no-parallel',
-			'-no-memory-limit', '-cc', 'clang', '-o', second_output, project], environment)
-		self_compile := self_build.wait()
+			'-no-memory-limit', '-cc', 'clang', '-o', second_output, project], second_environment)
 		assert second_compile.exit_code == 0, second_compile.output
 		second_run := cmdexec.run(second_output, [])
 		assert second_run.exit_code == 0, second_run.output
