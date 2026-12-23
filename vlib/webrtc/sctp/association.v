@@ -73,8 +73,9 @@ const max_pending_bytes = 8 * 1024 * 1024
 const max_send_chunks = 16384
 
 // message_overhead is charged to the receive window for each unread message on
-// top of its payload.
-pub const message_overhead = u32(128)
+// top of its payload. A flood of tiny messages fills the window too. 128 is
+// roughly what one queued message costs in memory.
+const message_overhead = u32(128)
 
 // default_rto_initial is the starting retransmission timeout
 // (RFC 4960 section 15).
