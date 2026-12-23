@@ -225,3 +225,229 @@ fn test_autofree_option_string_or_local() {
 		}
 	}
 }
+
+// A local that is used again after it moved into a container or a field keeps its own string:
+// the container gets a copy, so replacing the element does not free what the local reads, and
+// a second append does not store the same string twice.
+const autofree_string_used_after_move_source = "module main
+
+struct Pool {
+mut:
+	all  []string
+	last string
+}
+
+fn key(i int) ?string {
+	if i < 0 {
+		return none
+	}
+	return 'x\${i}'
+}
+
+fn (mut p Pool) add(i int) {
+	s := key(i) or { return }
+	p.all << s
+	p.last = s
+}
+
+fn appended_after_branch(i int, text string) string {
+	mut parts := []string{}
+	mut s := 'v\${i}'
+	parts << s
+	if i > 0 {
+		s = key(i + 1) or { text }
+	}
+	parts << s
+	if i > 1 {
+		s = text
+	}
+	parts << s
+	return parts.join('-')
+}
+
+fn unwrapped_after_branch(i int, text string) string {
+	mut parts := []string{}
+	mut s := key(i) or { '' }
+	parts << s
+	if i > 0 {
+		s = key(i + 1) or { text }
+	}
+	parts << s
+	return parts.join('-')
+}
+
+fn appended_in_loop(n int, text string) string {
+	mut parts := []string{}
+	mut s := 'a\${n}'
+	parts << s
+	for k in 0 .. n {
+		if k == 2 {
+			s = key(k) or { text }
+		}
+		parts << s
+	}
+	return parts.join('-')
+}
+
+fn element_replaced(i int) {
+	mut parts := []string{}
+	s := key(i) or { '' }
+	parts << s
+	parts[0] = 'c\${i}'
+	println('\${s} \${parts[0]}')
+}
+
+fn field_replaced(i int) {
+	s := key(i) or { '' }
+	mut p := Pool{
+		last: s
+	}
+	p.last = 'f\${i}'
+	println('\${s} \${p.last}')
+}
+
+fn array_replaced(i int) {
+	s := key(i) or { '' }
+	mut parts := [s]
+	parts = ['n\${i}']
+	println('\${s} \${parts[0]}')
+}
+
+fn inserted(i int) {
+	s := key(i) or { '' }
+	mut parts := ['z\${i}']
+	parts.insert(0, s)
+	parts.prepend(s)
+	parts[0] = 'i\${i}'
+	println('\${s} \${parts[0]} \${parts[1]}')
+}
+
+fn declared_twice(i int) {
+	s := key(i) or { '' }
+	x, y := s, s
+	mut parts := [x]
+	parts[0] = 'd\${i}'
+	println('\${s} \${x} \${y} \${parts[0]}')
+}
+
+fn borrowed(i int) {
+	mut parts := []string{}
+	s := key(i) or { '' }
+	p := &s
+	parts << s
+	parts[0] = 'b\${i}'
+	println('\${*p} \${parts[0]}')
+}
+
+fn deferred(i int) {
+	mut parts := []string{}
+	s := key(i) or { '' }
+	defer {
+		println('defer \${s}')
+	}
+	parts << s
+	parts[0] = 'e\${i}'
+}
+
+fn run(text string) {
+	mut p := Pool{}
+	for i in -1 .. 4 {
+		p.add(i)
+	}
+	println(p.last)
+	println(p.all.join(' '))
+	for i in 0 .. 3 {
+		println(appended_after_branch(i, text))
+		println(unwrapped_after_branch(i, text))
+		println(appended_in_loop(i + 2, text))
+	}
+	for i in 5 .. 7 {
+		element_replaced(i)
+		field_replaced(i)
+		array_replaced(i)
+		inserted(i)
+		declared_twice(i)
+		borrowed(i)
+		deferred(i)
+	}
+}
+
+fn main() {
+	text := 'ab'.repeat(2)
+	eprintln('BEGIN moved')
+	run(text)
+	eprintln('END moved')
+}
+"
+
+const autofree_string_used_after_move_output = 'x3
+x0 x1 x2 x3
+v0-v0-v0
+x0-x0
+a2-a2-a2
+v1-x2-x2
+x1-x2
+a3-a3-a3-x2
+v2-x3-abab
+x2-x3
+a4-a4-a4-x2-x2
+x5 c5
+x5 f5
+x5 n5
+x5 i5 x5
+x5 x5 x5 d5
+x5 b5
+defer x5
+x6 c6
+x6 f6
+x6 n6
+x6 i6 x6
+x6 x6 x6 d6
+x6 b6
+defer x6'
+
+// address_sanitizer_works reports whether this machine can build and run a program with the
+// address sanitizer of clang.
+fn address_sanitizer_works(root string) bool {
+	clang := os.find_abs_path_of_executable('clang') or { return false }
+	source := os.join_path(root, 'probe.c')
+	exe := os.join_path(root, 'probe.exe')
+	os.write_file(source, 'int main(void) { return 0; }\n') or { return false }
+	return os.exec([clang, '-fsanitize=address', '-o', exe, source]).exit_code == 0
+		&& os.exec([exe]).exit_code == 0
+}
+
+fn test_autofree_string_used_after_move() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_string_used_after_move_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_string_used_after_move_source) or { panic(err) }
+	base := [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree', '-gc',
+		'none']
+	mut traced := base.clone()
+	traced << ['-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run', source]
+	out := os.exec(traced)
+	assert out.exit_code == 0, out.output
+	for line in autofree_string_used_after_move_output.split_into_lines() {
+		assert out.output.contains('${line}\n'), '${line}: ${out.output}'
+	}
+	r := region(out.output, 'moved')
+	allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
+		|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
+	assert allocs > 0, out.output
+	assert r.count('free ptr:') == allocs, out.output
+	if !address_sanitizer_works(root) {
+		eprintln('skipping the address sanitizer build')
+		return
+	}
+	exe := os.join_path(root, 'main.exe')
+	mut sanitized := base.clone()
+	sanitized << ['-cc', 'clang', '-cflags', '-fsanitize=address', '-o', exe, source]
+	build := os.exec(sanitized)
+	assert build.exit_code == 0, build.output
+	os.setenv('ASAN_OPTIONS', 'detect_leaks=0', true)
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines().filter(it !in ['BEGIN moved', 'END moved']) == autofree_string_used_after_move_output.split_into_lines(), run.output
+}

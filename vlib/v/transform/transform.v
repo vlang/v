@@ -20942,7 +20942,7 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		} else {
 			u32(0)
 		}
-		rhs := t.transform_expr(rhs_id)
+		mut rhs := t.transform_expr(rhs_id)
 		mut prelude := []NodeId{}
 		t.drain_pending(mut prelude)
 		// Promoted locals use pointers for storage, but a copied binding reads the value.
@@ -20976,6 +20976,11 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		}
 		if typ == 0 && lhs.typ != 0 {
 			typ = lhs.typ
+		}
+		// A copied local that stays an owner gives the new binding its own storage.
+		if typ != 0 && rhs_node.kind in [.ident, .paren] {
+			rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, typ)
+			t.drain_pending(mut prelude)
 		}
 		lowered_rhs << rhs
 		rhs_types << if typ != 0 {
