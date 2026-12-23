@@ -26,8 +26,8 @@ fn test_batched_internal_and_main_module_inputs() ! {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	main_root := batched_inputs_root()!
-	defer { os.rmdir_all(main_root) or {} }
+	main_root := os.join_path(root, 'main')
+	os.mkdir_all(main_root)!
 	main_inputs := write_batched_main_inputs(main_root)!
 	main_binary := os.join_path(main_root, if os.user_os() == 'windows' {
 		'batch.exe'

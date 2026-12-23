@@ -33,7 +33,7 @@ fn (g &Generator) dereference(node &flat.Node, ref Value, state State) !Value {
 // Restrict stateful operations to statements with a known evaluation order.
 // Conditional loop induction only tracks direct scalar and field writes.
 fn (g &Generator) check_local_effect(node &flat.Node) ! {
-	if g.in_induction || g.in_value_branch || g.in_contract || g.constant_stack.len > 0 {
+	if g.in_induction || g.in_contract || g.constant_stack.len > 0 {
 		return g.failure(node, 'unsupported reference, thread or channel effect in this context')
 	}
 }

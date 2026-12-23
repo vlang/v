@@ -85,6 +85,28 @@ pub fn extract_tar_gz_file(tar_gz_path string, dest string, options ExtractOptio
 	return e.extracted
 }
 
+// extract_tar_bytes extracts the tar archive in `data` below `dest` and
+// returns the written files. See Extractor for the safety rules.
+pub fn extract_tar_bytes(data []u8, dest string, options ExtractOptions) ![]string {
+	mut e := new_extractor(dest, options)
+	read_tar_bytes(data, e) or {
+		e.fail(err.msg())
+	}
+	e.finish()!
+	return e.extracted
+}
+
+// extract_tar_gz_bytes extracts the tar.gz archive in `data` below `dest` and
+// returns the written files. See Extractor for the safety rules.
+pub fn extract_tar_gz_bytes(data []u8, dest string, options ExtractOptions) ![]string {
+	mut e := new_extractor(dest, options)
+	read_tar_gz_bytes(data, e) or {
+		e.fail(err.msg())
+	}
+	e.finish()!
+	return e.extracted
+}
+
 // finish closes the last file and returns the first recorded error, if any.
 pub fn (mut e Extractor) finish() ! {
 	e.finish_file()

@@ -22,6 +22,7 @@ fn test_cli_help_and_argument_errors() {
 	assert help.output.contains('v verify')
 	assert help.output.contains('--timeout-ms')
 	assert help.output.contains('--solver-kind')
+	assert help.output.contains('--jobs')
 	for args in [
 		[]string{},
 		['--unknown-option'],
@@ -30,6 +31,8 @@ fn test_cli_help_and_argument_errors() {
 		['--timeout-ms', '0', 'missing.v'],
 		['--timeout-ms', '3600001', 'missing.v'],
 		['--timeout-ms', 'invalid', 'missing.v'],
+		['--jobs', '-1', 'missing.v'],
+		['--jobs', '1025', 'missing.v'],
 		['missing.v'],
 	] {
 		result := verify_command(args)

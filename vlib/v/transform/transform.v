@@ -339,6 +339,7 @@ mut:
 	monomorph_errors                    []string
 	monomorph_error_seen                map[string]bool
 	in_spawn_expr                       bool
+	in_defer_body                       bool
 	has_spawn_expr                      bool
 	discarded_aggregate_spawns          map[int]bool
 	in_const_init                       bool
@@ -13326,6 +13327,8 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.cur_fn_receiver_name = u32(0)
 	old_is_generic := t.cur_fn_is_generic
 	old_manualfree := t.cur_fn_manualfree
+	old_in_defer_body := t.in_defer_body
+	t.in_defer_body = false
 	old_value_semantics := t.cur_fn_value_semantics
 	t.cur_fn_is_generic = if t.skip_generics {
 		false
@@ -13601,6 +13604,7 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.smartcast_reestablishment_event_ids.clear()
 	t.cur_fn_is_generic = old_is_generic
 	t.cur_fn_manualfree = old_manualfree
+	t.in_defer_body = old_in_defer_body
 	t.cur_fn_value_semantics = old_value_semantics
 	t.cur_fn_receiver_name = old_receiver_name_id
 	t.cur_fn_source_file = old_source_file
@@ -18938,6 +18942,12 @@ fn (t &Transformer) pointer_value_assign_rhs_matches(lhs_value_type_raw u32, lhs
 		base_comparison_type_id := t.qualified_optional_base(lhs_value_type_id)
 		return rhs_type_id == base_comparison_type_id || t.type_alias_targets_type(base_comparison_type_id, rhs_type_id)
 	}
+	// A numeric right-hand side is a value, never a pointer to rebind the lvalue
+	// to: the checker accepts any numeric widening the C compiler would, such as
+	// `x = x + n` with `x int` and `n i64`.
+	if t.is_numeric_stringify_type(lhs_value_type_id) && t.is_numeric_stringify_type(rhs_type_id) {
+		return true
+	}
 	return false
 }
 
@@ -23440,6 +23450,8 @@ fn (mut t Transformer) transform_defer_stmt(id NodeId, node Node) []NodeId {
 	body_id := t.first_child(node)
 	if body_id < 0 { return [id] }
 	body := t.node_value(body_id)
+	old_in_defer_body := t.in_defer_body
+	t.in_defer_body = true
 	new_body := if body.kind == .block {
 		t.transform_block_expr(body_id, body)
 	} else if t.is_stmt_kind_id(int(body.kind)) {
@@ -23447,6 +23459,7 @@ fn (mut t Transformer) transform_defer_stmt(id NodeId, node Node) []NodeId {
 	} else {
 		t.make_block([t.transform_expr(body_id)])
 	}
+	t.in_defer_body = old_in_defer_body
 	new_id := if t.rewrite_one_child_in_place(id, new_body) {
 		id
 	} else {
@@ -24089,6 +24102,7 @@ fn (mut t Transformer) materialize_value_branch_operand_for_type(id NodeId, targ
 fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 	if !isnil(t.tc) && t.tc.autofree_mode {
 		if value := t.lower_autofree_projection_comparison(id, node) { return value }
+		if value := t.lower_autofree_struct_operator(id, node) { return value }
 	}
 	if node.children_count < 2 { return id }
 	if node.op == .arrow {
@@ -30651,7 +30665,13 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 				if node.op == .mul && child_type_shape.has(.pointer) {
 					return t.trim_pointer_type(child_type)
 				}
-				if node.op in [.plus, .minus, .bit_not] { return child_type }
+				if node.op in [.plus, .minus, .bit_not] {
+					if is_pointer_type(child_type)
+						&& t.infix_pointer_has_value_semantics(t.unwrap_parens(child_id)) {
+						return t.trim_pointer_type(child_type)
+					}
+					return child_type
+				}
 			}
 			return 0
 		}
@@ -30702,7 +30722,15 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 					return flat.source_type_bool
 				}
 				lhs_id, rhs_id := t.operands(node)
-				lhs_type := t.node_type(lhs_id)
+				mut lhs_type := t.node_type(lhs_id)
+				// A value local in pointer storage (a `[mut x]` capture alias, a
+				// heap-promoted local, a `for mut` binding) reads as its pointee in an
+				// expression, so `x + 1` is arithmetic on the value, not pointer
+				// arithmetic on the storage slot.
+				if is_pointer_type(lhs_type)
+					&& t.infix_pointer_has_value_semantics(t.unwrap_parens(lhs_id)) {
+					lhs_type = t.trim_pointer_type(lhs_type)
+				}
 				ret_type := t.infix_struct_operator_result_type(node, lhs_type)
 
 				if ret_type != 0 { return ret_type }
@@ -30712,7 +30740,11 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 				if node.op == .plus && lhs_type == flat.source_type_string {
 					return flat.source_type_string
 				}
-				rhs_type := t.node_type(rhs_id)
+				mut rhs_type := t.node_type(rhs_id)
+				if is_pointer_type(rhs_type)
+					&& t.infix_pointer_has_value_semantics(t.unwrap_parens(rhs_id)) {
+					rhs_type = t.trim_pointer_type(rhs_type)
+				}
 				if node.op == .plus && rhs_type == flat.source_type_string {
 					return flat.source_type_string
 				}
