@@ -8903,6 +8903,12 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 			g.gen_multi_return_decl(node)
 			return
 		}
+		if g.a.nodes[int(g.a.child(&node, 1))].typ == 0 {
+			// The checker skipped this arm of a `$if`, which portable cross output
+			// still emits inside #if/#else, so its multi-return call has no type to
+			// declare against. The C preprocessor drops the arm for the real target.
+			return
+		}
 	}
 	mut bad_decl_child := node.children_count % 2 == 1
 	for i in 0 .. node.children_count {

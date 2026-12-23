@@ -82,6 +82,16 @@ fn test_cross_output_keeps_checker_errors_for_the_selected_target() {
 	}
 }
 
+fn test_cross_output_keeps_untyped_multi_return_declarations_in_inactive_branches() {
+	// The checker skips the arm of a `$if` that does not match the target, so a
+	// multi return call there has no type. Portable cross output still emits the
+	// arm inside #if/#else, and codegen must not reject it as an odd declaration.
+	source := 'module main\n\n\$if !macos {\n\tfn C.multi() (int, int)\n}\n\nfn value() int {\n\t\$if macos {\n\t\treturn 1\n\t} \$else {\n\t\t_, code := C.multi()\n\t\treturn code\n\t}\n}\n\nfn main() {\n\tprintln(value())\n}\n'
+	c_code := cross_generate_with('-no-retry-compilation -cross -os macos -arch amd64',
+		'inactive_multi_return', source)
+	assert c_code.contains('value'), c_code
+}
+
 fn test_cross_output_compiles_generic_method_values_in_preserved_branches() {
 	// Generate for a different compiler so the runtime branch is inactive while
 	// V checks the source, then compile and execute that branch as portable C.
