@@ -532,17 +532,21 @@ pub fn anchor() int { return 7 }
 ')!
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import bindings\nfn main() { assert bindings.anchor() == 7 }\n')!
+	uncached_output := os.join_path(root, 'uncached.c')
 	output := os.join_path(root, 'main.c')
-	for nocache in [true, false, false] {
-		mut args := [@VEXE, '-b', 'c', '-gc', 'none', '-o', output]
-		if nocache {
-			args << '-nocache'
-		}
-		args << source
-		result := os.exec(args)
-		assert result.exit_code == 0, result.output
-		assert os.read_file(output)!.split_into_lines().any(it.ends_with(' kept_native_symbol(void);'))
-	}
+	args := [@VEXE, '-b', 'c', '-gc', 'none']
+	uncached_job := spawn os.exec([...args, '-nocache', '-o', uncached_output, source])
+	cached_args := [...args, '-o', output, source]
+	first := os.exec(cached_args)
+	uncached := uncached_job.wait()
+	check_kept_native_symbol(uncached, uncached_output)!
+	check_kept_native_symbol(first, output)!
+	check_kept_native_symbol(os.exec(cached_args), output)!
+}
+
+fn check_kept_native_symbol(result os.Result, output string) ! {
+	assert result.exit_code == 0, result.output
+	assert os.read_file(output)!.split_into_lines().any(it.ends_with(' kept_native_symbol(void);'))
 }
 
 fn test_c23_boolean_keywords_compile_and_run() {
