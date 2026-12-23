@@ -179,9 +179,12 @@ fn check_body_only_type() {
 		'expected 2 generic parameters, got 3',
 		'cannot use `&Program` as `&int` in argument 1 to `veb.run_at`',
 	]
-	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, '-nocache', '-nocolor', ...flags, '-o', os.join_path(root, 'app.c'),
-			root])
+	mut jobs := []thread os.Result{}
+	for i, flags in [[]string{}, ['-no-parallel']] {
+		output := os.join_path(root, 'app_${i}.c')
+		jobs << spawn os.exec([@VEXE, '-nocache', '-nocolor', ...flags, '-o', output, root])
+	}
+	for result in jobs.wait() {
 		assert result.exit_code != 0, result.output
 		assert !result.output.contains('C compilation error'), result.output
 		mut diagnostics := map[string][]string{}
@@ -583,8 +586,13 @@ fn test_pr_28064_v1_regressions_pass_with_v3() {
 		'#28017': os.join_path(pr_28064_test_dir, 'fns',
 			'variadic_optional_fn_type_issue_28017_test.v')
 	}
-	for issue, source in regressions {
-		result := os.exec([@VEXE, '-silent', '-nocache', source])
+	issues := regressions.keys()
+	mut jobs := []thread os.Result{}
+	for issue in issues {
+		jobs << spawn os.exec([@VEXE, '-silent', '-nocache', regressions[issue]])
+	}
+	for i, result in jobs.wait() {
+		issue := issues[i]
 		assert result.exit_code == 0, '${issue} failed with V3:\n${result.output}'
 	}
 }
