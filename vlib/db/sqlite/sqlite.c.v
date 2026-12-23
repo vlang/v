@@ -97,6 +97,9 @@ pub mut:
 	is_open bool
 mut:
 	conn &C.sqlite3 = nil
+	// image keeps the caller's bytes alive for a read-only database opened by
+	// connect_from_bytes_readonly, which SQLite reads in place without copying.
+	image []u8
 }
 
 // str returns a text representation of the DB
@@ -273,6 +276,37 @@ pub fn connect_from_bytes(data []u8) !DB {
 	return db
 }
 
+// connect_from_bytes_readonly opens a database from a byte image like
+// connect_from_bytes, but without copying it: SQLite reads the image in
+// place, so it must not be mutated (or freed) while the database is open, and
+// the database is read-only. Use connect_from_bytes for a writable copy. A
+// WAL-mode image is not supported here, since its header would have to be
+// rewritten; connect_from_bytes handles those.
+pub fn connect_from_bytes_readonly(data []u8) !DB {
+	if data.len < 16 || data[..16].bytestr() != 'SQLite format 3\x00' {
+		return &SQLError{
+			msg:  'sqlite: not a SQLite database image'
+			code: int(Result.notadb)
+		}
+	}
+	mut db := connect(':memory:')!
+	// READONLY alone: no FREEONCLOSE (SQLite must not free the caller's bytes)
+	// and no RESIZEABLE (the image is never written through). `db.image`
+	// below keeps the slice alive for as long as the connection.
+	code := C.sqlite3_deserialize(db.conn, 0, data.data, i64(data.len), i64(data.len),
+		sqlite_deserialize_readonly)
+	if code != 0 {
+		msg := unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db.conn))) }
+		db.close() or {}
+		return &SQLError{
+			msg:  msg
+			code: code
+		}
+	}
+	db.image = data
+	return db
+}
+
 // to_bytes serializes the main database to a detached byte image that
 // connect_from_bytes can reopen, without writing a file. The result is a
 // copy the caller owns; call outside a transaction.
@@ -317,6 +351,7 @@ pub fn (mut db DB) close() ! {
 	code := C.sqlite3_close(db.conn)
 	if code == 0 {
 		db.is_open = false
+		db.image = []u8{}
 	} else {
 		return &SQLError{
 			msg:  unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db.conn))) }
