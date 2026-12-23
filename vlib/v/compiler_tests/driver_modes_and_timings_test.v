@@ -46,17 +46,18 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	}
 	source := os.join_path(root, 'hello.v')
 	os.write_file(source, "fn main() { println('hello timings') }\n")!
-	// Only the run checks need os.args to verify argument forwarding.
+	// Literal-only programs bypass the cache. Reuse the argument-forwarding
+	// program for the cold and warm builds so the run checks can reuse it too.
 	run_source := os.join_path(root, 'forward_args.v')
 	os.write_file(run_source, "import os\nfn main() {\n\tprintln('hello timings')\n\tif os.args.len > 1 {\n\t\tprintln(os.args[1..].join('|'))\n\t}\n}\n")!
-	output := os.join_path(root, 'hello')
+	output := run_source.all_before_last('.v')
 
-	// Only the cold and warm builds share an output and rely on cache ordering.
+	// Finish the cold build before reusing its output for the warm build and runs.
 	plain_job := spawn run_show_timings_compiler(['-nocache', '-o', os.join_path(root, 'plain'),
 		source])
 	nocache_job := spawn run_show_timings_compiler(['-show-timings', '-nocache', '-o',
 		os.join_path(root, 'uncached'), source])
-	cold := run_show_timings_compiler(['-show-timings', '-o', output, source])
+	cold := run_show_timings_compiler(['-show-timings', '-o', output, run_source])
 	plain := plain_job.wait()
 	nocache := nocache_job.wait()
 	assert plain.exit_code == 0, plain.output
@@ -66,12 +67,12 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	assert_binary_compiler_timings(cold)
 	assert !cold.output.contains('hello timings'), cold.output
 
-	// Both flag orders can use the warm cache with separate output paths.
+	// Check both flag orders independently of the warm build.
 	silent_first_job := spawn run_show_timings_compiler(['-silent', '-show-timings', '-o',
 		os.join_path(root, 'silent_first'), source])
 	silent_last_job := spawn run_show_timings_compiler(['-show-timings', '-silent', '-o',
 		os.join_path(root, 'silent_last'), source])
-	warm := run_show_timings_compiler(['-show-timings', '-o', output, source])
+	warm := run_show_timings_compiler(['-show-timings', '-o', output, run_source])
 	silent_first := silent_first_job.wait()
 	silent_last := silent_last_job.wait()
 	assert_binary_compiler_timings(warm)
