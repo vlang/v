@@ -109,15 +109,16 @@ fn test_driver_no_skip_unused_bypasses_warm_cgen_cache() {
 	environment['VTMP'] = os.join_path(root, 'vtmp')
 	environment['V3CACHE'] = os.join_path(root, 'cache')
 
+	// Keep the runtime small while testing which user functions survive code generation.
+	build_args := driver_cli_module_cache_args(['-v', '-no-parallel', '-gc', 'none', '-d',
+		'no_segfault_handler', '-d', 'no_backtrace'])
 	cold_output := os.join_path(root, 'cold')
-	cold := run_driver_with_environment(v_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
-		'-o', cold_output, source]), environment)
+	cold := run_driver_with_environment(v_bin, [...build_args, '-o', cold_output, source], environment)
 	assert cold.exit_code == 0, cold.output
 	assert !cold.output.contains('(cached)'), cold.output
 
 	warm_output := os.join_path(root, 'warm')
-	warm := run_driver_with_environment(v_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
-		'-o', warm_output, source]), environment)
+	warm := run_driver_with_environment(v_bin, [...build_args, '-o', warm_output, source], environment)
 	assert warm.exit_code == 0, warm.output
 	assert warm.output.contains('cgen (cached)'), warm.output
 
@@ -129,8 +130,8 @@ fn test_driver_no_skip_unused_bypasses_warm_cgen_cache() {
 	no_skip_job := spawn run_driver_with_environment(v_bin, ['-no-parallel', '-no-skip-unused',
 		'-b', 'c', '-o', no_skip_c_path, source], environment)
 	no_skip_output := os.join_path(root, 'no_skip')
-	no_skip := run_driver_with_environment(v_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
-		'-no-skip-unused', '-o', no_skip_output, source]), environment)
+	no_skip := run_driver_with_environment(v_bin, [...build_args, '-no-skip-unused', '-o',
+		no_skip_output, source], environment)
 	stripped_c := stripped_job.wait()
 	no_skip_c := no_skip_job.wait()
 	assert no_skip.exit_code == 0, no_skip.output
