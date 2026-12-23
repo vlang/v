@@ -1305,17 +1305,6 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	assert !internal_define_output.contains('v3_backend_leaked_to_user')
 	assert verbose_compile.exit_code == 0, verbose_compile.output
 	assert verbose_compile.output.contains('[ttime]'), verbose_compile.output
-	compat_output := os.join_path(root, 'hello_compat')
-	kept_before := kept_c_files(os.vtmp_dir())
-	compat_compile := cmdexec.run(v_bin, ['-stats', '-show-timings', '-showcc', '-keepc', '-w',
-		'-g', '-cflags', '-w', '-enable-globals', '-o', compat_output, source])
-	assert compat_compile.exit_code == 0, compat_compile.output
-	assert os.is_file(driver_cli_executable(compat_output))
-	assert !os.exists(compat_output + '.c')
-	new_kept_files := kept_c_files(os.vtmp_dir()).filter(it !in kept_before
-		&& os.file_name(it).starts_with('hello_compat.'))
-	assert new_kept_files.len == 1, new_kept_files.str()
-	os.rm(new_kept_files[0])!
 	debug_source := os.join_path(root, 'debug_comptime.v')
 	os.write_file(debug_source, "fn main() {\n\t\$if debug {\n\t\tprintln('debug')\n\t} \$else {\n\t\tprintln('release')\n\t}\n}\n") or {
 		panic(err)
@@ -1369,6 +1358,21 @@ fn main() {
 	os.write_file(file_list_main, 'module main\n\nfn main() { println(file_list_root_value() + file_list_nested_value()) }\n') or {
 		panic(err)
 	}
+	// vab reads `-dump-c-flags` after a C object fails to build for a target the host lacks.
+	broken_object_source := os.join_path(root, 'dump_broken.c')
+	os.write_file(broken_object_source, '#include "dump_missing_header.h"\n')!
+	dump_include_dir := os.join_path(root, 'dump inc')
+	os.mkdir_all(dump_include_dir)!
+	broken_main := os.join_path(root, 'dump_broken_main.v')
+	os.write_file(broken_main, '#flag -DDUMP_PROBE_DEFINE\n#flag -I "${dump_include_dir}"\n#flag ${os.join_path(root, 'dump_broken.o')}\n\nfn main() {}\n')!
+	dump_c_flags_file := os.join_path(root, 'dump.cflags')
+	broken_output := os.join_path(root, 'dump_broken_output.c')
+	compat_output := os.join_path(root, 'hello_compat')
+	kept_before := kept_c_files(os.vtmp_dir())
+	compat_build := spawn cmdexec.run(v_bin, ['-stats', '-show-timings', '-showcc', '-keepc', '-w',
+		'-g', '-cflags', '-w', '-enable-globals', '-o', compat_output, source])
+	broken_build := spawn cmdexec.run(v_bin, ['-nocache', '-dump-c-flags', dump_c_flags_file, '-o',
+		broken_output, broken_main])
 	// vab passes `-dump-modules <file>`; the value must not become a second input path.
 	dump_modules_file := os.join_path(root, 'dump.modules')
 	dump_defines_file := os.join_path(root, 'dump.defines')
@@ -1378,6 +1382,17 @@ fn main() {
 	file_list_compile := cmdexec.run(v_bin, ['-nocache', '-o', file_list_output, file_list_main,
 		'-file-list', file_list_dir])
 	dump_compile := dump_build.wait()
+	compat_compile := compat_build.wait()
+	broken_compile := broken_build.wait()
+
+	assert compat_compile.exit_code == 0, compat_compile.output
+	assert os.is_file(driver_cli_executable(compat_output))
+	assert !os.exists(compat_output + '.c')
+	new_kept_files := kept_c_files(os.vtmp_dir()).filter(it !in kept_before
+		&& os.file_name(it).starts_with('hello_compat.'))
+	assert new_kept_files.len == 1, new_kept_files.str()
+	os.rm(new_kept_files[0])!
+
 	assert file_list_compile.exit_code == 0, file_list_compile.output
 	file_list_run := cmdexec.run(file_list_output, [])
 	assert file_list_run.exit_code == 0, file_list_run.output
@@ -1392,16 +1407,7 @@ fn main() {
 	dumped_defines := os.read_lines(dump_defines_file)!
 	assert 'system,${os.user_os()},true' in dumped_defines, dumped_defines.str()
 	assert 'user,dump_probe,true' in dumped_defines, dumped_defines.str()
-	// vab reads `-dump-c-flags` after a C object fails to build for a target the host lacks.
-	broken_object_source := os.join_path(root, 'dump_broken.c')
-	os.write_file(broken_object_source, '#include "dump_missing_header.h"\n')!
-	dump_include_dir := os.join_path(root, 'dump inc')
-	os.mkdir_all(dump_include_dir)!
-	broken_main := os.join_path(root, 'dump_broken_main.v')
-	os.write_file(broken_main, '#flag -DDUMP_PROBE_DEFINE\n#flag -I "${dump_include_dir}"\n#flag ${os.join_path(root, 'dump_broken.o')}\n\nfn main() {}\n')!
-	dump_c_flags_file := os.join_path(root, 'dump.cflags')
-	broken_compile := cmdexec.run(v_bin, ['-nocache', '-dump-c-flags', dump_c_flags_file, '-o',
-		c_output, broken_main])
+
 	assert broken_compile.exit_code != 0, broken_compile.output
 	dumped_c_flags := os.read_lines(dump_c_flags_file)!
 	assert '-DDUMP_PROBE_DEFINE' in dumped_c_flags, dumped_c_flags.str()
