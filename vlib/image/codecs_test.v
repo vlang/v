@@ -177,6 +177,57 @@ fn test_per_format_decode_bytes() {
 	assert rejected, 'garbage PNG bytes were decoded'
 }
 
+struct BoundedSource {
+	data  []u8
+	limit int
+}
+
+fn (s &BoundedSource) read_from(pos u64, mut buf []u8) !int {
+	start := int(pos)
+	if start >= s.limit {
+		return error('read past the prefix')
+	}
+	avail := s.limit - start
+	n := if buf.len < avail { buf.len } else { avail }
+	if start + n > s.data.len {
+		return error('read past the data')
+	}
+	for i in 0 .. n {
+		buf[i] = s.data[start + i]
+	}
+	return n
+}
+
+fn test_decode_config_random_reads_only_a_prefix() {
+	src := image.new_nrgba(image.rect(0, 0, 3, 2))
+	for format in ['png', 'jpeg'] {
+		header := if format == 'png' {
+			png.encode_to_bytes(src)!
+		} else {
+			jpeg.encode_to_bytes(src)!
+		}
+		// The header is followed by data the source refuses to serve: only the
+		// first 1 MiB prefix may be read (the documented decode_config_random
+		// limit), so a whole-image read would fail against this source.
+		mut data := header.clone()
+		data << []u8{len: 2 * 1024 * 1024}
+		source := &BoundedSource{
+			data:  data
+			limit: 1 << 20
+		}
+		cfg, name := image.decode_config_random(source, u64(data.len))!
+		assert name == format
+		assert cfg.width == 3
+		assert cfg.height == 2
+	}
+	mut rejected := false
+	image.decode_config_random(&BoundedSource{
+		data:  [u8(1), 2, 3]
+		limit: 3
+	}, 3) or { rejected = true }
+	assert rejected, 'garbage was accepted as an image'
+}
+
 fn test_codecs_propagate_writer_errors_and_reject_zero_writes() {
 	src := image.new_nrgba(image.rect(0, 0, 1, 1))
 	for zero_count in [false, true] {

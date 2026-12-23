@@ -185,6 +185,30 @@ pub fn decode_config_bytes(data []u8) !(Config, string) {
 	})
 }
 
+// max_config_prefix is how much of an image decode_config_random reads: it
+// covers the header of every registered format.
+const max_config_prefix = 1 << 20
+
+// decode_config_random reads the color model and dimensions of an image from a
+// random-access source of `size` bytes, without reading the whole image: at
+// most 1 MiB is read, enough for the header of every registered format. The
+// source is not closed, and a source that cannot serve those bytes fails as
+// with decode_config.
+pub fn decode_config_random(r io.RandomReader, size u64) !(Config, string) {
+	want := if size < u64(max_config_prefix) { int(size) } else { max_config_prefix }
+	mut data := []u8{len: want}
+	mut done := 0
+	for done < want {
+		mut chunk := unsafe { data[done..] }
+		n := r.read_from(u64(done), mut chunk)!
+		if n <= 0 {
+			break
+		}
+		done += n
+	}
+	return decode_config_bytes(data[..done])
+}
+
 // decode decodes an image from a registered format.
 pub fn decode(reader io.Reader) !(Image, string) {
 	mut r := as_reader(reader)
