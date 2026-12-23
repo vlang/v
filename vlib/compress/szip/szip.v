@@ -1,6 +1,7 @@
 module szip
 
 // Pure V implementation of zip (replaces the former C/miniz backend).
+import io
 import os
 import rand
 import time
@@ -96,6 +97,10 @@ mut:
 	// `read_at` serves instead of `file`; `file_size` is then `data.len`.
 	data   []u8
 	memory bool
+	// rnd holds an archive opened from a random-access source by
+	// `open_random_reader`, which `read_at` serves instead of `file`.
+	rnd           io.RandomReader
+	random_source bool
 	// The archive being read is accessed by offset, so opening it only reads
 	// its central directory and an entry is decompressed when it is read.
 	file       os.File
@@ -220,6 +225,31 @@ pub fn open_bytes_with_limits(data []u8, limits Limits) !&Zip {
 	return z
 }
 
+// open_random_reader opens an archive for reading from a random-access source
+// of `size` bytes, such as an os.File, a memory-mapped file or a network range
+// reader, applying the default `Limits`. Only the central directory is read
+// when the archive is opened; each entry is read when it is read, so a small
+// entry of a huge archive only costs the bytes it touches. The source is not
+// closed by the archive, and must stay readable while it is open.
+pub fn open_random_reader(r io.RandomReader, size u64) !&Zip {
+	return open_random_reader_with_limits(r, size, Limits{})
+}
+
+// open_random_reader_with_limits opens an archive like `open_random_reader`,
+// applying `limits` to what it reads.
+pub fn open_random_reader_with_limits(r io.RandomReader, size u64, limits Limits) !&Zip {
+	mut z := &Zip{
+		mode:          .read_only
+		level:         .no_compression
+		limits:        limits
+		rnd:           r
+		random_source: true
+		file_size:     size
+	}
+	z.parse() or { return parse_error(err) }
+	return z
+}
+
 fn parse_error(err IError) IError {
 	if err is LimitExceeded {
 		return err
@@ -297,6 +327,21 @@ fn (mut z Zip) read_at(pos u64, n int) ![]u8 {
 	}
 	if z.memory {
 		return z.data[int(pos)..int(pos) + n].clone()
+	}
+	if z.random_source {
+		mut rbuf := []u8{len: n}
+		mut rdone := 0
+		for rdone < n {
+			mut chunk := unsafe { rbuf[rdone..] }
+			got := z.rnd.read_from(pos + u64(rdone), mut chunk) or {
+				return error('cannot read the archive: ${err.msg()}')
+			}
+			if got <= 0 {
+				return error('unexpected end of the archive')
+			}
+			rdone += got
+		}
+		return rbuf
 	}
 	mut buf := []u8{len: n}
 	mut done := 0
@@ -722,7 +767,7 @@ fn (mut z Zip) read_current_data() ![]u8 {
 	if !e.sealed {
 		return e.data.clone()
 	}
-	if !e.retained || (!z.file_open && !z.memory) {
+	if !e.retained || (!z.file_open && !z.memory && !z.random_source) {
 		return error('szip: entry has already been written to the archive')
 	}
 	z.limits.check_entry(e.name, e.csize, e.size, z.total_read)!
