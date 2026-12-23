@@ -2689,7 +2689,9 @@ fn (mut t Transformer) lower_array_try_push_call(node Node, fn_node Node, base_t
 	if insert {
 		args << t.transform_expr_for_type(t.child(node, 1), flat.source_type_int)
 	}
-	value := t.transform_expr_for_type(t.child(node, value_slot), elem_type_id)
+	value_id := t.child(node, value_slot)
+	value := t.clone_borrowed_storage_projection(value_id, t.transform_expr_for_type(value_id, elem_type_id),
+		elem_type_id)
 	value_name := t.new_temp(arr_val_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
 	args << t.make_prefix(.amp, t.make_ident(value_name))
@@ -2698,10 +2700,27 @@ fn (mut t Transformer) lower_array_try_push_call(node Node, fn_node Node, base_t
 	return t.make_call_typed(target, args, flat.source_type_bool)
 }
 
+// pushed_local_copy returns the address of a copy of `s` for `a.push_many(&s, 1)`, when the
+// ownership checker decided that the owner of the string local `s` still frees it.
+fn (mut t Transformer) pushed_local_copy(value_id NodeId, elem_type_id u32) NodeId {
+	address_id := t.unwrap_parens(value_id)
+	address := t.node_value(address_id)
+	if address.kind != .prefix || address.op != .amp || address.children_count != 1
+		|| !t.borrowed_projection_clone_required(address_id, elem_type_id) {
+		return value_id
+	}
+	source := t.transform_expr(t.first_child(address))
+	copy_name := t.new_temp(arr_val_temp_prefix)
+	t.set_var_type(copy_name, elem_type_id)
+	t.pending_stmts << t.make_decl_assign_typed(copy_name, t.make_compiler_default_borrowed_clone_value(source,
+		elem_type_id, true), elem_type_id)
+	return t.make_prefix(.amp, t.make_ident_typed(copy_name, elem_type_id))
+}
+
 fn (mut t Transformer) lower_array_push_many_call(node Node, fn_node Node, base_type_id u32, elem_type_id u32) ?NodeId {
 	if node.children_count < 3 || fn_node.children_count == 0 { return none }
 	base_id := t.first_child(fn_node)
-	value_id := t.child(node, 1)
+	value_id := t.pushed_local_copy(t.child(node, 1), elem_type_id)
 	count_id := t.child(node, 2)
 	base := if t.owned_array_slice_detach_needed(elem_type_id) {
 		t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(base_id))

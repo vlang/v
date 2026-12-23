@@ -12645,9 +12645,37 @@ fn (mut t Transformer) try_lower_channel_method_call(call_id NodeId, node Node) 
 	}
 	if fn_node.value in ['try_push', 'try_pop'] {
 		t.mark_fn_used('sync__Channel__${fn_node.value}')
-		return none
+		return t.lower_copied_channel_try_push(call_id, node, raw_base(clean_type))
 	}
 	return t.lower_runtime_channel_close(base_id, node, ptr_depth)
+}
+
+// lower_copied_channel_try_push lowers `ch.try_push(s)` when the ownership checker decided
+// that the channel gets a copy of the string `s`. The copy is freed if it is not sent, so
+// that a loop which retries the call does not leak.
+fn (mut t Transformer) lower_copied_channel_try_push(call_id NodeId, node Node, elem_type_id u32) ?NodeId {
+	if node.children_count != 2 { return none }
+	value_id := t.child(node, 1)
+	if t.node_value(t.unwrap_parens(value_id)).kind != .ident
+		|| !t.borrowed_projection_clone_required(value_id, elem_type_id) {
+		return none
+	}
+	state_type := t.node_type(call_id)
+	copy_name := t.new_temp('try_push_copy')
+	state_name := t.new_temp('try_push_state')
+	t.set_var_type(copy_name, elem_type_id)
+	t.set_var_type(state_name, state_type)
+	t.pending_stmts << t.make_decl_assign_typed(copy_name, t.transform_channel_send_value(value_id), elem_type_id)
+	call := t.copy_node_with_children(node, [t.transform_expr(t.child(node, 0)),
+		t.make_ident_typed(copy_name, elem_type_id)])
+	t.annotate(call, state_type)
+	t.pending_stmts << t.make_decl_assign_typed(state_name, call, state_type)
+	unsent := t.make_infix(.ne, t.cast_to(flat.source_type_int, t.make_ident_typed(state_name, state_type)),
+		t.make_int_literal(0))
+	drop := t.make_call_stmt('drop_owned', [t.make_ident_typed(copy_name, elem_type_id)])
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(unsent, t.make_block_skip_scope_drops([drop]),
+		t.make_empty())
+	return t.make_ident_typed(state_name, state_type)
 }
 
 fn (mut t Transformer) lower_runtime_channel_close(base_id NodeId, node Node, ptr_depth int) NodeId {

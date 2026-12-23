@@ -24004,6 +24004,10 @@ fn (mut t Transformer) transform_channel_send_value(value_id NodeId) NodeId {
 	if value_type == 0 {
 		value_type = t.checker_node_type(value_id)
 	}
+	// The storage of a promoted local is a pointer, but the channel gets its value.
+	if t.heaped_amp_local_arg_name(value_id).len > 0 && is_pointer_type(value_type) {
+		value_type = raw_base(value_type)
+	}
 	return t.clone_borrowed_storage_projection(value_id, value, value_type)
 }
 

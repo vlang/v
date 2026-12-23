@@ -2761,6 +2761,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 			if tc.ownership_checks_threads() {
 				tc.ownership_check_thread_expr(rhs, 'channel send')
 			}
+			tc.ownership_autofree_send(rhs)
 			tc.ownership_consume_expr(rhs, 'channel send', id)
 		}
 	}

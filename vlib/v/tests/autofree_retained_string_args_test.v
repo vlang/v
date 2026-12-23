@@ -1,0 +1,281 @@
+import os
+
+// With -autofree, a local that holds the result of a method which returns another method call
+// is freed by its owner. A call that stores the string (in an array, a channel, a generic
+// container, a variadic array or another thread) must get its own copy.
+const autofree_retained_string_args_source = "module main
+
+import datatypes
+
+struct E {
+	op string
+}
+
+fn (e E) inner() string {
+	return '\${e.op}!'
+}
+
+fn (e E) key() string {
+	return e.inner()
+}
+
+fn (e E) oinner() ?string {
+	return '\${e.op}!'
+}
+
+fn (e E) okey() ?string {
+	return e.oinner()
+}
+
+fn (e E) nokey() ?string {
+	return none
+}
+
+type Sum = int | string
+
+struct Gen[T] {
+mut:
+	items []T
+}
+
+fn (mut g Gen[T]) add(t T) {
+	g.items << t
+}
+
+fn (mut g Gen[T]) put(t T) {
+	g.items.insert(0, t)
+}
+
+fn insert_param(mut a []string, s string) {
+	a.insert(0, s)
+}
+
+fn push_param(mut st datatypes.Stack[string], s string) {
+	st.push(s)
+}
+
+fn send_param(ch chan string, s string) {
+	ch <- s
+}
+
+fn try_push_param(ch chan string, s string) {
+	ch.try_push(s)
+}
+
+fn all(a ...string) []string {
+	return a
+}
+
+fn echo(s string) string {
+	return s
+}
+
+fn same[T](t T, u T) bool {
+	return t == u
+}
+
+fn variadic_len(a ...string) int {
+	mut n := 0
+	for s in a {
+		n += s.len
+	}
+	return n
+}
+
+fn store(mode string, wrapped bool, e E) []string {
+	mut arr := []string{cap: 20}
+	mut sums := []Sum{}
+	mut st := datatypes.Stack[string]{}
+	mut ll := datatypes.LinkedList[string]{}
+	mut g := Gen[string]{}
+	mut threads := []thread string{}
+	ch := chan string{cap: 9}
+	for i in 0 .. 3 {
+		k := if wrapped { e.okey() or { 'q' } } else { e.key() }
+		s := e.okey() or { 'q' }
+		p := e.key()
+		match mode {
+			'insert' {
+				arr.insert(0, k)
+				arr.insert(0, s)
+				arr.insert(0, p)
+			}
+			'prepend' {
+				arr.prepend(s)
+				arr.prepend(p)
+			}
+			'twice' {
+				arr.insert(0, s)
+				arr << s
+				st.push(s)
+				arr.prepend(p)
+				arr << p
+			}
+			'branch' {
+				arr.insert(0, if i >= 0 { s } else { 'n' })
+				arr.insert(0, match i {
+					9 { 'n' }
+					else { p }
+				})
+				arr.insert(0, e.nokey() or { p })
+			}
+			'try_insert' {
+				arr.try_insert(0, s)
+				arr.try_push(p)
+			}
+			'push_many' {
+				unsafe {
+					arr.push_many(&s, 1)
+					arr.push_many(&p, 1)
+				}
+			}
+			'insert_param' {
+				insert_param(mut arr, s)
+				insert_param(mut arr, p)
+			}
+			'sum' {
+				sums.insert(0, s)
+				sums.insert(0, Sum(p))
+			}
+			'stack' {
+				st.push(s)
+				st.push(p)
+			}
+			'stack_param' {
+				push_param(mut st, s)
+				push_param(mut st, p)
+			}
+			'list' {
+				ll.push(s)
+				ll.push(p)
+			}
+			'generic' {
+				g.add(s)
+				g.add(p)
+				g.put(s)
+				g.put(p)
+			}
+			'spawn' {
+				threads << spawn echo(s)
+				threads << spawn echo(p)
+			}
+			'send' {
+				send_param(ch, s)
+				send_param(ch, p)
+			}
+			'try_push' {
+				ch.try_push(s)
+				ch.try_push(p)
+				try_push_param(ch, s)
+			}
+			'variadic' {
+				arr << all(s, p)
+			}
+			else {}
+		}
+	}
+	for t in threads {
+		arr << t.wait()
+	}
+	sent := int(ch.len)
+	for _ in 0 .. sent {
+		arr << <-ch
+	}
+	for x in sums {
+		if x is string {
+			arr << x
+		}
+	}
+	for !st.is_empty() {
+		arr << st.pop() or { 'empty' }
+	}
+	arr << ll.array()
+	arr << g.items
+	return arr
+}
+
+fn read(ch chan string, e E) int {
+	mut total := 0
+	eprintln('BEGIN read')
+	for _ in 0 .. 3 {
+		k := e.key()
+		if same(k, k) {
+			total++
+		}
+	}
+	eprintln('END read')
+	eprintln('BEGIN variadic')
+	for _ in 0 .. 3 {
+		k := e.key()
+		total += variadic_len(k, 'ab')
+	}
+	eprintln('END variadic')
+	eprintln('BEGIN full')
+	for _ in 0 .. 3 {
+		k := e.key()
+		if ch.try_push(k) == .success {
+			total++
+		}
+	}
+	eprintln('END full')
+	return total
+}
+
+fn main() {
+	e := E{'ab'.repeat(9)}
+	for mode in ['insert', 'prepend', 'twice', 'branch', 'try_insert', 'push_many', 'insert_param',
+		'sum', 'stack', 'stack_param', 'list', 'generic', 'spawn', 'send', 'try_push', 'variadic'] {
+		for wrapped in [false, true] {
+			kept := store(mode, wrapped, e)
+			// Reuse the memory that was freed by mistake.
+			mut other := []string{}
+			for i in 0 .. 40 {
+				other << 'cd'.repeat(9) + (i % 10).str()
+			}
+			assert kept.len >= 6, mode
+			for x in kept {
+				assert x == 'ababababababababab!', mode
+			}
+			assert other.len == 40
+		}
+	}
+	full := chan string{cap: 1}
+	full <- 'x'
+	assert read(full, e) == 3 * (1 + 21)
+	println('ok')
+}
+"
+
+fn autofree_retained_region(output string, name string) string {
+	assert output.contains('BEGIN ${name}\n'), output
+	assert output.contains('END ${name}\n'), output
+	return output.all_after('BEGIN ${name}\n').all_before('END ${name}\n')
+}
+
+fn test_autofree_retained_string_args() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_retained_string_args_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_retained_string_args_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',
+			source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		// Reading the argument needs no copy, and a copy that was not sent is freed.
+		for name in ['read', 'full'] {
+			r := autofree_retained_region(out.output, name)
+			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
+				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
+			assert allocs > 0, out.output
+			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${r}'
+		}
+		// The strings of a variadic call are not copied for a callee that only reads them. The
+		// array of the arguments itself is not freed.
+		variadic := autofree_retained_region(out.output, 'variadic')
+		assert variadic.count('free ptr:') == variadic.count('malloc_noscan'), variadic
+	}
+}
