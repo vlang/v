@@ -17730,7 +17730,12 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		if tc.autofree_mode && name.contains('.')
 			&& tc.ownership_type_requires_destruction(tc.resolve_type(expr_id))
 			&& !tc.sum_escape_has_pointer_variant(tc.resolve_type(expr_id)) {
-			base_name := name.all_before_last('.')
+			mut base_name := name.all_before_last('.')
+			// A field of a field (`o.mid.leaf`) belongs to the local `o`, which the
+			// function owns, also when `o.mid` is not a local of its own.
+			if base_name !in st.owned_vars && !name.contains('[') && name.all_before('.') in st.owned_vars {
+				base_name = name.all_before('.')
+			}
 			if base_name in st.owned_vars {
 				st.mark_fn_return_owned(st.cur_fn)
 				for slot_idx in tc.ownership_return_slot_indices(expr_id, i, '') {
