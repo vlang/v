@@ -3174,17 +3174,26 @@ fn main() {
 	assert borrowed.output.contains('cannot copy borrowed `Resource` value'), borrowed.output
 }
 
+fn check_autofree_programs(programs map[string]string) {
+	names := programs.keys()
+	results := parallel.amap(names, fn [programs] (name string) os.Result {
+		return run_autofree_program(ownership_compiler, name, programs[name])
+	}, workers: 3)
+	for i, result in results {
+		assert result.exit_code == 0, '${names[i]}: ${result.output}'
+	}
+}
+
 fn test_autofree_custom_free_iteration_runs_cleanly() {
-	v_bin := ownership_compiler
-	array_iter := run_autofree_program(v_bin, 'custom_free_for_array_runs', custom_free_resource + r"fn main() {
+	programs := {
+		'custom_free_for_array_runs': custom_free_resource + r"fn main() {
 	a := [Resource{id: 7, ptr: unsafe { malloc(64) }}]
 	for r in a {
 		println(r.id)
 	}
 }
-")
-	assert array_iter.exit_code == 0, array_iter.output
-	map_iter := run_autofree_program(v_bin, 'custom_free_for_map_runs', custom_free_resource + r"fn main() {
+"
+		'custom_free_for_map_runs':   custom_free_resource + r"fn main() {
 	m := {
 		'a': Resource{id: 7, ptr: unsafe { malloc(64) }}
 	}
@@ -3193,8 +3202,9 @@ fn test_autofree_custom_free_iteration_runs_cleanly() {
 		println(v.id)
 	}
 }
-")
-	assert map_iter.exit_code == 0, map_iter.output
+"
+	}
+	check_autofree_programs(programs)
 }
 
 // A custom free() type without clone() keeps moving out of its map slot under
@@ -3213,35 +3223,34 @@ fn test_autofree_custom_free_map_read_moves_out() {
 }
 
 fn test_autofree_struct_container_reads_run_cleanly() {
-	v_bin := ownership_compiler
 	child := r"struct Child {
 	s string
 }
 
 "
-	map_read := run_autofree_program(v_bin, 'struct_map_or_runs', child + r"fn main() {
+	programs := {
+		'struct_map_or_runs':       child + r"fn main() {
 	m := {'a': Child{s: 'x'.repeat(1000)}}
 	got := m['a'] or { panic('missing') }
 	println(got.s.len)
 }
-")
-	assert map_read.exit_code == 0, map_read.output
-	map_array_read := run_autofree_program(v_bin, 'struct_map_or_array_runs', child + r"fn main() {
+"
+		'struct_map_or_array_runs': child + r"fn main() {
 	m := {'a': [Child{s: 'x'.repeat(1000)}]}
 	got := m['a'] or { panic('missing') }
 	println(got.len)
 }
-")
-	assert map_array_read.exit_code == 0, map_array_read.output
-	mapped := run_autofree_program(v_bin, 'struct_array_map_runs', child + r"fn main() {
+"
+		'struct_array_map_runs':    child + r"fn main() {
 	a := [Child{s: 'x'.repeat(1000)}]
 	out := a.map(fn (c Child) Child {
 		return c
 	})
 	println(out.len)
 }
-")
-	assert mapped.exit_code == 0, mapped.output
+"
+	}
+	check_autofree_programs(programs)
 }
 
 // A named function that returns its by-value aggregate parameter moves a fresh
