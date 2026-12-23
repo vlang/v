@@ -126,11 +126,18 @@ fn test_wasm_unsupported_map_helpers_report_errors() {
 			"fn main() {\n\tmut mm := map[string]map[string]int{}\n\tmm['x'] = map[string]int{}\n\tmm['x']['y'] = 5\n}\n",
 			'does not support type `map[string]map[string]int` yet'],
 	]
+	mut commands := [][]string{}
 	for c in map_cases {
 		source_path := os.join_path(workspace, 'v_wasm_map_${c[0]}_${os.getpid()}.v')
 		output_path := source_path.all_before_last('.') + '.wasm'
 		os.write_file(source_path, c[1])!
-		result := os.exec([v_bin, '-b', 'wasm', '-o', output_path, source_path])
+		commands << [v_bin, '-b', 'wasm', '-o', output_path, source_path]
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 3)
+	for i, result in results {
+		c := map_cases[i]
 		assert result.exit_code != 0, c[0] + ': ' + result.output
 		assert result.output.contains('v_wasm_map_${c[0]}_${os.getpid()}.v:1:4:'), c[0] + ': ' +
 			result.output
