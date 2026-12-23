@@ -167,7 +167,120 @@ fn with_same(s string) !int {
 	return error(same(s))
 }
 
+// A literal that omits a field shares the storage of a const that is the default.
+const default_name = 'name'.repeat(os.args.len)
+const default_list = ['item'.repeat(os.args.len)]
+
+struct DefaultName {
+	Error
+	name string = default_name
+}
+
+struct DefaultList {
+	Error
+	list []string = default_list
+}
+
+struct DefaultElement {
+	Error
+	list []string = [default_name]
+}
+
+struct DefaultIf {
+	Error
+	name string = if os.args.len > 0 { default_name } else { 'none' }
+}
+
+struct DefaultNested {
+	Error
+	inner Name = Name{
+		column: default_name
+	}
+}
+
+struct DefaultOuter {
+	Error
+	inner DefaultName
+}
+
+fn (e DefaultName) msg() string {
+	return e.name
+}
+
+fn default_error(i int) !int {
+	match i {
+		0 { return DefaultName{} }
+		1 { return DefaultList{} }
+		2 { return DefaultElement{} }
+		3 { return DefaultIf{} }
+		4 { return DefaultNested{} }
+		else { return DefaultOuter{} }
+	}
+}
+
+fn default_name_error() !int {
+	return DefaultName{}
+}
+
+fn default_list_error() !int {
+	return DefaultList{}
+}
+
+fn default_element_error() !int {
+	return DefaultElement{}
+}
+
+fn default_if_error() !int {
+	return DefaultIf{}
+}
+
+fn default_nested_error() !int {
+	return DefaultNested{}
+}
+
+fn default_outer_error() !int {
+	return DefaultOuter{}
+}
+
+fn make_default_name() DefaultName {
+	return DefaultName{}
+}
+
+// A default that is new storage does not keep the error from being freed.
+struct DefaultFresh {
+	Error
+	name string = 'fresh'.repeat(os.args.len + 1)
+}
+
+fn default_fresh() !int {
+	return DefaultFresh{}
+}
+
+fn check_defaults() {
+	mut n := 0
+	for i in 0 .. 3 {
+		n += default_name_error() or { 1 }
+		n += default_list_error() or { 1 }
+		n += default_element_error() or { 1 }
+		n += default_if_error() or { 1 }
+		n += default_nested_error() or { 1 }
+		n += default_outer_error() or { 1 }
+		n += default_error(i) or { 1 }
+		n += default_error(i + 3) or { 1 }
+		n += make_default_name().msg().len
+	}
+	assert n == 24 + 3 * default_name.len
+	assert default_name == 'name'.repeat(os.args.len)
+	assert default_list == ['item'.repeat(os.args.len)]
+	eprintln('BEGIN default_fresh')
+	for _ in 0 .. 3 {
+		n += default_fresh() or { 1 }
+	}
+	eprintln('END default_fresh')
+}
+
 fn main() {
+	check_defaults()
 	t := Table{'s'.repeat(2), ['a'.repeat(1), 'b'.repeat(1)]}
 	mut n := 0
 	eprintln('BEGIN interp')
@@ -262,7 +375,7 @@ fn test_autofree_or_fresh_error_callee() {
 		assert out.output.contains('ok'), out.output
 		assert out.output.contains('coded 1; code: 1'), out.output
 		assert out.output.contains('wrapped 30; code: 7'), out.output
-		for name in ['interp', 'custom', 'method', 'propagate', 'coded', 'forward'] {
+		for name in ['interp', 'custom', 'method', 'propagate', 'coded', 'forward', 'default_fresh'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

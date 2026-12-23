@@ -796,7 +796,9 @@ fn (mut tc TypeChecker) ownership_struct_has_independent_storage(node flat.Node,
 			for i in 0 .. decl.children_count {
 				source := tc.a.child_node(&decl, i)
 				if source.kind == .field_decl && source.value == field.name && source.children_count == 1 {
-					found = tc.ownership_value_has_independent_storage(tc.a.child(source, 0), field_type, visiting, depth + 1)
+					value := tc.a.child(source, 0)
+					found = !tc.ownership_field_default_shares_storage(value, field_type, depth + 1)
+						&& tc.ownership_value_has_independent_storage(value, field_type, visiting, depth + 1)
 					break
 				}
 			}
@@ -806,6 +808,39 @@ fn (mut tc TypeChecker) ownership_struct_has_independent_storage(node flat.Node,
 		}
 	}
 	return true
+}
+
+// ownership_field_default_shares_storage reports whether a field default gives the
+// storage of another value, such as a const. A literal that omits the field does not
+// clone its default, unlike a value that is written in the literal.
+fn (tc &TypeChecker) ownership_field_default_shares_storage(id flat.NodeId, expected u32, depth int) bool {
+	if !tc.valid_node_id(id) || depth >= 48 { return true }
+	if !tc.ownership_type_requires_destruction(tc.parse_type(expected)) { return false }
+	node := tc.a.node(id)
+	match node.kind {
+		.ident, .selector, .index {
+			typ := tc.resolve_type(id)
+			return type_contains_unknown(&typ) || tc.ownership_type_requires_destruction(typ)
+		}
+		.call, .infix, .string_interp {
+			// The result is a new value, or the caller's proof rejects it.
+			return false
+		}
+		.block, .match_branch {
+			return node.children_count > 0
+				&& tc.ownership_field_default_shares_storage(tc.a.child(node, node.children_count - 1), expected, depth + 1)
+		}
+		else {
+			// The first child of an `if` or `match` is only read.
+			first := if node.kind in [.if_expr, .match_stmt] { 1 } else { 0 }
+			for i in first .. node.children_count {
+				if tc.ownership_field_default_shares_storage(tc.a.child(node, i), expected, depth + 1) {
+					return true
+				}
+			}
+			return false
+		}
+	}
 }
 
 fn (mut tc TypeChecker) ownership_default_has_independent_storage(typ u32, visiting []flat.NodeId, depth int) bool {
