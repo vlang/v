@@ -332,11 +332,6 @@ fn main() {
 	js_source := os.join_path(root, 'alias.v')
 	os.write_file(js_source, "fn main() {\n\tprintln('js alias')\n}\n")!
 	js_output := os.join_path(root, 'alias.js')
-	js_compile := run_driver_review_process(v_bin, ['-b', 'js_node', '-o', js_output, js_source],
-		driver_review_environment())
-	assert js_compile.exit_code == 0, js_compile.output
-	assert os.is_file(js_output)
-
 	multi_extension_source := os.join_path(root, 'multi_extension.c.v')
 	mut multi_extension_output := os.join_path(root, 'multi_extension')
 	// A default Windows build appends .exe; the multi-extension source
@@ -345,14 +340,6 @@ fn main() {
 		multi_extension_output += '.exe'
 	}
 	os.write_file(multi_extension_source, 'fn main() {}\n')!
-	multi_extension_compile := run_driver_review_process(v_bin,
-		['-nocache', multi_extension_source], driver_review_environment())
-	assert multi_extension_compile.exit_code == 0, multi_extension_compile.output
-	assert os.is_file(multi_extension_output)
-	multi_extension_run := cmdexec.run(multi_extension_output, [])
-	assert multi_extension_run.exit_code == 0, multi_extension_run.output
-	assert !os.exists(os.join_path(root, 'multi_extension.c'))
-
 	bounds_source := os.join_path(root, 'forced_bounds.v')
 	bounds_output := os.join_path(root, 'forced_bounds')
 	os.write_file(bounds_source, '@[direct_array_access]
@@ -364,8 +351,25 @@ fn main() {
 	println(unchecked_at([1], 1))
 }
 ')!
+
+	js_job := spawn run_driver_review_process(v_bin, ['-b', 'js_node', '-o', js_output, js_source],
+		driver_review_environment())
+	multi_extension_job := spawn run_driver_review_process(v_bin,
+		['-nocache', multi_extension_source], driver_review_environment())
 	bounds_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-force-bounds-checking',
 		'-o', bounds_output, bounds_source], driver_review_environment())
+	js_compile := js_job.wait()
+	multi_extension_compile := multi_extension_job.wait()
+
+	assert js_compile.exit_code == 0, js_compile.output
+	assert os.is_file(js_output)
+
+	assert multi_extension_compile.exit_code == 0, multi_extension_compile.output
+	assert os.is_file(multi_extension_output)
+	multi_extension_run := cmdexec.run(multi_extension_output, [])
+	assert multi_extension_run.exit_code == 0, multi_extension_run.output
+	assert !os.exists(os.join_path(root, 'multi_extension.c'))
+
 	assert bounds_compile.exit_code == 0, bounds_compile.output
 	bounds_run := cmdexec.run(bounds_output, [])
 	assert bounds_run.exit_code != 0, bounds_run.output
@@ -471,10 +475,6 @@ fn main() {
 	clean_impure_text_output := os.join_path(root, 'clean_impure_text')
 	os.write_file(clean_impure_text_source,
 		"// C.comment() and JS.comment()\nfn main() { println('C.foo JS.bar') }\n")!
-	clean_impure_text := run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W', '-o',
-		clean_impure_text_output, clean_impure_text_source], driver_review_environment())
-	assert clean_impure_text.exit_code == 0, clean_impure_text.output
-
 	directory_project := os.join_path(root, 'impure_directory')
 	os.mkdir_all(directory_project)!
 	os.write_file(os.join_path(directory_project, 'main.v'),
@@ -482,16 +482,6 @@ fn main() {
 	directory_interop_file := os.join_path(directory_project, 'interop.v')
 	os.write_file(directory_interop_file,
 		"module main\n\nfn C.puts(&char) int\n\nfn call_c() { C.puts(c'impure') }\n")!
-	directory_impure := run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W', '-o',
-		os.join_path(root, 'impure_directory_output'), directory_project],
-		driver_review_environment())
-	assert directory_impure.exit_code != 0, directory_impure.output
-	assert directory_impure.output.contains('C code will not be allowed in pure .v files'), directory_impure.output
-
-	// Diagnostics spell Windows paths with `/`.
-	assert directory_impure.output.replace('\\', '/').contains(directory_interop_file.replace('\\',
-		'/')), directory_impure.output
-
 	import_project := os.join_path(root, 'impure_import')
 	import_module := os.join_path(import_project, 'impurejs')
 	os.mkdir_all(import_module)!
@@ -500,9 +490,27 @@ fn main() {
 	import_interop_file := os.join_path(import_module, 'impurejs.v')
 	os.write_file(import_interop_file,
 		'module impurejs\n\nfn JS.do_work()\n\npub fn call_js() { JS.do_work() }\n')!
+
+	clean_impure_text_job := spawn run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W',
+		'-o', clean_impure_text_output, clean_impure_text_source], driver_review_environment())
+	directory_impure_job := spawn run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W',
+		'-o', os.join_path(root, 'impure_directory_output'), directory_project],
+		driver_review_environment())
 	import_impure := run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W', '-o',
 		os.join_path(root, 'impure_import_output'), os.join_path(import_project, 'main.v')],
 		driver_review_environment())
+	clean_impure_text := clean_impure_text_job.wait()
+	directory_impure := directory_impure_job.wait()
+
+	assert clean_impure_text.exit_code == 0, clean_impure_text.output
+
+	assert directory_impure.exit_code != 0, directory_impure.output
+	assert directory_impure.output.contains('C code will not be allowed in pure .v files'), directory_impure.output
+
+	// Diagnostics spell Windows paths with `/`.
+	assert directory_impure.output.replace('\\', '/').contains(directory_interop_file.replace('\\',
+		'/')), directory_impure.output
+
 	assert import_impure.exit_code != 0, import_impure.output
 	assert import_impure.output.contains('JS code will not be allowed in pure .v files'), import_impure.output
 
