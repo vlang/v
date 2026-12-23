@@ -1,6 +1,6 @@
 struct Fst {
 mut:
-	f fn () int
+	f fn () int = fn () int { return 0 }
 }
 
 fn setfn(mut f Fst) {

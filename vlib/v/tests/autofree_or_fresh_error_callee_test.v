@@ -5,6 +5,8 @@ import os
 // helper functions build, or one that a method returns or propagates.
 const autofree_or_fresh_error_callee_source = "module main
 
+import os
+
 struct Name {
 	schema string
 	column string
@@ -84,6 +86,87 @@ fn with_param(e IError) !int {
 	return e
 }
 
+fn coded(i int) !int {
+	if i > 0 {
+		return error_with_code('coded \${i}', i)
+	}
+	return i
+}
+
+fn wrapped(message string) IError {
+	return error_with_code(message, 7)
+}
+
+fn forward(i int) !int {
+	return if i % 2 == 0 { (interp(i)) } else { coded(i) }
+}
+
+fn forward_param(e IError) !int {
+	return with_param(e)
+}
+
+fn forward_paren(e IError) !int {
+	return (with_param(e))
+}
+
+fn forward_if(e IError, i int) !int {
+	return if i > 0 { with_param(e) } else { coded(1) }
+}
+
+fn forward_match(e IError, i int) !int {
+	return match i {
+		0 { coded(1) }
+		else { with_param(e) }
+	}
+}
+
+struct MyErr {
+	Error
+	name string
+}
+
+fn (e MyErr) msg() string {
+	return e.name
+}
+
+fn fail[T](e T) !int {
+	return e
+}
+
+struct Box[T] {
+	e T
+}
+
+fn (b Box[T]) fail() !int {
+	return b.e
+}
+
+fn with_pointer(e &MyErr) !int {
+	return e
+}
+
+type TextErr = string
+
+fn (e TextErr) msg() string {
+	return e
+}
+
+fn (e TextErr) code() int {
+	return 1
+}
+
+fn with_alias(s string) !int {
+	return TextErr(s)
+}
+
+fn same(s string) string {
+	return s
+}
+
+fn with_same(s string) !int {
+	return error(same(s))
+}
+
 fn main() {
 	t := Table{'s'.repeat(2), ['a'.repeat(1), 'b'.repeat(1)]}
 	mut n := 0
@@ -107,10 +190,27 @@ fn main() {
 		n += propagate(t, name) or { 0 }
 	}
 	eprintln('END propagate')
+	eprintln('BEGIN coded')
+	for i in 0 .. 3 {
+		n += coded(i) or { 1 }
+	}
+	eprintln('END coded')
+	eprintln('BEGIN forward')
+	for i in 0 .. 4 {
+		n += forward(i) or { 0 }
+	}
+	eprintln('END forward')
+	coded(os.args.len) or { println(err) }
+	println(wrapped('wrapped \${n}'))
 	// These errors belong to someone else, so they must not be freed.
-	message := 'm'.repeat(3)
-	h := Holder{error('held'.repeat(2))}
-	e := error('param'.repeat(2))
+	// Their strings depend on a run time value, so that they are not made literals.
+	one := os.args.len
+	message := 'm'.repeat(3 * one)
+	h := Holder{error('held'.repeat(2 * one))}
+	e := error('param'.repeat(2 * one))
+	my_err := MyErr{
+		name: 'mine'.repeat(2 * one)
+	}
 	for _ in 0 .. 2 {
 		n += with_message(message) or { 1 }
 		n += with_holder(h) or { 1 }
@@ -119,11 +219,23 @@ fn main() {
 			return shared_error
 		})() or { 1 }
 	}
+	for i in 0 .. 3 {
+		n += forward_param(e) or { 1 }
+		n += forward_paren(e) or { 1 }
+		n += forward_if(e, i) or { 1 }
+		n += forward_match(e, i) or { 1 }
+		n += fail[MyErr](my_err) or { 1 }
+		n += Box[MyErr]{my_err}.fail() or { 1 }
+		n += with_pointer(&my_err) or { 1 }
+		n += with_alias(message) or { 1 }
+		n += with_same(message) or { 1 }
+	}
 	assert message == 'mmm'
 	assert h.err.msg() == 'heldheld'
 	assert e.msg() == 'paramparam'
 	assert shared_error.msg() == 'shared'
-	assert n == 2 + 2 + 21 + 1 + 8
+	assert my_err.name == 'minemine'
+	assert n == 2 + 2 + 21 + 1 + 2 + 2 + 8 + 27
 	println(n)
 	println('ok')
 }
@@ -148,7 +260,9 @@ fn test_autofree_or_fresh_error_callee() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['interp', 'custom', 'method', 'propagate'] {
+		assert out.output.contains('coded 1; code: 1'), out.output
+		assert out.output.contains('wrapped 30; code: 7'), out.output
+		for name in ['interp', 'custom', 'method', 'propagate', 'coded', 'forward'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

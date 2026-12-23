@@ -1,7 +1,7 @@
 struct Response {}
 
 pub struct Route {
-	handler     fn (mut App) Response
+	handler     fn (mut App) Response = fn (mut _ App) Response { return Response{} }
 	middlewares []fn (mut app App) ?Response
 }
 

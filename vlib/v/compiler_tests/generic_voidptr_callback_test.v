@@ -1,14 +1,26 @@
+import arrays.parallel
 import os
 import v.cmdexec
 
-fn pointer_callback_program(name string, source string, flags []string) os.Result {
-	return pointer_callback_program_in_mode(name, source, flags, '')
+struct CallbackInvocation {
+	mode  string
+	flags []string
+}
+
+const callback_checks = [CallbackInvocation{'', ['-check']}, CallbackInvocation{'', []}]
+const callback_process_checks = [CallbackInvocation{'', ['-check']}, CallbackInvocation{'', []},
+	CallbackInvocation{'process', ['-check']}, CallbackInvocation{'process', []}]
+
+fn pointer_callback_results(name string, source string, invocations []CallbackInvocation) []os.Result {
+	return parallel.amap(invocations, fn [name, source] (invocation CallbackInvocation) os.Result {
+		return pointer_callback_program_in_mode(name, source, invocation.flags, invocation.mode)
+	}, workers: 4)
 }
 
 fn pointer_callback_program_in_mode(name string, source string, flags []string, mode string) os.Result {
-	// Give fork and process validation independent source paths so each checks
-	// its own generic instances instead of reusing the other's generated C.
-	root := os.join_path(os.vtmp_dir(), 'generic_voidptr_callback_${name}_${mode}_${os.getpid()}')
+	// Give each invocation an independent source path so it checks
+	// its own generic instances without sharing generated C.
+	root := os.join_path(os.vtmp_dir(), 'generic_voidptr_callback_${name}_${mode}_${flags.join('_')}_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
@@ -42,21 +54,17 @@ fn main() {
 '
 
 fn test_generic_array_pointer_callback_is_rejected_before_c_compilation() {
-	for mode in ['', 'process'] {
-		for flags in [['-check'], []string{}] {
-			result := pointer_callback_program_in_mode('array_pointer', invalid_array_pointer_callback, flags, mode)
-			assert result.exit_code == 1, result.output
-			assert result.output.contains('cannot use `voidptr` as `Item` in argument 1 to `pred`'), result.output
-			assert result.output.count('method `array.pointers` must be called from an `unsafe` block') == 1, result.output
-			assert !result.output.contains('[C Error]'), result.output
-		}
+	for result in pointer_callback_results('array_pointer', invalid_array_pointer_callback, callback_process_checks) {
+		assert result.exit_code == 1, result.output
+		assert result.output.contains('cannot use `voidptr` as `Item` in argument 1 to `pred`'), result.output
+		assert result.output.count('method `array.pointers` must be called from an `unsafe` block') == 1, result.output
+		assert !result.output.contains('[C Error]'), result.output
 	}
 }
 
 fn test_unsafe_array_pointer_access_does_not_convert_callback_argument() {
 	source := invalid_array_pointer_callback.replace('in items.pointers()', 'in unsafe { items.pointers() }')
-	for flags in [['-check'], []string{}] {
-		result := pointer_callback_program('unsafe_array_pointer', source, flags)
+	for result in pointer_callback_results('unsafe_array_pointer', source, callback_checks) {
 		assert result.exit_code == 1, result.output
 		assert result.output.contains('cannot use `voidptr` as `Item` in argument 1 to `pred`'), result.output
 		assert !result.output.contains('must be called from an `unsafe` block'), result.output
@@ -74,8 +82,7 @@ fn main() {
 	println(invoke[Item](unsafe { voidptr(&item) }, fn (x Item) bool { return x.value == 2 }))
 }
 '
-	for flags in [['-check'], []string{}] {
-		result := pointer_callback_program('declared_pointer', source, flags)
+	for result in pointer_callback_results('declared_pointer', source, callback_checks) {
 		assert result.exit_code == 1, result.output
 		assert result.output.contains('cannot use `voidptr` as `Item` in argument 1 to `pred`'), result.output
 	}
@@ -90,12 +97,9 @@ fn main() {
 	println(count_pointers(["a", "b"]))
 }
 '
-	for mode in ['', 'process'] {
-		for flags in [['-check'], []string{}] {
-			result := pointer_callback_program_in_mode('unsafe_notice', source, flags, mode)
-			assert result.exit_code == 1, result.output
-			assert result.output.count('error: method `array.pointers` must be called from an `unsafe` block') == 1, result.output
-		}
+	for result in pointer_callback_results('unsafe_notice', source, callback_process_checks) {
+		assert result.exit_code == 1, result.output
+		assert result.output.count('error: method `array.pointers` must be called from an `unsafe` block') == 1, result.output
 	}
 }
 
@@ -132,8 +136,10 @@ fn main() {
 	assert use_same_named_method(Container[Item]{items}, fn (x Item) bool { return x.value == 2 })
 }
 '
-	for flags in [['-check'], ['run']] {
-		result := pointer_callback_program('valid', source, flags)
+	for result in pointer_callback_results('valid', source, [
+		CallbackInvocation{'', ['-check']},
+		CallbackInvocation{'', ['run']},
+	]) {
 		assert result.exit_code == 0, result.output
 		assert !result.output.contains('must be called from an `unsafe` block'), result.output
 	}
