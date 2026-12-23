@@ -19,8 +19,6 @@ pub const max_channels = 512
 
 // Message is what an application reads from a channel.
 pub struct Message {
-	// present keeps a queued empty message distinct from a closed channel's zero value.
-	present bool
 pub:
 	// is_string distinguishes a text message from a binary one. It is carried
 	// in the SCTP payload protocol identifier, not in the bytes, which is how
@@ -140,6 +138,12 @@ pub fn (e ChannelError) code() int {
 	return int(e.reason) + 10
 }
 
+struct QueuedMessage {
+	message Message
+	// not always message.data.len because SCTP carries an empty message as one byte
+	charged int
+}
+
 // Channel is one data channel.
 pub struct Channel {
 mut:
@@ -148,8 +152,14 @@ mut:
 	state          ChannelState
 	incoming_reset bool
 	outgoing_reset bool
-	// inbound carries messages to the application.
-	inbound chan Message = chan Message{cap: 128}
+	// the SCTP receive window limits how much can be queued here
+	queue      []QueuedMessage
+	queue_head int
+	// Closing gives back the window space of everything still queued, and reading
+	// those messages afterwards must not release it again.
+	released bool
+	// Only a wakeup for recv. A token can outlive the message it was sent for.
+	arrived chan bool = chan bool{cap: 1}
 pub:
 	stream_identifier u16
 	label             string
@@ -217,6 +227,9 @@ mut:
 }
 
 // Manager.new starts routing over an established association.
+//
+// The association must be created with sctp.Config.manual_release. Without it
+// nothing limits how much unread data the channels hold.
 pub fn Manager.new(association &sctp.Association, config Config) &Manager {
 	mut manager := &Manager{
 		association: unsafe { association }
@@ -281,6 +294,7 @@ pub fn (mut m Manager) create(label string, options ChannelOptions, timeout time
 	// The OPEN always goes out ordered and reliable, whatever the channel will
 	// be: it has to arrive, and it has to arrive before the data that follows.
 	m.association.send(stream, sctp.ppid_dcep, open.marshal()!, true) or {
+		channel.mark_closed()
 		m.forget(stream)
 		return ChannelError{
 			reason: .closed
@@ -306,6 +320,8 @@ pub fn (mut m Manager) create(label string, options ChannelOptions, timeout time
 
 		time.sleep(2 * time.millisecond)
 	}
+	// Data may have overtaken the acknowledgement and still hold window space.
+	channel.mark_closed()
 	m.forget(stream)
 	return ChannelError{
 		reason: .timed_out

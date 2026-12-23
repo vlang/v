@@ -201,15 +201,24 @@ fn connect_endpoints() !Endpoints {
 }
 
 fn connect_endpoints_over(mut client_pipe PipeTransport, mut server_pipe PipeTransport) !Endpoints {
+	return connect_endpoints_with_window(mut client_pipe, mut server_pipe,
+		sctp.default_receive_window)!
+}
+
+fn connect_endpoints_with_window(mut client_pipe PipeTransport, mut server_pipe PipeTransport, window u32) !Endpoints {
 	mut client_association := sctp.Association.new(client_pipe,
-		role:        .client
-		rto_initial: 100 * time.millisecond
-		rto_min:     50 * time.millisecond
+		role:           .client
+		rto_initial:    100 * time.millisecond
+		rto_min:        50 * time.millisecond
+		manual_release: true
+		receive_window: window
 	)!
 	mut server_association := sctp.Association.new(server_pipe,
-		role:        .server
-		rto_initial: 100 * time.millisecond
-		rto_min:     50 * time.millisecond
+		role:           .server
+		rto_initial:    100 * time.millisecond
+		rto_min:        50 * time.millisecond
+		manual_release: true
+		receive_window: window
 	)!
 
 	server_thread := spawn fn (mut a sctp.Association) ! {
@@ -628,4 +637,95 @@ fn test_reset_without_a_channel() {
 		}
 	}
 	assert incoming && outgoing
+}
+
+fn test_a_slow_reader_gets_every_message() {
+	mut client_pipe, mut server_pipe := new_pipe_pair()
+	mut endpoints := connect_endpoints_with_window(mut client_pipe, mut server_pipe, 64 * 1024)!
+	defer { endpoints.shutdown() }
+	mut sender := endpoints.client.create('slow', ChannelOptions{}, 5 * time.second)!
+	mut receiver := endpoints.server.accept(5 * time.second)!
+	for i in 0 .. 1000 {
+		sender.send_text('message ${i}')!
+	}
+	time.sleep(300 * time.millisecond)
+	for i in 0 .. 1000 {
+		assert receiver.recv(5 * time.second)!.text() == 'message ${i}'
+	}
+}
+
+fn test_unread_messages_do_not_hold_up_another_channel() {
+	mut endpoints := connect_endpoints()!
+	defer { endpoints.shutdown() }
+	mut unread := endpoints.client.create('unread', ChannelOptions{}, 5 * time.second)!
+	mut held := endpoints.server.accept(5 * time.second)!
+	for i in 0 .. 500 {
+		unread.send_text('${i}')!
+	}
+	mut other := endpoints.client.create('other', ChannelOptions{}, 5 * time.second)!
+	mut peer := endpoints.server.accept(5 * time.second)!
+	other.send_text('through')!
+	assert peer.recv(5 * time.second)!.text() == 'through'
+	other.close()
+	wait_for_close(mut other, mut peer)!
+	for i in 0 .. 500 {
+		assert held.recv(5 * time.second)!.text() == '${i}'
+	}
+}
+
+fn test_closing_releases_unread_messages_and_keeps_them_readable() {
+	mut client_pipe, mut server_pipe := new_pipe_pair()
+	mut endpoints := connect_endpoints_with_window(mut client_pipe, mut server_pipe, 64 * 1024)!
+	defer { endpoints.shutdown() }
+	mut receivers := []&Channel{}
+	for _ in 0 .. 4 {
+		mut sender := endpoints.client.create('round', ChannelOptions{}, 5 * time.second)!
+		mut receiver := endpoints.server.accept(5 * time.second)!
+		for i in 0 .. 40 {
+			sender.send_binary([]u8{len: 1000, init: u8(i)})!
+		}
+		sender.close()
+		wait_for_close(mut sender, mut receiver)!
+		receivers << receiver
+	}
+	for mut receiver in receivers {
+		for i in 0 .. 40 {
+			assert receiver.recv(time.second)!.data == []u8{len: 1000, init: u8(i)}
+		}
+		if _ := receiver.recv(time.second) {
+			assert false, 'nothing should follow the last message'
+		} else {
+			assert err is ChannelError && err.reason == .closed
+		}
+	}
+}
+
+fn test_closing_an_unread_channel_frees_a_full_window() {
+	mut client_pipe, mut server_pipe := new_pipe_pair()
+	mut endpoints := connect_endpoints_with_window(mut client_pipe, mut server_pipe, 32 * 1024)!
+	defer { endpoints.shutdown() }
+	mut other := endpoints.client.create('other', ChannelOptions{}, 5 * time.second)!
+	mut peer := endpoints.server.accept(5 * time.second)!
+	mut sender := endpoints.client.create('unread', ChannelOptions{}, 5 * time.second)!
+	mut receiver := endpoints.server.accept(5 * time.second)!
+	for _ in 0 .. 200 {
+		sender.send_binary([]u8{len: 1000})!
+	}
+	time.sleep(300 * time.millisecond)
+	assert sender.buffered_amount() > 0, 'the window should have held the sender back'
+	receiver.close()
+	wait_for_close(mut sender, mut receiver)!
+	other.send_text('still open')!
+	assert peer.recv(5 * time.second)!.text() == 'still open'
+}
+
+fn test_data_ahead_of_the_acknowledgement_is_kept() {
+	mut channel := &Channel{
+		state: .connecting
+	}
+	assert channel.deliver(Message{ data: [u8(1)] }, 1)
+	assert channel.state() == .connecting
+	channel.mark_open()
+	assert channel.queue.len == 1
+	assert channel.queue[0].message.data == [u8(1)]
 }

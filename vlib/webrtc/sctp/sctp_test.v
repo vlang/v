@@ -1634,3 +1634,131 @@ fn test_reset_queue_tracks_mtu_changes() {
 	assert a.pending.len == 2
 	assert a.resets.queued_chunks == 0
 }
+
+fn fill_window(mut client_pipe PipeTransport, mut server_pipe PipeTransport, count int, rto_max time.Duration) !AssociationPair {
+	mut pair := connect_over_with(mut client_pipe, mut server_pipe, Config{
+		rto_initial:     50 * time.millisecond
+		rto_min:         50 * time.millisecond
+		rto_max:         rto_max
+		max_retransmits: 3
+	}, Config{
+		receive_window: 20000
+		manual_release: true
+		sack_delay:     10 * time.millisecond
+	})!
+	for i in 0 .. count {
+		mut data := []u8{len: 1000}
+		data[0] = u8(i)
+		pair.client.send(1, ppid_binary, data, true)!
+	}
+	deadline := time.now().add(5 * time.second)
+	for time.now() < deadline {
+		pair.client.mu.lock()
+		probing := pair.client.rto_before_probing > 0
+		pair.client.mu.unlock()
+		if probing {
+			return pair
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	return error('the client never found the window full')
+}
+
+fn test_a_full_window_outlasts_the_retransmission_limit() {
+	mut client_pipe, mut server_pipe := new_pipe_pair()
+	mut pair := fill_window(mut client_pipe, mut server_pipe, 60, 60 * time.second)!
+	defer {
+		pair.client.close()
+		pair.server.close()
+	}
+	time.sleep(1600 * time.millisecond)
+	assert pair.client.state() == .established, pair.client.abort_reason
+	pair.client.mu.lock()
+	congestion_window := pair.client.congestion_window
+	refused := pair.client.inflight.values()
+	pair.client.mu.unlock()
+	assert refused.len > 0
+	for chunk in refused {
+		assert chunk.retransmits > 3
+		assert chunk.uncounted == chunk.retransmits
+	}
+
+	timer := time.new_stopwatch()
+	for i in 0 .. 60 {
+		message := pair.server.recv(time.second)!
+		assert message.data[0] == u8(i)
+		pair.server.release(message.data.len, 1)
+	}
+	assert timer.elapsed() < 700 * time.millisecond, 'the sender waited for its timer'
+	pair.server.mu.lock()
+	charged := pair.server.receive_buffered
+	pair.server.mu.unlock()
+	assert charged == 0
+	pair.client.mu.lock()
+	resumed_window := pair.client.congestion_window
+	pair.client.mu.unlock()
+	assert resumed_window >= congestion_window
+}
+
+fn test_a_reopened_window_drops_the_probing_backoff() {
+	mut a := established_receiver(100000)
+	now := time.now()
+	a.rto = 8 * time.second
+	a.rto_before_probing = 100 * time.millisecond
+	a.peer_cumulative_ack = 0
+	a.forward_point = 0
+	a.peer_receive_window = 0
+	a.inflight[1] = InflightChunk{
+		data:        whole_message(1, 0, 0, 1000)
+		sent_at:     now
+		retransmits: 5
+		uncounted:   5
+		refused:     true
+	}
+	a.handle_sack(Sack{ advertised_receiver_window: 500 })
+	assert a.rto == 8 * time.second, 'the chunk still does not fit'
+	assert a.control_queue.len == 0
+	a.handle_sack(Sack{ advertised_receiver_window: 5000 })
+	assert a.rto == 100 * time.millisecond
+	assert a.control_queue.len == 1
+}
+
+fn test_a_silent_peer_with_a_full_window_still_times_out() {
+	mut client_pipe, mut server_pipe := new_pipe_pair()
+	mut pair := fill_window(mut client_pipe, mut server_pipe, 60, 100 * time.millisecond)!
+	defer {
+		pair.client.close()
+		pair.server.close()
+	}
+	server_pipe.mu.lock()
+	server_pipe.drop_next = 1000000
+	server_pipe.mu.unlock()
+	deadline := time.now().add(3 * time.second)
+	for pair.client.state() != .aborted && time.now() < deadline {
+		time.sleep(10 * time.millisecond)
+	}
+	assert pair.client.state() == .aborted
+}
+
+fn test_small_messages_fill_the_window_with_their_overhead() {
+	window := u32(12900)
+	mut a := Association.new(&IdleLink{},
+		role:           .server
+		receive_window: window
+		manual_release: true
+	)!
+	a.state = .established
+	a.last_received_tsn = 0
+	for i in 0 .. 1000 {
+		a.handle_data(whole_message(u32(1 + i), 0, u16(i), 1))!
+	}
+	mut count := 0
+	for {
+		a.try_recv() or { break }
+		count++
+	}
+	assert count == int(window / (1 + message_overhead))
+	assert a.available_receive_window() == 0, 'reading alone must not release anything'
+	a.release(count, count)
+	assert a.receive_buffered == 0
+}
