@@ -13711,6 +13711,12 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		{
 			return
 		}
+		// The real target of a multiple assignment is `lhs_id`; `lhs_name` is a temporary.
+		store_name := tc.ownership_lhs_name(lhs_id)
+		if (store_name.contains_any('.[') || tc.ident_is_global_binding(store_name))
+			&& tc.ownership_store_clones_moved_local(lhs_name, rhs_id, rhs_name, assign_id) {
+			return
+		}
 		if rhs_name in st.owned_vars {
 			if tc.ownership_clone_autofree_owned_field_read(rhs_id, rhs_name, lhs_type) {
 				tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
@@ -15626,6 +15632,18 @@ fn (mut tc TypeChecker) ownership_mark_autofree_field_copy(target_name string, e
 	st.borrowed_projection_actions[int(clean_id)] = .clone_value
 	tc.ownership_mark_owned(target_name, typ, pos)
 	return true
+}
+
+// ownership_store_clones_moved_local stores a copy of the local `name` in `target_name` under
+// -autofree when an earlier store already moved it, as in `arr << s; m[k] = s`. The local
+// stays readable after that move, but the first container frees the value, so a second
+// container that shares it would free it again. An empty `target_name` is a target without
+// a storage name, such as a field of a call result.
+fn (mut tc TypeChecker) ownership_store_clones_moved_local(target_name string, expr_id flat.NodeId, name string, pos flat.NodeId) bool {
+	if !tc.autofree_mode || name !in tc.ownership_state().moved_vars {
+		return false
+	}
+	return tc.ownership_mark_autofree_field_copy(target_name, expr_id, tc.ownership_unwrap_expr(expr_id), pos, false)
 }
 
 // ownership_owned_outside_loop reports whether the local `name` is owned outside a loop
@@ -18263,6 +18281,10 @@ fn (mut tc TypeChecker) ownership_consume_expr(expr_id flat.NodeId, target strin
 		return
 	}
 	tc.ownership_reject_global_move(name, at, target, false)
+	if target != 'blank identifier'
+		&& tc.ownership_store_clones_moved_local('', expr_id, name, at) {
+		return
+	}
 	if moved := tc.ownership_moved_conflict(name) {
 		tc.ownership_report_moved(moved.name, moved.info, at)
 		return
