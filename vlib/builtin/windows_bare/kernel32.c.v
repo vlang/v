@@ -71,6 +71,7 @@ fn C.RemoveDirectoryW(path &u16) bool
 fn C.MoveFileExW(existing &u16, new_name &u16, flags u32) int
 fn C.FindNextFileW(find voidptr, data voidptr) int
 fn C.CreatePipe(read_pipe &voidptr, write_pipe &voidptr, attributes voidptr, size u32) bool
+fn C.ResumeThread(handle voidptr) u32
 fn C.GetFileInformationByHandle(handle voidptr, information voidptr) i32
 fn C.DeviceIoControl(handle voidptr, code u32, in_buffer voidptr, in_size u32, out_buffer voidptr, out_size u32, returned &u32, overlapped voidptr) int
 fn C.SetFileAttributesW(file_name &u16, attributes u32) int
