@@ -3137,47 +3137,56 @@ fn (mut r Resource) free() {
 
 "
 
+struct CloneRejection {
+	name     string
+	source   string
+	expected string
+}
+
+fn check_clone_rejections(prelude string, flags []string, cases []CloneRejection) {
+	results := parallel.amap(cases, fn [prelude, flags] (item CloneRejection) os.Result {
+		return run_ownership_check_with_flags(ownership_compiler, item.name, prelude + item.source, flags)
+	}, workers: 4)
+	for i, item in cases {
+		result := results[i]
+		assert result.exit_code != 0, '${item.name}: expected a missing-clone error'
+		assert result.output.contains(item.expected), '${item.name}: ${result.output}'
+	}
+}
+
 fn test_autofree_custom_free_copies_require_clone() {
-	v_bin := ownership_compiler
-	filtered := run_autofree_check(v_bin, 'custom_free_filter_requires_clone', custom_free_resource + r"fn main() {
+	check_clone_rejections(custom_free_resource, ['-ownership', '-autofree'], [
+		CloneRejection{'custom_free_filter_requires_clone', r"fn main() {
 	a := [Resource{id: 7, ptr: unsafe { malloc(64) }}]
 	out := a.filter(fn (r Resource) bool {
 		return r.id > 0
 	})
 	println(out.len)
 }
-")
-	assert filtered.exit_code != 0
-	assert filtered.output.contains('cannot filter array elements'), filtered.output
-	mapped := run_autofree_check(v_bin, 'custom_free_map_requires_clone', custom_free_resource + r"fn main() {
+", 'cannot filter array elements'},
+		CloneRejection{'custom_free_map_requires_clone', r"fn main() {
 	a := [Resource{id: 7, ptr: unsafe { malloc(64) }}]
 	out := a.map(fn (r Resource) Resource {
 		return r
 	})
 	println(out.len)
 }
-")
-	assert mapped.exit_code != 0
-	assert mapped.output.contains('cannot clone borrowed array.map result'), mapped.output
-	array_cloned := run_autofree_check(v_bin, 'custom_free_array_clone_requires_clone', custom_free_resource + r"fn main() {
+", 'cannot clone borrowed array.map result'},
+		CloneRejection{'custom_free_array_clone_requires_clone', r"fn main() {
 	a := [Resource{id: 7, ptr: unsafe { malloc(64) }}]
 	b := a.clone()
 	println(b.len)
 }
-")
-	assert array_cloned.exit_code != 0
-	assert array_cloned.output.contains('cannot clone array elements'), array_cloned.output
-	map_cloned := run_autofree_check(v_bin, 'custom_free_map_clone_requires_clone', custom_free_resource + r"fn main() {
+", 'cannot clone array elements'},
+		CloneRejection{'custom_free_map_clone_requires_clone', r"fn main() {
 	m := {
 		'a': Resource{id: 7, ptr: unsafe { malloc(64) }}
 	}
 	b := m.clone()
 	println(b.len)
 }
-")
-	assert map_cloned.exit_code != 0
-	assert map_cloned.output.contains('cannot clone map values'), map_cloned.output
-	borrowed := run_autofree_check(v_bin, 'custom_free_borrowed_return_requires_clone', custom_free_resource + r"struct Holder {
+", 'cannot clone map values'},
+		CloneRejection{'custom_free_borrowed_return_requires_clone', r"struct Holder {
 	r Resource
 }
 
@@ -3192,9 +3201,8 @@ fn main() {
 	got := read(&h)
 	println(got.id)
 }
-")
-	assert borrowed.exit_code != 0
-	assert borrowed.output.contains('cannot copy borrowed `Resource` value'), borrowed.output
+", 'cannot copy borrowed `Resource` value'},
+	])
 }
 
 fn check_autofree_programs(programs map[string]string) {
@@ -7702,115 +7710,81 @@ fn (mut r Resource) drop() {}
 // concrete collection method call instead of lowering to an alias, a
 // placeholder or a skipped copy (#35345, #35346).
 fn test_ownership_generic_collection_methods_report_missing_clone() {
-	v_bin := ownership_compiler
 	rejection := '`Resource` requires ownership destruction but has no `clone()` method'
-	fixtures := {
-		'array_clone':   [
-			r"fn clone_generic[T](arr &[]T) []T {
+	check_clone_rejections(generic_collection_resource, ['-ownership'], [
+		CloneRejection{'generic_collection_array_clone', r"fn clone_generic[T](arr &[]T) []T {
 	return arr.clone()
 }
 
 fn main() {
 	a := [Resource{id: 1}]
 	_ = clone_generic[Resource](&a)
-}",
-			'cannot clone array elements: ${rejection}',
-		]
-		'array_reverse': [
-			r"fn reverse_generic[T](arr &[]T) []T {
+}", 'cannot clone array elements: ${rejection}'},
+		CloneRejection{'generic_collection_array_reverse', r"fn reverse_generic[T](arr &[]T) []T {
 	return arr.reverse()
 }
 
 fn main() {
 	a := [Resource{id: 1}]
 	_ = reverse_generic[Resource](&a)
-}",
-			'cannot reverse array elements: ${rejection}',
-		]
-		'array_repeat':  [
-			r"fn repeat_generic[T](arr []T) []T {
+}", 'cannot reverse array elements: ${rejection}'},
+		CloneRejection{'generic_collection_array_repeat', r"fn repeat_generic[T](arr []T) []T {
 	return arr.repeat(2)
 }
 
 fn main() {
 	a := [Resource{id: 1}]
 	_ = repeat_generic[Resource](a)
-}",
-			'cannot repeat array elements: ${rejection}',
-		]
-		'array_filter':  [
-			r"fn filter_generic[T](arr []T) []T {
+}", 'cannot repeat array elements: ${rejection}'},
+		CloneRejection{'generic_collection_array_filter', r"fn filter_generic[T](arr []T) []T {
 	return arr.filter(true)
 }
 
 fn main() {
 	a := [Resource{id: 1}]
 	_ = filter_generic[Resource](a)
-}",
-			'cannot filter array elements: ${rejection}',
-		]
-		'array_map':     [
-			r"fn map_generic[T](arr []T) []T {
+}", 'cannot filter array elements: ${rejection}'},
+		CloneRejection{'generic_collection_array_map', r"fn map_generic[T](arr []T) []T {
 	return arr.map(it)
 }
 
 fn main() {
 	a := [Resource{id: 1}]
 	_ = map_generic[Resource](a)
-}",
-			'cannot clone borrowed array.map result: ${rejection}',
-		]
-		'array_spread':  [
-			r"fn spread_generic[T](arr []T) []T {
+}", 'cannot clone borrowed array.map result: ${rejection}'},
+		CloneRejection{'generic_collection_array_spread', r"fn spread_generic[T](arr []T) []T {
 	return [...arr]
 }
 
 fn main() {
 	a := [Resource{id: 1}]
 	_ = spread_generic[Resource](a)
-}",
-			'cannot clone array spread elements: ${rejection}',
-		]
-		'map_clone':     [
-			r"fn clone_generic[T](m &map[string]T) map[string]T {
+}", 'cannot clone array spread elements: ${rejection}'},
+		CloneRejection{'generic_collection_map_clone', r"fn clone_generic[T](m &map[string]T) map[string]T {
 	return m.clone()
 }
 
 fn main() {
 	m := {'a': Resource{id: 7}}
 	_ = clone_generic[Resource](&m)
-}",
-			'cannot clone map values: ${rejection}',
-		]
-		'map_values':    [
-			r"fn values_generic[T](m &map[string]T) []T {
+}", 'cannot clone map values: ${rejection}'},
+		CloneRejection{'generic_collection_map_values', r"fn values_generic[T](m &map[string]T) []T {
 	return m.values()
 }
 
 fn main() {
 	m := {'a': Resource{id: 7}}
 	_ = values_generic[Resource](&m)
-}",
-			'cannot return independent map values: ${rejection}',
-		]
-		'map_spread':    [
-			r"fn spread_generic[T](m map[string]T) map[string]T {
+}", 'cannot return independent map values: ${rejection}'},
+		CloneRejection{'generic_collection_map_spread', r"fn spread_generic[T](m map[string]T) map[string]T {
 	return map[string]T{...m}
 }
 
 fn main() {
 	m := {'a': Resource{id: 7}}
 	_ = spread_generic[Resource](m)
-}",
-			'cannot clone map spread values: ${rejection}',
-		]
-	}
-	for fixture, data in fixtures {
-		result := run_ownership_check(v_bin, 'generic_collection_${fixture}',
-			generic_collection_resource + data[0])
-		assert result.exit_code != 0, '${fixture}: expected a missing-clone error'
-		assert result.output.contains(data[1]), '${fixture}: ${result.output}'
-	}
+}", 'cannot clone map spread values: ${rejection}'},
+	])
 }
 
 // Cloneable Drop elements must keep compiling through generic specializations,
