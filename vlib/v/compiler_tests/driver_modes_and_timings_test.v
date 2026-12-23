@@ -61,15 +61,32 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 
 	assert_binary_compiler_timings(cold)
 	assert !cold.output.contains('hello timings'), cold.output
-	warm := run_show_timings_compiler(['-show-timings', '-o', output, source])
-	assert_binary_compiler_timings(warm)
 
-	c_output := os.join_path(root, 'hello.c')
+	// Both flag orders can use the warm cache with separate output paths.
+	silent_first_job := spawn run_show_timings_compiler(['-silent', '-show-timings', '-o',
+		os.join_path(root, 'silent_first'), source])
+	silent_last_job := spawn run_show_timings_compiler(['-show-timings', '-silent', '-o',
+		os.join_path(root, 'silent_last'), source])
+	warm := run_show_timings_compiler(['-show-timings', '-o', output, source])
+	silent_first := silent_first_job.wait()
+	silent_last := silent_last_job.wait()
+	assert_binary_compiler_timings(warm)
+	for silent in [silent_first, silent_last] {
+		assert silent.exit_code == 0, silent.output
+		assert silent.output == '', silent.output
+	}
+
+	c_output := os.join_path(root, 'generated.c')
+	// A flag after the run target belongs to the program and must not enable timings.
+	forwarded_job := spawn run_show_timings_compiler(['run', source, '-show-timings'])
 	checked_job := spawn run_show_timings_compiler(['-show-timings', '-check', source])
 	syntax_job := spawn run_show_timings_compiler(['-show-timings', '-check-syntax', source])
 	c_only := run_show_timings_compiler(['-show-timings', '-o', c_output, source])
 	checked := checked_job.wait()
 	syntax := syntax_job.wait()
+	forwarded := forwarded_job.wait()
+	assert forwarded.exit_code == 0, forwarded.output
+	assert forwarded.output.trim_space() == 'hello timings\n-show-timings', forwarded.output
 	assert_compiler_timings(c_only, ['parse .v', 'check', 'cgen'])
 	assert os.is_file(c_output)
 	c_source := os.read_file(c_output)!
@@ -77,14 +94,6 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	assert c_source.contains(entry_point), c_source
 	assert_compiler_timings(checked, ['parse .v', 'check'])
 	assert_compiler_timings(syntax, ['parse'])
-
-	for flags in [['-show-timings', '-silent'], ['-silent', '-show-timings']] {
-		mut args := flags.clone()
-		args << ['-o', output, source]
-		silent := run_show_timings_compiler(args)
-		assert silent.exit_code == 0, silent.output
-		assert silent.output == '', silent.output
-	}
 
 	stdout_c_job := spawn run_show_timings_compiler(['-show-timings', '-o', '-', source])
 	plain_stdout_c_job := spawn run_show_timings_compiler(['-o', '-', source])
@@ -101,11 +110,6 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	assert_compiler_timings(run, ['parse .v', 'cgen', 'run'])
 	assert 'hello timings' in run.output.split_into_lines(), run.output
 	assert '-show-timings' in run.output.split_into_lines(), run.output
-
-	// A flag after the run target belongs to the program and must not enable timings.
-	forwarded := run_show_timings_compiler(['run', source, '-show-timings'])
-	assert forwarded.exit_code == 0, forwarded.output
-	assert forwarded.output.trim_space() == 'hello timings\n-show-timings', forwarded.output
 }
 
 fn test_verbose_specialization_profiles_build_and_diagnostic_child() {
