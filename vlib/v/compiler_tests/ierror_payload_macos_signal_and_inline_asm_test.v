@@ -461,11 +461,9 @@ fn test_inline_asm_c_lowering_preserves_named_operands_and_runs() {
 	}
 	source_path := '${inline_asm_tmp_path('program')}.v'
 	c_path := '${inline_asm_tmp_path('program')}.c'
-	bin_path := inline_asm_tmp_path('program')
 	defer {
 		os.rm(source_path) or {}
 		os.rm(c_path) or {}
-		os.rm(bin_path + $if windows { '.exe' } $else { '' }) or {}
 	}
 	os.write_file(source_path, source) or { panic(err) }
 	generate := run_inline_asm_c(['-enable-globals', '-cc', 'clang', '-o', c_path, source_path])
@@ -511,8 +509,18 @@ fn test_inline_asm_c_lowering_preserves_named_operands_and_runs() {
 		compilers << 'gcc'
 	}
 	assert compilers.len > 0, 'inline asm requires GCC or a compatible Clang'
-	for compiler in compilers {
-		compile := run_inline_asm_c(['-enable-globals', '-cc', compiler, '-o', bin_path, source_path])
+	defer {
+		for compiler in compilers {
+			bin_path := inline_asm_tmp_path('program_${compiler}')
+			os.rm(bin_path + $if windows { '.exe' } $else { '' }) or {}
+		}
+	}
+	builds := parallel.amap(compilers, fn [source_path] (compiler string) os.Result {
+		bin_path := inline_asm_tmp_path('program_${compiler}')
+		return run_inline_asm_c(['-enable-globals', '-cc', compiler, '-o', bin_path, source_path])
+	}, workers: 2)
+	for i, compile in builds {
+		bin_path := inline_asm_tmp_path('program_${compilers[i]}')
 		assert compile.exit_code == 0, compile.output
 		run := os.exec([bin_path])
 		assert run.exit_code == 0, run.output
