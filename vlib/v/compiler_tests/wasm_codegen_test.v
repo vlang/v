@@ -1862,45 +1862,21 @@ fn main() {
 }
 
 fn test_wasm_result_error_value_in_external_module_is_rejected() {
-	root := os.join_path(os.vtmp_dir(), 'wasm_result_dependency_${os.getpid()}')
-	modules := os.join_path(root, 'modules')
-	program := os.join_path(root, 'program')
-	helper := os.join_path(modules, 'helper', 'helper.v')
-	os.mkdir_all(os.dir(helper))!
+	// Use an installed dependency outside the program without changing VMODULES,
+	// which would make the launcher rebuild the full compiler for every run.
+	helper := os.join_path(tests_dir, 'testdata', 'wasm_result_helper', 'helper.v')
+	program := os.join_path(os.vtmp_dir(), 'wasm_result_dependency_${os.getpid()}')
 	os.mkdir_all(program)!
 	defer {
-		os.rmdir_all(root) or {}
+		os.rmdir_all(program) or {}
 	}
-	os.write_file(helper, "module helper
-fn inner() !int { return error('empty') }
-pub fn read() !int {
-	value := inner() or {
-		println(err.msg())
-		-7
-	}
-	return value
-}
-pub fn read_generic[T](fallback T) !T {
-	if value := inner() {
-		println(value)
-	} else {
-		println(err.msg())
-	}
-	return fallback
-}
-pub fn fallback() !int {
-	value := inner() or { -7 }
-	return value
-}
-")!
 	source := os.join_path(program, 'main.v')
 	outputs := [os.join_path(program, 'main.wasm'), os.join_path(program, 'main_prod.wasm')]
 	compiler := v_binary()
 	mut env := os.environ()
-	env['VMODULES'] = modules
 	env['V_MACOS_V3_NO_FALLBACK'] = '1'
 	for call in ['read()', 'read_generic[int](-7)', 'fallback()'] {
-		os.write_file(source, 'import helper
+		os.write_file(source, 'import v.compiler_tests.testdata.wasm_result_helper as helper
 fn wrapped() !int {
 	value := helper.${call}!
 	return value + 1
