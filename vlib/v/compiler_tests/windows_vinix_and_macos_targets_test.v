@@ -8,9 +8,14 @@ fn test_msvc_rejects_non_windows_targets_before_c_compilation() {
 	source := os.join_path(root, 'hello.v')
 	os.write_file(source, 'fn main() {}')!
 	for target in ['linux', 'macos', 'freebsd'] {
+		mut jobs := []thread os.Result{}
 		for compiler in ['msvc', 'cl', 'cl.exe'] {
-			result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-os', target, '-cc',
-				compiler, '-o', os.join_path(root, 'hello.c'), source])
+			output := os.join_path(root, '${target}_${compiler}.c')
+			jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-os', target, '-cc',
+				compiler, '-o', output, source])
+		}
+		results := jobs.wait()
+		for result in results {
 			assert result.exit_code != 0
 			assert result.output.contains('MSVC requires a Windows target; cannot compile target `${target}`'), result.output
 			assert !result.output.contains('Cannot open include file'), result.output
@@ -155,13 +160,20 @@ fn test_macos_signal_identity_selects_kernel_only_for_raw_amd64() ! {
 	os.write_file(source, 'import os\nfn main() { println(os.is_main_thread()) }\n')!
 	for target_os in ['macos', 'ios'] {
 		for arch in ['amd64', 'arm64'] {
-			for freestanding in [false, true] {
-				output := os.join_path(root, '${target_os}_${arch}_${freestanding}.c')
+			modes := [false, true]
+			outputs := modes.map(os.join_path(root, '${target_os}_${arch}_${it}.c'))
+			mut jobs := []thread os.Result{}
+			for i, freestanding in modes {
 				mut command := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os',
 					target_os, '-arch', arch]
 				if freestanding { command << '-freestanding' }
-				command << ['-o', output, source]
-				built := os.exec(command)
+				command << ['-o', outputs[i], source]
+				jobs << spawn os.exec(command)
+			}
+			results := jobs.wait()
+			for i, built in results {
+				freestanding := modes[i]
+				output := outputs[i]
 				assert built.exit_code == 0, '${target_os}, ${arch}, freestanding=${freestanding}: ${built.output}'
 				code := os.read_file(output)!
 				// iOS currently selects signal_default.c.v, rather than Darwin's
@@ -307,8 +319,10 @@ fn test_macos_vlibc_threads_select_raw_or_host_runtime() ! {
 	os.mkdir_all(work)!
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib/builtin/testdata/macos_vlibc_threads/main.v')
-	for role in ['raw', 'arm64', 'explicit_host', 'shared', 'object'] {
-		output := os.join_path(work, '${role}.c')
+	roles := ['raw', 'arm64', 'explicit_host', 'shared', 'object']
+	outputs := roles.map(os.join_path(work, '${it}.c'))
+	mut jobs := []thread os.Result{}
+	for i, role in roles {
 		mut command := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os', 'macos',
 			'-arch', if role == 'arm64' { 'arm64' } else { 'amd64' }, '-freestanding', '-enable-globals',
 			'-d', 'vlibc']
@@ -318,10 +332,14 @@ fn test_macos_vlibc_threads_select_raw_or_host_runtime() ! {
 			'object' { command << '-is_o' }
 			else {}
 		}
-		command << ['-o', output, source]
-		built := os.exec(command)
+		command << ['-o', outputs[i], source]
+		jobs << spawn os.exec(command)
+	}
+	results := jobs.wait()
+	for i, built in results {
+		role := roles[i]
 		assert built.exit_code == 0, '${role}: ${built.output}'
-		code := os.read_file(output)!
+		code := os.read_file(outputs[i])!
 		if role == 'raw' {
 			assert code.contains('t.thread = bare_thread_create('), role
 			assert !code.contains('pthread_create(&t.thread,'), role
@@ -343,14 +361,21 @@ fn test_macos_vlibc_thread_ownership_and_raw_imports() ! {
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib/builtin/testdata/macos_vlibc_threads/main.v')
 	for optimized in [false, true] {
+		mut jobs := []thread os.Result{}
+		mut programs := []string{}
 		for autofree in [false, true] {
 			program := os.join_path(work, 'threads-${optimized}-${autofree}')
+			programs << program
 			mut command := [@VEXE, '-no-retry-compilation', '-cc', 'clang', '-gc', 'none',
 				'-freestanding', '-d', 'vlibc', '-enable-globals']
 			if optimized { command << '-prod' }
 			if autofree { command << '-autofree' }
 			command << ['-o', program, source]
-			built := os.exec(command)
+			jobs << spawn os.exec(command)
+		}
+		results := jobs.wait()
+		for i, built in results {
+			program := programs[i]
 			assert built.exit_code == 0, built.output
 			mut process := os.new_process(program)
 			process.set_redirect_stdio()
@@ -381,8 +406,10 @@ fn test_macos_shared_object_and_hosted_threads_keep_the_hosts_tls() ! {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'fn twice(value int) int { return value * 2 }\nfn main() { task := spawn twice(21); println(task.wait()) }\n')!
-	for role in ['hosted', 'shared', 'object', 'explicit_host'] {
-		output := os.join_path(root, '${role}.c')
+	roles := ['hosted', 'shared', 'object', 'explicit_host']
+	outputs := roles.map(os.join_path(root, '${it}.c'))
+	mut jobs := []thread os.Result{}
+	for i, role in roles {
 		mut command := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os', 'macos',
 			'-arch', 'amd64', '-enable-globals']
 		match role {
@@ -391,10 +418,14 @@ fn test_macos_shared_object_and_hosted_threads_keep_the_hosts_tls() ! {
 			'explicit_host' { command << ['-freestanding', '-d', 'v_bare_no_startup'] }
 			else {}
 		}
-		command << ['-o', output, source]
-		built := os.exec(command)
+		command << ['-o', outputs[i], source]
+		jobs << spawn os.exec(command)
+	}
+	results := jobs.wait()
+	for i, built in results {
+		role := roles[i]
 		assert built.exit_code == 0, '${role}: ${built.output}'
-		code := os.read_file(output)!
+		code := os.read_file(outputs[i])!
 		assert code.contains('pthread_create(&result.handle,'), role
 		assert !code.contains('v_bare_thread_create(start, arg,'), role
 		assert !code.contains('bare_macos_tls_activate('), role

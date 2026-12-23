@@ -48,16 +48,16 @@ fn main() {
 	assert model.length(data) == 5
 	assert embedded_text == "hello"
 	assert final_file_value() == 13
-	println("embedded across files")
+	println(embedded_text)
 }
 ') or { panic(err) }
 	binary := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
-	for mode in ['-g', '-prod'] {
-		build := os.exec([@VEXE, '-no-retry-compilation', mode, '-o', binary, root])
+	for mode in [['-g'], ['-prod', '-no-prod-options']] {
+		build := os.exec([@VEXE, '-no-retry-compilation', ...mode, '-o', binary, root])
 		assert build.exit_code == 0, '${mode}: ${build.output}'
 		run := os.exec([binary])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'embedded across files'
+		assert run.output.trim_space() == 'hello', run.output
 	}
 }
 

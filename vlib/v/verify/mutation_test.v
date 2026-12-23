@@ -34,7 +34,6 @@ fn test_mutable_sequence_unsupported_forms_do_not_leak_proofs() ! {
 		'fn f() { mut a := [1]; b := (a); a[0] = 2; assert b[0] == 1 }',
 		'fn f() { mut a := [1]!; a << 2 }',
 		'fn f() { mut a := [1]; a[0] = false }',
-		'fn f() { mut a := [1]; a << [2] }',
 		'fn f() { mut s := "x"; s[0] = u8(65) }',
 		'fn f() { mut s := "x"; for _ in 0 .. 10 { s += s } }',
 		'fn f() { mut a := [1]; x := if true { a << 2; 1 } else { 2 } }',

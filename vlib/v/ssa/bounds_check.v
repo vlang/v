@@ -137,6 +137,13 @@ fn fn_source_position_key(node flat.Node) u64 {
 // index_needs_bounds_check reports whether the `.index` node `node` is checked.
 @[inline]
 fn (b &Builder) index_needs_bounds_check(node &flat.Node) bool {
+	if b.checked_unsafe {
+		// `-checked-unsafe` keeps the checks that `unsafe` and
+		// `@[direct_array_access]` normally skip, like the C backend. Only a
+		// transform-proven in-range index stays unchecked, unless
+		// `-force-bounds-checking` asks for it too.
+		return b.force_bounds_checks || !node.is_in_range_index()
+	}
 	if !b.bounds_checks || b.unsafe_depth > 0 {
 		return false
 	}
