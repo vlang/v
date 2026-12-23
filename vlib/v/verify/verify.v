@@ -636,6 +636,8 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 				} else {
 					g.expecting_enum(g.a.child(node, 0), g.return_enum, mut state)!
 				}
+				// The caller receives the array or the reference itself.
+				if g.return_type == .opaque { g.escape_value(value, state) }
 				value = g.adopt_shape(node, value, g.return_type, g.return_record, g.return_element,
 					g.return_fixed, '', state)!
 				returned = g.convert_value(node, value, g.return_type, g.return_record)!
@@ -972,6 +974,10 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 }
 
 fn (mut g Generator) assignment_result(node &flat.Node, previous Value, rhs Value, mut state State) !Value {
+	if node.op != .assign && previous.typ == .float32 && rhs.typ == .opaque {
+		// An `f64` operand widens the operation before the result is stored.
+		return g.fresh_scalar(g.source_text(node), previous.typ)
+	}
 	mut value := rhs
 	if node.op !in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
 		value = g.coerce(node, value, previous.typ, node.op != .assign)!

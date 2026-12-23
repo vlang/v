@@ -76,6 +76,11 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 	mut right := g.integer_as_float(right_value, left_value.typ)
 	if left.typ != right.typ && (left.typ == .opaque || right.typ == .opaque) && !g.in_contract {
 		// The other operand has a floating-point type; its value is unknown.
+		known := if left.typ == .opaque { right } else { left }
+		if known.typ != .float64 && op !in [.eq, .ne, .lt, .le, .gt, .ge] {
+			// An `f64` operand widens the operation, so the result has either type.
+			return Value{ typ: .opaque }
+		}
 		if left.typ == .opaque { left = g.fresh_scalar('left operand', right.typ) }
 		if right.typ == .opaque { right = g.fresh_scalar('right operand', left.typ) }
 	}

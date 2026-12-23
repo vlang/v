@@ -237,7 +237,16 @@ fn (mut g Generator) check_array_result_sharing(node &flat.Node, argument_ids []
 		}
 		root := g.address_root(operand) or { continue }
 		binding := state.bindings[root] or { continue }
-		if binding.is_mut && ((binding.value.typ == .array && binding.value.fixed_length < 0)
+		if !binding.is_mut {
+			// The result can be this array: a struct field that takes the result
+			// can write the elements.
+			if binding.value.typ == .array {
+				g.escaped[root] = true
+				shares = true
+			}
+			continue
+		}
+		if ((binding.value.typ == .array && binding.value.fixed_length < 0)
 			|| (binding.value.typ == .record && operand != id)) {
 			g.share_local(node, root)!
 			// Unseen code that receives the result can write the local through it.
@@ -856,6 +865,11 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	if result.typ == .record && g.holds_buffer(result) {
 		g.check_array_result_sharing(node, matched.map(g.unwrap_value(it.id)), state)!
 		g.share_result(node, result, state)!
+	}
+	// Any array result can be a view of memory that is written later.
+	if result.typ == .array && result.term != '' { g.escaped_terms[result.term] = true }
+	for output in g.abstract_outputs {
+		if output.typ == .array && output.term != '' { g.escaped_terms[output.term] = true }
 	}
 	// Only the call's own effects trust `builtin`; its arguments were done.
 	saved_builtin := g.unseen_builtin

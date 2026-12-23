@@ -101,6 +101,8 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		g.check_return(node, g.absent(g.return_type), state)!
 		return
 	}
+	// The caller receives the array or the reference itself.
+	if g.return_type == .opaque { g.escape_value(value, state) }
 	payload := g.convert_value(node, value, g.return_type, '')!
 	g.check_return(node, Value{ ...payload, present: present }, state)!
 }

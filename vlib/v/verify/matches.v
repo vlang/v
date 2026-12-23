@@ -88,6 +88,12 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 			} else {
 				g.match_literal(pattern, subject.typ)!
 			}
+			if value.typ == .opaque {
+				// A member of an enum that is not modeled.
+				unknown := g.fresh_scalar(g.source_text(pattern), .boolean)
+				guard = g.path_or(guard, unknown.term)
+				continue
+			}
 			equal := g.define('(= ${subject.term} ${value.term})', .boolean)
 			guard = g.path_or(guard, equal.term)
 		}
@@ -164,7 +170,7 @@ fn (mut g Generator) match_chain(node &flat.Node, arms []MatchArm, wants_value b
 	if !wants_value {
 		return Value{ typ: .void }
 	}
-	return g.join_values(node, condition, left, right)
+	return g.join_values(node, condition, left, right, state)
 }
 
 // any_value_like returns an unknown value of the type of another one.
@@ -256,7 +262,8 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 			guard: guard
 			body:  parts[count..]
 		}
-		if count == 1 {
+		// A `.member` of an unmodeled enum does not change the subject's type.
+		if count == 1 && g.a.node(parts[0]).kind != .enum_val {
 			// `break` or `continue` would carry the arm's binding out of the
 			// arm with the loop state.
 			if parts[count..].any(g.contains_jump(it)) {

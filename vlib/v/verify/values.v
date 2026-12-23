@@ -123,15 +123,22 @@ fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then
 		return g.failure(node, 'the branches of a compile-time conditional value have different types')
 	}
 	g.merge_states(node, condition, yes, no, mut state)!
-	return g.join_values(node, condition, left, right)
+	return g.join_values(node, condition, left, right, state)
 }
 
 // join_values selects one of two branch values of one V type.
-fn (mut g Generator) join_values(node &flat.Node, condition string, left_value Value, right_value Value) !Value {
+fn (mut g Generator) join_values(node &flat.Node, condition string, left_value Value, right_value Value, state State) !Value {
 	mut left := left_value
 	mut right := right_value
 	if left.typ == .opaque || right.typ == .opaque {
 		// One branch is not modeled, or both are: nothing is known.
+		for value in [left, right] {
+			if value.typ in [.dictionary, .channel, .worker] {
+				return g.failure(node, 'a map or handle cannot become an unmodeled value')
+			}
+			// The result can still hold the buffer of a local array.
+			g.escape_value(value, state)
+		}
 		same := left.typ == right.typ && left.type_name == right.type_name
 			&& left.pointer == right.pointer && left.fn_type == right.fn_type
 		return if same { left } else { Value{ typ: .opaque } }

@@ -164,3 +164,135 @@ fn check(c Config) {
 }',
 		config)! == [Status.proved, .proved, .disproved, .disproved]
 }
+
+fn test_audited_chosen_values_are_not_proved() ! {
+	config := chosen_config() or { return }
+	for label, body in {
+		'widened float':      'type Number = f64 | string
+struct Box {
+	v Number
+}
+fn check(b Box) {
+	if b.v is f64 {
+		k := b.v - f32(0)
+		z := f32(k)
+		assert z == k || k != k
+	}
+}'
+		'widened update':     'type Number = f64 | string
+struct Box {
+	v Number
+}
+fn check(b Box) {
+	if b.v is f64 {
+		mut s := f32(3)
+		s *= b.v
+		assert s != f32(1.7000004053115845)
+	}
+}'
+		'chosen array':       'struct Row {
+mut:
+	xs []int
+}
+fn check(c bool) {
+	a := [1, 2, 3]
+	y := if c { a.map(it) } else { a }
+	mut r := Row{xs: y}
+	if r.xs.len < 1 { return }
+	r.xs[0] = 9
+	assert a[0] == 1
+}'
+		'returned argument':  'struct Row {
+mut:
+	xs []int
+}
+fn same(a []int) []int { return a }
+fn check() {
+	a := [1, 2, 3]
+	y := same(a)
+	mut r := Row{xs: y}
+	if r.xs.len < 1 { return }
+	r.xs[0] = 0
+	k := 10 / a[0]
+	assert k == 10
+}'
+		'optional argument':  'struct Row {
+mut:
+	xs []int
+}
+fn same(a []int) ?[]int { return a }
+fn check() {
+	mut a := [1, 2, 3]
+	y := same(a) or { return }
+	mut r := Row{xs: y}
+	if r.xs.len < 1 { return }
+	r.xs[0] = 0
+	k := 10 / a[0]
+	assert k == 10
+}'
+		'optional reference': '@[heap]
+struct Point {
+mut:
+	x int
+}
+fn same(p &Point) ?&Point { return p }
+fn check() {
+	mut x := Point{1}
+	mut y := same(&x) or { return }
+	y.x = 0
+	k := 10 / x.x
+	assert k == 10
+}'
+		'moved statements':   'fn needs(n int) int
+	ensures
+		n != 0
+{
+	if n == 0 { panic("zero") }
+	return 1
+}
+fn check(n int) (int, int) {
+	return needs(n), if 10 / n == 1 {
+		mut q := 10 / n
+		q = q & 1
+		q
+	} else {
+		0
+	}
+}'
+	} {
+		program := generate_partial('audited.v', body, 64)!
+		if program.skipped.any(it.function_name == 'check') { continue }
+		mut proved := true
+		for goal in program.obligations.filter(it.function_name == 'check') {
+			if check(goal, config)!.status != .proved { proved = false }
+		}
+		assert !proved, label
+	}
+}
+
+fn test_match_over_an_enum_that_is_not_modeled() ! {
+	config := chosen_config() or { return }
+	assert chosen_statuses('fn compute() int { return 1 }
+enum Width {
+	narrow = compute()
+	wide
+}
+fn width(w Width) int {
+	return match w {
+		.narrow { 1 }
+		.wide { 2 }
+	}
+}
+fn check(w Width) {
+	x := width(w)
+	mut n := 0
+	match w {
+		.narrow { n = 1 }
+		.wide { n = 2 }
+	}
+	assert n >= 0 && n <= 2
+	assert n == 1
+	assert x == 1
+}',
+		config)! == [Status.proved, .disproved, .disproved]
+}
