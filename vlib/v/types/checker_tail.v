@@ -10792,8 +10792,12 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 			tc.check_node(recv_id)
 		}
 		base_type := tc.resolve_type(recv_id)
-		type_name := resolve_type_name_for_method(unwrap_pointer(base_type))
-		if type_name != 0 {
+		mut type_name := resolve_type_name_for_method(unwrap_pointer(base_type))
+		// The methods of an alias come first, then those of the types it aliases.
+		for _ in 0 .. 16 {
+			if type_name == 0 {
+				break
+			}
 			method_name, ambiguous := tc.lookup_c_struct_receiver_method(base_type, base_node.value)
 			if ambiguous {
 				tc.record_error(.unknown_fn, 'ambiguous method `${base_node.value}` on `${flat.source_type_name(type_name)}`', id)
@@ -10843,6 +10847,8 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 
 				return tc.explicit_generic_call_info(embedded_info.name, true, checked_args_source_ids) or { return embedded_info }
 			}
+			alias_target := tc.alias_target_type_text(type_name) or { break }
+			type_name = resolve_type_name_for_method(tc.parse_type(alias_target))
 		}
 		if static_name := tc.explicit_generic_static_selector_key(base_node) {
 			if tc.explicit_generic_arg_count_mismatch(static_name, type_args_source_ids, id) {
