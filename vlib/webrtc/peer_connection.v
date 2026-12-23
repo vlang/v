@@ -27,8 +27,11 @@ mut:
 	mu     &sync.Mutex = sync.new_mutex()
 
 	certificate dtls.Certificate
-	session_id  u64
-	version     u64
+	// owns_certificate is set when no certificate was configured, and the
+	// generated one has to be freed on close.
+	owns_certificate bool
+	session_id       u64
+	version          u64
 
 	signaling     SignalingState  = .stable
 	state         ConnectionState = .new
@@ -105,11 +108,12 @@ pub fn PeerConnection.new(config Configuration) !&PeerConnection {
 
 	certificate := config.certificate or { dtls.Certificate.generate()! }
 	return &PeerConnection{
-		config:      config
-		log:         config.logger.with_scope('webrtc')
-		certificate: certificate
-		session_id:  new_session_id()!
-		version:     1
+		config:           config
+		log:              config.logger.with_scope('webrtc')
+		certificate:      certificate
+		owns_certificate: config.certificate == none
+		session_id:       new_session_id()!
+		version:          1
 	}
 }
 
@@ -799,6 +803,10 @@ pub fn (mut pc PeerConnection) close() {
 	pc.mu.lock()
 	pc.threads.clear()
 	pc.mu.unlock()
+	if pc.owns_certificate {
+		// The threads were the last users of the keys.
+		pc.certificate.free()
+	}
 }
 
 // selected_candidate_pair returns the ICE pair carrying traffic.

@@ -274,6 +274,7 @@ mut:
 	fresh_string_returns             map[string]bool // function -> all returns are new strings or literals
 	fresh_string_prescan_fn          string          // function whose string returns are being prescanned
 	fresh_string_prescan_node        flat.Node       // declaration of fresh_string_prescan_fn
+	return_prescan_decl              int             // top-level declaration whose returns are being prescanned
 	ownership_fn_params              map[string]bool
 	ownership_fn_returns_param       map[string][]int
 	ownership_fn_array_headers       map[string][]int
@@ -4784,6 +4785,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 			r.ownership_return_current_item = item_idx
 			r.ownership_return_item_changed = false
 			item := items[item_idx]
+			r.ownership_state().return_prescan_decl = item.idx
 			item_before := r.ownership_return_prescan_fn_state_count(item.name)
 			r.cur_file = item.file
 			r.cur_module = item.module
@@ -5565,7 +5567,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 			|| tc.ownership_prescan_unresolved_string_concat(fn_node, expr_id)
 			|| tc.ownership_prescan_builtin_join_call(expr_id, local_types)
 			|| tc.ownership_prescan_method_of_call_result(expr_id, local_types)
-			|| (tc.autofree_mode && tc.ownership_fresh_string_conditional(expr_id)) {
+			|| (tc.autofree_mode && tc.ownership_fresh_string_conditional(expr_id))
+			|| (tc.autofree_mode && tc.ownership_returns_param_copy_local(fn_node, expr_id, local_types)) {
 			// A returned call result that already owns its storage carries that
 			// ownership to the caller, who must release it. A literal needs none.
 			return true, true, nested_wraps || tc.ownership_prescan_expr_carries_owner(expr_id)
@@ -5851,6 +5854,93 @@ fn (tc &TypeChecker) ownership_string_wraps_fresh_local_buffer(fn_node flat.Node
 		}
 	}
 	return decls > 0
+}
+
+// ownership_returns_param_copy_local reports whether `id` names a local that -autofree
+// declares as a copy of a `string` parameter (`mut p := path`), so the function returns new
+// storage. The check of the body finds that too, when it moves the local to the caller, but
+// a caller can be checked first. Every other mention of the local must be one that cannot
+// keep it: see ownership_param_copy_uses. A `@[manualfree]` body, and a function literal
+// inside one, makes no copy: its local is the caller's own string.
+fn (mut tc TypeChecker) ownership_returns_param_copy_local(fn_node flat.Node, id flat.NodeId, local_types map[string]Type) bool {
+	value := tc.ownership_unwrap_unsafe_value(id)
+	if !tc.valid_node_id(value) || tc.a.node(value).kind != .ident { return false }
+	// cur_fn_node_id is not set during the prescan.
+	decl_id := flat.NodeId(tc.ownership_state().return_prescan_decl)
+	if fn_node.skip_ownership_drops() || tc.a.node(decl_id).skip_ownership_drops()
+		|| tc.declaration_has_attribute(decl_id, 'manualfree')
+		|| tc.ownership_fn_keeps_value_semantics(fn_node) {
+		return false
+	}
+	name := tc.a.node(value).value
+	mut params := map[string]bool{}
+	for i in 0 .. fn_node.children_count {
+		child := tc.a.child_node(&fn_node, i)
+		if child.kind != .param { continue }
+		if child.value == name { return false }
+		if !child.is_mut && child.op != .amp && child.typ == flat.source_type_string {
+			params[child.value] = true
+		}
+	}
+	if params.len == 0 { return false }
+	mut decls := 0
+	for i in 0 .. fn_node.children_count {
+		child_id := tc.a.child(&fn_node, i)
+		if tc.a.node(child_id).kind == .param { continue }
+		if !tc.ownership_param_copy_uses(child_id, name, params, local_types, mut decls) {
+			return false
+		}
+	}
+	return decls == 1
+}
+
+// ownership_param_copy_uses checks every mention of `name` below `id`: its one declaration
+// from a `string` parameter, an assignment of a literal, a parameter or a new string, its
+// `.len`, and a `return` of it. Any other mention may keep the local, or give it away.
+fn (mut tc TypeChecker) ownership_param_copy_uses(id flat.NodeId, name string, params map[string]bool, local_types map[string]Type, mut decls int) bool {
+	if !tc.valid_node_id(id) { return true }
+	node := tc.a.node(id)
+	match node.kind {
+		.ident, .param {
+			return node.value != name
+		}
+		.selector {
+			// `p.len` only reads the local.
+			if node.value == 'len' && node.children_count == 1
+				&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+				return true
+			}
+		}
+		.decl_assign, .assign {
+			if node.children_count == 2 && tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+				rhs_id := tc.a.child(node, 1)
+				rhs := tc.a.node(rhs_id)
+				if node.kind == .decl_assign {
+					decls++
+					return rhs.kind == .ident && params[rhs.value]
+				}
+				if node.op != .assign { return false }
+				return rhs.kind == .string_literal || (rhs.kind == .ident && params[rhs.value])
+					|| tc.ownership_expr_is_fresh_string(rhs_id)
+			}
+		}
+		.return_stmt {
+			if node.children_count == 1 {
+				value := tc.ownership_unwrap_unsafe_value(tc.a.child(node, 0))
+				if tc.valid_node_id(value) && tc.a.node(value).kind == .ident
+					&& tc.a.node(value).value == name {
+					return true
+				}
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_param_copy_uses(tc.a.child(node, i), name, params, local_types, mut decls) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_buffer_string_source returns the plain identifier that a builtin `vstring`,

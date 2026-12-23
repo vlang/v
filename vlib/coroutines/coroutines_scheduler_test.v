@@ -103,8 +103,11 @@ fn test_nested_coroutines_run_in_order() {
 }
 
 fn test_detached_go_runs_when_sleep_drives_the_scheduler() {
-	mut p := Probe{ input: 5 }
-	go probe_task(voidptr(&p))
+	// The coroutine can outlive this frame, so the payload is on the heap. This test
+	// builds without a GC, and frees it.
+	mut p := &Probe{ input: 5 }
+	defer { unsafe { free(p) } }
+	go probe_task(voidptr(p))
 	// A detached go call queues the work; it cannot run before sleep yields.
 	assert p.runs == 0
 	mut turns := 0

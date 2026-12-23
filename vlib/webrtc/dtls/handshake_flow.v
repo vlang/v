@@ -27,7 +27,11 @@ pub fn (mut c Conn) handshake() ! {
 		}
 	}
 	c.state = .handshaking
+	c.handshake_running = true
 	c.mu.unlock()
+	defer {
+		c.end_handshake()
+	}
 	deadline := time.now().add(c.config.handshake_timeout)
 
 	if c.is_client {
