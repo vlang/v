@@ -681,9 +681,15 @@ fn test_ownership_filter_branch_keeps_block_cleanup_after_the_loop() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, ownership_filter_block_drop_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-ownership', '-gc', 'none',
-			...mode, '-o', os.join_path(root, 'program'), 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	mut jobs := []thread os.Result{}
+	for i, mode in modes {
+		output := os.join_path(root, 'program_${i}')
+		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-ownership', '-gc',
+			'none', ...mode, '-o', output, 'run', source])
+	}
+	for i, out in jobs.wait() {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert !out.output.contains('double string.free()'), '${mode}: ${out.output}'
 		assert out.output.trim_space() == '11', '${mode}: ${out.output}'
