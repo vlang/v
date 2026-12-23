@@ -1130,21 +1130,23 @@ fn test_wasm_string_literal_escapes_not_double_decoded() {
 	// a, backslash, n, b and must print verbatim (not as a newline). Compare
 	// against the C backend to avoid escape miscounts.
 	src := "fn main() {\n\tprintln('a\\\\nb')\n\tprintln('c\\nd')\n}\n"
-	src_path := os.join_path(os.vtmp_dir(), 'wasm_esc.v')
+	dir := os.join_path(os.vtmp_dir(), 'wasm_esc_${tempname.unique_token()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	src_path := os.join_path(dir, 'main.v')
 	os.write_file(src_path, src) or { panic(err) }
-	c_bin := os.join_path(os.vtmp_dir(), 'wasm_esc_c')
-	cres :=
-		os.exec([v_bin, '-b', 'c', '-cc', 'clang', '-o', c_bin, src_path])
+	c_bin := os.join_path(dir, 'wasm_esc_c')
+	wasm := os.join_path(dir, 'main.wasm')
+	c_job := spawn os.exec([v_bin, '-b', 'c', '-cc', 'clang', '-o', c_bin, src_path])
+	build := os.exec([v_bin, '-enable-globals', '-b', 'wasm', '-o', wasm, src_path])
+	cres := c_job.wait()
 	assert cres.exit_code == 0, cres.output
+	assert build.exit_code == 0, build.output
+	assert os.exists(wasm)
+	assert_valid_wasm(wasm)
 	cout := os.exec([c_bin])
 	assert cout.exit_code == 0, cout.output
-
-	wasm := compile_to_wasm(v_bin, src, 'wasm_esc')
-	assert_valid_wasm(wasm)
-	node := node_path() or { return }
-	runner := os.join_path(os.vtmp_dir(), 'wasm_run_wasi.mjs')
-	os.write_file(runner, wasi_runner_js) or { panic(err) }
-	wres := run_node(node, runner, wasm)
+	wres := run_wasi(wasm) or { return }
 	assert wres.exit_code == 0, wres.output
 	wlines := wres.output.split_into_lines().map(it.trim_space()).filter(it.len > 0)
 	clines := cout.output.split_into_lines().map(it.trim_space()).filter(it.len > 0)
