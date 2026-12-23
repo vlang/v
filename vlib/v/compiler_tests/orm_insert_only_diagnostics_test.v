@@ -2,6 +2,12 @@
 
 import os
 
+fn compile_and_check(path string) (os.Result, os.Result) {
+	job := spawn os.exec([@VEXE, '-nocolor', path])
+	checked := os.exec([@VEXE, '-nocolor', '-check', path])
+	return job.wait(), checked
+}
+
 fn test_immutable_diagnostics_in_compile_and_check_modes() ! {
 	root := os.join_path(os.vtmp_dir(), 'orm_insert_only_parity_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -55,8 +61,7 @@ ${calls.join('\n')}
 	os.write_file(os.join_path(root, 'attribute.v'), attribute_source.replace_once('module main',
 		'module main\n\n${imports.join('\n')}\n'))!
 
-	normal := os.exec([@VEXE, '-nocolor', root])
-	checked := os.exec([@VEXE, '-nocolor', '-check', root])
+	normal, checked := compile_and_check(root)
 	assert normal.exit_code == 1, normal.output
 	assert checked.exit_code == 1, checked.output
 	assert normal.output == checked.output
@@ -125,8 +130,8 @@ pub fn check() ! {
  sql db { dynamic update InsertOnlyUser set assignments where id == 1 }!
 }
 ")!
-	for flags in [[]string{}, ['-check']] {
-		result := os.exec([@VEXE, '-nocolor', ...flags, path])
+	normal, checked := compile_and_check(path)
+	for result in [normal, checked] {
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -151,8 +156,8 @@ fn main() {
 	}!
 }
 ")!
-	for flags in [[]string{}, ['-check']] {
-		result := os.exec([@VEXE, '-nocolor', ...flags, update_path])
+	normal, checked := compile_and_check(update_path)
+	for result in [normal, checked] {
 		assert result.exit_code == 1, result.output
 		assert result.output.contains('attribute `sql_insert_only` is deprecated; use `immutable` instead'), result.output
 		assert result.output.contains('ORM: cannot update insert-only field `LegacyInsertOnlyRecord.creator`'), result.output
