@@ -341,6 +341,55 @@ fn (mut g Generator) convert_value(node &flat.Node, value Value, target Scalar, 
 	return g.stored_value(g.coerce(node, value, target, false)!)
 }
 
+// adopt_shape gives an unmodeled value the shape of its destination, which V's
+// checker accepted: any string, array or struct of that type. An empty array
+// literal `[]` takes the element type of the destination.
+fn (mut g Generator) adopt_shape(node &flat.Node, value Value, target Scalar, record_name string, element Scalar, fixed_length int, type_name string, state State) !Value {
+	if g.in_contract || g.constant_stack.len > 0 { return value }
+	if value.typ == .array && value.is_literal && value.type_name == '' && target == .array
+		&& fixed_length < 0 && element != .opaque {
+		return Value{
+			...value
+			is_literal:   false
+			element_type: element
+			term:         g.fresh_array(element)
+		}
+	}
+	if value.typ != .opaque { return value }
+	label := g.source_text(node)
+	match target {
+		.text {
+			result := g.fresh_text(label)
+			g.share_result(node, result, state)!
+			return result
+		}
+		.array {
+			g.uses_arrays = true
+			result := Value{
+				typ:          .array
+				element_type: element
+				type_name:    type_name
+				term:         g.fresh_array(element)
+				length:       if fixed_length >= 0 {
+					'(_ bv${fixed_length} ${g.word_bits})'
+				} else {
+					g.fresh_length('${label}.len')
+				}
+				fixed_length: fixed_length
+			}
+			if fixed_length < 0 { g.share_result(node, result, state)! }
+			return result
+		}
+		.record {
+			if record_name == '' || record_name in g.interfaces { return value }
+			return g.symbolic_record(record_name, label)
+		}
+		else {
+			return value
+		}
+	}
+}
+
 fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	name := g.record_type(node, node.value_text())
 	if name == '' && node.op == .none {
@@ -376,8 +425,7 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		}
 		init := g.a.node(id)
 		field_name := names[index]
-		if init.kind != .field_init || init.children_count != 1 || field_name in initialized
-			|| g.contains_value_branch(id) {
+		if init.kind != .field_init || init.children_count != 1 || field_name in initialized {
 			return g.failure(init, 'expected unique named scalar field initializers')
 		}
 		field := layout[field_name] or { return g.failure(init, 'unknown struct field `${field_name}`') }
@@ -386,7 +434,12 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 			initialized[field_name] = true
 			continue
 		}
-		value := g.expecting_enum(g.a.child(init, 0), field.enum_name, mut state)!
+		mut value := g.expecting_enum(g.a.child(init, 0), field.enum_name, mut state)!
+		if value.promoted && g.contains_value_branch(id) {
+			return g.failure(init, 'promoted narrow initializers beside value branches require explicit typed variables')
+		}
+		value = g.adopt_shape(init, value, field.typ, field.record_name, field.element_type,
+			field.fixed_length, '', state)!
 		g.set_field(init, mut fields, field_name, field, value)!
 		initialized[field_name] = true
 	}

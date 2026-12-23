@@ -10,6 +10,8 @@ struct MatchArm {
 	rebind_name  string
 	rebind_value Value
 	saved_value  Value
+	// Stands for a subject that no arm of an exhaustive enum match names.
+	uncovered bool
 }
 
 fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state State) !Value {
@@ -56,7 +58,7 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 		count := branch.value.int()
 		// A statement match over an enum may list members without `else`. A
 		// value outside them, from a cast, runs no arm, as in the C backend.
-		implicit_else := i == children.len - 1 && subject.enum_name != '' && !wants_value
+		implicit_else := i == children.len - 1 && subject.enum_name != ''
 		prove_coverage := subject.typ == .integer && subject.enum_name == ''
 		if count <= 0 || count > parts.len || (i == children.len - 1 && !implicit_else && !prove_coverage) {
 			return g.failure(branch, 'scalar match requires a final else arm')
@@ -86,6 +88,12 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 			} else {
 				g.match_literal(pattern, subject.typ)!
 			}
+			if value.typ == .opaque {
+				// A member of an enum that is not modeled.
+				unknown := g.fresh_scalar(g.source_text(pattern), .boolean)
+				guard = g.path_or(guard, unknown.term)
+				continue
+			}
 			equal := g.define('(= ${subject.term} ${value.term})', .boolean)
 			guard = g.path_or(guard, equal.term)
 		}
@@ -96,9 +104,10 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 		}
 		if implicit_else {
 			arms << MatchArm{
-				node:  children[i]
-				guard: 'true'
-				body:  []flat.NodeId{}
+				node:      children[i]
+				guard:     'true'
+				body:      []flat.NodeId{}
+				uncovered: wants_value
 			}
 		}
 	}
@@ -151,15 +160,33 @@ fn (mut g Generator) match_chain(node &flat.Node, arms []MatchArm, wants_value b
 		path:     g.path_and(state.path, negate(condition))
 	}
 	left := g.match_arm(arms[0], wants_value, mut yes)!
-	right := g.match_chain(node, arms[1..], wants_value, mut no)!
+	right := if arms.len == 2 && arms[1].uncovered {
+		// A value outside the members, from a cast, gives any value.
+		g.any_value_like(node, left)!
+	} else {
+		g.match_chain(node, arms[1..], wants_value, mut no)!
+	}
 	g.merge_states(node, condition, yes, no, mut state)!
 	if !wants_value {
 		return Value{ typ: .void }
 	}
-	if left.typ != right.typ || left.typ !in [.integer, .boolean] {
-		return g.failure(node, 'match value arms must have the same int or bool type')
+	return g.join_values(node, condition, left, right, state)
+}
+
+// any_value_like returns an unknown value of the type of another one.
+fn (mut g Generator) any_value_like(node &flat.Node, value Value) !Value {
+	if value.typ == .text { return g.fresh_text(g.source_text(node)) }
+	if value.typ == .record && value.interface_name == '' {
+		return g.symbolic_record(value.record_name, g.source_text(node))
 	}
-	return g.define('(ite ${condition} ${left.term} ${right.term})', left.typ)
+	if value.typ.is_integer() || value.typ.is_float() || value.typ == .boolean {
+		return Value{
+			...g.fresh_scalar(g.source_text(node), value.typ)
+			enum_name:  value.enum_name
+			alias_name: value.alias_name
+		}
+	}
+	return Value{ typ: .opaque }
 }
 
 fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) !Value {
@@ -179,10 +206,11 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 	mut value := Value{ typ: .void }
 	if wants_value {
 		value = g.value_statements(g.a.node(arm.node), arm.body, mut state)!
-		if value.typ !in [.integer, .boolean] {
-			return g.failure(g.a.node(arm.node), 'match value must be int or bool')
+		if value.typ in [.array, .dictionary, .channel, .worker, .reference, .void]
+			|| value.interface_name != '' {
+			return g.failure(g.a.node(arm.node), 'match arms must give a scalar, a string or a struct')
 		}
-		value = g.stored_value(value)
+		if value.typ.is_integer() && !value.is_literal { value = g.stored_value(value) }
 	} else {
 		g.statements(arm.body, mut state)!
 	}
@@ -234,7 +262,8 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 			guard: guard
 			body:  parts[count..]
 		}
-		if count == 1 {
+		// A `.member` of an unmodeled enum does not change the subject's type.
+		if count == 1 && g.a.node(parts[0]).kind != .enum_val {
 			// `break` or `continue` would carry the arm's binding out of the
 			// arm with the loop state.
 			if parts[count..].any(g.contains_jump(it)) {

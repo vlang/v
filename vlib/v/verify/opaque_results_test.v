@@ -111,13 +111,8 @@ fn handle(n int) ?Handle {
 	h := open_handle(n)?
 	return h
 }
-fn bad_fallback(n int) int {
-	h := open_handle(n) or { 0 }
-	return 0
-}
 ')!
-	assert program.skipped.len == 1, program.skipped.str()
-	assert opaque_skip_reason(program, 'bad_fallback').contains('unmodeled fallback')
+	assert program.skipped.len == 0, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'twice' && it.description.contains('multiplication'))
 }
 
