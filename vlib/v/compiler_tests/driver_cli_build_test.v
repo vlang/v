@@ -1797,11 +1797,8 @@ fn test_driver_cli_opt_level_warmed_cache() {
 	}
 	v_bin := build_driver_cli_v3()
 	source := os.join_path(root, 'warm.v')
-	// NOTE: the warmed-cache fixture must be cache-eligible. A literal-only
-	// `println('ok')` program takes the minimal-literal-output fast path,
-	// which `cache_candidate_enabled` explicitly excludes, so it never
-	// creates/restores the program executable cache entry.
-	write_module_cache_file(root, 'warm.v', 'fn main() { a := [1, 2, 3]\n\tprintln(a.len) }\n')
+	// Print through a variable so the literal-only fast path cannot bypass the executable cache.
+	write_module_cache_file(root, 'warm.v', 'fn main() { message := "3"\n\tprintln(message) }\n')
 	cache := os.join_path(root, 'cache')
 	tmp := os.join_path(root, 'tmp')
 	os.mkdir_all(cache) or { panic(err) }
@@ -1817,7 +1814,7 @@ fn test_driver_cli_opt_level_warmed_cache() {
 	build := fn (v_bin string, source string, output string, extra []string, environment map[string]string) os.Result {
 		// Native runtime objects can require a separate manifest-building link.
 		// Keep the first link eligible to publish the executable at each level.
-		mut args := ['-gc', 'none', '-d', 'no_segfault_handler']
+		mut args := ['-gc', 'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace']
 		args << extra
 		args << ['-o', output, source]
 		return run_driver_with_environment(v_bin, args, environment)
