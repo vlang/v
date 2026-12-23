@@ -37,61 +37,60 @@ fn test_driver_doc_detection_skips_all_option_values() {
 	v_bin := build_driver_cli_v3()
 	source := os.join_path(root, 'app.v')
 	os.write_file(source, "fn main() { println('option-value-doc') }\n")!
-	options := ['-d', '-define', '-cov', '-coverage']
-	// Give each run its own source path, implicit executable and coverage directory.
+	// Queue the independent builds together, each in its own working directory.
+	options := ['-cov', '-coverage', '-file-list', '-dump-c-flags', '-generate-c-project', '-d',
+		'-define', '-message-limit']
 	for option in options {
 		work_dir := os.join_path(root, option.trim_left('-'))
 		os.mkdir_all(work_dir)!
-		os.cp(source, os.join_path(work_dir, 'app.v'))!
+		if option in ['-d', '-define', '-cov', '-coverage'] {
+			os.cp(source, os.join_path(work_dir, 'app.v'))!
+		}
 	}
-	results := parallel.amap(options, fn [v_bin, root] (option string) os.Result {
-		work_dir := os.join_path(root, option.trim_left('-'))
-		return run_driver_in_work_folder(v_bin, ['-silent', option, 'doc', 'run',
-			os.join_path(work_dir, 'app.v')], work_dir)
-	}, workers: 4)
-	for i, result in results {
-		assert result.exit_code == 0, '${options[i]}: ${result.output}'
-		assert result.output == 'option-value-doc\n', result.output
-	}
-
-	project_case := os.join_path(root, 'project_case')
-	os.mkdir_all(project_case)!
-	file_list_case := os.join_path(root, 'file_list_case')
+	file_list_case := os.join_path(root, 'file-list')
 	os.mkdir_all(os.join_path(file_list_case, 'doc'))!
 	os.write_file(os.join_path(file_list_case, 'doc', 'extra.v'), "module main\n\nfn doc_option_value() string { return 'option-value-doc' }\n")!
 	file_list_main := os.join_path(file_list_case, 'main.v')
 	os.write_file(file_list_main, 'module main\n\nfn main() { println(doc_option_value()) }\n')!
-	dump_case := os.join_path(root, 'dump-c-flags')
-	os.mkdir_all(dump_case)!
-	dump_output := os.join_path(dump_case, 'out')
 
-	// These option values resolve in separate working directories.
-	project_build := spawn run_driver_in_work_folder(v_bin, ['-silent', '-generate-c-project',
-		'doc', source], project_case)
-	dump_build := spawn run_driver_in_work_folder(v_bin, ['-silent', '-dump-c-flags', 'doc', '-o',
-		dump_output, source], dump_case)
-	file_list := run_driver_in_work_folder(v_bin, ['-silent', '-file-list', 'doc', '-o', 'out',
-		file_list_main], file_list_case)
-	project := project_build.wait()
-	dump_result := dump_build.wait()
-	assert project.exit_code == 0, project.output
-	assert os.is_file(os.join_path(project_case, 'doc', 'app.c'))
-	assert file_list.exit_code == 0, file_list.output
-	file_list_run := cmdexec.run(os.join_path(file_list_case, 'out'), [])
-	assert file_list_run.exit_code == 0, file_list_run.output
-	assert file_list_run.output == 'option-value-doc\n', file_list_run.output
-	assert dump_result.exit_code == 0, dump_result.output
-	assert os.is_file(dump_output + $if windows { '.exe' } $else { '' })
-	assert os.is_file(os.join_path(dump_case, 'doc'))
-
-	// `-message-limit` takes a number (156d46a47f), so `doc` is an invalid limit; it is
-	// still read as the option's value, not as the `doc` command.
-	limit_case := os.join_path(root, 'message-limit')
-	os.mkdir_all(limit_case)!
-	limit := run_driver_in_work_folder(v_bin, ['-silent', '-message-limit', 'doc', '-o',
-		os.join_path(limit_case, 'out'), source], limit_case)
-	assert limit.exit_code != 0, limit.output
-	assert limit.output.contains('invalid message limit: doc'), limit.output
+	results := parallel.amap(options, fn [v_bin, root, source, file_list_main] (option string) os.Result {
+		work_dir := os.join_path(root, option.trim_left('-'))
+		args := match option {
+			'-generate-c-project' { [source] }
+			'-file-list' { ['-o', 'out', file_list_main] }
+			'-dump-c-flags', '-message-limit' { ['-o', os.join_path(work_dir, 'out'), source] }
+			else { ['run', os.join_path(work_dir, 'app.v')] }
+		}
+		return run_driver_in_work_folder(v_bin, ['-silent', option, 'doc', ...args], work_dir)
+	}, workers: 4)
+	for i, result in results {
+		option := options[i]
+		// The numeric limit must consume `doc` as its value and reject it.
+		if option == '-message-limit' {
+			assert result.exit_code != 0, result.output
+			assert result.output.contains('invalid message limit: doc'), result.output
+			continue
+		}
+		assert result.exit_code == 0, '${option}: ${result.output}'
+		work_dir := os.join_path(root, option.trim_left('-'))
+		match option {
+			'-generate-c-project' {
+				assert os.is_file(os.join_path(work_dir, 'doc', 'app.c'))
+			}
+			'-file-list' {
+				run := cmdexec.run(os.join_path(work_dir, 'out'), [])
+				assert run.exit_code == 0, run.output
+				assert run.output == 'option-value-doc\n', run.output
+			}
+			'-dump-c-flags' {
+				assert os.is_file(driver_cli_executable(os.join_path(work_dir, 'out')))
+				assert os.is_file(os.join_path(work_dir, 'doc'))
+			}
+			else {
+				assert result.output == 'option-value-doc\n', result.output
+			}
+		}
+	}
 }
 
 // Avoid linking unrelated runtime components in the cache fixtures.
