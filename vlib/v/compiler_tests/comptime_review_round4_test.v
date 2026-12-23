@@ -783,6 +783,19 @@ fn main() {
 
 fn test_comptime_reflection_rejections() {
 	round4_check_rejections('comptime_reflection_rejections', [
+		Round4Rejection{'non_sum_field_variants', 'type Choice = int | string
+struct Row {
+	choice Choice
+	count int
+}
+fn main() {
+	$for field in Row.fields {
+		$for variant in field.typ.variants {
+			println(variant.typ)
+		}
+	}
+}
+', 'int is not Sum type to use with .variants'},
 		Round4Rejection{'bad_variant_name_member', 'struct A {}
 struct B {}
 

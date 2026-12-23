@@ -4372,11 +4372,8 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 	}
 	if is_selector(node) {
 		base := t.first_child_node(node)
-		if base.kind == .ident && base.value == var_name {
-			if node.value == 'typ' { return t.make_int_literal(item.typ_id) }
-			if node.value == 'name' {
-				return t.make_string_literal(flat.demangle_named_variants(source_type_name(item.typ)))
-			}
+		if base.kind == .ident && base.value == var_name && node.value == 'typ' {
+			return t.make_int_literal(item.typ_id)
 		}
 	}
 	mut comptime_cond := ''

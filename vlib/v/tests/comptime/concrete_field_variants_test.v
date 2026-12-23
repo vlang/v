@@ -1,6 +1,7 @@
 type Choice = int | string
 
 struct Example {
+	count  int
 	choice Choice
 }
 
@@ -9,7 +10,7 @@ fn test_concrete_field_variants() {
 	$for field in Example.fields {
 		$if field.typ is $sumtype {
 			$for variant in field.typ.variants {
-				names << variant.name
+				names << typeof(variant.typ).name
 			}
 		}
 	}

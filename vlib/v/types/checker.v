@@ -23079,8 +23079,8 @@ fn (mut tc TypeChecker) check_comptime_for_source_type(id flat.NodeId, node flat
 			if comptime_for_declares_var_in_value(parent.value, node.typ_text()) {
 				return false
 			}
-			// A reflected field's type is known only after the outer loop unrolls.
-			if parent.value.ends_with('|fields') && node.typ_text().ends_with('.typ')
+			// The static body checks the field types that reach this variant loop.
+			if parts[1] == 'variants' && parent.value.ends_with('|fields') && node.typ_text().ends_with('.typ')
 				&& comptime_for_declares_var_in_value(parent.value, node.typ_text().all_before_last('.')) {
 				return false
 			}
@@ -23096,14 +23096,18 @@ fn (mut tc TypeChecker) check_comptime_for_source_type(id flat.NodeId, node flat
 	} else {
 		*unalias_type(unwrap_pointer(tc.parse_type(node.typ)))
 	}
+	return tc.check_comptime_for_resolved_source(id, node, parts[1], source_type)
+}
+
+fn (mut tc TypeChecker) check_comptime_for_resolved_source(id flat.NodeId, node flat.Node, kind string, source_type Type) bool {
 	mut message := ''
-	if parts[1] == 'fields' && source_type !is Unknown && source_type !is Void
+	if kind == 'fields' && source_type !is Unknown && source_type !is Void
 		&& source_type !is Struct && source_type !is Interface {
 		message = 'iterating over .fields is supported only for structs and interfaces, and ${node.typ_text()} is neither'
-	} else if parts[1] == 'values' && source_type !is Unknown && source_type !is Void
+	} else if kind == 'values' && source_type !is Unknown && source_type !is Void
 		&& source_type !is Enum {
 		message = 'iterating over .values is supported only for enums, and ${node.typ_text()} is not an enum'
-	} else if parts[1] == 'variants' && source_type !is Unknown && source_type !is Void
+	} else if kind == 'variants' && source_type !is Unknown && source_type !is Void
 		&& source_type !is SumType {
 		message = '${flat.source_type_name(flat.source_type_syntax(source_type.source_type_id()).unqualified())} is not Sum type to use with .variants'
 	}
@@ -23954,6 +23958,15 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		// Check nested reflection loops only after earlier declarations in the
 		// enclosing static body have entered the current scope.
 		tc.check_comptime_for_global_shadowing(id, node)
+		if loop_kind == 'fields' && field_cases.known && node.value.ends_with('|variants')
+			&& node.typ_text() == '${var_name}.typ' {
+			for field in field_cases.cases {
+				source := unalias_type(unwrap_pointer(tc.parse_type(field.typ)))
+				if tc.check_comptime_for_resolved_source(id, node, 'variants', *source) {
+					return
+				}
+			}
+		}
 		tc.check_comptime_for_members(id, node)
 		return
 	}
