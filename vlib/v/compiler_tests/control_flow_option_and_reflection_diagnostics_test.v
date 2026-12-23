@@ -1,3 +1,4 @@
+import arrays.parallel
 import json2
 import os
 import v.cmdexec
@@ -601,25 +602,38 @@ fn test_err_in_the_or_block_of_an_instance_of_a_generic_function() {
 	assert !result.output.contains(': error: '), result.output
 }
 
+struct UnwrappedNoneCase {
+	statement string
+	path      string
+	output    string
+}
+
 fn test_unwrapped_values_cannot_be_compared_with_none() {
 	dir := os.join_path(os.vtmp_dir(), 'unwrapped_none_${tempname.unique_token()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	path := os.join_path(dir, 'main.v')
-	output := os.join_path(dir, 'main.c')
+	mut none_cases := []UnwrappedNoneCase{}
 	for expression in ['maybe()? == none', 'none == maybe()?', 'maybe()? != none', 'none != maybe()?',
 		'maybe()? == (none)', '(none) != maybe()?', '(maybe() or { 0 }) == none', 'required()! == none'] {
 		for statement in ['assert ${expression}', 'if ${expression} { println("absent") }'] {
+			path := os.join_path(dir, 'main_${none_cases.len}.v')
+			output := os.join_path(dir, 'main_${none_cases.len}.c')
 			os.write_file(path, 'fn maybe() ?int { return 1 }
 fn required() !int { return 1 }
 fn main() { ${statement} }
 ')!
-			result := cmdexec.run(@VEXE, ['-gc', 'none', '-nocache', '-o', output, path])
-			assert result.exit_code != 0, '${statement}: ${result.output}'
-			assert result.output.contains('cannot compare with `none`'), result.output
-			assert result.output.contains('is not an Option'), result.output
-			assert !os.exists(output), 'the checker must reject the expression before C generation'
+			none_cases << UnwrappedNoneCase{statement, path, output}
 		}
+	}
+	results := parallel.amap(none_cases, fn (c UnwrappedNoneCase) os.Result {
+		return cmdexec.run(@VEXE, ['-gc', 'none', '-nocache', '-o', c.output, c.path])
+	}, workers: 4)
+	for i, result in results {
+		c := none_cases[i]
+		assert result.exit_code != 0, '${c.statement}: ${result.output}'
+		assert result.output.contains('cannot compare with `none`'), result.output
+		assert result.output.contains('is not an Option'), result.output
+		assert !os.exists(c.output), 'the checker must reject the expression before C generation'
 	}
 }
 
