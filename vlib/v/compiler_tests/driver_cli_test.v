@@ -911,8 +911,18 @@ fn main() {
 ')!
 	project_dir := os.join_path(root, r'project $with spaces')
 	project_dump := os.join_path(root, 'project_flags.txt')
-	generate := cmdexec.run(v_bin, ['-silent', '-cc', cc, '-prod', '-dump-c-flags', project_dump,
-		'-generate-c-project', project_dir, source])
+	generate_job := spawn cmdexec.run(v_bin, ['-silent', '-cc', cc, '-prod', '-dump-c-flags',
+		project_dump, '-generate-c-project', project_dir, source])
+	backslash_project_dir := os.join_path(root, r'project\backslash')
+	mut backslash_generate := os.Result{}
+	$if !windows {
+		backslash_generate = cmdexec.run(v_bin, ['-silent', '-generate-c-project',
+			backslash_project_dir, source])
+	}
+	generate := generate_job.wait()
+	$if !windows {
+		assert backslash_generate.exit_code == 0, backslash_generate.output
+	}
 	assert generate.exit_code == 0, generate.output
 	build_command := os.read_file(os.join_path(project_dir, 'build_command.txt'))!
 	project_flags := os.read_lines(project_dump)!
@@ -929,12 +939,6 @@ fn main() {
 	assert !batch_command.contains("'${project_dir}"), batch_command
 	makefile := os.read_file(os.join_path(project_dir, 'Makefile'))!
 	assert makefile.contains(r'project $$with spaces'), makefile
-	backslash_project_dir := os.join_path(root, r'project\backslash')
-	$if !windows {
-		backslash_generate := cmdexec.run(v_bin, ['-silent', '-generate-c-project',
-			backslash_project_dir, source])
-		assert backslash_generate.exit_code == 0, backslash_generate.output
-	}
 	// Each project has its own output. Keep make and the script sequential within each one.
 	bin_output := os.join_path(root, 'effective_flags')
 	bin_dump := os.join_path(root, 'binary_flags.txt')
@@ -949,13 +953,12 @@ fn main() {
 		make_job := spawn cmdexec.run('make', ['-C', project_dir])
 		backslash_build := cmdexec.run('sh', [os.join_path(backslash_project_dir, 'build.sh')])
 		make_build := make_job.wait()
-		compile = binary_build.wait()
-		assert make_build.exit_code == 0, make_build.output
-		assert backslash_build.exit_code == 0, backslash_build.output
-
 		backslash_job := spawn cmdexec.run('make', ['-C', backslash_project_dir])
 		project_build := cmdexec.run('sh', [os.join_path(project_dir, 'build.sh')])
 		backslash_make := backslash_job.wait()
+		compile = binary_build.wait()
+		assert make_build.exit_code == 0, make_build.output
+		assert backslash_build.exit_code == 0, backslash_build.output
 		assert project_build.exit_code == 0, project_build.output
 		assert backslash_make.exit_code == 0, backslash_make.output
 	}
