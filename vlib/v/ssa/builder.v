@@ -16333,7 +16333,10 @@ fn (mut b Builder) build_selector_addr(node flat.Node) ValueID {
 	if node.children_count == 0 {
 		return b.m.get_or_add_const(b.m.type_store.get_ptr(b.i8_type), '0')
 	}
-	base_id := b.a.child(&node, 0)
+	mut base_id := b.a.child(&node, 0)
+	for b.a.nodes[int(base_id)].kind == .paren {
+		base_id = b.a.child(&b.a.nodes[int(base_id)], 0)
+	}
 	base := b.a.nodes[int(base_id)]
 	if base.kind == .ident && base.value_text() == 'C' && node.value_text() == 'errno' {
 		return b.native_errno_addr()
