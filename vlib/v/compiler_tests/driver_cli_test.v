@@ -831,18 +831,34 @@ fn main() {
 }
 ")!
 	c99_output := os.join_path(root, 'compat_c99')
+	// Keep the prebuilt object separate from the C99 source build.
+	native_object := os.join_path(root, 'prebuilt.o')
+	native_object_compile := cmdexec.run('cc', ['-std=c99', '-c', c99_c_source, '-o', native_object])
+	assert native_object_compile.exit_code == 0, native_object_compile.output
+	object_source := os.join_path(root, 'compat_object.v')
+	os.write_file(object_source, '#flag @DIR/prebuilt.o
+
+fn C.v_compat_c99_probe() int
+
+fn main() {
+	println(C.v_compat_c99_probe())
+}
+')!
+	object_output := os.join_path(root, 'compat_object')
 	c99_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
 		'-macos-v3-compat-c99', '-o', c99_output, c99_source])
 	prod_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
 		'-o', output, source])
 	cg_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc', '-cg',
 		'-o', cg_output, source])
+	object_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o',
+		object_output, object_source])
 	g_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc', '-g',
 		'-o', g_output, source])
-	tcc_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o', tcc_output,
+	tcc_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o', tcc_output,
 		source])
+	object_compile := object_build.wait()
 	prod_compile := prod_build.wait()
-	tcc_compile := tcc_build.wait()
 	cg_compile := cg_build.wait()
 	c99_compile := c99_build.wait()
 
@@ -869,21 +885,6 @@ fn main() {
 	assert c99_run.exit_code == 0, c99_run.output
 	assert c99_run.output == '99\n', c99_run.output
 
-	native_object := os.join_path(root, 'compat_c99.o')
-	native_object_compile := cmdexec.run('cc', ['-std=c99', '-c', c99_c_source, '-o', native_object])
-	assert native_object_compile.exit_code == 0, native_object_compile.output
-	object_source := os.join_path(root, 'compat_object.v')
-	os.write_file(object_source, '#flag @DIR/compat_c99.o
-
-fn C.v_compat_c99_probe() int
-
-fn main() {
-	println(C.v_compat_c99_probe())
-}
-')!
-	object_output := os.join_path(root, 'compat_object')
-	object_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o',
-		object_output, object_source])
 	assert object_compile.exit_code == 0, object_compile.output
 	assert !object_compile.output.contains('tcc.exe'), object_compile.output
 	object_run := cmdexec.run(object_output, [])
