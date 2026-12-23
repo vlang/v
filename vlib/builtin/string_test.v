@@ -885,6 +885,46 @@ fn test_replace_each_preserves_nul_bytes_and_match_precedence() {
 	assert original.bytes() == [u8(97), 0, 98]
 }
 
+fn test_replace_each_byte_keys() {
+	// The first rule wins even for a deletion; output is never searched again.
+	assert 'aba'.replace_each(['a', 'b', 'a', 'c', '', 'z', 'b', 'a']) == 'bab'
+	assert 'abac'.replace_each(['a', '', 'a', 'xx', 'b', 'a', 'c', 'bb']) == 'abb'
+	assert 'ab'.replace_each(['a', 'bc', 'b', '', 'a', 'other']) == 'bc'
+	assert 'a\x00b'.replace_each(['', '!', 'a', '\x00', '\x00', 'ab', 'b', '']) == '\x00ab'
+	assert 'aaa'.replace_each(['a', '']) == ''
+	assert 'tail\n'.replace_each(['x', 'X', '\n', '', '\n', 'again']) == 'tail'
+	assert 'a\x00b'.replace_each(['\x00', '123', 'z', '']) == 'a123b'
+	// A later multi-byte key still requires the general overlap rules.
+	assert 'abcb'.replace_each(['b', 'B', 'abc', 'X', 'c', 'C']) == 'aBCB'
+}
+
+fn test_replace_each_sparse_byte_key() {
+	gap := 'x'.repeat(128)
+	// Only one distinct key occurs. Cover adjacent matches, both edges, and
+	// a suffix with no match after the last replacement.
+	text := '\x00\x00' + gap + '\x00'
+	assert text.replace_each(['z', '', '\x00', 'ab', '\x00', '!']) == 'abab' + gap + 'ab'
+	assert (text + gap).replace_each(['\x00', '']) == gap + gap
+}
+
+fn test_replace_each_all_byte_values() {
+	mut input := []u8{}
+	mut pairs := []string{}
+	mut expected := []u8{}
+	for i in 0 .. 256 {
+		input << u8(i)
+		pairs << [u8(i)].bytestr()
+		pairs << [u8(255 - i)].bytestr()
+		expected << u8(255 - i)
+	}
+	original := input.bytestr()
+	result := original.replace_each(pairs)
+	assert result.bytes() == expected
+	assert original.bytes() == input
+	// V strings must have a terminator beyond their payload, even after a NUL.
+	assert unsafe { result.str[result.len] } == 0
+}
+
 fn test_replace_each_skips_consumed_spans() {
 	n := 8192
 	run := 'a'.repeat(n)

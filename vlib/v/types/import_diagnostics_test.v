@@ -152,6 +152,41 @@ fn test_qualified_field_and_enum_value_attributes_use_imports() {
 	}
 }
 
+// attribute_import_notices returns the unused import notices of `source`.
+fn attribute_import_notices(source string) ![]string {
+	path := os.join_path(os.vtmp_dir(), 'v_selective_attribute_import_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	os.write_file(path, source)!
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := TypeChecker.new(a)
+	tc.collect(a)
+	tc.check_unused_import_diagnostics()
+	return tc.notices.map(it.msg)
+}
+
+fn test_selectively_imported_attributes_use_imports() {
+	for declaration in ['@[Skip]\nstruct Item {}\n', '@[Skip(4)]\nstruct Item {}\n',
+		"@[Skip: 'x']\nstruct Item {}\n", '@[inline; Skip(4)]\nfn run() {}\n',
+		'struct Item {\n\tname string @[Skip(4)]\n}\n', 'enum Kind {\n\tfirst @[Skip]\n}\n'] {
+		notices := attribute_import_notices('import schema { Skip }\n${declaration}fn main() {}\n')!
+		assert notices.len == 0, '${declaration}: ${notices}'
+	}
+}
+
+// Other attribute names, quoted attributes and call arguments do not name the
+// selected schema.
+fn test_unrelated_attributes_leave_selective_imports_unused() {
+	for declaration in ['struct Item {}\n', '@[Other(4)]\nstruct Item {}\n', "@['Skip']\nstruct Item {}\n",
+		"@[Other('Skip')]\nstruct Item {}\n", 'struct Item {\n\tname string @[Other]\n}\n',
+		"struct Item {\n\tname string @['Skip']\n}\n", 'enum Kind {\n\tfirst @[Other]\n}\n'] {
+		notices := attribute_import_notices('import schema { Skip }\n${declaration}fn main() {}\n')!
+		assert notices.len == 1, '${declaration}: ${notices}'
+		assert notices[0].contains("module 'schema' is imported but never used"), '${declaration}: ${notices}'
+	}
+}
+
 fn test_sql_table_references_use_imports() {
 	path := os.join_path(os.vtmp_dir(), 'v_sql_table_import_${os.getpid()}.v')
 	defer { os.rm(path) or {} }

@@ -73,7 +73,7 @@ fn test_inline_access_with_leading_attributes() {
 	assert value.other == 3
 	$for field in InlineAttributedAccess.fields {
 		assert field.is_pub
-		assert 'required' in field.attrs
+		assert field.attributes.any(it.name == 'required')
 		$if field.name == 'other' {
 			assert field.is_mut
 		}

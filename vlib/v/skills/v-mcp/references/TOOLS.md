@@ -113,6 +113,11 @@ The AST of one file, in exactly the format `v ast -p` prints.
 properties. Both keep the answer small enough to read in full. A large file is
 truncated, and the response says so.
 
+### `v_doc`
+
+Search the language reference with `{"query":"defer"}`. Choose an excerpt from
+`matches`, then call `v_doc` again with just that result's `line` to read the section.
+
 ### `v_stdlib_doc`
 
 The documentation of a standard library module or one of its symbols.
