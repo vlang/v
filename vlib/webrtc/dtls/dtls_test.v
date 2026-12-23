@@ -1011,7 +1011,13 @@ fn test_close_sends_one_protected_warning() {
 	pair.client.close()
 	pair.client.close()
 	assert pair.client.send_sequence == before + 1
-	records := pair.server.receive_records(time.second)!
+	// On a slow host the client may have retransmitted its last flight. The
+	// server discards that datagram and returns no records for it.
+	mut records := []Record{}
+	deadline := time.now().add(5 * time.second)
+	for records.len == 0 && time.now() < deadline {
+		records = pair.server.receive_records(time.second)!
+	}
 	assert records.len == 1
 	alert := records[0]
 	assert alert.epoch == 1

@@ -103,6 +103,29 @@ fn ask_responder(responder &mdns.Responder, query []u8, destination netaddr.IpAd
 	return buf[..n]
 }
 
+// keeps_its_source reports whether a datagram this host sends to its own
+// address arrives from that address. Docker masquerades what leaves the bridge
+// network, which also rewrites datagrams to the bridge's own address: they
+// arrive from another interface, and the responder is right not to answer.
+fn keeps_its_source(address netaddr.IpAddr) !bool {
+	mut receiver := net.listen_udp('0.0.0.0:0')!
+	defer {
+		receiver.close() or {}
+	}
+	mut sender := net.listen_udp('0.0.0.0:0')!
+	defer {
+		sender.close() or {}
+	}
+	port := transport.local_addr(receiver)!.port
+	sender.write_to(transport.socket_addr_to_net(netaddr.SocketAddr.new(address, port))!, [
+		u8(1),
+	])!
+	receiver.set_read_timeout(2 * time.second)
+	mut buf := []u8{len: 16}
+	_, peer := receiver.read(mut buf)!
+	return transport.socket_addr_from_net(peer)!.ip.equal(address)
+}
+
 fn test_closing_an_agent_withdraws_its_names_from_a_shared_responder() ! {
 	mut responder := mdns.Responder.new(port: 0)!
 	responder.start()
@@ -119,7 +142,8 @@ fn test_closing_an_agent_withdraws_its_names_from_a_shared_responder() ! {
 	mut named := []Candidate{}
 	for candidate in agent.local_candidates() {
 		// IPv4 only: the responder socket is IPv4.
-		if candidate.hostname != '' && candidate.address.ip.family == .ipv4 {
+		if candidate.hostname != '' && candidate.address.ip.family == .ipv4
+			&& keeps_its_source(candidate.address.ip)! {
 			named << candidate
 		}
 	}
