@@ -11954,13 +11954,18 @@ fn (mut tc TypeChecker) ownership_end_branch_group() {
 }
 
 // ownership_drop_pending_branch_moves forgets the moves of `name` that value branches
-// (`if`, `match` and `or` expressions) recorded before `name` gets a new value. These moves
-// are merged after the assignment, and would mark the new value as moved: `s` in
-// `arr << s; s = f() or { d }` would stay a moved name, so the next `arr << s` would not
-// record its move, and the assignment after it would free the element of `arr`.
+// (`if`, `match` and `or` expressions) inherited from before the branches, when `name` gets
+// a new value. Pending moves are merged after the assignment, and would mark the new value as
+// moved: `s` in `arr << s; s = f() or { d }` would stay a moved name, so the next `arr << s`
+// would not record its move, and the assignment after it would free the element of `arr`.
+// A move inside a branch, as in `s = if c { eat(s) } else { d }`, is kept: the assignment
+// drops the old value on every path, so later uses of `s` must stay rejected.
 fn (mut tc TypeChecker) ownership_drop_pending_branch_moves(name string) {
 	mut st := tc.ownership_state()
 	for mut group in st.pending_value_branch_groups {
+		if name !in group.base.moved_vars {
+			continue
+		}
 		for mut branch in group.branches {
 			branch.moved_vars.delete(name)
 		}
@@ -12772,6 +12777,9 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 	if tc.ownership_effects_disabled() {
 		return
 	}
+	if !is_decl {
+		tc.ownership_note_unowned_multi_reassignment(lhs_ids, rhs_type.types)
+	}
 	// Guards retain an Option/Result RHS and have separate slot/drop metadata.
 	// Reassignments keep their existing move and replacement rules.
 	track_slots := tc.autofree_mode && is_decl && tc.ownership_expr_is_multi_return(rhs_id)
@@ -12883,6 +12891,7 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 			mut st := tc.ownership_state()
 			st.moved_vars.delete(lhs_name)
 		}
+		tc.ownership_drop_pending_branch_moves(lhs_name)
 		tc.ownership_clear_descendant_state(lhs_name)
 		if owns_slot {
 			tc.ownership_mark_owned(lhs_name, rhs_type.types[i], assign_id)
@@ -13036,6 +13045,44 @@ fn (mut tc TypeChecker) ownership_clone_retained_tuple_projection(id flat.NodeId
 	tc.ownership_state().borrowed_projection_actions[int(id)] = action
 }
 
+// ownership_note_unowned_reassignment records that the assignment `at` must not drop the
+// previous value of `lhs_name`, when another value owns its storage. `at` is the assignment
+// itself, or the target node of one value of a multiple assignment.
+fn (mut tc TypeChecker) ownership_note_unowned_reassignment(lhs_name string, lhs_type Type, at flat.NodeId) {
+	// Reinitializing a fully moved local must not destroy its old bits: that
+	// storage now belongs to the move destination. Record the assignment for
+	// lowering before `ownership_assign_to_name` installs the new value.
+	if !tc.ownership_storage_participates(lhs_name) {
+		// A borrowed string header does not own its previous backing storage. Preserve
+		// that fact before assignment releases the old binding's source loan.
+		if unalias_type(lhs_type) is String {
+			if _ := tc.ownership_borrowed_alias_source(lhs_name, false) {
+				tc.ownership_state().skip_drop_before_assign[int(at)] = true
+			}
+		}
+		// A local set from `unsafe { o.field }` shares storage the source still owns.
+		if tc.autofree_mode && tc.ownership_type_requires_destruction(lhs_type) {
+			mut st := tc.ownership_state()
+			if st.autofree_unsafe_aliases['${st.cur_fn}\x01${lhs_name}'] {
+				st.skip_drop_before_assign[int(at)] = true
+			}
+		}
+		if moved := tc.ownership_moved_conflict(lhs_name) {
+			// Dynamic indexes collapse to `[*]`, so equal ownership names do not prove that
+			// the assignment targets the slot that was moved and cleared. Dropping a cleared
+			// same-slot value is safe; suppress the drop only for an exact static slot.
+			if moved.name == lhs_name && !ownership_storage_key_has_dynamic_index(lhs_name) {
+				tc.ownership_state().skip_drop_before_assign[int(at)] = true
+			}
+		}
+	} else if !tc.autofree_mode && lhs_name.contains('.')
+		&& !ownership_storage_key_has_dynamic_index(lhs_name) && lhs_name in tc.ownership_state().moved_vars {
+		// A field moved out of a still-owned struct is reinitialized. Its old bits
+		// belong to the move destination, so the replacement must not destroy them.
+		tc.ownership_state().skip_drop_before_assign[int(at)] = true
+	}
+}
+
 fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type Type, rhs_type Type, op flat.Op, assign_id flat.NodeId) {
 	if tc.ownership_effects_disabled() {
 		return
@@ -13096,38 +13143,7 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 			}
 		}
 	}
-	// Reinitializing a fully moved local must not destroy its old bits: that
-	// storage now belongs to the move destination. Record the assignment for
-	// lowering before `ownership_assign_to_name` installs the new value.
-	if !tc.ownership_storage_participates(lhs_name) {
-		// A borrowed string header does not own its previous backing storage. Preserve
-		// that fact before assignment releases the old binding's source loan.
-		if unalias_type(lhs_type) is String {
-			if _ := tc.ownership_borrowed_alias_source(lhs_name, false) {
-				tc.ownership_state().skip_drop_before_assign[int(assign_id)] = true
-			}
-		}
-		// A local set from `unsafe { o.field }` shares storage the source still owns.
-		if tc.autofree_mode && tc.ownership_type_requires_destruction(lhs_type) {
-			mut st := tc.ownership_state()
-			if st.autofree_unsafe_aliases['${st.cur_fn}\x01${lhs_name}'] {
-				st.skip_drop_before_assign[int(assign_id)] = true
-			}
-		}
-		if moved := tc.ownership_moved_conflict(lhs_name) {
-			// Dynamic indexes collapse to `[*]`, so equal ownership names do not prove that
-			// the assignment targets the slot that was moved and cleared. Dropping a cleared
-			// same-slot value is safe; suppress the drop only for an exact static slot.
-			if moved.name == lhs_name && !ownership_storage_key_has_dynamic_index(lhs_name) {
-				tc.ownership_state().skip_drop_before_assign[int(assign_id)] = true
-			}
-		}
-	} else if !tc.autofree_mode && lhs_name.contains('.')
-		&& !ownership_storage_key_has_dynamic_index(lhs_name) && lhs_name in tc.ownership_state().moved_vars {
-		// A field moved out of a still-owned struct is reinitialized. Its old bits
-		// belong to the move destination, so the replacement must not destroy them.
-		tc.ownership_state().skip_drop_before_assign[int(assign_id)] = true
-	}
+	tc.ownership_note_unowned_reassignment(lhs_name, lhs_type, assign_id)
 	assignment_type := tc.ownership_assignment_type(lhs_type, rhs_type)
 	if tc.ownership_type_requires_destruction(assignment_type)
 		&& tc.ownership_rhs_borrows_indexed_storage(rhs_id) {
@@ -13311,6 +13327,17 @@ fn (tc &TypeChecker) ownership_assignment_type(lhs_type Type, rhs_type Type) Typ
 	return lhs_type
 }
 
+// ownership_note_unowned_multi_reassignment calls ownership_note_unowned_reassignment for each
+// named target of a multiple assignment, before its values move into the targets.
+fn (mut tc TypeChecker) ownership_note_unowned_multi_reassignment(lhs_ids []flat.NodeId, lhs_types []Type) {
+	for i, lhs_id in lhs_ids {
+		lhs_name := tc.ownership_lhs_name(lhs_id)
+		if i < lhs_types.len && lhs_name.len > 0 && lhs_name != '_' {
+			tc.ownership_note_unowned_reassignment(lhs_name, lhs_types[i], lhs_id)
+		}
+	}
+}
+
 fn (mut tc TypeChecker) ownership_after_assign_pairs(lhs_ids []flat.NodeId, rhs_ids []flat.NodeId, lhs_types []Type, rhs_types []Type, op flat.Op, assign_id flat.NodeId) {
 	if lhs_ids.len <= 1 || op != .assign {
 		for i, lhs_id in lhs_ids {
@@ -13324,6 +13351,7 @@ fn (mut tc TypeChecker) ownership_after_assign_pairs(lhs_ids []flat.NodeId, rhs_
 	mut temp_names := []string{cap: lhs_ids.len}
 	mut pointer_alias_targets := []string{len: lhs_ids.len}
 	mut has_pointer_alias_target := []bool{len: lhs_ids.len}
+	tc.ownership_note_unowned_multi_reassignment(lhs_ids, lhs_types)
 	for i, lhs_id in lhs_ids {
 		if i >= rhs_ids.len || i >= lhs_types.len {
 			temp_names << ''
@@ -22496,6 +22524,7 @@ pub fn (tc &TypeChecker) ownership_guard_clones_slot(id flat.NodeId, slot int) b
 // ownership_assignment_reinitializes_moved_value reports whether the previous value
 // was moved or is a borrowed string header. The transformer uses this to avoid
 // dropping storage owned by another value when the assignment replaces the binding.
+// `id` is the assignment, or one target of a multiple assignment.
 pub fn (tc &TypeChecker) ownership_assignment_reinitializes_moved_value(id flat.NodeId) bool {
 	return int(id) >= 0 && tc.ownership != unsafe { nil }
 		&& tc.ownership.skip_drop_before_assign[int(id)]

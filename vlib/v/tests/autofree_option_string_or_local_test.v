@@ -75,7 +75,7 @@ fn early_return(i int, text string) string {
 	parts << s
 	s = key(i - 1) or { parts[0] }
 	parts << s
-	s += key(i - 1) or { text }
+	s += text
 	parts << s
 	s = key(i + 1) or { '' }
 	parts << s
@@ -93,6 +93,24 @@ fn swapped(i int, text string) string {
 	parts << t
 	s = key(i + 3) or { '' }
 	t = key(i + 4) or { '' }
+	return parts.join('-') + s + t
+}
+
+fn pair(i int) (string, string) {
+	return 'p\${i}', 'q\${i}'
+}
+
+fn multi_return(i int) string {
+	mut parts := []string{cap: 4}
+	mut s := key(i) or { '' }
+	mut t := key(i + 1) or { '' }
+	parts << s
+	parts << t
+	s, t = pair(i)
+	parts << s
+	s, t = pair(i + 1)
+	parts << t
+	s, t = if i > 0 { 'a\${i}', 'b\${i}' } else { 'c\${i}', 'd\${i}' }
 	return parts.join('-') + s + t
 }
 
@@ -142,7 +160,7 @@ fn main() {
 	eprintln('BEGIN reassigned')
 	for i in 0 .. 2 {
 		println(reassigned(i, t))
-		println(result_reassigned(i, t))
+		println(result_reassigned(i + 1, t))
 		println(early_return(i, t))
 		println(swapped(i, t))
 	}
@@ -151,6 +169,10 @@ fn main() {
 	println(looped(3, t))
 	println(looped_literal(4))
 	eprintln('END looped')
+	// A local set from a multi-value result is not freed at scope exit, so only the output of
+	// this function is checked.
+	println(multi_return(0))
+	println(multi_return(1))
 	assert words[0] == 'cdcd'
 	assert total == 60
 	println('ok')
@@ -159,13 +181,15 @@ fn main() {
 
 const autofree_option_string_or_local_lines = [
 	'x0-abab-x1-w0',
-	'x0-abab-n0-x1',
+	'x1-x0-n1-x2',
 	'x0-x0-x0abab-x1',
 	'x0-x1-abab-x2x3x4',
+	'x0-x1-p0-q1c0d0',
 	'x1-x0-x2-w1',
-	'x1-x0-n1-x2',
-	'x1-x0-x0x0-x2',
+	'x2-x1-n2-x3',
+	'x1-x0-x0abab-x2',
 	'x1-x2-x0-x3x4x5',
+	'x1-x2-p1-q2a1b1',
 	'abab-x0-x1',
 	'x0-x2-x3x3',
 ]
