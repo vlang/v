@@ -2019,10 +2019,8 @@ User-defined struct methods named `map` keep their declared return type, includi
 Additionally, `.any()` and `.all()` can be used to conveniently test
 for elements that satisfy a condition.
 
-Predicate evaluation can depend on the backend. The default C backend evaluates
-each element's predicate. With `-b fastc`, `.any()` stops at the first match and
-`.all()` stops at the first rejection. Use predicates without side effects for
-consistent behavior across backends.
+The default C and FastC backends evaluate the predicate for every element, even
+when an earlier element has already determined the result of `.any()` or `.all()`.
 
 ```v
 nums := [1, 2, 3]
@@ -12896,10 +12894,9 @@ ARM64 floating-point comparisons with NaN return false for `==`, `<`, `<=`, `>` 
 and true for `!=`.
 ARM64 builds reject native source files included with `#include`, `#insert`, `#preinclude`, or
 `#postinclude`, because its linker cannot link those sources yet. Use the C backend for them.
-ARM64 knows a fixed set of platform C constants. When producing a macOS ARM64 executable,
-it can ask the C toolchain for additional constants from the build's C includes and flags.
-Use the C backend if the native executable build still reports an unresolved C constant.
-Standalone ARM64 object output uses the known constants available to the native backend.
+ARM64 knows a fixed set of platform C constants. For macOS ARM64 executables and
+standalone objects, it can also ask the C toolchain for constants from the build's
+C includes and flags. Use the C backend if a constant still cannot be resolved.
 The supported set includes the memory-order and pthread compatibility constants used by
 V's synchronization runtime.
 The supported signal and terminal constants also include `C.SIGSTOP` and `C.BRKINT`.
