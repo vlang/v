@@ -12,7 +12,7 @@ pub struct WriterOptions {
 pub mut:
 	file_mode int = 0o644
 	dir_mode  int = 0o755
-	mtime     i64 = 0
+	mtime     i64
 }
 
 // Writer writes a tar archive to an io.Writer. Entries are added whole with
@@ -37,10 +37,14 @@ pub fn new_writer(w io.Writer, options WriterOptions) &Writer {
 
 // add_file adds a regular file entry holding `data`. The name is split into
 // the ustar prefix and name fields when it does not fit the name field; a
-// name that cannot be split that way is rejected before anything is written.
+// name that cannot be split that way is rejected before anything is written, and
+// so is a name ending in `/`, which other tar readers treat as a directory.
 pub fn (mut tw Writer) add_file(name string, data []u8) ! {
 	if tw.closed {
 		return error('tar: writer is closed')
+	}
+	if name.ends_with('/') {
+		return error('tar: file entry name ends with a slash: ${name}')
 	}
 	name_field, prefix_field := tar_split_name(name)!
 	header := tw.build_header(name_field, prefix_field, tw.options.file_mode, u64(data.len),
@@ -54,9 +58,13 @@ pub fn (mut tw Writer) add_file(name string, data []u8) ! {
 }
 
 // add_dir adds a directory entry. A trailing slash is appended when missing.
+// An empty name is rejected before anything is written.
 pub fn (mut tw Writer) add_dir(name string) ! {
 	if tw.closed {
 		return error('tar: writer is closed')
+	}
+	if name == '' {
+		return error('tar: entry name is empty')
 	}
 	dir_name := if name.ends_with('/') { name } else { '${name}/' }
 	name_field, prefix_field := tar_split_name(dir_name)!

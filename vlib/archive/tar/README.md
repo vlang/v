@@ -44,8 +44,8 @@ Look also in `examples` folder the `tar_gz_reader.v` program.
 `tar.Writer` writes ustar archives holding whole regular-file and directory entries to any
 `io.Writer`. Names longer than the 100-byte name field are split across the ustar prefix
 (at most 131 bytes, as this module's reader accepts) and name fields, or rejected when no
-such split exists. `close()` writes the terminating blank blocks and does not close the
-underlying writer.
+such split exists. Empty names and file names ending in `/` are rejected too. `close()` writes
+the terminating blank blocks and does not close the underlying writer.
 
 ```v
 import archive.tar

@@ -115,6 +115,26 @@ fn test_writer_long_and_invalid_names() {
 	assert buf2.bytes().len == 0
 }
 
+fn test_writer_rejects_empty_directory_name() {
+	mut buf := bytes.new_buffer()
+	mut w := new_writer(&buf, WriterOptions{})
+	mut message := ''
+	w.add_dir('') or { message = err.msg() }
+	assert message == 'tar: entry name is empty'
+	assert buf.bytes().len == 0
+}
+
+fn test_writer_rejects_file_names_ending_in_a_slash() {
+	mut buf := bytes.new_buffer()
+	mut w := new_writer(&buf, WriterOptions{})
+	for name in ['b/', 'a/b/', '/'] {
+		mut message := ''
+		w.add_file(name, 'two'.bytes()) or { message = err.msg() }
+		assert message == 'tar: file entry name ends with a slash: ${name}'
+		assert buf.bytes().len == 0
+	}
+}
+
 fn test_writer_close_lifecycle() {
 	mut buf := bytes.new_buffer()
 	mut w := new_writer(&buf, WriterOptions{})
