@@ -156,6 +156,53 @@ fn test_ulids_should_be_lexicographically_ordered_when_not_in_same_millisecond()
 
 const seed_pair = [u32(0x1234_5678), 0x9abc_def0]
 
+fn identifiers_after_seeding() []string {
+	rand.seed(seed_pair)
+	mut session := rand.new_uuid_v7_session()
+	// Leave out the timestamps, which differ between two calls anyway.
+	return [rand.uuid_v4(), rand.uuid_v7()[19..], session.next()[19..], rand.ulid()[10..],
+		rand.ulid_at_millisecond(1)]
+}
+
+fn test_identifiers_do_not_depend_on_the_seed_of_the_default_generator() {
+	first := identifiers_after_seeding()
+	second := identifiers_after_seeding()
+	for i, id in first {
+		assert id != second[i]
+	}
+}
+
+fn test_ulids_of_a_seeded_generator_are_reproducible() {
+	mut rng := rand.new_default(seed_: seed_pair)
+	assert rng.ulid_at_millisecond(1_700_000_000_000) == '01HF7YAT0075K88S49ZRKB4BHP'
+	assert rng.ulid_at_millisecond(1_700_000_000_000) == '01HF7YAT00Z5CH6WD1M6E48HA6'
+}
+
+fn generate_identifiers(count int) []string {
+	mut ids := []string{cap: 3 * count}
+	for _ in 0 .. count {
+		ids << rand.uuid_v4()
+		ids << rand.uuid_v7()
+		ids << rand.ulid()
+	}
+	return ids
+}
+
+fn test_identifiers_are_unique_across_threads() {
+	mut threads := []thread []string{}
+	for _ in 0 .. 8 {
+		threads << spawn generate_identifiers(2000)
+	}
+	mut seen := map[string]bool{}
+	for ids in threads.wait() {
+		for id in ids {
+			assert id !in seen, 'duplicate identifier ${id}'
+			seen[id] = true
+		}
+	}
+	assert seen.len == 8 * 3 * 2000
+}
+
 fn test_new_default_with_an_explicit_seed_is_reproducible() {
 	seeded := config.PRNGConfigStruct{
 		seed_: seed_pair
