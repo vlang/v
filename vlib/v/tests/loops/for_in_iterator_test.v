@@ -45,7 +45,7 @@ fn test_for_in_iterator_with_tmp_expr() {
 
 struct Split[T] {
 	arr  []T
-	pred fn (T) bool
+	pred fn (T) bool @[required]
 mut:
 	idx int
 }

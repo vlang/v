@@ -459,6 +459,18 @@ fn test_wasm_implicit_main() {
 	run_wasi_expect(wasm, ['hello script'])
 }
 
+fn compile_wasm_modes(dir string, source string, flags ...string) []string {
+	compiler := v_binary()
+	output := os.join_path(dir, 'main.wasm')
+	optimized := os.join_path(dir, 'main_prod.wasm')
+	job := spawn os.exec([compiler, ...flags, '-b', 'wasm', '-o', output, source])
+	prod := os.exec([compiler, '-prod', ...flags, '-b', 'wasm', '-o', optimized, source])
+	normal := job.wait()
+	assert normal.exit_code == 0, normal.output
+	assert prod.exit_code == 0, prod.output
+	return [output, optimized]
+}
+
 fn assert_wasm_source_before_and_after_optimization(name string, source string, checks string) {
 	dir := os.join_path(os.vtmp_dir(), 'wasm_review_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
@@ -474,14 +486,8 @@ const { instance } = await WebAssembly.instantiate(bytes, {});
 const e = instance.exports;
 ${checks}
 ") or { panic(err) }
-	for production in [false, true] {
-		output := os.join_path(dir, 'main_${production}.wasm')
-		mut args := [v_binary(), '-enable-globals', '-b', 'wasm', '-o', output, source_path]
-		if production {
-			args.insert(1, '-prod')
-		}
-		result := os.exec(args)
-		assert result.exit_code == 0, result.output
+	for i, output in compile_wasm_modes(dir, source_path, '-enable-globals') {
+		production := i == 1
 		assert_valid_wasm(output)
 		if node := node_path() {
 			execution := run_node(node, runner, output)
@@ -725,22 +731,14 @@ assert.equal(e.runtime_control(), ${native_hash}n);
 }
 
 fn test_wasm_user_hash_runtime_name_in_main() {
-	source := os.join_path(os.vtmp_dir(), 'wasm_user_hash_${os.getpid()}.v')
-	output := os.join_path(os.vtmp_dir(), 'wasm_user_hash_${os.getpid()}.wasm')
-	defer {
-		os.rm(source) or {}
-		os.rm(output) or {}
-	}
+	dir := os.join_path(os.vtmp_dir(), 'wasm_user_hash_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	source := os.join_path(dir, 'main.v')
 	os.write_file(source, 'fn wyhash64(a u64, b u64) u64 { return a + b }
 fn main() { println(wyhash64(3, 4)) }
 ') or { panic(err) }
-	for production in [false, true] {
-		mut args := [v_binary(), '-b', 'wasm', '-o', output, source]
-		if production {
-			args.insert(1, '-prod')
-		}
-		result := os.exec(args)
-		assert result.exit_code == 0, result.output
+	for output in compile_wasm_modes(dir, source) {
 		assert_valid_wasm(output)
 		run_wasi_expect(output, ['7'])
 	}
@@ -760,14 +758,7 @@ println(callback())
 fn value() int { return 21 }
 pub fn answer() int { return value() * 2 }
 ') or { panic(err) }
-	for production in [false, true] {
-		output := os.join_path(dir, 'main_${production}.wasm')
-		mut args := [v_binary(), '-b', 'wasm', '-o', output, main_v]
-		if production {
-			args.insert(1, '-prod')
-		}
-		result := os.exec(args)
-		assert result.exit_code == 0, result.output
+	for output in compile_wasm_modes(dir, main_v) {
 		assert_valid_wasm(output)
 		run_wasi_expect(output, ['42', '42'])
 	}
@@ -1045,15 +1036,7 @@ fn test_wasm_add_example_in_javascript_and_wasmer() {
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	example_dir := os.join_path(os.dir(os.dir(v_dir)), 'examples', 'wasm')
-	for production in [false, true] {
-		output := os.join_path(dir, 'add.wasm')
-		mut args := [v_binary(), '-b', 'wasm', '-o', output]
-		if production {
-			args << '-prod'
-		}
-		args << os.join_path(example_dir, 'add.v')
-		build := os.exec(args)
-		assert build.exit_code == 0, build.output
+	for output in compile_wasm_modes(dir, os.join_path(example_dir, 'add.v')) {
 		assert_valid_wasm(output)
 		if node := node_path() {
 			result := os.exec([node, os.join_path(example_dir, 'add.mjs'), output])
@@ -1077,7 +1060,6 @@ fn test_wasm_host_imports_and_shared_allocator() {
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'host.wasm.v')
-	output := os.join_path(dir, 'host.wasm')
 	runner := os.join_path(dir, 'host.mjs')
 	os.write_file(source, '
 module main
@@ -1136,14 +1118,7 @@ assert.deepEqual([...new Uint8Array(e.memory.buffer, p, 3)], [20, 22, 7]);
 assert.ok(new Uint8Array(e.memory.buffer, r, 100).every(x => x === 9));
 assert.throws(() => e.__v_alloc(-1), WebAssembly.RuntimeError);
 ") or { panic(err) }
-	for production in [false, true] {
-		mut args := [v_binary(), '-b', 'wasm', '-o', output]
-		if production {
-			args << '-prod'
-		}
-		args << source
-		build := os.exec(args)
-		assert build.exit_code == 0, build.output
+	for output in compile_wasm_modes(dir, source) {
 		result := os.exec([node, runner, output])
 		assert result.exit_code == 0, result.output
 	}

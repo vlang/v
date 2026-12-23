@@ -21,11 +21,20 @@ fn batched_inputs_build_args(binary string) []string {
 	return args
 }
 
-fn test_internal_tests_of_one_module_build_into_one_binary() ! {
+fn test_batched_internal_and_main_module_inputs() ! {
 	root := batched_inputs_root()!
 	defer {
 		os.rmdir_all(root) or {}
 	}
+	main_root := batched_inputs_root()!
+	defer { os.rmdir_all(main_root) or {} }
+	main_inputs := write_batched_main_inputs(main_root)!
+	main_binary := os.join_path(main_root, if os.user_os() == 'windows' {
+		'batch.exe'
+	} else {
+		'batch'
+	})
+
 	os.write_file(os.join_path(root, 'util.v'), 'module util\n\npub fn twice(x int) int {\n\treturn 2 * x\n}\n')!
 	first := os.join_path(root, 'first_test.v')
 	second := os.join_path(root, 'second_test.v')
@@ -47,12 +56,18 @@ fn test_failing() {
 		'VTEST_ONLY_FN': ''
 	}
 	binary := os.join_path(root, 'batch')
+	main_job := spawn cmdexec.run_in_merged_with_env(@VEXE, [
+		...batched_inputs_build_args(main_binary),
+		...main_inputs,
+	], main_root, env)
 	built := cmdexec.run_in_merged_with_env(@VEXE, [
 		...batched_inputs_build_args(binary),
 		first,
 		second,
 		failing,
 	], root, env)
+	main_build := main_job.wait()
+	assert main_build.exit_code == 0, main_build.output
 	assert built.exit_code == 0, built.output
 	passed := cmdexec.run_in_merged_with_env(binary, [], root, {
 		'VTEST_BATCH_FAIL': ''
@@ -73,30 +88,19 @@ fn test_failing() {
 		assert rejected.exit_code != 0
 		assert rejected.output.contains('multiple input paths are not supported'), rejected.output
 	}
+
+	run := cmdexec.run(main_binary, [])
+	assert run.exit_code == 0, run.output
+	check_batched_main_output(run.output)
 }
 
-const batched_main_inputs_root = os.join_path(os.vtmp_dir(),
-	'v_batched_main_inputs_${os.getpid()}_${time.now().unix_nano()}')
-
-fn testsuite_end() {
-	os.rmdir_all(batched_main_inputs_root) or {}
-}
-
-fn batched_main_inputs_output() !string {
-	root := batched_main_inputs_root
-	output_path := os.join_path(root, 'output.txt')
-	if os.is_file(output_path) {
-		return os.read_file(output_path)
-	}
-	binary := os.join_path(root, if os.user_os() == 'windows' { 'batch.exe' } else { 'batch' })
-	if !os.is_executable(binary) {
-		os.mkdir_all(root)!
-		hooks := 'fn testsuite_begin() {\n\tprintln("NAME begin")\n}\n\nfn testsuite_end() {\n\tprintln("NAME end")\n}\n\n'
-		first := os.join_path(root, 'first_test.v')
-		second := os.join_path(root, 'second_test.v')
-		third := os.join_path(root, 'third_test.v')
-		// One file names its module, the other files do not: all are main.
-		os.write_file(first, 'module main
+fn write_batched_main_inputs(root string) ![]string {
+	hooks := 'fn testsuite_begin() {\n\tprintln("NAME begin")\n}\n\nfn testsuite_end() {\n\tprintln("NAME end")\n}\n\n'
+	first := os.join_path(root, 'first_test.v')
+	second := os.join_path(root, 'second_test.v')
+	third := os.join_path(root, 'third_test.v')
+	// One file names its module, the other files do not: all are main.
+	os.write_file(first, 'module main
 
 ' + hooks.replace('NAME', 'first') + '
 struct Foo {
@@ -115,7 +119,7 @@ fn test_first() {
 	println("first Foo assertions ran")
 }
 ')!
-		os.write_file(second, '
+	os.write_file(second, '
 struct Foo {
 	b string
 }
@@ -139,43 +143,22 @@ fn test_second() {
 	println("second Foo assertions ran")
 }
 ')!
-		os.write_file(third, hooks.replace('NAME', 'third') +
-			'fn test_one() { println("third one") }\n')!
-		built := cmdexec.run_in_merged_with_env(@VEXE, [
-			...batched_inputs_build_args(binary),
-			first,
-			second,
-			third,
-		], root, {
-			'VFLAGS':        ''
-			'VTEST_ONLY_FN': ''
-		})
-		assert built.exit_code == 0, built.output
-	}
-	run := cmdexec.run(binary, [])
-	assert run.exit_code == 0, run.output
-	os.write_file(output_path, run.output)!
-	return run.output
+	os.write_file(third, hooks.replace('NAME', 'third') +
+		'fn test_one() { println("third one") }\n')!
+	return [first, second, third]
 }
 
-fn test_test_functions_of_one_name_in_several_files_all_run() ! {
-	output := batched_main_inputs_output()!
+fn check_batched_main_output(output string) {
 	assert output.contains('first main ran'), output
 	assert output.contains('second main ran'), output
-}
 
-// The suite hooks of each file still run around its tests when files share a binary.
-fn test_suite_hooks_of_each_file_run_around_its_tests() ! {
-	output := batched_main_inputs_output()!
+	// The suite hooks of each file still run around its tests when files share a binary.
 	lines := output.split_into_lines().filter(it.ends_with(' begin') || it.ends_with(' end')
 		|| it.ends_with(' one') || it.ends_with(' two'))
 	assert lines == ['first begin', 'first one', 'first two', 'first end', 'second one', 'third begin',
 		'third one', 'third end'], output
-}
 
-// The shared binary executes both fixtures' assertions about their own Foo type.
-fn test_test_files_of_a_batch_may_declare_types_of_one_name() ! {
-	output := batched_main_inputs_output()!
+	// The shared binary executes both fixtures' assertions about their own Foo type.
 	assert output.contains('first Foo assertions ran'), output
 	assert output.contains('second Foo assertions ran'), output
 }

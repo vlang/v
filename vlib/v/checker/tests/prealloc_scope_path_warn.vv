@@ -1,0 +1,789 @@
+import arena
+
+// A reset in one `if` branch must not leak into the other branch's check: the
+// read in `else` is on a path that never reset, so it is clean. The read after
+// the join is reported, because one path did reset the epoch.
+@[unsafe]
+fn branch_reset_one_path() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	p := malloc(16)
+	if cond {
+		a.pop()
+		a.reset()
+	} else {
+		unsafe {
+			println(p[0])
+		}
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// A reset on both paths is reported once, after the join.
+@[unsafe]
+fn branch_reset_both_paths() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	p := malloc(16)
+	if cond {
+		a.pop()
+		a.reset()
+	} else {
+		a.pop()
+		a.reset()
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// The same join for `match`: the branch checked after the resetting one starts
+// from the pre-match state, and the read after the join is reported.
+@[unsafe]
+fn match_reset_one_branch(cond bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	match cond {
+		true {
+			a.pop()
+			a.reset()
+		}
+		else {
+			unsafe {
+				println(p[0])
+			}
+		}
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// A value allocated before the loop is read at the top of the next iteration,
+// after the body reset its epoch: it is reported now.
+@[unsafe]
+fn loop_read_next_iteration() {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for _ in 0 .. 2 {
+		unsafe {
+			println(p[0])
+		}
+		a.pop()
+		a.reset()
+	}
+}
+
+// The same with the reset under an `if` in the body.
+@[unsafe]
+fn loop_conditional_reset() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	p := malloc(16)
+	for _ in 0 .. 2 {
+		unsafe {
+			println(p[0])
+		}
+		if cond {
+			a.pop()
+			a.reset()
+		}
+	}
+}
+
+// The common loop pattern push; work; reset stays clean: the allocation is
+// made and read inside the same iteration, after the push.
+@[unsafe]
+fn loop_push_work_reset() {
+	mut a := arena.new()
+	for _ in 0 .. 2 {
+		a.push()
+		p := malloc(16)
+		unsafe {
+			println(p[0])
+		}
+		a.pop()
+		a.reset()
+	}
+}
+
+// A path that resets the epoch and then reassigns `p` in a new epoch leaves
+// `p` live on every path: the read after the join is clean.
+@[unsafe]
+fn branch_reset_then_reassign() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	mut p := malloc(16)
+	if cond {
+		a.pop()
+		a.reset()
+		a.push()
+		p = malloc(16)
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// The same with an explicit `else` branch that keeps the old epoch.
+@[unsafe]
+fn branch_reset_then_reassign_else() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	mut p := malloc(16)
+	if cond {
+		a.pop()
+		a.reset()
+		a.push()
+		p = malloc(16)
+	} else {
+		println('x')
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// The reset and reassignment are in the `else` branch: after the join, a pop
+// and reset still invalidate `p` on both paths, so the read is reported.
+@[unsafe]
+fn branch_reassign_else_then_reset() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	mut p := malloc(16)
+	if cond {
+		println('x')
+	} else {
+		a.pop()
+		a.reset()
+		a.push()
+		p = malloc(16)
+	}
+	a.pop()
+	a.reset()
+	unsafe {
+		println(p[0])
+	}
+}
+
+// The mirror order, with the reset and reassignment in the `then` branch.
+@[unsafe]
+fn branch_reassign_then_then_reset() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	mut p := malloc(16)
+	if cond {
+		a.pop()
+		a.reset()
+		a.push()
+		p = malloc(16)
+	} else {
+		println('x')
+	}
+	a.pop()
+	a.reset()
+	unsafe {
+		println(p[0])
+	}
+}
+
+// The paths leave stacks of different depths: the two resets after the join
+// kill epoch 2 and then epoch 1 on the `then` path, so `p` is dangling there.
+@[unsafe]
+fn branch_uneven_stacks_reset_then() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	p := malloc(16)
+	a.push()
+	if cond {
+		a.reset()
+	} else {
+		a.push()
+		a.pop()
+	}
+	a.reset()
+	unsafe {
+		println(p[0])
+	}
+}
+
+// The mirror order of the uneven stacks.
+@[unsafe]
+fn branch_uneven_stacks_reset_else() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	p := malloc(16)
+	a.push()
+	if cond {
+		a.push()
+		a.pop()
+	} else {
+		a.reset()
+	}
+	a.reset()
+	unsafe {
+		println(p[0])
+	}
+}
+
+// On the `else` path the stack is empty after the branch, so the reset falls
+// back to the retired epoch that holds the reassigned `p`.
+@[unsafe]
+fn branch_uneven_stacks_retired_reset() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	mut p := malloc(16)
+	a.push()
+	p = malloc(16)
+	if cond {
+		a.pop()
+		a.push()
+		a.push()
+		a.reset()
+	} else {
+		a.reset()
+		p = malloc(16)
+		a.pop()
+	}
+	a.reset()
+	unsafe {
+		println(p[0])
+	}
+}
+
+// One path reset the open epoch, the other kept it open: a malloc after the
+// join is fresh on every path, so its read is clean.
+@[unsafe]
+fn branch_malloc_after_partial_reset() {
+	mut a := arena.new()
+	mut cond := true
+	a.push()
+	mut p := malloc(16)
+	if cond {
+		println('x')
+	} else {
+		a.reset()
+	}
+	p = malloc(16)
+	unsafe {
+		println(p[0])
+	}
+}
+
+// Reset and reopen per iteration stays clean: the body reallocates `p` in the
+// live epoch before reading it, so no read sees the previous iteration's value.
+@[unsafe]
+fn loop_reassign_reset_reopen() {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for i in 0 .. 3 {
+		p = malloc(16)
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+		_ = i
+	}
+}
+
+// The same without reopening the arena: the read still follows the
+// reassignment in the same iteration.
+@[unsafe]
+fn loop_reassign_then_reset() {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 2 {
+		unsafe {
+			p = malloc(16)
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+	}
+}
+
+// A read before the reassignment still sees the previous iteration's value.
+@[unsafe]
+fn loop_read_then_reassign() {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 2 {
+		unsafe {
+			println(p[0])
+		}
+		p = malloc(16)
+		a.reset()
+	}
+}
+
+// The reassignment and the read after it are in the same branch.
+@[unsafe]
+fn loop_reassign_in_branch(cond bool) {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 2 {
+		if cond {
+			p = malloc(16)
+			unsafe {
+				println(p[0])
+			}
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// Every path to the read reassigns `p` first.
+@[unsafe]
+fn loop_reassign_all_branches(cond bool) {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 2 {
+		if cond {
+			p = malloc(16)
+		} else {
+			p = malloc(32)
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// One path to the read keeps the previous iteration's value.
+@[unsafe]
+fn loop_reassign_one_branch(cond bool) {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 2 {
+		if cond {
+			p = malloc(16)
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// The post statement reallocates `p` before the next iteration reads it.
+@[unsafe]
+fn loop_reassign_in_post() {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	mut n := 0
+	for ; n < 2; p = malloc(16) {
+		unsafe {
+			println(p[0])
+		}
+		n++
+		a.reset()
+		a.push()
+	}
+}
+
+// The join in the body moves `p` to a fresh epoch, which the reset then kills:
+// the read is still reached with a dead value on the next iteration.
+@[unsafe]
+fn loop_reset_after_body_join(cond bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for _ in 0 .. 2 {
+		unsafe {
+			println(p[0])
+		}
+		if cond {
+			a.pop()
+			a.push()
+		}
+		a.pop()
+		a.reset()
+	}
+}
+
+// The path that resets the arena leaves the loop, so no iteration reads `p`
+// after the reset.
+@[unsafe]
+fn loop_reset_then_break(done bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for {
+		unsafe {
+			println(p[0])
+		}
+		if done {
+			a.reset()
+			break
+		}
+	}
+}
+
+// The same with an unconditional break.
+@[unsafe]
+fn loop_reset_then_break_always() {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for {
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		break
+	}
+}
+
+// The same in a `match` branch.
+@[unsafe]
+fn loop_reset_then_break_in_match() {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for i in 0 .. 5 {
+		unsafe {
+			println(p[0])
+		}
+		match i {
+			3 {
+				a.reset()
+				break
+			}
+			else {}
+		}
+	}
+}
+
+// A labelled break leaves both loops.
+@[unsafe]
+fn loop_reset_then_break_outer(done bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	outer: for {
+		unsafe {
+			println(p[0])
+		}
+		for _ in 0 .. 2 {
+			if done {
+				a.reset()
+				break outer
+			}
+		}
+	}
+}
+
+// An `or` block that leaves the loop does not reach the code after it.
+@[unsafe]
+fn loop_reset_then_break_in_or(values []int) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for i in 0 .. 5 {
+		unsafe {
+			println(p[0])
+		}
+		value := values[i] or {
+			a.reset()
+			break
+		}
+		println(value)
+	}
+}
+
+// The state at the break reaches the code after the loop: the read is reported.
+@[unsafe]
+fn loop_read_after_break(done bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for {
+		if done {
+			a.reset()
+			break
+		}
+	}
+	unsafe {
+		println(p[0])
+	}
+}
+
+// A `continue` does reach the next iteration: the read is reported.
+@[unsafe]
+fn loop_reset_then_continue(cond bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for _ in 0 .. 2 {
+		unsafe {
+			println(p[0])
+		}
+		if cond {
+			a.reset()
+			continue
+		}
+	}
+}
+
+// The `continue` counts even when the end of the body leaves the loop.
+@[unsafe]
+fn loop_reset_then_continue_or_break(cond bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for {
+		unsafe {
+			println(p[0])
+		}
+		if cond {
+			a.reset()
+			continue
+		}
+		break
+	}
+}
+
+// A labelled `continue` reaches the next iteration of the outer loop.
+@[unsafe]
+fn loop_reset_then_continue_outer(cond bool) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	outer: for _ in 0 .. 2 {
+		unsafe {
+			println(p[0])
+		}
+		for {
+			if cond {
+				a.reset()
+				continue outer
+			}
+			break
+		}
+	}
+}
+
+// A break in an `or` block does not hide a reset later in the body.
+@[unsafe]
+fn loop_break_in_or_then_reset(values []int) {
+	mut a := arena.new()
+	a.push()
+	p := malloc(16)
+	for i in 0 .. 5 {
+		unsafe {
+			println(p[0])
+		}
+		value := values[i] or { break }
+		println(value)
+		a.reset()
+	}
+}
+
+// A nested `for {}` always runs its body, so the reassignment before its break
+// reaches the read: no warning.
+@[unsafe]
+fn loop_reassign_in_nested_infinite_loop() {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 4 {
+		for {
+			p = malloc(16)
+			break
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// The same holds for a retry loop, and a break of an inner loop or of the outer
+// loop does not reach the read either.
+@[unsafe]
+fn loop_reassign_in_retry_loop(ok bool) {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	outer: for _ in 0 .. 4 {
+		for {
+			for i in 0 .. 3 {
+				if i == 1 {
+					break
+				}
+				if i == 2 {
+					break outer
+				}
+			}
+			p = malloc(16)
+			if ok {
+				break
+			}
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// A break before the reassignment keeps the old value: the read is reported.
+@[unsafe]
+fn loop_break_before_nested_reassign(done bool) {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 4 {
+		for {
+			if done {
+				break
+			}
+			p = malloc(16)
+			break
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// A nested loop with a condition may not run its body: the read is reported.
+@[unsafe]
+fn loop_reassign_in_nested_conditional_loop(cond bool) {
+	mut a := arena.new()
+	a.push()
+	mut p := malloc(16)
+	for _ in 0 .. 4 {
+		for cond {
+			p = malloc(16)
+			break
+		}
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		a.push()
+	}
+}
+
+// The first epoch opens inside a branch, after a sibling branch left the loop.
+// The read after the reset is reported, the one in the later epoch is not.
+@[unsafe]
+fn loop_first_epoch_after_break_branch(done bool) {
+	mut a := arena.new()
+	mut p := unsafe { &u8(nil) }
+	for {
+		if done {
+			break
+		} else {
+			a.push()
+			p = malloc(16)
+			q := malloc(16)
+			a.reset()
+			unsafe {
+				println(q[0])
+			}
+		}
+		a.push()
+		r := malloc(16)
+		unsafe {
+			println(r[0])
+		}
+		a.reset()
+	}
+	println(isnil(p))
+}
+
+// The first epoch opens midway through a loop body, after a `continue`.
+@[unsafe]
+fn loop_first_epoch_after_continue(done bool) {
+	mut a := arena.new()
+	for _ in 0 .. 2 {
+		if done {
+			continue
+		}
+		a.push()
+		p := malloc(16)
+		unsafe {
+			println(p[0])
+		}
+		a.reset()
+		unsafe {
+			println(p[0])
+		}
+	}
+}
+
+fn main() {
+	unsafe {
+		branch_reset_one_path()
+		branch_reset_both_paths()
+		match_reset_one_branch(true)
+		loop_read_next_iteration()
+		loop_conditional_reset()
+		loop_push_work_reset()
+		branch_reset_then_reassign()
+		branch_reset_then_reassign_else()
+		branch_reassign_else_then_reset()
+		branch_reassign_then_then_reset()
+		branch_uneven_stacks_reset_then()
+		branch_uneven_stacks_reset_else()
+		branch_uneven_stacks_retired_reset()
+		branch_malloc_after_partial_reset()
+		loop_reassign_reset_reopen()
+		loop_reassign_then_reset()
+		loop_read_then_reassign()
+		loop_reassign_in_branch(true)
+		loop_reassign_all_branches(true)
+		loop_reassign_one_branch(true)
+		loop_reassign_in_post()
+		loop_reset_after_body_join(true)
+		loop_reset_then_break(true)
+		loop_reset_then_break_always()
+		loop_reset_then_break_in_match()
+		loop_reset_then_break_outer(true)
+		loop_reset_then_break_in_or([1])
+		loop_read_after_break(true)
+		loop_reset_then_continue(true)
+		loop_reset_then_continue_or_break(false)
+		loop_reset_then_continue_outer(false)
+		loop_break_in_or_then_reset([1])
+		loop_reassign_in_nested_infinite_loop()
+		loop_reassign_in_retry_loop(true)
+		loop_break_before_nested_reassign(true)
+		loop_reassign_in_nested_conditional_loop(true)
+		loop_first_epoch_after_break_branch(true)
+		loop_first_epoch_after_continue(true)
+	}
+}
