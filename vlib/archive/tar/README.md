@@ -39,6 +39,31 @@ For plain archives, use `tar.read_tar_file(path, reader)!`.
 
 Look also in `examples` folder the `tar_gz_reader.v` program.
 
+### Write Example
+
+`tar.Writer` writes ustar archives holding whole regular-file and directory entries to any
+`io.Writer`. Names longer than the 100-byte name field are split across the ustar prefix
+(at most 131 bytes, as this module's reader accepts) and name fields, or rejected when no
+such split exists. `close()` writes the terminating blank blocks and does not close the
+underlying writer.
+
+```v
+import archive.tar
+import bytes
+import os
+
+fn main() {
+	mut buf := bytes.new_buffer()
+	mut w := tar.new_writer(&buf, tar.WriterOptions{})
+	w.add_dir('pkg')!
+	w.add_file('pkg/hello.txt', 'hello'.bytes())!
+	w.close()!
+	os.write_file_array('archive.tar', buf.bytes())!
+}
+```
+
+For a `.tar.gz` archive, compress the finished bytes with `compress.gzip`.
+
 ### Safe Extraction
 
 `extract_tar_file` and `extract_tar_gz_file` write an archive below a destination directory
