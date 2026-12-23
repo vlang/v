@@ -255,6 +255,15 @@ mut:
 
 	local_certificate  Certificate
 	remote_certificate ?ParsedCertificate
+	// owns_certificate is set when Conn.new generated local_certificate, so
+	// nothing else frees its keys.
+	owns_certificate bool
+	// handshake_running, share_keys_released and certificates_released are
+	// guarded by mu. The keys are C allocations: a close during a handshake
+	// leaves them to the handshake, which is still using them.
+	handshake_running     bool
+	share_keys_released   bool
+	certificates_released bool
 
 	local_random  Random
 	remote_random Random
@@ -325,8 +334,12 @@ pub fn Conn.new(transport Transport, config Config) !&Conn {
 		}
 	}
 
+	owns_certificate := config.certificate == none
 	certificate := config.certificate or { Certificate.generate()! }
 	public_key, private_key := ecdsa.generate_key(nid: .prime256v1) or {
+		if owns_certificate {
+			certificate.free()
+		}
 		return ConnError{
 			reason: .handshake_failure
 			detail: 'generating an ephemeral key: ${err.msg()}'
@@ -340,6 +353,7 @@ pub fn Conn.new(transport Transport, config Config) !&Conn {
 		is_client:         config.role == .client
 		state:             .new
 		local_certificate: certificate
+		owns_certificate:  owns_certificate
 		local_random:      Random.generate()!
 		ecdh_private:      private_key
 		ecdh_public:       public_key
@@ -373,14 +387,15 @@ pub fn (c &Conn) role() Role {
 }
 
 // local_certificate returns the certificate this end presents, whose
-// fingerprint belongs in the local SDP.
+// fingerprint belongs in the local SDP. The keys of a certificate that the
+// connection generated itself are usable until close.
 @[inline]
 pub fn (c &Conn) local_certificate() Certificate {
 	return c.local_certificate
 }
 
 // remote_certificate returns the peer's certificate, once the handshake has
-// reached the point of receiving it.
+// reached the point of receiving it. Its public key is usable until close.
 pub fn (c &Conn) remote_certificate() ?ParsedCertificate {
 	return c.remote_certificate
 }
@@ -450,6 +465,48 @@ pub fn (mut c Conn) close() {
 		c.send_records(.alert, [[alert_level_warning, alert_close_notify]]) or {}
 	}
 	c.state = .closed
+	if !c.handshake_running {
+		c.release_share_keys_locked()
+		c.release_certificates_locked()
+	}
+}
+
+// end_handshake releases the keys that only the handshake needed, and those
+// that a close during the handshake left to it.
+fn (mut c Conn) end_handshake() {
+	c.mu.lock()
+	c.handshake_running = false
+	c.release_share_keys_locked()
+	if c.state == .closed {
+		c.release_certificates_locked()
+	}
+	c.mu.unlock()
+}
+
+fn (mut c Conn) release_share_keys_locked() {
+	if c.share_keys_released {
+		return
+	}
+	c.share_keys_released = true
+	c.ecdh_private.free()
+	c.ecdh_public.free()
+	if peer := c.peer_ecdh {
+		peer.free()
+	}
+	c.peer_ecdh = none
+}
+
+fn (mut c Conn) release_certificates_locked() {
+	if c.certificates_released {
+		return
+	}
+	c.certificates_released = true
+	if c.owns_certificate {
+		c.local_certificate.free()
+	}
+	if remote := c.remote_certificate {
+		remote.free()
+	}
 }
 
 // client_and_server_randoms returns the two handshake randoms in the order

@@ -196,7 +196,18 @@ pub fn Certificate.generate(opts CertificateOptions) !Certificate {
 			detail: 'generating a P-256 key: ${err.msg()}'
 		}
 	}
-	return Certificate.from_key(private_key, public_key, opts)!
+	return Certificate.from_key(private_key, public_key, opts) or {
+		private_key.free()
+		public_key.free()
+		return err
+	}
+}
+
+// free releases the keys of the certificate. Call it once, when no connection
+// uses the certificate any more. A copy of a Certificate shares its keys.
+pub fn (c &Certificate) free() {
+	c.private_key.free()
+	c.public_key.free()
 }
 
 // Certificate.from_key builds a self-signed certificate around an existing key,
@@ -290,6 +301,12 @@ pub:
 	public_key ecdsa.PublicKey
 	not_before time.Time
 	not_after  time.Time
+}
+
+// free releases the public key of the certificate. Call it once, and only for a
+// certificate from parse_certificate: a Conn frees the one of its peer.
+pub fn (c &ParsedCertificate) free() {
+	c.public_key.free()
 }
 
 // parse_certificate reads the fields needed from a DER certificate.
