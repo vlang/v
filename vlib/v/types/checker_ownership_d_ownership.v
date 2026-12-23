@@ -13879,6 +13879,9 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		{
 			return
 		}
+		if tc.autofree_mode && tc.ownership_mark_autofree_moved_copy(lhs_name, rhs_name, rhs_id, assign_id) {
+			return
+		}
 		if rhs_name in st.owned_vars {
 			if tc.ownership_clone_autofree_owned_field_read(rhs_id, rhs_name, lhs_type) {
 				tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
@@ -14016,6 +14019,18 @@ fn (mut tc TypeChecker) ownership_mark_autofree_local_copy(lhs_name string, rhs_
 	owned_type := if unalias_type(lhs_type) is OptionType { lhs_type } else { typ }
 	tc.ownership_mark_owned(lhs_name, owned_type, assign_id)
 	return true
+}
+
+// ownership_mark_autofree_moved_copy makes `h.s = x` or `m[k] = x` store a copy when an earlier
+// statement already moved the local `x`, as `values << x` does. The storage that took the value
+// still owns and frees it, so a second store must not share it.
+fn (mut tc TypeChecker) ownership_mark_autofree_moved_copy(lhs_name string, rhs_name string, rhs_id flat.NodeId, assign_id flat.NodeId) bool {
+	st := tc.ownership_state()
+	if lhs_name == rhs_name || rhs_name in st.owned_vars || rhs_name !in st.moved_vars {
+		return false
+	}
+	return tc.ownership_mark_autofree_field_copy(lhs_name, rhs_id, tc.ownership_unwrap_expr(rhs_id),
+		assign_id, false)
 }
 
 // ownership_map_fallback_index identifies an unsafe map pointer lookup whose local
@@ -18493,6 +18508,8 @@ fn (mut tc TypeChecker) ownership_consume_stored_expr(expr_id flat.NodeId, targe
 // paths moved (it stays both owned and moved), and a second iteration would hand
 // out the same storage again. Under -autofree, give the consumer an independent
 // clone instead, so the source keeps its ordinary scope-exit drop on every path.
+// A string that a later statement reads again is cloned too: its new owner may free
+// it before that read, or a second store would share it.
 fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name string) bool {
 	if !tc.autofree_mode || !tc.valid_node_id(id) {
 		return false
@@ -18513,11 +18530,14 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 			break
 		}
 	}
-	if !owned_outside || tc.ownership_cur_fn_is_manualfree() {
+	if tc.ownership_cur_fn_is_manualfree() {
 		return false
 	}
 	typ := tc.resolve_type(clean_id)
 	clean := unalias_type(typ)
+	if !owned_outside && (clean !is String || !tc.ownership_moved_local_read_later(clean_id, name)) {
+		return false
+	}
 	if clean is OptionType || clean is ResultType || !tc.ownership_type_requires_destruction(typ)
 		|| (clean !is String && tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none
 			&& !tc.ownership_custom_drops_have_clone(typ))
@@ -18528,6 +18548,55 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 	actions.borrowed_projection_actions[int(id)] = .clone_value
 	actions.borrowed_projection_actions[int(clean_id)] = .clone_value
 	return true
+}
+
+// ownership_moved_local_read_later reports whether a statement after the one with `id` names
+// the local `name`, or a local whose value moved to it. A `defer` block runs later wherever it is.
+fn (tc &TypeChecker) ownership_moved_local_read_later(id flat.NodeId, name string) bool {
+	mut names := [name]
+	for i := 0; i < names.len; i++ {
+		for source, moved in tc.ownership.moved_vars {
+			if moved.moved_to == names[i] && source !in names { names << source }
+		}
+	}
+	mut current := id
+	for {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) || parent_id == current { return false }
+		parent := tc.a.node(parent_id)
+		match parent.kind {
+			.return_stmt {
+				return false
+			}
+			.fn_decl, .fn_literal, .block, .match_branch, .for_stmt, .for_in_stmt {
+				mut passed := false
+				for i in 0 .. parent.children_count {
+					child := tc.a.child(parent, i)
+					if child == current {
+						passed = true
+					} else if (passed || (tc.valid_node_id(child) && tc.a.node(child).kind == .defer_stmt))
+						&& tc.ownership_subtree_names_any(child, names) {
+						return true
+					}
+				}
+				if parent.kind in [.fn_decl, .fn_literal] { return false }
+			}
+			else {}
+		}
+		current = parent_id
+	}
+	return false
+}
+
+// ownership_subtree_names_any reports an identifier in `names` anywhere below `id`.
+fn (tc &TypeChecker) ownership_subtree_names_any(id flat.NodeId, names []string) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value in names { return true }
+	for i in 0 .. node.children_count {
+		if tc.ownership_subtree_names_any(tc.a.child(node, i), names) { return true }
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_consume_owned_descendants(source_prefix string, target string, at flat.NodeId) bool {

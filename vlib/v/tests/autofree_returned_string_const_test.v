@@ -250,3 +250,150 @@ fn test_autofree_keeps_uncloned_string_returns() {
 		}
 	}
 }
+
+// A stored local that is read again is copied by the store, so each later store has a buffer of its
+// own, and the local stays valid after its container frees the stored value.
+const autofree_stored_local_read_again_source = "module main
+
+import os
+
+const opt_a = 'alpha'.repeat(os.args.len)
+
+struct Holder {
+mut:
+	s string
+	a []string
+}
+
+fn returned_const(_ int) string {
+	return opt_a
+}
+
+fn returned_concat(i int) string {
+	return 'item' + i.str()
+}
+
+fn returned_list(i int) []string {
+	return [returned_concat(i), returned_const(i)]
+}
+
+fn const_stores() {
+	mut keep := []string{}
+	mut h := Holder{}
+	mut m := map[string]string{}
+	for i in 0 .. 4 {
+		x := returned_const(i)
+		keep << x
+		h.s = x
+		assert h.s.str != keep[i].str
+		w := returned_const(i)
+		mut own := []string{}
+		own << w
+		m[w] = w
+		m['k'] = w
+		assert m[opt_a].str != own[0].str
+		assert m['k'].str != own[0].str
+		assert m['k'].str != m[opt_a].str
+		assert own == ['alpha']
+	}
+	assert keep == ['alpha', 'alpha', 'alpha', 'alpha']
+	assert h.s == 'alpha'
+	assert m == {
+		'alpha': 'alpha'
+		'k':     'alpha'
+	}
+}
+
+fn concat_stores() {
+	mut keep := []string{}
+	mut h := Holder{}
+	mut m := map[string]string{}
+	mut arr := [returned_concat(9)]
+	for i in 0 .. 4 {
+		x := returned_concat(i)
+		keep << x
+		h.s = x
+		h.s = x
+		m['k'] = x
+		m['k'] = x
+		m[x] = x
+		arr[0] = x
+		assert h.s.str != keep[i].str
+		assert m['k'].str != keep[i].str
+		assert arr[0].str != keep[i].str
+	}
+	assert keep == ['item0', 'item1', 'item2', 'item3']
+	assert h.s == 'item3'
+	assert arr == ['item3']
+	assert m == {
+		'k':     'item3'
+		'item0': 'item0'
+		'item1': 'item1'
+		'item2': 'item2'
+		'item3': 'item3'
+	}
+}
+
+fn list_stores() {
+	mut keep := [][]string{}
+	mut h := Holder{}
+	mut m := map[string][]string{}
+	for i in 0 .. 3 {
+		x := returned_list(i)
+		keep << x
+		h.a = x
+		m['k'] = x
+		assert h.a[0].str != keep[i][0].str
+		assert m['k'][0].str != keep[i][0].str
+	}
+	assert keep == [['item0', 'alpha'], ['item1', 'alpha'], ['item2', 'alpha']]
+	assert h.a == ['item2', 'alpha']
+	assert m['k'] == ['item2', 'alpha']
+}
+
+fn read_after_owner_frees() {
+	mut h := Holder{}
+	mut keep := []string{}
+	for i in 0 .. 3 {
+		x := returned_const(i)
+		h.s = x
+		h.s = returned_concat(i)
+		assert x == 'alpha'
+		y := returned_concat(i)
+		keep << y
+		keep.delete_last()
+		keep << 'other'.repeat(1)
+		assert y == 'item' + i.str()
+	}
+	x := returned_const(0)
+	defer {
+		assert x == 'alpha'
+	}
+	h.s = x
+	h.s = 'other'.repeat(1)
+}
+
+fn main() {
+	const_stores()
+	read_after_owner_frees()
+	concat_stores()
+	list_stores()
+	assert opt_a == 'alpha'
+	println('ok')
+}
+"
+
+fn test_autofree_copies_a_stored_local_that_is_read_again() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_stored_local_read_again_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_stored_local_read_again_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', 'run', source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+	}
+}
