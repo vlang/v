@@ -420,28 +420,47 @@ fn main() {
 	warning_source := os.join_path(root, 'warning.v')
 	os.write_file(warning_source, '@[deprecated]\nfn old() {}\n\nfn main() {\n\told()\n}\n')!
 	warning_output := os.join_path(root, 'warning')
-	warning_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-o', warning_output,
-		warning_source], driver_review_environment())
-	assert warning_compile.exit_code == 0, warning_compile.output
-	assert warning_compile.output.contains('warning:'), warning_compile.output
-	warning_error := run_driver_review_process(v_bin, ['-silent', '-nocache', '-W', '-o',
-		warning_output, warning_source], driver_review_environment())
-	assert warning_error.exit_code != 0, warning_error.output
-	assert warning_error.output.contains('error:'), warning_error.output
-	assert warning_error.output.contains('has been deprecated'), warning_error.output
-
 	parser_warning_source := os.join_path(root, 'parser_warning.v')
 	os.write_file(parser_warning_source, 'fn main() {\n\t_ := typeof(1)\n}\n')!
 	parser_warning_output := os.join_path(root, 'parser_warning')
-	parser_warning := run_driver_review_process(v_bin, ['-silent', '-nocache', '-o',
+	notice_source := os.join_path(root, 'notice.v')
+	os.write_file(notice_source, 'fn unused() {}\n\nfn main() {}\n')!
+	notice_output := os.join_path(root, 'notice')
+
+	// Finish the normal builds before the strict checks reuse their outputs.
+	warning_compile_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-o',
+		warning_output, warning_source], driver_review_environment())
+	parser_warning_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-o',
 		parser_warning_output, parser_warning_source], driver_review_environment())
+	notice_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-o', notice_output,
+		notice_source], driver_review_environment())
+	warning_compile := warning_compile_job.wait()
+	parser_warning := parser_warning_job.wait()
+	assert warning_compile.exit_code == 0, warning_compile.output
+	assert warning_compile.output.contains('warning:'), warning_compile.output
 	assert parser_warning.exit_code == 0, parser_warning.output
 	assert parser_warning.output.contains('warning:'), parser_warning.output
-	parser_warning_error := run_driver_review_process(v_bin, ['-silent', '-nocache', '-W', '-o',
-		parser_warning_output, parser_warning_source], driver_review_environment())
+	assert notice_compile.exit_code == 0, notice_compile.output
+	assert notice_compile.output.contains('notice:'), notice_compile.output
+
+	warning_error_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-W', '-o',
+		warning_output, warning_source], driver_review_environment())
+	parser_warning_error_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache',
+		'-W', '-o', parser_warning_output, parser_warning_source], driver_review_environment())
+	notice_error := run_driver_review_process(v_bin, ['-silent', '-nocache', '-N', '-o', notice_output,
+		notice_source], driver_review_environment())
+	warning_error := warning_error_job.wait()
+	parser_warning_error := parser_warning_error_job.wait()
+	assert warning_error.exit_code != 0, warning_error.output
+	assert warning_error.output.contains('error:'), warning_error.output
+	assert warning_error.output.contains('has been deprecated'), warning_error.output
 	assert parser_warning_error.exit_code != 0, parser_warning_error.output
 	assert parser_warning_error.output.contains('error:'), parser_warning_error.output
 	assert parser_warning_error.output.contains('use e.g. `typeof(expr).name`'), parser_warning_error.output
+	assert notice_error.exit_code != 0, notice_error.output
+	assert notice_error.output.contains('error:'), notice_error.output
+	assert notice_error.output.contains('unused function'), notice_error.output
+
 	parser_warning_prod := run_driver_review_process(v_bin, ['-silent', '-nocache', '-prod', '-o',
 		parser_warning_output, parser_warning_source], driver_review_environment())
 	assert parser_warning_prod.exit_code != 0, parser_warning_prod.output
@@ -489,19 +508,6 @@ fn main() {
 
 	assert import_impure.output.replace('\\', '/').contains(import_interop_file.replace('\\',
 		'/')), import_impure.output
-
-	notice_source := os.join_path(root, 'notice.v')
-	os.write_file(notice_source, 'fn unused() {}\n\nfn main() {}\n')!
-	notice_output := os.join_path(root, 'notice')
-	notice_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-o', notice_output,
-		notice_source], driver_review_environment())
-	assert notice_compile.exit_code == 0, notice_compile.output
-	assert notice_compile.output.contains('notice:'), notice_compile.output
-	notice_error := run_driver_review_process(v_bin, ['-silent', '-nocache', '-N', '-o', notice_output,
-		notice_source], driver_review_environment())
-	assert notice_error.exit_code != 0, notice_error.output
-	assert notice_error.output.contains('error:'), notice_error.output
-	assert notice_error.output.contains('unused function'), notice_error.output
 }
 
 fn test_driver_cache_separates_check_and_semantic_modes() {
