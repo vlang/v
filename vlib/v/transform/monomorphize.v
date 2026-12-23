@@ -6221,7 +6221,11 @@ fn (mut t Transformer) raw_generic_call_return_type(id NodeId, node Node) u32 {
 			}
 		}
 	}
-	explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) or { return 0 }
+	explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) or {
+		// A method may derive its entire specialization from the receiver.
+		if callee.kind != .selector || !t.generic_decl_is_receiver_method(decl.node) { return 0 }
+		[]u32{}
+	}
 
 	args_source_ids := t.infer_generic_call_args_with_explicit(decl, id, node, t.cur_module, explicit_source_ids) or {
 		return 0
