@@ -44,7 +44,10 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'hello.v')
-	os.write_file(source, "import os\nfn main() {\n\tprintln('hello timings')\n\tif os.args.len > 1 {\n\t\tprintln(os.args[1..].join('|'))\n\t}\n}\n")!
+	os.write_file(source, "fn main() { println('hello timings') }\n")!
+	// Only the run checks need os.args to verify argument forwarding.
+	run_source := os.join_path(root, 'forward_args.v')
+	os.write_file(run_source, "import os\nfn main() {\n\tprintln('hello timings')\n\tif os.args.len > 1 {\n\t\tprintln(os.args[1..].join('|'))\n\t}\n}\n")!
 	output := os.join_path(root, 'hello')
 
 	// Only the cold and warm builds share an output and rely on cache ordering.
@@ -78,7 +81,7 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 
 	c_output := os.join_path(root, 'generated.c')
 	// A flag after the run target belongs to the program and must not enable timings.
-	forwarded_job := spawn run_show_timings_compiler(['run', source, '-show-timings'])
+	forwarded_job := spawn run_show_timings_compiler(['run', run_source, '-show-timings'])
 	checked_job := spawn run_show_timings_compiler(['-show-timings', '-check', source])
 	syntax_job := spawn run_show_timings_compiler(['-show-timings', '-check-syntax', source])
 	c_only := run_show_timings_compiler(['-show-timings', '-o', c_output, source])
@@ -97,7 +100,7 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 
 	stdout_c_job := spawn run_show_timings_compiler(['-show-timings', '-o', '-', source])
 	plain_stdout_c_job := spawn run_show_timings_compiler(['-o', '-', source])
-	run := run_show_timings_compiler(['-show-timings', 'run', source, '-show-timings'])
+	run := run_show_timings_compiler(['-show-timings', 'run', run_source, '-show-timings'])
 	stdout_c := stdout_c_job.wait()
 	plain_stdout_c := plain_stdout_c_job.wait()
 	assert stdout_c.exit_code == 0, stdout_c.output
