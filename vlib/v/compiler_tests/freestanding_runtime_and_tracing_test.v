@@ -236,9 +236,11 @@ fn test_freestanding_real_path_matches_hosted_filesystem_resolution() ! {
 	mut arguments := []string{}
 	for path in paths { arguments << [path, os.real_path(path)] }
 	source := os.join_path(@VEXEROOT, 'vlib/os/testdata/freestanding_realpath/main.c.v')
+	modes := ['hosted', 'bare', 'syscalls', 'autofree']
 	for optimized in [false, true] {
-		for mode in ['hosted', 'bare', 'syscalls', 'autofree'] {
-			binary := os.join_path(root, '${mode}_${optimized}')
+		binaries := modes.map(os.join_path(root, '${it}_${optimized}'))
+		mut jobs := []thread os.Result{}
+		for i, mode in modes {
 			mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang', '-arch',
 				arch]
 			if optimized { command << '-prod' }
@@ -251,10 +253,14 @@ fn test_freestanding_real_path_matches_hosted_filesystem_resolution() ! {
 						'-ldflags', '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free']
 				}
 			}
-			command << ['-o', binary, source]
-			built := os.exec(command)
+			command << ['-o', binaries[i], source]
+			jobs << spawn os.exec(command)
+		}
+		results := jobs.wait()
+		for i, built in results {
+			mode := modes[i]
 			assert built.exit_code == 0, '${mode}: ${built.output}'
-			ran := os.exec([binary, ...arguments])
+			ran := os.exec([binaries[i], ...arguments])
 			assert ran.exit_code == 0, '${mode}: ${ran.output}'
 			assert ran.output.trim_space() == 'freestanding real_path passed', ran.output
 		}
