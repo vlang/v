@@ -272,6 +272,7 @@ mut:
 	fresh_string_returns             map[string]bool // function -> all returns are new strings or literals
 	fresh_string_prescan_fn          string          // function whose string returns are being prescanned
 	fresh_string_prescan_node        flat.Node       // declaration of fresh_string_prescan_fn
+	return_prescan_decl              int             // top-level declaration whose returns are being prescanned
 	ownership_fn_params              map[string]bool
 	ownership_fn_returns_param       map[string][]int
 	ownership_fn_array_headers       map[string][]int
@@ -4779,6 +4780,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 			r.ownership_return_current_item = item_idx
 			r.ownership_return_item_changed = false
 			item := items[item_idx]
+			r.ownership_state().return_prescan_decl = item.idx
 			item_before := r.ownership_return_prescan_fn_state_count(item.name)
 			r.cur_file = item.file
 			r.cur_module = item.module
@@ -5853,10 +5855,18 @@ fn (tc &TypeChecker) ownership_string_wraps_fresh_local_buffer(fn_node flat.Node
 // declares as a copy of a `string` parameter (`mut p := path`), so the function returns new
 // storage. The check of the body finds that too, when it moves the local to the caller, but
 // a caller can be checked first. Every other mention of the local must be one that cannot
-// keep it: see ownership_param_copy_uses.
+// keep it: see ownership_param_copy_uses. A `@[manualfree]` body, and a function literal
+// inside one, makes no copy: its local is the caller's own string.
 fn (mut tc TypeChecker) ownership_returns_param_copy_local(fn_node flat.Node, id flat.NodeId, local_types map[string]Type) bool {
 	value := tc.ownership_unwrap_unsafe_value(id)
 	if !tc.valid_node_id(value) || tc.a.node(value).kind != .ident { return false }
+	// cur_fn_node_id is not set during the prescan.
+	decl_id := flat.NodeId(tc.ownership_state().return_prescan_decl)
+	if fn_node.skip_ownership_drops() || tc.a.node(decl_id).skip_ownership_drops()
+		|| tc.declaration_has_attribute(decl_id, 'manualfree')
+		|| tc.ownership_fn_keeps_value_semantics(fn_node) {
+		return false
+	}
 	name := tc.a.node(value).value
 	mut params := map[string]bool{}
 	for i in 0 .. fn_node.children_count {

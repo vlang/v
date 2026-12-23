@@ -16,6 +16,46 @@ fn fixed_len(path string) int {
 	return p.len
 }
 
+// A `@[manualfree]` body makes no copy, so these results are the caller's own string.
+fn alias_len(path string) int {
+	p := alias_of(path)
+	return p.len
+}
+
+fn assigned_alias_len(path string) int {
+	p := assigned_alias(path)
+	return p.len
+}
+
+fn literal_alias_len(path string) int {
+	get := alias_getter()
+	p := get(path)
+	return p.len
+}
+
+@[manualfree]
+fn alias_of(path string) string {
+	p := path
+	return p
+}
+
+@[manualfree]
+fn assigned_alias(path string) string {
+	mut p := path
+	if p.len > 100 {
+		p = 'long'
+	}
+	return p
+}
+
+@[manualfree]
+fn alias_getter() fn (string) string {
+	return fn (path string) string {
+		p := path
+		return p
+	}
+}
+
 fn copy_of(path string) string {
 	p := path
 	return p
@@ -45,8 +85,18 @@ fn main() {
 		n += fixed_len(s)
 	}
 	eprintln('END assign')
+	// The compiler folds the repeat above to a literal, whose free does nothing.
+	owned := 'a/b'.repeat(n / 18)
+	eprintln('BEGIN manualfree')
+	for _ in 0 .. 3 {
+		n += alias_len(owned)
+		n += assigned_alias_len(owned)
+		n += literal_alias_len(owned)
+	}
+	eprintln('END manualfree')
+	assert owned == 'a/ba/b'
 	assert s == 'a/ba/b'
-	assert n == 36
+	assert n == 90
 	println(n)
 	println('ok')
 }
@@ -78,5 +128,8 @@ fn test_autofree_param_copy_return() {
 			assert allocs > 0, out.output
 			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${out.output}'
 		}
+		// The caller still owns the string that a `@[manualfree]` function returns.
+		manualfree := region(out.output, 'manualfree')
+		assert manualfree.count('free ptr:') == 0, '${jobs}: ${out.output}'
 	}
 }
