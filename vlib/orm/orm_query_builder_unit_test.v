@@ -1,3 +1,5 @@
+// vtest vflags: -w
+// SaveModel uses the deprecated `sql_insert_only` attribute on purpose.
 module orm
 
 import time

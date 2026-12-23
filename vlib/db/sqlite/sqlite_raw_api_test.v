@@ -1,4 +1,6 @@
 // vtest build: present_sqlite3?
+// vtest vflags: -w
+// The connection pool test calls the deprecated pool API on purpose.
 import db.sqlite
 import orm
 
