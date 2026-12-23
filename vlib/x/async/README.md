@@ -474,7 +474,8 @@ doubled := async.par_map([1, 2, 3], 2, fn (mut ctx context.Context, x int) !int 
 	return x * 2
 })!
 
-async.par_for_chunks_mut(context.background(), data, 4, fn (mut ctx context.Context, mut chunk []Item) ! {
+async.par_for_chunks_mut(context.background(), data, 4,
+	fn (mut ctx context.Context, mut chunk []Item) ! {
 	for mut item in chunk {
 		item.normalize()
 	}
