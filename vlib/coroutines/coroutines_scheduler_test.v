@@ -1,3 +1,4 @@
+// vtest build: (linux || macos || windows) && !musl? && !self_ubuntu_musl_ci? // needs ucontext or fibers
 // vtest vflags: -d is_coroutine -gc none
 module coroutines
 
