@@ -270,7 +270,7 @@ fn (mut p Parser) expand_html_template_calls_mapped(line string, source_file str
 			i = close
 			continue
 		}
-		path := path_part[1..path_part.len - 1]
+		path := unescape_string(path_part[1..path_part.len - 1])
 		args := if parts.len > 1 { parts[1..].join(', ') } else { '' }
 		resolved := resolve_html_template_path_in(base_dir, path) or { '' }
 		if resolved.len == 0 {
@@ -471,6 +471,9 @@ fn html_interpolation_issues_in(text string, offset int, mut issues []HtmlInterp
 						i = call_end
 						continue
 					}
+					// Expansion reports an unterminated call once.
+					i = text.len
+					continue
 				}
 				issues << HtmlInterpolationIssue{
 					start:   offset + i
@@ -519,6 +522,56 @@ fn html_interpolation_issues_in(text string, offset int, mut issues []HtmlInterp
 	}
 }
 
+fn nested_template_call_in_expr(body string) string {
+	calls := ['$html(', '$tmpl(', '$veb.html(']
+	mut i := 0
+	for i < body.len {
+		ch := body[i]
+		if ch in [`'`, `"`, `\``] {
+			raw_prefix := ch != `\`` && i > 0 && body[i - 1] == `r`
+				&& (i == 1 || !is_tmpl_ident_part(body[i - 2]))
+			quote := ch
+			i++
+			for i < body.len {
+				if !raw_prefix && body[i] == `\\` {
+					i += 2
+					continue
+				}
+				if body[i] == quote {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if ch == `/` && i + 1 < body.len {
+			if body[i + 1] == `/` {
+				i += 2
+				for i < body.len && body[i] != `\n` {
+					i++
+				}
+				continue
+			}
+			if body[i + 1] == `*` {
+				i += 2
+				for i + 1 < body.len && !(body[i] == `*` && body[i + 1] == `/`) {
+					i++
+				}
+				i += 2
+				continue
+			}
+		}
+		for call in calls {
+			if body[i..].starts_with(call) {
+				return call
+			}
+		}
+		i++
+	}
+	return ''
+}
+
 // nested_template_call_issues finds `$html(...)`, `$tmpl(...)` and `$veb.html(...)` inside
 // an `@{...}` interpolation body. V does not parse a `$` intrinsic inside a string
 // interpolation, so the generated code would call `html(...)`/`tmpl(...)` and fail
@@ -532,14 +585,12 @@ fn nested_template_call_issues(line string) []HtmlInterpolationIssue {
 			end := find_tmpl_balanced_end(line, i + 1, `{`, `}`)
 			if end != -1 {
 				body := line[i + 2..end - 1]
-				for call in ['$html(', '$tmpl(', '$veb.html('] {
-					if body.contains(call) {
-						issues << HtmlInterpolationIssue{
-							start:   i
-							end:     end
-							message: '`${call.trim_right('(')}` inside an interpolation is not supported; use `@include` for typed partials'
-						}
-						break
+				call := nested_template_call_in_expr(body)
+				if call.len > 0 {
+					issues << HtmlInterpolationIssue{
+						start:   i
+						end:     end
+						message: '`${call.trim_right('(')}` inside an interpolation is not supported; use `@include` for typed partials'
 					}
 				}
 				i = end

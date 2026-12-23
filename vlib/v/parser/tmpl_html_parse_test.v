@@ -402,3 +402,42 @@ fn test_legacy_css_line_escapes_dollar_interpolation() {
 	assert escape_tmpl_css_line(r'a { color: $x; }') == r'a { color: \$x; }'
 	assert escape_tmpl_css_line(r'a { color: ${x}; }') == r'a { color: \${x}; }'
 }
+
+fn test_nested_template_call_issue_ignores_string_literals() {
+	assert nested_template_call_issues("@{'$html(1)'}").len == 0
+	assert nested_template_call_issues(r'@{"$tmpl(x)"}').len == 0
+	assert nested_template_call_issues(r"@{'$veb.html(x)'}").len == 0
+	issues := nested_template_call_issues("@{$html('x')}")
+	assert issues.len == 1
+}
+
+fn test_unclosed_include_reports_one_diagnostic() {
+	mut issues := []HtmlInterpolationIssue{}
+	html_interpolation_issues_in("<p>@include('x'</p>", 0, mut issues)
+	assert issues.len == 0
+	mut p := Parser.new(pref.new_preferences())
+	p.expand_html_template_calls_offset("<p>@include('x'</p>", 't.html', 1, true, 0)
+	assert p.pending_template_diagnostics.len == 1
+	assert p.pending_template_diagnostics[0].message.contains('requires a call')
+}
+
+fn test_include_path_decodes_string_escapes() {
+	root := os.join_path(os.vtmp_dir(), 'v_typed_html_include_escape_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'page.html')
+	os.write_file(source, '')!
+	os.write_file(os.join_path(root, "it's.html"), '<b>ok</b>\n')!
+	os.write_file(os.join_path(root, 'it$s.html'), '<b>ok</b>\n')!
+	mut p := Parser.new(pref.new_preferences())
+	quoted := p.expand_html_template_calls_offset("@include('it\\'s.html')", source, 1, true, 0)
+	assert p.pending_template_diagnostics.len == 0
+	assert quoted.contains('@{__v_html_')
+	assert !quoted.contains('@include')
+	dollar := p.expand_html_template_calls_offset("@include('it\\$s.html')", source, 1, true, 0)
+	assert p.pending_template_diagnostics.len == 0
+	assert dollar.contains('@{__v_html_')
+	assert !dollar.contains('@include')
+}
