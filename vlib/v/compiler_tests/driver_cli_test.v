@@ -932,12 +932,12 @@ fn main() {
 ')!
 	project_dir := os.join_path(root, r'project $with spaces')
 	project_dump := os.join_path(root, 'project_flags.txt')
-	generate_job := spawn cmdexec.run(v_bin, ['-silent', '-cc', cc, '-prod', '-dump-c-flags',
-		project_dump, '-generate-c-project', project_dir, source])
+	generate_job := spawn cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-cc', cc, '-prod',
+		'-dump-c-flags', project_dump, '-generate-c-project', project_dir, source])
 	backslash_project_dir := os.join_path(root, r'project\backslash')
 	mut backslash_generate := os.Result{}
 	$if !windows {
-		backslash_generate = cmdexec.run(v_bin, ['-silent', '-generate-c-project',
+		backslash_generate = cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-generate-c-project',
 			backslash_project_dir, source])
 	}
 	generate := generate_job.wait()
@@ -963,8 +963,8 @@ fn main() {
 	// Each project has its own output. Keep make and the script sequential within each one.
 	bin_output := os.join_path(root, 'effective_flags')
 	bin_dump := os.join_path(root, 'binary_flags.txt')
-	binary_build := spawn cmdexec.run(v_bin, ['-silent', '-cc', cc, '-prod', '-showcc', '-dump-c-flags',
-		bin_dump, '-o', bin_output, source])
+	binary_build := spawn cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-cc', cc, '-prod', '-showcc',
+		'-dump-c-flags', bin_dump, '-o', bin_output, source])
 	mut compile := os.Result{}
 	$if windows {
 		batch_build := cmdexec.run(os.join_path(project_dir, 'build.bat'), [])
