@@ -81,6 +81,7 @@ fn (mut g Parser) parse_block_body() !bool {
 	// as unreachable code and redeclare their temporaries.
 	if !terminates {
 		g.write_deferred_blocks_from(deferred_block_start)
+		g.write_function_defer_captures(local_scope_start)
 	}
 	g.deferred_lines.trim(deferred_line_start)
 	g.deferred_block_starts.trim(deferred_block_start)
@@ -103,12 +104,14 @@ fn (mut g Parser) set_scoped_local(name string, local FastcLocal) {
 		if previous := g.locals[name] {
 			g.local_scope_changes << FastcLocalScopeChange{
 				name:         name
+				depth:        g.local_scope_depth
 				previous:     previous
 				had_previous: true
 			}
 		} else {
 			g.local_scope_changes << FastcLocalScopeChange{
-				name: name
+				name:  name
+				depth: g.local_scope_depth
 			}
 		}
 	}
@@ -302,6 +305,7 @@ fn (mut g Parser) parse_statement() !bool {
 				g.loop_has_breaks[loop_index] = true
 			}
 			g.write_deferred_blocks_from(g.loop_defer_block_starts[loop_index])
+			g.write_function_defer_captures(0)
 			g.write_line(if target_label == '' {
 				'break;'
 			} else {
@@ -324,6 +328,7 @@ fn (mut g Parser) parse_statement() !bool {
 				return g.unsupported('unknown loop label `${target_label}`')
 			}
 			g.write_deferred_blocks_from(g.loop_defer_block_starts[loop_index])
+			g.write_function_defer_captures(0)
 			g.write_line(if target_label == '' {
 				'continue;'
 			} else {
@@ -708,23 +713,34 @@ fn (mut g Parser) parse_defer() ! {
 	previous_capture := g.capturing_defer
 	previous_lines := g.captured_defer_lines.clone()
 	mut saved_locals := map[string]FastcLocal{}
-	mut capture_assignments := []string{}
 	if is_function_defer {
 		for name in referenced_locals {
 			local := g.locals[name] or { continue }
-			saved_locals[name] = local
-			capture_name := g.temporary_name('defer_capture')
 			if local.typ == 0 || flat.source_type_syntax(local.typ).c_function_pointer_hole() {
 				continue
 			}
-			capture_type := local.typ_text()
-			g.function_defer_declarations << '${capture_type} ${capture_name};'
-			source_name := if local.c_name != '' {
-				local.c_name
-			} else {
-				fastc_c_value_identifier(name)
+			mut scope := g.local_scope_changes.len - 1
+			for scope >= 0 && g.local_scope_changes[scope].name != name {
+				scope--
 			}
-			capture_assignments << '${capture_name} = ${source_name};'
+			if scope < 0 {
+				// Loop headers and guards can install a binding outside the block stack.
+				// Track it through the enclosing block without changing its value.
+				g.set_scoped_local(name, local)
+				scope = g.local_scope_changes.len - 1
+			}
+			// Function locals remain in scope at every exit. Nested locals need a
+			// shared slot, populated only after their ordinary defers have run.
+			if scope < 0 || g.local_scope_changes[scope].depth == 1 {
+				continue
+			}
+			mut capture_name := g.local_scope_changes[scope].defer_capture
+			if capture_name == '' {
+				capture_name = g.temporary_name('defer_capture')
+				g.function_defer_declarations << '${local.typ_text()} ${capture_name};'
+				g.local_scope_changes[scope].defer_capture = capture_name
+			}
+			saved_locals[name] = local
 			g.locals[name] = FastcLocal{
 				...local
 				c_name: capture_name
@@ -748,9 +764,6 @@ fn (mut g Parser) parse_defer() ! {
 	if is_function_defer {
 		count := g.temporary_name('defer_count')
 		g.function_defer_declarations << 'unsigned long long ${count} = 0;'
-		for assignment in capture_assignments {
-			g.write_line(assignment)
-		}
 		g.write_line('${count}++;')
 		g.function_defer_blocks << FastcFunctionDeferBlock{
 			count: count
@@ -766,6 +779,30 @@ fn (mut g Parser) parse_defer() ! {
 		g.deferred_lines << line
 	}
 	g.deferred_lines << '}'
+}
+
+fn (g &Parser) function_defer_captures(start int) []string {
+	mut lines := []string{}
+	for change in g.local_scope_changes[start..] {
+		if change.defer_capture != '' {
+			local := g.locals[change.name]
+			source := if local.c_name != '' {
+				local.c_name
+			} else {
+				fastc_c_value_identifier(change.name)
+			}
+			lines << '${change.defer_capture} = ${source};'
+		}
+	}
+	return lines
+}
+
+fn (mut g Parser) write_function_defer_captures(start int) {
+	if g.function_defer_blocks.len > 0 {
+		for line in g.function_defer_captures(start) {
+			g.write_line(line)
+		}
+	}
 }
 
 fn (g &Parser) function_defer_referenced_locals() []string {
@@ -820,6 +857,7 @@ fn (mut g Parser) write_all_deferred_scopes() {
 	if g.deferred_block_starts.len > 0 {
 		g.write_deferred_blocks_from(0)
 	}
+	g.write_function_defer_captures(0)
 	g.write_function_deferred_blocks()
 }
 
@@ -850,6 +888,9 @@ fn (g &Parser) deferred_scopes_source() string {
 		for line_index in line_start .. line_end {
 			lines << g.deferred_lines[line_index]
 		}
+	}
+	if g.function_defer_blocks.len > 0 {
+		lines << g.function_defer_captures(0)
 	}
 	for block_index := g.function_defer_blocks.len - 1; block_index >= 0; block_index-- {
 		block := g.function_defer_blocks[block_index]

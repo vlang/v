@@ -1105,11 +1105,14 @@ struct FastcOptionOrigin {
 
 struct FastcLocalScopeChange {
 	name         string
+	depth        int
 	previous     FastcLocal
 	had_previous bool
 	// A member narrowing (`x.f`) scoped to the block, restored like a local.
 	is_member       bool
 	member_previous FastcMemberSmartcast
+mut:
+	defer_capture string
 }
 
 struct FastcFunctionDeferBlock {

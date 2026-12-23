@@ -18,9 +18,36 @@ fn test_repeated_function_defer_registration_order() ! {
 	}
 	println('end')
 }
+fn bindings() {
+	mut x := 0
+	for _ in 0 .. 5 {
+		defer(fn) { println(x) }
+		x++
+	}
+	if x > 0 {
+		mut y := 10
+		for _ in 0 .. 2 {
+			defer(fn) { println(y) }
+		}
+		y++
+	}
+}
+fn early_exit(n int) {
+	for i in 0 .. n {
+		mut value := i
+		defer(fn) { println(value) }
+		defer { value++ }
+		value += 20
+		if i == 1 {
+			return
+		}
+	}
+}
 fn main() {
 	repeated(0)
 	repeated(2)
+	bindings()
+	early_exit(2)
 }
 ")!
 	mut backends := ['fastc']
@@ -35,6 +62,7 @@ fn main() {
 			'V_MACOS_V3_NO_FALLBACK': '1'
 		})
 		assert res.exit_code == 0, res.output
-		assert res.output.trim_space().split_into_lines() == ['end', 'end', 'b', 'b', 'a', 'a'], backend
+		assert res.output.trim_space().split_into_lines() == ['end', 'end', 'b', 'b', 'a', 'a',
+			'11', '11', '5', '5', '5', '5', '5', '22', '22'], backend
 	}
 }
