@@ -82,8 +82,10 @@ fn run_autofree_program(v_bin string, name string, code string) os.Result {
 	return os.exec([exe])
 }
 
-fn run_ownership_check_c_only(v_bin string, name string, code string) os.Result {
-	return run_ownership_check_c_only_with_flags(v_bin, name, code, [])
+fn run_ownership_c_only_cases(cases []OwnershipModuleCase) []os.Result {
+	return parallel.amap(cases, fn (item OwnershipModuleCase) os.Result {
+		return run_ownership_check_c_only_with_flags(ownership_compiler, item.name, item.source, [])
+	}, workers: 3)
 }
 
 fn run_ownership_check_c_only_with_flags(v_bin string, name string, code string, flags []string) os.Result {
@@ -431,9 +433,8 @@ fn test_ownership_loop_defer_and_assignment_move_rejections() {
 }
 
 fn test_ownership_fn_literal_uses_isolated_frame() {
-	v_bin := ownership_compiler
-
-	ok_lambda_shadow_param := run_ownership_check_c_only(v_bin, 'lambda_shadow_param_call', "
+	cases := [
+		OwnershipModuleCase{'lambda_shadow_param_call', "
 fn take(s string) {
 	_ = s
 }
@@ -447,10 +448,8 @@ fn main() {
 	keep(|s| take(s))
 	println(s)
 }
-")
-	assert ok_lambda_shadow_param.exit_code == 0, ok_lambda_shadow_param.output
-
-	ok_lambda_if_guard_local := run_ownership_check_c_only(v_bin, 'lambda_if_guard_local', "
+"},
+		OwnershipModuleCase{'lambda_if_guard_local', "
 fn take(s string) {
 	_ = s
 }
@@ -470,10 +469,8 @@ fn main() {
 	})
 	println(s)
 }
-")
-	assert ok_lambda_if_guard_local.exit_code == 0, ok_lambda_if_guard_local.output
-
-	ok_lambda_match_branch_local := run_ownership_check_c_only(v_bin, 'lambda_match_branch_local', "
+"},
+		OwnershipModuleCase{'lambda_match_branch_local', "
 fn keep(f fn ()) {
 	_ = f
 }
@@ -491,8 +488,11 @@ fn main() {
 	})
 	println(s)
 }
-")
-	assert ok_lambda_match_branch_local.exit_code == 0, ok_lambda_match_branch_local.output
+"},
+	]
+	for i, result in run_ownership_c_only_cases(cases) {
+		assert result.exit_code == 0, '${cases[i].name}: ${result.output}'
+	}
 }
 
 // #34039: the upstream generic anon fn test must also build under -ownership.
@@ -589,13 +589,13 @@ fn main() {
 }
 
 fn test_ownership_rejects_local_shadowing() {
-	v_bin := ownership_compiler
+	mut cases := []OwnershipModuleCase{}
 	for i, body in [
 		'if true { s := "inner".to_owned(); _ = s }',
 		'if s := maybe_string() { _ = s }',
 		'keep(|_| if s := maybe_string() { _ = s })',
 	] {
-		fail := run_ownership_check_c_only(v_bin, 'local_shadow_${i}', '
+		cases << OwnershipModuleCase{'local_shadow_${i}', '
 fn maybe_string() ?string { return "inner" }
 fn keep(f fn (int)) { _ = f }
 fn main() {
@@ -603,8 +603,10 @@ fn main() {
 	${body}
 	println(s)
 }
-')
-		assert fail.exit_code != 0
+'}
+	}
+	for i, fail in run_ownership_c_only_cases(cases) {
+		assert fail.exit_code != 0, cases[i].name
 		assert fail.output.contains('redefinition of `s`'), fail.output
 	}
 }
