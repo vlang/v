@@ -12753,6 +12753,10 @@ fn (t &Transformer) fn_literal_lvalue_is_rooted_at_capture(id NodeId, name strin
 
 // lift_fn_literal supports lift fn literal handling for Transformer.
 fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+	// The literal becomes a function of its own, also when it is written in a `defer` body.
+	old_in_defer_body := t.in_defer_body
+	t.in_defer_body = false
+	defer { t.in_defer_body = old_in_defer_body }
 	name := t.new_fn_literal_name()
 	if !isnil(t.tc) {
 		ownership_name := t.tc.ownership_fn_literal_cleanup_name(_id, t.cur_fn_name, t.cur_module)
