@@ -376,17 +376,12 @@ fn main() {
 		'sub': 'fn checked(a i8, b i8) i8 { return a - b }\nfn main() { println(checked(i8(-128), i8(1))) }\n'
 		'mul': 'fn checked(a i8, b i8) i8 { return a * b }\nfn main() { println(checked(i8(64), i8(2))) }\n'
 	}
-	for operation, source in overflow_cases {
-		overflow_source := os.join_path(root, 'overflow_${operation}.v')
-		overflow_output := os.join_path(root, 'overflow_${operation}')
-		os.write_file(overflow_source, source)!
-		overflow_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-check-overflow',
-			'-o', overflow_output, overflow_source], driver_review_environment())
-		assert overflow_compile.exit_code == 0, overflow_compile.output
-		overflow_run := cmdexec.run(overflow_output, [])
-		assert overflow_run.exit_code != 0, '${operation}: ${overflow_run.output}'
-		// The checks call the `builtin.overflow` helpers, which panic like V does.
-		assert overflow_run.output.contains('attempt to ${operation} with overflow'), '${operation}: ${overflow_run.output}'
+	operations := overflow_cases.keys()
+	mut overflow_outputs := []string{}
+	for operation in operations {
+		output := os.join_path(root, 'overflow_${operation}')
+		os.write_file(output + '.v', overflow_cases[operation])!
+		overflow_outputs << output
 	}
 	ignored_overflow_source := os.join_path(root, 'ignored_overflow.v')
 	ignored_overflow_output := os.join_path(root, 'ignored_overflow')
@@ -399,9 +394,24 @@ fn main() {
 	println(wrapping_add(u32(0xffffffff)))
 }
 ')!
+
+	mut overflow_jobs := []thread os.Result{}
+	for output in overflow_outputs {
+		overflow_jobs << spawn run_driver_review_process(v_bin, ['-silent', '-nocache',
+			'-check-overflow', '-o', output, output + '.v'], driver_review_environment())
+	}
 	ignored_overflow_compile := run_driver_review_process(v_bin, ['-silent', '-nocache',
 		'-check-overflow', '-o', ignored_overflow_output, ignored_overflow_source],
 		driver_review_environment())
+	overflow_results := overflow_jobs.wait()
+	for i, overflow_compile in overflow_results {
+		operation := operations[i]
+		assert overflow_compile.exit_code == 0, '${operation}: ${overflow_compile.output}'
+		overflow_run := cmdexec.run(overflow_outputs[i], [])
+		assert overflow_run.exit_code != 0, '${operation}: ${overflow_run.output}'
+		// The checks call the `builtin.overflow` helpers, which panic like V does.
+		assert overflow_run.output.contains('attempt to ${operation} with overflow'), '${operation}: ${overflow_run.output}'
+	}
 	assert ignored_overflow_compile.exit_code == 0, ignored_overflow_compile.output
 	ignored_overflow_run := cmdexec.run(ignored_overflow_output, [])
 	assert ignored_overflow_run.exit_code == 0, ignored_overflow_run.output
