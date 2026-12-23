@@ -563,8 +563,8 @@ fn test_driver_preserves_macos_launcher_caller_environment() {
 		os.rmdir_all(root) or {}
 	}
 	v_bin := build_driver_cli_v3()
-	source := os.join_path(root, 'caller_environment.v')
-	os.write_file(source, "import os
+	source := os.join_path(root, 'caller_environment.c.v')
+	os.write_file(source, "fn C.getenv(const_name &char) &char
 
 const compile_vexe = \$env('VEXE')
 const compile_vchild = \$env('VCHILD')
@@ -572,17 +572,22 @@ const compile_private = \$env('V_MACOS_V3_CALLER_VEXE')
 const compile_crun_identity = \$env('V3_CRUN_BUILD_IDENTITY')
 const compile_internal_restart = \$env('V3_INTERNAL_RESTART')
 
-fn env_value(name string) string {
-	return os.getenv_opt(name) or { '<unset>' }
+fn env_value(name &char) string {
+	value := C.getenv(name)
+	if isnil(value) {
+		return '<unset>'
+	}
+	// Copy the NUL-terminated value before the next getenv call.
+	return unsafe { cstring_to_vstring(value) }
 }
 
 fn main() {
 	println('compile:' + compile_vexe + '|' + compile_vchild)
-	println('runtime:' + env_value('VEXE') + '|' + env_value('VCHILD'))
-	println('private:' + compile_private + '|' + env_value('V_MACOS_V3_CALLER_VEXE') + '|' +
-		env_value('V_MACOS_V3_CALLER_VCHILD'))
+	println('runtime:' + env_value(c'VEXE') + '|' + env_value(c'VCHILD'))
+	println('private:' + compile_private + '|' + env_value(c'V_MACOS_V3_CALLER_VEXE') + '|' +
+		env_value(c'V_MACOS_V3_CALLER_VCHILD'))
 	println('crun-private:' + compile_crun_identity + '|' + compile_internal_restart + '|' +
-		env_value('V3_CRUN_BUILD_IDENTITY') + '|' + env_value('V3_INTERNAL_RESTART'))
+		env_value(c'V3_CRUN_BUILD_IDENTITY') + '|' + env_value(c'V3_INTERNAL_RESTART'))
 }
 ")!
 	cache_dir := os.join_path(root, 'cache')
