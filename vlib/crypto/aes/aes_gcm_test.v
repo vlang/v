@@ -515,3 +515,44 @@ fn test_aes_gcm_rejects_a_ciphertext_shorter_than_the_tag() ! {
 	}
 	unsafe { g.free() }
 }
+
+// with_fake_len returns a 1-byte array that reports `n` bytes, so that the size limits can be
+// tested without allocating them. Only the length checks may look at it: each call below also
+// passes a wrong nonce, so the next check stops a call whose size check was removed before any
+// byte past the first is read.
+fn with_fake_len(n u64) []u8 {
+	mut a := []u8{len: 1}
+	unsafe {
+		a.len = int(n)
+	}
+	return a
+}
+
+fn test_aes_gcm_size_limits() ! {
+	if sizeof(int) < 8 {
+		eprintln('skipping: the limits do not fit in a 32-bit int')
+		return
+	}
+	mut g := new_aes_gcm([]u8{len: 16})!
+	bad_nonce := []u8{len: gcm_nonce_size - 1}
+	nonce_error := 'AES-GCM nonce must be 12 bytes'
+	small := []u8{len: gcm_tag_size}
+	pt_error := 'AES-GCM encrypt: plaintext size exceed the limit'
+	ct_error := 'AES-GCM decrypt: ciphertext size exceed the limit'
+	ead_error := 'AES-GCM encrypt: additional data size exceed the limit'
+	dad_error := 'AES-GCM decrypt: additional data size exceed the limit'
+	// The limits are written out: 2^36 - 32 bytes of plaintext and 2^36 - 16 of ciphertext
+	// (NIST SP 800-38D), and 2^32 - 1 bytes of additional data.
+	mut got := []string{}
+	g.encrypt(with_fake_len(68719476705), bad_nonce, []u8{}) or { got << err.msg() }
+	g.encrypt(with_fake_len(68719476704), bad_nonce, []u8{}) or { got << err.msg() }
+	g.encrypt(small, bad_nonce, with_fake_len(4294967296)) or { got << err.msg() }
+	g.encrypt(small, bad_nonce, with_fake_len(4294967295)) or { got << err.msg() }
+	g.decrypt(with_fake_len(68719476721), bad_nonce, []u8{}) or { got << err.msg() }
+	g.decrypt(with_fake_len(68719476720), bad_nonce, []u8{}) or { got << err.msg() }
+	g.decrypt(small, bad_nonce, with_fake_len(4294967296)) or { got << err.msg() }
+	g.decrypt(small, bad_nonce, with_fake_len(4294967295)) or { got << err.msg() }
+	assert got == [pt_error, nonce_error, ead_error, nonce_error, ct_error, nonce_error, dad_error,
+		nonce_error]
+	unsafe { g.free() }
+}
