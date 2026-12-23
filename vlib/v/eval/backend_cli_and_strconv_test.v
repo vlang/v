@@ -5,12 +5,20 @@ import encoding.binary
 import os
 
 const eval_cli_dir = os.join_path(os.vtmp_dir(), 'eval_cli_${os.getpid()}')
-const eval_cli_compiler = os.join_path(eval_cli_dir, 'compiler' + $if windows { '.exe' } $else { '' })
+// Reuse the launcher's optional compiler across backend tests. Keep a private
+// compiler when every probe would rebuild it or print cache diagnostics.
+const eval_cli_compiler = if os.getenv('VTOOLS_NO_CACHE') != ''
+	|| os.getenv('VTOOLS_CACHE_VERBOSE') != '' {
+	os.join_path(eval_cli_dir, 'compiler' + $if windows { '.exe' } $else { '' })
+} else {
+	@VEXE
+}
 
 fn testsuite_begin() {
-	// Share one compiler across the CLI and strconv probes. A production launcher
-	// could otherwise build all optional backends with -prod on the first eval run.
 	os.mkdir_all(eval_cli_dir) or { panic(err) }
+	if eval_cli_compiler == @VEXE {
+		return
+	}
 	v_dir := os.dir(os.dir(@FILE))
 	build := os.exec([@VEXE, '-gc', 'none', '-compile-backend', 'eval,wasm,arm64', '-path',
 		'${os.dir(v_dir)}|@vlib|@vmodules', '-o', eval_cli_compiler, os.join_path(v_dir, 'v.v')])
