@@ -9863,7 +9863,7 @@ fn (mut p Parser) stmt() flat.NodeId {
 			})
 		}
 		.key_defer {
-			return p.defer_stmt()
+			return p.defer_stmt(false)
 		}
 		.key_assert {
 			return p.assert_stmt()
@@ -9932,6 +9932,12 @@ fn (mut p Parser) stmt() flat.NodeId {
 			return flat.empty_node
 		}
 		.name {
+			// `errdefer` is a contextual keyword: it stays a valid identifier,
+			// and only a following `{` (or the `(mode) {` of `defer`) makes it
+			// the statement form.
+			if p.lit == 'errdefer' && p.peek() in [.lcbr, .lpar] {
+				return p.defer_stmt(true)
+			}
 			// label: name followed by ':'
 			if p.peek() == .colon {
 				label_start := p.span_start()
@@ -12128,14 +12134,19 @@ fn (mut p Parser) for_post_block_from_exprs(exprs []flat.NodeId, ends []int) fla
 	}, anchor)
 }
 
-fn (mut p Parser) defer_stmt() flat.NodeId {
+fn (mut p Parser) defer_stmt(is_errdefer bool) flat.NodeId {
 	defer_start := p.span_start()
+	stmt_name := if is_errdefer { 'errdefer' } else { 'defer' }
 	if p.defer_depth > 0 && !p.prefs.is_fmt {
-		p.record_diagnostic_span('`defer` blocks cannot be nested', p.tok_pos, p.tok_end)
+		p.record_diagnostic_span('`${stmt_name}` blocks cannot be nested', p.tok_pos,
+			p.tok_end)
 	}
-	p.next() // skip 'defer'
+	p.next() // skip 'defer'/'errdefer'
 	mut mode := ''
+	mut mode_start := 0
+	mut mode_end := 0
 	if p.tok == .lpar {
+		mode_start = p.tok_pos
 		p.next()
 		if p.tok == .key_fn {
 			mode = 'function'
@@ -12144,10 +12155,17 @@ fn (mut p Parser) defer_stmt() flat.NodeId {
 			mode = 'invalid:' + p.lit
 			p.next()
 		}
+		mode_end = p.tok_end
 		p.check(.rpar)
 		for p.tok == .semicolon {
 			p.next()
 		}
+	}
+	if is_errdefer && mode.len > 0 {
+		// `errdefer(fn)` would be function scoped, which contradicts the block
+		// scoped error exit errdefer mirrors.
+		p.record_diagnostic_span('`errdefer` does not support a mode', mode_start,
+			mode_end)
 	}
 	outer_defer_result_allowed := p.defer_result_allowed
 	p.defer_result_allowed = outer_defer_result_allowed || mode == 'function'
@@ -12164,7 +12182,7 @@ fn (mut p Parser) defer_stmt() flat.NodeId {
 		kind:           .defer_stmt
 		children_start: dstart
 		children_count: 1
-		value:          mode
+		value:          if is_errdefer { 'errdefer' } else { mode }
 		pos:            p.span_to(defer_start)
 	})
 }
