@@ -156,26 +156,46 @@ println(os.args[1..].join(','))
 	// source-only flags and raw C flags would disable this cache configuration.
 	previous := prepare_cached_export_environment()
 	defer { restore_cached_export_environment(previous) }
-	for order in [['implicit', 'explicit'], ['explicit', 'implicit']] {
-		cache := os.join_path(root, order.join('_to_'))
-		os.setenv('V3CACHE', cache, true)
-		mut first_objects := map[string]string{}
-		for index, shape in order {
+	orders := [['implicit', 'explicit'], ['explicit', 'implicit']]
+	caches := orders.map(os.join_path(root, it.join('_to_')))
+	mut first_objects := []map[string]string{len: orders.len}
+	// Both orders can build in parallel, but each cache must be populated before reuse.
+	for index in 0 .. orders[0].len {
+		mut jobs := []thread os.Result{}
+		mut executables := []string{}
+		for i, order in orders {
+			shape := order[index]
 			source := os.join_path(root, '${shape}.c.v')
 			executable := os.join_path(root, '${order[0]}_${shape}')
-			compiled := os.exec([@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER, '-gc', 'none',
-				'-show-timings', '-o', executable, source])
+			executables << executable
+			jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, [
+				'-no-retry-compilation',
+				'-cc',
+				@CCOMPILER,
+				'-gc',
+				'none',
+				'-show-timings',
+				'-o',
+				executable,
+				source,
+			], '', {
+				'V3CACHE': caches[i]
+			})
+		}
+		for i, compiled in jobs.wait() {
+			order := orders[i]
+			cache := caches[i]
 			assert compiled.exit_code == 0, '${order}: ${compiled.output}'
 			objects := cached_export_objects(cache)
 			assert objects.len > 0, 'no cached export module in ${cache}'
 			if index == 0 {
-				first_objects = objects.clone()
+				first_objects[i] = objects.clone()
 			} else {
 				assert compiled.output.contains('parsed .vh files'), compiled.output
 				assert !compiled.output.contains('Caching module exportprobe'), compiled.output
-				assert objects == first_objects, 'export objects changed across ${order}'
+				assert objects == first_objects[i], 'export objects changed across ${order}'
 			}
-			run := os.exec([executable, 'alpha', 'beta'])
+			run := os.exec([executables[i], 'alpha', 'beta'])
 			assert run.exit_code == 0, '${order}: ${run.output}'
 			// Constructors must leave initialization for main, including when
 			// they call another exported symbol before arguments are available.
