@@ -128,24 +128,34 @@ fn test_driver_no_skip_unused_bypasses_warm_cgen_cache() {
 	assert no_skip_run.output == '42\n', no_skip_run.output
 
 	stripped_c_path := os.join_path(root, 'stripped.c')
-	stripped_c := run_driver_with_environment(v_bin, ['-no-parallel', '-b', 'c', '-o', stripped_c_path,
-		source], environment)
+	stripped_job := spawn run_driver_with_environment(v_bin, ['-no-parallel', '-b', 'c', '-o',
+		stripped_c_path, source], environment)
+	no_skip_c_path := os.join_path(root, 'no_skip.c')
+	no_skip_job := spawn run_driver_with_environment(v_bin, ['-no-parallel', '-no-skip-unused',
+		'-b', 'c', '-o', no_skip_c_path, source], environment)
+	stripped_c := stripped_job.wait()
+	no_skip_c := no_skip_job.wait()
 	assert stripped_c.exit_code == 0, stripped_c.output
 	assert !os.read_file(stripped_c_path)!.contains('unused_value(')
-
-	no_skip_c_path := os.join_path(root, 'no_skip.c')
-	no_skip_c := run_driver_with_environment(v_bin, ['-no-parallel', '-no-skip-unused', '-b', 'c',
-		'-o', no_skip_c_path, source], environment)
 	assert no_skip_c.exit_code == 0, no_skip_c.output
 	assert os.read_file(no_skip_c_path)!.contains('unused_value(')
-	for flags in [['-skip-unused'], ['-skip-unused', '-no-skip-unused'],
-		['-no-skip-unused', '-skip-unused']] {
+
+	flag_sets := [['-skip-unused'], ['-skip-unused', '-no-skip-unused'],
+		['-no-skip-unused', '-skip-unused']]
+	mut builds := []thread os.Result{}
+	mut outputs := []string{}
+	for i, flags in flag_sets {
+		output := os.join_path(root, 'obsolete_${i}.c')
+		outputs << output
 		mut args := flags.clone()
-		args << ['-w', '-o', no_skip_c_path, source]
-		obsolete := run_driver_with_environment(v_bin, args, environment)
+		args << ['-w', '-o', output, source]
+		builds << spawn run_driver_with_environment(v_bin, args, environment)
+	}
+	results := builds.wait()
+	for i, obsolete in results {
 		assert obsolete.exit_code == 0, obsolete.output
 		assert obsolete.output.contains('notice: `-skip-unused` is no longer needed'), obsolete.output
-		assert os.read_file(no_skip_c_path)!.contains('unused_value(') == ('-no-skip-unused' in flags)
+		assert os.read_file(outputs[i])!.contains('unused_value(') == ('-no-skip-unused' in flag_sets[i])
 	}
 }
 
