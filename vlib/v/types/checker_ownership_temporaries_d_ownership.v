@@ -20,6 +20,8 @@ struct OwnershipParameterProof {
 struct OwnershipCheckedArg {
 	decl  int
 	param int
+	// struct_type is the parameter type when the string is a named argument, a field of it.
+	struct_type u32
 }
 
 // ownership_prepare_temporaries records source-level proofs before lowering rewrites calls
@@ -91,7 +93,8 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		}
 	}
 	// A generic body stores a string as a `T`, without a copy, and a variadic parameter shares
-	// the arguments. Copy the argument at the call, unless the callee only reads it.
+	// the arguments. A named argument is stored in a struct that the callee gets. Copy the
+	// argument at the call, unless the callee only reads it.
 	mut only_read := map[u64]bool{}
 	for id, arg in tc.ownership.autofree_checked_args {
 		key := (u64(arg.decl) << 32) | u64(u32(arg.param))
@@ -115,6 +118,12 @@ fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg) bo
 			continue
 		}
 		if current == arg.param {
+			if arg.struct_type != 0 {
+				return !flat.source_type_name(child.typ).starts_with('...')
+					&& !tc.type_text_has_generic_placeholder(child.typ)
+					&& tc.ownership_decl_parameter_does_not_escape(flat.NodeId(arg.decl),
+						arg.param, tc.parse_type(arg.struct_type), 0)
+			}
 			if !flat.source_type_name(child.typ).starts_with('...') {
 				return tc.ownership_decl_parameter_does_not_escape(flat.NodeId(arg.decl),
 					arg.param, tc.parse_type(flat.source_type_string), 0)

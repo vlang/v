@@ -2,7 +2,8 @@ import os
 
 // With -autofree, a local that holds the result of a method which returns another method call
 // is freed by its owner. A call that stores the string (in an array, a channel, a generic
-// container, a variadic array or another thread) must get its own copy.
+// container, a variadic array, the struct of named arguments or another thread) must get its own
+// copy, and so must the caller of a function literal that returns its argument.
 const autofree_retained_string_args_source = "module main
 
 import datatypes
@@ -70,6 +71,38 @@ fn echo(s string) string {
 	return s
 }
 
+@[params]
+struct Opts {
+	id    int
+	name  string
+	maybe ?string
+	value Sum
+}
+
+fn keep(o Opts) Opts {
+	return o
+}
+
+fn (e E) keep_field(o Opts) string {
+	return o.name
+}
+
+fn keep_param(s string) Opts {
+	return keep(name: s)
+}
+
+fn keep_generic[T](t T, o Opts) Opts {
+	return o
+}
+
+fn keep_all(o ...Opts) []Opts {
+	return o
+}
+
+fn opts_len(o Opts) int {
+	return o.name.len
+}
+
 fn same[T](t T, u T) bool {
 	return t == u
 }
@@ -89,6 +122,8 @@ fn store(mode string, wrapped bool, e E) []string {
 	mut ll := datatypes.LinkedList[string]{}
 	mut g := Gen[string]{}
 	mut threads := []thread string{}
+	mut opts := []Opts{}
+	mut keepers := []thread Opts{}
 	ch := chan string{cap: 9}
 	for i in 0 .. 3 {
 		k := if wrapped { e.okey() or { 'q' } } else { e.key() }
@@ -171,11 +206,65 @@ fn store(mode string, wrapped bool, e E) []string {
 			'variadic' {
 				arr << all(s, p)
 			}
+			'named' {
+				opts << keep(name: s)
+				opts << keep(id: 1, name: p)
+				opts << keep(name: if i >= 0 { k } else { 'n' })
+				opts << keep_param(p)
+				opts << keep_generic(1, name: p)
+				arr << e.keep_field(name: s)
+			}
+			'named_wrapped' {
+				opts << keep(maybe: s)
+				opts << keep(maybe: p)
+				opts << keep(value: s)
+				opts << keep(value: Sum(p))
+			}
+			'named_variadic' {
+				opts << keep_all(name: s)
+				opts << keep_all(name: p)
+			}
+			'named_literal' {
+				f := fn (o Opts) Opts {
+					return o
+				}
+				opts << f(name: s)
+				opts << f(name: p)
+			}
+			'named_spawn' {
+				keepers << spawn keep(name: s)
+				keepers << spawn keep(name: p)
+			}
+			'fn_literal' {
+				f := fn (a string, b string) string {
+					return a
+				}
+				arr << f(s, 'n')
+				arr << f(p, 'n')
+				x := fn (a string) string {
+					return a
+				}(k)
+				arr << x
+			}
 			else {}
 		}
 	}
 	for t in threads {
 		arr << t.wait()
+	}
+	for t in keepers {
+		opts << t.wait()
+	}
+	for o in opts {
+		if o.name != '' {
+			arr << o.name
+		}
+		if v := o.maybe {
+			arr << v
+		}
+		if o.value is string {
+			arr << o.value
+		}
 	}
 	sent := int(ch.len)
 	for _ in 0 .. sent {
@@ -210,6 +299,12 @@ fn read(ch chan string, e E) int {
 		total += variadic_len(k, 'ab')
 	}
 	eprintln('END variadic')
+	eprintln('BEGIN named')
+	for _ in 0 .. 3 {
+		k := e.key()
+		total += opts_len(name: k)
+	}
+	eprintln('END named')
 	eprintln('BEGIN full')
 	for _ in 0 .. 3 {
 		k := e.key()
@@ -224,7 +319,8 @@ fn read(ch chan string, e E) int {
 fn main() {
 	e := E{'ab'.repeat(9)}
 	for mode in ['insert', 'prepend', 'twice', 'branch', 'try_insert', 'push_many', 'insert_param',
-		'sum', 'stack', 'stack_param', 'list', 'generic', 'spawn', 'send', 'try_push', 'variadic'] {
+		'sum', 'stack', 'stack_param', 'list', 'generic', 'spawn', 'send', 'try_push', 'variadic',
+		'named', 'named_wrapped', 'named_variadic', 'named_literal', 'named_spawn', 'fn_literal'] {
 		for wrapped in [false, true] {
 			kept := store(mode, wrapped, e)
 			// Reuse the memory that was freed by mistake.
@@ -241,7 +337,7 @@ fn main() {
 	}
 	full := chan string{cap: 1}
 	full <- 'x'
-	assert read(full, e) == 3 * (1 + 21)
+	assert read(full, e) == 3 * (1 + 21 + 19)
 	println('ok')
 }
 "
@@ -266,7 +362,7 @@ fn test_autofree_retained_string_args() {
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
 		// Reading the argument needs no copy, and a copy that was not sent is freed.
-		for name in ['read', 'full'] {
+		for name in ['read', 'named', 'full'] {
 			r := autofree_retained_region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

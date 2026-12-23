@@ -354,7 +354,8 @@ mut:
 	owned_sum_drop_reads           map[int]bool
 	receiver_alias_clone_reads     map[int]bool
 	borrowed_projection_actions    map[int]OwnershipBorrowedProjectionAction
-	// autofree_checked_args records, per string argument of a generic or a variadic parameter,
+	// autofree_checked_args records, per string argument of a generic or a variadic parameter
+	// and per string in a named argument,
 	// the declaration and the index of the parameter that ownership_prepare_temporaries checks.
 	autofree_checked_args map[int]OwnershipCheckedArg
 	// append_element_move_sources records, per append RHS node, the source
@@ -15142,6 +15143,7 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 	if node.children_count == 1 {
 		return
 	}
+	tc.ownership_autofree_copy_field_args(id, node, info)
 	callee := tc.a.child_node(&node, 0)
 	if callee.kind == .selector && callee.children_count > 0
 		&& callee.value in ['insert', 'prepend', 'try_insert', 'try_push', 'push_many'] {
@@ -15183,6 +15185,35 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 				param: param
 			})
 		}
+	}
+}
+
+// ownership_autofree_copy_field_args copies the string locals and parameters that the named
+// arguments of a call, as in `f(name: s)`, store in the struct that the call makes, unless the
+// callee is proven to only read that struct.
+fn (mut tc TypeChecker) ownership_autofree_copy_field_args(id flat.NodeId, node flat.Node, info CallInfo) {
+	mut checked_arg := ?OwnershipCheckedArg(none)
+	mut looked_up := false
+	for i in 1 .. node.children_count {
+		arg_id := tc.a.child(&node, i)
+		if tc.a.node(arg_id).kind != .field_init {
+			continue
+		}
+		if !looked_up {
+			looked_up = true
+			call_name := if info.name.len > 0 { info.name } else { tc.ownership_call_name(id) }
+			param_idx := tc.collapsed_call_arg_param_idx(node, info)
+			if call_name != '' && param_idx >= 0 && param_idx < info.params.len {
+				if decl := tc.visible_mutation_fn_decl(call_name, '') {
+					checked_arg = OwnershipCheckedArg{
+						decl:        decl.idx
+						param:       param_idx
+						struct_type: info.params[param_idx].source_type_id()
+					}
+				}
+			}
+		}
+		tc.ownership_autofree_copy_retained_value(arg_id, checked_arg)
 	}
 }
 
