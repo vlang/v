@@ -1232,6 +1232,31 @@ fn (tc &TypeChecker) ownership_param_array_map_copies(node flat.Node, callee fla
 		depth + 1) && tc.ownership_param_does_not_escape(mapped, parameter, param_type, depth + 1)
 }
 
+// ownership_param_fresh_array_method reports `x.map(expr)`, `x.filter(expr)`,
+// `x.any(expr)` or `x.all(expr)`, where `x` is an array that does not let the
+// parameter escape, such as `p.runes()`, and `expr` does not let it escape. Then
+// each element of the result is an element of `x` or a value of `expr`, and
+// shares no storage with the parameter.
+fn (tc &TypeChecker) ownership_param_fresh_array_method(node flat.Node, callee flat.Node, parameter string, param_type Type, depth int) bool {
+	if depth > 16 || node.children_count != 2 || callee.kind != .selector
+		|| callee.value !in ['map', 'filter', 'any', 'all'] || callee.children_count != 1
+		|| parameter == 'it' {
+		return false
+	}
+	receiver := tc.a.child(&callee, 0)
+	if !tc.ownership_type_uses_builtin_array_method(tc.resolve_type(receiver), callee.value) {
+		return false
+	}
+	// A function value or `it` itself is not checked here.
+	mapped := tc.ownership_unwrap_expr(tc.a.child(&node, 1))
+	if tc.a.node(mapped).kind in [.fn_literal, .lambda_expr, .ident] {
+		return false
+	}
+	next := depth + 1
+	return tc.ownership_param_does_not_escape(receiver, parameter, param_type, next)
+		&& tc.ownership_param_does_not_escape(mapped, parameter, param_type, next)
+}
+
 // ownership_param_for_in_reads_elements returns where the body of the loop
 // `for k, v in parameter` starts, when the loop only reads the elements of the
 // array or map parameter: each loop variable is a string or a value that owns
@@ -1429,7 +1454,8 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			}
 		}
 		if tc.ownership_param_strings_map_clone(node, callee, parameter, param_type)
-			|| tc.ownership_param_array_map_copies(node, callee, parameter, param_type, depth) {
+			|| tc.ownership_param_array_map_copies(node, callee, parameter, param_type, depth)
+			|| tc.ownership_param_fresh_array_method(node, callee, parameter, param_type, depth) {
 			return true
 		}
 		mut receiver := flat.empty_node
