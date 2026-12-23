@@ -103,6 +103,7 @@ fn new_sslcerts_in_memory_with_rng(verify string, cert string, cert_key string, 
 	if verify != '' {
 		ret := C.mbedtls_x509_crt_parse(&certs.cacert, verify.str, verify.len + 1)
 		if ret != 0 {
+			certs.cleanup()
 			return error_with_code('net.mbedtls new_sslcerts_in_memory, mbedtls_x509_crt_parse error 1 ret: ${ret}',
 				ret)
 		}
@@ -110,6 +111,7 @@ fn new_sslcerts_in_memory_with_rng(verify string, cert string, cert_key string, 
 	if cert != '' {
 		ret := C.mbedtls_x509_crt_parse(&certs.client_cert, cert.str, cert.len + 1)
 		if ret != 0 {
+			certs.cleanup()
 			return error_with_code('net.mbedtls new_sslcerts_in_memory, mbedtls_x509_crt_parse error 2 ret: ${ret}',
 				ret)
 		}
@@ -118,6 +120,7 @@ fn new_sslcerts_in_memory_with_rng(verify string, cert string, cert_key string, 
 		ret := pk_parse_key_with_password(&certs.client_key, cert_key.str,
 			uint(cert_key.len + 1), password, rng)
 		if ret != 0 {
+			certs.cleanup()
 			return error_with_code('net.mbedtls new_sslcerts_in_memory, mbedtls_pk_parse_key error ret: ${ret}',
 				ret)
 		}
@@ -153,6 +156,7 @@ fn new_sslcerts_from_file_with_rng(verify string, cert string, cert_key string, 
 	if verify != '' {
 		ret := C.mbedtls_x509_crt_parse_file(&certs.cacert, &char(verify.str))
 		if ret != 0 {
+			certs.cleanup()
 			return error_with_code('net.mbedtls new_sslcerts_from_file, mbedtls_x509_crt_parse_file error 1 ret: ${ret}',
 				ret)
 		}
@@ -160,6 +164,7 @@ fn new_sslcerts_from_file_with_rng(verify string, cert string, cert_key string, 
 	if cert != '' {
 		ret := C.mbedtls_x509_crt_parse_file(&certs.client_cert, &char(cert.str))
 		if ret != 0 {
+			certs.cleanup()
 			return error_with_code('net.mbedtls new_sslcerts_from_file, mbedtls_x509_crt_parse_file error 2 ret: ${ret}',
 				ret)
 		}
@@ -167,6 +172,7 @@ fn new_sslcerts_from_file_with_rng(verify string, cert string, cert_key string, 
 	if cert_key != '' {
 		ret := pk_parse_keyfile_with_password(&certs.client_key, cert_key, password, rng)
 		if ret != 0 {
+			certs.cleanup()
 			return error_with_code('net.mbedtls new_sslcerts_from_file, mbedtls_pk_parse_keyfile error ret: ${ret}',
 				ret)
 		}
@@ -259,6 +265,7 @@ fn new_sslcerts_from_bytes_with_rng(verify []u8, cert []u8, cert_key []u8, passw
 	if verify.len != 0 {
 		ret := parse_crt_from_bytes(&certs.cacert, verify)
 		if ret != 0 {
+			certs.cleanup()
 			return error_with_code('net.mbedtls new_sslcerts_from_bytes, mbedtls_x509_crt_parse error 1 ret: ${ret}',
 				ret)
 		}
@@ -266,6 +273,7 @@ fn new_sslcerts_from_bytes_with_rng(verify []u8, cert []u8, cert_key []u8, passw
 	if cert.len != 0 {
 		ret := parse_crt_from_bytes(&certs.client_cert, cert)
 		if ret != 0 {
+			certs.cleanup()
 			return error_with_code('net.mbedtls new_sslcerts_from_bytes, mbedtls_x509_crt_parse error 2 ret: ${ret}',
 				ret)
 		}
@@ -273,6 +281,7 @@ fn new_sslcerts_from_bytes_with_rng(verify []u8, cert []u8, cert_key []u8, passw
 	if cert_key.len != 0 {
 		ret := parse_key_from_bytes(&certs.client_key, cert_key, password, rng)
 		if ret != 0 {
+			certs.cleanup()
 			return error_with_code('net.mbedtls new_sslcerts_from_bytes, mbedtls_pk_parse_key error ret: ${ret}',
 				ret)
 		}
