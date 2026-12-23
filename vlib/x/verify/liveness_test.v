@@ -276,3 +276,35 @@ fn test_lasso_replays_to_a_bad_cycle() {
 	}
 	assert saw_bad
 }
+
+// live_terminal_init_state is one terminal state.
+fn live_terminal_init_state() Machine {
+	return Machine{
+		trans: [[]]
+	}
+}
+
+fn test_eventually_proved_when_p_holds_initially() {
+	proof := liveness(machine_model(live_loop_init), eventually(fn (s Machine) bool {
+		return s.control == 0
+	}), LivenessOptions{})
+	assert proof.verdict == .proved
+}
+
+fn test_always_eventually_violated_at_terminal_without_p() {
+	proof := liveness(machine_model(live_terminal_init_state), always_eventually(fn (s Machine) bool {
+		return s.control == 1
+	}), LivenessOptions{})
+	assert proof.verdict == .violated
+	assert proof.lasso.stem.len == 0
+	assert proof.lasso.cycle.len == 0
+}
+
+fn test_leads_to_proved_when_q_always_holds() {
+	proof := liveness(machine_model(live_loop_init), leads_to(fn (s Machine) bool {
+		return s.control == 0
+	}, fn (s Machine) bool {
+		return s.control == 0
+	}), LivenessOptions{})
+	assert proof.verdict == .proved
+}
