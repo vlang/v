@@ -165,15 +165,20 @@ fn alias_gt(h Holder) bool {
 }
 
 fn main() {
+	// A temporary is freed at the end of the loop body that creates it.
 	eprintln('BEGIN alias_eq')
-	if alias_eq(make(0)) {
-		println('unexpected')
+	for i in 0 .. 1 {
+		if alias_eq(make(i)) {
+			println('unexpected')
+		}
 	}
 	eprintln('END alias_eq')
 	assert last_eq == 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
 	eprintln('BEGIN alias_gt')
-	if alias_gt(make(1)) {
-		println('unexpected')
+	for i in 1 .. 2 {
+		if alias_gt(make(i)) {
+			println('unexpected')
+		}
 	}
 	eprintln('END alias_gt')
 	assert last_lt == 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
