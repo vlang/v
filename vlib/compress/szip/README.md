@@ -30,7 +30,8 @@ An archive that is not needed as a file is built in memory instead: `create_byte
 creates one, entries are added as usual, and `to_bytes()` finishes it and returns the
 archive bytes (reporting write errors, unlike `close`). A finished archive accepts no more
 entries: `open_entry` and `write_entry` return an error. The whole archive is held in memory,
-so use the file API for large archives.
+so use the file API for large archives. An archive already in memory is extended the same way
+with `append_bytes(data, level)` (or `append_bytes_with_limits`) followed by `to_bytes()`.
 
 Opening an archive for reading only reads its central directory. Each entry is read,
 decompressed and checked when it is asked for, so damage to an entry's local header or
