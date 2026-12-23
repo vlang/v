@@ -7373,6 +7373,36 @@ fn main() {
 	assert run.output.trim_space() == 'a', run.output
 }
 
+// A string range allocates a new string, so a struct field takes it over instead
+// of cloning it and leaking the range.
+fn test_autofree_moves_a_string_range_into_a_struct_field() {
+	v_bin := ownership_compiler
+	name := 'autofree_string_range_field'
+	result := run_autofree_check(v_bin, name, "
+struct Token {
+	kind int
+	text string
+}
+
+fn name_token(s string) Token {
+	return Token{1, s[1..3]}
+}
+
+fn main() {
+	println(name_token('abcdef').text)
+}
+")
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	body := generated_fn_body(generated, 'main__Token main__name_token(string s) {')
+	assert body.contains('.text = string__substr('), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'bc', run.output
+}
+
 fn test_autofree_frees_a_clone_projection_temporary() {
 	v_bin := ownership_compiler
 	name := 'autofree_clone_projection_temporary'

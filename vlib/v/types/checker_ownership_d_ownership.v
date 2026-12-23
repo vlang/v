@@ -20850,6 +20850,11 @@ fn (mut tc TypeChecker) ownership_mark_autofree_elem_storage(target_name string,
 		|| tc.ownership_cur_fn_is_manualfree() {
 		return false
 	}
+	// A string range is not an element of its base: `substr` always returns new
+	// storage (it copies even for the whole string), so the field takes it over.
+	if tc.ownership_expr_is_owned_string_range(id) {
+		return false
+	}
 	name := tc.ownership_expr_ident_name(id)
 	if tc.ownership_autofree_clone_elem_copy(id, name) {
 		tc.ownership_state().borrowed_projection_actions[int(expr_id)] = .clone_value
