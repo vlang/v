@@ -190,14 +190,57 @@ fn (mut b Builder) emit_c_call_buffer_checks(name string, args []ValueID) {
 				b.emit_c_buffer_check(args[2], args[3], false)
 			}
 		}
-		'read' {
+		'read', 'recv', 'recvfrom' {
 			if args.len >= 4 {
 				b.emit_c_buffer_check(args[2], args[3], true)
 			}
 		}
-		'write' {
+		'write', 'send', 'sendto' {
 			if args.len >= 4 {
 				b.emit_c_buffer_check(args[2], args[3], false)
+			}
+		}
+		'pread' {
+			if args.len >= 5 {
+				b.emit_c_buffer_check(args[2], args[3], true)
+			}
+		}
+		'pwrite' {
+			if args.len >= 5 {
+				b.emit_c_buffer_check(args[2], args[3], false)
+			}
+		}
+		'snprintf', 'vsnprintf' {
+			if args.len >= 3 {
+				b.emit_c_buffer_check(args[1], args[2], true)
+			}
+		}
+		'strncpy' {
+			if args.len >= 4 {
+				b.emit_c_buffer_check(args[1], args[3], true)
+			}
+		}
+		'fgets' {
+			if args.len >= 3 {
+				b.emit_c_buffer_check(args[1], args[2], true)
+			}
+		}
+		'getcwd' {
+			if args.len >= 3 {
+				b.emit_c_buffer_check(args[1], args[2], true)
+			}
+		}
+		'readlink' {
+			if args.len >= 4 {
+				b.emit_c_buffer_check(args[2], args[3], true)
+			}
+		}
+		'fread', 'fwrite' {
+			if args.len >= 5 {
+				size := b.coerce_int_value(args[2], b.i64_type)
+				count := b.coerce_int_value(args[3], b.i64_type)
+				bytes := b.emit2(.mul, b.i64_type, size, count)
+				b.emit_c_buffer_check(args[1], bytes, short == 'fread')
 			}
 		}
 		else {}
