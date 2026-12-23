@@ -419,7 +419,7 @@ fn (mut t Transformer) transform_slice_or_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	expr_id, body_id := t.operands(node)
 	info := t.slice_info(expr_id) or { return id }
-	base_expr := t.stable_expr_for_reuse(info.base.base_id)
+	base_expr := t.snapshot_expr_for_reuse(info.base.base_id)
 	is_string := info.base.base_type == flat.source_type_string
 	result_type := if info.base.is_fixed_array {
 		array_of(info.base.value_type)
@@ -435,14 +435,16 @@ fn (mut t Transformer) transform_slice_or_expr(id NodeId, node Node) NodeId {
 	} else {
 		t.make_int_literal(0)
 	}
+	// A propagated upper bound can emit statements that mutate the lower bound.
+	mut prelude := []NodeId{}
+	t.drain_pending(mut prelude)
+	prelude << t.make_decl_assign_typed(start_name, start_expr, flat.source_type_int)
 	end_expr := if info.has_end {
 		t.transform_expr(info.end_id)
 	} else {
 		t.array_index_len_expr(info.base, base_expr)
 	}
-	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
-	prelude << t.make_decl_assign_typed(start_name, start_expr, flat.source_type_int)
 	prelude << t.make_decl_assign_typed(end_name, end_expr, flat.source_type_int)
 	prelude << t.make_decl_assign_typed(val_name, t.zero_value_for_type(result_type), result_type)
 	lower_ok := t.make_infix(.ge, t.make_ident(start_name), t.make_int_literal(0))
