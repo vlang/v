@@ -675,3 +675,231 @@ fn test_autofree_conditional_param_return() {
 		run_sanitized(root, source, autofree_conditional_param_return_output)
 	}
 }
+
+// A generic function, a method of a generic struct and a fn literal copy a string argument that
+// they return or store, because the caller frees both the argument and the result.
+const autofree_generic_param_return_source = "module main
+
+import arrays
+import math
+
+struct Name {
+	name string
+}
+
+struct Box[T] {
+mut:
+	v T
+}
+
+type Text = int | string
+
+fn (b Box[T]) pick(other T) T {
+	return other
+}
+
+fn (mut b Box[T]) set(other T) {
+	b.v = other
+}
+
+fn key(i int) ?string {
+	if i < 0 {
+		return none
+	}
+	return 'x\${i}'
+}
+
+fn first[T](a T, b T) T {
+	println(b)
+	return a
+}
+
+fn larger[T](a T, b T) T {
+	return if a > b { a } else { b }
+}
+
+fn matched[T](a T, b T) T {
+	return match a > b {
+		true { a }
+		else { b }
+	}
+}
+
+fn local[T](a T) T {
+	x := a
+	return x
+}
+
+fn maybe[T](a T, found bool) ?T {
+	if found {
+		return a
+	}
+	return none
+}
+
+fn either[T](a T) T {
+	return maybe(a, false) or { a }
+}
+
+fn unwrapped[T](a ?T, b T) T {
+	return a or { b }
+}
+
+fn guarded[T](a ?T, b T) T {
+	if v := a {
+		return v
+	}
+	return b
+}
+
+fn boxed[T](a T) Box[T] {
+	return Box[T]{
+		v: a
+	}
+}
+
+fn listed[T](a T) []T {
+	mut list := [a]
+	list << a
+	return list
+}
+
+fn text[T](a T) Text {
+	return Text(a)
+}
+
+fn named[T](name string, value T) string {
+	println(value)
+	return name
+}
+
+fn head[T](a ...T) T {
+	return a[0]
+}
+
+fn longest[T](a ...T) T {
+	mut best := a[0]
+	for v in a {
+		if v.str().len > best.str().len {
+			best = v
+		}
+	}
+	return best
+}
+
+fn plain(a string) string {
+	return larger(a, '')
+}
+
+fn apply(a string, f fn (string) string) string {
+	return f(a)
+}
+
+
+fn generics(i int, other string) string {
+	s := key(i) or { '' }
+	mut b := boxed(s)
+	println(b.v)
+	picked := b.pick(s)
+	b.set(s)
+	println(picked + b.v)
+	println(first(s, other))
+	println(larger(s, other))
+	println(matched(s, other))
+	println(local(s))
+	println(maybe(s, true) or { other })
+	println(either(s))
+	println(unwrapped[string](s, other))
+	println(guarded[string](s, other))
+	println(listed(s))
+	println(text(s) as string)
+	println(named(s, i))
+	println(head(s, other))
+	println(longest('', s))
+	println(plain(s))
+	println(math.max(s, other))
+	println(arrays.concat([other], s))
+	return first(s, other)
+}
+
+fn largest(i int, other string) string {
+	s := key(i) or { '' }
+	x := math.max(s, other)
+	println(x)
+	return x
+}
+
+fn literals(i int, other string) string {
+	s := key(i) or { '' }
+	f := fn (a string, b string) string {
+		println(b)
+		return a
+	}
+	x := f(s, other)
+	now := fn (a string) string {
+		return a
+	}(s)
+	cond := fn (a string) string {
+		return if a.len > 0 { a } else { 'none' }
+	}
+	via := fn (a string) string {
+		x := a
+		return x
+	}
+	opt := fn (a string) ?string {
+		if a.len > 5 {
+			return none
+		}
+		return a
+	}
+	name := fn (a string) Name {
+		return Name{
+			name: a
+		}
+	}
+	println(x + now)
+	println(cond(s) + via(s))
+	println(opt(s) or { other })
+	println(name(s).name)
+	println(apply(s, |a| a))
+	println(apply(s, |a| if a.len > 0 { a } else { 'none' }))
+	return f(s, other)
+}
+
+fn main() {
+	other := 'ab'.repeat(2)
+	for i in 0 .. 2 {
+		println(generics(i, other))
+		println(largest(i, other))
+		println(literals(i, other))
+	}
+	println(other)
+}
+"
+
+fn autofree_generic_param_return_output() []string {
+	mut lines := []string{}
+	for i in 0 .. 2 {
+		s := 'x${i}'
+		lines << [s, s + s, 'abab', s, s, s, s, s, s, s, s, "['${s}', '${s}']", s, '${i}', s, s,
+			s, s, s, "['abab', '${s}']", 'abab', s]
+		lines << [s, s]
+		lines << ['abab', s + s, s + s, s, s, s, s, 'abab', s]
+	}
+	lines << 'abab'
+	return lines
+}
+
+fn test_autofree_generic_param_return() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_generic_param_return_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_generic_param_return_source) or { panic(err) }
+	expected := autofree_generic_param_return_output()
+	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+		'-gc', 'none', 'run', source])
+	assert out.exit_code == 0, out.output
+	assert out.output.trim_space().split_into_lines() == expected, out.output
+	run_sanitized(root, source, expected)
+}

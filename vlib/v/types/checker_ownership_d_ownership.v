@@ -7067,15 +7067,14 @@ fn (tc &TypeChecker) ownership_autofree_copies_string_parameter(id flat.NodeId, 
 	return tc.ownership_autofree_copies_value_parameter(id, typ)
 }
 
-// ownership_autofree_returns_value_param_copy_in_body is the aggregate counterpart of
+// ownership_autofree_returns_value_param_copy_in_body is the counterpart of
 // ownership_autofree_returns_string_param_copy_in_body for fn literals and lambdas: a
 // literal that returns its by-value parameter also returns storage that its caller (for
 // example `array.map`, which passes borrowed elements) keeps owning, so the returned
 // value needs an independent copy. A named function keeps the caller-side handling of
 // returned parameters, which moves a fresh argument into the result without a copy.
 fn (tc &TypeChecker) ownership_autofree_returns_value_param_copy_in_body(id flat.NodeId, typ Type) bool {
-	if !tc.autofree_mode || unalias_type(typ) is String
-		|| !tc.ownership_type_requires_destruction(typ) {
+	if !tc.autofree_mode || !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}
 	if _ := tc.fn_ret_types[tc.ownership.cur_fn] {
@@ -18821,11 +18820,13 @@ fn (mut tc TypeChecker) ownership_move_conditional_return_sources(fn_name string
 	mut moved_sources := []OwnershipConditionalMoveSource{}
 	mut st := tc.ownership_state()
 	// The callers of a function that returns new strings free this result too, so it cannot
-	// be a parameter or another string that the function does not own.
+	// be a parameter or another string that the function does not own. A fn literal has no
+	// summary that tells its callers about a returned parameter.
 	prev_copied := st.copied_conditional_result
 	st.copied_conditional_result = tc.autofree_mode && !tc.ownership_cur_fn_is_manualfree()
 		&& tc.ownership_type_is_string(tc.resolve_type(cond_id))
-		&& slot_idx in (st.ownership_fn_return_slots[fn_name] or { []int{} })
+		&& (slot_idx in (st.ownership_fn_return_slots[fn_name] or { []int{} })
+			|| tc.ownership_fn_literal_node(fn_name) != none)
 	mut marked := tc.ownership_collect_conditional_result(tmp_name, cond_id, tc.resolve_type(cond_id), pos, mut moved_sources)
 	st.copied_conditional_result = prev_copied
 	for move in moved_sources {
@@ -18980,8 +18981,12 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 	}
 	// A local declared outside a loop and assigned in it, as in
 	// `mut s := ''; for { s = f(); arr << s }`, is also read by the next iteration, whose
-	// assignment frees the previous value.
-	decl_frame := tc.ownership_decl_frame_index(name)
+	// assignment frees the previous value. A `for v in m` variable is new in each iteration.
+	decl_frame := if tc.ownership_reads_for_in_variable(clean_id, name) {
+		-1
+	} else {
+		tc.ownership_decl_frame_index(name)
+	}
 	mut owned_outside := false
 	for group in st.branch_groups {
 		if group.base.cur_fn != st.cur_fn {
@@ -19012,6 +19017,36 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 	actions.borrowed_projection_actions[int(id)] = .clone_value
 	actions.borrowed_projection_actions[int(clean_id)] = .clone_value
 	return true
+}
+
+// ownership_reads_for_in_variable reports whether `name`, read by `id`, is a variable that an
+// enclosing `for ... in` declares.
+fn (tc &TypeChecker) ownership_reads_for_in_variable(id flat.NodeId, name string) bool {
+	mut child_id := id
+	for {
+		parent_id := tc.direct_parent_id(child_id)
+		if !tc.valid_node_id(parent_id) {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] {
+			return false
+		}
+		for i in 0 .. parent.children_count {
+			sibling_id := tc.a.child(parent, i)
+			if sibling_id == child_id {
+				break
+			}
+			if parent.kind == .for_in_stmt && i < 2 && tc.ownership_expr_names_local(sibling_id, name) {
+				return true
+			}
+			if tc.ownership_node_declares_local(tc.a.node(sibling_id), name) {
+				return false
+			}
+		}
+		child_id = parent_id
+	}
+	return false
 }
 
 // ownership_local_is_used_later reports whether the local `name`, read by `id`, is named again
@@ -21916,6 +21951,19 @@ pub fn (tc &TypeChecker) note_generated_ownership_copy(source flat.NodeId, gener
 	if moves_index_value {
 		cache.generated_ownership_copies.index_move_reads[int(generated)] = true
 	}
+}
+
+// note_generated_borrowed_read makes transform copy the borrowed value that `generated`, a
+// node of a generic instance, reads (see note_generated_ownership_copy).
+pub fn (tc &TypeChecker) note_generated_borrowed_read(generated flat.NodeId) {
+	if isnil(tc.type_cache) {
+		return
+	}
+	mut cache := tc.type_cache
+	if isnil(cache.generated_ownership_copies) {
+		cache.generated_ownership_copies = &GeneratedOwnershipCopies{}
+	}
+	cache.generated_ownership_copies.borrowed_projection_reads[int(generated)] = true
 }
 
 // generated_projection_index_needs_clone covers generic template clones whose map or

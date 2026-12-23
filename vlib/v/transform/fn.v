@@ -4776,6 +4776,14 @@ fn (mut t Transformer) lift_lambda_expr_for_fn_param(_id NodeId, node Node, para
 		})
 	}
 	ret_type := t.semantic_type_name(fn_type.return_type)
+	if t.tc.autofree_mode && is_nonvoid_type(ret_type) {
+		// The body is the returned value, which must not share storage with an argument.
+		mut borrowed := map[string]bool{}
+		for i in capture_ids.len .. children.len {
+			t.add_borrowed_string_param(t.a.node(children[i]), mut borrowed)
+		}
+		t.copy_stored_string_reads(body_id, borrowed, true)
+	}
 
 	if t.is_optional_type_name(ret_type) && t.optional_base_type(ret_type) == flat.source_type_void {
 		body_type := t.qualify_optional_type(t.node_type(body_id))
