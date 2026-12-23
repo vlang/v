@@ -16,11 +16,19 @@ fn main() {
 }
 ')!
 	path := os.real_path(source).replace('\\', '/').replace('"', '\\"')
-	for flags in ['-g', '-g -no-parallel', '-cg', ''] {
-		output := os.join_path(root, 'main.c')
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-o', output, source])
+	modes := ['-g', '-g -no-parallel', '-cg', '']
+	mut jobs := []thread os.Result{}
+	mut outputs := []string{}
+	for i, flags in modes {
+		output := os.join_path(root, 'main_${i}.c')
+		outputs << output
+		args := os.split_args(flags) or { panic(err) }
+		jobs << spawn os.exec([@VEXE, ...args, '-o', output, source])
+	}
+	for i, result in jobs.wait() {
+		flags := modes[i]
 		assert result.exit_code == 0, result.output
-		generated := os.read_file(output)!
+		generated := os.read_file(outputs[i])!
 		if flags.starts_with('-g') {
 			assert generated.contains('#line 2 "${path}"\n'), 'missing V function line directive for ${flags}'
 			assert generated.contains('#line 3 "${path}"\n'), 'missing V statement line directive for ${flags}'
@@ -74,10 +82,16 @@ fn main() {
  println(debug_position())
 }
 ')!
-	for flags in ['-g', '-cg'] {
-		executable := os.join_path(root, 'program_${flags.all_after('-')}')
-		build := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-gc', 'none', '-nocache',
-			'-cc', '${clang}', '-o', executable, source])
+	modes := ['-g', '-cg']
+	executables := modes.map(os.join_path(root, 'program_${it.all_after('-')}'))
+	mut jobs := []thread os.Result{}
+	for i, flags in modes {
+		jobs << spawn os.exec([@VEXE, flags, '-gc', 'none', '-nocache', '-cc', clang, '-o',
+			executables[i], source])
+	}
+	for i, build in jobs.wait() {
+		flags := modes[i]
+		executable := executables[i]
 		assert build.exit_code == 0, build.output
 		bundle := executable + '.dSYM'
 		assert os.is_dir(bundle), 'missing debug symbols beside ${executable}'
