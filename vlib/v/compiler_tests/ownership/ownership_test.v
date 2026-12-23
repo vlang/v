@@ -4914,41 +4914,29 @@ fn main() {
 }
 
 fn test_ownership_spawn_handle_outlives_borrowed_local() {
-	v_bin := ownership_compiler
-	fail := run_ownership_check(v_bin, 'spawn_handle_outlives_borrowed_local', '
+	prelude := '
 fn read(p &int) int {
 	return *p
 }
-
+'
+	cases := {
+		'spawn_handle_outlives_borrowed_local': '
 fn main() {
 	x := 1
 	h := spawn read(unsafe { &x })
 	_ = h
 	println(x)
 }
-')
-	assert fail.exit_code != 0
-	assert fail.output.contains('thread handle `h` outlives borrowed local `x`; call `h.wait()` first'), fail.output
-
-	ok := run_ownership_check(v_bin, 'spawn_handle_joined_before_local', '
-fn read(p &int) int {
-	return *p
-}
-
+'
+		'spawn_handle_joined_before_local':     '
 fn main() {
 	x := 1
 	h := spawn read(unsafe { &x })
 	println(h.wait())
 	println(x)
 }
-')
-	assert ok.exit_code == 0, ok.output
-
-	passed := run_ownership_check(v_bin, 'spawn_handle_passed_to_joiner', '
-fn read(p &int) int {
-	return *p
-}
-
+'
+		'spawn_handle_passed_to_joiner':        '
 fn join(h thread int) int {
 	return h.wait()
 }
@@ -4959,14 +4947,8 @@ fn main() {
 	println(join(h))
 	println(x)
 }
-')
-	assert passed.exit_code == 0, passed.output
-
-	renamed := run_ownership_check(v_bin, 'spawn_handle_renamed_and_joined', '
-fn read(p &int) int {
-	return *p
-}
-
+'
+		'spawn_handle_renamed_and_joined':      '
 fn main() {
 	x := 1
 	h := spawn read(unsafe { &x })
@@ -4974,14 +4956,8 @@ fn main() {
 	println(g.wait())
 	println(x)
 }
-')
-	assert renamed.exit_code == 0, renamed.output
-
-	appended := run_ownership_check(v_bin, 'spawn_handle_appended_and_joined', '
-fn read(p &int) int {
-	return *p
-}
-
+'
+		'spawn_handle_appended_and_joined':     '
 fn main() {
 	x := 1
 	h := spawn read(unsafe { &x })
@@ -4990,14 +4966,8 @@ fn main() {
 	println(threads.wait())
 	println(x)
 }
-')
-	assert appended.exit_code == 0, appended.output
-
-	captured := run_ownership_check(v_bin, 'spawn_handle_captured_and_joined', '
-fn read(p &int) int {
-	return *p
-}
-
+'
+		'spawn_handle_captured_and_joined':     '
 fn main() {
 	x := 1
 	h := spawn read(unsafe { &x })
@@ -5012,14 +4982,8 @@ fn main() {
 	println(g())
 	println(x)
 }
-')
-	assert captured.exit_code == 0, captured.output
-
-	inner := run_ownership_check(v_bin, 'spawn_handle_outlives_inner_local', '
-fn read(p &int) int {
-	return *p
-}
-
+'
+		'spawn_handle_outlives_inner_local':    '
 fn main() {
 	{
 		y := 2
@@ -5028,9 +4992,23 @@ fn main() {
 	}
 	println(1)
 }
-')
-	assert inner.exit_code != 0
-	assert inner.output.contains('thread handle `t` outlives borrowed local `y`; call `t.wait()` first'), inner.output
+'
+	}
+	for name, result in run_ownership_cases(ownership_compiler, prelude, cases) {
+		match name {
+			'spawn_handle_outlives_borrowed_local' {
+				assert result.exit_code != 0
+				assert result.output.contains('thread handle `h` outlives borrowed local `x`; call `h.wait()` first'), result.output
+			}
+			'spawn_handle_outlives_inner_local' {
+				assert result.exit_code != 0
+				assert result.output.contains('thread handle `t` outlives borrowed local `y`; call `t.wait()` first'), result.output
+			}
+			else {
+				assert result.exit_code == 0, '${name}: ${result.output}'
+			}
+		}
+	}
 }
 
 fn test_ownership_unwaited_spawn_handle_is_rejected() {
