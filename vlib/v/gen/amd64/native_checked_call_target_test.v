@@ -66,7 +66,7 @@ fn test_amd64_checked_unsafe_call_targets() {
 			CallTargetCase{
 				// The address of a C function found at run time is a valid target.
 				name:      'dlsym_target'
-				body:      "import dl\n\ntype FnAbs = fn (i32) i32\nfn main() {\n\th := dl.open('libc.so.6', dl.rtld_now)\n\tf := unsafe { FnAbs(dl.sym(h, 'abs')) }\n\tprintln(f(-5))\n}"
+				body:      "import dl\n\ntype FnAbs = fn (i32) i32\nfn main() {\n\t// A null handle is RTLD_DEFAULT, which also works with musl.\n\tf := unsafe { FnAbs(dl.sym(nil, 'abs')) }\n\tprintln(f(-5))\n}"
 				expected:  '5'
 				exit_code: 0
 			},
