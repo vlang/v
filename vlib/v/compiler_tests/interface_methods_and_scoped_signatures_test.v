@@ -99,13 +99,16 @@ fn main() {
 }
 
 fn test_concrete_private_methods_remain_private_through_values_and_pointers() {
+	mut jobs := []thread !os.Result{}
 	for i, source in [
 		'fn main() { r := holder.Record{}; println(r.read()) }',
 		'fn main() { r := &holder.Record{}; println(r.read()) }',
 		'fn main() { mut r := holder.Record{}; println(r.change()) }',
 		'fn main() { mut r := &holder.Record{}; println(r.change()) }',
 	] {
-		result := compile_interface_visibility_case('private_${i}', source, false)!
+		jobs << spawn compile_interface_visibility_case('private_${i}', source, false)
+	}
+	for result in jobs.wait()! {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('is private'), result.output
 		assert result.output.contains('Record.'), result.output
@@ -122,12 +125,15 @@ fn main() { println(holder.consume_hidden(Reader{})) }
 }
 
 fn test_private_interface_default_methods_remain_private() {
+	mut jobs := []thread !os.Result{}
 	for i, name in ['Downloader', 'InheritedDownloader'] {
-		result := compile_interface_visibility_case('private_default_${i}', 'fn inspect(r holder.${name}) int {
+		jobs << spawn compile_interface_visibility_case('private_default_${i}', 'fn inspect(r holder.${name}) int {
  return r.hidden_default()
 }
 fn main() {}
-', false)!
+', false)
+	}
+	for result in jobs.wait()! {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('is private'), result.output
 		assert result.output.contains('hidden_default'), result.output
